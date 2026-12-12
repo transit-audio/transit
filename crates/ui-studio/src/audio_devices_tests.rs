@@ -26,6 +26,8 @@ mod sync_rows_tests;
 mod system_audio_tests;
 #[path = "audio_devices/virtual_inputs_tests.rs"]
 mod virtual_inputs_tests;
+#[path = "audio_devices/wait_chip_tests.rs"]
+mod wait_chip_tests;
 #[path = "audio_devices/window_tests.rs"]
 mod window_tests;
 

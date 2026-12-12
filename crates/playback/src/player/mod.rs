@@ -244,6 +244,16 @@ pub fn session_pair(target: RenderTarget, limits: PlanLimits) -> (SessionControl
     )
 }
 impl SessionControl {
+    /// See [`plan_bridge::Control::set_plan_loop`].
+    pub(super) fn set_plan_loop(&mut self, looped: plan_bridge::PlanLoop) {
+        self.bridge.set_plan_loop(looped);
+    }
+
+    /// See [`plan_bridge::Control::plan_loop`].
+    pub(super) fn plan_loop(&self) -> Option<plan_bridge::PlanLoop> {
+        self.bridge.plan_loop()
+    }
+
     pub fn request(&mut self, session: Arc<Session>, input: Option<Arc<InputRing>>) -> Result<SessionRequestId, PlayerError> {
         if self.faulted() {
             return Err(PlayerError::Faulted);

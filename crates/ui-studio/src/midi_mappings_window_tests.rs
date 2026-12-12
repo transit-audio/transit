@@ -53,7 +53,6 @@ fn an_oversized_stored_size_opens_within_the_bounds() {
         egui::vec2(screen.0, screen.1),
         midi_learn::stretch_widths(&ctx, &midi_learn::rows(&app)),
         app.midi_learn.window_measured,
-        false,
     );
     let (rw, rh) = (w[2] - w[0], w[3] - w[1]);
     assert!(rw >= min.x - 1.0 && rw <= max.x + 1.0, "width {rw} within {}..{}", min.x, max.x);
@@ -196,7 +195,6 @@ fn a_long_port_name_keeps_learn_and_delete_inside_the_window() {
         egui::vec2(screen.0, screen.1),
         midi_learn::stretch_widths(&ctx, &midi_learn::rows(&app)),
         app.midi_learn.window_measured,
-        false,
     );
     assert!(win.width() <= max.x + 1.0, "the long name does not widen the window: {}", win.width());
     // The buttons are the last cells of the row: find them by their labels in the rendered shapes.

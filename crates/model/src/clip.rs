@@ -559,7 +559,13 @@ fn offset(k0: Samples, i: usize) -> Samples {
 /// clip per block.
 #[derive(Debug, Clone, Copy)]
 pub struct ClipGain<'a> {
+    /// The read's length: its fades run over `0..length` (the clip's own, or a continued read's).
     length: Samples,
+    /// How much later the read's clip time is than the clip's at the same source position: the
+    /// envelope is read at `k - shift` (0 for the clip as stored; ADR 0066 section 7).
+    shift: Samples,
+    /// The clip's last sample, where the envelope position is held past the clip's end.
+    env_last: Samples,
     gain_db: f64,
     /// The envelope read: empty when the clip has none or its points are not sorted by time.
     env: &'a [(Samples, f32)],
@@ -574,17 +580,33 @@ impl<'a> ClipGain<'a> {
     /// clip's envelope (the plan compiler's, which exists only for a sorted envelope), or `None`, and
     /// then the envelope's order is checked here once.
     pub fn new(clip: &'a Clip, fade_in: Fade, fade_out: Fade, index: Option<&'a [u32]>) -> Self {
+        Self::shifted(clip, clip.length, 0, fade_in, fade_out, index)
+    }
+
+    /// A read of `clip` that runs `length` samples with the fades `fade_in` and `fade_out` over that
+    /// length, and reads `clip`'s static gain and envelope at clip time `k - shift` (held inside the
+    /// clip): a continued clip (ADR 0066 section 7), whose stream map and fades are the plan's it
+    /// was made under. `shifted(clip, clip.length, 0, ..)` is [`Self::new`], sample for sample.
+    pub fn shifted(clip: &'a Clip, length: Samples, shift: Samples, fade_in: Fade, fade_out: Fade, index: Option<&'a [u32]>) -> Self {
         let env = clip.gain_env.as_slice();
         let read = !env.is_empty() && (index.is_some() || is_sorted_by_time(env));
         let gain_db = f64::from(clip.gain_db);
         ClipGain {
-            length: clip.length.max(1),
+            length: length.max(1),
+            shift,
+            env_last: clip.length.max(1) - 1,
             gain_db,
             env: if read { env } else { &[] },
             index: index.filter(|_| read),
             fixed: envelope_gain(gain_db),
-            fades: ClipFades::new(clip.length, fade_in, fade_out),
+            fades: ClipFades::new(length, fade_in, fade_out),
         }
+    }
+
+    /// The envelope's position for the read's clip sample `k`.
+    #[inline]
+    fn env_pos(&self, k: Samples) -> Samples {
+        k.saturating_sub(self.shift).clamp(0, self.env_last)
     }
 
     #[inline]
@@ -596,7 +618,11 @@ impl<'a> ClipGain<'a> {
     /// The gain at clip sample `k` (moved into `0..length`): one binary search for the envelope.
     pub fn at(&self, k: Samples) -> f32 {
         let k = k.clamp(0, self.length - 1);
-        let e = if self.env.is_empty() { self.fixed } else { envelope_gain(self.gain_db + gain_value_at(self.env, k, false).unwrap_or(0.0)) };
+        let e = if self.env.is_empty() {
+            self.fixed
+        } else {
+            envelope_gain(self.gain_db + gain_value_at(self.env, self.env_pos(k), false).unwrap_or(0.0))
+        };
         self.product(e, k)
     }
 
@@ -619,12 +645,13 @@ impl<'a> ClipGain<'a> {
             }
             return 0;
         }
-        let mut cursor = GainCursor::seek(self.env, k0.clamp(0, last));
+        let mut cursor = GainCursor::seek(self.env, self.env_pos(k0.clamp(0, last)));
         let mut most = 0;
         for (i, o) in out.iter_mut().enumerate() {
             let k = offset(k0, i).clamp(0, last);
-            most = most.max(cursor.advance(self.env, self.index, k));
-            let db = self.gain_db + cursor.value(self.env, k, false).unwrap_or(0.0);
+            let ke = self.env_pos(k);
+            most = most.max(cursor.advance(self.env, self.index, ke));
+            let db = self.gain_db + cursor.value(self.env, ke, false).unwrap_or(0.0);
             *o = self.product(envelope_gain(db), k);
         }
         most

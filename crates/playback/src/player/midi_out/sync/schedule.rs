@@ -31,6 +31,12 @@ impl Sender {
             // plans nothing; the clock is timed from it.
             return self.clock_span(i, event);
         }
+        // The settling Basis record that follows an adoption, repeating the newest run's own
+        // progression while nothing is held: that run is settled in place, as by a span (ADR 0066
+        // section 6), so one tempo step makes one run, not two.
+        if self.clock_settles(i, event) {
+            return;
+        }
         // The clock run ends at this record's frame; what follows it is planned below. A Pattern
         // wrap or playing locate continues it instead of superseding it.
         let carry = self.pattern_carries(i, event);
@@ -106,7 +112,7 @@ impl Sender {
                     if pattern && self.clock_live(i) {
                         // The running clock a waiting Pattern device receives continues under this
                         // record, as a running port's does.
-                        self.clock_continue(i, event, map);
+                        self.clock_continue(i, event, map, now_ns);
                     }
                     let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
                     match held {
@@ -162,11 +168,78 @@ impl Sender {
                     }
                 } else {
                     // A running clock continues under this record's anchor.
-                    self.clock_continue(i, event, map);
+                    self.clock_continue(i, event, map, now_ns);
+                }
+            }
+            AppliedKind::Tempo => {
+                // ADR 0066 section 6: the beat did not move, so a running clock numbers straight on
+                // under the record's map. An unsent start (or a hold) is replanned from the Tempo
+                // record itself, as the same kind of start: its old-map positions mean nothing under
+                // the new map.
+                let replan = matches!(
+                    p.plan,
+                    Plan::Queued | Plan::Waiting { .. } | Plan::WaitingForBar | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. }
+                );
+                if replan {
+                    let (kind, from) = match p.plan {
+                        Plan::Unsettled { initial, recovery, from } => (Some((initial, recovery)), Some(from.publication)),
+                        _ => (p.start_from.map(|(initial, recovery, _)| (initial, recovery)), p.start_from.map(|(_, _, from)| from.publication)),
+                    };
+                    let stop = self.queued_stop(i);
+                    self.cancel_recovery(i);
+                    if pattern && self.clock_live(i) {
+                        self.clock_tempo(i, event, map, now_ns);
+                    }
+                    let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
+                    let (initial, recovery) = kind.unwrap_or((false, true));
+                    // A Song start whose chosen sixteenth was presented before this record's
+                    // boundary (its bytes are due a positive Delay after that): its deadline is the
+                    // old progression's, which this record does not change. It is planned again
+                    // from the record it was planned from, under that record's map, and its run
+                    // ends at this record's frame, where the Tempo run continues it.
+                    if !pattern && self.keep_song_start_before(i, event, earliest, now_ns, recovery) {
+                        self.clock_end_at(i, event.output_frame);
+                        self.clock_tempo(i, event, map, now_ns);
+                        return;
+                    }
+                    // Otherwise the start keeps the crossing it chose (a Song start's sixteenth,
+                    // sent late at once rather than moved to a later one), timed from the Tempo
+                    // record.
+                    let mut keep = false;
+                    if let Some(port) = self.ports.get_mut(i)
+                        && let Some((_, n)) = port.sixteenth.filter(|(of, _)| Some(*of) == from)
+                    {
+                        port.sixteenth = Some((event.publication, n));
+                        keep = true;
+                    }
+                    self.reach(i, event, event);
+                    self.start(i, event, map, earliest, now_ns, initial || keep, recovery);
+                } else {
+                    self.clock_tempo(i, event, map, now_ns);
                 }
             }
             AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn | AppliedKind::Span => {}
         }
+    }
+
+    /// ADR 0066 section 6, an unsent Song start at a Tempo record `event`: when the start's chosen
+    /// sixteenth lies before the position its own record's progression reaches at `event`'s frame
+    /// (presented before the boundary, under the old map), plan it again from that record and map,
+    /// keeping the sixteenth (sent late at once when its deadline has passed). Returns whether it did.
+    fn keep_song_start_before(&mut self, i: usize, event: &AppliedEvent, earliest: i64, now_ns: u64, recovery: bool) -> bool {
+        let Some(p) = self.ports.get(i) else { return false };
+        let (Some((_, _, from)), Some(old)) = (p.start_from, p.start_map.clone()) else { return false };
+        let Some((of, n)) = p.sixteenth.filter(|(of, _)| *of == from.publication) else { return false };
+        if !from.settled || from.host_ns.is_none() || of != from.publication {
+            return false;
+        }
+        let Some(prog) = Progression::new(&from, &old, 0) else { return false };
+        if prog.sample(n) as f64 >= prog.position_at_frame(event.output_frame) {
+            return false;
+        }
+        self.reach(i, &from, &from);
+        self.start(i, &from, &old, earliest, now_ns, true, recovery);
+        true
     }
 
     /// Port `i`'s unsent start is replanned (or held) from `from`, the record it was planned from
@@ -198,6 +271,7 @@ impl Sender {
     pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, earliest: i64, now_ns: u64, initial: bool, recovery: bool) {
         let Some(p) = self.ports.get_mut(i) else { return };
         p.start_from = Some((initial, recovery, *event));
+        p.start_map = Some(Arc::clone(map));
         if !event.settled {
             // No deadline may be derived from an unmeasured compensation: hold the start until a
             // settled record (installment 1d, review finding 4). A Pattern start held afresh keeps

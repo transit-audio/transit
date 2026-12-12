@@ -328,7 +328,7 @@ fn chip(ui: &mut egui::Ui, text: &str) -> bool {
     let font = egui::FontId::proportional(11.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, TOKENS.text);
     let x = 9.0;
-    let w = (galley.size().x + 6.0 + 4.0 + x + 6.0).min(ui.available_width() * 0.6);
+    let w = (galley.size().x + CHIP_FRAME).min(ui.available_width() * CHIP_MAX);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 18.0), egui::Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 9.0, TOKENS.surface_raised);
@@ -340,6 +340,34 @@ fn chip(ui: &mut egui::Ui, text: &str) -> bool {
     crate::icons::paint(p, xr.center(), crate::icons::Icon::Remove, x, if resp.hovered() { TOKENS.text } else { TOKENS.text_muted });
     resp.clicked()
 }
+
+/// The words of the draft row's device chip (the track and the device it stays on), when it has one.
+pub(super) fn chip_text(app: &mut StudioApp, d: &Draft) -> Option<String> {
+    let (t, slot) = d.device?;
+    let name = app.engine.session().track(t).map(|tr| tr.name.clone()).unwrap_or_default();
+    let plugin = app.plugin_device(t, slot).map(|i| i.plugin.clone()).unwrap_or_default();
+    let dev = app.plugin_name(&plugin, slot == transit_model::AutoParam::INSTRUMENT_SLOT);
+    Some(format!("{name}: {dev}"))
+}
+
+/// The least width of the Target column in which the draft row shows its chip and the whole
+/// "Choose target" hint: the chip is as wide as its text and its frame, up to 0.6 of the cell (the
+/// longer name is elided), the field gets the rest less the gap, and it needs the hint and its
+/// padding on both sides, twice (the width the row asks for is the room less the same padding).
+pub(super) fn draft_target_floor(ctx: &egui::Context, chip: &str) -> f32 {
+    let body = ctx.global_style().text_styles[&egui::TextStyle::Body].clone();
+    let hint = ctx.fonts_mut(|f| f.layout_no_wrap(HINT.to_string(), body, Color32::WHITE).size().x);
+    let field = hint + 4.0 * crate::tokens::chrome::FIELD_PADDING[1];
+    let chip = ctx.fonts_mut(|f| f.layout_no_wrap(chip.to_string(), egui::FontId::proportional(11.0), Color32::WHITE).size().x) + CHIP_FRAME;
+    (chip + CHIP_GAP + field).min((CHIP_GAP + field) / (1.0 - CHIP_MAX))
+}
+
+const HINT: &str = "Choose target";
+/// What a chip adds around its text: the margins, the gap and the remove glyph.
+const CHIP_FRAME: f32 = 6.0 + 4.0 + 9.0 + 6.0;
+/// The gap between the chip and the field, and the chip's widest share of the cell.
+const CHIP_GAP: f32 = 4.0;
+const CHIP_MAX: f32 = 0.6;
 
 /// The draft row, pinned under the list.
 pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx: &mut Ctx) {
@@ -414,13 +442,9 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
             None => {
                 let mut typed = String::new();
                 let inner = cells::line(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = CHIP_GAP;
                     ui.spacing_mut().interact_size.y = cells::EDITOR_H;
-                    if let Some((t, slot)) = d.device {
-                        let name = app.engine.session().track(t).map(|tr| tr.name.clone()).unwrap_or_default();
-                        let plugin = app.plugin_device(t, slot).map(|i| i.plugin.clone()).unwrap_or_default();
-                        let dev = app.plugin_name(&plugin, slot == transit_model::AutoParam::INSTRUMENT_SLOT);
-                        let text = format!("{name}: {dev}");
+                    if let Some(text) = chip_text(app, &d) {
                         let before = ui.cursor().min;
                         if chip(ui, &text) {
                             cx.evs.push(Ev::ClearDevice);
@@ -431,7 +455,7 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
                         ui,
                         egui::TextEdit::singleline(&mut typed)
                             .id(ui.id().with("mm_draft_target"))
-                            .hint_text("Choose target")
+                            .hint_text(HINT)
                             .desired_width(ui.available_width() - 2.0 * crate::tokens::chrome::FIELD_PADDING[1]),
                     )
                 });

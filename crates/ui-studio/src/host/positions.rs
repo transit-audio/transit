@@ -13,7 +13,8 @@
 
 use crate::StudioApp;
 use crate::host::lifecycle::TransportPhase;
-use transit_time::Samples;
+use transit_model::Session;
+use transit_time::{Samples, TempoMap, to_samples};
 
 /// A completed host-owned stopped position effect (ADR 0043 section 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,21 @@ pub struct StoppedPosition {
     pub reset_generation: u64,
     /// Ordered: each publication's revision is one more than the previous one's.
     pub revision: u64,
+}
+
+/// Where an edit cursor placed at `at` under the tempo map `placed` lies under the session's map:
+/// on the same bar and beat (ADR 0066 rule 1.9, the stopped playhead keeps its beat). The same
+/// fractional tick, rounded once: the conversion the callback re-anchors a parked Player's position
+/// with, equal bit for bit to the engine retime's `Conversion::at` that moves `edit.playhead`. It
+/// converts from the map the cursor was placed under, never step by step, so a tempo gesture adds no
+/// rounding, undo puts the cursor back on its sample, and an unchanged map leaves it exactly where it
+/// was. Allocation-free.
+pub(crate) fn kept_on_its_beat(placed: &TempoMap, session: &Session, at: Samples) -> Samples {
+    if placed.tempos() == session.tempo.tempos() {
+        return at;
+    }
+    let sr = session.sample_rate;
+    to_samples(session.tempo.ticks_f_to_samples_f(placed.samples_f_to_ticks_f(at as f64, sr), sr))
 }
 
 /// The host-owned position data (record section 9).
@@ -48,11 +64,18 @@ impl StudioApp {
         self.publish_stopped(at);
     }
 
+    /// Place the edit cursor at `at` under the document's current tempo map (see
+    /// [`kept_on_its_beat`]). Every write of `ui.cursor` goes through here.
+    pub(crate) fn place_cursor(&mut self, at: Samples) {
+        self.ui.cursor = at;
+        self.cursor_map.clone_from(&self.engine.session().tempo);
+    }
+
     /// A cursor move from the interface (record section 9: synchronous): while playback is not
     /// observed the transport position follows the cursor.
     pub(crate) fn cursor_moved(&mut self) {
         if !self.engine.transport.playing {
-            self.engine.transport.position = self.ui.cursor;
+            self.engine.transport.position = self.cursor();
         }
     }
 

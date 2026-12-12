@@ -81,7 +81,11 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     // The Touch returns go on from the samples this strip rendered, whether or not the block's
     // preparation reached it (ADR 0058, decision 8).
     strip.touch.settle();
+    // Plug-ins get the song's transport at the render position; the track's material (its clips,
+    // automation and clip events) is read where a samples-timebase track's continuation puts it
+    // (ADR 0066 section 2: the render position plus its offset, 0 but after a tempo re-anchor).
     let transport = transport_at(block.s, block.pos, !block.live.monitor_only, block.live.recording);
+    let block = &StripRender { pos: strip.cont.material(block.pos), ..*block };
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
     process_strip_fader(t, strip, block);
@@ -234,12 +238,12 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     let internal = t.midi_output.is_internal();
                     // An edit since the last block: what the new clips no longer sound ends now.
                     if std::mem::take(&mut strip.edited) {
-                        release_edited_clip_notes(s, t, pos, inst);
+                        release_edited_clip_notes(s, t, pos, inst, &strip.own);
                     }
                     if std::mem::take(&mut strip.chase) && internal {
                         chase_controllers(s, t, pos, inst);
                     }
-                    schedule_notes(s, t, pos, frames, live.frame, inst, internal);
+                    schedule_notes(s, t, pos, frames, live.frame, inst, internal, &mut strip.own);
                 }
                 // Deliver the remaining live events, including when stopped (F10).
                 if let Some(e) = inst.events.as_deref_mut() {
@@ -392,6 +396,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         }
         if let Some(tap) = &slot.tap {
             tap.push(&strip.buf, frames, slot_gr, slot.plugin.detector_level_db());
+            push_band_meters(tap, &*slot.plugin);
         }
         if let Some(tap) = &slot.sample_tap {
             tap.push(&strip.buf, frames);
@@ -404,6 +409,17 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     }
     strip.gr = gr;
     strip.latency = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
+}
+
+/// A band dynamics device's meter values into its insert's tap (ADR 0053 decision 6.2): only while
+/// the tap is enabled and only when the device reports them; a fixed record on the stack.
+fn push_band_meters(tap: &crate::scope::ScopeTap, plugin: &dyn transit_dsp::Plugin) {
+    if tap.enabled() {
+        let mut m = transit_dsp::BandMeters::default();
+        if plugin.band_meters(&mut m) {
+            tap.push_band_meters(&m);
+        }
+    }
 }
 
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
@@ -509,6 +525,7 @@ pub(crate) fn process_master(
                 strip.failures.record(i);
             } else if let Some(tap) = &slot.tap {
                 tap.push(&strip.buf, frames, slot.plugin.gain_reduction_db(), slot.plugin.detector_level_db());
+                push_band_meters(tap, &*slot.plugin);
                 if let Some(samples) = &slot.sample_tap {
                     samples.push(&strip.buf, frames);
                 }

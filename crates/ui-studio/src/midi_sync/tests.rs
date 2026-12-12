@@ -25,7 +25,7 @@ pub(super) fn with(stored: Value, world: World) -> StudioApp {
 }
 
 pub(super) fn hosted(name: &str, status: Status, open: Option<SyncOpenState>) -> SyncPortStatus {
-    SyncPortStatus { port: out_port(&port(name)), status, label: None, counts: Counts::default(), open }
+    SyncPortStatus { port: out_port(&port(name)), status, label: None, bar_target: None, counts: Counts::default(), open }
 }
 
 pub(super) fn record(name: &str, faults: u64, unresolved: bool) -> SyncRecord {
@@ -344,8 +344,7 @@ fn the_idle_tempo_is_the_session_tempo_at_the_stopped_position() {
         let s = app.engine.session();
         s.tempo.tick_to_samples(8 * quarter, s.sample_rate)
     };
-    app.ui.cursor = bar3;
-    app.cursor_moved();
+    app.set_cursor(bar3, None);
     assert_eq!(app.sync_idle_tempo(), 120.0, "a cursor move does not move the stopped position");
     app.retain(bar3);
     assert_eq!(app.sync_idle_tempo(), 90.0, "a stopped locate into the new tempo");

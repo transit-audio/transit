@@ -36,6 +36,7 @@ transit-vst3-host = { workspace = true, features = ["test-hooks"] }
 transit-plugin-host.workspace = true
 transit-audio-backend.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
+transit-rt = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

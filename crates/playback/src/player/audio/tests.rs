@@ -37,7 +37,7 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
     (control, audio, shared)
 }
 pub(super) fn make(spec: &InstanceSpec, _: SlotGen) -> Option<NewInstance> {
-    transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch)
+    fakes::make(spec).or_else(|| transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch))
 }
 pub(super) fn fill(audio: &mut Audio, out: &mut [f32]) {
     audio.fill(out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
@@ -426,7 +426,7 @@ fn a_loop_set_while_playing_wraps_at_its_new_end_without_reseeking() {
     let (mut control, mut audio, shared) = fixture(48_000);
     control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
     assert_eq!(positions(&mut audio, &shared, 1), [64]);
-    control.send_action(Command::SetLoop(Some(Range { start: 64, end: 512 })), true).unwrap();
+    control.send_action(Command::SetLoop(Some(Range { start: 64, end: 512 }), crate::player::audio::next_loop_revision()), true).unwrap();
     let seen = positions(&mut audio, &shared, 12);
     assert_eq!(seen[0], 128, "the playhead did not move: {seen:?}");
     assert!(seen.iter().all(|p| (64..512).contains(p)), "wrapped inside the new region: {seen:?}");
@@ -439,13 +439,13 @@ fn a_loop_set_before_the_playhead_waits_for_it_a_loop_set_behind_it_never_jumps(
     let (mut control, mut audio, shared) = fixture(48_000);
     control.send_action(Command::Play { from: 1000, end: None, looped: None }, true).unwrap();
     positions(&mut audio, &shared, 1);
-    control.send_action(Command::SetLoop(Some(Range { start: 0, end: 256 })), true).unwrap();
+    control.send_action(Command::SetLoop(Some(Range { start: 0, end: 256 }), crate::player::audio::next_loop_revision()), true).unwrap();
     let seen = positions(&mut audio, &shared, 5);
     assert!(seen.windows(2).all(|w| w[1] == w[0] + 64), "linear past the new end: {seen:?}");
     assert!(!audio.transport.loop_engaged);
     // Ahead of a region the playhead plays through, then wraps at its end (the Ableton rule).
     control.send_action(Command::Locate(0), true).unwrap();
-    control.send_action(Command::SetLoop(Some(Range { start: 256, end: 512 })), true).unwrap();
+    control.send_action(Command::SetLoop(Some(Range { start: 256, end: 512 }), crate::player::audio::next_loop_revision()), true).unwrap();
     let seen = positions(&mut audio, &shared, 12);
     assert!(seen.iter().all(|p| *p < 512), "wrapped at the region end: {seen:?}");
     assert!(seen.windows(2).any(|w| w[1] < w[0]), "{seen:?}");
@@ -458,11 +458,11 @@ fn turning_the_loop_off_mid_loop_continues_linearly() {
     let (mut control, mut audio, shared) = fixture(48_000);
     control.send_action(Command::Play { from: 0, end: None, looped: Some(Range { start: 0, end: 256 }) }, true).unwrap();
     positions(&mut audio, &shared, 1);
-    control.send_action(Command::SetLoop(None), true).unwrap();
+    control.send_action(Command::SetLoop(None, crate::player::audio::next_loop_revision()), true).unwrap();
     let seen = positions(&mut audio, &shared, 10);
     assert!(seen.windows(2).all(|w| w[1] == w[0] + 64), "linear after loop off: {seen:?}");
     assert!(seen.last().unwrap() > &512);
-    control.send_action(Command::SetLoop(Some(Range { start: 5, end: 5 })), true).unwrap();
+    control.send_action(Command::SetLoop(Some(Range { start: 5, end: 5 }), crate::player::audio::next_loop_revision()), true).unwrap();
     positions(&mut audio, &shared, 1);
     control.retire(audio.plans, audio.actions);
 }
@@ -1232,7 +1232,7 @@ fn a_start_only_loop_edit_at_the_pass_boundary_keeps_the_loop_wrapping() {
     for k in 0..60i64 {
         // The host sends one SetLoop per frame while the start edge is dragged; some land
         // when the renderer sits exactly at the loop end, before it wraps.
-        control.send_action(Command::SetLoop(Some(Range { start: k % 3, end: 256 })), true).unwrap();
+        control.send_action(Command::SetLoop(Some(Range { start: k % 3, end: 256 }), crate::player::audio::next_loop_revision()), true).unwrap();
         all.extend(positions(&mut audio, &shared, 1));
     }
     assert!(all.iter().all(|p| *p < 256), "loop lost: {all:?}");
@@ -1247,7 +1247,7 @@ fn a_loop_ending_exactly_at_the_playhead_when_none_was_engaged_plays_on_linearly
     control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
     assert_eq!(positions(&mut audio, &shared, 1), [64]);
     assert_eq!(audio.transport.render_position, 64);
-    control.send_action(Command::SetLoop(Some(Range { start: 0, end: 64 })), true).unwrap();
+    control.send_action(Command::SetLoop(Some(Range { start: 0, end: 64 }), crate::player::audio::next_loop_revision()), true).unwrap();
     assert!(!audio.transport.loop_engaged);
     let seen = positions(&mut audio, &shared, 6);
     assert!(seen.windows(2).all(|w| w[1] == w[0] + 64), "no wrap to a region behind the playhead: {seen:?}");
@@ -1436,6 +1436,7 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
 
 mod converter;
 mod count_in;
+pub(super) mod fakes;
 mod loop_wrap;
 mod monitor_path;
 mod plain_start;

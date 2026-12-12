@@ -37,6 +37,9 @@ mod midi_time;
 mod mix;
 mod mix_arm;
 mod more_util;
+#[cfg(test)]
+#[path = "tests_multiband.rs"]
+mod multiband_tests;
 mod options;
 mod plugin_presets;
 mod plugin_retry;

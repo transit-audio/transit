@@ -396,19 +396,27 @@ fn observing_and_dispatching_allocate_nothing() {
 
 mod clock;
 mod clock_anchor;
+mod clock_bridge;
 mod clock_catch;
+mod clock_clamp;
 mod clock_continuity;
 mod clock_device;
 mod clock_edit;
 mod clock_handover;
 mod clock_idle;
+mod clock_jump;
 mod clock_late;
+mod clock_owed;
+mod clock_recovery;
 mod clock_refit;
 mod clock_restart;
 mod clock_review;
+mod clock_seam;
+mod clock_tempo;
 mod faults;
 mod pattern;
 mod pattern_bars;
+mod pattern_late;
 mod pattern_replan;
 mod recovery;
 mod slots;

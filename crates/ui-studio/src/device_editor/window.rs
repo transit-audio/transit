@@ -69,6 +69,7 @@ pub(crate) trait Panel {
 pub fn handles(plugin: &str) -> bool {
     crate::macro_osc_panel::handles(plugin)
         || crate::compressor_panel::handles(plugin)
+        || crate::multiband_panel::handles(plugin)
         || crate::sampler_panel::handles(plugin)
         || crate::resonator_panel::handles(plugin)
         || crate::texture_synth_panel::handles(plugin)

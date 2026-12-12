@@ -1136,7 +1136,7 @@ fn overlays(app: &StudioApp, ui: &Ui, s: &Session, map: Map, ruler: Rect, tl: Re
                     Rect::from_min_max(pos2(map.x(span.start), y0 + 1.0), pos2(map.x(span.end).max(map.x(span.start) + 2.0), y0 + geo.main[i] - 1.0));
                 layout.recording.push(RecordingLane { track: t.id.0, rect: r4(r), notes: Vec::new() });
                 rp.rect_filled(r, crate::theme::RADIUS, TOKENS.record.gamma_multiply(0.45));
-                recording_preview::draw(app, ui, s, tl, t.id, r, origin);
+                recording_preview::draw(app, ui, s, map, tl, t.id, r, origin);
                 let strip = Rect::from_min_max(r.min, pos2(r.max.x, (r.min.y + CLIP_NAME_H).min(r.max.y)));
                 rp.rect_filled(strip, crate::theme::top_corners(), TOKENS.record);
                 let tp = rp.with_clip_rect(strip.intersect(tl));

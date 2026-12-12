@@ -145,6 +145,16 @@ ids! {
     ClipEditorSourceRuler => "clip_editor.source_ruler",
     // help\compressor.toml
     CompressorHistory => "compressor.history",
+    // help\multiband-dynamics.toml
+    MultibandDepth => "multiband_dynamics.depth",
+    MultibandTime => "multiband_dynamics.time",
+    MultibandDownward => "multiband_dynamics.downward",
+    MultibandUpward => "multiband_dynamics.upward",
+    MultibandInput => "multiband_dynamics.input",
+    MultibandOutput => "multiband_dynamics.output",
+    MultibandBandGain => "multiband_dynamics.band_gain",
+    MultibandBandSolo => "multiband_dynamics.band_solo",
+    MultibandBandOn => "multiband_dynamics.band_on",
     // help\filter.toml
     FilterCurve => "filter.curve",
     FilterMode => "filter.mode",

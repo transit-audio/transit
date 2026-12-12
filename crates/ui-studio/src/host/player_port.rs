@@ -136,6 +136,19 @@ impl Port<Sequence> for PlayerPort<'_> {
             // The loop sent is the loop seen (L1).
             app.loop_seen = app.wanted_loop();
         }
+        // The admission fence (ADR 0066 section 5, step 1): a Locate's position comes from the
+        // document, so a tempo-map change made earlier in this step is requested first and the
+        // Locate's plan prerequisite is that plan (a start's preconditions already request it).
+        // The request only declines while the session is being reset or the device reopened (the
+        // old document's transport stopping, or this Player about to be replaced); a Locate then
+        // is refused with the text a start gets there, rather than held for a Player or document
+        // that will not be the one it was meant for. A Locate during a tempo drag always goes.
+        if let Submission::Locate(_) = submission
+            && app.player.as_ref().is_some_and(|p| !p.requested_tempo_is(&app.engine.session().tempo))
+            && !app.sync_player_session()
+        {
+            return Submitted::Refused(super::plugin_state::STILL_UPDATING.into());
+        }
         let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
         let result = match submission {
             Submission::Start(_) | Submission::RenderPlay => return Submitted::Refused(NOT_A_START.into()),

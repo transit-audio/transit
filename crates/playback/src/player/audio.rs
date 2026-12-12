@@ -27,6 +27,9 @@ pub(in crate::player) use external::FRAME_PRESENTATION;
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 mod midi;
 mod render;
+mod tempo;
+#[cfg(feature = "test-hooks")]
+pub(in crate::player) use tempo::FENCE_BREACHES;
 mod transport;
 
 #[derive(Debug, Clone, Copy)]
@@ -46,8 +49,10 @@ pub enum Command {
         count_in: Option<CountIn>,
     },
     Locate(Samples),
-    /// Retarget (or clear) the loop while running, without reseeking.
-    SetLoop(Option<Range>),
+    /// Retarget (or clear) the loop while running, without reseeking. The second field is the loop
+    /// revision the control side gave it (ADR 0066 section 4): a SetLoop no newer than the loop the
+    /// callback holds changes nothing.
+    SetLoop(Option<Range>, u64),
     Recording(bool),
     Note(transit_mix::InstrumentEvent),
 }
@@ -134,6 +139,12 @@ struct Transport {
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
+    /// The revision of the loop held (ADR 0066 section 4, "Loop revisions"): 0 before the first.
+    loop_revision: u64,
+    /// The exact position minus the rounded `render_position` after a re-anchor (under half a
+    /// sample), added at the next one (ADR 0066 rule 1.3); cleared by a Start, Locate, Wrap, Stop,
+    /// End or count-in.
+    remainder: f64,
     discard_pending: bool,
     count_in: Option<Counting>,
     timeline_fault: Option<timeline_map::MapError>,
@@ -381,6 +392,8 @@ impl Audio {
                     end: None,
                     looped: None,
                     loop_engaged: false,
+                    loop_revision: 0,
+                    remainder: 0.0,
                     discard_pending: false,
                     count_in: None,
                     timeline_fault: None,
@@ -704,6 +717,13 @@ impl Audio {
         });
         self.faulted |= report.faulted;
     }
+}
+
+/// Tests: increasing loop revisions for the SetLoop commands tests send (ADR 0066 section 4).
+#[cfg(test)]
+pub(crate) fn next_loop_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(test)]

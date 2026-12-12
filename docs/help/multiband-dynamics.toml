@@ -1,0 +1,51 @@
+# Multiband Dynamics' panel (the built-in three-band dynamics insert, ADR 0053, #448): the controls
+# its first panel installment draws. The meters, the frequency strip and the threshold handles get
+# their entries as they are built.
+area = "multiband-dynamics"
+title = "Multiband Dynamics"
+link = "design/language/README.md#multiband-dynamics"
+
+[[entry]]
+id = "multiband_dynamics.depth"
+name = "Depth"
+text = "How much of the compression every band applies, in both directions: at 100% each band's ratios are as set, at 0% every band has an effective ratio of 1 and the device only splits and sums the signal (the sum is flat, with the split's phase). Depth scales the gain change in dB; it never mixes in a dry signal, so it cannot comb-filter. It leaves Input, Output and the band Gains alone. 100% by default."
+
+[[entry]]
+id = "multiband_dynamics.time"
+name = "Time"
+text = "Scales every band's attack and release together: x1.00 at the center, faster to x0.10, slower to x10. The bands' own times stay as set; Time multiplies them as the device runs."
+
+[[entry]]
+id = "multiband_dynamics.downward"
+name = "Downward"
+text = "How much of the downward compression above each band's Down Threshold is applied: loud peaks pulled down. At 0% no band pulls anything down; the upward side is unchanged. 100% by default."
+
+[[entry]]
+id = "multiband_dynamics.upward"
+name = "Upward"
+text = "How much of the upward compression below each band's Up Threshold is applied: quiet detail and tails lifted up, never by more than 36 dB, and digital silence stays silent. At 0% no band lifts anything; the downward side is unchanged. 100% by default."
+
+[[entry]]
+id = "multiband_dynamics.input"
+name = "Input"
+text = "The level into the device, before the bands are split and measured: raising it drives every band harder into its thresholds. -24 to +24 dB, 0 dB by default."
+
+[[entry]]
+id = "multiband_dynamics.output"
+name = "Output"
+text = "The level out of the device, after the bands are summed. -24 to +24 dB, 0 dB by default."
+
+[[entry]]
+id = "multiband_dynamics.band_gain"
+name = "Band Gain"
+text = "The band's own level after its compression, -24 to +24 dB. Depth does not scale it. A band switched off passes without its Gain."
+
+[[entry]]
+id = "multiband_dynamics.band_solo"
+name = "Band Solo"
+text = "Listen to this band alone: while any band is soloed, the bands that are not are left out of the sum. More than one band can be soloed. A soloed-out band keeps compressing (its meters keep running); a toggle fades over 5 ms, so it never clicks."
+
+[[entry]]
+id = "multiband_dynamics.band_on"
+name = "Band On"
+text = "The band's power button: off, the band passes as split, without its compression and its Gain (the band is still heard). A toggle fades over 5 ms, so it never clicks."

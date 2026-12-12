@@ -4555,6 +4555,7 @@ dependencies = [
  "transit-model",
  "transit-playback",
  "transit-plugin-host",
+ "transit-rt",
  "transit-test-support",
  "transit-time",
  "transit-vst3-host",

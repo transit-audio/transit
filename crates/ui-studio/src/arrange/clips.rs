@@ -239,7 +239,7 @@ pub(super) fn draw_clip(
             ClipContent::Audio { source, .. } => {
                 if let Some(audio) = s.pool.get(*source) {
                     let wp = p.with_clip_rect(body.intersect(tl));
-                    crate::waveform::draw(&wp, s, tl, c, audio, t.channels().min(2), body, ink);
+                    crate::waveform::draw(&wp, s, map, c, audio, t.channels().min(2), body, ink);
                 }
             }
             ClipContent::Midi { .. } => {
@@ -331,7 +331,7 @@ fn draw_cycles(
                         g.fade_out = Default::default();
                     }
                     let wp = p.with_clip_rect(seg.intersect(tl));
-                    crate::waveform::draw(&wp, s, tl, &g, audio, t.channels().min(2), seg, ink);
+                    crate::waveform::draw(&wp, s, map, &g, audio, t.channels().min(2), seg, ink);
                 }
             }
             ClipContent::Midi { .. } => {

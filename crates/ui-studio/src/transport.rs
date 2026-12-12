@@ -264,7 +264,11 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                     ui.label(egui::RichText::new(hint).color(TOKENS.record));
                 }
                 // Input activity LED (#91), at the right edge; a click opens the MIDI Monitor.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::midi_monitor::led(app, ui));
+                // The sync waiting chip sits left of it, shown only while an output waits to start.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::midi_monitor::led(app, ui);
+                    crate::midi_sync::wait_chip::chip(app, ui);
+                });
             });
         });
 }

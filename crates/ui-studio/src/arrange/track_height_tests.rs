@@ -557,7 +557,7 @@ fn cached_waveforms_and_live_peaks_scale_with_body_for_mono_stereo_and_loops() {
                 let blocks = vec![vec![(-0.5, 0.5); 32]; usize::from(channels)];
                 r.time += 0.02;
                 let mut live = r.ctx.run_ui(egui::RawInput { time: Some(r.time), ..Default::default() }, |ui| {
-                    super::super::recording_preview::draw_peaks(ui.painter(), s, rect, rect, 0, 48_000, &blocks);
+                    super::super::recording_preview::draw_peaks(ui.painter(), s, map, rect, rect, 0, 48_000, &blocks);
                 });
                 let meshes: Vec<_> = live.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { Some(m) } else { None }).collect();
                 if h >= 46.0 {

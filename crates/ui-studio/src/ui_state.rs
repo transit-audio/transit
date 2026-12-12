@@ -104,6 +104,8 @@ pub struct UiState {
     pub mixer_height: f32,
     /// The edit cursor: where Play starts and Paste lands. View state of the open session, not
     /// part of the document (setting it never dirties it) and not saved with the preferences.
+    /// Written only through `StudioApp::set_cursor` (which notes the tempo map it was placed under)
+    /// and read through `StudioApp::cursor` (which keeps it on its beat across a tempo edit).
     #[serde(skip)]
     pub cursor: Samples,
     /// The track the cursor was last set on (paste target).

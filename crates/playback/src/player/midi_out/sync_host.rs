@@ -34,15 +34,17 @@
 //!
 //! Maps (part 1 review finding 7): the plan bridge writes each plan's map into the book before the
 //! plan reaches the callback, so a record's map is in the book when the record arrives; nothing
-//! waits on a control message. The book keeps the newest maps and the active plan's however many
-//! newer plans are issued, and the worker keeps the map it read last (the latest record's plan's).
+//! waits on a control message. The book keeps the newest maps, the active plan's however many
+//! newer plans are issued, and every map at or after this worker's watermark (the newest plan a
+//! record it consumed named, set at the binding before any record is read: ADR 0066 section 6), up
+//! to its bound; the worker keeps the map it read last (the latest record's plan's).
 //! A record whose plan has no map (an older plan the book no longer keeps) is observed against a
 //! default map under a plan it cannot match, so the sender faults the ports rather than guess.
 
 use super::sync::{Counts, GuardRequest, Message, Outcome, PortConfig, ResyncOutcome, Sender, Status, StoppedLocate};
 use super::sync_link::{self, Claim, Lease};
 use super::*;
-use crate::plan_bridge::MapBook;
+use crate::plan_bridge::{MapBook, MapWatermark};
 use crate::player::MidiGuardUpdate;
 use crate::player::applied::{self, AppliedEvent};
 use transit_mix::PlanGeneration;
@@ -115,6 +117,9 @@ pub struct SyncPortStatus {
     pub port: MidiOutPort,
     pub status: Status,
     pub label: Option<&'static str>,
+    /// While [`Status::WaitingForBar`]: the first sample inside the bar line the start waits for
+    /// ([`Sender::bar_target`]), `None` otherwise.
+    pub bar_target: Option<transit_time::Samples>,
     /// The slot's counts (a slot's port starts from zero; the fault count that identifies a fault
     /// is the record's, [`SyncRecord::faults`]).
     pub counts: Counts,
@@ -232,6 +237,9 @@ pub(super) struct SyncHost {
     runtime: Option<u64>,
     /// The bound runtime's map book.
     book: Option<Arc<MapBook>>,
+    /// This worker's watermark in that book (ADR 0066 section 6): the newest plan a record it
+    /// consumed named, so the book keeps every map a record still to come can name.
+    mark: Option<MapWatermark>,
     /// The map last read from the book, with its plan: the latest record's plan's map stays here
     /// whatever the book evicts.
     last: Option<(PlanGeneration, Arc<TempoMap>)>,
@@ -265,6 +273,7 @@ impl SyncHost {
             lane: None,
             runtime: None,
             book: None,
+            mark: None,
             last: None,
             fallback: Arc::new(TempoMap::default()),
             lost: Vec::with_capacity(SYNC_PORTS),
@@ -330,6 +339,12 @@ impl SyncHost {
             && let Some(map) = self.book.as_ref().and_then(|book| book.get(plan))
         {
             self.last = Some((plan, map));
+        }
+        // The record's map is taken: the book need not keep older ones for this worker.
+        if let (Some(mark), Some((generation, _))) = (&self.mark, &self.last)
+            && *generation == plan
+        {
+            mark.consumed(plan);
         }
         match &self.last {
             Some((generation, map)) if *generation == plan => (map, *generation),
@@ -498,6 +513,10 @@ impl Worker {
         self.sync.runtime = Some(runtime);
         // A runtime numbers its plans afresh: the previous runtime's maps mean nothing now.
         self.sync.last = None;
+        // The previous book's watermark is withdrawn; this one's is set before the first record
+        // is read.
+        self.sync.mark = None;
+        self.sync.mark = book.watch();
         self.sync.book = Some(book);
         self.dirty = true;
     }
@@ -732,7 +751,14 @@ impl Worker {
                         matches!(p.state, DestinationState::Failed(_)).then_some(OpenState::Failed)
                     }
                 });
-                SyncPortStatus { port: port.clone(), status: sender.status(i, now), label: sender.label(i, now), counts: sender.counts(i), open }
+                SyncPortStatus {
+                    port: port.clone(),
+                    status: sender.status(i, now),
+                    label: sender.label(i, now),
+                    bar_target: sender.bar_target(i, now),
+                    counts: sender.counts(i),
+                    open,
+                }
             })
             .collect();
         SyncStatus {

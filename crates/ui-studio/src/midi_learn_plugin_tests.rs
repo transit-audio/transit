@@ -408,3 +408,21 @@ fn learn_next_touched_ends_when_its_editor_closes_or_the_plug_in_changes() {
     t.frames(2);
     assert!(t.app.midi_learn.next.is_none(), "a different plug-in in the slot ends the wait");
 }
+
+/// ADR 0053 2.4: MIDI Learn writes Multiband Dynamics' crossovers through `mix.insert_param`, so a
+/// move past the one-octave spacing is refused, nothing is stored, and the refusal is the status line.
+#[test]
+fn a_mapped_move_past_the_multiband_crossover_spacing_is_refused_with_its_status_line() {
+    let mut t = T::new();
+    let tr = t.insert("multiband_dynamics", AutomationMode::Off);
+    t.map(tr, "a", "xover_low", 74);
+    // Negative control: a move within the spacing is applied (Low · Mid at most 1,250 Hz against 2.5 kHz).
+    t.knob(0, 0.0, 1);
+    assert_eq!(t.value(tr, "xover_low"), 30.0);
+    // Full up asks for 2 kHz: refused.
+    t.knob(0, 1.0, 2);
+    assert_eq!(t.value(tr, "xover_low"), 30.0, "nothing stored");
+    let line = t.app.status.to_string();
+    assert!(line.contains("Low · Mid must be at most 1250 Hz"), "{line}");
+    assert_eq!(t.value(tr, "xover_high"), 2500.0, "the other crossover is not moved");
+}

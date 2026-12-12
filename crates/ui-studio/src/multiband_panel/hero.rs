@@ -1,0 +1,327 @@
+//! The hero panel (README, Multiband Dynamics: "Hero, one panel"), at the token widths: the label
+//! row, the main column, then in signal order In, Low, a crossover gutter, Mid, a gutter, High and
+//! Out (the rest). Below the design width the three band columns shrink together; the others keep
+//! their widths.
+//!
+//! Top to bottom in the bands area: the frequency strip's place (an empty plot well and its label
+//! row; installment 2 draws the strip), the strip's gap, then the band columns: the header row, the
+//! meter group (the gain change meter beside the threshold meter, both empty wells with their
+//! scales), the ratio line's row (reserved, empty until installment 3) and the shared knob row.
+
+use super::{BANDS, Dev, MultibandLayout, WellRecord, knob_at, panel, power_button, section_label, solo_button};
+use crate::StudioApp;
+use crate::builtin_editor::EditorLayout;
+use crate::theme::TOKENS;
+use crate::tokens::{self, multiband as mb};
+use crate::widgets::{self, knob, r4};
+use egui::{Align2, Color32, Rect, Stroke, StrokeKind, Ui, pos2};
+
+/// A band column as last drawn.
+#[derive(Debug, Clone, Default)]
+pub struct BandRecord {
+    /// `Low`, `Mid`, `High`.
+    pub name: String,
+    pub column: [f32; 4],
+    pub header: [f32; 4],
+    pub name_rect: [f32; 4],
+    /// The range between the band's used crossovers as printed (`20–90 Hz`) and where it sits
+    /// (clipped before the solo button).
+    pub range: String,
+    pub range_rect: [f32; 4],
+    pub solo: [f32; 4],
+    pub power: [f32; 4],
+    /// The meter group, the gain change well and the threshold well, the threshold meter's clip
+    /// cell, and the ratio line's reserved row.
+    pub group: [f32; 4],
+    pub gain_change: [f32; 4],
+    pub threshold: [f32; 4],
+    pub clip: [f32; 4],
+    pub ratio_row: [f32; 4],
+    /// The scale labels as printed and where they sit: the gain change meter's, the threshold
+    /// meter's.
+    pub gc_labels: Vec<(String, [f32; 4])>,
+    pub tm_labels: Vec<(String, [f32; 4])>,
+}
+
+/// In or Out as last drawn: the header, the two wells, their clip cells and the scale labels.
+#[derive(Debug, Clone, Default)]
+pub struct IoRecord {
+    /// `IN`, `OUT`.
+    pub name: String,
+    pub header: [f32; 4],
+    pub wells: [[f32; 4]; 2],
+    pub clips: [[f32; 4]; 2],
+    pub labels: Vec<(String, [f32; 4])>,
+}
+
+/// The bands area's top below the label row: the strip's plot and label row, and its gap.
+pub const STRIP_H: f32 = tokens::frequency::strip::PLOT_HEIGHT + tokens::frequency::strip::LABEL_ROW;
+/// The knob row's top below a band column's top: the meter group, the ratio line and the gap.
+pub const KNOB_ROW: f32 = mb::METER_TOP + mb::GROUP_H + mb::RATIO_GAP + mb::RATIO_HEIGHT + mb::KNOB_ROW_GAP;
+
+/// The hero's height: its padding, the label row, the strip, the band columns down to the knob
+/// row, and an M knob's cell.
+pub fn height() -> f32 {
+    2.0 * tokens::layout::PANEL_PADDING[0] + mb::LABEL_ROW + mb::LABEL_ROW_GAP + STRIP_H + mb::STRIP_GAP + KNOB_ROW + knob::cell(knob::Size::M).y
+}
+
+/// The width of each band column inside an inner width `w`: the token's 226 while Out keeps its
+/// width at the design width (68 inside the window's 1 px frame edge, which the token's 70 counts),
+/// less below it, the three shrinking together.
+pub fn band_width(w: f32) -> f32 {
+    let out = mb::OUT - crate::device_window::edge().x;
+    let fixed = mb::MAIN + mb::MAIN_GAP + mb::IO + 2.0 * mb::CROSSOVER + out;
+    ((w - fixed) / 3.0).min(mb::BAND)
+}
+
+/// A dB value as a scale label: `0`, `+12`, `−12` (the minus sign U+2212).
+pub fn scale_text(db: f32) -> String {
+    if db > 0.0 {
+        format!("+{db:.0}")
+    } else if db < 0.0 {
+        format!("\u{2212}{:.0}", -db)
+    } else {
+        "0".to_string()
+    }
+}
+
+/// A frequency as a band edge prints it: the number and its unit (`90`, `Hz`; `2.5`, `kHz`): whole
+/// hertz below 1 kHz, kilohertz with at most two decimals below 10 kHz and one from there, trailing
+/// zeros dropped (`1.25 kHz`, `12.5 kHz`, `20 kHz`).
+pub fn hz_parts(f: f32) -> (String, &'static str) {
+    if f.round() >= 1000.0 {
+        let k = f / 1000.0;
+        let s = if k >= 9.995 { format!("{k:.1}") } else { format!("{k:.2}") };
+        (s.trim_end_matches('0').trim_end_matches('.').to_string(), "kHz")
+    } else {
+        (format!("{f:.0}"), "Hz")
+    }
+}
+
+/// A band's range between its edges: one unit when both share it (`20–90 Hz`, `2.5–20 kHz`), else
+/// each with its own (`90 Hz–2.5 kHz`).
+pub fn range_text(lo: f32, hi: f32) -> String {
+    let ((a, ua), (b, ub)) = (hz_parts(lo), hz_parts(hi));
+    if ua == ub { format!("{a}\u{2013}{b} {ub}") } else { format!("{a} {ua}\u{2013}{b} {ub}") }
+}
+
+/// Each band's edges from the used crossovers (ADR 0053 2.4, `used_crossovers`): 20 Hz, the used
+/// Low · Mid, the used Mid · High, 20 kHz.
+pub fn band_edges(app: &StudioApp, dev: Dev) -> [(f32, f32); 3] {
+    let rate = app.engine.session().sample_rate.as_f64() as f32;
+    let (f1, f2) = transit_dsp::plugins::multiband::used_crossovers(dev.value(app, "xover_low"), dev.value(app, "xover_high"), rate);
+    let (lo, hi) = (tokens::frequency::axis::MIN_HZ, tokens::frequency::axis::MAX_HZ);
+    [(lo, f1), (f1, f2), (f2, hi)]
+}
+
+/// An empty meter well: `surface.inset`, 1 px `line.inset`, radius 1.5. Recorded with no fills.
+fn well(ui: &Ui, name: &str, r: Rect, out: &mut MultibandLayout) -> [f32; 4] {
+    let t = &TOKENS;
+    ui.painter().rect(r, mb::TM_RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);
+    out.wells.push(WellRecord { name: name.to_string(), rect: r4(r), fills: 0 });
+    r4(r)
+}
+
+/// A clip cell at rest (`line`, radius 1).
+fn clip_cell(ui: &Ui, r: Rect) -> [f32; 4] {
+    ui.painter().rect_filled(r, 1.0, TOKENS.line);
+    r4(r)
+}
+
+/// A scale label (`readout.axis`; `0` in `text`) with `align` at `at`; returns it and its rect.
+fn scale_label(ui: &Ui, db: f32, align: Align2, at: egui::Pos2) -> (String, [f32; 4]) {
+    let t = &TOKENS;
+    let text = scale_text(db);
+    let ink = if db == 0.0 { t.text } else { t.text_faint };
+    let r = widgets::role_text(ui.painter(), &tokens::READOUT_AXIS, &text, ink, align, at);
+    (text, r4(r))
+}
+
+/// The y of `db` on the threshold meter's scale (−60 at the well's bottom, 0 at its top).
+fn tm_y(well: Rect, db: f32) -> f32 {
+    let [lo, hi] = mb::TM_RANGE_DB;
+    well.max.y - (db - lo) / (hi - lo) * well.height()
+}
+
+/// The y of `db` on the gain change meter's scale (±24 about the center).
+fn gc_y(well: Rect, db: f32) -> f32 {
+    well.center().y - db / mb::GC_RANGE_DB * well.height() / 2.0
+}
+
+/// A 1 px line across `x0..x1` at `y`, on a whole pixel.
+fn hline(ui: &Ui, x0: f32, x1: f32, y: f32, color: Color32) {
+    let y = ui.painter().round_to_pixel_center(y);
+    ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, color));
+}
+
+/// One band column at `col` (`band_top` is its header's top, `knob_top` the shared knob row's).
+#[allow(clippy::too_many_arguments)]
+fn band(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    (id, name): (&str, &str),
+    edges: (f32, f32),
+    col: Rect,
+    knob_top: f32,
+    lay: &mut EditorLayout,
+    out: &mut MultibandLayout,
+) {
+    let t = &TOKENS;
+    let mut rec = BandRecord { name: name.to_string(), column: r4(col), ..Default::default() };
+    // The header: name, range, then solo and power right-aligned.
+    let header = Rect::from_min_size(col.min, egui::vec2(col.width(), mb::HEADER));
+    rec.header = r4(header);
+    let cy = header.center().y;
+    let nr = section_label(ui, pos2(col.min.x, cy), Align2::LEFT_CENTER, name);
+    rec.name_rect = r4(nr);
+    let power = Rect::from_min_size(pos2(col.max.x - mb::POWER, cy - mb::POWER / 2.0), egui::vec2(mb::POWER, mb::POWER));
+    let solo = Rect::from_min_size(pos2(power.min.x - mb::HEADER_GAP - mb::SOLO, cy - mb::SOLO / 2.0), egui::vec2(mb::SOLO, mb::SOLO));
+    rec.range = range_text(edges.0, edges.1);
+    let rx = nr.max.x + mb::HEADER_GAP;
+    let room = Rect::from_x_y_ranges(rx..=solo.min.x - mb::HEADER_GAP, header.y_range());
+    let clip = ui.painter().with_clip_rect(room.intersect(ui.painter().clip_rect()));
+    let rr = widgets::role_text(&clip, &tokens::READOUT_DISPLAY, &rec.range, t.text_faint, Align2::LEFT_CENTER, pos2(rx, cy));
+    rec.range_rect = r4(rr);
+    solo_button(app, ui, dev, &format!("{id}_solo"), solo, lay, out);
+    power_button(app, ui, dev, &format!("{id}_on"), power, lay, out);
+    (rec.solo, rec.power) = (r4(solo), r4(power));
+    // The meter group, centered in the column.
+    let gx = col.center().x - mb::GROUP_W / 2.0;
+    let gy = col.min.y + mb::METER_TOP;
+    rec.group = [gx, gy, gx + mb::GROUP_W, gy + mb::GROUP_H];
+    let (wt, wb) = (gy + mb::WELL_TOP, gy + mb::WELL_TOP + mb::METER_HEIGHT);
+    // The gain change meter: the well, the grid at ±12, the center line, the labels.
+    let gcx = gx + mb::GC_READOUT_COLUMN + mb::GC_LABEL_COLUMN;
+    let gc = Rect::from_min_max(pos2(gcx, wt), pos2(gcx + mb::GC_WIDTH, wb));
+    rec.gain_change = well(ui, &format!("{id}.gain_change"), gc, out);
+    for db in mb::GC_GRID_DB {
+        hline(ui, gc.min.x + 1.0, gc.max.x - 1.0, gc_y(gc, db), t.line_inset);
+    }
+    let ov = mb::GC_CENTER_OVERHANG;
+    hline(ui, gc.min.x - ov, gc.max.x + ov, gc.center().y, t.line_strong);
+    for db in mb::GC_LABELS {
+        rec.gc_labels.push(scale_label(ui, db, Align2::RIGHT_CENTER, pos2(gc.min.x - mb::GC_LABEL_GAP, gc_y(gc, db))));
+    }
+    // The threshold meter: the well, its grid, the clip cell, the scale.
+    let tx = gx + mb::GC_READOUT_COLUMN + mb::GC_LABEL_COLUMN + mb::GC_WIDTH + mb::GC_CENTER_OVERHANG + mb::GC_GAP_TO_THRESHOLD;
+    let wx = tx + mb::TM_VALUE_COLUMN + mb::TM_VALUE_GAP;
+    let tm = Rect::from_min_max(pos2(wx, wt), pos2(wx + mb::TM_WIDTH, wb));
+    rec.threshold = well(ui, &format!("{id}.threshold"), tm, out);
+    for db in mb::TM_GRID {
+        hline(ui, tm.min.x + 1.0, tm.max.x - 1.0, tm_y(tm, db), t.line_inset);
+    }
+    let ct = gy + mb::CLIP_TOP;
+    rec.clip = clip_cell(ui, Rect::from_min_max(pos2(tm.min.x, ct), pos2(tm.max.x, ct + mb::TM_CLIP_CELL)));
+    let sx = tm.max.x + mb::TM_SCALE_GAP;
+    for db in mb::TM_LABELS {
+        rec.tm_labels.push(scale_label(ui, db, Align2::LEFT_CENTER, pos2(sx, tm_y(tm, db))));
+    }
+    // The ratio line's row: reserved until installment 3 draws it.
+    let ry = gy + mb::GROUP_H + mb::RATIO_GAP;
+    rec.ratio_row = [col.min.x, ry, col.max.x, ry + mb::RATIO_HEIGHT];
+    // The band's Gain on the knob row.
+    knob_at(app, ui, dev, &format!("{id}_gain"), "Gain", knob::Size::M, col.center().x, knob_top, lay, out);
+    out.bands.push(rec);
+}
+
+/// In (`left` true) or Out at `col`: the header, the stereo pair of wells with their clip cells and
+/// the scale on the outside, and the Input or Output knob on the knob row.
+#[allow(clippy::too_many_arguments)]
+fn io(app: &mut StudioApp, ui: &mut Ui, dev: Dev, left: bool, col: Rect, knob_top: f32, lay: &mut EditorLayout, out: &mut MultibandLayout) {
+    let (name, param, label) = if left { ("In", "input", "Input") } else { ("Out", "output", "Output") };
+    let mut rec = IoRecord { name: name.to_uppercase(), ..Default::default() };
+    let header = Rect::from_min_size(col.min, egui::vec2(col.width(), mb::HEADER));
+    rec.header = r4(section_label(ui, header.center(), Align2::CENTER_CENTER, name));
+    let pair = 2.0 * mb::IO_WIDTH + mb::IO_GAP;
+    let bx = col.center().x - (pair + mb::IO_LABEL_COLUMN) / 2.0;
+    let px = if left { bx + mb::IO_LABEL_COLUMN } else { bx };
+    let gy = col.min.y + mb::METER_TOP;
+    let (wt, wb) = (gy + mb::IO_TOP, gy + mb::IO_TOP + mb::METER_HEIGHT);
+    for c in 0..2 {
+        let x = px + c as f32 * (mb::IO_WIDTH + mb::IO_GAP);
+        let w = Rect::from_min_max(pos2(x, wt), pos2(x + mb::IO_WIDTH, wb));
+        rec.wells[c] = well(ui, &format!("{}.{c}", name.to_lowercase()), w, out);
+        let ct = gy + mb::CLIP_TOP;
+        rec.clips[c] = clip_cell(ui, Rect::from_min_max(pos2(x, ct), pos2(x + mb::IO_WIDTH, ct + mb::TM_CLIP_CELL)));
+    }
+    let probe = Rect::from_min_max(pos2(px, wt), pos2(px + pair, wb));
+    for db in mb::TM_LABELS {
+        let (align, x) = if left { (Align2::RIGHT_CENTER, px - mb::IO_GAP) } else { (Align2::LEFT_CENTER, px + pair + mb::IO_GAP) };
+        rec.labels.push(scale_label(ui, db, align, pos2(x, tm_y(probe, db))));
+    }
+    knob_at(app, ui, dev, param, label, knob::Size::M, col.center().x, knob_top, lay, out);
+    out.io.push(rec);
+}
+
+/// Draws the hero panel into `rect`.
+pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MultibandLayout) {
+    let t = &TOKENS;
+    let inner = panel(ui, rect);
+    out.hero = r4(rect);
+    let x0 = inner.min.x;
+    let label_cy = inner.min.y + mb::LABEL_ROW / 2.0;
+    let body_top = inner.min.y + mb::LABEL_ROW + mb::LABEL_ROW_GAP;
+    // The columns.
+    let bw = band_width(inner.width());
+    let main = Rect::from_x_y_ranges(x0..=x0 + mb::MAIN, body_top..=inner.max.y);
+    let in_x = main.max.x + mb::MAIN_GAP;
+    let mut x = in_x;
+    let mut next = |w: f32| {
+        let r = Rect::from_x_y_ranges(x..=x + w, body_top..=inner.max.y);
+        x += w;
+        r
+    };
+    let in_col = next(mb::IO);
+    let bands = [next(bw), next(mb::CROSSOVER), next(bw), next(mb::CROSSOVER), next(bw)];
+    let out_col = Rect::from_x_y_ranges(x..=inner.max.x, body_top..=inner.max.y);
+    for (name, r) in [
+        ("main", main),
+        ("in", in_col),
+        ("low", bands[0]),
+        ("gutter.0", bands[1]),
+        ("mid", bands[2]),
+        ("gutter.1", bands[3]),
+        ("high", bands[4]),
+        ("out", out_col),
+    ] {
+        out.columns.push((name.to_string(), r4(r)));
+    }
+    // The label row.
+    let ml = section_label(ui, pos2(x0, label_cy), Align2::LEFT_CENTER, "Main");
+    out.labels.push(("MAIN".to_string(), r4(ml)));
+    let bl = section_label(ui, pos2(in_x, label_cy), Align2::LEFT_CENTER, "Bands");
+    out.labels.push(("BANDS".to_string(), r4(bl)));
+    // The frequency strip's place: its plot as an empty well, its label row empty.
+    let strip = Rect::from_x_y_ranges(bands[0].min.x..=bands[4].max.x, body_top..=body_top + tokens::frequency::strip::PLOT_HEIGHT);
+    ui.painter().rect(strip, tokens::frequency::strip::RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);
+    out.strip = r4(strip);
+    out.strip_labels = [strip.min.x, strip.max.y, strip.max.x, strip.max.y + tokens::frequency::strip::LABEL_ROW];
+    // The band columns start under the strip; In and Out level with them.
+    let band_top = body_top + STRIP_H + mb::STRIP_GAP;
+    let knob_top = band_top + KNOB_ROW;
+    let below = |r: Rect| Rect::from_x_y_ranges(r.x_range(), band_top..=inner.max.y);
+    // The main column: Depth (L) and Time (M) bottom-aligned on the first row, Downward and Upward
+    // on the knob row.
+    let slot = |i: f32| x0 + i * (mb::MAIN_SLOT + mb::MAIN_SLOT_GAP) + mb::MAIN_SLOT / 2.0;
+    let row1 = body_top + mb::MAIN_FIRST_ROW_TOP;
+    let (l, m) = (knob::cell(knob::Size::L).y, knob::cell(knob::Size::M).y);
+    knob_at(app, ui, dev, "depth", "Depth", knob::Size::L, slot(0.0), row1, lay, out);
+    knob_at(app, ui, dev, "time", "Time", knob::Size::M, slot(1.0), row1 + l - m, lay, out);
+    knob_at(app, ui, dev, "downward", "Downward", knob::Size::M, slot(0.0), knob_top, lay, out);
+    knob_at(app, ui, dev, "upward", "Upward", knob::Size::M, slot(1.0), knob_top, lay, out);
+    io(app, ui, dev, true, below(in_col), knob_top, lay, out);
+    let edges = band_edges(app, dev);
+    for (i, b) in BANDS.iter().enumerate() {
+        band(app, ui, dev, *b, edges[i], below(bands[2 * i]), knob_top, lay, out);
+    }
+    io(app, ui, dev, false, below(out_col), knob_top, lay, out);
+    // The gutters' dividers: from the band headers' top to 4 above the panel's inner bottom.
+    for g in [bands[1], bands[3]] {
+        let dx = ui.painter().round_to_pixel_center(g.center().x);
+        let (y0, y1) = (band_top, inner.max.y - mb::DIVIDER_BOTTOM_INSET);
+        ui.painter().line_segment([pos2(dx, y0), pos2(dx, y1)], Stroke::new(1.0, t.line));
+        out.dividers.push([dx - 0.5, y0, dx + 0.5, y1]);
+    }
+    lay.level = out.title.readout.clone();
+}

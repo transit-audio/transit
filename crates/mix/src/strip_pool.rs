@@ -64,6 +64,8 @@ pub(crate) const PENDING_NOTES_OFF: u8 = 4;
 pub(crate) const PENDING_TRANSPORT: u8 = 8;
 /// Pending while away: [`MixEngine::revoke_source`].
 pub(crate) const PENDING_REVOKE: u8 = 16;
+/// Pending while away: [`MixEngine::clear_continuation`] (a recording latch).
+pub(crate) const PENDING_CONTINUATION: u8 = 32;
 
 /// What one strip render reads, and the strip itself while it is away.
 struct Job {
@@ -1189,6 +1191,11 @@ fn apply_pending(st: &mut Strip, flags: u8, events: &EngineEvents) {
             }
         }
         st.chase = true;
+        st.own.clear();
+        st.cont.clear();
+    }
+    if flags & PENDING_CONTINUATION != 0 {
+        crate::continuation::clear_latched(st);
     }
     if flags & PENDING_RESET != 0 {
         reset_render_state(st);

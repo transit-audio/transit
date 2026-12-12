@@ -20,6 +20,7 @@ pub(crate) mod follow;
 pub(crate) mod follow_rows;
 pub(crate) mod rows;
 pub(crate) mod source_input;
+pub(crate) mod wait_chip;
 
 use crate::StudioApp;
 use serde_json::{Value, json};
@@ -140,6 +141,8 @@ pub(crate) struct State {
     pub(crate) follow: follow::Tracker,
     /// What EXT drew this frame (none in state `none`): its rect, look and hover pane.
     pub(crate) ext_drawn: Option<ext::ExtDrawn>,
+    /// What the waiting chip drew this frame (none while no output waits).
+    pub(crate) wait_drawn: Option<wait_chip::WaitDrawn>,
     /// Tests: the runtime facts instead of the Player's.
     #[cfg(test)]
     pub(crate) world: Option<World>,
@@ -193,6 +196,8 @@ pub(crate) struct OutputView {
     pub fault: Option<(u64, u64)>,
     pub last_resync: Option<LastResync>,
     pub caption: Option<Caption>,
+    /// While the output waits for a bar line: the first sample inside that line, from the status.
+    pub bar_target: Option<transit_time::Samples>,
     /// The first Resync check from 3 to 9 that fails, `None` when Resync is ready.
     pub resync_block: Option<String>,
     pub effective: EffectiveOutput,
@@ -386,6 +391,7 @@ impl StudioApp {
                     fault,
                     last_resync: record.and_then(|r| r.last_resync),
                     caption: caption.flatten(),
+                    bar_target: hosted_status.and_then(|h| h.bar_target),
                     resync_block,
                     effective: if served { switches } else { EffectiveOutput::OFF },
                     entry,
@@ -550,6 +556,8 @@ mod app_follow_ingress_tests;
 mod app_follow_tests;
 #[cfg(test)]
 mod app_idle_tempo_tests;
+#[cfg(test)]
+mod app_record_sweep_tests;
 #[cfg(test)]
 mod app_sync_tests;
 #[cfg(test)]

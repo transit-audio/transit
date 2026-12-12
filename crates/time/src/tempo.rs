@@ -272,6 +272,53 @@ impl TempoMap {
         to_samples(self.samples_to_ticks_f(s, sr))
     }
 
+    /// Fractional samples → fractional ticks (ADR 0066 rule 1.2). The segment starts are summed in
+    /// the order the engine's retime segment table sums them, and a position exactly on a segment
+    /// start belongs to that segment, so for a whole sample this is bit for bit the table's lookup.
+    /// A linear scan of the tempo events: no allocation (it runs on the audio thread at a re-anchor).
+    pub fn samples_f_to_ticks_f(&self, s: f64, sr: SampleRate) -> f64 {
+        let first = self.tempos.first().map_or(120.0, |e| e.bpm);
+        let (mut acc, mut seg_tick, mut spt) = (0.0, 0i64, Self::samples_per_tick(first, sr));
+        for e in self.tempos.iter().skip(1) {
+            let start = acc + (e.tick - seg_tick) as f64 * spt;
+            if start > s {
+                break;
+            }
+            acc = start;
+            seg_tick = e.tick;
+            spt = Self::samples_per_tick(e.bpm, sr);
+        }
+        seg_tick as f64 + (s - acc) / spt
+    }
+
+    /// Fractional ticks → fractional samples (ADR 0066 rule 1.2), the inverse of
+    /// [`Self::samples_f_to_ticks_f`] with the same summation: a tick exactly on a tempo event
+    /// belongs to the segment before it, as in the retime segment table. No allocation.
+    pub fn ticks_f_to_samples_f(&self, tick: f64, sr: SampleRate) -> f64 {
+        let first = self.tempos.first().map_or(120.0, |e| e.bpm);
+        let (mut acc, mut seg_tick, mut spt) = (0.0, 0i64, Self::samples_per_tick(first, sr));
+        for e in self.tempos.iter().skip(1) {
+            if e.tick as f64 >= tick {
+                break;
+            }
+            acc += (e.tick - seg_tick) as f64 * spt;
+            seg_tick = e.tick;
+            spt = Self::samples_per_tick(e.bpm, sr);
+        }
+        acc + (tick - seg_tick as f64) * spt
+    }
+
+    /// Whether `self` and `other` hold the same tempo events up to and including the segment that
+    /// contains `tick` (and no other event at or before it), so positions up to `tick` convert
+    /// identically under both (ADR 0066 rule 1.5). Allocation-free.
+    pub fn same_tempo_through(&self, other: &TempoMap, tick: f64) -> bool {
+        // The segment holding `tick` starts at the last event at or before it, or at the first event
+        // for a position before it (the pre-count zone: one linear segment through tick 0).
+        let upto = |m: &TempoMap| m.tempos.partition_point(|e| e.tick as f64 <= tick).max(1);
+        let (a, b) = (upto(self), upto(other));
+        a == b && self.tempos.get(..a) == other.tempos.get(..b)
+    }
+
     /// Tick of the first beat of `bar` (1-based; bars before 1 extend the first meter backwards).
     pub fn bar_start_tick(&self, bar: i64) -> i64 {
         let mut cur_bar = 1i64;
@@ -426,6 +473,25 @@ mod tests {
         assert!(m.set_meter(0, 0, 4).is_err());
         assert!(m.set_meter(0, 4, 3).is_err());
         assert!(!m.remove_tempo(0));
+    }
+
+    #[test]
+    fn same_tempo_through_compares_only_the_events_up_to_the_position() {
+        let mut a = TempoMap::default();
+        a.set_tempo(TICKS_PER_QUARTER * 8, 90.0).unwrap();
+        let mut b = a.clone();
+        b.set_tempo(TICKS_PER_QUARTER * 16, 60.0).unwrap();
+        assert!(a.same_tempo_through(&b, (TICKS_PER_QUARTER * 12) as f64), "an edit after the position");
+        assert!(!a.same_tempo_through(&b, (TICKS_PER_QUARTER * 16) as f64), "an event exactly at the position");
+        b.set_tempo(0, 100.0).unwrap();
+        assert!(!a.same_tempo_through(&b, 10.0), "an edit before the position");
+        assert!(!a.same_tempo_through(&b, -2_000.0), "a position in the pre-count zone is in the first segment");
+        // The fractional conversions are inverse up to rounding, and linear through tick 0.
+        let sr = SampleRate::HZ_48000;
+        for s in [-48_000.5, 0.0, 12_345.25, 400_000.75] {
+            let back = b.ticks_f_to_samples_f(b.samples_f_to_ticks_f(s, sr), sr);
+            assert!((back - s).abs() < 1e-6, "{s} -> {back}");
+        }
     }
 
     #[test]

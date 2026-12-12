@@ -1,0 +1,142 @@
+//! The shared log frequency axis (`frequencyAxis` in tokens.json) and the frequency strip
+//! (`frequencyStrip`): one axis definition for every frequency display (the Multiband Dynamics
+//! strip first, #448; the Parametric EQ's display well, #233), and the strip's well, handles,
+//! value tags, spacing stop and stored-value outline (README, Components > Frequency strip). The
+//! strip itself lands with Multiband Dynamics' second panel installment; the numbers land with the
+//! first, so the drift test holds the file and this mirror in step from the start. Checked both
+//! ways by the drift test.
+
+/// The axis (`frequencyAxis`): 20 Hz to 20 kHz, three decades.
+pub mod axis {
+    pub const MIN_HZ: f32 = 20.0;
+    pub const MAX_HZ: f32 = 20_000.0;
+    /// The grid lines, in Hz.
+    pub const LINES: [f32; 10] = [20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0, 20_000.0];
+    /// The labels under the plot: each line's frequency and its text.
+    pub const LABELS: [(f32, &str); 10] = [
+        (20.0, "20"),
+        (50.0, "50"),
+        (100.0, "100"),
+        (200.0, "200"),
+        (500.0, "500"),
+        (1000.0, "1k"),
+        (2000.0, "2k"),
+        (5000.0, "5k"),
+        (10_000.0, "10k"),
+        (20_000.0, "20k"),
+    ];
+    pub const NOTE: &str = "one log frequency axis for every frequency display (the frequency strip, the Parametric EQ's display well): x = left + 1 + log10(f / 20) / 3 * (width - 2) inside the plot's 1 px edge";
+    pub const GRID: &str = "grid";
+    pub const LABEL_FONT: &str = "readout.axis";
+    pub const ALIGN_FIRST: &str = "left";
+    pub const ALIGN_LAST: &str = "right";
+    pub const ALIGN_OTHERS: &str = "center";
+
+    /// Every number, by its path in `frequencyAxis`.
+    pub const METRICS: &[(&str, f32)] = &[
+        ("minHz", MIN_HZ),
+        ("maxHz", MAX_HZ),
+        ("lines/0", LINES[0]),
+        ("lines/1", LINES[1]),
+        ("lines/2", LINES[2]),
+        ("lines/3", LINES[3]),
+        ("lines/4", LINES[4]),
+        ("lines/5", LINES[5]),
+        ("lines/6", LINES[6]),
+        ("lines/7", LINES[7]),
+        ("lines/8", LINES[8]),
+        ("lines/9", LINES[9]),
+        ("labels/0/0", LABELS[0].0),
+        ("labels/1/0", LABELS[1].0),
+        ("labels/2/0", LABELS[2].0),
+        ("labels/3/0", LABELS[3].0),
+        ("labels/4/0", LABELS[4].0),
+        ("labels/5/0", LABELS[5].0),
+        ("labels/6/0", LABELS[6].0),
+        ("labels/7/0", LABELS[7].0),
+        ("labels/8/0", LABELS[8].0),
+        ("labels/9/0", LABELS[9].0),
+    ];
+
+    /// Every string, by its path in `frequencyAxis`.
+    pub const STRINGS: &[(&str, &str)] = &[
+        ("note", NOTE),
+        ("grid", GRID),
+        ("labels/0/1", LABELS[0].1),
+        ("labels/1/1", LABELS[1].1),
+        ("labels/2/1", LABELS[2].1),
+        ("labels/3/1", LABELS[3].1),
+        ("labels/4/1", LABELS[4].1),
+        ("labels/5/1", LABELS[5].1),
+        ("labels/6/1", LABELS[6].1),
+        ("labels/7/1", LABELS[7].1),
+        ("labels/8/1", LABELS[8].1),
+        ("labels/9/1", LABELS[9].1),
+        ("labelFont", LABEL_FONT),
+        ("labelAlign/first", ALIGN_FIRST),
+        ("labelAlign/last", ALIGN_LAST),
+        ("labelAlign/others", ALIGN_OTHERS),
+    ];
+}
+
+/// The strip (`frequencyStrip`): its plot and label row, the response lines, the handles, the
+/// value tags, the spacing stop and the stored-value outline.
+pub mod strip {
+    /// The plot's height and the label row under it, the labels' baselines below the plot.
+    pub const PLOT_HEIGHT: f32 = 44.0;
+    pub const LABEL_ROW: f32 = 16.0;
+    pub const LABEL_BASELINE: f32 = 12.0;
+    pub const RADIUS: f32 = 6.0;
+    pub const WELL: &str = "surface.inset";
+    pub const WELL_LINE: &str = "line.inset";
+
+    /// Every number, by its path in `frequencyStrip`.
+    pub const METRICS: &[(&str, f32)] = &[
+        ("plotHeight", PLOT_HEIGHT),
+        ("labelRow", LABEL_ROW),
+        ("labelBaseline", LABEL_BASELINE),
+        ("radius", RADIUS),
+        ("response/stroke", 1.25),
+        ("response/rangeDb/0", -30.0),
+        ("response/rangeDb/1", 0.0),
+        ("response/inset", 6.0),
+        ("handle/width", 2.0),
+        ("handle/hoverWidth", 3.0),
+        ("handle/tab/0", 6.0),
+        ("handle/tab/1", 10.0),
+        ("handle/tabRadius", 1.0),
+        ("handle/hit", 8.0),
+        ("handle/fine", 0.1),
+        ("handle/keyStepOctaves", 0.083333),
+        ("handle/keyStepFineOctaves", 0.0104167),
+        ("tag/height", 14.0),
+        ("tag/top", 3.0),
+        ("tag/radius", 3.0),
+        ("tag/paddingX", 3.0),
+        ("tag/gap", 6.0),
+        ("tag/edgeMargin", 2.0),
+        ("tag/neighborMargin", 3.0),
+        ("stop/width", 1.0),
+        ("stop/dash/0", 3.0),
+        ("stop/dash/1", 3.0),
+        ("stop/fromBottom", 17.0),
+        ("stop/tick", 6.0),
+        ("stop/labelGap", 6.0),
+        ("storedGhost/width", 1.0),
+        ("storedGhost/box", 3.0),
+    ];
+
+    /// Every string, by its path in `frequencyStrip` (color names and type roles).
+    pub const STRINGS: &[(&str, &str)] = &[
+        ("well", WELL),
+        ("wellLine", WELL_LINE),
+        ("response/color", "text.faint"),
+        ("handle/color", "signal"),
+        ("tag/font", "value"),
+        ("tag/fill", "surface.inset"),
+        ("stop/color", "text.faint"),
+        ("stop/labelFont", "readout.axis"),
+        ("stop/knockout", "surface.inset"),
+        ("storedGhost/color", "text.faint"),
+    ];
+}

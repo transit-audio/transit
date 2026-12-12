@@ -59,6 +59,9 @@ pub(in crate::player) struct External {
     held: Vec<Held>,
     /// The plan the previous block played: another one means an edit was adopted.
     plan: Option<PlanGeneration>,
+    /// Samples played since this path was made: the clock of the clip events' ownership window
+    /// (ADR 0066 section 3).
+    played: u64,
 }
 
 /// One track's clip notes on its external destination: the note-ons sent and not yet ended, per
@@ -125,7 +128,7 @@ impl Block {
 
 impl External {
     pub(in crate::player) fn new(out: Producer) -> Self {
-        Self { out, was_playing: false, next: None, anchor: None, held: Vec::with_capacity(MAX_DESTINATIONS), plan: None }
+        Self { out, was_playing: false, next: None, anchor: None, held: Vec::with_capacity(MAX_DESTINATIONS), plan: None, played: 0 }
     }
 
     /// At callback entry: the host time now and the output frame about to be filled.
@@ -167,7 +170,23 @@ impl External {
         });
     }
 
+    /// Inside an adoption that re-anchored the transport (ADR 0066 rule 1.1): the next block starts
+    /// at `at` and continues the clips, so it is no jump (nothing is released or chased there).
+    pub(in crate::player) fn continue_at(&mut self, at: Samples) {
+        if self.was_playing {
+            self.next = Some(at);
+        }
+    }
+
+    /// [`Self::block_owned`] with no ownership of clip events (the tracks' events as before ADR 0066).
+    #[cfg(test)]
     pub(in crate::player) fn block(&mut self, session: &Session, block: Block) {
+        self.block_owned(session, &mut transit_mix::ExternalOwnership::none(), block);
+    }
+
+    /// The block's clip events of every external MIDI track, each through its ownership `own` of
+    /// its clip events (ADR 0066 section 3).
+    pub(in crate::player) fn block_owned(&mut self, session: &Session, own: &mut transit_mix::ExternalOwnership<'_>, block: Block) {
         let at_from = |host_ns: Option<u64>, offset: usize| {
             host_ns.map_or(0, |host| {
                 let delta = offset as f64 * block.ns_per_frame;
@@ -182,6 +201,7 @@ impl External {
             }
             // Stop ends every playback note at the output thread.
             self.held.clear();
+            own.clear();
             self.was_playing = false;
             self.next = None;
             return;
@@ -192,9 +212,12 @@ impl External {
             self.out.push(OutEvent { kind: Kind::Release, at_ns: at(0), delay_ns: block.delay_ns, ..OutEvent::default() });
             // The release ends what playback holds; the chase below starts what sounds on.
             self.held.clear();
+            own.clear();
         } else if edited && self.was_playing {
-            self.release_edited(session, &block);
+            self.release_edited(session, own, &block);
         }
+        let frame = self.played;
+        self.played = self.played.saturating_add(block.frames as u64);
         let chase = jump || !self.was_playing;
         let any_solo = session.tracks.iter().any(|t| t.mixer.solo);
         for track in &session.tracks {
@@ -205,7 +228,33 @@ impl External {
             let silent = track.mixer.mute || (any_solo && !track.mixer.solo && !track.mixer.solo_safe);
             let (out, held) = (&mut self.out, &mut self.held);
             let mut slot = held.iter().position(|h| h.track == track.id.0);
-            transit_mix::external_midi_events(session, track, block.position, block.frames, chase, |event| {
+            let mut none = transit_mix::MidiOwnership::default();
+            let owned = own.of(track.id).unwrap_or(&mut none);
+            // A recording latch moved a samples-timebase track's clip events back to their stored
+            // place (ADR 0066 sections 5 and 7): what the track holds ends now and what sounds there
+            // is chased, as at a jump, for this track alone.
+            let jumped = owned.take_jumped();
+            // A latch on a track whose cursors were in force: only the notes it no longer sounds end
+            // (their offs were owed and the walk without cursors will not send them); the rest,
+            // a held pad included, keep sounding.
+            if owned.take_latched()
+                && !jumped
+                && let Some(h) = slot.and_then(|i| held.get_mut(i))
+            {
+                release_unsounded(out, h, session, track, owned, &block);
+            }
+            if jumped && let Some(h) = slot.and_then(|i| held.get_mut(i)) {
+                for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
+                    for (key, open) in (0u8..).zip(keys.iter_mut()) {
+                        while *open > 0 {
+                            *open -= 1;
+                            let bytes = [0x80 | channel, key, 64];
+                            out.push(OutEvent { kind: Kind::Message, track: track.id.0, at_ns: at_from(host, 0), bytes, len: 3, delay_ns: 0 });
+                        }
+                    }
+                }
+            }
+            transit_mix::external_midi_events_owned(session, track, owned, block.position, block.frames, frame, chase || jumped, |event| {
                 // A muted track still ends its notes.
                 if silent && !transit_midi_io::is_release(event.message()) {
                     return;
@@ -258,7 +307,7 @@ impl External {
     /// sound across the block start ends now, at offset 0, before the block's own events (#556).
     /// A track that went away, went inactive, went internal or changed its port or channel was
     /// released by the output thread itself; its notes are forgotten here.
-    fn release_edited(&mut self, session: &Session, block: &Block) {
+    fn release_edited(&mut self, session: &Session, own: &mut transit_mix::ExternalOwnership<'_>, block: &Block) {
         let mut i = 0;
         while let Some(h) = self.held.get_mut(i) {
             let track = session
@@ -270,23 +319,32 @@ impl External {
                 self.held.swap_remove(i);
                 continue;
             };
-            let mut alive = [[0u8; 128]; 16];
-            transit_mix::external_notes_across(session, track, block.position, |channel, key| {
-                if let Some(n) = alive.get_mut(usize::from(channel & 0x0F)).and_then(|c| c.get_mut(usize::from(key & 0x7F))) {
-                    *n = n.saturating_add(1);
-                }
-            });
-            let at_ns = block.host_for(track.external_instrument().is_some()).unwrap_or(0);
-            for (channel, (open, alive)) in (0u8..).zip(h.open.iter_mut().zip(alive.iter())) {
-                for (key, (open, alive)) in (0u8..).zip(open.iter_mut().zip(alive.iter())) {
-                    while *open > *alive {
-                        *open -= 1;
-                        let bytes = [0x80 | channel, key, 64];
-                        self.out.push(OutEvent { kind: Kind::Message, track: h.track, at_ns, bytes, len: 3, delay_ns: 0 });
-                    }
-                }
-            }
+            let none = transit_mix::MidiOwnership::default();
+            let owned = own.of(track.id).map_or(&none, |o| &*o);
+            release_unsounded(&mut self.out, h, session, track, owned, block);
             i += 1;
+        }
+    }
+}
+
+/// Each note `h` holds of `track` beyond what the track still sounds across the block start (its
+/// clips' notes, and those whose off `owned` still owes) ends now, at offset 0 (#556; ADR 0066
+/// section 5 at a recording latch).
+fn release_unsounded(out: &mut Producer, h: &mut Held, session: &Session, track: &Track, owned: &transit_mix::MidiOwnership, block: &Block) {
+    let mut alive = [[0u8; 128]; 16];
+    transit_mix::external_notes_across_owned(session, track, owned, block.position, |channel, key| {
+        if let Some(n) = alive.get_mut(usize::from(channel & 0x0F)).and_then(|c| c.get_mut(usize::from(key & 0x7F))) {
+            *n = n.saturating_add(1);
+        }
+    });
+    let at_ns = block.host_for(track.external_instrument().is_some()).unwrap_or(0);
+    for (channel, (open, alive)) in (0u8..).zip(h.open.iter_mut().zip(alive.iter())) {
+        for (key, (open, alive)) in (0u8..).zip(open.iter_mut().zip(alive.iter())) {
+            while *open > *alive {
+                *open -= 1;
+                let bytes = [0x80 | channel, key, 64];
+                out.push(OutEvent { kind: Kind::Message, track: h.track, at_ns, bytes, len: 3, delay_ns: 0 });
+            }
         }
     }
 }

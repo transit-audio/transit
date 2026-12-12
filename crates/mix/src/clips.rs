@@ -31,61 +31,81 @@ fn mix_clip_fx(
     }
 }
 
-/// The audio clips of `t` into `strip`'s buffer for the block at `pos`. `gains` is the plan's group
-/// index table (from the same plan as `s`): a clip's envelope crosses groups of breakpoints sharing a
-/// time through its index (ADR 0058, decision 13; the index changes cost, never a value).
+/// The audio clips of `t` for the block of `frames` at `pos`, the position the strip reads its
+/// material at (the render position plus a samples-timebase track's offset, ADR 0066 section 2): the
+/// clips as stored, except the ones a continuation suppresses, then the continued clips (section 7).
+/// `gains` is the plan's group index table (from the same plan as `s`): a clip's envelope crosses
+/// groups of breakpoints sharing a time through its index (ADR 0058, decision 13; the index changes
+/// cost, never a value).
 pub(crate) fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, frames: usize, gains: &crate::compile::GainIndexes) {
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
     if on_audio_thread() {
-        cue_disk_clips(s, t, block);
+        cue_disk_clips(s, t, block, &strip.cont);
     }
     for clip in t.clips() {
-        if clip.muted || !clip.is_audio() || !clip.range().overlaps(&block) {
+        if clip.muted || !clip.is_audio() || !clip.range().overlaps(&block) || strip.cont.suppressed.is_on(clip.id) {
             continue;
         }
-        let mut gain_only = ClipFx::new(s.sample_rate.as_f64() as f32, strip.buf.len(), false);
-        let fx = clip_fx_params(s, clip.id.0).map(|params| {
-            // Modules are prepared by the compiler; absent modules never instantiate here.
-            let fx = strip.clip_fx.get_mut(clip.id.0).unwrap_or(&mut gain_only);
-            fx.configure(params);
-            fx
-        });
-        let index = if clip.gain_env.is_empty() { None } else { gains.envelope(t.id, clip.id) };
-        match fx {
-            None => render_clip_with(s, clip, pos, frames, &mut strip.buf, index),
-            Some(fx) => mix_clip_fx(frames, &mut strip.buf, &mut strip.clipbuf, fx, |done, n, buf| {
-                render_clip_with(s, clip, pos.saturating_add(done as i64), n, buf, index);
-            }),
+        if let Some(read) = ClipRead::of(clip) {
+            render_read_fx(s, strip, &read, pos, frames, envelope_index(gains, t, clip));
         }
+    }
+    crate::continuation::Continuation::render_entries(s, t, strip, pos, frames, gains);
+}
+
+/// The plan's group index of `clip`'s envelope on `t`, when it has an envelope.
+pub(crate) fn envelope_index<'a>(gains: &'a crate::compile::GainIndexes, t: &Track, clip: &Clip) -> Option<&'a [u32]> {
+    if clip.gain_env.is_empty() { None } else { gains.envelope(t.id, clip.id) }
+}
+
+/// One clip block through the clip's effects, when it has any, into `strip`'s buffer. `index` is the
+/// group index of the clip's envelope, when the plan has one.
+pub(crate) fn render_read_fx(s: &Session, strip: &mut Strip, read: &ClipRead<'_>, pos: Samples, frames: usize, index: Option<&[u32]>) {
+    let id = read.clip.id.0;
+    let mut gain_only = ClipFx::new(s.sample_rate.as_f64() as f32, strip.buf.len(), false);
+    let fx = clip_fx_params(s, id).map(|params| {
+        // Modules are prepared by the compiler; absent modules never instantiate here.
+        let fx = strip.clip_fx.get_mut(id).unwrap_or(&mut gain_only);
+        fx.configure(params);
+        fx
+    });
+    match fx {
+        None => render_read(s, read, pos, frames, &mut strip.buf, index),
+        Some(fx) => mix_clip_fx(frames, &mut strip.buf, &mut strip.clipbuf, fx, |done, n, buf| {
+            render_read(s, read, pos.saturating_add(done as i64), n, buf, index);
+        }),
     }
 }
 
 /// Audio thread: ask the streamer for what the playhead reaches next (ADR 0035), lock-free: each
 /// disk-backed clip starting within half a ring after this block, and when the block ends within
 /// half a ring before the cycle's end, each clip under the cycle's start. A clip that is
-/// playing asks for itself when its ring runs short ([`render_clip`]).
-fn cue_disk_clips(s: &Session, t: &Track, block: Range) {
+/// playing asks for itself when its ring runs short ([`render_clip`]). `block` is where the strip
+/// reads its material; the cycle is the render position's, which a wrap returns to the stored
+/// places (`cont`'s offset and suppression go there). A suppressed clip is not cued ahead.
+fn cue_disk_clips(s: &Session, t: &Track, block: Range, cont: &crate::continuation::Continuation) {
     if !s.pool.has_disk() {
         return;
     }
     let cycle = s.edit.cycle_range();
-    let looping = s.edit.loop_playback && !cycle.is_empty() && block.end <= cycle.end;
+    let song_end = block.end.saturating_sub(cont.offset);
+    let looping = s.edit.loop_playback && !cycle.is_empty() && song_end <= cycle.end;
     // No ring is longer than two seconds at the session rate, or its floor: half of that bounds the
     // lead, so only clips that close look their source up.
     let horizon = i64::from(s.sample_rate.hz()).max(1 << 13);
-    let near_cycle = looping && cycle.end - block.end <= horizon;
+    let near_cycle = looping && cycle.end - song_end <= horizon;
     for clip in t.clips() {
-        let ahead = clip.start >= block.end && clip.start < block.end.saturating_add(horizon);
+        let ahead = clip.start >= block.end && clip.start < block.end.saturating_add(horizon) && !cont.suppressed.is_on(clip.id);
         if clip.muted || !(ahead || near_cycle && clip.range().overlaps(&Range::new(cycle.start, cycle.start.saturating_add(horizon)))) {
             continue;
         }
         let Some(d) = clip.source().and_then(|id| s.pool.get(id)).and_then(|a| a.disk.as_deref()) else { continue };
         let Some(map) = StreamMap::of(clip) else { continue };
         let lead = (d.window() / 2) as i64;
-        if clip.start >= block.end && clip.start < block.end.saturating_add(lead) {
+        if ahead && clip.start < block.end.saturating_add(lead) {
             d.cue(&map, 0);
         }
-        if looping && cycle.end - block.end <= lead && clip.range().overlaps(&Range::new(cycle.start, cycle.start.saturating_add(lead))) {
+        if looping && cycle.end - song_end <= lead && clip.range().overlaps(&Range::new(cycle.start, cycle.start.saturating_add(lead))) {
             d.cue(&map, cycle.start.saturating_sub(clip.start).max(0));
         }
     }
@@ -118,15 +138,69 @@ pub(crate) fn clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Ite
 /// The clip's gain is evaluated per sample, anchored to the clip ([`Clip::gain_eval`], ADR 0058
 /// decision 13), so what a sample receives does not depend on how the timeline is cut into blocks.
 pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>]) {
-    render_clip_with(s, clip, pos, frames, buf, None);
+    if let Some(read) = ClipRead::of(clip) {
+        render_read(s, &read, pos, frames, buf, None);
+    }
 }
 
-/// [`render_clip`] with the group index of the clip's envelope, when the plan has one.
-fn render_clip_with(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>], index: Option<&[u32]>) {
-    let ClipContent::Audio { source, .. } = clip.content else { return };
-    let Some(map) = StreamMap::of(clip) else { return };
+/// How a block reads a clip: where its clip time 0 lies on the timeline, how clip time maps to its
+/// source and how long it runs (the stream map), its fades, and the clip whose source, static gain
+/// and gain envelope are read. [`ClipRead::of`] is the clip as stored; a continued clip (ADR 0066
+/// section 7) keeps the map and fades of the plan its entry was made under.
+#[derive(Clone, Copy)]
+pub(crate) struct ClipRead<'a> {
+    pub(crate) clip: &'a Clip,
+    pub(crate) start: Samples,
+    pub(crate) map: StreamMap,
+    pub(crate) fade_in: transit_model::Fade,
+    pub(crate) fade_out: transit_model::Fade,
+    /// How much later the read's clip time is than `clip`'s at the same source position (where
+    /// `clip`'s gain envelope is read); `None`: `clip`'s own gain path.
+    pub(crate) env_shift: Option<Samples>,
+}
+
+impl<'a> ClipRead<'a> {
+    /// `clip` as stored; `None` for a clip with no audio mapping.
+    pub(crate) fn of(clip: &'a Clip) -> Option<Self> {
+        let map = StreamMap::of(clip)?;
+        Some(Self { clip, start: clip.start, map, fade_in: clip.fade_in, fade_out: clip.fade_out, env_shift: None })
+    }
+
+    pub(crate) fn range(&self) -> Range {
+        Range { start: self.start, end: self.start.saturating_add(self.map.length) }
+    }
+
+    /// Where in the content `rel` samples of clip time play ([`Clip::content_pos`] over the map's loop).
+    #[inline]
+    fn content_pos(&self, rel: Samples) -> Samples {
+        match self.map.looping {
+            Some(l) if l.is_valid() && rel >= l.end => l.start.saturating_add((rel - l.start).rem_euclid(l.cycle())),
+            _ => rel,
+        }
+    }
+
+    /// The read's gain path, evaluated per sample under the closed fade law (ADR 0058 decision 13):
+    /// [`Clip::gain_eval`] for a stored clip; for a continued one, `clip`'s static gain and envelope
+    /// at the same source position, with the read's own fades over its own length, in the same
+    /// order of operations ([`ClipGain::shifted`]).
+    fn gain<'b>(&self, index: Option<&'b [u32]>) -> ClipGain<'b>
+    where
+        'a: 'b,
+    {
+        match self.env_shift {
+            None => ClipGain::new(self.clip, self.clip.fade_in, self.clip.fade_out, index),
+            Some(shift) => ClipGain::shifted(self.clip, self.map.length, shift, self.fade_in, self.fade_out, index),
+        }
+    }
+}
+
+/// [`render_clip`] through a [`ClipRead`], with the group index of the clip's envelope when the plan
+/// has one.
+pub(crate) fn render_read(s: &Session, read: &ClipRead<'_>, pos: Samples, frames: usize, buf: &mut [Vec<f32>], index: Option<&[u32]>) {
+    let ClipContent::Audio { source, .. } = read.clip.content else { return };
+    let map = read.map;
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
-    let Some(isect) = clip.range().intersect(&block) else { return };
+    let Some(isect) = read.range().intersect(&block) else { return };
     let Some(audio) = s.pool.get(source) else { return };
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
@@ -140,8 +214,8 @@ fn render_clip_with(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: 
         Some(_) => Path::Offline,
     };
     let lp = clip_loop(path, map.stretch == 1.0);
-    let gain = ClipGain::new(clip, clip.fade_in, clip.fade_out, index);
-    let clip = Span { clip, gain: &gain, pos, i0, i1 };
+    let gain = read.gain(index);
+    let clip = Span { read, gain: &gain, pos, i0, i1 };
     match (audio.disk.as_deref(), path) {
         (None, _) => match lp {
             Loop::Direct => mix_clip_direct(&clip, buf, &audio.buffer.channels, map.offset),
@@ -155,7 +229,7 @@ fn render_clip_with(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: 
             }
         },
         (Some(d), Path::Ring) => {
-            let k0 = isect.start.saturating_sub(clip.clip.start);
+            let k0 = isect.start.saturating_sub(read.start);
             match d.stream(&map, k0, i1.saturating_sub(i0)) {
                 Some(ring) if lp == Loop::Frames => mix_clip(&clip, buf, d.channels(), |k, first, out| {
                     for (c, o) in out.iter_mut().enumerate() {
@@ -224,7 +298,7 @@ fn read_one<S: transit_model::disk::ClipSource + ?Sized>(reader: &transit_model:
 
 /// One clip block's frames `i0..i1` of a block at `pos`, with the clip's prepared gain path.
 struct Span<'a> {
-    clip: &'a Clip,
+    read: &'a ClipRead<'a>,
     gain: &'a ClipGain<'a>,
     pos: Samples,
     i0: usize,
@@ -252,7 +326,7 @@ impl Span<'_> {
         let mut i = self.i0;
         while i < self.i1 {
             let n = (self.i1 - i).min(GAIN_CHUNK);
-            let rel0 = self.pos.saturating_add(i as i64).saturating_sub(self.clip.start);
+            let rel0 = self.pos.saturating_add(i as i64).saturating_sub(self.read.start);
             let g = &mut gains[..n];
             let _steps = self.gain.fill(rel0, g);
             #[cfg(test)]
@@ -283,7 +357,7 @@ fn mix_clip_direct(span: &Span<'_>, buf: &mut [Vec<f32>], src: &[Vec<f32>], offs
     if nsrc == 0 || ndst == 0 {
         return;
     }
-    let clip = span.clip;
+    let clip = span.read;
     span.chunks(|i, rel0, gains| {
         for (ch, dst) in buf.iter_mut().enumerate() {
             let Some(dst) = dst.get_mut(i..i + gains.len()) else { continue };

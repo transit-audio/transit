@@ -232,7 +232,7 @@ fn d5_a_loop_change_while_stopping_sends_nothing() {
         .iter()
         .flatten()
         .filter(
-            |notice| matches!(notice, transit_playback::PlayerNotice::Action(r) if matches!(r.payload, transit_playback::PlayerCommand::SetLoop(_))),
+            |notice| matches!(notice, transit_playback::PlayerNotice::Action(r) if matches!(r.payload, transit_playback::PlayerCommand::SetLoop(..))),
         )
         .count();
     assert_eq!(loops, 0, "no loop change reached the stopping Player");

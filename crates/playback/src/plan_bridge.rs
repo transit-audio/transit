@@ -14,7 +14,7 @@ use transit_mix::{
     PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
 };
 use transit_model::{IoMap, MAX_DEVICE_CHANNELS, Session, TrackId, TrackKind};
-use transit_time::Samples;
+use transit_time::{Range, Samples};
 
 /// Playback-owned sample/meter storage cap per publication, in addition to PlanLimits.
 const PLAYBACK_BYTES: usize = 16 << 20;
@@ -226,6 +226,29 @@ fn main_destination(io: &IoMap, main: usize, device: usize) -> Vec<u16> {
 struct Envelope {
     plan: PlanEnvelope,
     buffers: Buffers,
+    /// The loop the plan carries (ADR 0066 section 4), when the control side set one.
+    looped: Option<PlanLoop>,
+}
+
+/// The loop a plan carries (ADR 0066 section 4, "Loop revisions"): the host's wanted loop of the
+/// plan's document (after a tempo edit's retime) and the loop revision current when the plan was
+/// prepared. The callback takes it only when its revision is newer than the loop it holds, so the
+/// newest loop intention wins whichever lane delivers it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlanLoop {
+    pub looped: Option<Range>,
+    pub revision: u64,
+}
+
+/// What the callback sees of an adoption, inside it (ADR 0066 rule 1.2: both plans are held there,
+/// so no tempo map is cloned and nothing of the old plan is dropped on the audio thread): the
+/// Session the plan displaced, the adopted one, the loop the adopted plan carries, and the engine
+/// (already holding the adopted plan).
+pub struct Adopted<'a> {
+    pub old: &'a Session,
+    pub new: &'a Session,
+    pub looped: Option<PlanLoop>,
+    pub mix: &'a mut MixEngine,
 }
 
 struct Request {
@@ -317,30 +340,104 @@ pub struct ReturnReport {
 }
 
 /// Main-thread compiler, publisher and reclaimer. Never held or dropped by a callback.
-/// Plans whose tempo maps a [`MapBook`] keeps besides the active plan's: the newest this many
-/// other plans (so at most this many plus one maps).
+/// Plans whose tempo maps a [`MapBook`] keeps besides the active plan's, whatever its readers have
+/// consumed: the newest this many other plans.
 pub const MAP_BOOK: usize = 8;
+
+/// The most maps besides the active plan's a [`MapBook`] keeps for a reader behind its records
+/// (ADR 0066 section 6, "The map book"): the book's storage is reserved for them when it is made,
+/// and beyond them the oldest is evicted. A count of plan issues, not a span of playback.
+pub const MAP_BOOK_BOUND: usize = 64;
+
+/// Readers (output workers) that can hold a watermark at once.
+const MAP_BOOK_READERS: usize = 8;
+
+/// A watermark slot no reader holds.
+const NO_MARK: u64 = u64::MAX;
 
 /// The tempo maps of issued plans, for the transport sender on the MIDI output worker (ADR 0043
 /// section 5; installment 1d part 2, the part 1 review's finding 7). The control side writes each
 /// plan's map here **before** it publishes the plan to the callback, so by the time the callback
-/// can adopt a plan (and publish a record naming it) its map is here already. The book keeps the
-/// map of the plan the control side knows to be active, however many newer plans are issued, and
-/// the maps of the newest [`MAP_BOOK`] other plans. A reader that asks for an older plan finds
-/// nothing and fails closed.
-#[derive(Default)]
+/// can adopt a plan (and publish a record naming it) its map is here already.
+///
+/// Retention (ADR 0066 section 6, "The map book"): the book keeps a plan's map until the readers
+/// have consumed every record that can name it. Each live reader holds a [`MapWatermark`]: set when
+/// it starts, before it reads its first record, to the plan the control side last named active
+/// (every record it can read names that plan or a newer one), then raised to the newest plan a
+/// record it consumed named; withdrawn when the reader ends. Besides the active plan's map and the
+/// newest [`MAP_BOOK`] others, the book keeps every map at or after the lowest watermark, up to
+/// [`MAP_BOOK_BOUND`] maps besides the active plan's (the oldest go first, never the active plan's).
+/// A reader that asks for an evicted plan finds nothing and fails closed. Records name plans in
+/// nondecreasing generation, so every record not yet consumed names a kept map within the bound.
+/// The book stays off the audio thread: the control side writes it, the readers read it under its
+/// lock, and a watermark is one atomic.
 pub struct MapBook {
     maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
+    /// The active plan the control side last named in [`Self::issue`].
+    active: AtomicU64,
+    /// Each reader's watermark (a plan generation), [`NO_MARK`] for a free slot.
+    marks: [AtomicU64; MAP_BOOK_READERS],
+}
+
+impl Default for MapBook {
+    fn default() -> Self {
+        Self {
+            // The bound, the active plan's map and the one pushed before an eviction: keeping
+            // them never reallocates.
+            maps: std::sync::Mutex::new(Vec::with_capacity(MAP_BOOK_BOUND + 2)),
+            active: AtomicU64::new(PlanGeneration::EMPTY.get()),
+            marks: std::array::from_fn(|_| AtomicU64::new(NO_MARK)),
+        }
+    }
+}
+
+/// A reader's watermark in a [`MapBook`] ([`MapBook::watch`]): withdrawn when dropped.
+pub struct MapWatermark {
+    book: Arc<MapBook>,
+    slot: usize,
+}
+
+impl MapWatermark {
+    /// The reader has taken the map of a record naming `plan`: maps of older plans are no longer
+    /// kept for it.
+    pub fn consumed(&self, plan: PlanGeneration) {
+        self.book.marks[self.slot].fetch_max(plan.get(), Ordering::SeqCst);
+    }
+}
+
+impl Drop for MapWatermark {
+    fn drop(&mut self) {
+        self.book.marks[self.slot].store(NO_MARK, Ordering::SeqCst);
+    }
 }
 
 impl MapBook {
+    /// A reader starts: its watermark, set before it reads its first record to the plan the control
+    /// side last named active. The slot is claimed at generation 0 first (everything kept), so an
+    /// [`Self::issue`] running meanwhile either sees the claim or named its active plan before the
+    /// watermark reads it. `None` when every slot is held: that reader is kept for by issue order
+    /// only, as before the watermark.
+    pub fn watch(self: &Arc<Self>) -> Option<MapWatermark> {
+        let slot = self.marks.iter().position(|mark| mark.compare_exchange(NO_MARK, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok())?;
+        self.marks[slot].store(self.active.load(Ordering::SeqCst), Ordering::SeqCst);
+        Some(MapWatermark { book: Arc::clone(self), slot })
+    }
+
     /// The plan `plan` was issued with the tempo map `map`, while `active` is the active plan.
     pub fn issue(&self, plan: PlanGeneration, map: Arc<transit_time::TempoMap>, active: PlanGeneration) {
+        self.active.store(active.get(), Ordering::SeqCst);
+        let low = self.marks.iter().map(|mark| mark.load(Ordering::SeqCst)).min().unwrap_or(NO_MARK);
         let mut maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         maps.retain(|(generation, _)| *generation != plan);
         maps.push((plan, map));
-        while maps.iter().filter(|(generation, _)| *generation != active).count() > MAP_BOOK {
+        // Maps are in issue order, so the first one that is not the active plan's is the oldest.
+        loop {
+            let others = maps.iter().filter(|(generation, _)| *generation != active).count();
             let Some(oldest) = maps.iter().position(|(generation, _)| *generation != active) else { break };
+            let wanted = maps[oldest].0.get() >= low;
+            if others <= MAP_BOOK || (wanted && others <= MAP_BOOK_BOUND) {
+                break;
+            }
             maps.remove(oldest);
         }
     }
@@ -378,6 +475,8 @@ pub struct Control {
     /// ([`MapBook`]; ADR 0043 section 5): the transport sender schedules a record with its own
     /// plan's map.
     map_book: Option<Arc<MapBook>>,
+    /// The loop every plan prepared from now on carries ([`PlanLoop`]; ADR 0066 section 4).
+    plan_loop: Option<PlanLoop>,
     meters: Arc<MeterBank>,
     pending_meters: Option<Arc<MeterBank>>,
     status_rx: rtrb::Consumer<StatusReport>,
@@ -448,6 +547,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
             monitor_armed: true,
             issued: PlanGeneration::EMPTY,
             map_book: None,
+            plan_loop: None,
             meters,
             pending_meters: None,
             status_rx,
@@ -565,7 +665,7 @@ impl Control {
         self.pending_meters = Some(Arc::clone(&buffers.meters));
         let previous = self.counters.published.load(Ordering::Relaxed);
         self.counters.published.store(next.get(), Ordering::Release);
-        if let Err(env) = self.port.try_publish(Envelope { plan, buffers }) {
+        if let Err(env) = self.port.try_publish(Envelope { plan, buffers, looped: self.plan_loop }) {
             // Defensive invariant failure: ownership remains on control; no overflow queue.
             self.pending_meters.take();
             self.compiler.reclaim(env.plan);
@@ -582,6 +682,17 @@ impl Control {
     /// From the next issued plan on, write each plan's tempo map into `book` before publishing it.
     pub fn set_map_book(&mut self, book: Arc<MapBook>) {
         self.map_book = Some(book);
+    }
+
+    /// Every plan prepared from now on carries `looped` (ADR 0066 section 4): the host sets it
+    /// before it requests a session.
+    pub fn set_plan_loop(&mut self, looped: PlanLoop) {
+        self.plan_loop = Some(looped);
+    }
+
+    /// The loop the next prepared plan carries.
+    pub fn plan_loop(&self) -> Option<PlanLoop> {
+        self.plan_loop
     }
     /// Whether a plan for `spec` would not call the factory for it (see [`PlanCompiler::reuses`]).
     pub(super) fn reuses(&self, spec: &InstanceSpec) -> bool {
@@ -718,6 +829,12 @@ pub struct Processing<'a> {
 }
 
 impl Processing<'_> {
+    /// A recording latch: the continuation state goes (ADR 0066 section 7).
+    pub fn clear_continuation(&mut self) {
+        if !self.audio.faulted() {
+            self.audio.mix.clear_continuation();
+        }
+    }
     pub fn queue_event(&mut self, event: &transit_mix::InstrumentEvent) -> transit_mix::EventOutcome {
         if self.audio.faulted() { transit_mix::EventOutcome::Faulted } else { self.audio.mix.queue_event(event) }
     }
@@ -760,6 +877,11 @@ impl Audio {
     pub(super) fn processing(&mut self) -> Processing<'_> {
         Processing { audio: self }
     }
+    /// The active Session and the external MIDI tracks' ownership of their clip events (ADR 0066
+    /// section 3), for the external output path.
+    pub(super) fn external_midi(&mut self) -> (&Session, transit_mix::ExternalOwnership<'_>) {
+        self.mix.external_midi()
+    }
     pub(super) fn matches_runtime(&self, identity: &RuntimeIdentity) -> bool {
         Arc::ptr_eq(&self.counters, &identity.0)
     }
@@ -781,6 +903,12 @@ impl Audio {
     /// Attempt at most one publication per device callback, only at a drained boundary.
     /// `ready` is false while old render-ahead samples still need their old layout/fold.
     pub fn service(&mut self, budget: &mut CallbackBudget, ready: bool) -> publication::Service {
+        self.service_with(budget, ready, &mut |_| {})
+    }
+
+    /// [`Self::service`], calling `adopted` inside an adoption, once the engine holds the new plan
+    /// and before anything renders under it (ADR 0066: the transport re-anchors there).
+    pub fn service_with(&mut self, budget: &mut CallbackBudget, ready: bool, adopted: &mut dyn FnMut(Adopted<'_>)) -> publication::Service {
         if self.faulted() {
             return self.return_pending(budget);
         }
@@ -794,6 +922,9 @@ impl Audio {
         let Self { port, mix, buffers, counters, .. } = self;
         let result = port.service_one(|env| {
             counters.admitted.store(env.plan.plan().id().generation.get(), Ordering::Release);
+            // The plan's Session, taken before the adoption swaps it for the displaced one (not
+            // through `MixEngine::session`, whose fallback is a lazily built Session).
+            let new = Arc::clone(env.plan.plan().session());
             if mix.adopt_plan(&mut env.plan) == Adoption::Adopted {
                 std::mem::swap(buffers, &mut env.buffers);
                 // A live input this plan attaches (not the one the displaced plan already read)
@@ -807,6 +938,11 @@ impl Audio {
                 std::mem::swap(&mut mix.input, &mut buffers.input_storage);
                 // input_storage belongs to the displaced plan and travels back in the envelope.
                 std::mem::swap(&mut buffers.input_storage, &mut env.buffers.input_storage);
+                // The envelope now holds the displaced Session; the engine holds the adopted one.
+                let old = Arc::clone(env.plan.plan().session());
+                adopted(Adopted { old: &old, new: &new, looped: env.looped, mix });
+                // Both Arcs are also held elsewhere (the envelope and the engine): dropping these
+                // clones only decrements, never frees, on the audio thread.
             }
         });
         if result == publication::Service::Empty {

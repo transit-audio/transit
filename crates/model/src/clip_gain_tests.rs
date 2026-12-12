@@ -407,3 +407,51 @@ fn a_split_keeps_the_earlier_piece_bit_for_bit_and_the_later_within_the_bound() 
         }
     }
 }
+
+// ---- A continued read (ADR 0066 section 7): the clip's gain at a shifted position, its own fades. ----
+
+/// The oracle for a continued read of `c`: `c`'s static gain and envelope at `k - shift`, held
+/// inside the clip, and the read's fades `fin`, `fout` over `length`.
+fn oracle_shifted(c: &Clip, length: Samples, shift: Samples, fin: Fade, fout: Fade, k: Samples) -> f64 {
+    let x = f64::from(c.gain_db) + env_exact(&c.gain_env, (k - shift).clamp(0, c.length - 1));
+    if x <= -144.0 {
+        return 0.0;
+    }
+    let (a, b) = fades_exact(length, fin, fout, k);
+    10f64.powf(x.min(48.0) / 20.0) * a * b
+}
+
+#[test]
+fn a_continued_read_follows_the_oracle_with_its_envelope_shifted_and_its_own_fades() {
+    let mut nonzero = 0;
+    for (n, c) in oracle_clips().iter().enumerate().step_by(3) {
+        let shift = [-37, 0, 55, 410][n % 4];
+        let length = [400, 260, 523][n % 3];
+        let (fin, fout) = (fade(70, FadeShape::ALL[n % 5], 0.25), fade(130, FadeShape::ALL[(n + 3) % 5], -0.5));
+        let eval = ClipGain::shifted(c, length, shift, fin, fout, None);
+        let mut run = vec![0.0f32; length as usize];
+        eval.fill(0, &mut run);
+        for k in 0..length {
+            let g = eval.at(k);
+            assert_eq!(g.to_bits(), run[k as usize].to_bits(), "fill and at agree at {k}");
+            let o = oracle_shifted(c, length, shift, fin, fout, k);
+            if g != 0.0 && o != 0.0 {
+                assert!(faithful(g, o), "shift {shift} length {length} at {k}: {g:e} against {o:e}");
+                nonzero += 1;
+            } else {
+                assert!(f64::from(g).abs() <= FLOOR_BOUND && o.abs() <= FLOOR_BOUND, "shift {shift} at {k}: {g:e} against {o:e} at the floor");
+            }
+        }
+    }
+    assert!(nonzero > 10_000, "{nonzero} nonzero samples");
+}
+
+#[test]
+fn an_unshifted_read_of_the_clip_is_its_own_gain_bit_for_bit() {
+    for c in oracle_clips().iter().step_by(5) {
+        let read = ClipGain::shifted(c, c.length, 0, c.fade_in, c.fade_out, None);
+        for k in 0..c.length {
+            assert_eq!(read.at(k).to_bits(), c.gain_at(k).to_bits(), "at {k}");
+        }
+    }
+}

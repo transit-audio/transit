@@ -43,6 +43,7 @@ pub static FACTORY: &[(&str, &str, &str)] = factory![
     "compressor" / "Gentle",
     "expander_gate" / "Tight Drums",
     "expander_gate" / "Light Gate",
+    "multiband_dynamics" / "Over the top",
     "eq_7band" / "Flat",
     "eq_7band" / "Low Cut",
     "plate_reverb" / "Vocal Plate",

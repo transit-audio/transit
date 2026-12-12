@@ -178,6 +178,18 @@ impl StudioApp {
         if want == self.loop_seen {
             return;
         }
+        // ADR 0066 section 4: a tempo edit's retime moved the cycle while playing. The plan that
+        // brings the new tempo map carries the loop (with a new loop revision) and the callback
+        // takes it at that plan's re-anchor, in the same map as the playhead; no SetLoop is sent,
+        // which would reach the callback before or after the plan, in the wrong map until then.
+        if let Some(p) = &self.player
+            && self.lifecycle.phase == TransportPhase::Playing
+            && !p.requested_tempo_is(&self.engine.session().tempo)
+            && p.plan_loop(want).is_ok()
+        {
+            self.loop_seen = want;
+            return;
+        }
         if self.player.is_some() {
             let applied = self.lifecycle_admit(Event::LoopChanged, None);
             if let Some(text) = applied.first_refusal {

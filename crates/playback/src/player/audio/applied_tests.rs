@@ -141,7 +141,7 @@ fn each_applied_change_is_published_with_its_cause_epoch_and_anchor() {
 
     // A loop set while running, then the autonomous wrap it causes: the wrap names no action.
     let looped = transit_time::Range::new(9_600, 10_600);
-    let set = control.send_action(Command::SetLoop(Some(looped)), true).unwrap();
+    let set = control.send_action(Command::SetLoop(Some(looped), crate::player::audio::next_loop_revision()), true).unwrap();
     for _ in 0..4 {
         fill(&mut audio, 512);
     }
@@ -244,7 +244,7 @@ fn a_publisher_changes_nothing_the_callback_does() {
         }
         control.send_action(Command::Locate(200), true).unwrap();
         step(&mut control, &mut audio, 300);
-        control.send_action(Command::SetLoop(None), true).unwrap();
+        control.send_action(Command::SetLoop(None, crate::player::audio::next_loop_revision()), true).unwrap();
         step(&mut control, &mut audio, 300);
         shared.speed.store(500, Ordering::Relaxed);
         step(&mut control, &mut audio, 700);

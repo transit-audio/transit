@@ -55,12 +55,39 @@ impl Fixture {
     /// A fixture of engine `epoch` whose enabled, not yet serviced Native goes through `install`
     /// first (a replacement Player adopting the MIDI side of the one it replaced, #760).
     fn on(session: Session, io: MidiIo, idle: Duration, epoch: EngineEpoch, install: impl FnOnce(Native) -> Native) -> Self {
+        Self::starting(session, io, idle, epoch, false, install)
+    }
+
+    /// A fixture whose output thread is held from its start, before it publishes anything (its
+    /// hosted sender's first guard request included), until the test lets it go
+    /// (`native.out.stall(false)`).
+    fn out_held(session: Session, io: MidiIo) -> Self {
+        Self::starting(session, io, ingress::IDLE, EPOCH, true, |native| native)
+    }
+
+    fn starting(session: Session, io: MidiIo, idle: Duration, epoch: EngineEpoch, hold_out: bool, install: impl FnOnce(Native) -> Native) -> Self {
         let target = RenderTarget { device: DeviceGeneration(epoch.0), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
         let (owner, ports) = Owner::new(Arc::new(session), None, target, PlanLimits::default()).unwrap();
         let (lane, midi) = owner.midi_lane().unwrap();
         let mut native = Native::new_with_idle(lane, HostOrigin::default(), idle).unwrap();
+        if hold_out {
+            native.out.stall(true);
+        }
         native.enable(io);
         Self { native: install(native), owner, ports, midi, epoch }
+    }
+
+    /// The output thread's hosted sender publishes its first guard request (revision 0, nothing
+    /// sending) on its own schedule, and control settles it at its next service as the guard's
+    /// authority (ADR 0043 section 5, installment 1d). A test that writes the guard directly
+    /// ([`Native::update_guard`]) waits here first: once that request is read and in force, it
+    /// cannot replace the test's update later, however late the output thread runs under load.
+    #[track_caller]
+    fn settle_out_guard(&mut self) {
+        until(|| {
+            self.tick();
+            self.native.guard_view().settled >= 1
+        });
     }
 
     fn tick(&mut self) {

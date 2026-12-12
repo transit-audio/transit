@@ -271,6 +271,9 @@ pub struct Counts {
     pub late_runs: u64,
     /// That constant lateness of the latest such run, nanoseconds.
     pub late_run_ns: u64,
+    /// Runs dropped at the run limit, their clocks sent as a bridge before the run of the record
+    /// that dropped them (ADR 0066 section 6).
+    pub bridged: u64,
 }
 
 /// The guard update the caller is to request for the current configuration.
@@ -358,6 +361,9 @@ struct Port {
     /// own later position, and as the same kind of start (a Wrap or Locate restart stays one, never
     /// a recovery that could skip its first crossing).
     start_from: Option<(bool, bool, AppliedEvent)>,
+    /// The tempo map of `start_from`'s plan (ADR 0066 section 6: a Song start whose chosen sixteenth
+    /// was presented before a later Tempo record's boundary keeps its deadline under this map).
+    start_map: Option<Arc<TempoMap>>,
     /// A Pattern start's queued Start deadline while it is unsent ([`Plan::WaitingForBar`]): the
     /// running clock the waiting device receives sends no crossing after it, so no Clock falls
     /// between that Start and the first Clock of the run it starts.
@@ -395,6 +401,7 @@ impl Port {
             last_sent: None,
             clock: clock::PortClock::default(),
             start_from: None,
+            start_map: None,
             bar_start: None,
             bar_target: None,
             reach: None,
@@ -482,6 +489,9 @@ pub struct Sender {
     fence: Arc<AtomicU64>,
     /// The idle clock's shared grid.
     grid: grid::Grid,
+    /// The latest worker readout the sender was handed (a record observed, a dispatch, a Resync):
+    /// when a run dropped at the run limit was dropped, for its bridge (ADR 0066 section 6).
+    readout: u64,
 }
 
 impl Sender {
@@ -505,6 +515,7 @@ impl Sender {
             stopped: None,
             fence: Arc::new(AtomicU64::new(0)),
             grid: grid::Grid::default(),
+            readout: 0,
         }
     }
 
@@ -834,6 +845,7 @@ impl Sender {
     /// Take one applied record of the bound runtime, with the tempo map of plan `plan`; `now_ns` is
     /// the host time now.
     pub fn observe(&mut self, event: &AppliedEvent, map: &Arc<TempoMap>, plan: PlanGeneration, now_ns: u64) {
+        self.readout = now_ns;
         self.check_loss();
         if self.runtime != Some(event.runtime) || self.last_publication.is_some_and(|last| event.publication <= last) {
             self.stale += 1;
@@ -906,6 +918,7 @@ impl Sender {
     /// stopped, nothing more (no Start or Continue while transit is stopped). A port that is not
     /// faulted, active and with Transport on is [`ResyncOutcome::Inactive`] and unchanged.
     pub fn resync(&mut self, port: usize, faults: u64, map: &Arc<TempoMap>, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
+        self.readout = now_ns;
         self.check_loss();
         let Some(p) = self.ports.get(port).filter(|p| p.hosted) else { return ResyncOutcome::Inactive };
         if !matches!(p.plan, Plan::Fault { .. }) || p.counts.faults != faults {
@@ -1006,6 +1019,21 @@ impl Sender {
             Status::WaitingForBar => Some(WAITING_FOR_BAR),
             _ => None,
         }
+    }
+
+    /// A whole sample inside the bar that starts at the bar line a port waiting for a bar line
+    /// ([`Status::WaitingForBar`]) will start on: the line rounded up past half a sample (a line
+    /// within half a sample before a sample is on it, as [`timing::on_or_after`] judges), so a
+    /// tempo map names that sample as the line's own bar. It is the first or the second sample
+    /// inside the bar (half a sample to one and a half after the line), not always the
+    /// first. `None` in any other state, or when its lap holds no bar line.
+    #[must_use]
+    pub fn bar_target(&self, port: usize, now_ns: u64) -> Option<i64> {
+        if self.status(port, now_ns) != Status::WaitingForBar {
+            return None;
+        }
+        let at = self.ports.get(port).and_then(|p| p.bar_target).filter(|at| at.is_finite() && at.abs() < 9.0e18)?;
+        Some((at + 0.5).ceil() as i64)
     }
 
     /// A port's counts.

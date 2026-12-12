@@ -10,6 +10,7 @@ impl Sender {
     /// counting clock ticks sent successfully (a tick that faults its port counts).
     pub fn dispatch(&mut self, now_ns: u64, send: &mut dyn FnMut(&Wire) -> Outcome) -> usize {
         let mut attempts = 0;
+        self.readout = now_ns;
         for i in 0..self.ports.len() {
             self.prepare_clock(i, now_ns);
         }
@@ -43,6 +44,16 @@ impl Sender {
                 .enumerate()
                 .filter(|(_, e)| self.message_due(e) <= now_ns && !owing(e.wire.port))
                 .min_by_key(|(_, e)| (e.wire.deadline_ns, e.order));
+            // Every crossing a run ended by a Stop or a jump still owes goes before the next transport
+            // message of its port, whatever that message's deadline ([`Self::owed_tick`]).
+            if let Some((_, e)) = due
+                && let Some(t) = self.owed_tick(e.wire.port).filter(|t| t.due <= now_ns)
+            {
+                if self.send_tick(e.wire.port, t, now_ns, send) {
+                    attempts += 1;
+                }
+                continue;
+            }
             // A clock tick precedes a transport message of an equal deadline: a run's last tick
             // goes before the jump's Stop; a start sequence's first tick is always a preparation
             // lead after its Start or Continue, and an idle tick never at or before a queued Stop.
@@ -96,13 +107,30 @@ impl Sender {
 
     /// When a scheduled message may go: its deadline, or later while its port's next tick has an
     /// earlier or equal deadline but is held (the last tick went late): the tick goes first, so a
-    /// held tick of a run never follows the Stop that ends it (review round 2, item 5).
+    /// held tick of a run never follows the Stop that ends it (review round 2, item 5); and never
+    /// before a crossing its port still owes from a run a Stop or a jump ended ([`Self::owed_tick`]).
     fn message_due(&self, e: &Entry) -> u64 {
         let deadline = e.wire.deadline_ns;
+        if let Some(t) = self.owed_tick(e.wire.port) {
+            return deadline.max(t.due);
+        }
         match self.next_tick(e.wire.port) {
             Some(t) if t.deadline <= deadline && t.due > deadline => t.due,
             _ => deadline,
         }
+    }
+
+    /// The next tick port `port` owes before any transport message (ADR 0066 section 6: transport
+    /// bytes are ordered behind owed clocks; ADR 0043 amendment 2026-12-11, point 2): a running
+    /// crossing of a run a Stop or a jump ended. Its `due` is the tick's effective send time as
+    /// [`Self::next_tick`] computes it (its clamped deadline, in a recovery its mandated deadline),
+    /// so the order is by dispatch, never by a computed time that can precede an owed Clock: with the
+    /// clamp an owed crossing can be due after the boundary where the record's Stop is due.
+    pub(super) fn owed_tick(&self, port: usize) -> Option<super::clock::Tick> {
+        if !self.ports.get(port)?.clock.current_ended() {
+            return None;
+        }
+        self.next_tick(port).filter(super::clock::Tick::is_running)
     }
 
     fn record_sent(p: &mut Port, message: Message, late: bool, now_ns: u64) {

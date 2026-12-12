@@ -369,7 +369,7 @@ fn past_a_tempo_change_the_field_edits_that_change_and_says_so() {
     // Put the cursor in bar 4.
     let s = t.app.engine.session();
     let in_bar4 = s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 4, beat: 1, tick: 0 }, s.sample_rate);
-    t.app.ui.cursor = in_bar4;
+    t.app.set_cursor(in_bar4, None);
     t.frames(3);
     let g = crate::tempo_edit::governing_tempo(&t.app);
     assert_eq!((g.bar, g.bpm), (3, 100.0), "the event that governs bar 4 is the one at bar 3");
@@ -509,7 +509,7 @@ fn a_field_opened_before_a_tempo_change_edits_the_event_it_opened_on() {
     assert!(t.app.tempo_ui.edit.is_some());
     // Playback crosses into bar 4 while the field is open.
     let s = t.app.engine.session();
-    t.app.ui.cursor = s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 4, beat: 1, tick: 0 }, s.sample_rate);
+    t.app.set_cursor(s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 4, beat: 1, tick: 0 }, s.sample_rate), None);
     t.frames(3);
     assert_eq!(crate::tempo_edit::governing_tempo(&t.app).bpm, 100.0);
     t.typed("90");
@@ -526,7 +526,7 @@ fn a_popup_opened_before_a_meter_change_edits_the_event_it_opened_on() {
     let m = t.rect("meter");
     t.click(m);
     let s = t.app.engine.session();
-    t.app.ui.cursor = s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 4, beat: 1, tick: 0 }, s.sample_rate);
+    t.app.set_cursor(s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 4, beat: 1, tick: 0 }, s.sample_rate), None);
     t.frames(3);
     t.typed("3/4");
     t.key("Enter");
@@ -547,7 +547,7 @@ fn a_mid_song_meter_edit_changes_that_meter_and_later_ones_keep_their_bars() {
     assert_eq!(bars(&t), [(1, 4, 4), (3, 6, 8), (5, 5, 4)]);
     // The playhead in bar 3: the popup edits the 6/8 event.
     let s = t.app.engine.session();
-    t.app.ui.cursor = s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 3, beat: 2, tick: 0 }, s.sample_rate);
+    t.app.set_cursor(s.tempo.samples_at_bar_beat(transit_time::BarBeat { bar: 3, beat: 2, tick: 0 }, s.sample_rate), None);
     t.frames(3);
     let before = t.undo_len();
     let m = t.rect("meter");

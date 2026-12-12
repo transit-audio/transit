@@ -11,6 +11,7 @@ fn an_acknowledged_guard_update_suppresses_the_sending_devices_buttons() {
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
+    f.settle_out_guard();
     f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();
@@ -48,6 +49,39 @@ fn an_acknowledged_guard_update_suppresses_the_sending_devices_buttons() {
     f.finish();
 }
 
+/// ADR 0043 section 5 (installment 1d): the hosted sender's first guard request (revision 0,
+/// nothing sending) is published by the output thread on its own schedule, and control settles it
+/// at its next service as the guard's authority. Published only after a direct guard update (the
+/// output thread starved under load), it replaces that update: a new acknowledged revision with
+/// nothing sending, so the sending device is no longer suppressed and the test's next update is the
+/// third. A test that writes the guard directly settles the sender's first request first.
+#[test]
+fn the_senders_first_request_published_after_a_direct_update_replaces_it() {
+    let fake = Fake::default();
+    let _keys = fake.add_input("Keys");
+    let mut f = Fixture::out_held(Session::default(), fake.io());
+    f.native.configure_buttons(Default::default());
+    until(|| {
+        f.native.sync_buttons();
+        f.tick();
+        f.native.status().open_inputs == 1
+    });
+    let sending = MidiOutPort { backend: "fake".into(), name: "Keys".into(), ..Default::default() };
+    assert!(matches!(f.native.update_guard(vec![sending.clone()]), GuardUpdate::Acknowledged { revision: 1, .. }));
+    f.tick();
+    assert_eq!(f.native.guard_view().settled, 0, "the output thread is held: no request read yet");
+    assert_eq!(f.native.guard_sending(), vec![sending.clone()], "nothing published: the direct update stands");
+    f.native.out.stall(false);
+    until(|| {
+        f.tick();
+        f.native.guard_view().settled >= 1
+    });
+    assert_eq!(f.native.guard_sending(), Vec::<MidiOutPort>::new(), "the sender's first request replaced the direct update");
+    let update = f.native.update_guard(vec![sending]);
+    assert!(matches!(update, GuardUpdate::Acknowledged { revision: 3, .. }), "the unchanged update is not the second: {update:?}");
+    f.finish();
+}
+
 /// ADR 0043 section 5 (installment 1c part 2): a guard update the ingress worker refuses (injected,
 /// not by saturating its queue) is never acknowledged: it stays pending, the worker's configuration
 /// is not recorded as sent, and the control side fails closed, suppressing the requested sending
@@ -58,6 +92,7 @@ fn a_refused_guard_update_stays_pending_and_fails_closed() {
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
+    f.settle_out_guard();
     f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();
@@ -113,6 +148,7 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
+    f.settle_out_guard();
     f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();
@@ -208,6 +244,7 @@ fn the_sending_devices_mmc_echo_is_suppressed_by_the_acknowledged_guard() {
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
+    f.settle_out_guard();
     f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();

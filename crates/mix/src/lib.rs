@@ -83,6 +83,7 @@ mod clip_gain_tests;
 mod clip_loop_tests;
 mod clips;
 mod compile;
+mod continuation;
 #[cfg(test)]
 mod disk_tests;
 mod events;
@@ -136,7 +137,9 @@ pub use meter_rms::RMS_WINDOW_MS;
 use meter_rms::RmsWindow;
 use monitor_gate::{MonitorGate, switch_samples};
 mod midi;
+mod midi_entry;
 mod midi_fx;
+mod midi_own;
 mod note_delay;
 mod note_view;
 mod offline;
@@ -204,7 +207,7 @@ pub use events::{
     PluginEvent, QUEUE_CAP, RenderFrame, Shed, ShedCounts, Source, TapRecord, TransportEpoch,
 };
 pub use external::{ExternalReport, ExternalState, external_report};
-pub use external_midi::{ExternalMidi, external_midi_events, external_notes_across};
+pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned};
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 pub use graph::TailWhy;
@@ -216,14 +219,15 @@ pub use instance::{
 use key::{KeyBank, KeyEnd, KeyIn, KeySpec};
 use matrix::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 pub use matrix::{fold_down_stereo, itu_stereo_fold};
-use midi::{ClipEvent, chase_controllers, notes_across, release_edited_clip_notes, schedule_notes, sorted_clip_events};
+use midi::{ClipEvent, chase_controllers, notes_across, release_edited_clip_notes, schedule_notes};
 #[cfg(test)]
-use midi::{GRID_ENDS, PEDAL_SCANS, midi_loop_frame, visit_clip_events};
+use midi::{GRID_ENDS, PEDAL_SCANS, midi_loop_frame, sorted_clip_events, visit_clip_events};
 pub use midi::{LoopFrame, clip_as_played, clip_note_ons, loop_frame, loop_frame_in, playback_content_end, sequence_as_played, unroll_midi_loop};
 pub use midi::{left_edge_hides, left_hidden};
 pub use midi_fx::{
     MIDI_FX_BLOCK, MIDI_FX_CARRY, MIDI_FX_NOTES, MIDI_FX_RETRY, MidiFxCounts, Silence as StageSilence, SilentStage, note_view_dropped_total,
 };
+pub use midi_own::{ExternalOwnership, MidiOwnership};
 pub use offline::{
     MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, render_bus, render_range, render_track_pre_fader, render_track_pre_fader_timed, source_channels,
 };
@@ -650,6 +654,13 @@ struct Strip {
     /// An edit was adopted since the instrument's last block: its clip notes are checked against
     /// the new session ([`midi::release_edited_clip_notes`], #556).
     edited: bool,
+    /// The instrument path's ownership of the track's clip events across a tempo re-anchor (ADR
+    /// 0066 section 3): transport-scoped, one cursor slot per clip, taken from each adopted plan.
+    own: MidiOwnership,
+    /// The track's audio continuation across a tempo re-anchor (ADR 0066 sections 2 and 7):
+    /// transport-scoped, its offset and clip entries moved with the strip, its suppression flags
+    /// taken from each adopted plan.
+    cont: continuation::Continuation,
     /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
     /// strip and moved with it), and this block's strip gate for its routing.
     gains: gate::StripGains,
@@ -946,6 +957,8 @@ impl Strip {
             midi_checked: false,
             chase: true,
             edited: false,
+            own: MidiOwnership::default(),
+            cont: continuation::Continuation::default(),
             gains: gate::StripGains::default(),
             ramps: Box::default(),
             chunk: Vec::new(),

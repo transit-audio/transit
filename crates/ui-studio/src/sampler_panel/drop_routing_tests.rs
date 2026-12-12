@@ -322,8 +322,7 @@ fn files_dropped_at_a_cursor_before_bar_one_follow_each_other_from_zero() {
     let pickup = transit_model::Clip::midi(id, "Pickup", -96_000, 48_000, Default::default());
     s.track_mut(TrackId(m)).unwrap().playlist_mut().unwrap().clips.push(pickup);
     t.frames(3);
-    t.app.ui.cursor = -48_000;
-    t.app.ui.cursor_track = Some(TrackId(a));
+    t.app.set_cursor(-48_000, Some(TrackId(a)));
     assert_eq!(t.app.cursor(), -48_000, "the cursor is before bar 1");
     let (one, two) = (t.sample("One.wav", 4_800), t.sample("Two.wav", 4_800));
     t.drop_files(vec![one, two], MENU_BAR);

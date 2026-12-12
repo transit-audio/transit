@@ -288,8 +288,9 @@ under **Send sync to MIDI devices**, each MIDI output has:
   tempo, and never moves it. Press Play at the top and it starts with transit; press Play (or
   resume) anywhere else and transit plays at once while the device waits, stopped, for the next
   bar line, where its pattern starts at step 1; the row says "Waiting for the next bar line" until
-  then, and with Clock on the device gets transit's clock meanwhile. At cycle jumps and locates
-  while playing it gets nothing: its pattern plays straight on, whether or not its length fits the
+  then, and a SYNC chip in the transport bar, left of the MIDI indicator, names the bar it starts on
+  (SYNC · bar 5; hover it for each device), and with Clock on the device gets transit's clock
+  meanwhile. At cycle jumps and locates while playing it gets nothing: its pattern plays straight on, whether or not its length fits the
   cycle. If a cycle holds no bar line, a device started inside it stays stopped. Make sure the
   device is stopped before you press Play: transit does not check or reset the device's own state,
   and a device that is already running may ignore Start and keep its own count, so its step 1 is
@@ -337,14 +338,31 @@ transit is stopped it does not start the device (idle clock resumes); the device
 transit's next start. Pressing Play also clears the fault. For a device getting Clock alone the
 card adds "The device's song position must be reset on the device itself."
 
-A tempo edit while transit plays takes effect at the device's next clock pulse: that pulse comes
-on time and the new tempo follows from it, with no fault or burst. An edit before the playhead
-moves the beat under it while the device keeps counting from where it was, so the device is out of
-step by that move. A device that follows song position is back in place at the next locate, loop
-or start. A pattern device (Song Position on locate off) stays out of step by the whole clock
-pulses of that move until the next Stop and Play, since nothing restarts it at loops or locates (a
-1 BPM nudge 20 seconds into playback is a third of a beat). Many edits in a burst, such as dragging the tempo, can
-drop a few pulses, which also leaves the device out of step until then.
+A tempo change while transit plays keeps the playhead on its bar and beat: only the speed changes
+from there, as in Live and Logic, whether you type the tempo, drag or scroll it, tap it, undo it, or
+edit a tempo change earlier in the song (one later in the song takes effect when playback reaches
+it). The metronome and MIDI clips stay on the beat and the loop stays on its bars. A device
+following transit's clock gets its clock pulses numbered straight on at the new speed, so it stays
+in step through a sweep from 50 to 250 BPM, in every output mode, with no Stop and no Song Position.
+With a negative Delay, pulses already sent ahead at the old speed stay sent; after a large jump the
+next few pulses come closer together (at most twice the new rate) or further apart (at most twice
+the period) until they are back on the beat, and the device's count never slips. When tempo changes
+arrive faster than the clock can keep up with them (a fast drag with a large positive Delay or a
+large plug-in delay), the pulses of the skipped stretch still all go, evenly spaced instead of on
+their beats, and are back on the beat from the newest change; the count never slips. A Stop, Song
+Position or Continue that follows such pulses waits until they have gone.
+
+Audio keeps playing unbroken through a tempo change. A track whose **Track Timebase** is samples
+(the default for audio tracks) plays on in its own time, as if no tempo had changed, until the next
+Play, Locate, loop wrap, Stop, end of play, count-in or punch-in; from then on it plays where its
+clips are stored again. Until then it sits off the bar grid by as far as the playhead moved, and the
+arrangement keeps drawing its clips where they are stored, so what it sounds is not under the
+playhead. Its plug-ins still follow the new tempo. On a track whose timebase is ticks, an audio clip
+that does not follow tempo and is sounding at the change plays on in its own time from where it
+was, until its audio ends, the next clip on the track begins (where it stops as at an edit point,
+which can click) or the next jump; a clip that has run out stays silent until the next jump or loop
+lap rather than playing again. A MIDI note sounding across the change ends on its beat, and no note
+is sent twice or left hanging.
 
 Tempo is fixed while a take records (from Record through the count-in to Stop) and while a
 real-time render runs: a tempo edit, an undo or redo of one, or a MIDI file imported with a tempo

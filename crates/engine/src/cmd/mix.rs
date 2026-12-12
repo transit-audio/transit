@@ -414,6 +414,12 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
             let val = v.as_f64().map_or(pi.default, |f| (f as f32).clamp(pi.min, pi.max));
             ins.params.insert(k.clone(), val);
         }
+        // A device-specific check of the resulting values, refused whole (ADR 0053 2.4).
+        check_resulting(&ins.plugin, &ins.params, obj.keys().map(String::as_str)).map_err(|m| bad("mix.insert", m))?;
+    } else if let Some(name) = transit_dsp::builtin_default_preset(&ins.plugin) {
+        // Without `params` the insert is the device's default values: its factory default preset
+        // (ADR 0053 decision 9), which the title bar names.
+        ins.preset = name.to_string();
     }
     if let Some(sl) = tr.mixer.inserts.get_mut(slot) {
         *sl = Some(ins);
@@ -456,6 +462,8 @@ fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
     let pi =
         info.params.iter().find(|x| x.id == param).ok_or_else(|| bad("mix.insert_param", format!("`{}` has no parameter `{param}`", info.id)))?;
     let v = value.clamp(pi.min, pi.max);
+    // A device-specific check against the other stored values (ADR 0053 2.4): refused, nothing stored.
+    transit_dsp::builtin_check_param(&ins.plugin, &ins.params, &param, v).map_err(|m| bad("mix.insert_param", m))?;
     ins.params.insert(param, v);
     Ok(json!({"value": v}))
 }
@@ -496,17 +504,37 @@ fn insert_params(e: &mut Engine, p: &Value) -> Result<Value> {
             format!("{} a numeric value: {}", if non_numeric.len() == 1 { "parameter needs" } else { "parameters need" }, non_numeric.join(", ")),
         ));
     }
+    let mut next = ins.params.clone();
     let mut n = 0;
-    for (k, v) in obj {
-        if let (Some(pi), Some(f)) = (info.params.iter().find(|x| x.id == k), v.as_f64().filter(|f| f.is_finite())) {
-            ins.params.insert(k, (f as f32).clamp(pi.min, pi.max));
+    for (k, v) in &obj {
+        if let (Some(pi), Some(f)) = (info.params.iter().find(|x| x.id == k.as_str()), v.as_f64().filter(|f| f.is_finite())) {
+            next.insert(k.clone(), (f as f32).clamp(pi.min, pi.max));
             n += 1;
         }
     }
+    // A device-specific check of the resulting values, refused whole with the document unchanged
+    // (ADR 0053 2.4).
+    check_resulting(&ins.plugin, &next, obj.keys().map(String::as_str)).map_err(|m| bad("mix.insert_params", m))?;
+    ins.params = next;
     if let Some(name) = preset {
         ins.preset = name;
     }
     Ok(json!({"set": n}))
+}
+
+/// Checks each of the `given` parameters of built-in `plugin` against the resulting values `params`
+/// ([`transit_dsp::builtin_check_param`]): the first refusal's message, else `Ok`.
+fn check_resulting<'a>(
+    plugin: &str,
+    params: &std::collections::BTreeMap<String, f32>,
+    given: impl Iterator<Item = &'a str>,
+) -> std::result::Result<(), String> {
+    for k in given {
+        if let Some(v) = params.get(k) {
+            transit_dsp::builtin_check_param(plugin, params, k, *v)?;
+        }
+    }
+    Ok(())
 }
 
 fn insert_move(e: &mut Engine, p: &Value) -> Result<Value> {
