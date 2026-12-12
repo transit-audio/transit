@@ -527,6 +527,7 @@ impl Instance {
         let key_bus = aux.filter(|_| tried_ok).and_then(|i| usize::try_from(i).ok()).filter(|&i| inputs.get(i).is_some_and(|&c| c > 0));
         let infos: Vec<Option<sv::BusInfo>> = (0..nout).map(|i| self.bus_info(dout, i)).collect();
         let output_names = infos.iter().map(|b| b.as_ref().map(|b| read_c16(&b.name)).unwrap_or_default()).collect();
+        #[allow(clippy::unnecessary_cast)] // SDK enum signedness differs by target.
         let default_active = infos
             .iter()
             .enumerate()
