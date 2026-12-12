@@ -1114,3 +1114,52 @@ fn a_point_dragged_past_or_onto_its_neighbor_keeps_both_points_in_order() {
     h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
     assert_eq!(h.bends(), [bend(960, 1000), bend(960, 2000)], "onto its neighbor: both kept");
 }
+
+/// The preview ring and readout show only once egui has decided the gesture is a drag, so what is
+/// previewed is always what a release commits: a 4-point nudge held under egui's click time shows
+/// nothing and commits nothing; the same nudge held past it shows the ring and commits what it
+/// showed. On the bend and CC lanes at 1.0, 1.5 and 2.0 points per pixel. Negative control: drop
+/// the `could_any_button_be_click` term from `previewing` in `cc::lane` (the ring shows under the
+/// click time).
+#[test]
+fn a_point_preview_shows_only_once_the_press_can_no_longer_be_a_click() {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for ppp in [1.0f32, 1.5, 2.0] {
+        for cc in [false, true] {
+            for held_past in [false, true] {
+                let mut h = Harness::new();
+                h.ctx.set_pixels_per_point(ppp);
+                let stored = if cc { CtrlEvent { tick: 960, channel: 0, kind: CtrlKind::Cc(64), value: 64 } } else { bend(240, 1200) };
+                h.store(&[stored]);
+                h.bend_lane();
+                if cc {
+                    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(64));
+                    h.frames();
+                }
+                let pushes = h.app.engine.undo_pushes();
+                let p = if cc { h.pos(960, 64) } else { h.bend_pos(240, 1200) };
+                let to = p - vec2(0.0, 4.0);
+                h.app.synthetic.extend([egui::Event::PointerMoved(p), button(p, true), egui::Event::PointerMoved(to)]);
+                h.frames();
+                let what = format!("ppp {ppp}, {} lane, held past the click time: {held_past}", if cc { "CC" } else { "bend" });
+                if held_past {
+                    h.frames();
+                }
+                let shown = h.app.keys.layout.cc.landing;
+                let readout = h.app.keys.layout.cc.readout.clone().unwrap_or_default();
+                h.app.synthetic.push(button(to, false));
+                h.frames();
+                if held_past {
+                    let shown = shown.unwrap_or_else(|| panic!("{what}: the ring shows"));
+                    assert!(readout.contains("· value"), "{what}: the readout names the axis: {readout}");
+                    assert_ne!(shown.value, stored.value, "{what}");
+                    assert_eq!(h.points(), [shown], "{what}: the release commits what the ring showed");
+                } else {
+                    assert_eq!(shown, None, "{what}: no ring under the click time");
+                    assert!(!readout.contains("· value"), "{what}: no drag readout: {readout}");
+                    assert_eq!((h.points(), h.app.engine.undo_pushes()), (vec![stored], pushes), "{what}: nothing committed");
+                }
+            }
+        }
+    }
+}

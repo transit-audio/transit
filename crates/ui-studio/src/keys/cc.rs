@@ -552,11 +552,11 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         app.keys.cc.cancel_drag();
     }
     let mut shown: Option<Placed> = None;
-    // A point drag past the lock shows where the point would land whenever it would land somewhere,
-    // whether or not egui calls the gesture a drag yet.
-    if layout.axis.is_some()
-        && let Some((preview, placed)) = landing
-    {
+    // A point drag past the lock shows where the point would land, with its readout, once egui has
+    // decided the gesture is a drag: a release that could still be a click commits nothing, so what
+    // is previewed is always what a release commits.
+    let previewing = layout.axis.is_some() && landing.is_some() && !ui.input(|i| i.pointer.could_any_button_be_click());
+    if previewing && let Some((preview, placed)) = landing {
         painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
         layout.landing = Some(preview);
         shown = Some(placed);
@@ -623,7 +623,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         // A point drag ends with its button, wherever the release landed.
         app.keys.cc.cancel();
     }
-    let dragging = landing.is_some();
+    let dragging = previewing;
     if !bend
         && dragging
         && let Some(placed) = shown
