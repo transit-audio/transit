@@ -26,12 +26,8 @@ impl StemsJob {
         let session = e.session_arc();
         let s = &*session;
         check_bounce_range(s, r, "file.bounce_stems")?;
-        let tracks: Vec<(TrackId, String)> = s
-            .tracks
-            .iter()
-            .filter(|t| super::bounce::stem_track(t) && !t.inactive && !t.mixer.mute)
-            .map(|t| (t.id, t.name.clone()))
-            .collect();
+        let tracks: Vec<(TrackId, String)> =
+            s.tracks.iter().filter(|t| super::bounce::stem_track(t) && !t.inactive && !t.mixer.mute).map(|t| (t.id, t.name.clone())).collect();
         // Refused before the first stem is written; each stem's bounce checks its own render again.
         let ids: Vec<TrackId> = tracks.iter().map(|x| x.0).collect();
         DiskReads::refuse(s, "file.bounce_stems", Some(&ids), r)?;
