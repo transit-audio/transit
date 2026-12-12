@@ -17,7 +17,7 @@
 //!   `restartComponent(kMidiCCAssignmentChanged)`; `LATENCY:<n>` reports `n` samples after the
 //!   next `setActive(true)` and calls `restartComponent(kLatencyChanged)`; `RESTART:<flags>`
 //!   calls `restartComponent` with those flags; `REFUSE` makes `setActive(true)` fail from then
-//!   on; `EVERY:<command>` runs the command at every `getState`; `ARM:<command>` runs the command
+//!   on, and `ACCEPT` makes it succeed again; `EVERY:<command>` runs the command at every `getState`; `ARM:<command>` runs the command
 //!   at the next `getState` instead (a main-thread call the host makes while the processor runs elsewhere,
 //!   like a learn in the plug-in's own window). Its component state is a report: the OS thread of
 //!   the `getState` call (`me=`) and the threads that ran `getMidiControllerAssignment`,
@@ -576,6 +576,7 @@ impl Synth {
             "ARM" => *self.armed.lock().unwrap() = Some(arg.to_string()),
             "EVERY" => *self.every.lock().unwrap() = Some(arg.to_string()),
             "REFUSE" => self.refuse.store(true, Ordering::SeqCst),
+            "ACCEPT" => self.refuse.store(false, Ordering::SeqCst),
             _ => return false,
         }
         true

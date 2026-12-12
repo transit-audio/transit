@@ -274,6 +274,7 @@ fn on_io_thread(host: *const clap_host, f: impl FnOnce(HostPtr) + Send + 'static
 /// `CMD:process-now`, `CMD:process-after:<ms>`, `CMD:flush-now`, `CMD:callback-now`,
 /// `CMD:restart-now:<latency>`, `CMD:restart-at:<process call>:<latency>`,
 /// `CMD:restart-fail-now` (asks for a restart whose `activate` then fails),
+/// `CMD:restart-ok-now` (asks for a restart whose `activate` succeeds again),
 /// `CMD:rescan-every-block` (each `process` calls `params.rescan(VALUES)`),
 /// `CMD:rescan-values:<gain>`, `CMD:rescan-all:<gain>`. The `-now` requests come from another thread (an "IO" thread),
 /// joined before this returns; `process-after` leaves that thread running; `restart-at` asks from
@@ -317,6 +318,13 @@ fn requests_command(f: &mut Fx, cmd: &str) -> bool {
             });
         }
         Some("restart-at") => f.restart_at = num(1).zip(num(2).map(|l| l as u32)),
+        Some("restart-ok-now") => {
+            f.refuse_activate = false;
+            on_io_thread(f.host, |h| {
+                let host = unsafe { &*h.0 };
+                unsafe { (host.request_restart.unwrap())(h.0) };
+            });
+        }
         Some("restart-fail-now") => {
             f.refuse_activate = true;
             on_io_thread(f.host, |h| {

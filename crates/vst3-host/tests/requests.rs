@@ -292,6 +292,26 @@ fn a_refused_reactivation_fails_once_and_is_not_retried() {
     assert_eq!(p.latency(), 0);
 }
 
+/// Review T3 of G.3: a later reactivation that succeeds clears the shared activation flag a refused
+/// one set, so a slot that read "Could not start" reads its plug-in again.
+/// Negative control: drop `self.refused.store(false, ..)` in `Shared::activate`'s success arm: the
+/// flag stays set after the successful reactivation.
+#[test]
+fn a_later_successful_reactivation_clears_the_shared_refusal_flag() {
+    let (mut p, _reader) = synth();
+    let refusal = p.activation_refusal().expect("the VST3 adapter shares its activation flag");
+    assert!(p.load_state(b"REFUSE"));
+    assert!(p.load_state(b"RESTART:8")); // kLatencyChanged
+    let s = transit_vst3_host::service_requests();
+    assert_eq!((s.restarted, s.failed), (0, 1), "{s:?}");
+    assert!(refusal.load(std::sync::atomic::Ordering::Acquire), "refused");
+    assert!(p.load_state(b"ACCEPT"));
+    assert!(p.load_state(b"RESTART:8"));
+    let s = transit_vst3_host::service_requests();
+    assert_eq!((s.restarted, s.failed), (1, 0), "{s:?}");
+    assert!(!refusal.load(std::sync::atomic::Ordering::Acquire) && !p.refused_activation(), "the successful reactivation clears it");
+}
+
 /// Review R1: a block the audio side skips because the main thread holds the instance (here,
 /// reactivations for kLatencyChanged over and over) is silence faded from the last output, not
 /// the buffer as it was (for an instrument: whatever the strip held, here a stale 0.5).
