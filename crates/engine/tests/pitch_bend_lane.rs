@@ -190,7 +190,8 @@ fn a_bend_ramp_writes_exact_14_bit_steps_replaces_its_span_and_undoes_in_one_ste
         .unwrap();
     assert_eq!(r["points"], 5);
     assert_eq!(e.undo_pushes(), undo + 1);
-    let ch0: Vec<(i64, i32)> = points(&e, clip).iter().filter(|c| c.channel == 0 && c.kind == CtrlKind::PitchBend).map(|c| (c.tick, c.value)).collect();
+    let ch0: Vec<(i64, i32)> =
+        points(&e, clip).iter().filter(|c| c.channel == 0 && c.kind == CtrlKind::PitchBend).map(|c| (c.tick, c.value)).collect();
     // -8192 + 16383 * k / 4, rounded half away from zero: -4096 (-4096.25), -1 (-0.5), 4095 (4095.25).
     assert_eq!(ch0, [(0, -8192), (240, -4096), (480, -1), (720, 4095), (960, 8191), (2000, 99)]);
     assert!(points(&e, clip).contains(&CtrlEvent { tick: 240, channel: 1, kind: CtrlKind::PitchBend, value: 55 }), "another channel is kept");
@@ -224,8 +225,11 @@ fn a_ramp_with_the_largest_step_writes_its_two_ends_without_overflow() {
     assert_eq!(r["points"], 2);
     assert_eq!(points(&e, clip), [bend(1, -5), bend(2, 5)]);
     let far = i64::MAX - 1;
-    e.execute("midi.cc_ramp", &json!({"clip":clip.0,"kind":"pitch_bend","from_tick":far - 10,"to_tick":far,"from_value":0,"to_value":10,"step":i64::MAX}))
-        .unwrap();
+    e.execute(
+        "midi.cc_ramp",
+        &json!({"clip":clip.0,"kind":"pitch_bend","from_tick":far - 10,"to_tick":far,"from_value":0,"to_value":10,"step":i64::MAX}),
+    )
+    .unwrap();
     assert_eq!(points(&e, clip)[2..], [bend(far - 10, 0), bend(far, 10)]);
     let undo = e.undo_pushes();
     for step in [0, -1] {
