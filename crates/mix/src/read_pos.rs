@@ -148,7 +148,7 @@ pub(crate) const SHIFTS: usize = 8;
 /// A strip's part of its source positions (see the module docs): its continuation offset by render
 /// ordinal, the last [`SHIFTS`] changes kept (an older read takes the offset before the oldest
 /// kept: limit L6's kind), and the floor a ticks-timebase strip's tempo re-anchor sets. Fixed
-/// storage in the strip (168 bytes), moved with its continuation at plan adoption, cleared at Stop
+/// storage in the strip (160 bytes), moved with its continuation at plan adoption, cleared at Stop
 /// and panic.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Source {
@@ -177,6 +177,12 @@ impl Source {
 
     /// The strip renders a playing block from ordinal `k` with continuation offset `offset`.
     pub(crate) fn note(&mut self, k: i64, offset: Samples) {
+        // The ordinal began again (a Stop this strip was not reset at): nothing kept is of this run.
+        let newest = usize::from(self.len).checked_sub(1).map_or(i64::MIN, |j| self.change(j).0);
+        if k < newest.max(self.floor) {
+            let due = self.floor_due;
+            *self = Source { floor_due: due, ..Source::NONE };
+        }
         if std::mem::replace(&mut self.floor_due, false) {
             self.floor = k;
         }

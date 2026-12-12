@@ -190,3 +190,35 @@ fn zero_offset_reads_exactly_where_the_base_read() {
         assert_eq!(render(false), render(true), "{name}");
     }
 }
+
+/// A strip's own part of its source positions (P.4, P.7): its offsets by ordinal, the reads taking
+/// each piece's own offset, its re-anchor floor, its fixed size, and a fresh start when the ordinal
+/// begins again. Negative control: the backward-ordinal reset removed (the stale floor keeps
+/// extending the reads).
+#[test]
+fn a_strips_source_takes_each_offset_at_its_ordinal() {
+    assert_eq!(std::mem::size_of::<Source>(), 160, "the per-strip memory the record states");
+    let mut h = History::default();
+    let mut src = Source::NONE;
+    for (pos, off) in [(0, 0), (64, 0), (1_000, -872), (1_064, -872)] {
+        let k = h.begin(pos, 64, true);
+        src.note(k, off);
+    }
+    // A samples-timebase strip: the render position jumped at ordinal 128 and its offset took it back.
+    let reads = Reads::new(&h, 192, 1_128 - 872, 100, false).of(src);
+    assert_eq!(reads.at(0), 92, "before the jump, the old offset");
+    assert_eq!((reads.at(35), reads.at(36)), (127, 128), "after it, the new one: one run");
+    // A ticks-timebase re-anchor: reads before the floor extend the re-anchored piece backward.
+    src.re_anchored();
+    let k = h.begin(5_000, 64, true);
+    src.note(k, 0);
+    let reads = Reads::new(&h, k, 5_000, 10, false).of(src);
+    assert_eq!((reads.at(0), reads.at(9), reads.at(10)), (4_990, 4_999, 5_000));
+    // Stop: the ordinal begins again, and nothing kept applies.
+    h.clear();
+    let k = h.begin(0, 64, true);
+    src.note(k, 0);
+    let k = h.begin(64, 64, true);
+    src.note(k, 0);
+    assert_eq!(Reads::new(&h, k, 64, 100, false).of(src).at(0), -36);
+}
