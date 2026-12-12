@@ -62,8 +62,8 @@ impl StudioApp {
 
     /// [`StudioApp::start_preconditions`] with the refusal typed, the Player port's: its text is
     /// the first refusal the preconditions noted (for example "Low Latency: ...", a publication's
-    /// error, a failed reopen's text), not whatever the status line shows last (the still-updating
-    /// sentence can overwrite it there); `error` is the Player error a session publication refused
+    /// error, a failed reopen's text), which the status line now shows too (the still-updating
+    /// sentence no longer overwrites a cause noted first); `error` is the Player error a session publication refused
     /// with, its fault classification kept. The port owns these refusals: they are not also
     /// counted for the command here (the lifecycle answers them).
     pub(crate) fn start_preconditions_typed(&mut self) -> Result<(), PreconditionRefusal> {
