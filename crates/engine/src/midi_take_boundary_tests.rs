@@ -131,3 +131,150 @@ fn a_laps_last_sample_belongs_to_that_lap_and_the_next_sample_to_the_next() {
         assert_eq!(second_ctrls, vec![(0, 2), (end, 3)], "{pass:?}");
     }
 }
+
+/// The pass's end is exact (#808): the last sample before it is the pass's, an event on the end
+/// itself was not admitted before the applied Stop and is not placed.
+#[test]
+fn an_event_one_sample_past_the_pass_end_is_not_placed() {
+    let (tempo, sr) = tempo();
+    let events = [on(LAST, 60), cc(LAST, 1), on(LAST + 1, 62), cc(LAST + 1, 2)];
+    let (built, _) = build_laps(&tempo, sr, &events, &cut(0, STOP), None, LAST + 1);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range, Range::new(0, LAST + 1));
+    assert_eq!(content(&built[0]), (vec![(60, 2 * TICKS_PER_QUARTER, 1)], vec![(2 * TICKS_PER_QUARTER, 1)]));
+}
+
+#[test]
+fn one_sample_past_the_pass_end_on_a_tempo_map_tick_boundary_is_not_placed() {
+    let (mut tempo, sr) = tempo();
+    tempo.set_tempo(3_840, 90.0).unwrap();
+    let tick = 3_841;
+    let last = tempo.tick_to_samples(tick, sr);
+    // The sample on the end, and the next tick's sample further past it.
+    let past = tempo.tick_to_samples(tick + 1, sr);
+    let events = [on(last, 60), cc(last, 7), on(last + 1, 62), cc(last + 1, 8), cc(past, 9)];
+    let (built, _) = build_laps(&tempo, sr, &events, &cut(0, last - 64), None, last + 1);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range, Range::new(0, last + 1));
+    let (notes, ctrls) = content(&built[0]);
+    assert_eq!(notes.iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(), vec![(60, tick)]);
+    assert_eq!(ctrls, vec![(tick, 7)]);
+}
+
+#[test]
+fn one_sample_past_the_end_of_a_pass_started_in_the_pre_count_zone_is_not_placed() {
+    let (tempo, sr) = tempo();
+    let c = Cut { count_in: Some(24_000), ..cut(-24_000, 29_936) };
+    let events = [on(-12_000, 59), off(-6_000, 59), on(30_000, 60), cc(30_000, 5), on(30_001, 61), cc(30_001, 6)];
+    let (built, _) = build_laps(&tempo, sr, &events, &c, None, 30_001);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range, Range::new(-48_000, -24_000 + 30_001));
+    let (notes, ctrls) = content(&built[0]);
+    assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), vec![59, 60]);
+    assert_eq!(ctrls.iter().map(|c| c.1).collect::<Vec<_>>(), vec![5]);
+}
+
+/// Loop recording and transport wraps: the pass ends 12,001 samples into its second lap. The
+/// event on its last sample is the second lap's; the one on the end is not placed, and no third
+/// lap opens for it.
+#[test]
+fn one_sample_past_the_end_of_a_looped_pass_is_not_placed() {
+    let (tempo, sr) = tempo();
+    let lap = Range::new(96_000, 144_000);
+    let end = 60_001;
+    let events = [on(1_000, 48), off(2_000, 48), cc(60_000, 1), on(60_000, 60), cc(60_001, 2), on(60_001, 62), cc(96_000, 3)];
+    for pass in [Some(48_000), None] {
+        let c = Cut { start: 96_000, pass, punch: None, stop: 0, count_in: Some(0) };
+        let (built, _) = build_laps(&tempo, sr, &events, &c, Some(lap), end);
+        assert_eq!(built.iter().map(|b| (b.pass, b.range)).collect::<Vec<_>>(), vec![(0, lap), (1, lap)], "{pass:?}");
+        let (notes, ctrls) = content(&built[1]);
+        assert_eq!(notes.iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(), vec![(60, TICKS_PER_QUARTER / 2)], "{pass:?}");
+        assert_eq!(ctrls, vec![(TICKS_PER_QUARTER / 2, 1)], "{pass:?}");
+    }
+}
+
+/// The reference model: an event belongs to the pass exactly when its offset is before the pass's
+/// end. Each controller, each note played and released on one sample and each note still held is
+/// placed exactly once, in the lap (laps of 48,000 when looped) and at the tick its offset gives;
+/// nothing from the end on is placed.
+mod reference {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Controller,
+        Hit,
+        Held,
+    }
+
+    fn kind() -> impl Strategy<Value = Kind> {
+        prop_oneof![Just(Kind::Controller), Just(Kind::Hit), Just(Kind::Held)]
+    }
+
+    const LEN: Samples = 48_000;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 512, .. ProptestConfig::default() })]
+        #[test]
+        fn every_event_before_the_pass_end_is_placed_exactly_once(
+            start in -96_000i64..96_000,
+            looped in any::<bool>(),
+            end in 1i64..150_000,
+            stop_back in 0i64..200,
+            near in proptest::collection::vec((-3i64..3, kind()), 0..6),
+            far in proptest::collection::vec((0i64..160_000, kind()), 0..24),
+        ) {
+            let (tempo, sr) = tempo();
+            // Offsets anywhere, and some on and around the pass's end and the lap seams.
+            let offsets: Vec<(Samples, Kind)> =
+                near.iter().map(|&(d, k)| ((end + d).max(0), k)).chain(near.iter().map(|&(d, k)| ((LEN + d).max(0), k))).chain(far).collect();
+            let mut events = Vec::new();
+            for (i, &(offset, k)) in offsets.iter().enumerate() {
+                let id = u8::try_from(i).unwrap();
+                match k {
+                    Kind::Controller => events.push(cc(offset, id)),
+                    Kind::Hit => events.extend([on(offset, id), off(offset, id)]),
+                    Kind::Held => events.push(on(offset, id)),
+                }
+            }
+            let pass = looped.then_some(LEN);
+            let c = Cut { start, pass, punch: None, stop: (end - stop_back).max(0), count_in: Some(0) };
+            let (built, _) = build_laps(&tempo, sr, &events, &c, None, end);
+            let base = tempo.samples_to_ticks(start, sr);
+            for (i, &(offset, k)) in offsets.iter().enumerate() {
+                let id = u8::try_from(i).unwrap();
+                let lap = if looped { offset / LEN } else { 0 };
+                let expected = (usize::try_from(lap).unwrap(), tempo.samples_to_ticks(start + offset - lap * LEN, sr) - base);
+                match k {
+                    Kind::Controller => {
+                        let found: Vec<(usize, i64)> = built
+                            .iter()
+                            .flat_map(|b| b.sequence.ctrls.iter().filter(|c| c.value == i32::from(id)).map(move |c| (b.pass, c.tick)))
+                            .collect();
+                        let want = if offset < end { vec![expected] } else { Vec::new() };
+                        prop_assert_eq!(found, want, "controller {} at {}", i, offset);
+                    }
+                    Kind::Hit | Kind::Held => {
+                        let found: Vec<(usize, i64, i64)> = built
+                            .iter()
+                            .flat_map(|b| b.sequence.notes.iter().filter(|n| n.pitch == id).map(move |n| (b.pass, n.start, n.length)))
+                            .collect();
+                        if offset >= end {
+                            prop_assert!(found.is_empty(), "note {} at {} past the end {}: {:?}", i, offset, end, found);
+                            continue;
+                        }
+                        // A held note resumes at zero in each later lap; its attack is placed once.
+                        let attacks: Vec<(usize, i64)> =
+                            found.iter().filter(|f| f.0 <= expected.0).map(|f| (f.0, f.1)).collect();
+                        prop_assert_eq!(attacks, vec![expected], "note {} at {}", i, offset);
+                        prop_assert!(found.iter().all(|f| f.2 >= 1), "note {} at {}: {:?}", i, offset, found);
+                        if matches!(k, Kind::Hit) || !looped {
+                            prop_assert_eq!(found.len(), 1, "note {} at {}", i, offset);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -219,6 +219,11 @@ fn clip_reach(mine: &[&RecEvent], stop: Samples) -> Samples {
 
 /// As [`build_wrapping`], with `end` the pass's end (samples since the latch, the same for every
 /// track). Also returns how many laps a final take holds past the lap limit (0: none, #522).
+///
+/// The pass's end is exclusive and exact: an event at `end` or later was not admitted before the
+/// applied Stop and is not the pass's, in a looped pass as in an unlooped one (#808). Stop sets
+/// the end past the last captured event (ADR 0026 amendment, item 3) and recovery reads it the
+/// same way, so this leaves out nothing those passes captured.
 fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, wrap: Option<Range>, end: Samples) -> (Vec<Built>, i64) {
     let mut tracks: Vec<TrackId> = Vec::new();
     for e in events {
@@ -230,7 +235,7 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
     let mut merged = 0;
     for track in tracks {
         let Taken { lead, events: mine, hidden } = taken(events.iter().filter(|e| e.track == track).collect(), cut);
-        let mine: Vec<&RecEvent> = mine.iter().collect();
+        let mine: Vec<&RecEvent> = mine.iter().filter(|e| e.offset < end).collect();
         let last = mine.last().map_or(0, |e| e.offset);
         // Laps as an audio take of the same pass is cut (#567).
         let segments: Vec<Segment> = if let Some(cut_laps) = crate::take_laps::laps(cut.start, cut.pass, wrap, lead, last, end) {
