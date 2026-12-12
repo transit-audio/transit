@@ -66,6 +66,9 @@ fn compensation(format: Format, fake: &ab::fake::FakeBackend) -> u32 {
         fake.pump_render(buffer, ab::Stamp::INVALID, &mut SliceSink { data: &mut output, channels: 2 });
         player.service().unwrap();
     };
+    // timing: stall-bound the plug-in host thread makes the fixture instance (the production hosted
+    // path through `Handles::service` is what this test proves, so the thread is real); the shared
+    // stall bound (`transit_rt::testing::stall`) is the only limit.
     // The fake device is stepped: each step is one block and one service, so the Player makes
     // progress only here. Each wait is for PUBLISHED state, with a yield between steps and the shared
     // stall guard as the only bound (no sleep, no count).
