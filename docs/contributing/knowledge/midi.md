@@ -64,6 +64,16 @@ later ADR slices.
 
 ## Invariants
 
+- **Notes change only through `transit_midi::ops::edit_notes` (#676).** `Sequence::notes` is a
+  `transit_midi::Notes`: readable as a slice, with `push`, `extend`, `retain`, `remove`, `clear` and
+  sorting, but no `DerefMut` and no mutable iterator, so the compiler refuses an in-place note write
+  outside `edit_notes`. `edit_notes` runs the edit and then moves each changed note's poly aftertouch
+  with it: to its new key, and in time by as much as the note's start moved (a diagonal drag, a move
+  in time and quantize carry it; aftertouch at a note's end tick belongs to that note). A whole-sequence
+  time shift (split, trim, import, take) is `Sequence::retime`, which retimes notes and controller data
+  once each. `crates/engine/tests/pitch_writes.rs` flags a note list replaced whole (`x.notes = ...`,
+  `mem::take(&mut x.notes)`) unless the line says `// pitch: kept <reason>`.
+
 Stuck notes and dropped note-offs are merge-blocking defects. Timing may be flagged approximate
 (`clocks.md`) but must never be silently wrong. The device callback may allocate or lock inside the
 OS library (known issue K4); our code on that path may not.
