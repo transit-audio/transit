@@ -18,6 +18,8 @@ use transit_plugin_host::{Config, Host};
 /// the stored state reaches the factory. The factory makes the built-in synth for it.
 const HOSTED: &str = "clap:transit.test.retry82";
 const SLOT: usize = transit_mix::INSTRUMENT_SLOT;
+/// A second hosted plug-in, made by the same factory, for a test that must tell two apart.
+const WAITING: &str = "clap:transit.test.waiting";
 
 #[derive(Default)]
 struct Gate {
@@ -121,7 +123,7 @@ impl T {
         player.set_plugin_test_hooks(PluginTestHooks {
             host: Host::new(Config { timeout, creation_timeout: creation, inline: false, ..Config::default() }),
             factory: gated(&gate, hold),
-            deferred: Arc::new(|id: &str| id == HOSTED),
+            deferred: Arc::new(|id: &str| id == HOSTED || id == WAITING),
             clock,
             slow_after,
         });
@@ -203,7 +205,12 @@ impl T {
     /// Puts the hosted plug-in, with stored state `state`, in `t`'s instrument slot or insert
     /// `slot`, as a reopened session holds it.
     fn host_plugin(&mut self, t: TrackId, slot: Option<usize>, state: &[u8]) {
-        let mut insert = Insert::new(HOSTED);
+        self.host_plugin_as(HOSTED, t, slot, state);
+    }
+
+    /// [`Self::host_plugin`] for plug-in `id`.
+    fn host_plugin_as(&mut self, id: &str, t: TrackId, slot: Option<usize>, state: &[u8]) {
+        let mut insert = Insert::new(id);
         insert.state = Some(transit_model::b64::encode(state));
         let s = self.app.engine.session_mut();
         let tr = s.track_mut(t).unwrap();
@@ -439,6 +446,8 @@ fn could_not_start_follows_a_later_refused_reactivation_and_clears_when_it_activ
 /// Review G-2 of G.3: while a plug-in's creation hangs and another waits behind it on the one
 /// plug-in main thread, Play is steady and its tooltip names the plug-in that is not responding,
 /// instead of pulsing "Waiting for plug-ins to load".
+/// The two plug-ins have distinct ids, so the reason is shown to name the stuck one, not the one
+/// waiting (review T1).
 /// Base failure: `load_trouble` counted only `Slow`, so the queued slot (`Behind`) gave the pulsing
 /// generic reason. Negative control: drop the `Behind` arm of `load_trouble`: the reason is
 /// "Waiting for plug-ins to load", pulsing.
@@ -448,7 +457,7 @@ fn play_names_the_stuck_plug_in_while_another_waits_behind_it() {
     let first = t.track("instrument");
     t.host_plugin(first, None, &[1]);
     let second = t.track("instrument");
-    t.host_plugin(second, None, &[2]);
+    t.host_plugin_as(WAITING, second, None, &[2]);
     let behind = t.frames_until(Duration::from_secs(10), |t| {
         let p = t.app.player.as_ref().unwrap();
         p.stuck(first, SLOT) && matches!(p.slot_load(second, SLOT), Some(transit_playback::SlotLoad::Behind { .. }))
@@ -457,6 +466,7 @@ fn play_names_the_stuck_plug_in_while_another_waits_behind_it() {
     t.gate.open();
     assert!(behind, "the first reads Not responding and the second waits behind it");
     assert_eq!(reason, Some((format!("Waiting: {HOSTED} is not responding; plug-ins load when it returns"), false)));
+    assert!(!reason.is_some_and(|(r, _)| r.contains(WAITING)), "the plug-in that waits is not the one named");
 }
 
 /// ADR 0062 B6 ("the plug-in loading override stays"): a Record from stopped is not a pending
