@@ -238,3 +238,15 @@ fn a_ramp_with_the_largest_step_writes_its_two_ends_without_overflow() {
     }
     assert_eq!(e.undo_pushes(), undo);
 }
+
+/// The 4096-point cap counts the points the ramp writes: `from + i * step` up to before `to`, and
+/// `to` (review r2: 0..8191 step 2 wrote 4097). Negative control: restore `(to - from) / step >=
+/// MAX_RAMP_POINTS`.
+#[test]
+fn a_ramp_writes_at_most_4096_points() {
+    let (mut e, clip) = setup();
+    let ramp = |to: i64| json!({"clip":clip.0,"kind":"pitch_bend","from_tick":0,"to_tick":to,"from_value":0,"to_value":100,"step":2});
+    assert!(e.execute("midi.cc_ramp", &ramp(8191)).is_err(), "4097 points are refused");
+    let r = e.execute("midi.cc_ramp", &ramp(8190)).unwrap();
+    assert_eq!(r["points"], 4096);
+}

@@ -137,7 +137,8 @@ pub(super) fn ramp(e: &mut Engine, p: &Value) -> Result<Value> {
     if to <= from {
         return Err(bad(cmd, "to_tick must be after from_tick"));
     }
-    if (to - from) / step >= MAX_RAMP_POINTS {
+    // The points are `from + i * step` for `i` in `0..=last` and `to` itself.
+    if (to - from - 1) / step + 2 > MAX_RAMP_POINTS {
         return Err(bad(cmd, format!("a ramp writes at most {MAX_RAMP_POINTS} points: use a longer step")));
     }
     // Iterate by count, not by adding a step until `to`: `from + i * step` stays below `to` for
