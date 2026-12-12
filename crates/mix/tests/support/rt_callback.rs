@@ -74,6 +74,14 @@ pub fn rt_callback_with_workers<R>(
             );
         }
         *seen = now;
+        assert_eq!(
+            workers.unnamed_worker_renders(),
+            0,
+            "callback {} ({}, block size {}): a render ran on a thread not named as a render worker, uncounted",
+            at.index,
+            at.phase,
+            at.block
+        );
     }
     r
 }
