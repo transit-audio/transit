@@ -44,3 +44,21 @@ fn low_latency_is_refused_while_recording() {
     assert_eq!(cmd(&mut app, "options.low_latency", json!({"value": false})).unwrap()["value"], false, "accepted after the pass");
     assert_ne!(preference(&app), held, "the change after the pass is taken");
 }
+
+/// The control channel's `ui.set` patches the UI state wholesale; Low Latency and its limit are
+/// refused there too while a take records (the next session sync would publish them mid-take),
+/// and accepted after the pass. Negative control: the `set_ui` guard removed, the patch lands.
+#[test]
+fn ui_set_cannot_change_low_latency_during_a_take() {
+    let (mut app, _dir) = recording();
+    let held = preference(&app);
+    let flip = !app.ui.low_latency;
+    for patch in [json!({"low_latency": flip}), json!({"low_latency_limit_ms": 7.0}), json!({"low_latency": flip, "low_latency_limit_ms": 7.0})] {
+        assert_eq!(app.set_ui(&patch).unwrap_err(), crate::low_latency::REFUSED_RECORDING, "{patch}");
+        assert_eq!((app.ui.low_latency, app.ui.low_latency_limit_ms), (held.0, held.1), "{patch}: unchanged");
+    }
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    until(&mut app, 400, |a| !a.record_engaged() && !a.finalizing());
+    app.set_ui(&json!({"low_latency_limit_ms": 7.0})).unwrap();
+    assert_eq!(app.ui.low_latency_limit_ms, 7.0, "accepted after the pass");
+}

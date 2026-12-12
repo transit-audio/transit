@@ -292,6 +292,12 @@ impl StudioApp {
         if audio_changed && self.record_engaged() {
             return Err(audio_devices::REFUSED_RECORDING.into());
         }
+        // Low Latency and its limit can't change during a take on this route either (ADR 0073
+        // rule 3.7): the next session sync would publish them mid-take.
+        if (ns.low_latency, ns.low_latency_limit_ms) != (self.ui.low_latency, self.ui.low_latency_limit_ms) && self.record_engaged() {
+            self.status.set(crate::low_latency::REFUSED_RECORDING);
+            return Err(crate::low_latency::REFUSED_RECORDING.into());
+        }
         if let Some(pace) = pace {
             self.imports.pace = pace;
         }
