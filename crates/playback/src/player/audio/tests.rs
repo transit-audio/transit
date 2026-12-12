@@ -13,7 +13,7 @@ use transit_mix::{DeviceGeneration, InstanceSpec, NewInstance, SlotGen};
 use transit_model::Session;
 use transit_rt::testing::measure;
 
-fn fixture(device_rate: u32) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+pub(super) fn fixture(device_rate: u32) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     fixture_session(device_rate, Arc::new(Session::default()))
 }
 pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {

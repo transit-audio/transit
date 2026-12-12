@@ -34,6 +34,17 @@ impl Transport {
         position: Option<Samples>,
         output_frame: u64,
     ) {
+        // A Start or a running Locate: the heard record shows its position until its frame is heard
+        // (ADR 0072 rule 2.6).
+        if matches!(kind, applied::AppliedKind::Start) || (matches!(kind, applied::AppliedKind::Locate) && self.playing) {
+            let at = match position {
+                Some(sample) => Ok(timeline_map::Position { sample, fraction: 0, denominator: 1 }),
+                None => self.timeline.position(),
+            };
+            if let Ok(at) = at {
+                self.heard.boundary(output_frame, at);
+            }
+        }
         if self.applied.is_none() {
             return;
         }

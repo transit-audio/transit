@@ -92,6 +92,9 @@ pub struct Player {
     midi_error: Option<String>,
     /// The host's lane of this runtime's application evidence (ADR 0043 section 5).
     applied: RefCell<Option<super::applied::Consumer>>,
+    /// The heard records of the open output (ADR 0072 rule 2.12): the reader of the triple buffer
+    /// the callback writes once per callback.
+    heard: RefCell<Option<triple_buffer::Output<crate::heard::HeardRecord>>>,
     /// The External Instrument tracks the last plan was told have no MIDI port (ADR 0020).
     external_off: RefCell<Vec<TrackId>>,
     record_start: RefCell<Option<record::start::Control>>,
@@ -442,6 +445,13 @@ impl Player {
     pub fn position_and_map(&self) -> (Samples, u64) {
         self.shared.read_position()
     }
+    /// The newest heard record (ADR 0072 rule 2.12): the position of the audio leaving Main, with
+    /// its plan, heard frame, play state and whether it is approximate. `None` without an open
+    /// output stream. Control side, once per step: never blocks the callback. Nothing reads it yet
+    /// (installment H2 moves the readers).
+    pub fn heard(&self) -> Option<crate::heard::HeardRecord> {
+        self.heard.borrow_mut().as_mut().map(|out| *out.read())
+    }
     /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
     /// the transport has consumed to: how far a pass has run, laps included, read from the clock
     /// the audio thread already keeps, so no wrap between two reads is missed (#522). The MIDI
@@ -646,6 +656,7 @@ impl DeviceOutput {
         let mut actions = action_lane::callback_scope();
         let (access, fault, shared, channels) = (&mut self.access, &*self.fault, &*self.shared, self.channels);
         let (probe, position, frames) = (self.loop_probe.as_deref(), block.device_position, block.frames);
+        plans.set_output_delay(block.stamp);
         let mut offset = 0u64;
         block.render(&mut |buffer| {
             // The live input's anchor pairs the callback's last frame, not a chunk's (#709).

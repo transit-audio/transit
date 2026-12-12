@@ -106,6 +106,9 @@ impl Audio {
         };
         let state = &mut self.transport;
         let block_output = state.timeline.next_output();
+        // The heard position's compensation key (ADR 0072 rule 2.2): with no block pending, the
+        // output frame presenting this block's first render sample, at the speed in force for it.
+        let heard_key = block_output.saturating_add(self.read.ahead(u64::from(self.sample_rate) * u64::from(state.speed)));
         // The render workers' deadline counts from the device callback's entry, not from here,
         // at the engine's share (#172): the device's callback reaches the engine first, so the
         // share follows the buffer the device runs (a compare when it is unchanged).
@@ -113,6 +116,7 @@ impl Audio {
         // The mixer owns each processor's suspension rules. A completed note
         // release does not prove that its envelope or any downstream tail ended.
         self.plans.render(state.render_position, frames);
+        state.heard.rendered(heard_key, frames, self.plans.engine().heard_block());
         if let Some(publisher) = &mut state.applied {
             // The compensation the engine measured in this block belongs to this plan.
             let engine = self.plans.engine();
@@ -407,6 +411,11 @@ impl Audio {
             return Ok(());
         }
         self.consumed(consumed)?;
+        // The heard record, once per callback: in its last chunk's last `consumed` (ADR 0072 rule
+        // 2.1), when the history holds every frame the callback produced.
+        if plans.rest() == 0 {
+            self.transport.publish_heard(plans.output_delay());
+        }
         Ok(())
     }
 }
