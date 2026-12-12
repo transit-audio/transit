@@ -359,11 +359,21 @@ fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
 /// drops to 0 in the running plan: the click track's edge into the bus crossfades from 960 to 0
 /// (the bus then holds a blend of two ages), and the aux's edge into Main moves from 960 to 1,920
 /// on its line, so the blended audio is still in the aux's line after the strip's crossfade ends.
+/// The bus's crossfade (`XFADE` from the change) leaves Main through the aux's line at its new
+/// delay, so blended audio is leaving Main until `changed_at + 1,920 + XFADE` (`blend_frames`):
+/// every record presenting a frame in `[changed_at, changed_at + blend_frames)` is marked
+/// approximate, asserted directly (the click check below skips that window, where a click copy
+/// cannot name its age).
 /// Every record not marked approximate is exact, so the record stays approximate until that
-/// audio has left Main; inside the interval every record is within its bound. The control `W`
-/// without its trailing `S_old + S_new` (`W = (S_old + S_new) + XFADE + 2N`) passes (run
-/// 2026-12-12): `S` counts both the bus edge's and the aux edge's held delays, so the shorter
-/// interval still outlasts the blend.
+/// audio has left Main; inside the interval every record is within its bound.
+/// Negative control (run 2026-12-12): `W = XFADE + 2N` (both `S` terms dropped, 768 render
+/// samples) ends the interval while the blend is still leaving Main, and fails the in-window
+/// assertion ("f 32064, 1280 frames after the change"). Before that assertion existed it failed
+/// only on `inside > 0` ("records inside (0) and after (262)"), which pins "approximate for at
+/// least `LONGER` after the change", not the blend. The control `W` without its trailing
+/// `S_old + S_new` (`W = (S_old + S_new) + XFADE + 2N`) passes, with the in-window assertion too
+/// (run 2026-12-12): `S` counts both the bus edge's and the aux edge's held delays, so the shorter
+/// interval still outlasts the blend; the trailing term is slack, and no test here pins it.
 #[test]
 fn the_interval_covers_blended_audio_in_a_downstream_bus() {
     use transit_midi::{Note, Sequence};
@@ -398,7 +408,10 @@ fn the_interval_covers_blended_audio_in_a_downstream_bus() {
     control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
     let mut seen: Vec<(u64, f32)> = Vec::new();
     let mut changed_at = u64::MAX;
-    let (mut inside, mut after) = (0, 0u32);
+    let (mut inside, mut after, mut blend) = (0, 0u32, 0u32);
+    // The frames after the change during which blended audio leaves Main: the aux edge's new delay
+    // plus the bus edge's crossfade.
+    let blend_frames = 1_920 + transit_mix::EDGE_CROSSFADE as u64;
     for k in 0..400 {
         if k == 120 {
             changed_at = audio.transport.timeline.next_output();
@@ -407,6 +420,11 @@ fn the_interval_covers_blended_audio_in_a_downstream_bus() {
         let (f, out) = run(&mut audio, 48_000, 256, 0);
         seen.extend(out.into_iter().filter(|(_, x)| *x > 0.05));
         assert_eq!(audio.plans.engine().heard_block().latency, 1_920, "A is the other path's throughout");
+        if f >= changed_at && f - changed_at < blend_frames {
+            blend += 1;
+            let r = audio.transport.heard.record();
+            assert!(r.approximate, "f {f}, {} frames after the change: the blend is leaving Main, so the record is approximate", f - changed_at);
+        }
         let Some(&(p, _)) = seen.iter().rev().find(|(at, _)| *at <= f) else { continue };
         if f >= changed_at && p < changed_at.saturating_add(LONGER) {
             continue;
@@ -426,6 +444,7 @@ fn the_interval_covers_blended_audio_in_a_downstream_bus() {
             assert_eq!(err, 0, "f {f}: exact whenever not approximate (the blend has left Main)");
         }
     }
+    assert!(blend >= 8, "records presented while the blend leaves Main ({blend})");
     assert!(inside > 0 && after > 0, "records inside ({inside}) and after ({after}) the interval");
     control.retire(audio.plans, audio.actions);
 }
