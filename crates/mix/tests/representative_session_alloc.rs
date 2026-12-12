@@ -23,7 +23,7 @@
 #[path = "support/rt_callback.rs"]
 mod rt_callback;
 
-use rt_callback::{Callback, rt_callback};
+use rt_callback::{Callback, rt_callback, rt_callback_with_workers};
 use std::sync::Arc;
 use transit_audio_io::AudioBuffer;
 use transit_mix::{
@@ -145,6 +145,9 @@ struct Rig {
     t: usize,
     /// Callbacks rendered so far, for the failure message.
     blocks: usize,
+    /// The render workers' reader (with workers), and their figures at the last check.
+    workers: Option<transit_mix::StripFaultsReader>,
+    seen: [transit_mix::WorkerHeapFigures; transit_mix::MAX_RENDER_WORKERS],
 }
 
 impl Rig {
@@ -162,6 +165,7 @@ impl Rig {
             // As the live engine starts them (playback's plan bridge), off the audio thread.
             assert!(mix.start_render_workers(s.tracks.len()) > 0, "this machine runs render workers");
         }
+        let workers = mix.strip_faults();
         Rig {
             mix,
             compiler,
@@ -173,6 +177,8 @@ impl Rig {
             device: vec![vec![0.0; frames + 2 * block]; usize::from(io.outputs)],
             t: 0,
             blocks: 0,
+            workers,
+            seen: Default::default(),
         }
     }
 
@@ -204,8 +210,8 @@ impl Rig {
             }
         }
         let phase = format!("{phase}, position {pos}");
-        let (mix, out) = (&mut self.mix, &mut self.out);
-        rt_callback(Callback { index: self.blocks, phase: &phase, block }, || {
+        let (mix, out, workers, seen) = (&mut self.mix, &mut self.out, self.workers.as_ref(), &mut self.seen);
+        rt_callback_with_workers(Callback { index: self.blocks, phase: &phase, block }, workers, seen, || {
             before(mix);
             match wrap {
                 // Two renders in one callback, as the transport issues them at a loop end (what
@@ -314,8 +320,19 @@ fn play_representative_session(block: usize, workers: bool) {
     assert!(rig.blocks > 200, "{} callbacks", rig.blocks);
     assert_eq!(rig.mix.status().capacity_exceeded, 0, "the plan's delay lines hold the round trip");
     if workers {
-        let pool = rig.mix.strip_faults().expect("render workers").snapshot();
+        let reader = rig.mix.strip_faults().expect("render workers");
+        let pool = reader.snapshot();
         assert!(pool.blocks > 0, "the strip pool rendered: {pool:?}");
+        // Every strip home: a render that finished after the last callback is counted too.
+        transit_rt::testing::stall::until("every strip home", || rig.mix.render_workers_settled());
+        let heap = reader.worker_heap();
+        // Which strips a worker takes and which the callback renders inline is decided by timing
+        // (admission, the finish sweep), so how many renders each worker did is reported, not
+        // asserted; what any of them allocated is asserted.
+        println!("block size {block}, per render worker (renders, first render, all renders): {heap:?}");
+        for (k, w) in heap.iter().enumerate() {
+            assert!(w.total.is_zero(), "render worker {k} allocated or freed while rendering: {w:?}");
+        }
     }
 }
 
