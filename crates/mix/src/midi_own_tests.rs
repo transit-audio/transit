@@ -1055,3 +1055,35 @@ fn a_grid_end_off_after_a_controller_on_the_clips_last_tick_is_never_skipped_whi
     }
     assert_eq!(cases, 2 * 2 * 7 * 2 * 2);
 }
+
+/// A note owed whole split by the event window (ADR 0066 decision 18 as changed, and limit (c)):
+/// 383 controller points, 128 pedal-ups and a short note (ticks 3 700 to 3 710) all lie in the span
+/// the 120 to 60 BPM re-anchor jumps over (the old edge tick 3 648, the new 3 744, `backlog_case`), so
+/// all are owed. The first window takes 384 non-releases (the points and the note's on) and 512
+/// events in all (the pedal-ups); the note's off, the 513th, waits for a later window. The note sounds once: its on in the first block, its off in a later
+/// one, never dropped, never twice, never before its on. Base: holds (guard of the split). Control:
+/// `room` unbounded: the off goes in the first block with its on (fails the later-block assertion).
+#[test]
+fn an_owed_whole_note_split_by_the_event_window_sounds_once_with_its_off_in_a_later_block() {
+    // 383 points, then (with the note's on) the window's 384 non-releases; 128 pedal-ups (releases)
+    // at tick 3 705 fill its 512 events; the note's off at tick 3 710 is the 513th.
+    let ctrls = (0..383).map(|i| cc(3_700, 1, (i % 128) as i32)).chain((0..128).map(|_| cc(3_705, CC_SUSTAIN, 0))).collect();
+    let notes = vec![note(90, 3_700, 10)];
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let new = retimed(&old, 60.0);
+    let r = 96_000;
+    let at = converted(&old, &new, r);
+    for block in [32, 97, 512] {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        let base = c.frame;
+        c.re_anchor(&old, &new, r, at);
+        c.play(&new, at, at + 48_000, block);
+        let on: Vec<u64> = c.got.iter().filter(|g| g.2 == Ev::On(90)).map(|g| g.1).collect();
+        let off: Vec<u64> = c.got.iter().filter(|g| g.2 == Ev::Off(90)).map(|g| g.1).collect();
+        assert_eq!(on, [base], "block {block}: the on once, in the first window");
+        assert_eq!(off.len(), 1, "block {block}: the off once: {off:?}");
+        assert!(off[0] > base, "block {block}: the off in a later block than its on ({} against {base})", off[0]);
+    }
+}
