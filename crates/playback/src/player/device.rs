@@ -95,6 +95,8 @@ pub struct Player {
     /// The heard records of the open output (ADR 0072 rule 2.12): the reader of the triple buffer
     /// the callback writes once per callback.
     heard: RefCell<Option<triple_buffer::Output<crate::heard::HeardPublication>>>,
+    /// The heard reader's map book and watermark (ADR 0072 rule 2.13), with the open output.
+    heard_maps: Option<heard_api::HeardMaps>,
     /// The External Instrument tracks the last plan was told have no MIDI port (ADR 0020).
     external_off: RefCell<Vec<TrackId>>,
     record_start: RefCell<Option<record::start::Control>>,
@@ -450,8 +452,8 @@ impl Player {
     }
     /// The newest heard record (ADR 0072 rule 2.12): the position of the audio leaving Main, with
     /// its plan, heard frame, play state and whether it is approximate. `None` without an open
-    /// output stream. Control side, once per step: never blocks the callback. Nothing reads it yet
-    /// (installment H2 moves the readers).
+    /// output stream. Control side, once per step: never blocks the callback. The host reads it
+    /// with its plan's map through [`Self::heard_reading`].
     pub fn heard(&self) -> Option<crate::heard::HeardRecord> {
         self.heard.borrow_mut().as_mut().map(|out| out.read().record)
     }
@@ -810,6 +812,7 @@ mod golden;
 pub use drain::TestRefusal;
 mod external_measure;
 mod fault_api;
+mod heard_api;
 mod input_api;
 mod links_api;
 mod low_latency;

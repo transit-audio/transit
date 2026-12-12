@@ -13,7 +13,7 @@
 //!
 //! The record crosses to the control side through a triple buffer once per callback
 //! ([`HeardRecord`], rule 2.12). Nothing here reads a tempo map: a record names its plan, and the
-//! host converts it (installment H2).
+//! host converts it through that plan's map ([`HeardReading`], installment H2).
 
 use crate::timeline_map::{History, MapError, Position, SEGMENTS, Segment, Timeline};
 
@@ -73,6 +73,20 @@ impl HeardPublication {
     pub fn none() -> Self {
         HeardPublication { record: HeardRecord::NONE, ring: CompensationRing::default() }
     }
+}
+
+/// What the host reads of the heard position once per step ([`crate::Player::heard_reading`],
+/// rules 2.12 and 2.13): the newest record, the compensation of the newest entry it was computed
+/// with, and the tempo map of the plan it names.
+#[derive(Debug, Clone)]
+pub struct HeardReading {
+    pub record: HeardRecord,
+    /// `A` of the newest compensation entry, in render samples (with delay compensation off, the
+    /// master chain's `M`, rule 2.16): the Output latency line's delay compensation figure.
+    pub compensation: u64,
+    /// The tempo map of the plan the record names, from the device open's map book; `None` when
+    /// the book no longer keeps it (rule 2.13: the host holds and marks the position approximate).
+    pub map: Option<std::sync::Arc<transit_time::TempoMap>>,
 }
 
 /// A run of blocks with one compensation, keyed by the output frame presenting the first render
