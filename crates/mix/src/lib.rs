@@ -153,6 +153,9 @@ pub use parameter_delivery::ParameterDelivery;
 mod device_pages_tests;
 #[cfg(test)]
 mod midi_latency_tests;
+/// #808: a receiving track moved between same-width outputs plays the new one.
+#[cfg(test)]
+mod output_switch_tests;
 /// ADR 0068 installment M1 with sidechain keys: a taken output keys a compressor on an FX channel.
 #[cfg(test)]
 mod outputs_key_tests;
