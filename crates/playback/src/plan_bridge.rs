@@ -280,6 +280,9 @@ pub struct CallbackBudget {
     /// The output delay the callback's stamp claims, in nanoseconds (`None`: an invalid stamp), for
     /// the heard record (ADR 0072 rules 2.4 and 2.12).
     output_delay_ns: Option<u64>,
+    /// The output frame of the callback's first frame, set by its first chunk: rule 2.4's
+    /// presented frame without a map counts back from it, as the mapped form does.
+    first_output: Option<u64>,
 }
 
 impl CallbackBudget {
@@ -303,12 +306,18 @@ impl CallbackBudget {
     pub(crate) fn rest(&self) -> usize {
         self.rest
     }
+
+    /// Each chunk, before it renders: `next_output` is its first output frame. The first chunk's
+    /// is kept, and returned for every chunk: the callback's first output frame.
+    pub(crate) fn callback_start(&mut self, next_output: u64) -> u64 {
+        *self.first_output.get_or_insert(next_output)
+    }
 }
 
 // Only the parent device adapter can mint production tokens. Tests are inside this
 // module so no public constructor or Default implementation is needed for fixtures.
 pub(super) fn callback_scope() -> CallbackBudget {
-    CallbackBudget { serviced: false, deferral_counted: false, rest: 0, output_delay_ns: None }
+    CallbackBudget { serviced: false, deferral_counted: false, rest: 0, output_delay_ns: None, first_output: None }
 }
 
 #[derive(Default)]

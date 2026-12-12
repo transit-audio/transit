@@ -75,8 +75,8 @@ fn the_compensation_key_is_taken_before_the_block_renders() {
 }
 
 /// `heard_position_without_a_presentation_map_is_approximate`: with no fitted map the presented
-/// frame is the next output frame less the newest valid stamp's claimed delay (none: nothing), and
-/// every record is approximate. Negative control: treating the fallback as exact.
+/// frame is the callback's first output frame less the newest valid stamp's claimed delay (none:
+/// nothing), and every record is approximate. Negative control: treating the fallback as exact.
 #[test]
 fn heard_position_without_a_presentation_map_is_approximate() {
     let (mut control, mut audio, _shared) = fixture(48_000);
@@ -107,6 +107,65 @@ fn heard_position_without_a_presentation_map_is_approximate() {
 
 /// The stamps' claimed output delay of the scripted clock: 256 frames at 48 kHz.
 const DELAY_FRAMES: u64 = 256;
+
+/// Review N1 on rule 2.4: the presented frame without a map and with one agree at the handover.
+/// 48 kHz, 512-frame callbacks, every stamp claiming 256 frames (5.333 ms) of output delay, `A` =
+/// 0. Twelve callbacks run with no fitted map (rule 2.4: the callback's first output frame less
+/// the claimed delay), then the map is acquired (definition 2: the frame presented at the
+/// callback's host time, its first frame less 256). Once the Start's hold has released, the heard
+/// position steps by exactly 512 at every callback, across the handover too: it never stalls and
+/// never steps back, and the records are approximate before the map and exact after it. Negative
+/// control (run 2026-12-12 on the code before the fix, with this test's first version, one chunk
+/// per callback): the unmapped form taken from the callback's end (`next_output` less the delay)
+/// is one callback later than the mapped form, so the record stalls for one callback when the map
+/// is acquired ("5888 then 5888", a step of 0 at the handover). Each callback comes in two chunks,
+/// so the unmapped form counts back from the first chunk's first frame; control (run 2026-12-12):
+/// `callback_start` keeping the last chunk's frame steps by 256 at the handover ("5632 then 5888").
+#[test]
+fn the_heard_position_is_continuous_when_the_map_is_acquired() {
+    const FRAMES: usize = 512;
+    let stamp = crate::device_clock::Stamp {
+        host_callback_ns: 0,
+        backend_callback_ns: 0,
+        backend_frame_ns: 5_333_334,
+        quality: crate::device_clock::Quality::BackendEstimate,
+        offset_uncertainty_ns: None,
+    };
+    let (mut control, mut audio, _shared) = fixture(48_000);
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    let mut records = Vec::new();
+    for k in 0..24 {
+        let mapped = k >= 12;
+        if mapped {
+            script_clock(&mut audio, 0);
+        }
+        assert_eq!(audio.transport.clock_map.is_some(), mapped);
+        // Each callback in two chunks of 256, as the adapter delivers a callback larger than its
+        // scratch: one callback scope, `rest` set per chunk.
+        let mut plans = plan_bridge::callback_scope();
+        let mut actions = action_lane::callback_scope();
+        plans.set_output_delay(stamp);
+        let mut buffer = [0.0f32; FRAMES];
+        for rest in [FRAMES / 2, 0] {
+            plans.set_rest(rest);
+            audio.fill(&mut buffer, 2, &mut plans, &mut actions).unwrap();
+        }
+        let r = audio.transport.heard.record();
+        assert_eq!(r.approximate, !mapped, "callback {k}: approximate exactly while no map is fitted");
+        records.push(r.position.sample);
+    }
+    // The first callback whose record has moved past the start, then every step after it.
+    let moved = records.iter().position(|&p| p > 0).expect("the heard position moved");
+    assert!(moved < 6, "the Start's hold released well before the handover ({moved})");
+    for (k, pair) in records.windows(2).enumerate().skip(moved) {
+        let (callback, before, after) = (k + 1, pair[0], pair[1]);
+        let when = if callback == 12 { "the map acquired" } else { "steady" };
+        assert_eq!(after - before, FRAMES as i64, "callback {callback} ({when}): the heard position steps one callback, {before} then {after}");
+    }
+    control.retire(audio.plans, audio.actions);
+}
 
 /// A session at 120 BPM: an instrument track playing one unit click (the fake `clap:test.impulse`)
 /// at beat 3 (48,000 samples) and, when `latent`, a track holding the fake `clap:test.latent`
