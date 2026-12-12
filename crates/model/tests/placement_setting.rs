@@ -62,8 +62,10 @@ fn placement_keys(v: &serde_json::Value, path: &str, out: &mut Vec<String>) {
 /// `skip_serializing_if` removed from `Mixer.placement` writes `"placement":"auto"` on every track.
 #[test]
 fn existing_sessions_load_as_auto_and_save_without_the_field() {
-    for (name, text) in corpus() {
-        let Ok(s) = Session::from_json(&text) else { continue };
+    let files = corpus();
+    assert!(files.len() >= 20, "the corpus is there: {} files", files.len());
+    for (name, text) in files {
+        let s = Session::from_json(&text).unwrap_or_else(|e| panic!("{name} no longer loads: {e}"));
         assert!(s.tracks.iter().all(|t| t.mixer.placement == Placement::Auto), "{name}: a track not on Auto");
         let saved = s.to_json().unwrap();
         let mut keys = Vec::new();
