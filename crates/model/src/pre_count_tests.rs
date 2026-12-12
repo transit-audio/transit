@@ -165,10 +165,10 @@ fn the_audio_pre_count_need_is_listed_exactly_when_an_audio_clip_on_any_playlist
     // An audio clip in the zone on an inactive playlist counts: the file holds it.
     let mut s = session_with_audio_at(0);
     let t = s.tracks[0].id;
-    s.track_mut(t).unwrap().playlists.push(Playlist {
-        name: "take 2".into(),
-        clips: vec![Clip::audio(ClipId(21), "b", crate::SourceId(1), 0, -6_000, 12_000)],
-    });
+    s.track_mut(t)
+        .unwrap()
+        .playlists
+        .push(Playlist { name: "take 2".into(), clips: vec![Clip::audio(ClipId(21), "b", crate::SourceId(1), 0, -6_000, 12_000)] });
     assert_eq!(s.tracks[0].active_playlist, 0);
     assert!(s.needs().contains(&"audio_pre_count"));
 }
