@@ -227,7 +227,11 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         // its clip (#785).
         let w = f64::from(grid.width()) / ppt;
         let inside = (span_lo..span_hi).contains(&rel);
-        if app.keys.gesture.is_none() && inside && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll) {
+        if app.keys.gesture.is_none()
+            && !app.keys.cc.dragging()
+            && inside
+            && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll)
+        {
             app.keys.scroll = rel as f64 - w * 0.05;
         }
         ui.ctx().request_repaint();

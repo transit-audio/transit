@@ -239,3 +239,39 @@ fn a_clip_in_the_pre_count_zone_opens_in_view_and_is_followed_only_while_inside_
     }
     assert!(t.app.engine.session().find_clip(later).is_some());
 }
+
+/// Following the playhead does not page the view under a lane point drag (it would cancel the drag:
+/// the lane's geometry changes under it). Negative control: drop `!app.keys.cc.dragging()` from
+/// the paging condition in `view.rs` (the view pages and the drag commits nothing).
+#[test]
+fn following_the_playhead_does_not_page_under_a_lane_point_drag() {
+    let (mut t, fill, bar) = report();
+    t.double_click_clip(fill);
+    t.zoom_to(800.0);
+    t.app.keys.scroll = bar as f64 / 2.0;
+    t.frames(1);
+    let clip = transit_model::ClipId(t.app.keys.layout.clip.expect("the fill is open"));
+    let tick = bar / 2 + bar / 16;
+    t.app.run("midi.cc_add", json!({"clip": clip.0, "kind": "pitch_bend", "tick": tick, "value": 2000})).unwrap();
+    t.app.keys.cc.kind = crate::keys::LaneKind::Ctrl(transit_midi::CtrlKind::PitchBend);
+    t.frames(2);
+    let r = t.app.keys.layout.cc.points.first().expect("the bend is on screen").1;
+    let p = egui::pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    t.app.run("transport.play", json!({"from": 0})).unwrap();
+    let press = egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+    t.app.synthetic.extend([egui::Event::PointerMoved(p), press, egui::Event::PointerMoved(p + egui::vec2(12.0, 0.0))]);
+    t.frames(5);
+    let view = t.view().0;
+    let c0 = 7 * bar;
+    for at in [c0, c0 + bar / 2, c0 + bar - bar / 32] {
+        t.playhead_at(at);
+        assert_eq!(t.view().0, view, "no paging while the point is dragged");
+    }
+    let to = p + egui::vec2(12.0, 0.0);
+    t.app.synthetic.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    t.frames(3);
+    let ClipContent::Midi { sequence } = &t.app.engine.session().find_clip(clip).unwrap().1.content else { panic!("a MIDI clip") };
+    let moved = sequence.ctrls.iter().find(|c| c.kind == transit_midi::CtrlKind::PitchBend).copied().unwrap();
+    assert_eq!(moved.value, 2000);
+    assert_ne!(moved.tick, tick, "the drag committed: {moved:?}");
+}
