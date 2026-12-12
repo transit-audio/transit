@@ -166,18 +166,27 @@ pub fn tail_log(path: &Path, lines: usize) -> Vec<String> {
     all[all.len().saturating_sub(lines)..].iter().map(|l| (*l).to_owned()).collect()
 }
 
-/// What the finished text hides: the home folder and the user name.
+/// What the finished text hides: the home folder, the user name and the computer's name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Redaction {
     pub home: Option<String>,
     pub user: Option<String>,
+    /// The computer's host name (`<computer>`).
+    pub host: Option<String>,
 }
 
 impl Redaction {
     /// From the environment of this process.
     pub fn from_env() -> Redaction {
         let var = |names: &[&str]| names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty());
-        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]) }
+        let host = var(&["COMPUTERNAME", "HOSTNAME"]).or_else(|| {
+            ["/etc/hostname", "/proc/sys/kernel/hostname"]
+                .iter()
+                .find_map(|f| std::fs::read_to_string(f).ok())
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty())
+        });
+        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host }
     }
 
     /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
@@ -192,6 +201,9 @@ impl Redaction {
         }
         if let Some(user) = self.user.as_deref().map(str::trim).filter(|u| u.len() >= 3) {
             out = replace_ci(&out, user, "<user>");
+        }
+        if let Some(host) = self.host.as_deref().map(str::trim).filter(|h| h.len() >= 3) {
+            out = replace_ci(&out, host, "<computer>");
         }
         out
     }
@@ -1016,14 +1028,14 @@ mod tests {
 
     #[test]
     fn redaction_hides_the_home_folder_and_user_name_everywhere() {
-        let r = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()) };
+        let r = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()), host: None };
         let text = fake().render(&r);
         assert!(!text.to_lowercase().contains("alice"), "{text}");
         assert!(text.contains("Log folder: ~/.config/transit/logs"));
         assert!(text.contains("INFO opened ~/Music/song.transit"));
-        let win = Redaction { home: Some(r"C:\Users\Alice".into()), user: Some("Alice".into()) };
+        let win = Redaction { home: Some(r"C:\Users\Alice".into()), user: Some("Alice".into()), host: None };
         assert_eq!(win.apply(r"C:\Users\Alice\AppData and C:/users/alice/x by ALICE"), r"~\AppData and ~/x by <user>");
-        let short = Redaction { home: None, user: Some("al".into()) };
+        let short = Redaction { home: None, user: Some("al".into()), host: None };
         assert_eq!(short.apply("alone"), "alone", "a short name is not replaced");
     }
 
