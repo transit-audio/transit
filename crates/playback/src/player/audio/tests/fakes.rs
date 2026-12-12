@@ -36,6 +36,93 @@ impl transit_dsp::Plugin for Latent {
     }
 }
 
+/// The latency `clap:test.varlat` reports, set by the test between callbacks (one test uses it).
+pub(in crate::player::audio) static VARLAT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The same for `clap:test.varlat2` (another test's, so the two never share a figure).
+pub(in crate::player::audio) static VARLAT2: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Varlat {
+    inner: Box<dyn transit_dsp::Plugin>,
+    figure: &'static std::sync::atomic::AtomicUsize,
+}
+
+impl transit_dsp::Plugin for Varlat {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.inner.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.inner.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.inner.process(io, frames);
+    }
+    fn latency(&self) -> usize {
+        self.figure.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Samples of history a delaying fake keeps.
+const RING: usize = 8_192;
+
+/// A fake that delays its input by the latency it reports (`clap:test.delay`: 960;
+/// `clap:test.varlat2`: [`VARLAT2`], read each block), keeping its history across a change of the
+/// figure, as a real plug-in's delay line would: the audio after it is exactly its figure old.
+struct Delaying {
+    fixed: Option<usize>,
+    ring: Vec<Vec<f32>>,
+    at: usize,
+}
+
+impl Delaying {
+    fn figure(&self) -> usize {
+        self.fixed.unwrap_or_else(|| VARLAT2.load(std::sync::atomic::Ordering::Relaxed)).min(RING - 1)
+    }
+}
+
+impl transit_dsp::Plugin for Delaying {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        &transit_dsp::plugins::texture::TEXTURE_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {
+        self.ring.iter_mut().for_each(|c| c.fill(0.0));
+    }
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        let d = self.figure();
+        for (c, ch) in io.iter_mut().enumerate() {
+            let Some(ring) = self.ring.get_mut(c) else { continue };
+            for (i, x) in ch.iter_mut().take(frames).enumerate() {
+                let w = (self.at + i) % RING;
+                ring[w] = *x;
+                *x = ring[(w + RING - d) % RING];
+            }
+        }
+        self.at = (self.at + frames) % RING;
+    }
+    fn latency(&self) -> usize {
+        self.figure()
+    }
+    /// Its history must advance every block, as a real delay's does: never suspended for silence.
+    fn process_status(&self) -> transit_dsp::ProcessStatus {
+        transit_dsp::ProcessStatus::Continue
+    }
+}
+
 /// Note-ons a block can hold.
 const HELD: usize = 64;
 
@@ -87,6 +174,11 @@ impl transit_dsp::Plugin for Impulse {
 pub(in crate::player::audio) fn make(spec: &InstanceSpec) -> Option<NewInstance> {
     let plugin: Box<dyn transit_dsp::Plugin> = match spec.id.as_str() {
         "clap:test.latent" => Box::new(Latent { inner: transit_dsp::create("gain")? }),
+        "clap:test.varlat" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT }),
+        // The factory's instances are not prepared by the plan: the history is made here, on the
+        // control thread, for up to eight channels.
+        "clap:test.varlat2" => Box::new(Delaying { fixed: None, ring: vec![vec![0.0; RING]; 8], at: 0 }),
+        "clap:test.delay" => Box::new(Delaying { fixed: Some(LATENT), ring: vec![vec![0.0; RING]; 8], at: 0 }),
         "clap:test.impulse" => Box::new(Impulse { inner: transit_dsp::create("gain")?, pending: [0; HELD], count: 0 }),
         _ => return None,
     };

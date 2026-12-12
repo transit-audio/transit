@@ -70,7 +70,7 @@ impl AudioHeard {
         {
             self.last_key = key;
         }
-        let mut approximate = self.interval.report(frames, report.changed, report.gap, report.s);
+        let mut approximate = self.interval.report_gaps(frames, report.changed, report.gaps, report.s);
         // With delay compensation off no single heard position exists (rule 2.16): approximate,
         // with no bound in terms of `S` either.
         if !report.compensated {
@@ -106,6 +106,12 @@ impl AudioHeard {
     #[cfg(test)]
     pub(super) fn entries(&self) -> &[Compensation] {
         self.ring.entries()
+    }
+
+    /// The compensation ring (tests).
+    #[cfg(test)]
+    pub(super) fn ring(&self) -> &CompensationRing {
+        &self.ring
     }
 }
 
@@ -171,3 +177,7 @@ impl Transport {
 #[cfg(test)]
 #[path = "heard_tests.rs"]
 mod heard_tests;
+
+#[cfg(test)]
+#[path = "heard_session_tests.rs"]
+mod heard_session_tests;
