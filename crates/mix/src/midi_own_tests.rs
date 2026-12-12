@@ -504,7 +504,7 @@ fn a_one_shot_inside_the_span_a_re_anchor_jumps_over_sounds_once_at_the_boundary
 #[test]
 fn a_200_step_sweep_over_a_drum_pattern_doubles_and_drops_no_one_shot() {
     let notes: Vec<Note> = (0..160).map(|k| note(20 + (k % 100) as u8, 240 * k as i64, 30)).collect();
-    let (mut base, t) = session(120.0, 0, 48_000 * 60, Sequence { notes, ..Default::default() });
+    let (mut base, t) = session(120.0, 0, 48_000 * 60, Sequence { notes: notes.into(), ..Default::default() });
     base.edit.values.insert(format!("midi.offset.{}", t.0), 9_600.0);
     let bpm = |i: usize| if i.is_multiple_of(2) { 80.0 } else { 120.0 };
     for rack in [true, false] {
@@ -1008,7 +1008,7 @@ fn a_grid_end_off_after_a_controller_on_the_clips_last_tick_is_never_skipped_whi
                 let mut ctrls: Vec<CtrlEvent> = (last - 280..last - 3).map(|k| cc(k, 2, (k % 100) as i32)).collect();
                 ctrls.extend([cc(last - 3, 1, 10), cc(last - 2, 1, 20), cc(last - 1, 1, 30), cc(0, CC_SUSTAIN, 127)]);
                 let notes = vec![note(60, last - 680, 2_000), note(61, last - 2_000, 1_000)];
-                let (mut old, t) = session(120.0, 0, end, Sequence { notes, ctrls });
+                let (mut old, t) = session(120.0, 0, end, Sequence { notes: notes.into(), ctrls });
                 old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
                 if looped {
                     let clip = &mut old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0];
@@ -1069,7 +1069,7 @@ fn an_owed_whole_note_split_by_the_event_window_sounds_once_with_its_off_in_a_la
     // at tick 3 705 fill its 512 events; the note's off at tick 3 710 is the 513th.
     let ctrls = (0..383).map(|i| cc(3_700, 1, i % 128)).chain((0..128).map(|_| cc(3_705, CC_SUSTAIN, 0))).collect();
     let notes = vec![note(90, 3_700, 10)];
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let r = 96_000;
