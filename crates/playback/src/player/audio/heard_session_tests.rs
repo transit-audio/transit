@@ -86,9 +86,10 @@ const LONGER: u64 = 3_000;
 /// presented at or before `f` (a crossfade presents two weaker copies) is at its session position
 /// plus the frames since. Every record marked approximate is within its entry's accumulated bound
 /// of that, every record not marked approximate is exact and equal to it (so the interval does not
-/// end early), and the playhead never moves back. Negative controls: `Interval::report` with
-/// `bound = s_new` alone (not `S_old + S_new`) gives a bound the audio leaves; `W` without its
-/// trailing `S_old + S_new`.
+/// end early), and the playhead never moves back. Negative control: `Interval::report` with
+/// `bound = s_new` alone (not `S_old + S_new`) gives a bound the audio leaves. The control `W`
+/// without its trailing `S_old + S_new` passes (run 2026-12-12): `S` counts every line's held delay,
+/// the downstream line's too, so `(S_old + S_new) + XFADE + 2N` already outlasts the transition.
 #[test]
 fn records_in_an_interval_stay_within_its_bound_of_the_audio_leaving_main() {
     for bus in [false, true] {
@@ -281,7 +282,8 @@ fn a_tempo_re_anchor_through_a_plan_adoption_is_heard_through_the_old_map_until_
 /// 2026-12-12: with fresh lines and their taps not marked, the test still passes). What it pins is
 /// the interval around the fresh line: every record marked approximate within its bound, and every
 /// record not marked approximate exact, so the interval does not end before the fresh line's audio
-/// is settled; its control is `W` without its trailing `S_old + S_new`.
+/// is settled. The control `W` without its trailing `S_old + S_new` passes (run 2026-12-12), as in
+/// `records_in_an_interval...`: `S` already counts the fresh line's and the bus line's delays.
 #[test]
 fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
     use transit_midi::{Note, Sequence};
@@ -358,9 +360,10 @@ fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
 /// (the bus then holds a blend of two ages), and the aux's edge into Main moves from 960 to 1,920
 /// on its line, so the blended audio is still in the aux's line after the strip's crossfade ends.
 /// Every record not marked approximate is exact, so the record stays approximate until that
-/// audio has left Main; inside the interval every record is within its bound. Negative control:
-/// `W` without its trailing `S_old + S_new` (`W = (S_old + S_new) + XFADE + 2N`) ends the
-/// interval while the blend is still leaving.
+/// audio has left Main; inside the interval every record is within its bound. The control `W`
+/// without its trailing `S_old + S_new` (`W = (S_old + S_new) + XFADE + 2N`) passes (run
+/// 2026-12-12): `S` counts both the bus edge's and the aux edge's held delays, so the shorter
+/// interval still outlasts the blend.
 #[test]
 fn the_interval_covers_blended_audio_in_a_downstream_bus() {
     use transit_midi::{Note, Sequence};
