@@ -89,7 +89,7 @@
 //! reference to its tempo map.
 
 use super::grid::Observation;
-use super::timing::{FX, HALF_SAMPLE, MIN_LEAD_NS, Progression, Shift, on_or_after};
+use super::timing::{CLOCK_TICKS, FX, HALF_SAMPLE, MIN_LEAD_NS, Progression, Shift, on_or_after};
 use super::{Message, Outcome, Plan, Sender, Wire};
 use crate::player::applied::{AppliedEvent, AppliedKind};
 use std::sync::Arc;
@@ -261,6 +261,26 @@ impl Run {
     /// Every crossing of this run, and every clock of its bridge, has been sent.
     fn exhausted(&self) -> bool {
         self.bridge.left() <= 0 && (self.bridge_only() || self.exhausted_at(self.k))
+    }
+
+    /// It ran out at its loop end, with nothing ending it (no Stop or jump capped it, and no bridge
+    /// clock is left), having sent a tick or continuing a run that did (a continuation whose first
+    /// crossing was already the loop end's, such as a tempo record read after the lap's last Clock):
+    /// the clock runs on and waits for the record that takes over.
+    fn waits_for_wrap(&self) -> bool {
+        (self.started || self.continuous) && self.cap.is_none() && self.end.is_finite() && !self.bridge_only() && self.bridge.left() <= 0
+    }
+
+    /// A continuing record (a Loop, Basis, speed or Tempo record) read while this run waits at its
+    /// loop end ([`Self::waits_for_wrap`]) whose position lies a clock crossing or more behind this
+    /// run's progression at the record's frame, compared in model ticks (a tempo adoption keeps the
+    /// beat, not the sample): the transport wrapped in the record's block and the record reports the
+    /// new lap (Cycle turned off at the wrap, a tempo adopted in the wrap's block), so the clock
+    /// continues as at a wrap, not from this run's numbering.
+    fn wrapped_into(&self, event: &AppliedEvent, map: &TempoMap) -> bool {
+        let (Some(before), Some(after)) = (self.prog(0), Progression::new(event, map, 0)) else { return false };
+        let ticks = |m: &TempoMap, s: f64| m.samples_to_ticks_f(s.floor() as Samples, before.rate());
+        self.waits_for_wrap() && ticks(map, after.origin()) + CLOCK_TICKS as f64 <= ticks(&self.map, before.position_at_frame(event.output_frame))
     }
 
     /// What is left of a canceled run: the clocks of its bridge, nothing else ([`Self::into_bridge`]).
@@ -865,6 +885,15 @@ impl Sender {
             return;
         }
         while p.clock.runs.front().is_some_and(Run::exhausted) {
+            // The last run, run out at its loop end with nothing ending it, stays until a record
+            // takes over: the wrap's record carries the clock on from it, and a record that comes
+            // first (Cycle off, a tempo adoption that leaves the playhead past the loop end, so no
+            // wrap follows) continues it as any continuing record does, from the crossing it
+            // reached. Dropping it left such a record nothing to continue, and the running clock
+            // stopped for good with no fault (#804).
+            if p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) {
+                break;
+            }
             p.clock.promote();
         }
         if p.clock.runs.front().is_some_and(|r| r.anchor.host_ns.is_none()) {
@@ -1357,6 +1386,9 @@ impl Sender {
             return;
         }
         let Some(latest) = p.clock.runs.latest() else { return };
+        if latest.wrapped_into(event, map) {
+            return self.clock_wrapped(i, event, map, now_ns);
+        }
         let (anchor, approximate) = match event.host_ns {
             Some(_) => (*event, false),
             None => match latest.lend(event) {
@@ -1393,6 +1425,9 @@ impl Sender {
             return;
         }
         let Some(latest) = p.clock.runs.latest() else { return };
+        if latest.wrapped_into(event, map) {
+            return self.clock_wrapped(i, event, map, now_ns);
+        }
         let (anchor, approximate) = match event.host_ns {
             Some(_) => (*event, false),
             None => match latest.lend(event) {

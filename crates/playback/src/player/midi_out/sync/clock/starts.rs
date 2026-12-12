@@ -136,6 +136,19 @@ impl Sender {
         }
     }
 
+    /// A continuing record that reports a wrap in its own block ([`Run::wrapped_into`]: Cycle
+    /// turned off at the wrap, a tempo adopted in the wrap's block): a Pattern or Clock-only port
+    /// continues its clock as at a wrap ([`Self::clock_carry`]); a Song Position port, which a wrap
+    /// repositions with transport bytes this record cannot stand for, faults visibly instead of
+    /// counting on from the old lap (#804).
+    pub(in super::super) fn clock_wrapped(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
+        let Some(p) = self.ports.get(i) else { return };
+        if p.config.transport && p.config.song_position {
+            return self.fault_port(i);
+        }
+        self.clock_carry(i, event, map, now_ns);
+    }
+
     /// A Pattern start's Start was queued for crossing `k` of `event`: the run it starts goes behind
     /// the running clock the device waits with (never clearing it), its ticks waiting for that Start
     /// and catching up if it goes late (as [`Self::clock_begin`]'s transport runs do). The waiting
