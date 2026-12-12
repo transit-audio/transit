@@ -502,4 +502,43 @@ mod tests {
         assert_eq!(shared_latency(&s, &io, target, &raw, &BTreeSet::new()), 300, "the instrument's 100, then the receiver's 200");
         assert_eq!(low_latency_bypass(&s, &io, target, &raw, 0.0, true), BTreeSet::from([snare_uid]), "the source's insert is on no live path");
     }
+
+    /// ADR 0068 decision 2.5 in the bypass selection's budget: the receiving track's live path is the
+    /// source's instrument (100) and its own insert (200), 300 frames, never the source's inserts
+    /// (500). Within a 480-frame limit (10 ms at 48 kHz) nothing is bypassed: the receiver keeps its
+    /// insert. Below 300 frames (5 ms, 240) the receiver's insert is selected.
+    #[test]
+    fn a_receiving_track_within_the_limit_keeps_its_insert_whatever_the_source_inserts_cost() {
+        const PLUGIN: &str = "clap:org.soundcraft.test.multi-out";
+        let mut s = Session::default();
+        let drums = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums"));
+        let snare = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Drums Snare"));
+        let on_snare = transit_model::Insert::new("gain");
+        let snare_uid = on_snare.uid.get();
+        {
+            let t = s.track_mut(drums).unwrap();
+            t.instrument = Some(transit_model::Insert::new(PLUGIN));
+            t.mixer.record_arm = true;
+            t.mixer.output = Route::None;
+            t.mixer.inserts[0] = Some(transit_model::Insert::new("gain"));
+        }
+        {
+            let t = s.track_mut(snare).unwrap();
+            t.mixer.input = Route::None;
+            t.mixer.output = Route::Main;
+            t.mixer.inserts[0] = Some(on_snare);
+            t.audio_from = Some(transit_model::AudioFrom {
+                track: drums,
+                slot: transit_model::SourceSlot::Instrument,
+                plugin: PLUGIN.into(),
+                output: transit_model::OutputKey { index: 1, id: Some(2), name: "Snare".into(), channels: 2 },
+                parked: false,
+            });
+        }
+        let io = transit_model::IoMap::for_device("test", "duplex", 2, 2);
+        let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 64, out_channels: 2, in_channels: 2 };
+        let raw = SlotLatencies::from([((drums, INSTRUMENT_SLOT), 100), ((drums, 0), 500), ((snare, 0), 200)]);
+        assert_eq!(low_latency_bypass(&s, &io, target, &raw, 10.0, true), BTreeSet::new(), "300 frames fit a 480-frame limit");
+        assert_eq!(low_latency_bypass(&s, &io, target, &raw, 5.0, true), BTreeSet::from([snare_uid]), "300 frames exceed a 240-frame limit");
+    }
 }
