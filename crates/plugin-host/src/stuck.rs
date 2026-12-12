@@ -120,8 +120,8 @@ pub fn relog_due(stuck_for: Duration, logged: Duration) -> bool {
     stuck_for.saturating_sub(logged) >= RELOG_EVERY
 }
 
-/// The names of the plug-ins whose editors are open, for a dispatch's label: `Guitar Rig 7`,
-/// `Guitar Rig 7, Pro-Q 3`, or [`NO_EDITOR`].
+/// The names of the plug-ins whose editors are open, for a dispatch's label: `Tape Hiss Pro`,
+/// `Tape Hiss Pro, Shelf EQ`, or [`NO_EDITOR`].
 #[must_use]
 pub fn open_editors_label(names: &[&str]) -> Arc<str> {
     if names.is_empty() { Arc::from(NO_EDITOR) } else { Arc::from(names.join(", ")) }
@@ -143,31 +143,31 @@ mod tests {
 
     #[test]
     fn the_lines_name_the_plug_in_and_the_call() {
-        let busy = Busy::new(&Arc::from("Guitar Rig 7"), call::WINDOW_MESSAGE);
+        let busy = Busy::new(&Arc::from("Tape Hiss Pro"), call::WINDOW_MESSAGE);
         assert_eq!(
             first_line(&busy, "plugin-host-0", Duration::from_secs(120)),
-            "plug-in host: Guitar Rig 7 has not returned from a window message (its editor or a dialog it opened) for 120 s (plugin-host-0); every plug-in waits until it returns"
+            "plug-in host: Tape Hiss Pro has not returned from a window message (its editor or a dialog it opened) for 120 s (plugin-host-0); every plug-in waits until it returns"
         );
         assert_eq!(
             again_line(&busy, "plugin-host-0", Duration::from_secs(181)),
-            "plug-in host: Guitar Rig 7 still stuck in a window message (its editor or a dialog it opened) after 181 s (plugin-host-0)"
+            "plug-in host: Tape Hiss Pro still stuck in a window message (its editor or a dialog it opened) after 181 s (plugin-host-0)"
         );
         let stuck = StuckCall {
             thread: "plugin-host-0".into(),
-            plugin: Arc::from("Guitar Rig 7"),
+            plugin: Arc::from("Tape Hiss Pro"),
             call: call::PRESET_JOB,
             stuck_for: Duration::from_millis(240_900),
             hosted: 6,
         };
         assert_eq!(stuck.others(), 5, "the stuck plug-in is one of them");
         assert_eq!(StuckCall { call: call::CREATING, ..stuck.clone() }.others(), 6, "a creation's is not hosted yet");
-        assert_eq!(stuck.line(), "Plug-in host: Guitar Rig 7 stuck in a preset save or load for 240 s");
+        assert_eq!(stuck.line(), "Plug-in host: Tape Hiss Pro stuck in a preset save or load for 240 s");
     }
 
     #[test]
     fn a_dispatch_names_the_open_editors() {
         assert_eq!(&*open_editors_label(&[]), NO_EDITOR);
-        assert_eq!(&*open_editors_label(&["Guitar Rig 7"]), "Guitar Rig 7");
-        assert_eq!(&*open_editors_label(&["Guitar Rig 7", "Pro-Q 3"]), "Guitar Rig 7, Pro-Q 3");
+        assert_eq!(&*open_editors_label(&["Tape Hiss Pro"]), "Tape Hiss Pro");
+        assert_eq!(&*open_editors_label(&["Tape Hiss Pro", "Shelf EQ"]), "Tape Hiss Pro, Shelf EQ");
     }
 }
