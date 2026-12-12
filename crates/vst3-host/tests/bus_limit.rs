@@ -145,9 +145,11 @@ fn a_refused_activation_is_exposed_through_plugin() {
     let mut p = create("Fixture Budget 1025");
     let _ = prepare(&mut p);
     assert!(p.refused_activation(), "refused: its slot is silent");
+    assert!(p.activation_refusal().is_some_and(|f| f.load(std::sync::atomic::Ordering::Acquire)), "the shared flag says so too");
     let mut p = create("Fixture Buses 64");
     let _ = prepare(&mut p);
     assert!(!p.refused_activation(), "activated");
+    assert!(p.activation_refusal().is_some_and(|f| !f.load(std::sync::atomic::Ordering::Acquire)));
 }
 
 #[test]
