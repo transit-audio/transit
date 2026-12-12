@@ -12,7 +12,10 @@ use super::*;
 /// ([`super::stamps`], ADR 0058 P.8). Every such lane is named in each snapshot the pass publishes,
 /// and a snapshot is published only when a named value or the names changed: a still hand publishes
 /// nothing, and its hold is closed where the mix reports it ended.
-
+///
+/// A hold that no move follows is closed where the pass stops or jumps (a loop wrap or a Locate):
+/// the lane's last point is written at the hold's end, so a Write or Latch pass replaces everything
+/// it ran over.
 pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
     let playing = app.is_playing();
@@ -64,7 +67,10 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         if pos < last || pos - last > step * WRITE_GAP_STEPS {
             // A loop or a locate (forward: a new segment, so the skipped range is not cleared):
             // the next points start a new run. A stamped lane's runs follow its reports instead,
-            // which reach the jump only when the audio does.
+            // which reach the jump only when the audio does. A hold the interface stamps is closed
+            // where it ran to before the jump.
+            let open: Vec<(TrackId, String)> = app.auto.skipped.keys().filter(|k| !app.auto.stamps.stamped(k)).cloned().collect();
+            close_holds(app, &open);
             let stamped: Vec<(TrackId, String)> = app.auto.last.keys().filter(|k| app.auto.stamps.stamped(k)).cloned().collect();
             app.auto.last.retain(|k, _| stamped.contains(k));
             app.auto.last_v.retain(|k, _| stamped.contains(k));
@@ -141,9 +147,23 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     stamps::step(app, stamped, stepping);
 }
 
+/// Writes the end of each of `keys`' holds (where its value last held, the hold's last step or
+/// report) as the lane's last point, so the pass replaces what it ran over up to there.
+fn close_holds(app: &mut StudioApp, keys: &[(TrackId, String)]) {
+    let s = app.engine.session_arc();
+    for key in keys {
+        let (Some(hold), Some(v), Some(lane)) = (app.auto.skipped.get(key).copied(), app.auto.last_v.get(key).copied(), Lane::parse(&key.1)) else {
+            continue;
+        };
+        write_point(app, &s, key.0, &lane, hold, v, true);
+    }
+}
+
 /// The pass ends: what it wrote is thinned as part of its undo step, and nothing of it is kept.
 fn finish(app: &mut StudioApp) {
     stamps::end(app);
+    let open: Vec<(TrackId, String)> = app.auto.skipped.keys().cloned().collect();
+    close_holds(app, &open);
     if app.auto.writing {
         app.auto.writing = false;
         let tracks = std::mem::take(&mut app.auto.passed);

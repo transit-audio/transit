@@ -592,3 +592,44 @@ fn holding_a_control_on_a_touch_track_tells_the_engine_until_release() {
     assert!(touched(&t).is_empty(), "Read: nothing held");
     t.frames(40);
 }
+
+// ---- Review 2 of #614 A1, related defect: a hold no move follows is closed ----
+
+/// A Write pass over old automation with the fader still: the hold runs to where the pass stopped,
+/// so the pass replaces everything it ran over (Write's rule). Before the fix the hold was dropped
+/// at Stop and the old points after the pass's first point stayed.
+///
+/// Negative control: in `pass::finish`, skip `close_holds`.
+#[test]
+fn a_still_write_pass_replaces_the_old_automation_up_to_stop() {
+    let mut t = T::new();
+    let a = write_mode(&mut t);
+    for at in [20_000_i64, 30_000] {
+        set_point(&mut t, a, at, -20.0);
+    }
+    t.key("Space");
+    t.frames(30);
+    t.key("Space");
+    t.frames(3);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(pts.iter().all(|p| p.1 == 0.0), "the old points under the hold are replaced: {pts:?}");
+    assert!(pts.last().is_some_and(|p| p.0 > 30_000), "the hold's end is written: {pts:?}");
+}
+
+/// The same across a loop wrap: the hold of the lap before the wrap is closed where it ran to, so
+/// the old points in that lap are replaced. Before the fix the jump dropped the hold.
+///
+/// Negative control: in `write_pass`, skip `close_holds` at a jump.
+#[test]
+fn a_still_write_pass_replaces_the_old_automation_up_to_a_loop_wrap() {
+    let mut t = T::new();
+    let a = write_mode(&mut t);
+    t.app.run("transport.loop", json!({"start": 0, "end": 40_000, "enabled": true})).unwrap();
+    set_point(&mut t, a, 30_000, -20.0);
+    t.key("Space");
+    // A lap is 50 frames of 800 samples; stop in the second lap before it reaches 30,000 again.
+    t.frames(30);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(!pts.contains(&(30_000, -20.0)), "the old point in the first lap is replaced: {pts:?}");
+    t.key("Space");
+}
