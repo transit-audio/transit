@@ -905,6 +905,36 @@ running, and Audio Devices and the status line say "The chosen input "..." is no
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
 
+### The playhead and output latency
+
+While transit plays, the playhead and the position readouts show what Main is playing now: the
+audio leaving your interface, as far as the audio system reports its output delay. Plug-ins that
+report latency make transit render ahead of what you hear (delay compensation), and the interface
+adds its own output delay; the playhead sits behind the render by both, so it lines up with the
+sound. Commands that act "at the playhead" while playing act where the playhead is drawn: Add
+Marker, Cycle on, Rewind and Fast Forward, the tempo and meter fields, step entry, slice placement
+and the audio editor's zoom. A click on the ruler moves the playhead at once, and it waits there
+until the new place is heard.
+
+**Audio > Audio Devices > System** shows an **Output latency** line beside the Calibration line:
+the interface's output delay as the driver reports it (transit does not verify it) plus the plug-in
+delay compensation. When the audio system reports its buffer only, or no output delay at all, the
+line says so, and the playhead may run ahead of the sound by what is not reported. A loopback
+calibration times the round trip and is not used for the playhead.
+
+After a change of what delays the audio (inserting, removing, reordering or bypassing a device, a
+routing change, adding or deleting a track, freezing, Low Latency on or off, or a plug-in changing
+its own latency), the line says **(estimating: audio timing not settled)** for a moment, from
+under half a second in a small session to several seconds in a large one; meanwhile the playhead
+may be off the sound by up to the compensation involved, and it waits in place while the
+compensation grows. Fader, pan, mute, solo, parameter moves and clip edits change nothing here.
+With **Delay Compensation** off the line says so: the playhead follows Main through the master
+inserts only, and tracks with latent plug-ins sound later than it.
+
+Meters, the metronome's visual pulse and the MIDI Monitor still run slightly ahead of the playhead,
+and a punch in on the fly starts its take where the audio is rendered, up to the same delay after
+the drawn playhead.
+
 ### Input and output paths
 
 **Audio > Audio Devices > I/O paths** names channels of the open devices as paths ("In 1",
