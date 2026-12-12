@@ -45,12 +45,12 @@ mod natural_end_retained_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
-mod reopen_controller_state_tests;
-#[cfg(test)]
 mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
 mod positions;
+#[cfg(test)]
+mod reopen_controller_state_tests;
 pub(crate) use positions::Positions;
 pub use positions::StoppedPosition;
 #[cfg(test)]
