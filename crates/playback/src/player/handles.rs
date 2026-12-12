@@ -158,9 +158,27 @@ struct Entry {
     stored: bool,
     /// Texture reads its state only at an audio block boundary.
     needs_callback: bool,
-    /// It refused to activate when it was made ([`transit_dsp::Plugin::refused_activation`]): its
-    /// slot is silent and reads "Could not start".
-    could_not_start: bool,
+    /// It refused its activation ([`transit_dsp::Plugin::refused_activation`]): its slot is silent
+    /// and reads "Could not start". The format's shared flag when it has one, so every later
+    /// activation result (a restart, a reactivation) sets or clears it; else the result at creation.
+    refusal: Refusal,
+}
+
+/// Whether a bound plug-in refused its activation (see [`Entry`]'s `refusal`).
+enum Refusal {
+    /// The format's flag, kept up to date at every activation.
+    Live(Arc<std::sync::atomic::AtomicBool>),
+    /// No shared flag: the result at creation.
+    AtCreation(bool),
+}
+
+impl Refusal {
+    fn refused(&self) -> bool {
+        match self {
+            Refusal::Live(flag) => flag.load(std::sync::atomic::Ordering::Acquire),
+            Refusal::AtCreation(refused) => *refused,
+        }
+    }
 }
 
 /// Where a third-party instance the next plan needs is on its way to being made.
@@ -711,11 +729,11 @@ impl Handles {
         let name = made.plugin.info().name;
         // Frozen state the audio callback answers (the Texture insert, the Texture Synth, #241).
         let needs_callback = matches!(made.plugin.info().id, "texture" | "texture_synth");
-        let could_not_start = made.plugin.refused_activation();
-        if could_not_start {
+        if made.plugin.refused_activation() {
             log::warn!("{name}: could not start (it refused to activate); its slot is silent");
         }
-        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, name, stored, needs_callback, could_not_start });
+        let refusal = made.plugin.activation_refusal().map_or_else(|| Refusal::AtCreation(made.plugin.refused_activation()), Refusal::Live);
+        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, name, stored, needs_callback, refusal });
         Some(made)
     }
 
@@ -763,10 +781,11 @@ impl Handles {
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.entry(track, slot).is_some_and(|entry| entry.key_input)
     }
-    /// Whether this slot's live plug-in refused to activate when it was made: it is silent and the
-    /// slot reads "Could not start" (ADR 0018 E.4, live use).
+    /// Whether this slot's live plug-in refused its last activation (at creation, or a later
+    /// restart or reactivation): it is silent and the slot reads "Could not start" (ADR 0018 E.4,
+    /// live use).
     pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
-        self.entry(track, slot).is_some_and(|entry| entry.could_not_start)
+        self.entry(track, slot).is_some_and(|entry| entry.refusal.refused())
     }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         let entry = self.entry_mut(track, slot).ok_or_else(|| "this plugin instance is not active".to_owned())?;
