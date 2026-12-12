@@ -1239,4 +1239,6 @@ mod graph_tests;
 pub(crate) use tests::SWITCH;
 
 #[cfg(test)]
+mod heard_tests;
+#[cfg(test)]
 mod tail_tests;
