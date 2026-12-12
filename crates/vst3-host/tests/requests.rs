@@ -277,10 +277,14 @@ fn values_changed_during_a_host_state_load_are_not_reported() {
 #[test]
 fn a_refused_reactivation_fails_once_and_is_not_retried() {
     let (mut p, _reader) = synth();
+    // Review G-1 of G.3: the shared activation flag follows the reactivation, not only the creation.
+    let refusal = p.activation_refusal().expect("the VST3 adapter shares its activation flag");
+    assert!(!refusal.load(std::sync::atomic::Ordering::Acquire), "activated at creation");
     assert!(p.load_state(b"REFUSE"));
     assert!(p.load_state(b"RESTART:8")); // kLatencyChanged
     let s = transit_vst3_host::service_requests();
     assert_eq!((s.restarted, s.failed), (0, 1), "{s:?}");
+    assert!(refusal.load(std::sync::atomic::Ordering::Acquire) && p.refused_activation(), "the refused reactivation sets it");
     for _ in 0..5 {
         let s = transit_vst3_host::service_requests();
         assert_eq!((s.restarted, s.failed, s.restarts_waiting), (0, 0, 0), "not retried: {s:?}");
