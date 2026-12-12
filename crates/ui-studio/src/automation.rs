@@ -401,7 +401,8 @@ impl StudioApp {
             return None;
         }
         lane.params(t).first().and_then(|p| t.lane(p)).filter(|l| !l.points.is_empty())?;
-        Some(lane.value_at(t, self.position()))
+        // At the drawn playhead: the value applied to the audio being heard (ADR 0072 section 3).
+        Some(lane.value_at(t, self.heard_position()))
     }
 
     /// The value a built-in plug-in control shows while its track reads automation (see
@@ -675,7 +676,8 @@ pub(crate) fn lanes(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl:
     app.prune_selection();
     let mut layout = AutoLayout { menu: std::mem::take(&mut app.auto.layout.menu), ..AutoLayout::default() };
     layout.menu.clear();
-    let pos = app.position();
+    // The value marker sits on the drawn (heard) playhead (ADR 0072 section 3).
+    let pos = app.heard_position();
     for (i, t) in rows.iter().enumerate() {
         let views = &geo.auto_views[i];
         if views.is_empty() {

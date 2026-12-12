@@ -58,7 +58,8 @@ pub fn of(app: &StudioApp, track: TrackId) -> Placement {
     } else if sel.end == sel.start {
         (sel.start, Origin::EditCursor)
     } else {
-        (app.position(), Origin::Playhead)
+        // The drawn (heard) playhead (ADR 0072 section 3).
+        (app.heard_position(), Origin::Playhead)
     };
     let mut tick = s.tempo.samples_to_ticks(at.max(0), s.sample_rate).max(0);
     if origin == Origin::Playhead && app.is_playing() {

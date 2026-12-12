@@ -1,0 +1,102 @@
+//! The heard position on the host (ADR 0072 rules 2.12 to 2.14, installment H2). Once per step,
+//! right after the B9 pair, the host reads the newest heard record with the tempo map of the plan
+//! it names, converts it, and keeps what the heard readers of section 3 show: the drawn playhead
+//! ([`StudioApp::heard_position`]) and Min:Secs ([`StudioApp::heard_time`]).
+
+use crate::StudioApp;
+use transit_playback::heard::HeardRecord;
+use transit_time::{SampleRate, Samples, TempoMap};
+
+/// What the host shows of the newest heard record (rule 2.13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Heard {
+    /// Where the playhead is drawn and every command at the playhead acts: the heard tick placed
+    /// through the document's current map, rounded to the nearest sample.
+    pub(crate) position: Samples,
+    /// Min:Secs: the heard position under the record's own map, so it runs at real time and jumps
+    /// by a tempo re-anchor's move when the move is heard.
+    pub(crate) time: Samples,
+    /// The record is approximate (rules 2.3, 2.4, 2.8, 2.16), or the host holds because the book
+    /// no longer keeps the record's map (rule 2.13).
+    pub(crate) approximate: bool,
+    /// The record's play state (rule 2.14).
+    pub(crate) playing: bool,
+    /// The record's stream generation (rule 2.11): a hold never carries into another one.
+    pub(crate) generation: u64,
+}
+
+/// The heard position as the host last read it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HeardView {
+    pub(crate) shown: Option<Heard>,
+}
+
+/// Rule 2.13: one record converted. With the map of its plan, the heard tick (`samples_f_to_ticks_f`
+/// of the position under that map) is placed through the document's map; when the two maps are the
+/// same, that is the record's own position. Without the map (the book no longer keeps it) the last
+/// position converted in the same stream generation holds, marked approximate; with none to hold
+/// (the stream's first records) the record's own position is shown, approximate.
+pub(crate) fn convert(record: &HeardRecord, map: Option<&TempoMap>, doc: &TempoMap, rate: SampleRate, last: Option<Heard>) -> Heard {
+    let p = record.position;
+    let exact = p.sample as f64 + p.fraction as f64 / p.denominator.max(1) as f64;
+    let time = exact.round() as Samples;
+    let made = |position: Samples, approximate: bool| Heard {
+        position,
+        time,
+        approximate: approximate || record.approximate,
+        playing: record.playing,
+        generation: record.generation,
+    };
+    match map {
+        Some(map) if map == doc => made(time, false),
+        Some(map) => made(doc.ticks_f_to_samples_f(map.samples_f_to_ticks_f(exact, rate), rate).round() as Samples, false),
+        None => match last.filter(|h| h.generation == record.generation) {
+            Some(held) => Heard { approximate: true, playing: record.playing, ..held },
+            None => made(time, true),
+        },
+    }
+}
+
+impl StudioApp {
+    /// Rule 2.12's host read, once per step right after the B9 pair: the newest heard record,
+    /// converted (rule 2.13). Without an open output there is no record and nothing is kept.
+    pub(crate) fn refresh_heard(&mut self) {
+        let Some(reading) = self.player.as_ref().and_then(transit_playback::Player::heard_reading) else {
+            self.heard = HeardView::default();
+            self.publish_heard();
+            return;
+        };
+        let s = self.engine.session();
+        let shown = convert(&reading.record, reading.map.as_deref(), &s.tempo, s.sample_rate, self.heard.shown);
+        self.heard = HeardView { shown: Some(shown) };
+        self.publish_heard();
+    }
+
+    /// Publish the heard position beside the B9 pair (rule 2.12), for the engine's commands at
+    /// the playhead and every heard reader here: `None` unless both say playing (rule 2.14).
+    pub(crate) fn publish_heard(&mut self) {
+        self.engine.transport.heard = self.heard_shown();
+    }
+
+    /// The heard position while the published pair and the record both say playing (rule 2.14),
+    /// else `None`: what the host publishes as `engine.transport.heard`.
+    pub(crate) fn heard_shown(&self) -> Option<Samples> {
+        self.heard.shown.filter(|h| self.engine.transport.playing && h.playing).map(|h| h.position)
+    }
+
+    /// The drawn playhead (ADR 0072 section 3): while playing, the heard position, or the
+    /// published render position in the one step a start straddles and without a Player (rule
+    /// 2.14); while stopped, the cursor, as [`StudioApp::position`].
+    pub fn heard_position(&self) -> Samples {
+        if self.engine.transport.playing { self.engine.transport.playhead() } else { self.cursor() }
+    }
+
+    /// Min:Secs (rule 2.13): the heard position under the record's own map while the heard
+    /// position is shown, else what [`StudioApp::heard_position`] shows.
+    pub fn heard_time(&self) -> Samples {
+        match self.heard.shown {
+            Some(h) if self.engine.transport.heard.is_some() => h.time,
+            _ => self.heard_position(),
+        }
+    }
+}

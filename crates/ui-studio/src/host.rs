@@ -39,6 +39,9 @@ pub(crate) use drive::HostLifecycle;
 mod error_status_tests;
 #[cfg(test)]
 mod gates_tests;
+pub(crate) mod heard;
+#[cfg(test)]
+mod heard_tests;
 pub mod lifecycle;
 #[cfg(test)]
 mod natural_end_retained_tests;
