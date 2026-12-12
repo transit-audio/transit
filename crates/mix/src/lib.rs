@@ -70,6 +70,8 @@ use transit_model::{
 use transit_time::{Range, Samples, TICKS_PER_QUARTER};
 
 mod active;
+#[cfg(test)]
+mod audit_1212_tests;
 mod automation;
 /// Metronome: a short synthesized blip on every beat of the tempo map, accented on beat 1 of
 /// each bar. Settings come from `setup.click_countoff` (`click.*` values).
