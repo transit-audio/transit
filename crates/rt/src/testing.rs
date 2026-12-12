@@ -101,13 +101,20 @@ pub fn process_stats() -> AllocStats {
 
 /// Runs `f` with the calling thread counted and returns what it allocated and freed on this
 /// thread. Other threads, counted or not, do not show up here. The thread's previous marking is
-/// restored afterwards.
+/// restored afterwards, also when `f` unwinds (a failing test leaves no counted thread behind).
 pub fn measure<R>(f: impl FnOnce() -> R) -> (R, AllocStats) {
-    let was = COUNTED.get();
+    /// Puts the thread's previous marking back on drop.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COUNTED.set(self.0);
+        }
+    }
+    let restore = Restore(COUNTED.get());
     let before = thread_stats();
     COUNTED.set(true);
     let r = f();
-    COUNTED.set(was);
+    drop(restore);
     (r, thread_stats().since(before))
 }
 
@@ -190,6 +197,13 @@ mod tests {
         let (inside, _) = measure(counting);
         assert!(inside);
         assert!(!counting(), "the previous marking is restored");
+    }
+
+    #[test]
+    fn a_panic_inside_measure_leaves_the_thread_uncounted() {
+        let unwound = std::panic::catch_unwind(|| measure(|| panic!("inside the measured part")));
+        assert!(unwound.is_err());
+        assert!(!counting(), "the previous marking is restored on unwind");
     }
 
     #[test]
