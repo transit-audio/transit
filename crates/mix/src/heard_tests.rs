@@ -305,10 +305,12 @@ fn a_strip_skipped_for_a_gap_resumes_inside_an_interval() {
 }
 
 /// `a_strip_skipped_in_one_sub_block_resumes_inside_an_interval`, the mix's part: a host block
-/// rendered as two sub-blocks (as `render_active` does across a tempo change); the strip with the
-/// delayed edge is skipped in the first and runs in the second, where its line's advance is a
-/// change. Negative control: a counter advanced once per host block (`next_sub` in
-/// `render_active`, not in `render_sub_block`) marks nothing.
+/// rendered as two sub-blocks, driven as two direct `render_sub_block` calls (no seam skips a strip
+/// in one sub-block of a `render_active` only); the strip with the delayed edge is skipped in the
+/// first and runs in the second, where its line resumes: the first sub-block observes nothing, the
+/// second is a change, and its one gap is the skipped strip's. Negative control (run): a counter
+/// advanced once per host block: both sub-blocks share one number, so the block is still a change
+/// (the other strip's taps look resumed) but no gap is seen: the gap count fails.
 #[test]
 fn a_strip_skipped_in_one_sub_block_resumes_inside_an_interval() {
     let mut rig = PlanRig::new(BLOCK);
@@ -528,11 +530,14 @@ fn a_keyed_strip_returning_after_w_moves_its_key_delay_inside_an_interval() {
 /// The render-pool path (ADR 0029; the device callback's path for four or more strips): a pooled
 /// strip that misses blocks and resumes is a change with a gap, as on the serial path
 /// (`a_strip_skipped_for_a_gap_resumes_inside_an_interval`). Five phase-1 strips on an engine with
-/// a pool of no worker, rendered on a thread marked as the audio thread: a strip with no cost
-/// history is never rendered inline, so every strip misses the first blocks (deterministic, no
-/// clock); seeding their histories lets them render again, and that block is a change with gaps
-/// (the delayed strips' lines kept their samples). Negative control: `DelayLine::write` without
-/// its sub-block compare reports the resume unchanged.
+/// a pool of no worker, rendered on a thread marked as the audio thread, on the render workers'
+/// path (asserted by the report's render-path code). First phase, deterministic: a strip with no
+/// cost history is never rendered inline and the deadline is zero, so every strip misses those
+/// blocks. Second phase: their histories are seeded (1 ns) under a 60 s deadline, which is a stall
+/// guard (a strip is refused inline only if the callback stalled that long), and they render again;
+/// that block is a change with gaps (the delayed strips' lines kept their samples). Negative control
+/// (run): `DelayLine::write` without its sub-block compare: `changed` stays true through the edge
+/// taps' own sub-block compare, and the gap count is what fails (0, not at least 1).
 #[test]
 fn a_pooled_strip_skipped_and_resumed_is_a_change_with_a_gap() {
     let _switch = crate::strip_pool::tests::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -559,9 +564,14 @@ fn a_pooled_strip_skipped_and_resumed_is_a_change_with_a_gap() {
     rig.eng.seed_strip_costs(std::time::Duration::from_nanos(1));
     rig.eng.set_strip_deadline(Some(std::time::Duration::from_secs(60)));
     let back = block(&mut rig, &mut pos);
+    let taken = rig.eng.strip_faults().unwrap().snapshot().render_path & 0xff;
     let steady = (0..8).map(|_| block(&mut rig, &mut pos)).last().unwrap();
     unmark_audio_thread();
     MixEngine::force_serial(true);
+    assert!(
+        [crate::render_path::PATH_WORKERS, crate::render_path::PATH_TAIL].contains(&taken),
+        "the render workers' path or its tail graph, not serial ({taken})"
+    );
     assert!(back.changed, "the pooled strips' return is a change");
     assert!(back.gap && back.gaps >= 1, "their lines kept samples through the gap: {back:?}");
     assert!(!steady.changed, "steady once they render every block again");
