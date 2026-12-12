@@ -619,20 +619,50 @@ fn wait_all_home(rig: &Rig) {
 /// strip is home first, so no dependent is busy instead. Then the hold ends, the strip comes home
 /// and the clock deadline is back.
 fn forced_miss(rig: &mut Rig, b: u64, source: usize, dependents: &[usize]) {
-    let strip = |rig: &Rig, k: usize| rig.mix.strip_index(rig.bindings[k].0).expect("an instrument strip");
-    let s = strip(rig, source);
+    arm_forced_miss(rig, source);
+    rig.block();
+    end_forced_miss(rig, b, source, dependents);
+}
+
+/// Instrument `k`'s strip (table index).
+fn instrument_strip(rig: &Rig, k: usize) -> usize {
+    rig.mix.strip_index(rig.bindings[k].0).expect("an instrument strip")
+}
+
+/// The setup of [`forced_miss`], before its block: every strip home, instrument `source` held on
+/// a worker, with a cost history no deadline fits, under the deterministic deadline.
+fn arm_forced_miss(rig: &mut Rig, source: usize) {
+    let s = instrument_strip(rig, source);
     wait_all_home(rig);
     rig.shared[source].hold.store(true, Ordering::Release);
     // A cost history no deadline fits: the callback never renders the held strip inline.
     rig.mix.set_strip_cost(s, Duration::MAX);
     rig.mix.hold_until_alone(&[s]);
-    rig.block();
+}
+
+/// The checks and the release of [`forced_miss`], after its block `b`.
+fn end_forced_miss(rig: &mut Rig, b: u64, source: usize, dependents: &[usize]) {
+    check_forced_miss(rig, b, source, dependents, OverrunCause::Late);
+    release_forced_miss(rig, source);
+}
+
+/// After block `b` of a forced miss: the held source overran for `cause` (`Late` in the block its
+/// worker took it, `Busy` in a block it is still held through) and each of `dependents` skipped
+/// for its missed key.
+fn check_forced_miss(rig: &Rig, b: u64, source: usize, dependents: &[usize], cause: OverrunCause) {
+    let s = instrument_strip(rig, source);
     let outcomes = rig.mix.strip_outcomes();
-    assert_eq!(outcomes[s], Some(Outcome::Overrun(OverrunCause::Late)), "block {b}: the held source {source}: {outcomes:?}");
+    assert_eq!(outcomes[s], Some(Outcome::Overrun(cause)), "block {b}: the held source {source}: {outcomes:?}");
     for &d in dependents {
-        let i = strip(rig, d);
+        let i = instrument_strip(rig, d);
         assert_eq!(outcomes[i], Some(Outcome::Overrun(OverrunCause::UpstreamMissed)), "block {b}: instrument {d} keyed from {source}: {outcomes:?}");
     }
+}
+
+/// Ends a forced miss: the hold ends, every strip comes home, the source's cost history is
+/// ordinary again and the clock deadline is back.
+fn release_forced_miss(rig: &mut Rig, source: usize) {
+    let s = instrument_strip(rig, source);
     rig.shared[source].hold.store(false, Ordering::Release);
     wait_all_home(rig);
     rig.mix.set_strip_cost(s, Duration::from_nanos(1));
