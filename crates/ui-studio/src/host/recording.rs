@@ -605,7 +605,8 @@ impl StudioApp {
         // whichever is furthest; the applied frame alone for a pass punched out.
         let rate = self.engine.session().sample_rate.hz();
         // Each take from its origin on (ADR 0073 rule 3.3), as crash recovery's end counts it.
-        let files = finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(_, p)| p.as_path())));
+        let files =
+            finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
         let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let pushes = self.engine.undo_pushes();

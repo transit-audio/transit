@@ -165,7 +165,7 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
     if plan.end.is_some() {
         return plan.end;
     }
-    let audio = audio_end(e, plan, plan.takes.iter().map(|t| t.path.as_path()));
+    let audio = audio_end(e, plan, plan.takes.iter().map(|t| (t.track, t.path.as_path())));
     let midi = plan
         .midi_journal
         .as_deref()
@@ -181,17 +181,18 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
     audio.into_iter().chain(midi).max()
 }
 
-/// The audio part of a pass's end: the furthest of the take files at `paths` from each one's
-/// origin on, `max(0, takes_end - audio_lead)` with the lead of the plan's take at that path (ADR
-/// 0073 rule 3.3; 0 for a file the plan does not name). The one function that computes it, for
-/// [`pass_end`] and for Stop; with every lead 0 it is [`takes_end`].
-pub fn audio_end<'a>(e: &Engine, plan: &Recording, paths: impl Iterator<Item = &'a Path>) -> Option<Samples> {
-    paths
-        .filter_map(|p| {
-            let lead = plan.takes.iter().find(|t| t.path == p).map_or(0, Take::audio_lead);
-            takes_end(e, std::iter::once(p)).map(|n| crate::take_placement::take_end(n, lead))
-        })
-        .max()
+/// The audio part of a pass's end: the furthest of the take files `takes` (each with its track)
+/// from each one's origin on, `max(0, takes_end - audio_lead)` with the lead of the plan's take for
+/// that track (ADR 0073 rule 3.3; 0 for a track the plan has no take for). The one function that
+/// computes it, for [`pass_end`] and for Stop; with every lead 0 it is [`takes_end`].
+pub fn audio_end<'a>(e: &Engine, plan: &Recording, takes: impl Iterator<Item = (TrackId, &'a Path)>) -> Option<Samples> {
+    takes.filter_map(|(track, p)| takes_end(e, std::iter::once(p)).map(|n| crate::take_placement::take_end(n, lead_of(plan, track)))).max()
+}
+
+/// The lead of the plan's take for `track` (a pass records one take per track), found by the take's
+/// identity, never by the form of its path: a path written another way must not silently give 0.
+fn lead_of(plan: &Recording, track: TrackId) -> Samples {
+    plan.takes.iter().find(|t| t.track == track).map_or(0, Take::audio_lead)
 }
 
 /// The longest of the take files at `paths`, in session samples (read from their headers), `None`
@@ -880,9 +881,9 @@ fn prepare_audio(
                         }
                     },
                 };
-                // The take's origin in its file (ADR 0073 rule 3.3), from the plan's entry for it;
-                // a take the plan does not name starts at its latch, as before.
-                let lead = member.and_then(|m| plan.takes.get(m)).map_or(0, Take::audio_lead);
+                // The take's origin in its file (ADR 0073 rule 3.3), from the plan's entry for it,
+                // else for its track; a track the plan has no take for starts at its latch.
+                let lead = member.and_then(|m| plan.takes.get(m)).map_or_else(|| lead_of(plan, tid), Take::audio_lead);
                 (path, name, got, member, lead)
             }
         };
