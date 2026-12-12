@@ -545,6 +545,11 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
         st.gliding.remove(&key);
     }
     if x.lead_in {
+        // A release heard in the lead-in (N13): its run ends here, with no point (nothing before the
+        // first read of played audio is written).
+        if closes {
+            end_run(app, &key, x.lane);
+        }
         return;
     }
     let s = app.engine.session_arc();

@@ -907,3 +907,25 @@ fn a_second_release_before_the_first_ones_report_closes_its_own_run() {
         "two runs, each closed at its release"
     );
 }
+
+/// Review 4, N13: a Touch release heard in the lead-in (grabbed and let go within the stage's
+/// latency after Play) ends the run with no point: the crossing Start report starts nothing for the
+/// released lane, and End at Stop writes nothing.
+///
+/// Negative control: in `stamps::applied`, return on a lead-in report before ending the closing
+/// run.
+#[test]
+fn a_release_heard_in_the_lead_in_ends_the_run() {
+    let mut t = T::new();
+    let (a, _) = touch_scene(&mut t, &[(20_000, -20.0)]);
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
+    t.steps(2, true, Some(a));
+    t.steps(3, true, None);
+    report_kind(&mut t, a, StampKind::Applied, -500, true);
+    report_kind(&mut t, a, StampKind::Start, 0, false);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.held(1);
+    report_kind(&mut t, a, StampKind::End, 50_000, false);
+    t.held(STOP_WAIT_FRAMES as usize + 1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(20_000, -20.0)], "nothing written for the released lane");
+}
