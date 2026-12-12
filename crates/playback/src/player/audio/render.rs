@@ -268,6 +268,8 @@ impl Audio {
     ) -> Result<(), timeline_map::MapError> {
         // fill() excludes an already-faulted local state before entering here.
         out.fill(0.0);
+        // The callback's first output frame, for the heard record without a map (rule 2.4).
+        let first_output = plans.callback_start(self.transport.timeline.next_output());
         if let Some(reader) = &mut self.clock_reader {
             self.transport.clock_map = reader.poll().map;
             self.transport.clock_now = self.clock_origin.now_ns();
@@ -414,7 +416,7 @@ impl Audio {
         // The heard record, once per callback: in its last chunk's last `consumed` (ADR 0072 rule
         // 2.1), when the history holds every frame the callback produced.
         if plans.rest() == 0 {
-            self.transport.publish_heard(plans.output_delay());
+            self.transport.publish_heard(plans.output_delay(), first_output);
         }
         Ok(())
     }

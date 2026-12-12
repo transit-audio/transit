@@ -117,17 +117,18 @@ impl AudioHeard {
 
 impl Transport {
     /// Rule 2.1: once per callback, in its last `consumed`. `delay`: the output delay this
-    /// callback's stamp claims (`None`: no valid stamp).
-    pub(super) fn publish_heard(&mut self, delay: Option<u64>) {
+    /// callback's stamp claims (`None`: no valid stamp); `first`: the callback's first output frame.
+    pub(super) fn publish_heard(&mut self, delay: Option<u64>, first: u64) {
         let device_rate = u128::from(self.device_rate);
-        let (key, next) = (self.clock_key, self.timeline.next_output());
+        let key = self.clock_key;
         let h = &mut *self.heard;
         if delay.is_some() {
             h.delay_ns = delay;
         }
         h.computed = h.computed.wrapping_add(1);
         // Definition 2: the frame presented at the callback's host time, through the fitted map of
-        // this stream generation; without one, rule 2.4.
+        // this stream generation; without one, rule 2.4 from the callback's first output frame (the
+        // frame the mapped form counts back from), so the two agree when the map is acquired.
         let mapped = match (self.clock_map, self.clock_now) {
             (Some(map), Some(now)) => map.host_to_frame(key, now, now).ok(),
             _ => None,
@@ -136,7 +137,7 @@ impl Transport {
             Some(f) => (f, false),
             None => {
                 let back = h.delay_ns.map_or(0, |ns| u64::try_from(u128::from(ns) * device_rate / 1_000_000_000).unwrap_or(u64::MAX));
-                (next.saturating_sub(back), true)
+                (first.saturating_sub(back), true)
             }
         };
         let (a, from_ring) = h.ring.lookup(f).unwrap_or((0, true));
