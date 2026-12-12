@@ -399,6 +399,11 @@ pub fn port_severity(p: &PortReport, line: &str) -> Option<crate::chrome::Severi
     }
 }
 
+/// A row as the report and the log file print it: the window's line, its bytes and host time.
+pub fn report_row(r: &Row) -> String {
+    format!("{}  [{}]  host_ns={}", line(r), r.hex(), r.host_ns)
+}
+
 /// The text of "Copy report": ports, drop counts and the last [`REPORT_LINES`] of `shown` (the
 /// rows the window lists, oldest first), each with its hex and host time.
 pub fn report_text(port_lines: &[String], dropped: (u64, u64), shown: &[&Row]) -> String {
@@ -411,7 +416,8 @@ pub fn report_text(port_lines: &[String], dropped: (u64, u64), shown: &[&Row]) -
     }
     out.push_str(&format!("\nDropped events: {} in, {} out\n\nLast {REPORT_LINES} lines listed in the window:\n", dropped.0, dropped.1));
     for r in &shown[shown.len().saturating_sub(REPORT_LINES)..] {
-        out.push_str(&format!("{}  [{}]  host_ns={}\n", line(r), r.hex(), r.host_ns));
+        out.push_str(&report_row(r));
+        out.push('\n');
     }
     out
 }
