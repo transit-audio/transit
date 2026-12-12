@@ -191,3 +191,41 @@ fn a_capture_does_not_publish_a_waiting_low_latency_change() {
     applied_once_allowed(&mut app);
     assert_eq!(app.capture_plugin_states(), Ok(()));
 }
+
+/// The route around the wait through Monitor Armed Tracks (review r1, B-N2): Low Latency toggled
+/// during a pending Play waits; toggling Monitor Armed Tracks before the Play retires must not
+/// publish it (its sync saw the unpublished revision and superseded the Play). (Head before this
+/// fix: `requested_low_latency()` is Some(0.0) after the monitor command and the Play is refused.)
+#[test]
+fn a_monitor_armed_toggle_does_not_publish_a_waiting_low_latency_change() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    turn_on_while_waiting(&mut app);
+    assert_eq!(app.run("options.monitor_armed", json!({"value": false})).unwrap(), json!({"value": false}));
+    assert_eq!(player(&app).requested_low_latency(), None, "the monitor command published the waiting option");
+    assert!(!player(&app).requested_monitor_armed(), "the monitor setting itself reaches the Player at once");
+    until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    applied_once_allowed(&mut app);
+}
+
+/// Monitor Armed Tracks alone during a pending Play with an edit made after the Play's
+/// publication: the monitor setting applies at once, the edit is not published under the Play
+/// (that superseded its plan), and the frame step publishes it once the Play retires.
+#[test]
+fn a_monitor_armed_toggle_does_not_publish_a_pending_edit_under_a_start() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert!(!player(&app).has_requested_session(&app.engine.session_arc()), "the edit waits");
+    assert!(!app.sync_allowed());
+    app.run("options.monitor_armed", json!({"value": false})).unwrap();
+    assert!(!player(&app).requested_monitor_armed());
+    assert!(!player(&app).has_requested_session(&app.engine.session_arc()), "the monitor command published the edit");
+    until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    assert_ne!(app.status, SUPERSEDED);
+    until(&mut app, 20, |a| a.player.as_ref().unwrap().has_requested_session(&a.engine.session_arc()));
+}

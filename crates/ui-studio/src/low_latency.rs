@@ -73,7 +73,12 @@ impl StudioApp {
                 let _ = player.set_monitor_armed(value);
             }
             self.save_audio_preferences();
-            self.sync_player_session();
+            // Like Low Latency, only when `sync_allowed()` holds (ADR 0062, ruling of 2026-12-11):
+            // the sync would publish a waiting Low Latency change or a pending edit and supersede
+            // the plan a pending request awaits. The setting itself is already on the Player.
+            if self.sync_allowed() {
+                self.sync_player_session();
+            }
         }
         Ok(json!({"value": self.ui.monitor_armed}))
     }
