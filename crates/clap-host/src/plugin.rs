@@ -178,6 +178,8 @@ pub(crate) struct Shared {
     latency: AtomicUsize,
     /// The plug-in has a sidechain input port (read at each activation).
     key_input: AtomicBool,
+    /// The last activation (at a preparation or a restart) was refused ([`Plugin::refused_activation`]).
+    refused: AtomicBool,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
     /// An offline render processes it (ADR 0018, amendment section E.3): the live servicing
@@ -400,6 +402,7 @@ impl Shared {
         core.inst.deactivate();
         let activated = core.activate(self.info);
         self.publish_activation(core, activated.is_some());
+        self.refused.store(activated.is_none(), Ordering::Release);
         self.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
         let Some(latency) = activated else {
             self.latency.store(0, Ordering::Release);
@@ -515,6 +518,7 @@ impl ClapPlugin {
             life: AtomicU8::new(RUNNING),
             latency: AtomicUsize::new(0),
             key_input: AtomicBool::new(key_input),
+            refused: AtomicBool::new(false),
             main: std::thread::current().id(),
             offline: AtomicBool::new(false),
             host: Arc::clone(&host),
@@ -989,6 +993,7 @@ impl Plugin for ClapPlugin {
         self.host.restart.store(false, Ordering::Relaxed);
         let activated = core.activate(self.info);
         shared.publish_activation(&core, activated.is_some());
+        shared.refused.store(activated.is_none(), Ordering::Release);
         self.take_dialect();
         let latency = activated.unwrap_or(0);
         shared.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
@@ -1093,6 +1098,10 @@ impl Plugin for ClapPlugin {
 
     fn has_key_input(&self) -> bool {
         self.shared.key_input.load(Ordering::Relaxed)
+    }
+
+    fn refused_activation(&self) -> bool {
+        self.shared.refused.load(Ordering::Acquire)
     }
 
     fn latency(&self) -> usize {

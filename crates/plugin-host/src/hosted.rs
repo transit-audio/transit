@@ -237,6 +237,9 @@ impl Plugin for Hosted {
     fn has_key_input(&self) -> bool {
         self.inner.as_ref().is_some_and(|p| p.has_key_input())
     }
+    fn refused_activation(&self) -> bool {
+        self.inner.as_ref().is_some_and(|p| p.refused_activation())
+    }
     fn latency(&self) -> usize {
         self.inner.as_ref().map_or(0, |p| p.latency())
     }

@@ -105,6 +105,20 @@ fn sixty_five_output_ports_are_refused_at_every_activation() {
     assert_eq!(activations(&mut p), 0, "refused before the plug-in's activate was ever called");
 }
 
+/// ADR 0018 amendment E.4 (installment G.3): the refusal is exposed through `Plugin`, so an offline
+/// render can report it; a plug-in that activates says it was not refused.
+/// Base failure: `Plugin::refused_activation` does not exist. Negative control: drop the
+/// `refused.store` after the preparation's activation: the refused plug-in reads false.
+#[test]
+fn a_refused_activation_is_exposed_through_plugin() {
+    let mut p = create("ports-65");
+    let _ = prepare(&mut p);
+    assert!(p.refused_activation(), "refused: its slot is silent");
+    let mut p = create("ports-64");
+    let _ = prepare(&mut p);
+    assert!(!p.refused_activation(), "activated");
+}
+
 #[test]
 fn sixty_five_input_ports_are_refused() {
     let mut p = create("ports-in-65");

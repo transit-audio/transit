@@ -808,6 +808,14 @@ pub trait Plugin: Send {
     fn take_note_output(&mut self, _out: &mut dyn FnMut(hosted_out::HostedOut) -> bool) -> hosted_out::CallReport {
         hosted_out::CallReport::default()
     }
+    /// Whether the plug-in refused its last activation (a hosted plug-in: VST3 `setActive` or
+    /// `setupProcessing` failed, CLAP `activate` returned false, or the host refused its port
+    /// layout before activating it): it stays inactive and its slot silent until an activation
+    /// succeeds. A host-side flag read after [`Plugin::prepare`], on any thread (no native call);
+    /// an offline render reports it (ADR 0018 amendment E.4). The default: never refused.
+    fn refused_activation(&self) -> bool {
+        false
+    }
     /// The instance's lifecycle generation and whether it is active (ADR 0064, decision 6). Two
     /// atomic reads, not one snapshot: the generation can be an activation older than the flag.
     /// The generation each native call ran under is in [`Plugin::take_note_output`]'s report,
