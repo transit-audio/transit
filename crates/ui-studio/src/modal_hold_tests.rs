@@ -349,7 +349,9 @@ fn every_dialog_flag_is_in_the_mask() {
         ("bounce in place", |a| a.dialog = Some(Dialog::BounceInPlace)),
         ("hidden tracks", |a| a.dialog = Some(Dialog::HiddenTracks)),
         ("delete take", |a| a.dialog = Some(Dialog::DeleteTake { track: transit_model::TrackId(1), take: 1 })),
-        ("quit while rendering", |a| a.dialog = Some(Dialog::QuitRendering { dirty: true, back: None })),
+        ("quit while rendering", |a| {
+            a.dialog = Some(Dialog::QuitRendering { dirty: true, back: None, noun: "export", phase: crate::closing::QuitPhase::Running })
+        }),
         ("about", |a| a.about.open = true),
         ("quantize", |a| a.keys.quantize_open = true),
         ("hardware insert", |a| a.mixer.hw_picker = Some(transit_model::TrackId(1))),
