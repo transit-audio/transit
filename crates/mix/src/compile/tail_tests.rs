@@ -39,7 +39,17 @@ fn t20_send_retarget_rebuilds_but_level_and_mute_reuse_tables() {
     let mut changed = compiler.describe(&s, 0, CompileMode::Update).desc;
     assert_ne!(old.tail, changed.tail);
     changed.tail = old.tail.clone();
-    assert!(old == changed, "all pre-existing description fields equal");
+    // ADR 0072 requirement H1-D puts each strip's output and send targets in the structure, so a
+    // send's retarget moves exactly that strip's send slot there too: from bus `a` to bus `b`, the
+    // output and every other slot unchanged. The plan was already structural here (the aux row in
+    // `tail` changed), so H1-D adds no rebuild to a retarget.
+    let moved: Vec<usize> = (0..old.destinations.len()).filter(|&i| old.destinations[i] != changed.destinations[i]).collect();
+    assert_eq!(moved.len(), 1, "one strip's destinations moved");
+    let (was, now) = (&old.destinations[moved[0]], &changed.destinations[moved[0]]);
+    assert_eq!((was.1.first(), now.1.first()), (Some(&Some(Route::Bus(a))), Some(&Some(Route::Bus(b)))), "its send 0, from a to b");
+    assert_eq!((&was.0, &was.1[1..]), (&now.0, &now.1[1..]), "its output and its other sends unchanged");
+    changed.destinations = old.destinations.clone();
+    assert!(old == changed, "all other description fields equal");
     let mut next = compiler.compile(Arc::new(s.clone()), compiler.active(), PlanGeneration::from_raw(2), &mut make).unwrap();
     assert!(next.plan().is_structural());
     assert_eq!(engine.adopt_plan(&mut next), Adoption::Adopted);
