@@ -484,10 +484,16 @@ fn a_slot_queued_behind_a_stuck_creation_reads_waiting_not_slow() {
         1,
     );
     let (stuck, queued) = (rig.tracks[0], rig.tracks[1]);
-    assert!(rig.frames_until(|r| r.stuck(stuck, SLOT)), "the held creation reads Not responding");
-    assert!(rig.frames_until(|r| matches!(r.slot_load(queued, SLOT), Some(SlotLoad::Behind { .. }))), "the one behind it reads Waiting");
-    assert_eq!(rig.gate.calls(), 1, "the one behind it never started");
+    let not_responding = rig.frames_until(|r| r.stuck(stuck, SLOT));
+    let waiting = not_responding && rig.frames_until(|r| matches!(r.slot_load(queued, SLOT), Some(SlotLoad::Behind { .. })));
+    let seen = rig.runtime.slot_load(queued, SLOT);
+    let calls = rig.gate.calls();
+    // Opened before any assertion: a failing one must not leave the held creation blocking the
+    // rig's teardown.
     rig.gate.open();
+    assert!(not_responding, "the held creation reads Not responding");
+    assert!(waiting, "the one behind it reads Waiting, got {seen:?}");
+    assert_eq!(calls, 1, "the one behind it never started");
     assert!(
         rig.frames_until(|r| r.binding(stuck, SLOT).is_some() && r.binding(queued, SLOT).is_some() && !r.any_loading()),
         "both load when the call returns"
