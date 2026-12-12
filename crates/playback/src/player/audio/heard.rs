@@ -1,0 +1,154 @@
+//! The heard record on the audio thread (ADR 0072 rules 2.1, 2.2 and 2.12).
+//!
+//! Each block's compensation is keyed just before the mix renders it, by the output frame that
+//! presents its first render sample (`block_output + read.ahead(step)`, with no block pending), and
+//! entered with the mix's report into the interval (rule 2.3). Once per callback, in its last
+//! `consumed` (the history then holds every frame the callback produced), the record is computed
+//! from the frame presented at the callback's host time and written to a triple buffer: the writer
+//! never waits, nothing is allocated, the walk-back visits at most `SEGMENTS` segments and the ring
+//! at most 16 entries. Nothing reads a tempo map here; the record names its plan (rule 2.10).
+
+use super::*;
+use crate::heard::{Boundary, Compensation, CompensationRing, Decision, HeardRecord, Interval, PlanRing, Shown, position_at, walk_back};
+
+/// The heard position's state of one stream generation (a new `Audio` starts a new one, rule 2.11).
+pub(super) struct AudioHeard {
+    ring: CompensationRing,
+    interval: Interval,
+    shown: Shown,
+    plans: PlanRing,
+    record: HeardRecord,
+    /// The newest valid stamp's claimed output delay in this stream generation (rule 2.4).
+    delay_ns: Option<u64>,
+    publish: Option<triple_buffer::Input<HeardRecord>>,
+    /// Records computed: one per callback (tests count it).
+    pub(super) computed: u64,
+    /// The key of the block rendered last (tests).
+    #[cfg(test)]
+    pub(super) last_key: u64,
+}
+
+impl AudioHeard {
+    /// Main, when the stream's `Audio` is made: `max_block` is the mix's largest block (`N`),
+    /// `plan` the plan in force at the generation's first frame.
+    pub(super) fn new(max_block: usize, plan: u64) -> Self {
+        let mut plans = PlanRing::default();
+        plans.re_anchor(0, 0, plan);
+        AudioHeard {
+            ring: CompensationRing::default(),
+            interval: Interval::new(transit_mix::EDGE_CROSSFADE, max_block),
+            shown: Shown::default(),
+            plans,
+            record: HeardRecord::NONE,
+            delay_ns: None,
+            publish: None,
+            computed: 0,
+            #[cfg(test)]
+            last_key: 0,
+        }
+    }
+
+    /// Main, before the callback starts: where the records go.
+    pub(super) fn set_output(&mut self, input: triple_buffer::Input<HeardRecord>) {
+        self.publish = Some(input);
+    }
+
+    /// The block keyed `key` was rendered (`frames` render samples) with the mix's report: its
+    /// entry in the interval and the ring (rule 2.2). Delay compensation off makes it approximate
+    /// (rule 2.16).
+    pub(super) fn rendered(&mut self, key: u64, frames: usize, report: transit_mix::HeardBlock) {
+        #[cfg(test)]
+        {
+            self.last_key = key;
+        }
+        let approximate = self.interval.block(frames, report.changed, report.s) || !report.compensated;
+        self.ring.append(Compensation { key, latency: report.latency as u64, approximate });
+    }
+
+    /// A Start or a running Locate was applied at output frame `frame` with `position` (rule 2.6).
+    pub(super) fn boundary(&mut self, frame: u64, position: timeline_map::Position) {
+        self.shown.boundary(Boundary { frame, position });
+    }
+
+    /// A tempo re-anchor applied at `s`, presenting the plan `plan` from `b` (rule 2.10).
+    pub(super) fn re_anchor(&mut self, s: u64, b: u64, plan: u64) {
+        self.plans.re_anchor(s, b, plan);
+    }
+
+    /// An adoption whose map equals the one played (rule 2.10).
+    pub(super) fn raise(&mut self, plan: u64) {
+        self.plans.raise(plan);
+    }
+
+    /// The record shown now (tests).
+    #[cfg(test)]
+    pub(super) fn record(&self) -> HeardRecord {
+        self.record
+    }
+
+    /// The compensation entries kept (tests).
+    #[cfg(test)]
+    pub(super) fn entries(&self) -> &[Compensation] {
+        self.ring.entries()
+    }
+}
+
+impl Transport {
+    /// Rule 2.1: once per callback, in its last `consumed`. `delay`: the output delay this
+    /// callback's stamp claims (`None`: no valid stamp).
+    pub(super) fn publish_heard(&mut self, delay: Option<u64>) {
+        let device_rate = u128::from(self.device_rate);
+        let (key, next) = (self.clock_key, self.timeline.next_output());
+        let h = &mut *self.heard;
+        if delay.is_some() {
+            h.delay_ns = delay;
+        }
+        h.computed = h.computed.wrapping_add(1);
+        // Definition 2: the frame presented at the callback's host time, through the fitted map of
+        // this stream generation; without one, rule 2.4.
+        let mapped = match (self.clock_map, self.clock_now) {
+            (Some(map), Some(now)) => map.host_to_frame(key, now, now).ok(),
+            _ => None,
+        };
+        let (f, mut approximate) = match mapped {
+            Some(f) => (f, false),
+            None => {
+                let back = h.delay_ns.map_or(0, |ns| u64::try_from(u128::from(ns) * device_rate / 1_000_000_000).unwrap_or(u64::MAX));
+                (next.saturating_sub(back), true)
+            }
+        };
+        let (a, from_ring) = h.ring.lookup(f).unwrap_or((0, true));
+        let walk = walk_back(self.history.segments(), f, a);
+        approximate |= from_ring || walk.beyond;
+        let g = walk.g.nearest();
+        let (plan, lead) = h.plans.plan_at(g).unwrap_or((0, true));
+        approximate |= lead;
+        match h.shown.next(walk.g) {
+            Decision::Show => match position_at(&self.history, g) {
+                Ok(position) => {
+                    h.record.position = position;
+                    h.record.frame = g;
+                    h.record.plan = plan;
+                }
+                Err(_) => approximate = true,
+            },
+            Decision::Keep => {}
+            Decision::Hold(b) => {
+                h.record.position = b.position;
+                h.record.frame = b.frame;
+                h.record.plan = h.plans.plan_at(b.frame).map_or(plan, |(p, _)| p);
+            }
+        }
+        h.record.playing = self.playing;
+        h.record.approximate = approximate;
+        h.record.generation = key.generation;
+        h.record.output_delay_ns = h.delay_ns;
+        if let Some(out) = &mut h.publish {
+            out.write(h.record);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "heard_tests.rs"]
+mod heard_tests;

@@ -19,6 +19,7 @@ use phase::{HOLD_CHANNELS, History, Phase};
 mod align;
 pub mod applied;
 mod external;
+mod heard;
 #[cfg(test)]
 pub(in crate::player) use external::FRAME_CLOCK_BASE;
 #[cfg(feature = "test-hooks")]
@@ -188,6 +189,8 @@ struct Transport {
     cause: Option<action_lane::Sequence>,
     /// The Record command that began the count-in under way, for its start's evidence.
     count_in_cause: Option<action_lane::Sequence>,
+    /// The heard position of this stream generation (ADR 0072): made on Main with the `Audio`.
+    heard: Box<heard::AudioHeard>,
 }
 
 /// See [`Transport::hold`].
@@ -362,6 +365,7 @@ impl Audio {
             Err(error) => return Err(InitError { error, ports: Box::new(ports) }),
         };
         let (record_control, record_start) = start::pair(transit_mix::EngineEpoch(key.generation));
+        let heard = Box::new(heard::AudioHeard::new(ports.plans.engine().max_block(), ports.plans.engine().active().generation.get()));
         let monitor = crate::monitor_path::MonitorStage::new(target.sample_rate, &shared.monitor);
         let map_fp = ports.plans.engine().session().tempo.fingerprint();
         Ok((
@@ -431,6 +435,7 @@ impl Audio {
                     applied: None,
                     cause: None,
                     count_in_cause: None,
+                    heard,
                 },
             },
             record_control,
@@ -440,6 +445,11 @@ impl Audio {
     pub(super) fn set_clock(&mut self, reader: Option<device_clock::service::SnapshotReader>, origin: device_clock::HostOrigin) {
         self.clock_reader = reader;
         self.clock_origin = origin;
+    }
+
+    /// Where the heard records go (ADR 0072 rule 2.12). Main, before the callback starts.
+    pub(super) fn set_heard(&mut self, input: triple_buffer::Input<crate::heard::HeardRecord>) {
+        self.transport.heard.set_output(input);
     }
 
     /// Install the applied-evidence publisher (ADR 0043 section 5). Main, before the callback starts.

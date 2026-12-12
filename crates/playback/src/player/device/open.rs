@@ -194,6 +194,7 @@ impl Player {
             midi: RefCell::new(None),
             midi_error: None,
             applied: RefCell::new(None),
+            heard: RefCell::new(None),
             external_off: RefCell::new(Vec::new()),
             record_start: RefCell::new(None),
             capture: RefCell::new(None),
@@ -322,6 +323,10 @@ impl Player {
         let (publisher, lanes) = crate::player::applied::fan_out(next_runtime());
         audio.set_applied(publisher);
         *player.applied.get_mut() = Some(lanes.ledger);
+        // The heard records (ADR 0072 rule 2.12): the callback writes, the host reads once per step.
+        let (heard_in, heard_out) = triple_buffer::triple_buffer(&crate::heard::HeardRecord::NONE);
+        audio.set_heard(heard_in);
+        *player.heard.get_mut() = Some(heard_out);
         match owner.midi_lane() {
             Ok((control, endpoint)) => match super::native::Native::new(control, player.origin) {
                 Ok(mut native) => {
