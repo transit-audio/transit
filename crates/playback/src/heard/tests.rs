@@ -265,8 +265,11 @@ fn each_re_anchor_names_its_plan_from_its_applied_frame() {
 /// ADR 0073 rule 3.6 (as built for ADR 0072 rule 2.2): a consumer finds the entry containing an
 /// output frame. A latch inside a block finds the run of blocks it lies in, the newest runs on, and
 /// two frames presenting the same loop position in two laps find their own entries: lookup is by
-/// output frame, never by position. Negative control: a lookup by key only (`key ≤ f`, ignoring
-/// `end`) gives the wrong entry once a discard has shortened a run.
+/// output frame, never by position. No mutation of the ring fails it: `end` is always the next
+/// entry's key (a discard reopens the run before it), so a lookup by key alone finds the same entry
+/// (run 2026-12-12: the "ignore `end`" control passed); `end` is there for a consumer that keeps
+/// entries apart from the ring. The test pins the lookup by frame against a loop's repeated
+/// positions directly.
 #[test]
 fn the_entry_containing_an_output_frame_is_found_by_frame_not_by_position() {
     let mut r = CompensationRing::default();
