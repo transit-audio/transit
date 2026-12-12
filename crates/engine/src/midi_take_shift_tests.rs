@@ -102,12 +102,13 @@ fn midi_laps_are_cut_where_heard() {
     assert_eq!(today.iter().map(|b| (b.pass, notes(b))).collect::<Vec<_>>(), vec![(1, vec![(60, 40, 8)])]);
 }
 
-/// A shift of 0 written in the header builds what a journal without shifts builds (the path every
-/// pass takes before S1's shifts existed), for a count-in pickup, a hidden count-in controller, a
-/// punch and a wrapped pass alike. That this is what the base built is the existing builder tests'
-/// unchanged expectations and the baseline harness's (`placement_baseline`).
+/// A shift of 0, written in the header or not, builds exactly what the base (b28e7d87, before S1)
+/// built, pinned as literals the base printed for these four passes (its `build_wrapping`, run on a
+/// `git archive` copy): a count-in pickup, a hidden count-in controller, a punch and a wrapped
+/// pass. Negative control: `before` clamping its sample to the clip's start puts the hidden
+/// count-in controller at tick -1, not the base's -12.
 #[test]
-fn a_written_zero_shift_builds_as_no_shift() {
+fn a_written_zero_shift_builds_as_the_base() {
     let (tempo, sr) = tempo();
     let cc = ev(-300, Msg::Cc { cc: 64, value: 127 });
     let passes = [
@@ -120,11 +121,28 @@ fn a_written_zero_shift_builds_as_no_shift() {
         ),
         (vec![on(40_000, 60), off(60_000, 60), on(100_000, 62)], cut(72_000, 120_000, 0), Some(Range::new(48_000, 96_000))),
     ];
-    for (events, c, wrap) in passes {
+    type Seen = (usize, i64, i64, Vec<(u8, i64, i64)>, Vec<(i64, i32)>);
+    // The base's output, pass by pass: (lap, range start, range end, notes, controllers).
+    let base: [Vec<Seen>; 4] = [
+        vec![(0, 72_000, 144_000, vec![(60, 956, 24), (62, 2_160, 40)], vec![])],
+        vec![(0, 96_000, 144_000, vec![(60, 40, 40)], vec![(-12, 127)])],
+        vec![(0, 100_000, 130_000, vec![(61, 240, 400)], vec![])],
+        vec![(1, 48_000, 96_000, vec![(60, 640, 800)], vec![]), (2, 48_000, 96_000, vec![(62, 1_120, 800)], vec![])],
+    ];
+    let seen = |built: Vec<Built>| -> Vec<Seen> {
+        built
+            .into_iter()
+            .map(|b| {
+                let notes = b.sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect();
+                let ctrls = b.sequence.ctrls.iter().map(|c| (c.tick, c.value)).collect();
+                (b.pass, b.range.start, b.range.end, notes, ctrls)
+            })
+            .collect()
+    };
+    for ((events, c, wrap), want) in passes.into_iter().zip(base) {
         let end = events_end(&events, c.stop);
-        let before = build_laps(&tempo, sr, &events, &c, wrap, end);
         let written = [TrackShift { track: T, shift: 0 }];
-        assert_eq!(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts(&written)), before, "{c:?}");
-        assert_eq!(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default()), before, "{c:?}");
+        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts(&written)).0), want, "written zero {c:?}");
+        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default()).0), want, "no shifts {c:?}");
     }
 }
