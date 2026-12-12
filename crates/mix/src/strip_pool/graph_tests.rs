@@ -21,7 +21,6 @@
 
 use super::*;
 use crate::tests::PlanRig;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use transit_model::{Insert, KeyFrom, KeySource, Tap};
 
@@ -170,7 +169,7 @@ fn rig(workers: usize) -> (PlanRig, Session, [TrackId; 4], Knobs) {
 
 #[test]
 fn tempo_sub_blocks_count_one_host_overrun_and_keep_the_keyed_graph() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let run = |split: bool, workers: usize| {
         let (mut rig, mut s, ids, knobs) = rig(workers);
         if split {
@@ -250,8 +249,11 @@ fn lines(rig: &PlanRig, ids: &[TrackId; 4]) -> ((bool, usize, usize), Vec<(bool,
     (bass.key_in[0].line.history(), tables.keys.lines_of(index(rig, ids[2])))
 }
 
-/// Runs `f` as the audio callback with the graph on (and the switches restored after).
+/// Runs `f` as the audio callback with the graph on, then puts the switches back as it found them
+/// (a drop guard, so a panicking `f` restores them too). It used to end with the graph off, which
+/// every later test in the process inherited (#788).
 fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    let _restore = MixEngine::switch_guard();
     MixEngine::force_serial(false);
     MixEngine::force_graph(true);
     let r = std::thread::spawn(move || {
@@ -262,14 +264,45 @@ fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
         r
     })
     .join();
-    MixEngine::force_graph(false);
-    MixEngine::force_serial(true);
     r.unwrap()
+}
+
+/// `as_callback` puts every render switch back as it found it, whichever way each was set, so no
+/// later test in the process inherits its graph-on, serial-off settings or the graph-off it used to
+/// leave (#788). Control: `as_callback` without its guard fails here.
+#[test]
+fn as_callback_puts_the_switches_back_as_it_found_them() {
+    let _switch = crate::strip_pool::switches();
+    for (serial, graph, tail) in [(true, false, false), (false, true, true), (true, true, false)] {
+        MixEngine::force_serial(serial);
+        MixEngine::force_graph(graph);
+        MixEngine::force_tail(tail);
+        let seen = as_callback(|| (MixEngine::serial_forced(), MixEngine::graph_enabled()));
+        assert_eq!(seen, (false, true), "the graph on and serial off inside");
+        assert_eq!((MixEngine::serial_forced(), MixEngine::graph_enabled(), MixEngine::tail_enabled()), (serial, graph, graph && tail));
+    }
+}
+
+/// A `SwitchGuard` (what each unit test's `switches()` holds) puts every switch back when it drops,
+/// the tail's reason included. Control: `SwitchGuard` without its restore fails here.
+#[test]
+fn a_switch_guard_puts_the_switches_back_when_it_drops() {
+    let _switch = crate::strip_pool::switches();
+    let read = || (MixEngine::serial_forced(), MixEngine::graph_enabled(), MixEngine::tail_enabled(), MixEngine::tail_why());
+    let before = read();
+    {
+        let _inner = MixEngine::switch_guard();
+        MixEngine::force_serial(!before.0);
+        MixEngine::force_graph(!before.1);
+        MixEngine::force_tail(!before.2);
+        assert_ne!(read(), before);
+    }
+    assert_eq!(read(), before);
 }
 
 #[test]
 fn a_late_then_busy_key_source_skips_its_dependents_and_their_lines_keep_their_history() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, _, ids, knobs) = rig(1);
     let [kick, bass, lead, pad] = ids;
     let (rig, knobs) = as_callback(move || {
@@ -341,7 +374,7 @@ fn a_late_then_busy_key_source_skips_its_dependents_and_their_lines_keep_their_h
 
 #[test]
 fn an_unstarted_key_source_skips_its_dependents_and_the_pinned_strip_renders() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, _, ids, knobs) = rig(0);
     let [kick, bass, lead, pad] = ids;
     let rig = as_callback(move || {
@@ -367,7 +400,7 @@ fn an_unstarted_key_source_skips_its_dependents_and_the_pinned_strip_renders() {
 
 #[test]
 fn a_result_with_another_identity_is_retired_unread_and_skips_the_branch() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, _, ids, _knobs) = rig(1);
     let [kick, bass, lead, _] = ids;
     let k = rig.eng.plan.as_deref().unwrap().tables.strip_of(kick).unwrap();
@@ -395,7 +428,7 @@ fn a_result_with_another_identity_is_retired_unread_and_skips_the_branch() {
 
 #[test]
 fn a_graph_change_waits_for_the_held_task_and_the_old_result_is_never_read() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, s, ids, knobs) = rig(1);
     let [kick, bass, lead, _] = ids;
     let rig = as_callback(move || {
@@ -464,7 +497,7 @@ impl Plugin for Probe {
 /// skips are counted with the upstream-missed ones (`note_tail_skip`).
 #[test]
 fn an_aux_keyed_from_a_skipped_aux_is_skipped_too() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = Session::default();
     s.edit.click = false;
     let feed = crate::tests::add_dc_track(&mut s, 0.5, 48_000 * 10);
@@ -555,7 +588,7 @@ fn an_aux_keyed_from_a_skipped_aux_is_skipped_too() {
 #[test]
 // timing: explicit-deadline a zero strip deadline is the subject: the gate alone ends the block
 fn the_deterministic_deadline_never_lets_the_clock_skip_a_strip_it_does_not_hold() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     for workers in [0, 2] {
         let (rig, _, ids, knobs) = rig(workers);
         let [kick, bass, lead, pad] = ids;
