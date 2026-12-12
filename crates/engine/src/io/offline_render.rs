@@ -14,9 +14,10 @@
 //!   one [`RenderId`] per render, the render's [`OfflineInstance`]s kept for its whole life) has
 //!   answered, and after a service it renders at least one slice before it asks for another.
 //! - **Failures (E.4).** What the plug-in reports (not installed, not created, a refused state, a
-//!   refused restart, a processing error) completes the render with an entry in its report
-//!   ([`OfflineRender::issues`]). What the host's thread does not answer (a creation or a service
-//!   still waiting when its thread is wedged, parked or shut down, or running past its budget)
+//!   refused activation, a refused restart, a processing error) completes the render with an
+//!   entry in its report ([`OfflineRender::issues`]). What the host's thread does not answer (a
+//!   creation or a service still waiting when its thread is wedged or shut down, or running past
+//!   its budget)
 //!   stops the render with [`RenderError::Stopped`], naming the plug-in and the call.
 //! - **Destruction (E.6).** Dropping the render drops its instances, each sent back to its thread;
 //!   nothing waits for them.
@@ -46,6 +47,9 @@ pub enum Issue {
     NotInstalled,
     /// Its factory or initialization failed (or panicked).
     NotCreated,
+    /// It refused to activate at creation ([`transit_dsp::Plugin::refused_activation`]): its slot
+    /// rendered silent (from installment G.3).
+    CouldNotStart,
     /// It refused its stored state, possibly after applying part of it.
     RefusedState,
     /// It refused to activate again after a restart it asked for during the render.
@@ -236,6 +240,9 @@ impl OfflineRender {
                         Ok(Some((made, inst))) => {
                             if made.refused_state {
                                 self.issues.push(issue(&job.spec, Issue::RefusedState));
+                            }
+                            if made.plugin.refused_activation() {
+                                self.issues.push(issue(&job.spec, Issue::CouldNotStart));
                             }
                             if let Some(inst) = inst {
                                 self.instances.push(inst);
@@ -436,6 +443,7 @@ pub fn issue_entry(s: &transit_model::Session, x: &PluginIssue) -> String {
     let state = match x.issue {
         Issue::NotInstalled => "is not installed; its slot rendered silent",
         Issue::NotCreated => "could not be created; its slot rendered silent",
+        Issue::CouldNotStart => "could not start (it refused to activate); its slot rendered silent",
         Issue::RefusedState => "did not accept its stored state; it rendered in whatever state it was left in, which may be partly restored",
         Issue::CouldNotRestart => "could not restart; it is silent from that point",
         Issue::ProcessingError => "reported a processing error; those blocks are silent",
