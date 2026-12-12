@@ -25,8 +25,8 @@ use transit_time::{Range, Samples};
 const PPPS: [f32; 3] = [1.0, 1.5, 2.0];
 /// Session samples per bar at 120 BPM, 4/4, 48 kHz.
 const BAR: Samples = 96_000;
-/// The scripted heard position: bar 1, beat 4, 1,880 ticks (480 ticks before beat 4's sixteenth
-/// at 1,920, so its sixteenth differs from the render position's).
+/// The scripted heard position: bar 1, 3,760 ticks (25 samples a tick at 120 BPM), whose sixteenth
+/// (3,600) is not the render position's (3,840 or later, from 96,000 + 1,500 samples).
 const HEARD: Samples = 94_000;
 
 struct Rig {
@@ -163,7 +163,8 @@ fn the_playhead_and_position_readouts_read_the_heard_record() {
         assert!((drawn - r.arrange_x(HEARD)).abs() <= px, "{ppp}x: the playhead at the heard position: {drawn} vs {}", r.arrange_x(HEARD));
         assert!((r.arrange_x(render) - drawn).abs() > 10.0, "{ppp}x: not at the render position");
         r.app.run("view.scroll", json!({"to": HEARD + 1_000})).unwrap();
-        r.frames(1);
+        // The paging is issued at the end of one frame and drawn in the next.
+        r.frames(2);
         let l = &r.app.arrange.layout;
         assert!(l.scroll <= HEARD, "{ppp}x: paging follows the drawn playhead back into view: scroll {}", l.scroll);
 
@@ -262,8 +263,8 @@ fn cycle_on_while_playing_makes_its_region_at_the_heard_position_from_the_interf
 }
 
 /// `step_entry_starts_at_the_heard_position`: Step on, no selection in the clip and no grid click:
-/// it starts at the drawn playhead inside the clip (1,880 ticks). Base failure: at the render
-/// position's tick (1,950 or later).
+/// it starts at the drawn playhead inside the clip (3,760 ticks). Base failure: at the render
+/// position's tick (3,900 or later).
 #[test]
 fn step_entry_starts_at_the_heard_position() {
     let mut r = Rig::new(1.0);
@@ -271,11 +272,12 @@ fn step_entry_starts_at_the_heard_position() {
     r.frames(2);
     r.app.engine.session_mut().edit.selection = Range::default();
     r.app.step_toggle();
-    assert_eq!(r.app.keys.step.cursor, 1_880);
+    assert_eq!(r.app.keys.step.cursor, 3_760);
 }
 
 /// `slice_placement_at_the_playhead_uses_the_heard_position`: placed at the sixteenth the user
-/// sees (1,680 ticks, the heard position's). Base failure: the render position's sixteenth (1,920).
+/// sees (3,600 ticks, the heard position's). Base failure: the render position's sixteenth (3,840
+/// or later).
 #[test]
 fn slice_placement_at_the_playhead_uses_the_heard_position() {
     let mut r = Rig::new(1.0);
@@ -286,7 +288,7 @@ fn slice_placement_at_the_playhead_uses_the_heard_position() {
         edit.selected_clips.clear();
     }
     let p = crate::sampler_panel::slices::placement::of(&r.app, r.instrument);
-    assert_eq!((p.tick, p.origin), (1_680, crate::sampler_panel::slices::placement::Origin::Playhead));
+    assert_eq!((p.tick, p.origin), (3_600, crate::sampler_panel::slices::placement::Origin::Playhead));
 }
 
 /// `every_other_reader_keeps_the_render_position`: the recording preview, punch on the fly and
