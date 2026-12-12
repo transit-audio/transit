@@ -71,13 +71,22 @@ fn across_a_slowdown_inside_a_recovery_the_first_interval_is_half_the_new_period
         let split = clocks.iter().position(|c| c.1 >= read).unwrap();
         let gap = |i: usize| (clocks[i].1 - clocks[i - 1].1) as f64;
         let around: Vec<f64> = (split - 3..split + 6).map(|i| gap(i) / 1e6).collect();
-        eprintln!("600 to {slow} BPM inside the recovery: crossing {} is the first after the read; intervals around it {around:?} ms", clocks[split].0);
+        eprintln!(
+            "600 to {slow} BPM inside the recovery: crossing {} is the first after the read; intervals around it {around:?} ms",
+            clocks[split].0
+        );
         assert!(gap(split - 1) <= period(600.0) / 2.0 + 2.0, "{slow} BPM: the recovery's spacing before the read: {around:?}");
         let back = (split..clocks.len()).find(|&i| (gap(i) - period(slow)).abs() < 2.0).map(|i| (clocks[i].0, (clocks[i].1 - read) as f64 / 1e6));
         eprintln!("600 to {slow} BPM: back on the new grid at (crossing, ms after the read) {back:?}");
         let half = period(slow) / 2.0;
         for i in split..(split + 20).min(clocks.len()) {
-            assert!(gap(i) >= half - 1.0, "{slow} BPM: crossing {} {:.3} ms after the last: under half the new period ({:.3} ms)", clocks[i].0, gap(i) / 1e6, half / 1e6);
+            assert!(
+                gap(i) >= half - 1.0,
+                "{slow} BPM: crossing {} {:.3} ms after the last: under half the new period ({:.3} ms)",
+                clocks[i].0,
+                gap(i) / 1e6,
+                half / 1e6
+            );
         }
     }
 }

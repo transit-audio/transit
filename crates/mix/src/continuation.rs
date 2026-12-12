@@ -269,7 +269,17 @@ impl Continuation {
                 };
                 let start = at.saturating_sub(was.saturating_sub(c.start));
                 if let (Some(slot), Some(m)) = (self.entries.get_mut(free), made.get_mut(free)) {
-                    *slot = Some(Entry { id: c.id, index, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0, layers: [None; LAYERS] });
+                    *slot = Some(Entry {
+                        id: c.id,
+                        index,
+                        start,
+                        map,
+                        fade_in: c.fade_in,
+                        fade_out: c.fade_out,
+                        until: Samples::MAX,
+                        shift: 0,
+                        layers: [None; LAYERS],
+                    });
                     *m = true;
                 }
                 self.suppressed.set(c.id);

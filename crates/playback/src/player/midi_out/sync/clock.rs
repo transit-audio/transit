@@ -1020,7 +1020,11 @@ impl Sender {
         let hold = p.clock.sent_at.zip(p.clock.last).map_or(0, |(at, (last, per))| {
             let half = per.min(tick.period) / 2.0;
             // Held half this tick's own period after the last send (the clamp's spacing).
-            if tick.catch_up || tick.jump || tick.deadline as f64 >= last as f64 + half { at.saturating_add((tick.period / 2.0).ceil() as u64) } else { 0 }
+            if tick.catch_up || tick.jump || tick.deadline as f64 >= last as f64 + half {
+                at.saturating_add((tick.period / 2.0).ceil() as u64)
+            } else {
+                0
+            }
         });
         // The first running tick after a Start or Continue goes at least the minimum preparation
         // lead after that message's actual send (review round 3, must-fix 1); a catching-up run
