@@ -1095,3 +1095,22 @@ fn a_click_on_a_point_never_moves_it_and_a_drag_commits_its_preview() {
     assert_eq!(h.bends(), [shown], "the drag committed what its preview showed");
     assert_ne!(shown.value, 1200);
 }
+
+/// A point dragged in time past its neighbor or onto it: both points stay, none is lost or
+/// duplicated, and the list is in time order (a point moved onto another's tick sorts before it,
+/// as the sort is stable). Negative control: in `cc::lane`, commit the old tick on the release
+/// (the move in time is lost).
+#[test]
+fn a_point_dragged_past_or_onto_its_neighbor_keeps_both_points_in_order() {
+    let mut h = Harness::new();
+    h.store(&[bend(480, 1000), bend(960, 2000)]);
+    h.bend_lane();
+    let from = h.bend_pos(480, 1000);
+    let to = pos2(h.bend_pos(1440, 0).x + AXIS_LOCK, from.y);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
+    assert_eq!(h.bends(), [bend(960, 2000), bend(1440, 1000)], "past its neighbor");
+    h.store(&[bend(480, 1000), bend(960, 2000)]);
+    let to = pos2(h.bend_pos(960, 0).x + AXIS_LOCK, from.y);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
+    assert_eq!(h.bends(), [bend(960, 1000), bend(960, 2000)], "onto its neighbor: both kept");
+}
