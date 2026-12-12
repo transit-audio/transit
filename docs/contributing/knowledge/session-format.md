@@ -51,6 +51,16 @@ file as usual. It cannot warn from builds that shipped before it existed: an old
 drops a loop on save (known issue K40). Add an entry to `needs()` and `KNOWN_NEEDS` together when
 a new feature would be lost by an older reader, and test a round-trip with and without it.
 
+## Recording timing (#801, ADR 0073 rule 3.1)
+
+A track's recording timing is `mixer.placement`: `"heard"` or `"monitored"`, written only when it
+is not `Auto`, so a session that never sets it saves byte for byte as before the field existed and
+loads every track as `Auto`. A track not on `Auto` lists `placement` under `needs`: an older build
+drops the setting on save, so it warns first. Until ADR 0073's activation nothing reads the field.
+The recording plan an autosave holds (`recording.json`) carries each take's latched `placement`
+(`shift` 0 until activation) and the MIDI journal's header each armed track's `shifts`; older
+readers ignore both, and a plan or journal without them places as before.
+
 ## Clip anchor (#554, ADR 0056 decision 5)
 
 An audio clip's content is `{"Audio": {"source", "offset", "anchor"}}`: source frame `offset` is
