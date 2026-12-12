@@ -138,6 +138,9 @@ pub struct Player {
     fake_only: bool,
     /// The output stream's latency as the backend reported it at open (ASIO: `getLatencies`).
     pub output_latency: Option<std::time::Duration>,
+    /// How the open backend's output stamps know the output delay (ADR 0072 rule 2.15): what the
+    /// Audio Devices Output latency line says of the figure. Not reported for the silent clock.
+    pub output_provenance: ab::OutputProvenance,
     /// The device sample format the output stream converts to.
     pub output_sample: Option<ab::SampleFormat>,
     /// The names of the open device's output and input channels, in channel order, where the

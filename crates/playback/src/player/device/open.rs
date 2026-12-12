@@ -225,6 +225,7 @@ impl Player {
             // This crate's unit tests never open an input on the machine's devices (#363).
             fake_only: cfg!(test),
             output_latency: None,
+            output_provenance: ab::OutputProvenance::NotReported,
             output_sample: None,
             output_channel_names: Vec::new(),
             input_channel_names: Vec::new(),
@@ -660,6 +661,7 @@ impl Player {
                 io.system_audio = Some(inputs);
             }
             let (mut player, access, clock) = Self::prepare_with(Arc::clone(&session), rate, io, false, monitor)?;
+            player.output_provenance = backend.output_provenance();
             player.system_audio.set(player.io.get_mut().system_audio);
             *player.input.get_mut() = if let Some(input) = &capture {
                 let progress = player.record_start.get_mut().as_ref().map(record::start::Control::input_progress);
