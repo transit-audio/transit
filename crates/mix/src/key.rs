@@ -73,6 +73,7 @@ impl KeyLine {
             return;
         }
         heard.changed |= self.line.write(buf, frames, sub);
+        heard.gap |= self.line.gap;
         let (from, to, done) = self.tap.step(want, false, &self.line, frames, sub, &mut heard.changed);
         heard.key_lines = heard.key_lines.saturating_add(self.tap.holds());
         if from == 0 && to == 0 {

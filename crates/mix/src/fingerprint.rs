@@ -91,7 +91,7 @@ impl StripPrint {
 /// as not live (the gate's poison control of an idle line witnesses it).
 pub(crate) fn line_record(l: &DelayLine, w: &mut Writer<'_>) {
     // `sub` is the heard position's observation (ADR 0072): it changes no audio.
-    let DelayLine { bufs, idx, len, placeholder, live, written, fresh, sub: _ } = l;
+    let DelayLine { bufs, idx, len, placeholder, live, written, fresh, sub: _, gap: _ } = l;
     w.bool(*live);
     w.bool(*fresh);
     w.bool(*placeholder);

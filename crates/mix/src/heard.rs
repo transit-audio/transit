@@ -26,6 +26,9 @@ pub const EDGE_CROSSFADE: usize = crate::delay_line::XFADE;
 pub(crate) struct StripHeard {
     /// A change (definition 4 (a) to (c)) since the last gather.
     pub(crate) changed: bool,
+    /// One of the strip's lines resumed from a gap since the last gather (rule 2.3, L4: the
+    /// error is then not bounded by `S`).
+    pub(crate) gap: bool,
     /// The strip latency terms, each at the larger of its last and its current figure, as the
     /// strip's latest sum counted them.
     pub(crate) terms: usize,
@@ -40,9 +43,9 @@ pub(crate) struct StripHeard {
 impl StripHeard {
     /// The strip's flag (cleared) and its part of `S`. A strip that missed the sub-block keeps its
     /// last figures: the delays it holds still bound the age of what it emits next.
-    pub(crate) fn take(&mut self) -> (bool, usize) {
-        let changed = std::mem::take(&mut self.changed);
-        (changed, self.terms.saturating_add(self.key_lines).saturating_add(self.lines))
+    pub(crate) fn take(&mut self) -> (bool, bool, usize) {
+        let (changed, gap) = (std::mem::take(&mut self.changed), std::mem::take(&mut self.gap));
+        (changed, gap, self.terms.saturating_add(self.key_lines).saturating_add(self.lines))
     }
 }
 
@@ -68,6 +71,9 @@ impl Term {
 pub struct HeardBlock {
     /// One of the block's sub-blocks was a change (definition 4 (a) to (e)).
     pub changed: bool,
+    /// A line resumed from a gap in one of the block's sub-blocks: the change's error is not
+    /// bounded by `S` (rule 2.3, L4).
+    pub gap: bool,
     /// The largest over the block's sub-blocks of the sum of every strip's terms and line holds
     /// (definition 4's `S`, at least: each strip's part is its latest, see [`StripHeard::take`]).
     pub s: usize,
@@ -82,13 +88,15 @@ pub struct HeardBlock {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct HeardSum {
     pub(crate) changed: bool,
+    pub(crate) gap: bool,
     pub(crate) s: usize,
 }
 
 impl HeardSum {
-    /// One OR and one addition per strip (or key entry).
-    pub(crate) fn add(&mut self, (changed, s): (bool, usize)) {
+    /// One OR and one addition per strip (or key entry), and the gap flag's OR.
+    pub(crate) fn add(&mut self, (changed, gap, s): (bool, bool, usize)) {
         self.changed |= changed;
+        self.gap |= gap;
         self.s = self.s.saturating_add(s);
     }
 }
@@ -133,6 +141,7 @@ impl EngineHeard {
         self.last = Some(latency);
         let b = &mut self.block;
         b.changed |= sum.changed || a_moved || std::mem::take(&mut self.structural);
+        b.gap |= sum.gap;
         b.s = b.s.max(sum.s);
         b.latency = latency;
         b.compensated = compensated;
@@ -155,10 +164,10 @@ mod tests {
         assert!(h.take().0, "the first observation is a change");
         h.terms = 0;
         t.see(10, &mut h);
-        assert_eq!(h.take(), (false, 10));
+        assert_eq!(h.take(), (false, false, 10));
         h.terms = 0;
         t.see(4, &mut h);
-        assert_eq!(h.take(), (true, 10), "S counts the larger of the last and the current figure");
+        assert_eq!(h.take(), (true, false, 10), "S counts the larger of the last and the current figure");
     }
 
     #[test]
@@ -180,8 +189,8 @@ mod tests {
         e.end_sub(HeardSum::default(), 0, true);
         assert!(!e.block().changed, "only its first sub-block");
         e.begin_block();
-        e.end_sub(HeardSum { changed: false, s: 7 }, 5, true);
-        e.end_sub(HeardSum { changed: false, s: 3 }, 5, true);
-        assert_eq!(e.block(), HeardBlock { changed: true, s: 7, latency: 5, compensated: true });
+        e.end_sub(HeardSum { changed: false, gap: false, s: 7 }, 5, true);
+        e.end_sub(HeardSum { changed: false, gap: true, s: 3 }, 5, true);
+        assert_eq!(e.block(), HeardBlock { changed: true, gap: true, s: 7, latency: 5, compensated: true });
     }
 }
