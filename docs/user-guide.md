@@ -1041,7 +1041,7 @@ that path feeds ("Out 1-2 · Speakers"; the path alone while no device is open).
 
 ## A plug-in that stops responding
 
-If a plug-in stops responding (its editor turns white), transit names it in a message: audio keeps playing, **Save now** saves the session with the plug-in's last stored state, and **Give up on \<plug-in>** lets transit carry on without it until you restart; End Task on the plug-in's window would end transit ([troubleshooting](troubleshooting.md#a-plug-in-stopped-responding)).
+If a plug-in stops responding (its editor turns white), transit names it in a message. Plug-ins share one plug-in thread, so the others wait for it, and new plug-ins load one at a time after it. Audio keeps playing, **Save now** saves the session with each plug-in's last stored state, and **Hide \<plug-in>'s windows** hides the plug-in windows while transit waits; if the plug-in returns, everything works again, otherwise save and restart. End Task on the plug-in's window would end transit ([troubleshooting](troubleshooting.md#a-plug-in-stopped-responding)).
 
 ## Multicore mixer render
 
