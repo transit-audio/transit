@@ -818,9 +818,10 @@ impl MixEngine {
                 }
             }
         }
-        // The first block under a write pass step's snapshot reports its named lanes' read
-        // positions (#614, P.8), from the quantities this block's stages used.
-        if let Some(w) = self.stamps.as_mut().filter(|w| w.due()) {
+        // A write pass's named lanes report their read positions (#614, P.8): where a step's value
+        // took effect, where the reads jump, and where they ended at a stop, from the quantities
+        // this block's stages used.
+        if let Some(w) = self.stamps.as_mut() {
             let at = crate::write_stamp::ReportAt { session: s, busses, history: &self.history, ordinal, pos, frames, stopped: self.monitor_only };
             w.report(at, p1.iter().chain(auxes.iter()).chain(others.iter()));
         }

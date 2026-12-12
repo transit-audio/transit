@@ -2,7 +2,8 @@ use super::*;
 
 fn named(serial: u64, lanes: &[AutoParam]) -> Session {
     let mut s = Session::default();
-    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("A"));
+    // A VCA: its lanes read at offset 0 with no strip of its own.
+    let t = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("A"));
     s.write_serial = serial;
     if let Some(tr) = s.track_mut(t) {
         tr.mixer.writing = lanes.to_vec();
@@ -27,9 +28,9 @@ fn a_full_ring_drops_and_counts_the_reports_past_its_capacity() {
     for _ in 0..515 {
         serial += 1;
         w.adopted(serial);
-        assert!(w.due());
+        assert!(w.due);
         w.report(at(&s, &busses, 1_000 + serial as i64, false), std::iter::empty());
-        assert!(!w.due(), "one report per adopted step");
+        assert!(!w.due, "one report per adopted step");
     }
     assert_eq!(r.dropped(), 2 * 515 - WRITE_STAMPS as u64);
     let mut got = Vec::new();
@@ -62,7 +63,7 @@ fn only_a1_lanes_and_new_step_numbers_report() {
     }
     let (mut w, mut r) = StampWriter::new();
     w.adopted(0);
-    assert!(!w.due(), "no pass step");
+    assert!(!w.due, "no pass step");
     w.adopted(4);
     w.adopted(4);
     let busses = BusTable::default();
@@ -70,13 +71,54 @@ fn only_a1_lanes_and_new_step_numbers_report() {
     let mut empty = at(&s, &busses, 100, false);
     empty.frames = 0;
     w.report(empty, std::iter::empty());
-    assert!(w.due(), "a block of no samples renders nothing under the snapshot");
+    assert!(w.due, "a block of no samples renders nothing under the snapshot");
     w.report(at(&s, &busses, 100, false), std::iter::empty());
     w.adopted(4);
-    assert!(!w.due(), "the same step adopted again reports nothing");
+    assert!(!w.due, "the same step adopted again reports nothing");
     let mut got = Vec::new();
     r.drain(&mut got);
     assert_eq!(got.iter().map(|x| (x.serial, x.lane, x.at)).collect::<Vec<_>>(), vec![(4, StampLane::Trim, 100)]);
+}
+
+/// Review of A1: a jump reaching a lane's stage reports where its reads ended and where they go on;
+/// the first stopped block after playing reports the last playing block's last read and then
+/// [`StampKind::Stopped`] with the step in force; stopped from the start, or still stopped, nothing.
+/// A read before the first sample played since Play is flagged as lead-in.
+///
+/// Negative control: in `StampWriter::report`, skip the stopped branch's pushes (no End, no
+/// Stopped).
+#[test]
+fn a_jump_and_a_stop_report_where_the_reads_ended() {
+    use crate::read_pos::History;
+    let (mut w, mut r) = StampWriter::new();
+    let busses = BusTable::default();
+    let s = named(3, &[AutoParam::Volume]);
+    let mut h = History::default();
+    let block = |w: &mut StampWriter, h: &mut History, pos: Samples, stopped: bool| {
+        let ordinal = h.begin(pos, 64, !stopped);
+        w.report(ReportAt { session: &s, busses: &busses, history: h, ordinal, pos, frames: 64, stopped }, std::iter::empty());
+    };
+    block(&mut w, &mut h, 900, true);
+    w.adopted(3);
+    block(&mut w, &mut h, 1_000, false);
+    block(&mut w, &mut h, 1_064, false);
+    block(&mut w, &mut h, 5_000, false);
+    block(&mut w, &mut h, 5_064, true);
+    block(&mut w, &mut h, 5_064, true);
+    let mut got = Vec::new();
+    r.drain(&mut got);
+    let seen: Vec<(StampKind, Samples, u64)> = got.iter().map(|x| (x.kind, x.at, x.serial)).collect();
+    assert_eq!(
+        seen,
+        vec![
+            (StampKind::Applied, 1_000, 3),
+            (StampKind::End, 1_127, 3),
+            (StampKind::Start, 5_000, 3),
+            (StampKind::End, 5_063, 3),
+            (StampKind::Stopped, 0, 3),
+        ]
+    );
+    assert!(got.iter().all(|x| !x.lead_in), "offset 0: every read played");
 }
 
 /// P.8 at Stop: the first stopped block after playing counts one stop, after the playing blocks'

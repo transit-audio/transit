@@ -22,7 +22,7 @@ mod fixture;
 use fixture::*;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-use transit_mix::{Adoption, InstanceSpec, MixEngine, PlanCompiler, PlanGeneration, SlotGen, StampLane, WriteStamp, WriteStamps};
+use transit_mix::{Adoption, InstanceSpec, MixEngine, PlanCompiler, PlanGeneration, SlotGen, StampKind, StampLane, WriteStamp, WriteStamps};
 use transit_model::{AutoParam, ChannelFormat, Session, TrackId, TrackKind};
 use transit_time::Range;
 
@@ -142,7 +142,7 @@ fn a_fader_move_written_through_a_latent_path_replays_and_bounces_on_the_audio_i
         for block in GATE_BLOCKS {
             let ctx = format!("latency {latency}, block {block}");
             let (played, at_render, stamps) = pass(&before, &moved_s, block, 4_000);
-            let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2).collect();
+            let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2 && x.kind == StampKind::Applied).collect();
             assert_eq!(ours.len(), 1, "{ctx}: one report for the move: {stamps:?}");
             let x = ours[0];
             assert_eq!((x.track, x.lane), (t, StampLane::Volume), "{ctx}");
@@ -182,7 +182,7 @@ fn a_move_adopted_three_blocks_after_the_interface_sampled_is_stamped_at_its_fir
         let first = START + (512 + b - 1) / b * b;
         let (_, at_render, stamps) = pass(&before, &moved, block, first - START + 3 * block as i64);
         assert_eq!(at_render, first + 3 * block as i64, "block {block}: adopted three blocks after the sample");
-        let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2).collect();
+        let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2 && x.kind == StampKind::Applied).collect();
         assert_eq!(ours.iter().map(|x| x.lane).collect::<Vec<_>>(), vec![StampLane::Volume, StampLane::Mute], "block {block}: {stamps:?}");
         for x in ours {
             assert_eq!(x.at, at_render - 1_536, "block {block}: the read position of the first sample under the move");
@@ -217,7 +217,7 @@ fn just_after_a_wrap_a_move_is_stamped_at_the_previous_laps_end() {
     republish(&mut mix, &mut compiler, &moved, &shared, 2);
     mix.render_active(48_100, 100, &mut out);
     let stamps = drain(&mut rx);
-    let ours: Vec<i64> = stamps.iter().filter(|x| x.serial == 2).map(|x| x.at).collect();
+    let ours: Vec<i64> = stamps.iter().filter(|x| x.serial == 2 && x.kind == StampKind::Applied).map(|x| x.at).collect();
     assert_eq!(ours, vec![94_564], "{stamps:?}");
 }
 
@@ -243,7 +243,7 @@ fn a_vca_ride_is_stamped_at_offset_zero_and_replays_later_on_a_latent_member() {
         moved.track_mut(v).unwrap().mixer.volume_db = -12.0;
         // Late enough that the latent member's audio under the move is inside the range.
         let (played, at_render, stamps) = pass(&before, &moved, BLOCK, 6_000);
-        let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2).collect();
+        let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2 && x.kind == StampKind::Applied).collect();
         assert_eq!(ours.len(), 1, "latency {latency}: {stamps:?}");
         assert_eq!((ours[0].track, ours[0].at), (v, at_render), "latency {latency}: offset 0");
         let mut written = s.clone();
@@ -279,6 +279,52 @@ fn stopped_or_replaced_before_a_sample_nothing_is_reported() {
     republish(&mut mix, &mut compiler, &naming(&s, 3, t, &[AutoParam::Volume]), &shared, 4);
     mix.render_active(10_064, 64, &mut out);
     mix.render_active(10_128, 64, &mut out);
-    let got: Vec<(u64, i64)> = drain(&mut rx).iter().map(|x| (x.serial, x.at)).collect();
+    let got: Vec<(u64, i64)> = drain(&mut rx).iter().filter(|x| x.kind == StampKind::Applied).map(|x| (x.serial, x.at)).collect();
     assert_eq!(got, vec![(3, 10_064 - 600)], "only the snapshot that rendered, once");
+}
+
+/// Review of A1 (holds closed at real reads, the lead-in flagged by the mix): a Volume lane named
+/// behind `Δ_f` reports, at the first sample under its step, a read before the first sample played
+/// since Play, flagged lead-in; where a Locate reaches its stage, the last read before it (End) and
+/// the first after (Start); at Stop, the last read of the last playing block (End) and then Stopped
+/// with the step in force. At every block size of the record, with offsets 0 and 1,536.
+///
+/// Negative control: in `StampWriter::lanes`, skip the End and Start pair (a jump reports nothing).
+#[test]
+fn a_locate_and_a_stop_report_where_a_latent_stage_read_last() {
+    for latency in [0usize, 1_536] {
+        for block in RECORD_BLOCKS {
+            let ctx = format!("latency {latency}, block {block}");
+            let (s, t) = scene(latency);
+            let shared = Arc::new(AtomicUsize::new(0));
+            let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), block, &shared);
+            let mut rx = mix.write_stamps();
+            run_in(&mut mix, 10_000, 2);
+            republish(&mut mix, &mut compiler, &naming(&s, 5, t, &[AutoParam::Volume]), &shared, 2);
+            let mut out = vec![vec![0.0f32; block]; 2];
+            let b = block as i64;
+            let mut pos = 10_000;
+            while pos < 20_000 {
+                mix.render_active(pos, block, &mut out);
+                pos += b;
+            }
+            let located = pos;
+            pos = 30_000;
+            let mut played = 0;
+            while played < 3_000 {
+                mix.render_active(pos, block, &mut out);
+                pos += b;
+                played += b;
+            }
+            mix.monitor_only = true;
+            mix.render_active(pos, block, &mut out);
+            mix.render_active(pos, block, &mut out);
+            let got: Vec<(StampKind, i64, bool, u64)> = drain(&mut rx).iter().map(|x| (x.kind, x.at, x.lead_in, x.serial)).collect();
+            let l = latency as i64;
+            let mut want = vec![(StampKind::Applied, 10_000 - l, l > 0, 5), (StampKind::End, located - 1, false, 5), (StampKind::Start, 30_000, false, 5)];
+            want.push((StampKind::End, 30_000 + played - 1 - l, false, 5));
+            want.push((StampKind::Stopped, 0, false, 5));
+            assert_eq!(got, want, "{ctx}");
+        }
+    }
 }

@@ -21,10 +21,13 @@
 //! waiting, allocating or locking; the render workers never touch it. The consumer, [`WriteStamps`],
 //! belongs to the control or interface thread. The dropped count is one relaxed atomic.
 //!
-//! Stop. The engine counts each time it goes from a playing block to a stopped one
-//! ([`WriteStamps::stops`]), after every report of the playing blocks is in the ring: an interface
-//! that sees the count move past the value it had while playing has every report that will ever
-//! come for that pass in the ring, and drains them before it ends the pass.
+//! Holds, jumps and Stop (review of A1). Every lane a snapshot names reports at each new step,
+//! moved or not, so a lane held still is reported wherever another lane moves. Wherever a named
+//! lane's reads jump (a loop wrap or a Locate reaching its stage), it reports where its reads ended
+//! ([`StampKind::End`]) and where they go on ([`StampKind::Start`]); at the first stopped block after
+//! playing, where they ended, then one [`StampKind::Stopped`] carrying the step in force. So the
+//! interface writes a hold's end at a real read, never at a guessed one. A read before the first
+//! sample played since Play is flagged `lead_in`.
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,21 +67,40 @@ impl StampLane {
     }
 }
 
-/// One report: the lane `lane` of `track`, named by the snapshot of step `serial`, first took that
-/// snapshot's value at read position `at`.
+/// What a report says (P.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampKind {
+    /// The lane first took the value of the snapshot of step `serial` at `at` (the first sample
+    /// rendered under it). Every lane the snapshot names reports, moved or not.
+    Applied,
+    /// The lane's stage read `at` last before a jump reached it (a loop wrap or a Locate) or before
+    /// the mix stopped: the value in force there held through `at`.
+    End,
+    /// After a jump the lane's stage reads on from `at` with the value in force.
+    Start,
+    /// The mix stopped playing under the snapshot of step `serial` (`track`, `lane` and `at` carry
+    /// nothing). Every report of the play is in the ring before it.
+    Stopped,
+}
+
+/// One report of the lane `lane` of `track`, named by the snapshot of step `serial`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteStamp {
     pub serial: u64,
     pub track: TrackId,
     pub lane: StampLane,
     pub at: Samples,
+    pub kind: StampKind,
+    /// The read lies before the first sample played since Play (the backward extension of the
+    /// first piece, P.4): lead-in audio that never played.
+    pub lead_in: bool,
 }
 
 impl WriteStamp {
-    /// A report of `lane` of `track` under step `serial`, at `at`.
+    /// An [`StampKind::Applied`] report outside the lead-in.
     #[must_use]
     pub fn applied(serial: u64, track: TrackId, lane: StampLane, at: Samples) -> WriteStamp {
-        WriteStamp { serial, track, lane, at }
+        WriteStamp { serial, track, lane, at, kind: StampKind::Applied, lead_in: false }
     }
 }
 
@@ -116,12 +138,17 @@ pub(crate) struct StampWriter {
     tx: rtrb::Producer<WriteStamp>,
     dropped: Arc<AtomicU64>,
     stops: Arc<AtomicU64>,
+    /// The last block rendered was playing (the stop counter's state).
+    counted: bool,
     /// The last block rendered was playing.
     playing: bool,
     /// The step number of the last adopted snapshot.
     serial: u64,
     /// A snapshot with a new step number was adopted and has not rendered a playing block yet.
     due: bool,
+    /// The last playing block's last read of every named lane: its [`StampKind::End`] reports if the
+    /// next block is stopped (preallocated; the history is gone by then).
+    ends: Vec<WriteStamp>,
 }
 
 impl StampWriter {
@@ -130,7 +157,16 @@ impl StampWriter {
         let (tx, rx) = rtrb::RingBuffer::new(WRITE_STAMPS);
         let dropped = Arc::new(AtomicU64::new(0));
         let stops = Arc::new(AtomicU64::new(0));
-        let writer = StampWriter { tx, dropped: Arc::clone(&dropped), stops: Arc::clone(&stops), playing: false, serial: 0, due: false };
+        let writer = StampWriter {
+            tx,
+            dropped: Arc::clone(&dropped),
+            stops: Arc::clone(&stops),
+            counted: false,
+            playing: false,
+            serial: 0,
+            due: false,
+            ends: Vec::with_capacity(WRITE_STAMPS),
+        };
         (writer, WriteStamps { rx, dropped, stops })
     }
 
@@ -147,39 +183,94 @@ impl StampWriter {
     /// Audio thread, after every block of samples (after its report): the first stopped block after
     /// a playing one counts a stop, released after the playing blocks' reports.
     pub(crate) fn rendered(&mut self, stopped: bool) {
-        if stopped && self.playing {
+        if stopped && self.counted {
             self.stops.fetch_add(1, Ordering::Release);
         }
-        self.playing = !stopped;
+        self.counted = !stopped;
     }
 
-    /// Whether the next block reports.
-    pub(crate) fn due(&self) -> bool {
-        self.due
+    fn push(&mut self, x: WriteStamp) {
+        if self.tx.push(x).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
-    /// Audio thread, after a block of `frames` at render position `pos` (first ordinal `ordinal`)
-    /// rendered `strips`: the due report of each named lane, at its stage's read position at the
-    /// block's first sample. Stopped, nothing is reported (P.8: "Stopped, nothing is written").
-    pub(crate) fn report<'a>(&mut self, at: ReportAt<'_>, strips: impl Iterator<Item = &'a Strip> + Clone) {
+    /// Audio thread, after every block of `frames` at render position `pos` (first ordinal
+    /// `ordinal`) rendered `strips`. For each lane the snapshot names, at its stage's read
+    /// positions: the [`StampKind::Applied`] report at the block's first sample when a new step is
+    /// due, and an [`StampKind::End`] and [`StampKind::Start`] pair wherever the reads jump. At the
+    /// first stopped block after playing, the last reads of the last playing block as
+    /// [`StampKind::End`] and one [`StampKind::Stopped`]. Stopped otherwise, nothing (P.8:
+    /// "Stopped, nothing is written").
+    pub(crate) fn report<'a>(&mut self, at: ReportAt<'_>, strips: impl Iterator<Item = &'a Strip>) {
         if at.frames == 0 {
             return;
         }
-        self.due = false;
         if at.stopped {
+            self.due = false;
+            if std::mem::replace(&mut self.playing, false) {
+                for k in 0..self.ends.len() {
+                    let x = self.ends[k];
+                    self.push(x);
+                }
+                self.ends.clear();
+                let (serial, track) = (self.serial, TrackId(0));
+                self.push(WriteStamp { serial, track, lane: StampLane::Volume, at: 0, kind: StampKind::Stopped, lead_in: false });
+            }
             return;
         }
+        self.playing = true;
+        let due = std::mem::replace(&mut self.due, false);
+        self.ends.clear();
         let s = at.session;
-        for (i, t) in s.tracks.iter().enumerate().filter(|(_, t)| !t.mixer.writing.is_empty()) {
-            let delta = match t.kind {
-                TrackKind::Master | TrackKind::Vca => 0,
-                _ => strips.clone().find(|st| usize::from(st.track) == i).map_or(0, |st| crate::strip::fader_offset(t, st, at.busses, s, false)),
+        for st in strips {
+            let Some(t) = s.tracks.get(usize::from(st.track)).filter(|t| !t.mixer.writing.is_empty() && !matches!(t.kind, TrackKind::Master | TrackKind::Vca)) else {
+                continue;
             };
-            let x = crate::read_pos::Reads::new(at.history, at.ordinal, at.pos, delta, false).at(0);
-            for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
-                if self.tx.push(WriteStamp { serial: self.serial, track: t.id, lane, at: x }).is_err() {
-                    self.dropped.fetch_add(1, Ordering::Relaxed);
+            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), due);
+        }
+        // A master's level stage and a VCA's own lanes read at offset 0 (P.9).
+        for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
+            self.lanes(&at, t, 0, due);
+        }
+    }
+
+    /// One track's named lanes over the block, its stage `delta` behind.
+    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, due: bool) {
+        use crate::read_pos::Reads;
+        let reads = Reads::new(at.history, at.ordinal, at.pos, delta, false);
+        let k = at.ordinal.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
+        let lead = |i: usize| k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX)) < 0;
+        // The read just before the block, for a jump at its first sample.
+        let before = Reads::new(at.history, at.ordinal, at.pos, delta.saturating_add(1), false).at(0);
+        let serial = self.serial;
+        let mut i = 0;
+        let mut prev = before;
+        let mut prev_lead = k.saturating_sub(1) < 0;
+        loop {
+            let (x, end) = reads.segment(i, at.frames);
+            if x != prev.saturating_add(1) {
+                for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
+                    self.push(WriteStamp { serial, track: t.id, lane, at: prev, kind: StampKind::End, lead_in: prev_lead });
+                    self.push(WriteStamp { serial, track: t.id, lane, at: x, kind: StampKind::Start, lead_in: lead(i) });
                 }
+            }
+            if i == 0 && due {
+                for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
+                    self.push(WriteStamp { serial, track: t.id, lane, at: x, kind: StampKind::Applied, lead_in: lead(0) });
+                }
+            }
+            if end >= at.frames {
+                break;
+            }
+            prev = reads.at(end - 1);
+            prev_lead = lead(end - 1);
+            i = end;
+        }
+        let last = reads.at(at.frames - 1);
+        for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
+            if self.ends.len() < self.ends.capacity() {
+                self.ends.push(WriteStamp { serial, track: t.id, lane, at: last, kind: StampKind::End, lead_in: lead(at.frames - 1) });
             }
         }
     }
