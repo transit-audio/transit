@@ -180,7 +180,8 @@ fn a_bridge_clock_in_a_recovery_may_fall_behind_by_its_crossings_period_not_its_
         port.clock.sent_at = Some(from as u64);
         port.clock.recovering = true;
         let mut run = port.clock.runs.pop_back().unwrap();
-        run.bridge = Bridge { count: 3, sent: 0, from, to: from + 3.0 * s, period: P.clamp(s, 2.0 * s), first_period: P, last_period: P, read_ns: H0 };
+        run.bridge =
+            Bridge { count: 3, sent: 0, from, to: from + 3.0 * s, period: P.clamp(s, 2.0 * s), first_period: P, last_period: P, read_ns: H0 };
         port.clock.runs.push_back(run);
     }
     let first = rig.sender.next_deadline().unwrap();
