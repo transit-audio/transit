@@ -91,3 +91,39 @@ fn across_a_slowdown_inside_a_recovery_the_first_interval_is_half_the_new_period
         }
     }
 }
+
+/// D12 outside a recovery (review r2 of the limits, N2): an on-time 600 to 120 BPM edit whose
+/// boundary lies one frame before a crossing. The next crossing's grid deadline is then 4.27 ms after
+/// the last 600 BPM clock, under half the new 20.83 ms period, so the clamp holds it to half the new
+/// period after that clock: one clock late by at most half the new period less the old (6.25 ms),
+/// then every later crossing on its 120 BPM grid, with no fault. Base: holds (pins the cost of the
+/// ruled spacing). Control: the clamp's lower bound at half the smaller period again (the clock on
+/// its grid deadline: the lateness assertion fails).
+#[test]
+fn an_on_time_slowdown_of_more_than_twice_sends_one_clock_late_by_at_most_half_the_new_period_less_the_old() {
+    let mut rig = Rig::new(PortConfig { output_delay_ms: 0.0, ..super::clock::clocked() });
+    rig.map = map(600.0);
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    // Crossing 50 of the 600 BPM run lies at frame 58 000; the edit one frame before it.
+    let edit = 57_999u64;
+    let read = host(edit) - LEAD_NS;
+    let mut stamped = super::clock_review::run_stamped(&mut rig.sender, H0, read);
+    // The musical position at the edit: (edit - 48 000) samples at 600 BPM, as 120 BPM samples.
+    rig.map = map(120.0);
+    rig.feed(record(1, AppliedKind::Tempo, (edit as i64 - 48_000) * 5, true, edit), read);
+    stamped.extend(super::clock_review::run_stamped(&mut rig.sender, read, read + 500_000_000));
+    assert_eq!(rig.sender.counts(0).faults, 0, "no fault");
+    let clocks: Vec<(u64, u64)> = stamped.iter().filter(|(_, w)| w.message == Message::Clock).map(|(t, w)| (*t, w.deadline_ns)).collect();
+    // Crossing 49 (the last at 600 BPM) and 50 (the first at 120 BPM: 0.2 tick, 5 frames, after the edit).
+    let last_old = clocks.iter().position(|c| c.1 == super::clock::at(57_800)).unwrap();
+    let (first_new_sent, _) = clocks[last_old + 1];
+    let grid = super::clock::at(edit + 5);
+    let late = first_new_sent as f64 - grid as f64;
+    let bound = period(120.0) / 2.0 - period(600.0);
+    eprintln!("600 to 120 BPM on time: the first 120 BPM clock {:.3} ms late (bound {:.3} ms)", late / 1e6, bound / 1e6);
+    assert!(late > 0.0 && late <= bound + 1.0, "one clock late by at most half the new period less the old: {late} ns");
+    for (k, &(sent, _)) in clocks[last_old + 2..last_old + 8].iter().enumerate() {
+        let on_grid = super::clock::at(edit + 5 + 1_000 * (k as u64 + 1));
+        assert!(sent.abs_diff(on_grid) <= 1, "crossing {} on its 120 BPM grid", 51 + k);
+    }
+}
