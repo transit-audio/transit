@@ -99,3 +99,76 @@ fn a_second_placed_pass_keeps_the_first_passs_journal_until_its_clip_is_durable(
     );
     assert_eq!(recovered.iter().filter(|&&p| p == 60).count(), 1, "pass A's C4 recovered exactly once; recovered {recovered:?}");
 }
+
+/// The absolute session sample of every note on `t` (clip start plus the note's tick, converted).
+fn note_samples(app: &StudioApp, t: TrackId) -> Vec<(u8, i64)> {
+    let s = app.engine.session();
+    let mut out = Vec::new();
+    for c in s.track(t).unwrap().clips() {
+        if let transit_model::ClipContent::Midi { sequence } = &c.content {
+            let base = s.tempo.samples_to_ticks(c.start, s.sample_rate);
+            out.extend(sequence.notes.iter().map(|n| (n.pitch, s.tempo.tick_to_samples(base + n.start, s.sample_rate))));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Play from zero with Cycle on over `[start, end)` and step until the playhead is `at`.
+fn playing_cycle_at(start: i64, end: i64, at: i64) -> (StudioApp, TrackId, transit_test_support::TestDir) {
+    let (mut app, dir) = armed();
+    let t = app.engine.session().tracks[0].id;
+    cmd(&mut app, "transport.loop", json!({"start": start, "end": end})).unwrap();
+    cmd(&mut app, "options.loop_playback", json!({"value": true})).unwrap();
+    app.set_cursor(start, None);
+    cmd(&mut app, "transport.play", json!({})).unwrap();
+    until(&mut app, 20, |a| a.lifecycle.phase == TransportPhase::Playing);
+    until(&mut app, 400, |a| player(a).position() >= at);
+    assert_eq!(player(&app).position(), at, "the playhead on a block boundary");
+    (app, t, dir)
+}
+
+/// Step until the playhead would have passed `end` without a wrap; every playhead seen.
+fn run_past(app: &mut StudioApp, end: i64) -> Vec<i64> {
+    let mut seen = vec![player(app).position()];
+    let blocks = usize::try_from((end - seen[0]) / 512 + 4).unwrap();
+    for _ in 0..blocks {
+        step(app);
+        seen.push(player(app).position());
+    }
+    seen
+}
+
+// Audit 2026-12-12 A1-F1. 48 kHz, 120 BPM, 512-frame blocks, an armed MIDI track, Cycle
+// [0, 96,000). Play from zero; punch in at 24,576; once the Record receipt retired, change a
+// track's volume (an ordinary session plan); keep playing past 96,000. The transport must keep
+// cycling (the playhead wraps at 96,000), and a note played at capture offset 77,424 (playhead
+// 6,000 on the second lap) is placed at 6,000.
+#[test]
+#[ignore = "audit 2026-12-12 A1-F1: reproduces a defect; unignore with the fix"]
+fn a_punch_into_a_running_cycle_keeps_cycling_across_a_later_plan_adoption() {
+    let (mut app, t, _dir) = playing_cycle_at(0, 96_000, 24_576);
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    until(&mut app, 40, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+    until(&mut app, 40, |a| !a.lifecycle.requests.tracked().record);
+    let latch = player(&app).midi_recording_latch().unwrap();
+    cmd(&mut app, "mix.volume", json!({"tracks": [t.0], "db": -6.0})).unwrap();
+    let seen = run_past(&mut app, 96_000);
+    let wrapped = seen.windows(2).any(|w| w[1] < w[0]);
+    player(&app).inject_midi_capture(note(latch.output_frame + 77_424, t, 60, true));
+    player(&app).inject_midi_capture(note(latch.output_frame + 77_524, t, 60, false));
+    steps(&mut app, 4);
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    until(&mut app, 40, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    steps(&mut app, 3);
+    let placed = note_samples(&app, t);
+    eprintln!(
+        "A1-F1 observed: latch frame {} sample {}; wrapped {wrapped}; playheads from the punch {:?}..{:?}; notes placed at {placed:?}",
+        latch.output_frame,
+        latch.position.sample,
+        seen.first(),
+        seen.last()
+    );
+    assert!(wrapped, "the transport still cycles after the plan adoption: playheads {seen:?}");
+    assert_eq!(placed, vec![(60, 6_000)], "the note where it was played, on the second lap");
+}
