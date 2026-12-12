@@ -10,8 +10,12 @@
 
 use super::*;
 use crate::heard::{
-    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, PlanRing, Shown, position_at, walk_back,
+    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, Lead, PlanRing, Shown, position_among, walk_back,
 };
+use crate::timeline_map::{SEGMENTS, Segment};
+
+/// Segments the walk-back reads: the history's, with each kept lead replaced by its old segments.
+const MERGED: usize = 2 * SEGMENTS;
 
 /// The heard position's state of one stream generation (a new `Audio` starts a new one, rule 2.11).
 pub(super) struct AudioHeard {
@@ -19,6 +23,8 @@ pub(super) struct AudioHeard {
     interval: Interval,
     shown: Shown,
     plans: PlanRing,
+    /// The merged segments of the callback's walk (scratch, made on Main with the rest).
+    merged: [Option<Segment>; MERGED],
     record: HeardRecord,
     /// The newest valid stamp's claimed output delay in this stream generation (rule 2.4).
     delay_ns: Option<u64>,
@@ -35,12 +41,13 @@ impl AudioHeard {
     /// `plan` the plan in force at the generation's first frame.
     pub(super) fn new(max_block: usize, plan: u64) -> Self {
         let mut plans = PlanRing::default();
-        plans.re_anchor(0, 0, plan);
+        plans.re_anchor(0, 0, plan, None);
         AudioHeard {
             ring: CompensationRing::default(),
             interval: Interval::new(transit_mix::EDGE_CROSSFADE, max_block),
             shown: Shown::default(),
             plans,
+            merged: [None; MERGED],
             record: HeardRecord::NONE,
             delay_ns: None,
             publish: None,
@@ -78,9 +85,10 @@ impl AudioHeard {
         self.shown.boundary(Boundary { frame, position });
     }
 
-    /// A tempo re-anchor applied at `s`, presenting the plan `plan` from `b` (rule 2.10).
-    pub(super) fn re_anchor(&mut self, s: u64, b: u64, plan: u64) {
-        self.plans.re_anchor(s, b, plan);
+    /// A tempo re-anchor applied at `s`, presenting the plan `plan` from `b`, with the old plan's
+    /// segments for `[s, b)` when the lead was copied (rule 2.10).
+    pub(super) fn re_anchor(&mut self, s: u64, b: u64, plan: u64, lead: Option<Lead>) {
+        self.plans.re_anchor(s, b, plan, lead);
     }
 
     /// An adoption whose map equals the one played (rule 2.10).
@@ -126,13 +134,16 @@ impl Transport {
             }
         };
         let (a, from_ring) = h.ring.lookup(f).unwrap_or((0, true));
-        let walk = walk_back(self.history.segments(), f, a);
+        // The history with each re-anchor's lead read from the old timeline's copy (rule 2.10).
+        let n = h.plans.merge(&self.history, &mut h.merged);
+        let segments = h.merged.get(..n).unwrap_or(&[]).iter().flatten();
+        let walk = walk_back(segments.clone(), f, a);
         approximate |= from_ring || walk.beyond;
         let g = walk.g.nearest();
         let (plan, lead) = h.plans.plan_at(g).unwrap_or((0, true));
         approximate |= lead;
         match h.shown.next(walk.g) {
-            Decision::Show => match position_at(&self.history, g) {
+            Decision::Show => match position_among(segments, g) {
                 Ok(position) => {
                     h.record.position = position;
                     h.record.frame = g;
