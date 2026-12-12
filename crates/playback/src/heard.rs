@@ -1,0 +1,394 @@
+//! The heard position (ADR 0072): the timeline position of the audio leaving Main at the callback's
+//! host time, found from the output frame the device presents then and walked back through the
+//! transport history by the compensation the mix applied to the block presenting that frame.
+//!
+//! The pieces here are plain values the audio thread owns, each bounded and allocation-free:
+//! - [`CompensationRing`]: each block's compensation `A`, keyed by the output frame that presents
+//!   its first render sample (rule 2.2), so `A(f)` is the block presenting `f`'s (definition 5);
+//! - [`Interval`]: the approximate interval after any change of the latency table (rule 2.3), from
+//!   the mix's per-block report ([`transit_mix::HeardBlock`]);
+//! - [`walk_back`]: the heard frame `g` and its segment (definition 6, rules 2.7 to 2.9);
+//! - [`Shown`]: the record shown, never backward within a stream generation (rule 2.5), held at a
+//!   Start's or a running Locate's applied frame until that frame is heard (rule 2.6).
+//!
+//! The record crosses to the control side through a triple buffer once per callback
+//! ([`HeardRecord`], rule 2.12). Nothing here reads a tempo map: a record names its plan, and the
+//! host converts it (installment H2).
+
+use crate::timeline_map::{History, MapError, Position, SEGMENTS, Segment};
+
+/// Compensation entries the ring keeps (rule 2.2).
+pub const RING: usize = 16;
+
+/// One heard record, as the audio thread publishes it once per callback (rule 2.12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeardRecord {
+    /// The session position at the heard frame (definition 7): Main's audio leaving the converter.
+    pub position: Position,
+    /// The plan whose tempo map that position is under (rule 2.10).
+    pub plan: u64,
+    /// The heard frame `g`, rounded to the nearest output frame (definition 6).
+    pub frame: u64,
+    /// The transport's play state in the callback that computed the record.
+    pub playing: bool,
+    /// The record is approximate (rules 2.3, 2.4, 2.8, 2.16; definition 5's lookup).
+    pub approximate: bool,
+    /// The output stream generation (rule 2.11).
+    pub generation: u64,
+    /// The newest valid stamp's claimed output delay in nanoseconds (`None`: no valid stamp yet).
+    pub output_delay_ns: Option<u64>,
+}
+
+impl HeardRecord {
+    /// No record yet in a stream generation.
+    pub const NONE: HeardRecord = HeardRecord {
+        position: Position { sample: 0, fraction: 0, denominator: 1 },
+        plan: 0,
+        frame: 0,
+        playing: false,
+        approximate: true,
+        generation: 0,
+        output_delay_ns: None,
+    };
+}
+
+/// A block's compensation, keyed by the output frame presenting its first render sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compensation {
+    pub key: u64,
+    /// `A`, in render samples (with delay compensation off, the master chain's `M`, rule 2.16).
+    pub latency: u64,
+    pub approximate: bool,
+}
+
+/// The newest [`RING`] compensation entries, strictly increasing by key (rule 2.2).
+#[derive(Debug, Clone, Copy)]
+pub struct CompensationRing {
+    entries: [Compensation; RING],
+    len: usize,
+}
+
+impl Default for CompensationRing {
+    fn default() -> Self {
+        CompensationRing { entries: [Compensation { key: 0, latency: 0, approximate: true }; RING], len: 0 }
+    }
+}
+
+impl CompensationRing {
+    /// Appends a block's entry when its `A` or its flag differs from the newest. An entry whose
+    /// key is at or after `c.key` was appended for a block a restart discarded (its frames are
+    /// never presented): it is removed first, so keys stay strictly increasing. The ring keeps the
+    /// newest [`RING`]; an entry leaves only when one more is appended, never because the presented
+    /// frame passed it (a refit can move that frame back, rule 2.5).
+    pub fn append(&mut self, c: Compensation) {
+        while self.len > 0 && self.entries.get(self.len - 1).is_some_and(|e| e.key >= c.key) {
+            self.len -= 1;
+        }
+        if let Some(newest) = self.len.checked_sub(1).and_then(|i| self.entries.get(i))
+            && newest.latency == c.latency
+            && newest.approximate == c.approximate
+        {
+            return;
+        }
+        if self.len == RING {
+            self.entries.rotate_left(1);
+            self.len -= 1;
+        }
+        if let Some(slot) = self.entries.get_mut(self.len) {
+            *slot = c;
+            self.len += 1;
+        }
+    }
+
+    /// `A(f)` and whether it is approximate: the newest entry with key at or before `f`; for an
+    /// `f` before the oldest retained entry, the oldest, approximate. `None` before any entry.
+    #[must_use]
+    pub fn lookup(&self, f: u64) -> Option<(u64, bool)> {
+        let kept = self.entries.get(..self.len)?;
+        match kept.iter().rev().find(|e| e.key <= f) {
+            Some(e) => Some((e.latency, e.approximate)),
+            None => kept.first().map(|e| (e.latency, true)),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// The retained entries, oldest first.
+    #[must_use]
+    pub fn entries(&self) -> &[Compensation] {
+        self.entries.get(..self.len).unwrap_or(&[])
+    }
+}
+
+/// The interval after a change of the latency table (rule 2.3): `n` counts every render sample the
+/// mix rendered in the stream generation (a discarded block too); a change in a block beginning at
+/// `n_c` sets `quiet = max(quiet, n_c + W)` with `W = 2 × (S_old + S_new) + XFADE + 2 × N`.
+#[derive(Debug, Clone, Copy)]
+pub struct Interval {
+    n: u64,
+    quiet: u64,
+    s_prev: u64,
+    crossfade: u64,
+    max_block: u64,
+}
+
+impl Interval {
+    /// `crossfade`: the mix's edge crossfade (`XFADE`); `max_block`: its largest block (`N`).
+    #[must_use]
+    pub fn new(crossfade: usize, max_block: usize) -> Self {
+        Interval { n: 0, quiet: 0, s_prev: 0, crossfade: crossfade as u64, max_block: max_block as u64 }
+    }
+
+    /// A block of `frames` render samples was rendered with the mix's report: whether it is
+    /// approximate (its first sample's count is below `quiet`). Integer arithmetic only.
+    pub fn block(&mut self, frames: usize, changed: bool, s: usize) -> bool {
+        let (n_c, s) = (self.n, s as u64);
+        if changed {
+            let w = self.s_prev.saturating_add(s).saturating_mul(2).saturating_add(self.crossfade).saturating_add(self.max_block.saturating_mul(2));
+            self.quiet = self.quiet.max(n_c.saturating_add(w));
+        }
+        self.s_prev = s;
+        self.n = self.n.saturating_add(frames as u64);
+        n_c < self.quiet
+    }
+
+    /// Render samples counted so far and the interval's end, for tests and the record.
+    #[must_use]
+    pub fn counts(&self) -> (u64, u64) {
+        (self.n, self.quiet)
+    }
+}
+
+/// An exact non-negative fraction `num / den` of output frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frames {
+    pub num: u128,
+    pub den: u128,
+}
+
+impl Frames {
+    #[must_use]
+    pub fn whole(f: u64) -> Self {
+        Frames { num: u128::from(f), den: 1 }
+    }
+
+    /// Rounded to the nearest output frame (halves up).
+    #[must_use]
+    pub fn nearest(self) -> u64 {
+        let den = self.den.max(1);
+        u64::try_from((self.num.saturating_mul(2).saturating_add(den)) / den.saturating_mul(2)).unwrap_or(u64::MAX)
+    }
+
+    /// `self > other`, exactly.
+    #[must_use]
+    pub fn after(self, other: Frames) -> bool {
+        self.num.saturating_mul(other.den) > other.num.saturating_mul(self.den)
+    }
+}
+
+/// Where [`walk_back`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Walk {
+    /// The heard frame `g`, exact.
+    pub g: Frames,
+    /// `g` lies before the history (rule 2.8) or `f` past its end: approximate.
+    pub beyond: bool,
+}
+
+/// Walks back from the presented frame `f` through `segments` (oldest first, contiguous), counting
+/// each segment's frames at its own rate, until `a` render samples are counted (definition 6). A
+/// segment's `rate` is session samples per output frame, and one render sample is one session sample
+/// of advance at every speed, so a stopped segment counts at the rate it was made with. Bounded by
+/// the segments given.
+#[must_use]
+pub fn walk_back<'a>(segments: impl DoubleEndedIterator<Item = &'a Segment>, f: u64, a: u64) -> Walk {
+    let mut segments = segments.rev().peekable();
+    let Some(newest) = segments.peek().copied() else { return Walk { g: Frames::whole(f), beyond: true } };
+    // A frame past the history's end has not been presented by a block this record can name.
+    let mut beyond = f >= newest.end_output;
+    let mut cur = f.min(newest.end_output);
+    // Render samples still to count, exactly: `rem_num / rem_den`.
+    let (mut rem_num, mut rem_den) = (u128::from(a), 1u128);
+    let mut oldest = cur;
+    for seg in segments {
+        if seg.first_output >= cur {
+            continue;
+        }
+        if seg.end_output < cur {
+            // A gap in the history: nothing presents those frames here.
+            beyond = true;
+            cur = seg.end_output;
+        }
+        oldest = seg.first_output;
+        let (num, den) = (u128::from(seg.rate.numerator()), u128::from(seg.rate.denominator()));
+        let frames = u128::from(cur - seg.first_output);
+        // Samples here: frames × num / den. Compare with rem: frames × num × rem_den vs rem_num × den.
+        let here = frames.saturating_mul(num).saturating_mul(rem_den);
+        let need = rem_num.saturating_mul(den);
+        if here >= need {
+            // g = cur − rem × den / num = (cur × num × rem_den − rem_num × den) / (num × rem_den).
+            let g_den = num.saturating_mul(rem_den).max(1);
+            let g_num = u128::from(cur).saturating_mul(g_den).saturating_sub(need);
+            return Walk { g: Frames { num: g_num, den: g_den }, beyond };
+        }
+        // rem −= frames × num / den.
+        rem_num = need - here;
+        rem_den = rem_den.saturating_mul(den);
+        let common = gcd(rem_num, rem_den).max(1);
+        rem_num /= common;
+        rem_den /= common;
+        cur = seg.first_output;
+    }
+    Walk { g: Frames::whole(oldest), beyond: true }
+}
+
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// The session position at output frame `frame` in `history`, from the segment holding it (or
+/// the nearest segment's edge when none holds it).
+pub fn position_at(history: &History, frame: u64) -> Result<Position, MapError> {
+    let segment = history.segments().find(|s| s.first_output <= frame && frame < s.end_output);
+    match segment {
+        Some(s) => s.session_at(frame),
+        None => {
+            let last = history.segments().last().ok_or(MapError::MissingHistory)?;
+            if frame >= last.end_output {
+                last.session_at(last.end_output - 1)
+            } else {
+                let first = history.segments().next().ok_or(MapError::MissingHistory)?;
+                first.session_at(first.first_output)
+            }
+        }
+    }
+}
+
+/// A Start's or a running Locate's applied record (rule 2.6): its frame `B` and its position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Boundary {
+    pub frame: u64,
+    pub position: Position,
+}
+
+/// What is shown: the newest heard frame shown (never backward, rule 2.5) and a boundary still
+/// held (rule 2.6).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Shown {
+    shown: Option<Frames>,
+    hold: Option<Boundary>,
+}
+
+/// What [`Shown::next`] decided for one computed record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// Show the computed record.
+    Show,
+    /// Keep the record shown (its frame is not after the one shown).
+    Keep,
+    /// Show the boundary's position until its frame is heard.
+    Hold(Boundary),
+}
+
+impl Shown {
+    /// A Start or a running Locate applied at `b`: shown from now until it is heard, and the shown
+    /// frame starts again at its frame.
+    pub fn boundary(&mut self, b: Boundary) {
+        self.hold = Some(b);
+        self.shown = None;
+    }
+
+    /// A new stream generation: nothing is held or shown.
+    pub fn reset(&mut self) {
+        *self = Shown::default();
+    }
+
+    /// A computed record with heard frame `g`; `counted_from_b`: whether the render samples
+    /// presented from the held boundary's frame up to `f`, counted as the walk-back counts them and
+    /// not rounded, reach `A(f)` (the walk-back from `f` ends at or after `B`).
+    pub fn next(&mut self, g: Frames) -> Decision {
+        if let Some(b) = self.hold {
+            if Frames::whole(b.frame).after(g) {
+                return Decision::Hold(b);
+            }
+            self.hold = None;
+            self.shown = Some(Frames::whole(b.frame));
+        }
+        match self.shown {
+            Some(s) if !g.after(s) => Decision::Keep,
+            _ => {
+                self.shown = Some(g);
+                Decision::Show
+            }
+        }
+    }
+}
+
+/// The plans a heard record can name (rule 2.10): from each tempo re-anchor's applied frame `B`,
+/// the plan adopted there. An adoption with an equal map raises the newest entry's plan in place.
+/// Each entry also keeps the frame `s` the re-anchor was applied at: the frames `[s, B)` present
+/// audio rendered under the old plan, which the history (the new identity's lead-in) does not
+/// describe; a record whose heard frame lies there is approximate (rule 2.10's lead segments are
+/// not built in this installment, see the result note).
+#[derive(Debug, Clone, Copy)]
+pub struct PlanRing {
+    /// `(s, B, plan)`, oldest first, strictly increasing by `B`.
+    entries: [(u64, u64, u64); SEGMENTS],
+    len: usize,
+}
+
+impl Default for PlanRing {
+    fn default() -> Self {
+        PlanRing { entries: [(0, 0, 0); SEGMENTS], len: 0 }
+    }
+}
+
+impl PlanRing {
+    /// The plan in force from output frame `b`, applied at `s` (`s == b`: no lead; the generation's
+    /// first frame). Entries at or after `b` are replaced; the ring keeps the newest [`SEGMENTS`].
+    pub fn re_anchor(&mut self, s: u64, b: u64, plan: u64) {
+        while self.len > 0 && self.entries.get(self.len - 1).is_some_and(|e| e.1 >= b) {
+            self.len -= 1;
+        }
+        if self.len == SEGMENTS {
+            self.entries.rotate_left(1);
+            self.len -= 1;
+        }
+        if let Some(slot) = self.entries.get_mut(self.len) {
+            *slot = (s.min(b), b, plan);
+            self.len += 1;
+        }
+    }
+
+    /// An adoption whose map equals the one played: the newest entry names the newer plan.
+    pub fn raise(&mut self, plan: u64) {
+        match self.len.checked_sub(1).and_then(|i| self.entries.get_mut(i)) {
+            Some(e) => e.2 = e.2.max(plan),
+            None => self.re_anchor(0, 0, plan),
+        }
+    }
+
+    /// The plan of the newest entry with `B ≤ g`, and whether the record is approximate: `g` before
+    /// the oldest entry (the oldest's plan) or inside a re-anchor's lead `[s, B)`.
+    #[must_use]
+    pub fn plan_at(&self, g: u64) -> Option<(u64, bool)> {
+        let kept = self.entries.get(..self.len)?;
+        let lead = kept.iter().any(|e| e.0 <= g && g < e.1);
+        match kept.iter().rev().find(|e| e.1 <= g) {
+            Some(e) => Some((e.2, lead)),
+            None => kept.first().map(|e| (e.2, true)),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests;

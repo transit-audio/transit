@@ -37,6 +37,15 @@ impl Rate {
         let common = gcd(numerator, denominator);
         Ok(Self { numerator: numerator / common, denominator: denominator / common })
     }
+    /// Session samples per output frame are `numerator / denominator`.
+    #[must_use]
+    pub fn numerator(&self) -> u64 {
+        self.numerator
+    }
+    #[must_use]
+    pub fn denominator(&self) -> u64 {
+        self.denominator
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,6 +372,10 @@ impl History {
         }
         self.len += 1;
         Ok(())
+    }
+    /// The kept segments, oldest first (contiguous in output frames).
+    pub fn segments(&self) -> impl DoubleEndedIterator<Item = &Segment> + '_ {
+        self.segments.iter().take(self.len).flatten()
     }
     pub fn locate(&self, key: ClockKey, transport: u64, output: u64) -> Result<(Position, u64), MapError> {
         let segment = self.segments.iter().flatten().find(|s| s.first_output <= output && output < s.end_output).ok_or(MapError::MissingHistory)?;

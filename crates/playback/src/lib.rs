@@ -23,6 +23,7 @@ pub mod device_clock;
 pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
+pub mod heard;
 pub mod live_controllers;
 pub mod loop_probe;
 pub mod midi_capture;
