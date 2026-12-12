@@ -379,3 +379,17 @@ url = "https://github.com/transit-audio/transit/compare/8ad3035043b12c8c453c6ab6
 bullets = [
   "MIDI Monitor: an input that sends MIDI Clock now shows its tempo to a tenth of a BPM with a lock state on its port line: Acquiring while transit measures it (marked \"(measuring)\" at first), Locked once four beats in a row were steady, and Waiting, with the last measured tempo, when the clock stops arriving (#733).",
 ]
+
+[[entries]]
+id = "landing-b28e7d87"
+kind = "landing"
+date = 2026-12-12T04:57:30Z
+url = "https://github.com/transit-audio/transit/compare/9dc69e966dfc48d7e3fd53d88a814496692870aa...b28e7d879eeebb6032be17348d781e65e0f8b20a"
+bullets = [
+  "Tempo edits during play (#784): changing the tempo while the song plays keeps the bar and beat: the playhead, clips that sound across the edit, sustained notes and pedals continue on their own beat instead of jumping or being cut, and a device following transit's clock stays in step.",
+  "Hardware sync (#733): a Pattern-mode device that waits for the next bar line now starts on step 1 exactly on the bar line: its first Clock follows the Start even when Play is pressed just before the bar line, and a loop wrap or locate while it waits no longer drops clocks.",
+  "Transport bar (#733): a SYNC chip appears while a sync output waits for a bar line, naming the bar it starts on (SYNC · bar 5); hover it for each device.",
+  "Arrangement (#793): clip waveforms are drawn in the right place after a pre-count zone is gone; a clip imported at bar 1 no longer shows an empty first bar.",
+  "MIDI Mappings (#142): with no mapping the window keeps the layout, height and columns it has with one, and the empty line sits in the row area.",
+  "Multiband Dynamics (#448), first installment: the insert is registered with a designed panel (crossover frequency strip, band controls, empty meters) and a factory preset, Over the top.",
+]
