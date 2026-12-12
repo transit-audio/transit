@@ -25,12 +25,17 @@ struct Gate {
     states: Mutex<Vec<Option<Vec<u8>>>>,
     open: Mutex<bool>,
     opened: Condvar,
-    /// The plug-ins made from now on refuse their activation (ADR 0018 E.4, live use).
+    /// The plug-ins made from now on report their activation through `refused` (ADR 0018 E.4,
+    /// live use).
     refuse: std::sync::atomic::AtomicBool,
+    /// Their shared activation flag, as a format keeps it: set while the last activation was
+    /// refused.
+    refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// A made plug-in that says it refused its activation (as a hosted plug-in whose `activate` failed).
-struct Refuses(Box<dyn transit_dsp::Plugin>);
+/// A made plug-in whose activation result is the test's flag (as a hosted plug-in whose `activate`
+/// failed or later succeeded).
+struct Refuses(Box<dyn transit_dsp::Plugin>, Arc<std::sync::atomic::AtomicBool>);
 
 impl transit_dsp::Plugin for Refuses {
     fn info(&self) -> &'static transit_dsp::PluginInfo {
@@ -54,7 +59,10 @@ impl transit_dsp::Plugin for Refuses {
         }
     }
     fn refused_activation(&self) -> bool {
-        true
+        self.1.load(Ordering::SeqCst)
+    }
+    fn activation_refusal(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        Some(Arc::clone(&self.1))
     }
 }
 
@@ -82,7 +90,7 @@ fn gated(gate: &Arc<Gate>, hold: usize) -> Factory {
         }
         let made = transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch)?;
         if gate.refuse.load(Ordering::SeqCst) {
-            return Some(transit_mix::NewInstance { plugin: Box::new(Refuses(made.plugin)), ..made });
+            return Some(transit_mix::NewInstance { plugin: Box::new(Refuses(made.plugin, Arc::clone(&gate.refused))), ..made });
         }
         Some(made)
     })
@@ -330,6 +338,7 @@ fn a_not_responding_slot_has_no_retry_and_loads_when_its_creation_returns() {
 fn a_plug_in_that_refused_to_activate_reads_could_not_start_on_its_card_and_row() {
     let mut t = T::new(Duration::from_secs(10), Duration::from_secs(20), Arc::new(Instant::now), Duration::from_secs(10), 0);
     t.gate.refuse.store(true, Ordering::SeqCst);
+    t.gate.refused.store(true, Ordering::SeqCst);
     let keys = t.track("instrument");
     t.host_plugin(keys, None, &[1]);
     let fx = t.track("audio");
@@ -401,6 +410,30 @@ fn play_is_steady_with_the_not_responding_reason_until_the_plug_in_loads() {
     assert!(t.frames_until(Duration::from_secs(10), |t| t.hosted_taken() && !t.stuck(track, SLOT)));
     t.frames(2);
     assert_eq!(t.app.transport_wait(), None, "loaded: Play is ready");
+}
+
+/// Review G-1 of G.3: "Could not start" follows every activation result, not the one at creation:
+/// a plug-in that loads fine and then refuses a reactivation (a restart, a route or rate change)
+/// reads "Could not start", and one that later activates again clears it.
+/// Base failure: `could_not_start` was a snapshot taken when the slot was bound: the card kept
+/// reading "CLAP instrument". Negative control: `capture_stored` storing `Refusal::AtCreation`
+/// whatever the plug-in offers: the card never reads "Could not start".
+#[test]
+fn could_not_start_follows_a_later_refused_reactivation_and_clears_when_it_activates() {
+    let mut t = T::new(Duration::from_secs(10), Duration::from_secs(20), Arc::new(Instant::now), Duration::from_secs(10), 0);
+    t.gate.refuse.store(true, Ordering::SeqCst);
+    let keys = t.track("instrument");
+    t.host_plugin(keys, None, &[1]);
+    t.app.focus(keys);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.hosted_taken()), "it loads");
+    t.frames(3);
+    assert_eq!(t.card().status, "CLAP instrument", "activated at creation");
+    // A reactivation the plug-in refuses.
+    t.gate.refused.store(true, Ordering::SeqCst);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.card().status == crate::devices::COULD_NOT_START), "{}", t.card().status);
+    // It activates again later.
+    t.gate.refused.store(false, Ordering::SeqCst);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.card().status == "CLAP instrument"), "{}", t.card().status);
 }
 
 /// Review G-2 of G.3: while a plug-in's creation hangs and another waits behind it on the one
