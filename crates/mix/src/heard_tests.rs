@@ -165,16 +165,25 @@ fn reordering_two_equal_delays_opens_an_interval() {
     assert!(!block(&mut rig, &mut pos).changed, "only its first");
 }
 
-/// `rerouting_a_track_between_busses_is_structural` (H1-D): a track's output and a send moved from
-/// one bus to another of equal latency; the plans' structures differ and the plan is structural.
-/// Negative control: `describe` without the strips' destinations issues a Session-only plan.
+/// `rerouting_a_track_between_busses_is_structural` (H1-D): a track's output, then a send, moved
+/// from one bus to another whose path to Main has the same delay (each read by an aux with an
+/// insert of latency D). No tap's delay moves (the track's edges into either bus are 0, each aux's
+/// edge into Main is 0), no line starts or stops, no term changes and `A` = D stays: definition 4
+/// (a) to (d) see nothing, so only the plan being structural (e) marks the block. Negative
+/// control: `describe` without the strips' destinations issues a Session-only plan and the block
+/// after the move reports no change.
 #[test]
 fn rerouting_a_track_between_busses_is_structural() {
+    const D: usize = 400;
+    let mut rig = PlanRig::new(BLOCK);
     let mut s = session();
     let (b1, b2) = (s.add_bus("One", ChannelFormat::Stereo), s.add_bus("Two", ChannelFormat::Stereo));
     for b in [b1, b2] {
         let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
-        s.track_mut(aux).unwrap().mixer.input = Route::Bus(b);
+        let tr = s.track_mut(aux).unwrap();
+        tr.mixer.input = Route::Bus(b);
+        tr.mixer.inserts[0] = Some(Insert::new("gain"));
+        rig.fakes.push((aux, 0, Box::new(Latent(figure(D)))));
     }
     let t = add_dc_track(&mut s, 0.25, 48_000);
     {
@@ -182,8 +191,9 @@ fn rerouting_a_track_between_busses_is_structural() {
         tr.mixer.output = Route::Bus(b1);
         tr.mixer.sends[0] = Some(SendSlot { level_db: 0.0, ..SendSlot::new(Route::Bus(b1)) });
     }
-    let mut rig = PlanRig::new(BLOCK);
     rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
     for (what, output, send) in [("the output", b2, b1), ("a send", b2, b2)] {
         let tr = s.track_mut(t).unwrap();
         tr.mixer.output = Route::Bus(output);
@@ -194,6 +204,10 @@ fn rerouting_a_track_between_busses_is_structural() {
         assert!(env.plan().is_structural(), "{what} moved to another bus: a structural plan");
         assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
         rig.comp.reclaim(env);
+        let b = block(&mut rig, &mut pos);
+        assert_eq!(b.latency, D, "{what}: A unchanged");
+        assert!(b.changed, "{what}: the move opens an interval, through the structural plan alone");
+        assert!(!block(&mut rig, &mut pos).changed, "{what}: and only that block");
     }
 }
 
@@ -309,6 +323,7 @@ fn a_strip_skipped_in_one_sub_block_resumes_inside_an_interval() {
     rig.eng.heard.begin_block();
     rig.eng.mute_next_block(&[(1, Mute::Skip)]);
     rig.eng.render_sub_block(pos, half, &mut out, 0);
+    assert!(!rig.eng.heard_block().changed, "the first sub-block, the strip skipped, observes nothing");
     rig.eng.mutes.clear();
     rig.eng.render_sub_block(pos + half as i64, half, &mut out, half);
     assert!(rig.eng.heard_block().changed, "the second sub-block resumes the strip's line");
@@ -435,4 +450,71 @@ fn rebuilt_elements_mark_their_first_observation() {
     assert!(std::mem::take(&mut heard.changed), "a rebuilt key line's first advance and step");
     line.apply(100, &mut buf, &mut scratch, BLOCK, crate::heard::FIRST_SUB + 8, &mut heard);
     assert!(!heard.changed, "then steady");
+}
+
+/// `a_hardware_latency_switch_opens_an_interval`, the External Instrument half (the hardware
+/// insert half is in `tests/hardware_insert.rs`): an External Instrument whose `latency` and
+/// `aligned_latency` differ, counted by the strip's head sum as the block's input state selects:
+/// aligned input, the return to unaligned input (half speed or an alignment loss reach the mix as
+/// the same flag), and no live input each switch the figure with no plan and no plug-in report,
+/// and each is a change; the same state again is not. Negative control: `head_latency` reading
+/// `x.latency(duplex, false)` (the input state left out) misses the aligned switch.
+#[test]
+fn an_external_instrument_latency_switch_opens_an_interval() {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let track = s.track(t).unwrap();
+    let mut st = Strip::new();
+    st.ext = Some(crate::external::ExtSlot::new(crate::external::ExtSpec { src: vec![0], latency: 960, aligned_latency: 900 }));
+    let mut step = |duplex: bool, aligned: bool| {
+        st.heard.terms = 0;
+        let fig = crate::strip::head_latency(track, &mut st, duplex, aligned);
+        (fig, std::mem::take(&mut st.heard.changed))
+    };
+    assert_eq!(step(true, false), (960, true), "the first observation");
+    assert_eq!(step(true, false), (960, false), "steady");
+    assert_eq!(step(true, true), (900, true), "aligned input: the term figure");
+    assert_eq!(step(true, true), (900, false));
+    assert_eq!(step(true, false), (960, true), "an alignment loss");
+    assert_eq!(step(false, false), (0, true), "no live input");
+}
+
+/// `a_keyed_strip_returning_after_w_moves_its_key_delay_inside_an_interval`, the mix's part: a
+/// strip with a keyed insert (key from another track whose latency is reported by a fake) misses
+/// blocks (the serial seam's skip stands in for a stalled render worker: its keys are not filled
+/// and it does not render), the key source's latency changes meanwhile, and the strip returns long
+/// after: the block it returns in is a change, by its key line resuming after a gap and its tap
+/// moving to the new delay, with the gap flag set. Only the key line is delayed in this session
+/// (both strips' edges into Main are 0), so nothing else can mark it. Negative control: key lines
+/// not observed (`KeyLine::apply` writing into a scratch `StripHeard`) reports the return
+/// unchanged.
+#[test]
+fn a_keyed_strip_returning_after_w_moves_its_key_delay_inside_an_interval() {
+    use transit_model::{KeyFrom, KeySource, Tap};
+    let mut rig = PlanRig::new(BLOCK);
+    let source_figure = figure(300);
+    let mut s = session();
+    let source = latent_track(&mut s, &mut rig, &[&source_figure]);
+    let keyed = add_dc_track(&mut s, 0.25, 48_000);
+    let mut comp = Insert::new("compressor");
+    comp.key = Some(KeySource { from: KeyFrom::Track(source), tap: Tap::Post });
+    s.track_mut(keyed).unwrap().mixer.inserts[0] = Some(comp);
+    rig.publish(&s);
+    let at = rig.eng.strip_index(keyed).unwrap();
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    for k in 0..40 {
+        if k == 10 {
+            source_figure.store(600, Ordering::Relaxed);
+        }
+        rig.eng.mute_next_block(&[(at, Mute::Skip)]);
+        let b = block(&mut rig, &mut pos);
+        if k > 12 {
+            assert!(!b.changed, "skipped block {k}: steady while the keyed strip is away");
+        }
+    }
+    let back = block(&mut rig, &mut pos);
+    assert!(back.changed, "the keyed strip's return moves its key delay: a change");
+    assert!(back.gap, "its key line kept samples through the gap");
+    settle(&mut rig, &mut pos);
 }
