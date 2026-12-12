@@ -383,6 +383,16 @@ impl Native {
     pub(super) fn ingress_scan_held_for_test(&self) -> bool {
         self.worker.scan_held()
     }
+    /// Tests: the output worker is held at the top of its loop (`true`) until let go; whether it
+    /// is held there now.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn hold_output_for_test(&self, hold: bool) {
+        self.out.stall(hold);
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn output_held_for_test(&self) -> bool {
+        self.out.stalled()
+    }
 
     /// The current output worker's instance.
     pub(super) fn sync_instance(&self) -> u64 {

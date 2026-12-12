@@ -268,9 +268,9 @@ struct Shared {
     /// output thread swaps the vector out with its own preallocated one.
     releases: Mutex<Vec<(u64, u64)>>,
     /// Tests: holds the thread away from its queues, as a driver call that does not return would.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     stall: AtomicBool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     stalled: AtomicBool,
     /// Ports, tracks, error, and the MIDI Monitor's output port names indexed by the port id its
     /// events carry (#91): one lock for the whole snapshot.
@@ -507,9 +507,15 @@ impl Out {
     /// Tests: hold the output thread at the top of its loop (before it takes its queues or
     /// publishes its status) or let it go. Armed before [`Self::start`], the thread publishes
     /// nothing, not even its first status, until it is let go.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(in crate::player) fn stall(&self, on: bool) {
         self.shared.stall.store(on, Ordering::Release);
+    }
+
+    /// Tests: the output thread is held at the top of its loop ([`Self::stall`]).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(in crate::player) fn stalled(&self) -> bool {
+        self.shared.stalled.load(Ordering::Acquire)
     }
 }
 

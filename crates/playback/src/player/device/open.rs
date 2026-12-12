@@ -84,6 +84,26 @@ impl Player {
         }
     }
 
+    /// Stop (`true`) the MIDI output worker at the top of its loop, before it reads its queues or
+    /// the applied records, until released (`false`): a test of a rig that steps the stepped MIDI
+    /// clock shows the rig cannot step past records the worker has not read.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_midi_output_for_test(&self, hold: bool) {
+        if let Ok(midi) = self.midi.try_borrow()
+            && let Some(native) = midi.as_ref()
+        {
+            native.hold_output_for_test(hold);
+        }
+    }
+
+    /// The MIDI output worker is held at the top of its loop ([`Self::hold_midi_output_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_output_held_for_test(&self) -> bool {
+        self.midi.try_borrow().ok().is_some_and(|m| m.as_ref().is_some_and(|n| n.output_held_for_test()))
+    }
+
     /// Stop (`true`) the MIDI ingress worker's next pass after it took its queued configuration
     /// updates and before it scans its inputs' transport messages, until released (`false`): a
     /// configuration queued meanwhile is not applied to what that scan sees.

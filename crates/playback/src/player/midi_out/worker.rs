@@ -58,7 +58,7 @@ impl Worker {
 
     pub(super) fn run(&mut self) {
         while !self.shared.stop.load(Ordering::Acquire) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             if self.shared.stall.load(Ordering::Acquire) {
                 self.shared.stalled.store(true, Ordering::Release);
                 while self.shared.stall.load(Ordering::Acquire) {
