@@ -195,10 +195,14 @@ impl Player {
         self.null_device
     }
     pub fn update_session(&self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::UpdateSession)?;
         self.owner()?.update_session(session)
     }
     /// Restore an explicitly replaced document without reopening a same-rate device.
     pub fn replace_session(&self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::UpdateSession)?;
         self.owner()?.replace_session(session)
     }
     /// Whether the session last requested holds the same tempo events as `tempo` (ADR 0066 section
