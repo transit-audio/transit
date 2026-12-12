@@ -1,19 +1,18 @@
 <#
 .SYNOPSIS
-  Authenticode-sign files with signtool, using whichever signing material is configured.
+  Authenticode-sign files with signtool and a certificate file (local use).
 
 .DESCRIPTION
-  Tries, in order:
-    1. A code-signing certificate file:   WINDOWS_CERTIFICATE_PFX (base64 .pfx; WINDOWS_CERTIFICATE is
-                                          the older name), WINDOWS_CERTIFICATE_PASSWORD
-    2. Azure Trusted Signing:             AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
-                                          AZURE_SIGNING_ENDPOINT (e.g. https://eus.codesigning.azure.net),
-                                          AZURE_SIGNING_ACCOUNT, AZURE_CERT_PROFILE
-  With neither, it prints a warning and leaves the files unsigned (exit code 0), so test builds
+  A local tool for signing with a certificate file, for someone building their own installer:
+    WINDOWS_CERTIFICATE_PFX (base64 .pfx; WINDOWS_CERTIFICATE is the older name),
+    WINDOWS_CERTIFICATE_PASSWORD
+  Without them it prints a warning and leaves the files unsigned (exit code 0), so local builds
   still produce installers.
 
-  This is the one place to adapt when the signing setup changes (an HSM/cloud key, a different
-  timestamp server, ...). Optional overrides: WINDOWS_TIMESTAMP_URL, SIGNTOOL (path to signtool.exe).
+  The release workflow does NOT use this script. Releases are signed with Azure Artifact Signing
+  through GitHub OIDC, with no stored secret, by .github/actions/windows-sign (docs/releasing.md).
+
+  Optional overrides: WINDOWS_TIMESTAMP_URL, SIGNTOOL (path to signtool.exe).
 
 .EXAMPLE
   pwsh packaging/windows/sign.ps1 dist/transit.exe dist/transit.msi
@@ -48,11 +47,9 @@ function Invoke-SignTool([string[]] $Arguments) {
 $Files = $Files | ForEach-Object { (Resolve-Path $_).Path }
 $pfxBase64 = if ($env:WINDOWS_CERTIFICATE_PFX) { $env:WINDOWS_CERTIFICATE_PFX } else { $env:WINDOWS_CERTIFICATE }
 $haveCert = [bool]$pfxBase64
-$azureVars = 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE'
-$haveAzure = -not ($azureVars | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
 
-if (-not $haveCert -and -not $haveAzure) {
-  Write-Warn "Windows signing secrets not set (WINDOWS_CERTIFICATE_PFX or AZURE_*): leaving unsigned: $($Files -join ', ')"
+if (-not $haveCert) {
+  Write-Warn "WINDOWS_CERTIFICATE_PFX not set: leaving unsigned: $($Files -join ', ')"
   exit 0
 }
 
@@ -62,34 +59,13 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) "transit-sign-$PID"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
 try {
-  if ($haveCert) {
-    Write-Output "Signing with WINDOWS_CERTIFICATE_PFX: $($Files -join ', ')"
-    $pfx = Join-Path $tmp 'cert.pfx'
-    [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($pfxBase64))
-    $ts = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
-    $signArgs = $common + @('/tr', $ts, '/f', $pfx)
-    if ($env:WINDOWS_CERTIFICATE_PASSWORD) { $signArgs += @('/p', $env:WINDOWS_CERTIFICATE_PASSWORD) }
-    Invoke-SignTool ($signArgs + $Files)
-  }
-  else {
-    Write-Output "Signing with Azure Trusted Signing ($env:AZURE_SIGNING_ACCOUNT / $env:AZURE_CERT_PROFILE): $($Files -join ', ')"
-    # The dlib authenticates with DefaultAzureCredential, which reads AZURE_TENANT_ID,
-    # AZURE_CLIENT_ID and AZURE_CLIENT_SECRET from the environment.
-    $pkg = Join-Path $tmp 'trusted-signing.zip'
-    Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Trusted.Signing.Client' -OutFile $pkg
-    Expand-Archive -Path $pkg -DestinationPath (Join-Path $tmp 'client') -Force
-    $dlib = Get-ChildItem -Path (Join-Path $tmp 'client') -Recurse -Filter Azure.CodeSigning.Dlib.dll |
-      Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-    if (-not $dlib) { throw 'Azure.CodeSigning.Dlib.dll not found in Microsoft.Trusted.Signing.Client' }
-    $metadata = Join-Path $tmp 'metadata.json'
-    @{
-      Endpoint               = $env:AZURE_SIGNING_ENDPOINT
-      CodeSigningAccountName = $env:AZURE_SIGNING_ACCOUNT
-      CertificateProfileName = $env:AZURE_CERT_PROFILE
-    } | ConvertTo-Json | Set-Content -Path $metadata -Encoding utf8
-    $ts = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.acs.microsoft.com' }
-    Invoke-SignTool ($common + @('/tr', $ts, '/dlib', $dlib.FullName, '/dmdf', $metadata) + $Files)
-  }
+  Write-Output "Signing with WINDOWS_CERTIFICATE_PFX: $($Files -join ', ')"
+  $pfx = Join-Path $tmp 'cert.pfx'
+  [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($pfxBase64))
+  $ts = if ($env:WINDOWS_TIMESTAMP_URL) { $env:WINDOWS_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+  $signArgs = $common + @('/tr', $ts, '/f', $pfx)
+  if ($env:WINDOWS_CERTIFICATE_PASSWORD) { $signArgs += @('/p', $env:WINDOWS_CERTIFICATE_PASSWORD) }
+  Invoke-SignTool ($signArgs + $Files)
   Invoke-SignTool (@('verify', '/pa', '/v') + $Files)
 }
 finally {
