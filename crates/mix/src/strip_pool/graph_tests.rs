@@ -21,7 +21,6 @@
 
 use super::*;
 use crate::tests::PlanRig;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use transit_model::{Insert, KeyFrom, KeySource, Tap};
 
@@ -250,8 +249,11 @@ fn lines(rig: &PlanRig, ids: &[TrackId; 4]) -> ((bool, usize, usize), Vec<(bool,
     (bass.key_in[0].line.history(), tables.keys.lines_of(index(rig, ids[2])))
 }
 
-/// Runs `f` as the audio callback with the graph on (and the switches restored after).
+/// Runs `f` as the audio callback with the graph on, then puts the switches back as it found them
+/// (a drop guard, so a panicking `f` restores them too). It used to end with the graph off, which
+/// every later test in the process inherited (#788).
 fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+    let _restore = MixEngine::switch_guard();
     MixEngine::force_serial(false);
     MixEngine::force_graph(true);
     let r = std::thread::spawn(move || {
@@ -262,9 +264,40 @@ fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
         r
     })
     .join();
-    MixEngine::force_graph(false);
-    MixEngine::force_serial(true);
     r.unwrap()
+}
+
+/// `as_callback` puts every render switch back as it found it, whichever way each was set, so no
+/// later test in the process inherits its graph-on, serial-off settings or the graph-off it used to
+/// leave (#788). Control: `as_callback` without its guard fails here.
+#[test]
+fn as_callback_puts_the_switches_back_as_it_found_them() {
+    let _switch = crate::strip_pool::switches();
+    for (serial, graph, tail) in [(true, false, false), (false, true, true), (true, true, false)] {
+        MixEngine::force_serial(serial);
+        MixEngine::force_graph(graph);
+        MixEngine::force_tail(tail);
+        let seen = as_callback(|| (MixEngine::serial_forced(), MixEngine::graph_enabled()));
+        assert_eq!(seen, (false, true), "the graph on and serial off inside");
+        assert_eq!((MixEngine::serial_forced(), MixEngine::graph_enabled(), MixEngine::tail_enabled()), (serial, graph, graph && tail));
+    }
+}
+
+/// A `SwitchGuard` (what each unit test's `switches()` holds) puts every switch back when it drops,
+/// the tail's reason included. Control: `SwitchGuard` without its restore fails here.
+#[test]
+fn a_switch_guard_puts_the_switches_back_when_it_drops() {
+    let _switch = crate::strip_pool::switches();
+    let read = || (MixEngine::serial_forced(), MixEngine::graph_enabled(), MixEngine::tail_enabled(), MixEngine::tail_why());
+    let before = read();
+    {
+        let _inner = MixEngine::switch_guard();
+        MixEngine::force_serial(!before.0);
+        MixEngine::force_graph(!before.1);
+        MixEngine::force_tail(!before.2);
+        assert_ne!(read(), before);
+    }
+    assert_eq!(read(), before);
 }
 
 #[test]
