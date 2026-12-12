@@ -123,6 +123,7 @@ Readers use the capabilities, predicates and position accessors described in sec
 | `host/timed_read.rs:84-86` timed state capture | same, without the document test | `!sync_allowed()` (B12) |
 | `host/state_guard.rs:216-220` plan wait before captures | same | `!sync_allowed()` (B12) |
 | `frame_logic.rs:365` session sync | nothing tracked that the plan must not change under | `sync_allowed()` (a render now included, B12) |
+| `low_latency.rs` `set_low_latency` (`options.low_latency`, the switch and its limit), the transport button, the Options item and the limit field | a record operation under way: the take's placement is latched against the plan it started with (ADR 0073 rule 3.7) | `record_engaged`: refused with "Low Latency can't change during a take." on the status line, the controls disabled with that hover |
 | `actions.rs:538` (with `copy_selected`, `:522-529`); `host/plugin_state.rs:16, 174` | a session replaced since this reader's data was made | the reset generation and `restore_pending` (record section 7) |
 | `arrange.rs:1048` take preview; `lib.rs:665` inspected recording | capture under way | `recording` |
 | Record button (`transport.rs:176, 197`) | lit in WaitingForClock and Recording; pulses from the published counter | phase (display) |
