@@ -204,8 +204,9 @@ pub enum Dialog {
     DeleteTake { track: TrackId, take: u32 },
     /// Quit while a render runs (#781, `closing::quit_question`): one question that says Quit
     /// cancels it, with the save choice when there are unsaved changes (`dirty`). Nothing is
-    /// cancelled until a quitting choice; Cancel puts `back`, the dialog it covered, back.
-    QuitRendering { dirty: bool, back: Option<Box<Dialog>> },
+    /// cancelled until a quitting choice; Cancel puts `back`, the dialog it covered, back. `noun`
+    /// names the render ("export"), `phase` where it stands.
+    QuitRendering { dirty: bool, back: Option<Box<Dialog>>, noun: &'static str, phase: closing::QuitPhase },
 }
 
 /// An editor asked for (by `ui.set` or a menu) and not open yet: retried until the plug-in is

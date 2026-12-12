@@ -479,3 +479,207 @@ fn stems_by_output_path_name_a_plugin_that_refused_its_state_in_the_status_line(
     assert!(app.status.contains("Keys: clap:test.ui-render (insert 1) did not accept its stored state"), "{}", app.status);
     assert!(host.shutdown(STALL));
 }
+
+/// Starts stems by output path in `dir` (an export: its own copy of the session); the rig's held
+/// creation keeps it running until `release`.
+fn start_export(app: &mut StudioApp, dir: &std::path::Path) {
+    let p = serde_json::json!({"dir": dir.to_string_lossy(), "paths": ["main"], "start": 0, "end": 4800});
+    app.finish.path_job = Some(transit_engine::cmd::bounce_paths_job(&app.engine, &p).unwrap());
+}
+
+/// Steps the export to its end outside any frame (the frame loop's `step_bounce`).
+fn finish_export(app: &mut StudioApp) {
+    let ctx = egui::Context::default();
+    let mut frames = 0;
+    while app.finish.path_job.is_some() {
+        frames += 1;
+        assert!(frames < 1_000_000, "the export never finished");
+        crate::finish::step_bounce(app, &ctx);
+        std::thread::yield_now();
+    }
+}
+
+fn quit_phase(app: &StudioApp) -> Option<(bool, crate::closing::QuitPhase)> {
+    match &app.dialog {
+        Some(crate::Dialog::QuitRendering { dirty, phase, .. }) => Some((*dirty, *phase)),
+        _ => None,
+    }
+}
+
+/// The render finishing under the quit question never quits: the question stays up, its detail
+/// says the render finished (drawn first in the form it had, so an answer means what its button
+/// said), and a finished freeze, which leaves unsaved changes, turns it into the save question in
+/// place. Base failure: the question was withdrawn and Quit asked again (review Q4).
+/// Negative control: withdraw the question in `quit_question` when the render is gone (the r1
+/// code): the question is not up.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn the_render_finishing_under_the_quit_question_keeps_it_up_and_says_so() {
+    use crate::closing::QuitPhase;
+    let (mut app, t, host, release, started) = rig();
+    app.engine.mark_clean();
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    frames(&mut app, &ctx, &mut time, 2, &[]);
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    app.request_close();
+    frames(&mut app, &ctx, &mut time, 3, &[]);
+    assert_eq!(quit_phase(&app), Some((false, QuitPhase::Running)));
+    release.send(()).unwrap();
+    app.finish_render_now();
+    frames(&mut app, &ctx, &mut time, 1, &[]);
+    let l = crate::chrome::modal_layout(&ctx, crate::closing::quit_question_id()).expect("the question is up");
+    assert_eq!(l.detail_text.as_deref(), Some("The freeze finished."), "said in the form it had");
+    assert_eq!(l.buttons.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Cancel", "Quit"]);
+    frames(&mut app, &ctx, &mut time, 2, &[]);
+    assert_eq!(quit_phase(&app), Some((true, QuitPhase::Finished)), "the save question in place");
+    let l = crate::chrome::modal_layout(&ctx, crate::closing::quit_question_id()).expect("the question is up");
+    assert_eq!(l.detail_text.as_deref(), Some("The freeze finished. Your changes are lost if you don't save them."));
+    assert_eq!(l.buttons.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Don't Save", "Cancel", "Save and Quit"]);
+    assert!(!app.quit_requested && !app.closing(), "transit never quits on an unanswered question");
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// Escape (Cancel) in the frame the question finds its export finished is honored: nothing quits
+/// and the covered dialog comes back; a Quit asked after that quits. Base failure: the question
+/// was withdrawn before the answer was read and a clean session quit. Negative control: the r1
+/// withdrawal in `quit_question`: `quit_requested` is set by the Escape frame.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn cancel_in_the_frame_the_render_finishes_is_honored_and_then_quit_quits() {
+    let (mut app, _, host, release, started) = rig();
+    app.engine.mark_clean();
+    let dir = transit_test_support::TestDir::new("ui-render-quit-finish-cancel");
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    frames(&mut app, &ctx, &mut time, 2, &[]);
+    start_export(&mut app, &dir);
+    started.recv_timeout(STALL).unwrap();
+    app.dialog = Some(crate::Dialog::Bounce);
+    app.request_close();
+    frames(&mut app, &ctx, &mut time, 3, &[]);
+    assert!(app.finish.path_job.is_some() && quit_phase(&app).is_some());
+    release.send(()).unwrap();
+    finish_export(&mut app);
+    frames(&mut app, &ctx, &mut time, 1, &[egui::Key::Escape]);
+    assert!(!app.quit_requested && !app.closing(), "Cancel in the finishing frame is honored");
+    assert!(matches!(app.dialog, Some(crate::Dialog::Bounce)), "the covered dialog is back");
+    app.request_close();
+    assert!(app.quit_requested, "then Quit quits");
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// Quit on a session with no recorded changes, when the full check after the cancel finds some (a
+/// take that landed after the question was asked, here an edit): the save question that follows
+/// says the export was cancelled, its Cancel reads Stay Open, and it keeps transit open with the
+/// export gone. Base failure: the follow-up was the plain save question. Negative control: the
+/// follow-up's phase `Finished` instead of `Cancelled`: its detail says "finished".
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn a_change_found_after_the_cancel_asks_to_save_saying_the_render_was_cancelled() {
+    use crate::closing::QuitPhase;
+    let (mut app, t, host, release, started) = rig();
+    app.engine.mark_clean();
+    let dir = transit_test_support::TestDir::new("ui-render-quit-late-change");
+    start_export(&mut app, &dir);
+    started.recv_timeout(STALL).unwrap();
+    app.request_close();
+    assert_eq!(quit_phase(&app), Some((false, QuitPhase::Running)));
+    app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+    app.answer_quit_question(crate::chrome::Choice::Default);
+    assert!(app.finish.path_job.is_none(), "Quit cancelled the export");
+    assert_eq!(quit_phase(&app), Some((true, QuitPhase::Cancelled)));
+    let ask = crate::closing::quit_question_ask(&app).expect("the save question follows");
+    assert_eq!(ask.detail.as_deref(), Some("The export was cancelled. Your changes are lost if you don't save them."));
+    assert_eq!((ask.third, ask.cancel, ask.default), (Some("Don't Save"), "Stay Open", "Save and Quit"));
+    app.answer_quit_question(crate::chrome::Choice::Cancel);
+    assert!(app.dialog.is_none() && !app.quit_requested && !app.closing(), "transit stays open");
+    assert!(app.engine.is_dirty(), "the changes are kept");
+    release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// A second close request while the quit question is up (the window's close button again) changes
+/// nothing: the question and the dialog it covers stay as they were. Negative control: drop the
+/// `QuitRendering` guard in `request_close`: the question covers itself.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn a_second_close_request_while_the_quit_question_is_up_changes_nothing() {
+    let (mut app, t, host, release, started) = rig();
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    app.dialog = Some(crate::Dialog::Bounce);
+    app.request_close();
+    app.request_close();
+    let Some(crate::Dialog::QuitRendering { back, .. }) = &app.dialog else { panic!("the question is up") };
+    assert!(matches!(back.as_deref(), Some(crate::Dialog::Bounce)), "it still covers the dialog it covered");
+    assert!(app.finish.render.is_some());
+    release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// What the quit question names for each kind of render, and its finished and cancelled lines.
+/// Negative control: drop `path_job` from `running_render`'s exports: the stems export is not
+/// named.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn the_quit_question_names_each_render_kind() {
+    use crate::closing::{QuitPhase, quit_question_text, running_render};
+    let (mut app, t, host, release, started) = rig();
+    let dir = transit_test_support::TestDir::new("ui-render-quit-kinds");
+    start_export(&mut app, &dir);
+    started.recv_timeout(STALL).unwrap();
+    assert_eq!(running_render(&app), Some(("An export is running.".to_string(), "export")));
+    app.finish.path_job = None;
+    app.finish.realtime.running = Some(crate::finish::Rendering {
+        path: "mix.wav".into(),
+        stems: Vec::new(),
+        range: transit_time::Range::new(0, 48_000),
+        tracks: Vec::new(),
+        uncompensated: Vec::new(),
+        sample_rate: transit_time::SampleRate::default(),
+    });
+    assert_eq!(running_render(&app), Some(("An export is running.".to_string(), "export")), "real time");
+    app.finish.realtime.running = None;
+    release.send(()).unwrap();
+    app.toggle_freeze(t).unwrap();
+    assert_eq!(running_render(&app), Some(("Freezing Keys is running.".to_string(), "freeze")));
+    app.cancel_render();
+    app.flatten_track(t).unwrap();
+    assert_eq!(running_render(&app), Some(("Flattening Keys is running.".to_string(), "flatten")));
+    app.cancel_render();
+    assert_eq!(running_render(&app), None);
+    let d = |phase, dirty| quit_question_text("Song", "An export is running.", "bounce", dirty, phase).detail.unwrap();
+    assert_eq!(d(QuitPhase::Finished, false), "The bounce finished.");
+    assert_eq!(d(QuitPhase::Cancelled, true), "The bounce was cancelled. Your changes are lost if you don't save them.");
+    assert_eq!(quit_question_text("Song", "", "export", false, QuitPhase::Finished).question, "Quit transit?");
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// Save and Quit when the save location is not chosen (Save As dismissed): the status line is the
+/// cancelled render's, not the cancel's own "Freezing Keys cancelled" taken for the Save's answer.
+/// Negative control: read `said` before `cancel_renders_for_close`: the line becomes "Not saved:
+/// Freezing Keys cancelled. ...".
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn save_and_quit_with_save_as_dismissed_says_the_render_was_cancelled() {
+    let (mut app, t, host, release, started) = rig();
+    app.engine.path = None;
+    app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    app.request_close();
+    app.answer_quit_question(crate::chrome::Choice::Default);
+    assert!(app.finish.render.is_none());
+    assert_eq!(app.status, "Not saved. The freeze was cancelled; transit stays open.");
+    assert!(!app.quit_requested && app.engine.is_dirty());
+    release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
