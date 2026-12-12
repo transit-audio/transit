@@ -194,7 +194,9 @@ impl StampWriter {
         self.ends.clear();
         let s = at.session;
         for st in strips {
-            let Some(t) = s.tracks.get(usize::from(st.track)).filter(|t| !t.mixer.writing.is_empty() && !matches!(t.kind, TrackKind::Master | TrackKind::Vca)) else {
+            let Some(t) =
+                s.tracks.get(usize::from(st.track)).filter(|t| !t.mixer.writing.is_empty() && !matches!(t.kind, TrackKind::Master | TrackKind::Vca))
+            else {
                 continue;
             };
             self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), due);

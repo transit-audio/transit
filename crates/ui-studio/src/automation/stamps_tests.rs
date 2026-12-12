@@ -190,7 +190,10 @@ fn a_pass_keeps_the_lanes_automation_before_its_first_stamped_point() {
         let before: Vec<(i64, f32)> = pts.iter().copied().filter(|p| p.0 < start + 420).collect();
         let kept: Vec<(i64, f32)> = prior.iter().copied().filter(|p| p.0 < start + 420).collect();
         assert_eq!(bits(&before), bits(&kept), "begun at {begun}: the automation before the first stamp is as it was");
-        assert!(pts.contains(&(start + 420, -6.0)) && !pts.iter().any(|p| p.0 == start), "begun at {begun}: the curve begins at the first stamp: {pts:?}");
+        assert!(
+            pts.contains(&(start + 420, -6.0)) && !pts.iter().any(|p| p.0 == start),
+            "begun at {begun}: the curve begins at the first stamp: {pts:?}"
+        );
     }
     // A still Write lane: its hold begins at its first report, nothing at the pass start.
     let mut t = T::new();
@@ -437,7 +440,11 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     t.app.auto.stamps.deliver(WriteStamp { serial, track: a, lane: StampLane::Volume, at: 0, kind: StampKind::Stopped, lead_in: false });
     t.held(1);
     assert!(!t.app.auto.stamps.is_waiting(), "this pass's Stopped report ends the wait");
-    assert_eq!(t.points(a, &AutoParam::Volume), vec![(10_000, 0.0), (19_999, 0.0), (20_000, -60.0), (40_000, -60.0)], "the last move and the hold's end; the old point inside is replaced");
+    assert_eq!(
+        t.points(a, &AutoParam::Volume),
+        vec![(10_000, 0.0), (19_999, 0.0), (20_000, -60.0), (40_000, -60.0)],
+        "the last move and the hold's end; the old point inside is replaced"
+    );
     assert_eq!(t.app.engine.session().write_serial, 0, "nothing stays named");
     t.frames(3);
     assert_eq!(t.app.engine.undo_label(), Some("Write Automation"), "one pass step: {:?}", t.app.engine.undo_history());

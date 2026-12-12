@@ -321,7 +321,8 @@ fn a_locate_and_a_stop_report_where_a_latent_stage_read_last() {
             mix.render_active(pos, block, &mut out);
             let got: Vec<(StampKind, i64, bool, u64)> = drain(&mut rx).iter().map(|x| (x.kind, x.at, x.lead_in, x.serial)).collect();
             let l = latency as i64;
-            let mut want = vec![(StampKind::Applied, 10_000 - l, l > 0, 5), (StampKind::End, located - 1, false, 5), (StampKind::Start, 30_000, false, 5)];
+            let mut want =
+                vec![(StampKind::Applied, 10_000 - l, l > 0, 5), (StampKind::End, located - 1, false, 5), (StampKind::Start, 30_000, false, 5)];
             want.push((StampKind::End, 30_000 + played - 1 - l, false, 5));
             want.push((StampKind::Stopped, 0, false, 5));
             assert_eq!(got, want, "{ctx}");
