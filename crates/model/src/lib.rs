@@ -84,7 +84,7 @@ pub use midi_route::{
 };
 pub use mixer::{
     Bus, ChannelFormat, EXTERNAL_GAIN_DB, EXTERNAL_INSTRUMENT_PLUGIN, ExternalInstrument, HARDWARE_PLUGIN, HardwareInsert, INSERT_SLOTS, Insert,
-    InsertUid, KeyFrom, KeySource, MAX_EXTERNAL_LATENCY_MS, Mixer, OutputPath, Route, SEND_SLOTS, SendSlot, Speaker, SurroundPan, Tap,
+    InsertUid, KeyFrom, KeySource, MAX_EXTERNAL_LATENCY_MS, Mixer, OutputPath, Placement, Route, SEND_SLOTS, SendSlot, Speaker, SurroundPan, Tap,
     fader_db_to_pos, fader_pos_to_db,
 };
 pub use rack::{

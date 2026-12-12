@@ -481,7 +481,7 @@ impl Session {
     }
 
     /// Features a file can list under `needs` (see [`Session::to_json`]) that this build understands.
-    pub const KNOWN_NEEDS: [&'static str; 11] = [
+    pub const KNOWN_NEEDS: [&'static str; 12] = [
         "clip_anchor",
         "clip_loop",
         "clip_scale_mode",
@@ -489,6 +489,7 @@ impl Session {
         "hosted_midi_effects",
         "midi_hidden_notes",
         "midi_routes",
+        "placement",
         "plugin_outputs",
         "pre_count",
         "sampler_patch",
@@ -535,6 +536,11 @@ impl Session {
         // field and plays the aux with no input (its `mixer.input` is `None`, decision 1.3).
         if self.has_audio_routes() {
             needs.push("plugin_outputs");
+        }
+        // ADR 0073 rule 3.12: a track whose recording timing is not `Auto`; an older build drops
+        // the setting on save, so it warns first that it does not know it.
+        if self.tracks.iter().any(|t| !t.mixer.placement.is_auto()) {
+            needs.push("placement");
         }
         // ADR 0052: content before bar 1 (a pre-count zone).
         if self.start() < 0 {
