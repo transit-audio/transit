@@ -47,7 +47,8 @@
 //!   point is written at the pass start: before a lane's first written point the lane keeps its
 //!   existing automation (what was heard there). Every other report is written where it falls.
 //! - **Runs.** A lane's run breaks only where the mix says its reads jumped (End, Start) and at a
-//!   Touch release; nothing is inferred from positions.
+//!   Touch release; nothing is inferred from positions. A lane released again before its first
+//!   release's report closes each run at its own release report, in order.
 //! - **Stop.** A stopped pass waits for the reports of what the mix played before the Stop reached
 //!   it: until the mix's Stopped report under a step of this pass, or for at most
 //!   [`STOP_WAIT_FRAMES`] frames.
@@ -120,6 +121,11 @@ pub(crate) struct Stamps {
     /// Released Touch lanes still named, and those released at this step.
     releasing: HashMap<Key, StampLane>,
     closing: Vec<(Key, StampLane)>,
+    /// Lanes touched again and released again before their first release's report: the second
+    /// release's step, which closes the run after it (review 4, N10); and those released so at this
+    /// step.
+    release_next: HashMap<Key, u64>,
+    reclosing: Vec<Key>,
     /// The document's tempo map the runs' positions are in ([`follow_tempo`]).
     run_map: Option<Arc<TempoMap>>,
     /// Lanes whose fader glide from a move is running: the move's step (its GlideEnd report writes
@@ -264,6 +270,8 @@ pub(super) fn end(app: &mut StudioApp) {
     st.release_after.clear();
     st.releasing.clear();
     st.closing.clear();
+    st.release_next.clear();
+    st.reclosing.clear();
     st.gliding.clear();
     st.trusted.clear();
     st.waiting = None;
@@ -372,6 +380,10 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
         st.release_after.insert(k.clone(), next);
         st.releasing.insert(k.clone(), *stamp);
     }
+    let reclosing = std::mem::take(&mut st.reclosing);
+    for k in &reclosing {
+        st.release_next.insert(k.clone(), next);
+    }
     let mut all: Vec<(Key, StampLane)> =
         st.named.iter().map(|(k, n)| (k.clone(), n.stamp)).chain(st.releasing.iter().map(|(k, s)| (k.clone(), *s))).collect();
     all.sort_by(|a, b| a.0.cmp(&b.0));
@@ -386,7 +398,7 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
             _ => names.push((k.0, vec![stamp.param()])),
         }
     }
-    if !changed && closing.is_empty() && names == st.published {
+    if !changed && closing.is_empty() && reclosing.is_empty() && names == st.published {
         return;
     }
     st.serial = next;
@@ -400,8 +412,12 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
 pub(super) fn release(app: &mut StudioApp, key: &Key) -> bool {
     let st = &mut app.auto.stamps;
     st.still.remove(key);
-    // Released already, its release report still to come: its run waits for it.
+    // Released already, its release report still to come: its run waits for it. Touched again
+    // since and released again (N10): this release closes the run after that report.
     if st.releasing.contains_key(key) || st.closing.iter().any(|(k, _)| k == key) {
+        if st.releasing.contains_key(key) && st.named.remove(key).is_some() && !st.reclosing.contains(key) {
+            st.reclosing.push(key.clone());
+        }
         return false;
     }
     match st.named.remove(key) {
@@ -495,13 +511,22 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     // A hold before the first of the replaced steps still ends at this report.
     let after_hold = mine.iter().any(|p| p.after_hold);
     let newest = mine.into_iter().max_by_key(|p| p.serial);
+    // A second release already rendered too: it is the one this report hears (N10).
+    if let Some(n) = st.release_next.get(&key).copied().filter(|n| *n <= x.serial) {
+        st.release_next.remove(&key);
+        st.release_after.insert(key.clone(), n);
+    }
     let released = st.release_after.get(&key).copied().filter(|r| *r <= x.serial);
     // Touched again after the release, both before this snapshot rendered: the release was never
-    // heard, and the new touch goes on.
+    // heard, and the new touch goes on (until its own release, if it came).
     let closes = released.is_some_and(|r| !newest.as_ref().is_some_and(|p| p.serial > r));
     if released.is_some() && !closes {
         st.release_after.remove(&key);
         st.releasing.remove(&key);
+        if let Some(n) = st.release_next.remove(&key) {
+            st.release_after.insert(key.clone(), n);
+            st.releasing.insert(key.clone(), x.lane);
+        }
     }
     let moved = newest.is_some();
     let (value, held, after_hold, tempo) = match newest {
@@ -552,7 +577,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
         super::pass::write_point(app, &s, key.0, &lane, at, value + glide, held || closes);
     }
     if closes {
-        end_run(app, &key);
+        end_run(app, &key, x.lane);
     }
 }
 
@@ -569,13 +594,19 @@ fn report_position(x: &WriteStamp, snapshot: Option<&TempoMap>, s: &Session, t: 
     }
 }
 
-fn end_run(app: &mut StudioApp, key: &Key) {
+/// A released lane's run ends at its release report. A second release waiting behind it (N10) is
+/// the release of the run its re-touch starts.
+fn end_run(app: &mut StudioApp, key: &Key, stamp: StampLane) {
     let st = &mut app.auto.stamps;
     st.release_after.remove(key);
     st.releasing.remove(key);
     st.gliding.remove(key);
     st.in_force.remove(key);
     st.still.remove(key);
+    if let Some(next) = st.release_next.remove(key) {
+        st.release_after.insert(key.clone(), next);
+        st.releasing.insert(key.clone(), stamp);
+    }
     forget_run(app, key);
 }
 

@@ -871,3 +871,39 @@ fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_i
         }
     }
 }
+
+/// Review 4, N10: a Touch lane released, touched again and released again before the first
+/// release's report: each run closes at its own release report (the first hold to the first
+/// release, the re-touch's run to the second), and the automation between them is kept.
+///
+/// Negative control: in `stamps::release`, return at once while the lane is releasing (the old
+/// rule: the second release is lost and the re-touch's run stays open).
+#[test]
+fn a_second_release_before_the_first_ones_report_closes_its_own_run() {
+    let mut t = T::new();
+    let (a, _) = touch_scene(&mut t, &[(15_000, -3.0), (25_000, -12.0), (35_000, -20.0), (50_000, -1.0)]);
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
+    t.steps(2, false, Some(a));
+    let s1 = *t.app.auto.stamps.pending_for(a).last().expect("the move is named");
+    t.steps(2, true, Some(a));
+    // Released (at the next write step, a frame or two on): the release step is published.
+    t.steps(3, true, None);
+    let r1 = t.app.engine.session().write_serial;
+    // Touched again with a move, then released again, all before any report.
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -9.0})).unwrap();
+    t.steps(3, true, Some(a));
+    let s2 = *t.app.auto.stamps.pending_for(a).last().expect("the re-touch's move");
+    assert!(s2 > r1);
+    t.steps(3, true, None);
+    let r2 = t.app.engine.session().write_serial;
+    assert!(r2 > s2, "the second release is published");
+    for (serial, at) in [(s1, 10_000), (r1, 20_000), (s2, 30_000), (r2, 40_000)] {
+        t.app.auto.stamps.deliver(WriteStamp::applied(serial, a, StampLane::Volume, at));
+        t.held(1);
+    }
+    assert_eq!(
+        t.points(a, &AutoParam::Volume),
+        vec![(10_000, -6.0), (20_000, -6.0), (25_000, -12.0), (30_000, -9.0), (40_000, -9.0), (50_000, -1.0)],
+        "two runs, each closed at its release"
+    );
+}
