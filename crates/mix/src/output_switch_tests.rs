@@ -71,7 +71,11 @@ struct Run {
 
 impl Run {
     fn new(workers: Workers, plugin: impl Plugin + 'static, src: TrackId) -> Self {
-        let mut rig = PlanRig::new(BLOCK).fake(src, INSTRUMENT_SLOT, plugin);
+        Self::with_rig(workers, PlanRig::new(BLOCK).fake(src, INSTRUMENT_SLOT, plugin))
+    }
+
+    /// A run on `rig` (its fakes given), with `workers`.
+    fn with_rig(workers: Workers, mut rig: PlanRig) -> Self {
         match workers {
             Workers::Serial => {}
             Workers::Count(n) => {
@@ -267,6 +271,88 @@ impl Run {
     }
 }
 
+/// A second multi-output instrument: the fake with every taken output doubled (exactly), so its
+/// samples tell it from the first source's.
+struct Doubled(MultiOut);
+
+impl Plugin for Doubled {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, sr: f32, block: usize, ch: usize) {
+        self.0.prepare(sr, block, ch);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.0.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
+        self.0.outputs()
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.0.process(io, frames);
+    }
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        self.0.process_outputs(io, taps, frames);
+        for c in taps.iter_mut().flat_map(|tap| tap.buf.iter_mut()) {
+            for v in c.iter_mut().take(frames) {
+                *v *= 2.0;
+            }
+        }
+    }
+}
+
+/// A rig with source A (the plain fake) and source B (the doubled one).
+fn two_source_rig(a: TrackId, b: TrackId) -> PlanRig {
+    PlanRig::new(BLOCK).fake(a, INSTRUMENT_SLOT, MultiOut::new(0, None, Seen::default())).fake(
+        b,
+        INSTRUMENT_SLOT,
+        Doubled(MultiOut::new(0, None, Seen::default())),
+    )
+}
+
+/// A receiver taking Hat of source A, then Hat of source B (the same output index and width, the
+/// same receiving bus), then A again, while playing: each block after an adoption carries the new
+/// source's output from its first frame, as a fresh compilation of that plan does. Kills a tap
+/// identity without its source (only the output index and bus would compare equal).
+pub(crate) fn receiver_moved_between_two_sources(workers: Workers) {
+    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut base, a, rs) = scene();
+    let unread = base.track(a).unwrap().mixer.output.clone();
+    let b = base.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums 2"));
+    {
+        let t = base.track_mut(b).unwrap();
+        t.instrument = Some(transit_model::Insert::new(crate::outputs_tests::PLUGIN));
+        t.mixer.output = unread;
+    }
+    let (from_a, _, _) = session(&(base.clone(), a, rs), &[(1, HAT)], Some(1));
+    let mut from_b = from_a.clone();
+    from_b.track_mut(rs[1]).unwrap().audio_from.as_mut().unwrap().track = b;
+    let plans = [(&from_a, 1.0f32), (&from_b, 2.0), (&from_a, 1.0)];
+    let per = 2;
+    let total = plans.len() * per;
+    let mut run = Run::with_rig(workers, two_source_rig(a, b));
+    for (p, (s, gain)) in plans.iter().enumerate() {
+        run.publish(s);
+        let mut fresh = two_source_rig(a, b);
+        fresh.publish(s);
+        let reference: Vec<Vec<f32>> = (0..total).map(|k| fresh.render((k * BLOCK) as i64)[0].clone()).collect();
+        for k in 0..per {
+            let at = p * per + k;
+            let from = (at * BLOCK) as u64;
+            let got = run.block();
+            let want: Vec<f32> = shape(HAT, from).iter().map(|v| v * gain).collect();
+            assert_eq!(got, want, "{workers:?}: plan {p}, block {k} (frames {from}..): source {}", if *gain == 1.0 { "A" } else { "B" });
+            assert_eq!(got, reference[at], "{workers:?}: plan {p}, block {k}: a fresh compilation of the plan's session");
+        }
+    }
+}
+
 macro_rules! at_every_count {
     ($($name:ident),* $(,)?) => {$(
         mod $name {
@@ -311,4 +397,5 @@ at_every_count!(
     undo_of_the_switch,
     activation_follows_the_switch,
     switch_allocates_nothing,
+    receiver_moved_between_two_sources,
 );
