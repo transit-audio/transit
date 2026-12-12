@@ -170,7 +170,7 @@ fn rig(workers: usize) -> (PlanRig, Session, [TrackId; 4], Knobs) {
 
 #[test]
 fn tempo_sub_blocks_count_one_host_overrun_and_keep_the_keyed_graph() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let run = |split: bool, workers: usize| {
         let (mut rig, mut s, ids, knobs) = rig(workers);
         if split {
@@ -269,7 +269,7 @@ fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
 
 #[test]
 fn a_late_then_busy_key_source_skips_its_dependents_and_their_lines_keep_their_history() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, _, ids, knobs) = rig(1);
     let [kick, bass, lead, pad] = ids;
     let (rig, knobs) = as_callback(move || {
@@ -341,7 +341,7 @@ fn a_late_then_busy_key_source_skips_its_dependents_and_their_lines_keep_their_h
 
 #[test]
 fn an_unstarted_key_source_skips_its_dependents_and_the_pinned_strip_renders() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, _, ids, knobs) = rig(0);
     let [kick, bass, lead, pad] = ids;
     let rig = as_callback(move || {
@@ -367,7 +367,7 @@ fn an_unstarted_key_source_skips_its_dependents_and_the_pinned_strip_renders() {
 
 #[test]
 fn a_result_with_another_identity_is_retired_unread_and_skips_the_branch() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, _, ids, _knobs) = rig(1);
     let [kick, bass, lead, _] = ids;
     let k = rig.eng.plan.as_deref().unwrap().tables.strip_of(kick).unwrap();
@@ -395,7 +395,7 @@ fn a_result_with_another_identity_is_retired_unread_and_skips_the_branch() {
 
 #[test]
 fn a_graph_change_waits_for_the_held_task_and_the_old_result_is_never_read() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (rig, s, ids, knobs) = rig(1);
     let [kick, bass, lead, _] = ids;
     let rig = as_callback(move || {
@@ -464,7 +464,7 @@ impl Plugin for Probe {
 /// skips are counted with the upstream-missed ones (`note_tail_skip`).
 #[test]
 fn an_aux_keyed_from_a_skipped_aux_is_skipped_too() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = Session::default();
     s.edit.click = false;
     let feed = crate::tests::add_dc_track(&mut s, 0.5, 48_000 * 10);
@@ -555,7 +555,7 @@ fn an_aux_keyed_from_a_skipped_aux_is_skipped_too() {
 #[test]
 // timing: explicit-deadline a zero strip deadline is the subject: the gate alone ends the block
 fn the_deterministic_deadline_never_lets_the_clock_skip_a_strip_it_does_not_hold() {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     for workers in [0, 2] {
         let (rig, _, ids, knobs) = rig(workers);
         let [kick, bass, lead, pad] = ids;

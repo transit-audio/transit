@@ -5,7 +5,7 @@ use transit_model::{Bus, SendSlot};
 
 #[test]
 fn t20_send_retarget_rebuilds_but_level_and_mute_reuse_tables() {
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 64, out_channels: 0, in_channels: 0 };
     let mut compiler = PlanCompiler::new(target, PlanLimits::default());
     let mut engine = MixEngine::realtime(target);

@@ -94,7 +94,7 @@ fn session() -> Session {
 /// change then comes only from the term).
 #[test]
 fn an_aux_whose_preparation_is_blocked_returns_inside_an_interval() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut rig = PlanRig::new(BLOCK);
     let mut s = session();
     let bus = s.add_bus("Bus", ChannelFormat::Stereo);
@@ -186,7 +186,7 @@ impl Plugin for HoldKey {
 #[test]
 fn a_keyed_strip_held_on_a_stalled_worker_returns_inside_an_interval() {
     use transit_model::{KeyFrom, KeySource, Tap};
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut rig = PlanRig::new(BLOCK);
     let mut s = session();
     let source = add_dc_track(&mut s, 0.25, 48_000);

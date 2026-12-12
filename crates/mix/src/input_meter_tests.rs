@@ -118,7 +118,7 @@ fn an_unarmed_unmonitored_track_meters_as_before() {
 /// read the input exactly as the serial path does. Four armed tracks, so the plan takes the tail.
 #[test]
 fn the_tail_graph_meters_the_input_like_the_serial_path() {
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = Session::default();
     s.edit.click = false;
     let tracks: Vec<TrackId> = (0..4).map(|_| add_dc_track(&mut s, 0.5, 48_000)).collect();
