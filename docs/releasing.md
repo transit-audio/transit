@@ -160,6 +160,14 @@ v4 schema, which the WiX v3 on `windows-latest` cannot compile). It installs `tr
 `.transit` and `.transitz` associations, and offers transit under "Open with"
 for audio and MIDI files. The zip stays as the portable form. The upgrade code in the `.wxs` never changes.
 
+The installer pictures (`installer-dialog.bmp`, 493 by 312, for the welcome and finish pages, and
+`installer-banner.bmp`, 493 by 58, for the other pages) are generated, not drawn by hand:
+`python packaging/windows/make-installer-art.py` (needs Pillow) builds them from the app icon in
+`assets/app-icon/`, the IBM Plex Sans font in the app's assets and the design language colors, and
+the `.wxs` picks them up by path relative to itself. Rerun the script and commit the `.bmp` files
+when the icon or the design language changes. The toolkit draws its text in black over the right of
+the welcome picture and over the whole banner, so those areas stay light.
+
 An MSI version is numeric `major.minor.build`, so the tag `v0.2.0` becomes `0.2.0` and a pre-release
 tag such as `v0.1.0-alpha.1` becomes `0.1.0` (the suffix is dropped; the workflow fails if the result
 is not three numeric fields). The full version is kept in the installer's comments (Apps and
