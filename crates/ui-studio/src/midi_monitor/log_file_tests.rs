@@ -237,7 +237,7 @@ fn logging_on_writes_the_header_and_every_line_clock_included_and_off_stops_and_
     s.ingest(&event(Dir::Out, 0xB0, 74, 20), None, None, false);
     assert_eq!(s.rows.len(), 2, "the window does not list the Clock: it is not a row");
     let clock_line = report_row(&s.make_row(&event(Dir::In, 0xF8, 0, 0), None, None, 0));
-    let expected = vec![report_row(&s.rows[0]), clock_line, report_row(&s.rows[1])];
+    let expected = [report_row(&s.rows[0]), clock_line, report_row(&s.rows[1])];
     s.log.as_ref().unwrap().settle();
     let files = logs(&dir);
     assert_eq!(files.len(), 1);
