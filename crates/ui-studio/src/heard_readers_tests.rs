@@ -139,10 +139,16 @@ impl Rig {
         l.grid[0] + ((rel - l.scroll_ticks) * l.px_per_tick) as f32
     }
 
-    /// Where the audio editor draws `at`.
+    /// Where the audio editor draws `at`, in the view as drawn last.
     fn editor_x(&self, at: Samples) -> f32 {
         let l = &self.app.clip_editor.layout;
         l.view.x(l.well[0], at as f64)
+    }
+
+    /// Where the audio editor's current view puts `at` (a zoom changes the view at once; the
+    /// layout has it from the next frame).
+    fn editor_view_x(&self, at: Samples) -> f32 {
+        self.app.clip_editor.view.x(self.app.clip_editor.layout.well[0], at as f64)
     }
 }
 
@@ -215,9 +221,12 @@ fn clip_editor_zoom_anchors_on_the_drawn_playhead() {
         let mut r = Rig::new(ppp);
         assert!(r.app.open_clip(r.audio));
         r.frames(3);
-        let before = r.editor_x(HEARD);
+        let (before, render) = (r.editor_view_x(HEARD), r.editor_view_x(r.render()));
+        assert!(render - before > 2.0, "{ppp}x: both in view, apart");
+        let spp = r.app.clip_editor.view.spp;
         r.app.clip_editor_zoom(0.5);
-        assert!((r.editor_x(HEARD) - before).abs() < 0.01, "{ppp}x: the drawn playhead stays under the zoom");
+        assert!((r.app.clip_editor.view.spp - spp / 2.0).abs() < 1e-9, "{ppp}x: zoomed in");
+        assert!((r.editor_view_x(HEARD) - before).abs() < 0.01, "{ppp}x: the drawn playhead stays under the zoom");
     }
 }
 
