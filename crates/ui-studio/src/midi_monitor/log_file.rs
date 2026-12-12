@@ -273,10 +273,10 @@ impl Logger {
     }
 
     fn close(&mut self, reason: &str) {
-        if self.tx.take().is_none() {
-            return;
-        }
+        let Some(tx) = self.tx.take() else { return };
+        // The writer reads the reason once the queue disconnects: set it before the sender goes.
         *self.shared.reason.lock().unwrap_or_else(PoisonError::into_inner) = reason.to_owned();
+        drop(tx);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }

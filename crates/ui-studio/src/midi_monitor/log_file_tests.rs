@@ -155,6 +155,9 @@ fn events_the_queue_could_not_take_are_counted_and_written() {
     let dir = TestDir::created("midi-log-lost");
     let (release, hold) = std::sync::mpsc::channel();
     let log = Logger::start(&dir, facts(), Options { queue: 4, hold: Some(hold), ..Options::default() }).unwrap();
+    // Declared after the log, so a failing assertion drops it first and the writer is let go
+    // (the log's drop waits for the writer).
+    let release = release;
     // The writer takes nothing until released, so exactly four fit.
     for i in 0..10 {
         log.line(format!("line {i}"));
@@ -321,7 +324,7 @@ fn closing_the_window_and_quitting_stop_the_log() {
     app.start_monitor_log();
     frame(&ctx, &mut app, 1.0);
     frame(&ctx, &mut app, 1.1);
-    assert!(app.midi_monitor.log.is_some(), "an open window keeps logging");
+    assert!(app.midi_monitor.log.is_some(), "an open window keeps logging: {:?}", app.midi_monitor.log_last);
     app.run("window.midi_monitor", json!({"value": false})).unwrap();
     frame(&ctx, &mut app, 1.2);
     assert!(app.midi_monitor.log.is_none(), "closing the window stops it");
@@ -497,4 +500,22 @@ fn the_toggle_is_off_where_there_is_no_settings_folder_and_a_click_does_nothing(
     click(&mut app, centre(toggle.rect));
     frames(&ctx, &mut app, 2.0);
     assert!(app.midi_monitor.log.is_none() && app.midi_monitor.log_last.is_none());
+}
+
+/// The writer reads the reason when the queue disconnects, so the reason must be set before the
+/// sender goes: a race the first version had (the footer then read `End of log ()`). The window
+/// of the race is a few microseconds, so the test runs many logs; with the order wrong it fails on
+/// some of them.
+#[test]
+fn the_footer_always_names_why_the_log_ended() {
+    let dir = TestDir::created("midi-log-reason");
+    for i in 0..150 {
+        let log = Logger::start(&dir, facts(), Options::default()).unwrap();
+        // Let the writer reach its wait for the next line, where the race is.
+        log.settle();
+        let path = log.path().to_path_buf();
+        log.finish("the reason");
+        let text = read(&path);
+        assert!(text.contains("-- End of log (the reason)."), "run {i}: {}", text.lines().last().unwrap_or_default());
+    }
 }
