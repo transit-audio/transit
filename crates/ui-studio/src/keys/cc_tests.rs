@@ -179,6 +179,13 @@ impl Harness {
         });
         self.frames();
     }
+    /// A press at `at`, a move to `to` and a release, one event per frame: done in well under egui's
+    /// click time, so egui calls it a click while the travel stays under its click distance.
+    fn quick(&mut self, at: Pos2, to: Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.app.synthetic.extend([egui::Event::PointerMoved(at), button(at, true), egui::Event::PointerMoved(to), button(to, false)]);
+        self.frames();
+    }
     /// A drag too short for egui to call it one unless held: a one-point nudge.
     fn slow_drag(&mut self, from: Pos2, to: Pos2) {
         self.hold(from);
@@ -1046,8 +1053,8 @@ fn the_selector_and_the_chip_keep_their_presses_beside_a_point() {
 
 /// A release egui calls a click (a short, quick press) never moves a point, whatever little travel
 /// the hand made, and draws nothing new under it; a real drag commits exactly what its preview
-/// showed. Negative control: commit on `resp.clicked()` as well (the 3- and 5-point clicks then
-/// move the point).
+/// showed. Both lanes are driven by a real press, move and release. Negative control: commit on
+/// `resp.clicked()` as well (the 3- and 5-point clicks then move the bend and the CC point).
 #[test]
 fn a_click_on_a_point_never_moves_it_and_a_drag_commits_its_preview() {
     for ppp in [1.0f32, 1.5, 2.0] {
@@ -1059,26 +1066,13 @@ fn a_click_on_a_point_never_moves_it_and_a_drag_commits_its_preview() {
             h.bend_lane();
             let pushes = h.app.engine.undo_pushes();
             let p = h.bend_pos(240, 1200);
-            for e in [
-                egui::Event::PointerMoved(p),
-                egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
-                egui::Event::PointerMoved(p - vec2(0.0, travel)),
-                egui::Event::PointerButton {
-                    pos: p - vec2(0.0, travel),
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: Default::default(),
-                },
-            ] {
-                h.app.synthetic.push(e);
-            }
-            h.frames();
+            h.quick(p, p - vec2(0.0, travel));
             assert_eq!((h.points(), h.app.engine.undo_pushes()), (held.to_vec(), pushes), "ppp {ppp} travel {travel}: a click changes nothing");
             // The same on the control change lane.
             h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(64));
             h.frames();
             let q = h.pos(960, 64);
-            h.input("ui.click", json!({"x": q.x, "y": q.y - travel}));
+            h.quick(q, q - vec2(0.0, travel));
             assert_eq!((h.points(), h.app.engine.undo_pushes()), (held.to_vec(), pushes), "ppp {ppp} travel {travel}: CC click");
         }
     }
