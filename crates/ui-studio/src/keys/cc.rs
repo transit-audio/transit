@@ -108,6 +108,8 @@ pub struct State {
     drag: Option<Drag>,
     /// A point's value being typed ([`super::cc_entry`]).
     pub entry: Option<super::cc_entry::Entry>,
+    /// The press that ended the value field is still down: the lane does not act on it.
+    swallow: bool,
 }
 
 impl State {
@@ -426,6 +428,19 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     let with = |p: Value| kind_params(kind, p);
     // Alt draws, drags and ramps without the center snap (Alt frees the snap in the piano roll).
     let free = ui.input(|i| i.modifiers.alt);
+    // The value field commits before the lane acts on this frame's press (and is drawn above the
+    // lane): a press away from it only commits it.
+    if super::cc_entry::field(app, ui, map, rect, kind, range, &mut layout.entry) {
+        app.keys.cc.drag = None;
+        app.keys.cc.swallow = true;
+    }
+    // The press that committed the field is spent: the lane ignores it until every button is up.
+    if app.keys.cc.swallow {
+        if !ui.input(|i| i.pointer.any_down()) {
+            app.keys.cc.swallow = false;
+        }
+        return;
+    }
     if resp.secondary_clicked()
         && let Some(pos) = resp.interact_pointer_pos()
         && let Some((index, _)) = near(pos)
@@ -521,7 +536,6 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         layout.readout = Some(text);
         layout.snapped = placed.snapped;
     }
-    super::cc_entry::field(app, ui, map, rect, cv, kind, range, &mut layout.entry);
     resp.on_hover_text(if bend {
         "Click or drag empty space to draw a bend; Shift-drag draws a ramp; Alt draws or drags without the center snap. Drag a point to move it (dragged across or onto the center line it snaps to no bend); double-click a point to type its value (raw, semitones or percent); right-click a point to delete."
     } else {

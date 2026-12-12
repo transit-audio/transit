@@ -91,14 +91,33 @@ pub fn parse(text: &str, kind: CtrlKind, range: Option<f32>) -> Result<i32, Stri
     Ok(v as i32)
 }
 
-/// Draws the open field beside its point, and commits or cancels it.
-pub(super) fn field(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: &ClipView, kind: CtrlKind, range: Option<f32>, layout: &mut Layout) {
-    use crate::widgets::value_typing::{Typing, typing};
-    let Some(mut e) = app.keys.cc.entry.take() else { return };
-    // The point went away (undo, another view) or the lane changed: nothing to type into.
-    if Some(e.clip) != app.keys.clip || e.old.kind != kind || cv.ctrl_at(e.index) != Some(&e.old) {
-        return;
+/// Where the point being typed is now in the live session: at its index when that still holds it,
+/// else the first point equal to it (another edit can move it in the list), else nowhere.
+fn locate(app: &StudioApp, e: &Entry) -> Option<usize> {
+    let (_, clip) = app.engine.session().find_clip(e.clip)?;
+    let transit_model::ClipContent::Midi { sequence } = &clip.content else { return None };
+    if sequence.ctrls.get(e.index) == Some(&e.old) {
+        return Some(e.index);
     }
+    sequence.ctrls.iter().position(|c| *c == e.old)
+}
+
+/// Draws the open field beside its point, and commits or cancels it. Runs before the lane acts on
+/// this frame's presses and finds its point in the live session, so a click away that commits can
+/// never write the typed value to another point. Returns whether a press elsewhere ended the field
+/// this frame: that press only commits (the lane does not also draw, delete or start a drag with it).
+pub(super) fn field(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, kind: CtrlKind, range: Option<f32>, layout: &mut Layout) -> bool {
+    use crate::widgets::value_typing::{Typing, typing};
+    let Some(mut e) = app.keys.cc.entry.take() else { return false };
+    // The lane changed (another clip, kind or channel): nothing to type into here.
+    if Some(e.clip) != app.keys.clip || e.old.kind != kind || e.old.channel != app.keys.cc.channel {
+        return false;
+    }
+    let Some(index) = locate(app, &e) else {
+        app.status.set("The point being typed is gone; nothing was changed");
+        return false;
+    };
+    e.index = index;
     let at = pos2(map.x(e.old.tick), cc::y_of(rect, kind, e.old.value));
     let x = (at.x + FIELD_GAP).min(rect.max.x - FIELD_W - 2.0).max(rect.min.x + 2.0);
     let y = (at.y - FIELD_H / 2.0).clamp(rect.min.y + 2.0, rect.max.y - FIELD_H - 2.0);
@@ -143,7 +162,15 @@ pub(super) fn field(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv:
         ui.painter().text(anchor, align, &hint, font, color);
         layout.hint = Some(hint);
     }
-    let state = typing(ui, &resp, opened);
+    // A press anywhere else, with any button, commits in the frame it lands (egui gives a field's
+    // keyboard up only on a primary click's release, after the lane has already acted on it).
+    let pressed_away = !opened && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p)));
+    let state = if pressed_away {
+        ui.memory_mut(|m| m.surrender_focus(id));
+        Typing::Commit { enter: false }
+    } else {
+        typing(ui, &resp, opened)
+    };
     if resp.changed() {
         e.error = None;
     }
@@ -152,7 +179,7 @@ pub(super) fn field(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv:
         Typing::Cancel => {}
         Typing::Commit { enter } => {
             if e.text.trim() == e.opened.trim() {
-                return;
+                return pressed_away;
             }
             match parsed {
                 Ok(v) if v == e.old.value => {}
@@ -173,6 +200,7 @@ pub(super) fn field(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv:
             }
         }
     }
+    pressed_away
 }
 
 #[cfg(test)]

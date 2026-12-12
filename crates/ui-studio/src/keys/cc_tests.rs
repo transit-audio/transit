@@ -834,3 +834,65 @@ fn a_value_drag_keeps_an_off_grid_tick_at_every_scale_and_wobble() {
         }
     }
 }
+
+/// The value field commits before the lane acts on the press that ends it, against the point it
+/// was opened on (review r2 B-C2). A click on empty lane space while typing only commits: no new
+/// point is drawn under it (the click was to leave the field). A right-click on another point
+/// only commits too. Fails before: the click drew a point at 480, the typed value went to it, and
+/// the point at 960 kept 4097. Negative control: in `cc::lane`, ignore the field's result (do not
+/// return) and call `field` after the click handling, as before.
+#[test]
+fn a_click_away_commits_the_typed_value_to_its_own_point_and_only_commits() {
+    let mut h = Harness::new();
+    let track = h.app.engine.session().find_clip(h.clip).unwrap().0;
+    h.app.run("mix.instrument", json!({"track": track.0, "plugin": "macro_oscillator", "params": {"bend_range": 12.0}})).unwrap();
+    h.store(&[bend(0, 0), bend(960, 4097)]);
+    h.bend_lane();
+    let pushes = h.app.engine.undo_pushes();
+    let p = h.bend_pos(960, 4097);
+    h.input("ui.click", json!({"x": p.x, "y": p.y, "count": 2}));
+    h.input("ui.text", json!({"text": "1 st"}));
+    let away = h.bend_pos(480, -3000);
+    h.click(away);
+    assert!(h.app.keys.cc.entry.is_none());
+    assert_eq!(h.bends(), [bend(0, 0), bend(960, 683)], "the typed point took the value; the click drew nothing");
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 1);
+    // A right-click on the earlier point while typing: it commits and deletes nothing. (A second
+    // double-click a second after the first is a fresh double-click for egui.)
+    h.frames();
+    h.frames();
+    let p = h.bend_pos(960, 683);
+    h.input("ui.click", json!({"x": p.x, "y": p.y, "count": 2}));
+    h.input("ui.text", json!({"text": "-2 st"}));
+    assert_eq!(h.app.keys.cc.entry.as_ref().map(|e| e.text.as_str()), Some("-2 st"), "the field is open on the typed text");
+    let first = h.bend_pos(0, 0);
+    h.input("ui.click", json!({"x": first.x + 2.0, "y": first.y, "button": "secondary"}));
+    assert!(h.app.keys.cc.entry.is_none());
+    assert_eq!(h.bends(), [bend(0, 0), bend(960, -1365)]);
+}
+
+/// The field finds its point in the live session: another edit that moves the point in the list
+/// does not send the value elsewhere, and a point that is gone discards the entry and says so.
+/// Negative control: in `locate`, return `Some(e.index)` unchecked.
+#[test]
+fn the_value_field_finds_its_point_after_other_edits_and_drops_a_point_that_is_gone() {
+    let mut h = Harness::new();
+    h.store(&[bend(960, 4097)]);
+    h.bend_lane();
+    let p = h.bend_pos(960, 4097);
+    h.input("ui.click", json!({"x": p.x, "y": p.y, "count": 2}));
+    h.input("ui.text", json!({"text": "100"}));
+    // Another view adds an earlier point: the typed point moves from index 0 to 1.
+    h.app.run("midi.cc_add", json!({"clip": h.clip.0, "kind": "pitch_bend", "tick": 100, "value": -5})).unwrap();
+    h.frames();
+    h.input("ui.key", json!({"key": "enter"}));
+    assert_eq!(h.bends(), [bend(100, -5), bend(960, 100)]);
+    let p = h.bend_pos(960, 100);
+    h.input("ui.click", json!({"x": p.x, "y": p.y, "count": 2}));
+    h.input("ui.text", json!({"text": "200"}));
+    h.app.run("midi.cc_delete", json!({"clip": h.clip.0, "kind": "pitch_bend", "index": 1})).unwrap();
+    h.frames();
+    assert!(h.app.keys.cc.entry.is_none(), "the entry is dropped");
+    assert_eq!(h.bends(), [bend(100, -5)], "nothing else was edited");
+    assert!(h.app.status.last_text().contains("gone"), "{}", h.app.status.last_text());
+}
