@@ -44,6 +44,23 @@ enum Job {
     /// Done with the session's folder: keep it for the next launch, or delete it.
     Close(bool),
     Flush(Sender<std::result::Result<(), String>>),
+    #[cfg(any(test, feature = "test-hooks"))]
+    Gate(TestGate),
+}
+
+/// Test seam (feature `test-hooks`): how the writer thread treats the writes handed to it, so a
+/// test decides which snapshots reach the disk before a simulated crash.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestGate {
+    /// Writes go to disk as usual.
+    Open,
+    /// A writer lagging behind: writes wait, and the newest replaces an older one as usual. A
+    /// flush answers with an error and writes nothing; the writer stopping (the app dropped, the
+    /// test's crash) loses what waits.
+    Held,
+    /// Every write fails as a disk error would: the write is dropped and the failure reported.
+    Failing,
 }
 
 impl Autosaver {
@@ -52,8 +69,17 @@ impl Autosaver {
         let (tx, rx) = channel();
         let failure = Arc::new(Mutex::new(None));
         let landed = Arc::new(AtomicU64::new(0));
-        let writer =
-            Writer { root, failure: Arc::clone(&failure), landed: Arc::clone(&landed), folder: None, pending: None, last: None, written: Ok(()) };
+        let writer = Writer {
+            root,
+            failure: Arc::clone(&failure),
+            landed: Arc::clone(&landed),
+            folder: None,
+            pending: None,
+            last: None,
+            written: Ok(()),
+            #[cfg(any(test, feature = "test-hooks"))]
+            gate: TestGate::Open,
+        };
         let thread = std::thread::Builder::new().name("transit-autosave".into()).spawn(move || writer.run(&rx));
         if let Err(e) = &thread {
             report(&failure, format!("{STOPPED}: {e}"));
@@ -92,6 +118,13 @@ impl Autosaver {
         let (tx, rx) = channel();
         self.send(Job::Flush(tx));
         FlushWait { reply: rx, failure: Arc::clone(&self.failure) }
+    }
+
+    /// Test seam (feature `test-hooks`): treat the writes still waiting and those handed over
+    /// after this as `gate` says.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_test_gate(&self, gate: TestGate) {
+        self.send(Job::Gate(gate));
     }
 
     /// The newest failure since the last call.
@@ -159,6 +192,8 @@ struct Writer {
     last: Option<Instant>,
     /// How the newest write into the open folder went, for `Flush`.
     written: std::result::Result<(), String>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    gate: TestGate,
 }
 
 impl Writer {
@@ -168,7 +203,11 @@ impl Writer {
                 (None, _) => Duration::MAX,
                 (Some(_), last) => last.map_or(Duration::ZERO, |t| INTERVAL.saturating_sub(t.elapsed())),
             };
+            #[cfg(any(test, feature = "test-hooks"))]
+            let wait = if self.gate == TestGate::Held { Duration::MAX } else { wait };
             match jobs.recv_timeout(wait) {
+                #[cfg(any(test, feature = "test-hooks"))]
+                Ok(Job::Gate(gate)) => self.gate = gate,
                 Ok(Job::Write(session, origin, recording, n)) => self.pending = Some((session, origin, recording.map(|r| *r), n)),
                 Ok(Job::Flush(reply)) => {
                     self.write_pending();
@@ -196,9 +235,20 @@ impl Writer {
     }
 
     fn write_pending(&mut self) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if self.gate == TestGate::Held {
+            if self.pending.is_some() {
+                self.written = Err("autosave writes are held (test seam)".into());
+            }
+            return;
+        }
         let Some((session, origin, recording, ticket)) = self.pending.take() else { return };
         self.last = Some(Instant::now());
         let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            #[cfg(any(test, feature = "test-hooks"))]
+            if self.gate == TestGate::Failing {
+                return Err(EngineError::Io("the autosave write failed (test seam)".into()));
+            }
             if self.folder.is_none() {
                 self.folder = Some(Autosave::create(&self.root, &session.name)?);
             }
