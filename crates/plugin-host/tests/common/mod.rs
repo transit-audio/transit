@@ -268,3 +268,16 @@ impl PluginEditor for FakeEditor {
         wanted
     }
 }
+
+/// Waits (stall-bounded) until no host thread of `host` reads wedged: after a held call is released,
+/// its thread delivers the call's result before it leaves the call, and only leaving clears the
+/// wedge. Until then the thread is still inside the call, and by design it gets no shutdown job
+/// (`Host::begin_shutdown` skips a thread stuck past its budget) and a render's creation behind it
+/// stops (ADR 0018 E.4). A test that releases a wedged call and then shuts down, submits or asserts
+/// what the thread does next waits for this first.
+pub fn returned(host: &transit_plugin_host::Host) {
+    transit_rt::testing::stall::until("the host thread leaving the released call", || {
+        host.check();
+        host.wedged() == 0
+    });
+}

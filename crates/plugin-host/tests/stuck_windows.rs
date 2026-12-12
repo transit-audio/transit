@@ -118,6 +118,9 @@ fn a_hung_creation_is_named_and_delivered_when_it_returns_after_its_windows_were
     drop(release);
     let plugin = hung.wait(stall::bound());
     assert!(plugin.is_some(), "the late instance is delivered");
+    // The result arrives before the thread has left the creation; a shutdown sent while it is still
+    // inside would skip it by design, and the destroy below would run only later.
+    common::returned(&host);
     drop(plugin);
     assert!(host.shutdown(stall::bound()));
     assert_eq!(log.thread_of("destroy"), log.thread_of("create"), "and destroyed on the thread that made it");
