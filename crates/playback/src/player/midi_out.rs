@@ -503,6 +503,14 @@ impl Out {
     pub fn finished(&self) -> bool {
         self.shared.finished.load(Ordering::Acquire)
     }
+
+    /// Tests: hold the output thread at the top of its loop (before it takes its queues or
+    /// publishes its status) or let it go. Armed before [`Self::start`], the thread publishes
+    /// nothing, not even its first status, until it is let go.
+    #[cfg(test)]
+    pub(in crate::player) fn stall(&self, on: bool) {
+        self.shared.stall.store(on, Ordering::Release);
+    }
 }
 
 impl Drop for Out {
