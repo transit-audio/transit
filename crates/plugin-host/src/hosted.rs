@@ -742,4 +742,49 @@ mod tests {
         assert!(!without_plugin(&ev(Message::NoteOn { key: 60, velocity: 100, id })), "a note-on is refused");
         assert!(!without_plugin(&ev(Message::Control { cc: 1, value: 3 })), "an ordinary controller is refused");
     }
+
+    /// A built-in gain that says it was prepared for at most 64 frames.
+    struct Told64(Box<dyn transit_dsp::Plugin>);
+
+    impl transit_dsp::Plugin for Told64 {
+        fn info(&self) -> &'static transit_dsp::PluginInfo {
+            self.0.info()
+        }
+        fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+            self.0.prepare(sr, mb, ch);
+        }
+        fn reset(&mut self) {
+            self.0.reset();
+        }
+        fn set_param(&mut self, id: &str, v: f32) -> bool {
+            self.0.set_param(id, v)
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            self.0.param(id)
+        }
+        fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+            self.0.process(io, frames);
+        }
+        fn prepared_max_block(&self) -> Option<usize> {
+            Some(64)
+        }
+    }
+
+    fn told_64() -> Told64 {
+        Told64(transit_dsp::create("gain").expect("the built-in gain"))
+    }
+
+    #[test]
+    fn a_call_within_the_prepared_maximum_passes() {
+        super::within_prepared(&told_64(), 64);
+        super::within_prepared(&told_64(), 1);
+    }
+
+    /// The debug assertion (release test runs compile it out, so this runs in debug builds only).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "handed 65 frames, prepared for at most Some(64)")]
+    fn a_call_past_the_prepared_maximum_is_a_bug_in_debug_builds() {
+        super::within_prepared(&told_64(), 65);
+    }
 }
