@@ -386,7 +386,7 @@ fn a_device_lost_mid_render_releases_and_says_so() {
 }
 
 /// ADR 0027 decision 1: the bounce leaves the metronome out, as an offline render does, even with
-/// Click on across a beat (the click is not delay-compensated and is never part of a bounce).
+/// Click on across a beat (the click is never part of a bounce).
 #[test]
 fn the_bounce_leaves_the_metronome_out_with_click_on() {
     let rig = rig_with(true);
