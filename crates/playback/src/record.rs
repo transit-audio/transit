@@ -1035,11 +1035,11 @@ impl TakeWriter {
     }
 }
 
+#[cfg(test)]
+mod history_capture_tests;
 mod loss;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod history_capture_tests;
 
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
