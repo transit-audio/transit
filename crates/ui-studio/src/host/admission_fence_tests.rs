@@ -4,10 +4,12 @@
 //! REFUSED with a message the user sees, never held and sent later: a delayed Play or Locate must
 //! never act on a document or Player it was not pressed for. One test per refusing path of
 //! `StudioApp::sync_player_session` that a device-free host can reach (plugin_state.rs: a reset in
-//! progress, :19-23; Low Latency refused, :39-45; Monitor Armed Tracks refused, :46-51), each: the
-//! command refused, its text on the status line, and nothing replayed once the cause has gone.
-//! A driver reset (:26-28) is refused before it by the reopen guard (`refuse_for_reopen`), whose own
-//! tests cover it. And an ordinary tempo drag never refuses a Play.
+//! progress, :19-23; a pending reopen, :26-28, refused first by the reopen guard; Low Latency
+//! refused, :39-45; Monitor Armed Tracks refused, :46-51; the session's publication refused,
+//! :75-78), each: the command refused, its reason on the status line, and nothing replayed once the
+//! cause has gone. Paths :55-60 and :66-71 (a session that needs a reopen whose reconnect fails, or
+//! whose new Player has not taken the session) are not reached here: they need a session sample
+//! rate the device-free Player does not run at. And an ordinary tempo drag never refuses a Play.
 use crate::{Services, StudioApp};
 use serde_json::json;
 use transit_engine::Engine;
@@ -40,14 +42,13 @@ fn nothing_replayed(app: &mut StudioApp, clear: impl FnOnce(&mut StudioApp), wha
     assert_eq!(app.engine.transport.position, at, "{what}: nothing moved the transport");
 }
 
-/// A refused command: its reply carries the reason, and the status line tells the user (the
-/// reason, or "still updating" when the refusal's cause was a publication: the reply then names
-/// the setting the Player refused).
+/// A refused command: its reply carries the reason, and the status line says the same reason (the
+/// user pressed Play and it did not start: told why).
 fn refused(app: &mut StudioApp, id: &str, params: serde_json::Value, what: &str) -> String {
     let e = app.run(id, params).expect_err(what);
     assert!(!e.is_empty(), "{what}: a reason");
     let status = app.status.to_string();
-    assert!(status.contains(&e) || status.contains(super::plugin_state::STILL_UPDATING), "{what}: on the status line: {status} (refused with {e})");
+    assert!(status.contains(&e), "{what}: the reason on the status line: {status} (refused with {e})");
     e
 }
 
@@ -94,9 +95,37 @@ fn a_play_after_a_refused_publication_is_refused_and_never_replayed() {
             TestRefusal::LowLatency => app.ui.low_latency = !app.ui.low_latency,
             _ => app.ui.monitor_armed = !app.ui.monitor_armed,
         }
-        refused(&mut app, "transport.play", json!({}), &what);
+        let e = refused(&mut app, "transport.play", json!({}), &what);
+        // The rendered text names the setting the Player refused, not only "still updating".
+        let setting = if call == TestRefusal::LowLatency { "Low Latency" } else { "Monitor Armed Tracks" };
+        assert!(e.contains(setting) && app.status.to_string().contains(setting), "{what}: the cause named: {}", app.status);
         nothing_replayed(&mut app, |a| a.player.as_ref().unwrap().refuse_for_test(call, false), &what);
     }
+}
+
+/// :75-78, the Player refuses the session's publication (a document edit just made): the Play is
+/// refused with that reason on the status line, and nothing is replayed once the Player takes the
+/// session again.
+#[test]
+fn a_play_after_a_refused_session_publication_is_refused_and_never_replayed() {
+    let mut app = app();
+    app.player.as_ref().unwrap().refuse_for_test(TestRefusal::UpdateSession, true);
+    app.run("track.new", json!({"kind": "midi"})).unwrap();
+    refused(&mut app, "transport.play", json!({}), "Play after the session's publication was refused");
+    nothing_replayed(&mut app, |a| a.player.as_ref().unwrap().refuse_for_test(TestRefusal::UpdateSession, false), "Play after a refused publication");
+}
+
+/// :26-28, a pending reopen (the driver asked for a reset; the Player is about to be replaced): a
+/// Play is refused (by the reopen guard, before the session request), the reason on the status line,
+/// and the replacement Player starts nothing by itself.
+#[test]
+fn a_play_while_a_reopen_is_pending_is_refused_and_never_replayed() {
+    let mut app = app();
+    app.player.as_mut().unwrap().silent = false;
+    app.reopen_with = Some(Box::new(|session, _cfg| transit_playback::Player::prepare_device_free(session).unwrap()));
+    app.player.as_ref().unwrap().request_reset_for_test();
+    refused(&mut app, "transport.play", json!({}), "Play while a reopen is pending");
+    nothing_replayed(&mut app, |_| {}, "Play while a reopen is pending");
 }
 
 /// The fence never refuses an ordinary edit's Play: a Play pressed in the middle of a tempo drag
