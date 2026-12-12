@@ -156,7 +156,7 @@ fn scripted(audio: &mut Audio, shift: u64) -> (u64, Option<u64>) {
     let next = audio.transport.timeline.next_output();
     let mut buffer = [0.0f32; 2 * 256];
     audio.fill(&mut buffer, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
-    let click = buffer.chunks_exact(2).position(|f| f[0] > 0.5).map(|i| next + i as u64);
+    let click = buffer.as_chunks::<2>().0.iter().position(|f| f[0] > 0.5).map(|i| next + i as u64);
     (next.saturating_sub(DELAY_FRAMES + shift), click)
 }
 
