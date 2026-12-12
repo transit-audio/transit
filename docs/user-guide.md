@@ -468,7 +468,9 @@ in the clip it was placed over, that material's own pedals, wheel, bend, pressur
 controllers and program are restored: a pedal you still held when you punched out is released
 there, and a pedal the old clip held is pressed again. Over a looped clip the take is a clip of its
 own, and nothing is restored into the loop after it. Transit knows a controller's state from the
-moment a track receives that MIDI input (armed or input-monitored).
+moment a track receives that MIDI input (armed or input-monitored), also across a reopen of the
+audio device. A value you sent while no track received the input is not part of the take: your
+instrument did not hear it either, so the take plays back as you heard it.
 
 ## Takes and comping
 
