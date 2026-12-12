@@ -403,6 +403,29 @@ fn play_is_steady_with_the_not_responding_reason_until_the_plug_in_loads() {
     assert_eq!(t.app.transport_wait(), None, "loaded: Play is ready");
 }
 
+/// Review G-2 of G.3: while a plug-in's creation hangs and another waits behind it on the one
+/// plug-in main thread, Play is steady and its tooltip names the plug-in that is not responding,
+/// instead of pulsing "Waiting for plug-ins to load".
+/// Base failure: `load_trouble` counted only `Slow`, so the queued slot (`Behind`) gave the pulsing
+/// generic reason. Negative control: drop the `Behind` arm of `load_trouble`: the reason is
+/// "Waiting for plug-ins to load", pulsing.
+#[test]
+fn play_names_the_stuck_plug_in_while_another_waits_behind_it() {
+    let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_secs(60), 1);
+    let first = t.track("instrument");
+    t.host_plugin(first, None, &[1]);
+    let second = t.track("instrument");
+    t.host_plugin(second, None, &[2]);
+    let behind = t.frames_until(Duration::from_secs(10), |t| {
+        let p = t.app.player.as_ref().unwrap();
+        p.stuck(first, SLOT) && matches!(p.slot_load(second, SLOT), Some(transit_playback::SlotLoad::Behind { .. }))
+    });
+    let reason = t.app.transport_wait();
+    t.gate.open();
+    assert!(behind, "the first reads Not responding and the second waits behind it");
+    assert_eq!(reason, Some((format!("Waiting: {HOSTED} is not responding; plug-ins load when it returns"), false)));
+}
+
 /// ADR 0062 B6 ("the plug-in loading override stays"): a Record from stopped is not a pending
 /// Play, but while its receipt is outstanding a plug-in that is not responding still gives Play
 /// its steady reason, as it did before the slice.
