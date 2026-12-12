@@ -125,33 +125,42 @@ impl StudioApp {
 
     /// The plug-in a wait is really on, when its load is off the normal path: a slot that is
     /// stuck ("Not responding", only while a Play request or a stopped Record's receipt is
-    /// pending, since the session otherwise plays on without it) or slow past the display budget.
-    /// Stuck wins over slow.
-    fn load_trouble(&mut self) -> Option<(String, bool)> {
+    /// pending, since the session otherwise plays on without it), a slot queued behind another
+    /// plug-in's call that is not responding (that plug-in is named, review N3 of G.3), or one slow
+    /// past the display budget. Stuck wins over waiting behind, which wins over slow.
+    fn load_trouble(&mut self) -> Option<LoadTrouble> {
         let player = self.player.as_ref()?;
         let stuck = player.stuck_slots().into_iter().next();
         let mut slow = None;
+        let mut behind = false;
         for t in &self.engine.session().tracks {
             let slots = t.instrument.as_ref().map(|i| (transit_mix::INSTRUMENT_SLOT, i)).into_iter();
             let slots = slots.chain(t.mixer.inserts.iter().enumerate().filter_map(|(s, i)| Some((s, i.as_ref()?))));
             for (slot, ins) in slots {
-                if matches!(player.slot_load(t.id, slot), Some(transit_playback::SlotLoad::Slow { .. })) {
-                    slow.get_or_insert((ins.plugin.clone(), slot == transit_mix::INSTRUMENT_SLOT));
+                match player.slot_load(t.id, slot) {
+                    Some(transit_playback::SlotLoad::Slow { .. }) => {
+                        slow.get_or_insert((ins.plugin.clone(), slot == transit_mix::INSTRUMENT_SLOT));
+                    }
+                    Some(transit_playback::SlotLoad::Behind { .. }) => behind = true,
+                    _ => {}
                 }
             }
         }
         if let Some((_, slot, id)) = stuck.filter(|_| self.play_click_ignored()) {
-            Some((self.plugin_name(&id, slot == transit_mix::INSTRUMENT_SLOT), true))
+            Some(LoadTrouble::NotResponding(self.plugin_name(&id, slot == transit_mix::INSTRUMENT_SLOT)))
+        } else if behind {
+            Some(LoadTrouble::Behind(self.stuck_plugin().unwrap_or_else(|| "a plug-in".to_string())))
         } else {
-            slow.map(|(id, instrument)| (self.plugin_name(&id, instrument), false))
+            slow.map(|(id, instrument)| LoadTrouble::Slow(self.plugin_name(&id, instrument)))
         }
     }
 
     /// Why Play is muted and whether it pulses, or `None` when it is ready. A pending request wins
     /// over loading. The pulse reads as "about to start", so it stops (a steady muted button) while
-    /// the wait is on a plug-in that is slow to load or not responding; the reason names it. A
-    /// stopped Record's outstanding receipt keeps those plug-in reasons (B6, "the plug-in loading
-    /// override stays") but is not itself a wait: alone, it shows no "Play pending" and no pulse.
+    /// the wait is on a plug-in that is slow to load, not responding, or held behind one that is
+    /// not responding; the reason names it. A stopped Record's outstanding receipt keeps those
+    /// plug-in reasons (B6, "the plug-in loading override stays") but is not itself a wait: alone,
+    /// it shows no "Play pending" and no pulse.
     pub fn transport_wait(&mut self) -> Option<(String, bool)> {
         let pending = self.play_pending();
         let loading = self.plugins_loading() && !self.is_playing();
@@ -159,13 +168,24 @@ impl StudioApp {
             return None;
         }
         Some(match self.load_trouble() {
-            Some((name, true)) => (format!("{name} not responding: it loads when the plug-in host returns"), false),
-            Some((name, false)) => (format!("Waiting for {name} to load (slow)"), false),
+            Some(LoadTrouble::NotResponding(name)) => (format!("{name} not responding: it loads when the plug-in host returns"), false),
+            Some(LoadTrouble::Behind(stuck)) => (format!("Waiting: {stuck} is not responding; plug-ins load when it returns"), false),
+            Some(LoadTrouble::Slow(name)) => (format!("Waiting for {name} to load (slow)"), false),
             None if pending => ("Play pending".to_string(), true),
             None if loading => ("Waiting for plug-ins to load".to_string(), true),
             None => return None,
         })
     }
+}
+
+/// What holds a load off its normal path (the Play button's reason, [`StudioApp::transport_wait`]).
+enum LoadTrouble {
+    /// A slot whose creation is not responding (its plug-in).
+    NotResponding(String),
+    /// Slots queued behind another plug-in's call that is not responding (that plug-in).
+    Behind(String),
+    /// A slot slow past the display budget (its plug-in).
+    Slow(String),
 }
 
 /// The Play button while waiting: dim icon, a gentle pulse (steady when the wait is a slow or stuck
