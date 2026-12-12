@@ -172,3 +172,51 @@ fn a_punch_into_a_running_cycle_keeps_cycling_across_a_later_plan_adoption() {
     assert!(wrapped, "the transport still cycles after the plan adoption: playheads {seen:?}");
     assert_eq!(placed, vec![(60, 6_000)], "the note where it was played, on the second lap");
 }
+
+// Audit 2026-12-12 A2-F1. 48 kHz, an armed MIDI track, Cycle [48,000, 64,000) playing. Punch in
+// at 56,192 (the block boundary nearest the report's 56,000), then about 2,000 samples later turn
+// Low Latency on, whose replacement plan is adopted before 64,000. The transport must keep cycling
+// (the playhead wraps at 64,000), and a note at capture offset 9,000 (first lap 7,808 samples
+// long, so playhead 49,192 on the second lap) is placed at 49,200, the nearest tick (25 samples).
+#[test]
+#[ignore = "audit 2026-12-12 A2-F1: reproduces a defect; unignore with the fix"]
+fn low_latency_during_a_punched_cycle_take_keeps_the_cycle_and_the_lap_cuts_together() {
+    let (mut app, t, _dir) = playing_cycle_at(48_000, 64_000, 56_192);
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    until(&mut app, 40, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+    let latch = player(&app).midi_recording_latch().unwrap();
+    until(&mut app, 40, |a| player(a).position() >= 58_000);
+    cmd(&mut app, "options.low_latency", json!({"value": true})).unwrap();
+    let seen = run_past(&mut app, 64_000);
+    let wrapped = seen.windows(2).any(|w| w[1] < w[0]);
+    player(&app).inject_midi_capture(note(latch.output_frame + 9_000, t, 60, true));
+    player(&app).inject_midi_capture(note(latch.output_frame + 9_100, t, 60, false));
+    // Long enough to pass the short-lap threshold.
+    until(&mut app, 200, |a| player(a).samples_since(latch, 48_000).is_some_and(|n| n > 30_000));
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    until(&mut app, 40, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    steps(&mut app, 3);
+    let placed = note_samples(&app, t);
+    eprintln!(
+        "A2-F1 observed: latch sample {}; wrapped {wrapped}; playheads from the Low Latency edit {:?}..{:?}; notes placed at {placed:?}",
+        latch.position.sample,
+        seen.first(),
+        seen.last()
+    );
+    assert!(wrapped, "the transport still cycles after the Low Latency plan: playheads {seen:?}");
+    assert_eq!(placed, vec![(60, 49_200)], "the note where it was played, on the second lap, on the tick grid");
+}
+
+/// The control for the two cycle-punch reproductions above: the same punches with no plan adopted
+/// after them (no volume change, no Low Latency) keep cycling, so the fixture itself wraps.
+#[test]
+fn a_punch_into_a_running_cycle_keeps_cycling_without_a_plan_adoption() {
+    for (start, end, at) in [(0, 96_000, 24_576), (48_000, 64_000, 56_192)] {
+        let (mut app, _t, _dir) = playing_cycle_at(start, end, at);
+        cmd(&mut app, "transport.record", json!({})).unwrap();
+        until(&mut app, 40, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+        until(&mut app, 40, |a| !a.lifecycle.requests.tracked().record);
+        let seen = run_past(&mut app, end);
+        assert!(seen.windows(2).any(|w| w[1] < w[0]), "cycle [{start}, {end}): wraps with no plan adopted: {seen:?}");
+    }
+}
