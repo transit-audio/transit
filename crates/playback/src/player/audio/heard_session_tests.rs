@@ -176,7 +176,11 @@ fn a_refit_back_past_the_oldest_retained_entry_is_approximate() {
     let oldest = ring.entries()[0].key;
     // A refit presenting a frame well before the oldest entry.
     let next = audio.transport.timeline.next_output();
-    run(&mut audio, 48_000, 256, next - oldest + 1_000);
+    let (f, _) = run(&mut audio, 48_000, 256, next - oldest + 1_000);
+    assert!(f < oldest, "the refit presents a frame before the oldest entry");
+    // Every entry of this burst is approximate anyway; the ring itself must say the frame lies
+    // before what it kept, which is what a consumer reads as unknown.
+    assert!(audio.transport.heard.ring().entry_at(f).unwrap().1, "the ring reports the frame before its oldest entry");
     assert!(audio.transport.heard.record().approximate, "before the oldest retained entry: approximate");
     control.retire(audio.plans, audio.actions);
 }

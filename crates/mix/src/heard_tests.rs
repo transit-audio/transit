@@ -201,13 +201,14 @@ fn rerouting_a_track_between_busses_is_structural() {
         rig.issued += 1;
         let mut make = |spec: &InstanceSpec, _: SlotGen| create_instance(&spec.id, spec.state.as_deref(), 48_000.0, BLOCK, spec.ch);
         let mut env = rig.comp.compile(Arc::new(s.clone()), rig.comp.active(), PlanGeneration::from_raw(rig.issued), &mut make).unwrap();
-        assert!(env.plan().is_structural(), "{what} moved to another bus: a structural plan");
+        let structural = env.plan().is_structural();
         assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
         rig.comp.reclaim(env);
         let b = block(&mut rig, &mut pos);
         assert_eq!(b.latency, D, "{what}: A unchanged");
         assert!(b.changed, "{what}: the move opens an interval, through the structural plan alone");
         assert!(!block(&mut rig, &mut pos).changed, "{what}: and only that block");
+        assert!(structural, "{what} moved to another bus: a structural plan");
     }
 }
 
@@ -327,6 +328,11 @@ fn a_strip_skipped_in_one_sub_block_resumes_inside_an_interval() {
     rig.eng.mutes.clear();
     rig.eng.render_sub_block(pos + half as i64, half, &mut out, half);
     assert!(rig.eng.heard_block().changed, "the second sub-block resumes the strip's line");
+    // The skipped strip's line kept its samples through the first sub-block: one gap, its own
+    // (the other strip writes no line here). Under a counter advanced once per host block both
+    // sub-blocks share a number, the skipped strip's line looks consecutive and no gap is seen,
+    // while the other strip's taps look resumed: `changed` alone cannot tell the two apart.
+    assert_eq!(rig.eng.heard_block().gaps, 1, "the gap is the skipped strip's");
 }
 
 /// `with_compensation_off_the_heard_position_follows_the_master_chain`, the mix's part: with
