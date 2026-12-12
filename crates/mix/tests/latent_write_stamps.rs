@@ -472,6 +472,7 @@ fn a_glide_interrupted_by_a_move_or_a_wrap_reports_where_it_stood() {
     assert_eq!(end[0].0, wrap - 1);
     assert!(end[0].1 > 0.0 && end[0].1 < a2[0].1, "End says where the glide stood: {end:?}");
     assert_eq!(start[0].0, 50_000);
+    assert!(start[0].1 > 0.0 && start[0].1 < end[0].1, "Start says where the glide goes on, one sample further: {start:?}");
     assert_eq!(at(StampKind::GlideEnd, 3), vec![(50_000 + 959 - 480, 0.0)], "the glide lands after the wrap");
     assert_eq!(got.iter().filter(|x| x.kind == StampKind::GlideEnd).count(), 1, "one report per completed glide");
     let _ = y1;
