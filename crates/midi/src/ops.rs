@@ -258,8 +258,9 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 }
 
 /// The one editing operation through which a stored sequence's notes change (#676): runs `edit`
-/// on the notes, then moves the polyphonic aftertouch of every note whose pitch changed with it
-/// ([`follow_pitch_changes`]) and sorts the sequence. `edit` gets the notes as a slice, so it can
+/// on the notes, then moves the polyphonic aftertouch of every note whose pitch or start changed
+/// with it, to its new key and by the same distance in time ([`follow_note_changes`]), and sorts
+/// the sequence. `edit` gets the notes as a slice, so it can
 /// change any field of any note but not add or drop one, and the notes before and after line up.
 ///
 /// Every command that can change a stored note's pitch goes through here (transpose, constrain,
@@ -269,23 +270,24 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) -> R {
     let before = seq.notes.clone();
     let out = edit(&mut seq.notes); // pitch: edit_notes
-    follow_pitch_changes(&mut seq.ctrls, &before, &seq.notes);
+    follow_note_changes(&mut seq.ctrls, &before, &seq.notes);
     seq.sort();
     out
 }
 
-/// Makes polyphonic aftertouch follow the notes it belongs to after their pitches changed.
+/// Makes polyphonic aftertouch follow the notes it belongs to after their pitches or starts changed.
 ///
 /// `before` and `after` are the same notes (same order, same length) before and after an edit
-/// such as [`transpose`]. A [`CtrlKind::PolyPressure`] event belongs to the first note in `before`
-/// with the same key and channel whose span `start..end` holds the event's tick; when no span holds
-/// it, to the first such note that ends exactly at the tick (recorded aftertouch often ends with a
-/// 0 at the release, which the half-open span leaves out). When that note's pitch changed, the
-/// event takes the note's new pitch (so it is clamped exactly as the note is). Pressure no note
-/// owns, and pressure of notes that did not change, stays. Does nothing when the two slices differ
-/// in length. Use it through [`edit_notes`].
-pub fn follow_pitch_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
-    if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch) {
+/// such as [`transpose`] or [`quantize`]. A [`CtrlKind::PolyPressure`] event belongs to the first
+/// note in `before` with the same key and channel whose span `start..end` holds the event's tick;
+/// when no span holds it, to the first such note that ends exactly at the tick (recorded aftertouch
+/// often ends with a 0 at the release, which the half-open span leaves out). The event takes its
+/// note's new pitch (so it is clamped exactly as the note is) and moves in time by as much as the
+/// note's start moved, so it stays where it was inside its note (a diagonal drag, a move in time,
+/// quantize). Pressure no note owns, and pressure of notes that did not change, stays. Does
+/// nothing when the two slices differ in length. Use it through [`edit_notes`].
+pub fn follow_note_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
+    if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch && b.start == a.start) {
         return;
     }
     for c in ctrls.iter_mut() {
@@ -297,6 +299,7 @@ pub fn follow_pitch_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[N
             .or_else(|| before.iter().position(|n| same(n) && n.end() == c.tick));
         if let Some(i) = owner {
             c.kind = CtrlKind::PolyPressure(after[i].pitch);
+            c.tick = c.tick.saturating_add(after[i].start.saturating_sub(before[i].start));
         }
     }
 }
