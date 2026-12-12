@@ -74,6 +74,10 @@ pub struct HeardBlock {
     /// A line resumed from a gap in one of the block's sub-blocks: the change's error is not
     /// bounded by `S` (rule 2.3, L4).
     pub gap: bool,
+    /// How many strips (and key entries) resumed from a gap in the block, summed over its
+    /// sub-blocks: two strips resuming in one block count two, so a consumer tells them from one
+    /// (ADR 0073 rule 3.6, gap identity). One addition per strip.
+    pub gaps: u32,
     /// The largest over the block's sub-blocks of the sum of every strip's terms and line holds
     /// (definition 4's `S`, at least: each strip's part is its latest, see [`StripHeard::take`]).
     pub s: usize,
@@ -89,6 +93,7 @@ pub struct HeardBlock {
 pub(crate) struct HeardSum {
     pub(crate) changed: bool,
     pub(crate) gap: bool,
+    pub(crate) gaps: u32,
     pub(crate) s: usize,
 }
 
@@ -97,6 +102,7 @@ impl HeardSum {
     pub(crate) fn add(&mut self, (changed, gap, s): (bool, bool, usize)) {
         self.changed |= changed;
         self.gap |= gap;
+        self.gaps = self.gaps.saturating_add(u32::from(gap));
         self.s = self.s.saturating_add(s);
     }
 }
@@ -150,6 +156,7 @@ impl EngineHeard {
         if !std::mem::take(&mut self.fresh) {
             b.changed |= sum.changed || a_moved || structural;
             b.gap |= sum.gap;
+            b.gaps = b.gaps.saturating_add(sum.gaps);
         }
         b.s = b.s.max(sum.s);
         b.latency = latency;
@@ -184,7 +191,7 @@ mod tests {
         let mut e = EngineHeard::default();
         assert_eq!(e.next_sub(), FIRST_SUB);
         e.begin_block();
-        e.end_sub(HeardSum { changed: true, gap: false, s: 0 }, 0, true);
+        e.end_sub(HeardSum { changed: true, gap: false, gaps: 0, s: 0 }, 0, true);
         assert!(!e.block().changed, "the engine's first sub-block seeds (a stream's first block opens no interval)");
         e.begin_block();
         e.end_sub(HeardSum::default(), 3, true);
@@ -201,8 +208,11 @@ mod tests {
         e.end_sub(HeardSum::default(), 3, true);
         assert!(!e.block().changed, "only its first sub-block");
         e.begin_block();
-        e.end_sub(HeardSum { changed: false, gap: false, s: 7 }, 5, true);
-        e.end_sub(HeardSum { changed: false, gap: true, s: 3 }, 5, true);
-        assert_eq!(e.block(), HeardBlock { changed: true, gap: true, s: 7, latency: 5, compensated: true });
+        let mut two = HeardSum::default();
+        two.add((true, true, 1));
+        two.add((false, true, 2));
+        e.end_sub(HeardSum { changed: false, gap: false, gaps: 0, s: 7 }, 5, true);
+        e.end_sub(two, 5, true);
+        assert_eq!(e.block(), HeardBlock { changed: true, gap: true, gaps: 2, s: 7, latency: 5, compensated: true }, "two strips resumed: two gaps");
     }
 }
