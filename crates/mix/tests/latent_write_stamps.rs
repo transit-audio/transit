@@ -321,11 +321,158 @@ fn a_locate_and_a_stop_report_where_a_latent_stage_read_last() {
             mix.render_active(pos, block, &mut out);
             let got: Vec<(StampKind, i64, bool, u64)> = drain(&mut rx).iter().map(|x| (x.kind, x.at, x.lead_in, x.serial)).collect();
             let l = latency as i64;
-            let mut want =
-                vec![(StampKind::Applied, 10_000 - l, l > 0, 5), (StampKind::End, located - 1, false, 5), (StampKind::Start, 30_000, false, 5)];
+            let mut want = vec![(StampKind::Applied, 10_000 - l, l > 0, 5)];
+            if l > 0 {
+                // The stage's first read of played audio (review 3, C4).
+                want.push((StampKind::Start, 10_000, false, 5));
+            }
+            want.extend([(StampKind::End, located - 1, false, 5), (StampKind::Start, 30_000, false, 5)]);
             want.push((StampKind::End, 30_000 + played - 1 - l, false, 5));
             want.push((StampKind::Stopped, 0, false, 5));
             assert_eq!(got, want, "{ctx}");
         }
     }
+}
+
+/// Review 3, C4: a vocal behind a latent EQ in Write with the fader still: the pass's first step is
+/// published a couple of blocks after Play, so behind a latency longer than that its only Applied
+/// report is a lead-in read; the mix then reports the stage's first read of played audio (render
+/// ordinal 0, the Play position) as Start, and at Stop the last read as End. At buffers 64, 256 and
+/// 1024 and latencies 0, 1,536 and 3,072.
+///
+/// Negative control: in `StampWriter::lanes`, skip the crossing report.
+#[test]
+fn a_still_latent_lane_reports_its_first_read_of_played_audio() {
+    const PLAY: i64 = 96_000;
+    for block in [64usize, 256, 1024] {
+        for latency in [0usize, 1_536, 3_072] {
+            let ctx = format!("latency {latency}, block {block}");
+            let (s, t) = scene(latency);
+            let shared = Arc::new(AtomicUsize::new(0));
+            let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), block, &shared);
+            let mut rx = mix.write_stamps();
+            run_in(&mut mix, PLAY, 2);
+            let mut out = vec![vec![0.0f32; block]; 2];
+            let b = block as i64;
+            let mut pos = PLAY;
+            // Two blocks play before the first step's snapshot is adopted.
+            for _ in 0..2 {
+                mix.render_active(pos, block, &mut out);
+                pos += b;
+            }
+            let named = pos - PLAY;
+            republish(&mut mix, &mut compiler, &naming(&s, 7, t, &[AutoParam::Volume]), &shared, 2);
+            while pos < PLAY + 20_000 {
+                mix.render_active(pos, block, &mut out);
+                pos += b;
+            }
+            mix.monitor_only = true;
+            mix.render_active(pos, block, &mut out);
+            let got: Vec<(StampKind, i64, bool)> = drain(&mut rx).iter().map(|x| (x.kind, x.at, x.lead_in)).collect();
+            let l = latency as i64;
+            let mut want = vec![(StampKind::Applied, PLAY + named - l, named < l)];
+            if named < l {
+                want.push((StampKind::Start, PLAY, false));
+            }
+            want.push((StampKind::End, pos - 1 - l, false));
+            want.push((StampKind::Stopped, 0, false));
+            assert_eq!(got, want, "{ctx}");
+        }
+    }
+}
+
+/// `before` with `t`'s Volume at `db`, named under step `serial`.
+fn at_db(s: &Session, serial: u64, t: TrackId, db: f32) -> Session {
+    let mut x = naming(s, serial, t, &[AutoParam::Volume]);
+    x.track_mut(t).unwrap().mixer.volume_db = db;
+    x
+}
+
+/// Review 3, the hard step: a 6 dB first move glides over 20 ms (decision 7). The mix reports the
+/// glide's start (the move's Applied report, 6.02 dB above the new target: the old value) and where
+/// it lands (GlideEnd, 959 samples on). Written there, the lane holds the old value up to the move
+/// and reaches the new one where the glide landed: played back, it equals the live render bit for bit
+/// outside the glide (to 1e-6), and inside it differs only by the shape: the lane interpolates in
+/// dB, the hand glide in gain, at most 4.3 % of the signal for a 6 dB move (the gain-linear and
+/// dB-linear curves between 1 and 10^(-6/20)). Behind 1,536 samples, at the maintainer's block sizes.
+///
+/// Negative control: in `StampWriter::lanes`, report no GlideEnd.
+#[test]
+fn a_moves_glide_is_reported_at_both_ends_and_replays_as_it_was_heard() {
+    const L: i64 = 1_536;
+    let (s, t) = scene(L as usize);
+    let range = Range::new(START, START + LEN as i64);
+    let shared = Arc::new(AtomicUsize::new(0));
+    let still = live(&s, range, 1024, &shared);
+    for block in GATE_BLOCKS {
+        let (played, at_render, stamps) = pass(&naming(&s, 1, t, &[AutoParam::Volume]), &at_db(&s, 2, t, -6.0), block, 4_000);
+        let ours: Vec<&WriteStamp> = stamps.iter().filter(|x| x.serial == 2).collect();
+        let kinds: Vec<StampKind> = ours.iter().map(|x| x.kind).collect();
+        assert_eq!(kinds, vec![StampKind::Applied, StampKind::GlideEnd], "block {block}: {ours:?}");
+        let (y, g) = (ours[0].at, ours[1].at);
+        assert_eq!(y, at_render - L, "block {block}");
+        assert_eq!(g, y + 959, "block {block}: the glide lands on its 960th sample");
+        assert!((f64::from(ours[0].glide_db) - 6.0).abs() < 1e-4, "block {block}: the glide starts at the old value: {}", ours[0].glide_db);
+        let mut written = s.clone();
+        written.track_mut(t).unwrap().automation.push(lane(AutoParam::Volume, &[(y, -6.0 + ours[0].glide_db), (g, -6.0)]));
+        let back = live(&written, range, block, &shared);
+        for (c, (p, q)) in played.iter().zip(&back).enumerate() {
+            for (i, (&a, &b)) in p.iter().zip(q).enumerate() {
+                let x = START + i as i64;
+                let bound = if (y..=g).contains(&x) { 0.043 * f64::from(still[c][i].abs()) + 1e-6 } else { 1e-6 };
+                assert!(f64::from((a - b).abs()) <= bound, "block {block}, channel {c}, {x}: live {a}, written {b}");
+            }
+        }
+    }
+}
+
+/// The hard step's edges: moves faster than the glide (each new move's report says where the glide
+/// stood, and only the last move's glide lands: no stale end), and a glide a loop wrap interrupts
+/// (End says where it stood, Start where it goes on, GlideEnd lands after the wrap). One GlideEnd
+/// per completed glide: the reports are bounded by the moves, not by the blocks.
+///
+/// Negative control: in `Glide::db`, report 0 (the End and Start lose where the glide stood).
+#[test]
+fn a_glide_interrupted_by_a_move_or_a_wrap_reports_where_it_stood() {
+    let (s, t) = scene(0);
+    let shared = Arc::new(AtomicUsize::new(0));
+    let (mut mix, mut compiler) = engine(&naming(&s, 1, t, &[AutoParam::Volume]), 32, &shared);
+    let mut rx = mix.write_stamps();
+    run_in(&mut mix, START, 2);
+    let mut out = vec![vec![0.0f32; 32]; 2];
+    let mut pos = START;
+    let mut play = |mix: &mut MixEngine, pos: &mut i64, n: i64| {
+        for _ in 0..n / 32 {
+            mix.render_active(*pos, 32, &mut out);
+            *pos += 32;
+        }
+    };
+    play(&mut mix, &mut pos, 2_016);
+    let y1 = pos;
+    republish(&mut mix, &mut compiler, &at_db(&s, 2, t, -6.0), &shared, 2);
+    play(&mut mix, &mut pos, 480);
+    let y2 = pos;
+    republish(&mut mix, &mut compiler, &at_db(&s, 3, t, -12.0), &shared, 3);
+    play(&mut mix, &mut pos, 480);
+    let wrap = pos;
+    pos = 50_000;
+    play(&mut mix, &mut pos, 2_048);
+    let got = drain(&mut rx);
+    let at =
+        |kind: StampKind, serial: u64| got.iter().filter(|x| x.kind == kind && x.serial == serial).map(|x| (x.at, x.glide_db)).collect::<Vec<_>>();
+    assert_eq!(at(StampKind::GlideEnd, 2), vec![], "the first move's glide never lands: no stale end");
+    let a2 = at(StampKind::Applied, 3);
+    assert_eq!(a2.len(), 1);
+    let (h, t3) = (1.0 + (10f64.powf(-0.3) - 1.0) * 480.0 / 960.0, 10f64.powf(-0.6));
+    assert_eq!(a2[0].0, y2);
+    assert!((f64::from(a2[0].1) - 20.0 * (h / t3).log10()).abs() < 1e-3, "the second move starts where the first glide stood: {a2:?}");
+    let end = at(StampKind::End, 3);
+    let start = at(StampKind::Start, 3);
+    assert_eq!(end.len(), 1);
+    assert_eq!(end[0].0, wrap - 1);
+    assert!(end[0].1 > 0.0 && end[0].1 < a2[0].1, "End says where the glide stood: {end:?}");
+    assert_eq!(start[0].0, 50_000);
+    assert_eq!(at(StampKind::GlideEnd, 3), vec![(50_000 + 959 - 480, 0.0)], "the glide lands after the wrap");
+    assert_eq!(got.iter().filter(|x| x.kind == StampKind::GlideEnd).count(), 1, "one report per completed glide");
+    let _ = y1;
 }

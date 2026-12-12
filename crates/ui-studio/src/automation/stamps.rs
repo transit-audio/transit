@@ -15,14 +15,23 @@
 //!   earlier there (the older ones were replaced before they rendered); with nothing pending it
 //!   marks how far the lane's hold ran (a held control writes the point). A report of another lane
 //!   never touches this lane's points.
-//! - **Holds.** A hold (a lane still since its last point) is closed at a real report: the sample
-//!   before the report of the lane's next move (the old value held through it), the lane's End
-//!   report where a loop wrap or a Locate reached its stage (the run then starts again at its Start
-//!   report), or its End report at Stop.
-//! - **Touch release.** A released Touch lane is named once more; its report there is the run's
-//!   last point. Only a released Touch lane's points can have never taken effect: when a later step
-//!   reports without its release report (dropped, or its snapshot replaced), they are not written
-//!   and its run ends.
+//! - **Glides and holds.** A move's fader glide (decision 7) is written as heard, both ends at real
+//!   reports: the move's report writes the value the glide starts from (after a hold, the old value:
+//!   the hold ends there) and the mix's GlideEnd report writes the new value where the glide landed.
+//!   A new move before it lands starts from where the glide stood (its report says) and no stale
+//!   end is written. A hold also closes at the lane's End report where a loop wrap or a Locate
+//!   reached its stage (the run then starts again at its Start report, as far as a running glide had
+//!   taken it), and at its End report at Stop. A move the stage applied at once (no glide) closes
+//!   the hold at the sample before its report.
+//! - **Lead-in crossing.** A lane whose first reports were lead-in begins its run at the mix's Start
+//!   report of its first read of played audio (render ordinal 0).
+//! - **Touch release.** A released Touch lane stays named until its own report of the release step
+//!   or a later one; that report writes the run's last point whatever the value (the hold ends
+//!   there). Touched again before it rendered, the release was never heard and the new touch goes
+//!   on.
+//! - **Trust.** After the ring dropped a report, no lane's remembered value is written (End, Start,
+//!   GlideEnd, a hold mark) until its next report of a step that moved it: a dropped report can
+//!   hide a value, and a stale one is never written.
 //! - **Dropped.** A report the mix's ring could not hold is never written; the first drop in a pass
 //!   puts "Some automation points could not be written" on the status line, once (limit L9).
 //! - **Tempo.** A report belongs to its snapshot's tempo map. If the document's map has changed
@@ -101,10 +110,21 @@ pub(crate) struct Stamps {
     in_force: HashMap<Key, f32>,
     /// Lanes a step found still since their last naming (a hold is running).
     still: HashSet<Key>,
-    /// Released Touch lanes named once more, by the step that names them last.
+    /// Released Touch lanes, by the step that released them: each stays named until its own report
+    /// of that step or a later one closes its run.
     release_after: HashMap<Key, u64>,
-    /// Released Touch lanes waiting for the next publication.
+    /// Released Touch lanes still named, and those released at this step.
+    releasing: HashMap<Key, StampLane>,
     closing: Vec<(Key, StampLane)>,
+    /// Lanes whose fader glide from a move is running: the move's step (its GlideEnd report writes
+    /// the new value where the glide landed).
+    gliding: HashMap<Key, u64>,
+    /// Lanes whose value in force is known from a report since the ring last dropped one (a dropped
+    /// report can hide a value: no point is written from a lane's remembered value until its next
+    /// report of a step that moved it).
+    trusted: HashSet<Key>,
+    /// The ring's dropped count when the reports were last taken.
+    dropped_seen: u64,
     /// The pass start, while a pass runs.
     start: Option<Samples>,
     /// The ring's dropped count when the pass began, and whether the pass said so.
@@ -196,6 +216,7 @@ pub(super) fn begin(app: &mut StudioApp) {
     }
     app.auto.stamps.start = Some(app.engine.transport.position.max(0));
     app.auto.stamps.dropped_at_start = dropped(app);
+    app.auto.stamps.dropped_seen = app.auto.stamps.dropped_at_start;
     app.auto.stamps.said = false;
     app.auto.stamps.stopped = false;
     app.auto.stamps.first = None;
@@ -235,7 +256,10 @@ pub(super) fn end(app: &mut StudioApp) {
     st.in_force.clear();
     st.still.clear();
     st.release_after.clear();
+    st.releasing.clear();
     st.closing.clear();
+    st.gliding.clear();
+    st.trusted.clear();
     st.waiting = None;
     st.start = None;
     st.first = None;
@@ -304,10 +328,12 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
     let pending = &st.pending;
     st.named.retain(|k, _| now.contains(k) || pending.iter().any(|p| &p.key == k));
     let closing = std::mem::take(&mut st.closing);
-    for (k, _) in &closing {
+    for (k, stamp) in &closing {
         st.release_after.insert(k.clone(), next);
+        st.releasing.insert(k.clone(), *stamp);
     }
-    let mut all: Vec<(Key, StampLane)> = st.named.iter().map(|(k, n)| (k.clone(), n.stamp)).chain(closing).collect();
+    let mut all: Vec<(Key, StampLane)> =
+        st.named.iter().map(|(k, n)| (k.clone(), n.stamp)).chain(st.releasing.iter().map(|(k, s)| (k.clone(), *s))).collect();
     all.sort_by(|a, b| a.0.cmp(&b.0));
     let mut names: Vec<(TrackId, Vec<AutoParam>)> = Vec::new();
     for (k, stamp) in all {
@@ -320,8 +346,7 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
             _ => names.push((k.0, vec![stamp.param()])),
         }
     }
-    let releasing = st.release_after.values().any(|r| *r == next);
-    if !changed && !releasing && names == st.published {
+    if !changed && closing.is_empty() && names == st.published {
         return;
     }
     st.serial = next;
@@ -335,6 +360,10 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
 pub(super) fn release(app: &mut StudioApp, key: &Key) -> bool {
     let st = &mut app.auto.stamps;
     st.still.remove(key);
+    // Released already, its release report still to come: its run waits for it.
+    if st.releasing.contains_key(key) || st.closing.iter().any(|(k, _)| k == key) {
+        return false;
+    }
     match st.named.remove(key) {
         Some(n) => {
             st.closing.push((key.clone(), n.stamp));
@@ -350,6 +379,13 @@ pub(super) fn receive(app: &mut StudioApp) {
     let mut inbox = std::mem::take(&mut app.auto.stamps.inbox);
     if let Some(p) = &app.player {
         p.take_write_stamps(&mut inbox);
+    }
+    // A report dropped since the last take may have carried any lane's value: none is trusted until
+    // its next report of a step that moved it (no stale value is ever written).
+    let seen = dropped(app);
+    if seen > app.auto.stamps.dropped_seen {
+        app.auto.stamps.dropped_seen = seen;
+        app.auto.stamps.trusted.clear();
     }
     for x in inbox.drain(..) {
         place(app, x);
@@ -370,43 +406,48 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
         }
         return;
     }
-    // A released Touch lane whose release report never came by a later step: its points never took
-    // effect (the mix reads the lane again after the release), and its run ends.
-    let lapsed: Vec<Key> = app.auto.stamps.release_after.iter().filter(|(_, r)| **r < x.serial).map(|(k, _)| k.clone()).collect();
-    for k in lapsed {
-        app.auto.stamps.pending.retain(|p| p.key != k);
-        end_run(app, &k);
-    }
     let Some((key, lane)) = app.auto.stamps.lanes.get(&(x.track, x.lane)).cloned() else { return };
+    if x.kind == StampKind::Applied {
+        applied(app, x, key, lane);
+        return;
+    }
+    // End, Start and GlideEnd write the value in force, as far as the glide had taken it.
+    let st = &app.auto.stamps;
+    let (Some(v), true) = (st.in_force.get(&key).copied(), st.trusted.contains(&key)) else { return };
+    let glide = if st.gliding.contains_key(&key) { x.glide_db } else { 0.0 };
+    if x.lead_in {
+        return;
+    }
+    let s = app.engine.session_arc();
+    let Some(t) = s.track(key.0) else { return };
+    let at = report_position(&x, None, &s, t);
     match x.kind {
-        StampKind::Applied => applied(app, x, key, lane),
         StampKind::End => {
-            let Some(v) = app.auto.stamps.in_force.get(&key).copied() else { return };
-            if x.lead_in {
-                return;
-            }
             if app.auto.last.contains_key(&key) {
                 // The run (and its hold) ends where the stage last read before the jump or the stop.
-                let s = app.engine.session_arc();
-                super::pass::write_point(app, &s, key.0, &lane, x.at, v, true);
+                super::pass::write_point(app, &s, key.0, &lane, at, v + glide, true);
             }
             forget_run(app, &key);
         }
         StampKind::Start => {
-            let Some(v) = app.auto.stamps.in_force.get(&key).copied() else { return };
-            if x.lead_in {
-                return;
-            }
+            // After a jump, or at the lane's first read of audio played since Play: a run begins.
             forget_run(app, &key);
-            let s = app.engine.session_arc();
-            super::pass::write_point(app, &s, key.0, &lane, x.at, v, true);
+            super::pass::write_point(app, &s, key.0, &lane, at, v + glide, true);
         }
-        StampKind::Stopped => {}
+        StampKind::GlideEnd => {
+            if app.auto.stamps.gliding.remove(&key).is_some() && app.auto.last.contains_key(&key) {
+                super::pass::write_point(app, &s, key.0, &lane, at, v, true);
+            }
+        }
+        StampKind::Applied | StampKind::Stopped => {}
     }
 }
 
 /// An Applied report of step `x.serial`: the lane's newest pending value from that step or earlier
-/// is written there; with nothing pending, the lane's hold is marked there.
+/// is written there; with nothing pending, the lane's hold is marked there. A move whose fader
+/// glide starts here writes the value the glide starts from (the old value after a hold) and leaves
+/// the new value to its GlideEnd report. The report that closes a Touch release writes its point
+/// whatever the value (the hold before it ends there).
 fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     let st = &mut app.auto.stamps;
     let (mine, rest): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut st.pending).into_iter().partition(|p| p.key == key && p.serial <= x.serial);
@@ -414,14 +455,30 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     // A hold before the first of the replaced steps still ends at this report.
     let after_hold = mine.iter().any(|p| p.after_hold);
     let newest = mine.into_iter().max_by_key(|p| p.serial);
+    let released = st.release_after.get(&key).copied().filter(|r| *r <= x.serial);
+    // Touched again after the release, both before this snapshot rendered: the release was never
+    // heard, and the new touch goes on.
+    let closes = released.is_some_and(|r| !newest.as_ref().is_some_and(|p| p.serial > r));
+    if released.is_some() && !closes {
+        st.release_after.remove(&key);
+        st.releasing.remove(&key);
+    }
+    let moved = newest.is_some();
     let (value, held, after_hold, tempo) = match newest {
         Some(p) => (p.value, p.held, after_hold, Some(p.tempo)),
-        None => match st.in_force.get(&key).copied() {
+        None => match st.in_force.get(&key).copied().filter(|_| st.trusted.contains(&key)) {
             Some(v) => (v, st.named.get(&key).is_some_and(|n| n.held), false, None),
             None => return,
         },
     };
     st.in_force.insert(key.clone(), value);
+    st.trusted.insert(key.clone());
+    let glides = moved && x.glide_db != 0.0;
+    if glides {
+        st.gliding.insert(key.clone(), x.serial);
+    } else if moved {
+        st.gliding.remove(&key);
+    }
     if x.lead_in {
         return;
     }
@@ -430,29 +487,53 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     if !lane.valid(t) {
         return;
     }
-    let mut at = x.at;
-    if let Some(m) = tempo.filter(|m| **m != s.tempo && t.ticks_timebase) {
-        at = transit_engine::retime::Conversion::new(&m, &s.tempo, s.sample_rate).at(at);
+    let at = report_position(&x, tempo.as_deref(), &s, t);
+    if glides {
+        // The glide starts here from where the stage stood: the hold (or the glide it interrupts)
+        // ends at this report, and the new value lands at the GlideEnd report.
+        super::pass::write_point(app, &s, key.0, &lane, at, value + x.glide_db, closes);
+    } else {
+        if moved
+            && after_hold
+            && let Some(last) = app.auto.last.get(&key).copied()
+            && app.auto.last_v.get(&key).is_some_and(|v| v.to_bits() != value.to_bits())
+            && at - 1 > last
+        {
+            // A move with no glide (the stage applied it at once): the old value held through the
+            // sample before it took effect.
+            app.auto.skipped.insert(key.clone(), at - 1);
+        }
+        if !moved && app.auto.stamps.gliding.contains_key(&key) && !closes {
+            // Named while its glide runs: the GlideEnd report writes where it lands.
+            return;
+        }
+        let glide = if app.auto.stamps.gliding.contains_key(&key) { x.glide_db } else { 0.0 };
+        // A lane's first report always writes its point (`write_point` writes a run's first point).
+        super::pass::write_point(app, &s, key.0, &lane, at, value + glide, held || closes);
     }
-    if after_hold
-        && let Some(last) = app.auto.last.get(&key).copied()
-        && app.auto.last_v.get(&key).is_some_and(|v| v.to_bits() != value.to_bits())
-        && at - 1 > last
-    {
-        // The old value held through the sample before the move took effect.
-        app.auto.skipped.insert(key.clone(), at - 1);
-    }
-    // A lane's first report always writes its point (`write_point` writes a run's first point).
-    super::pass::write_point(app, &s, key.0, &lane, at, value, held);
-    if app.auto.stamps.release_after.get(&key).is_some_and(|r| *r <= x.serial) {
-        app.auto.stamps.pending.retain(|p| p.key != key);
+    if closes {
         end_run(app, &key);
+    }
+}
+
+/// The one place a report's position becomes a position in the document's tempo map. On this base
+/// the report carries no map identity (`map` is 0): a point of a step is moved from that step's
+/// snapshot map (`snapshot`) by the retime a tempo edit applied, on a bar-timebase track.
+/// MERGE(784-t2): convert from the map `x.map` names (the map the mix rendered under), not from
+/// the step's snapshot map, for every report kind; then enable
+/// `a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at`.
+fn report_position(x: &WriteStamp, snapshot: Option<&TempoMap>, s: &Session, t: &Track) -> Samples {
+    match snapshot.filter(|m| **m != s.tempo && t.ticks_timebase) {
+        Some(m) => transit_engine::retime::Conversion::new(m, &s.tempo, s.sample_rate).at(x.at),
+        None => x.at,
     }
 }
 
 fn end_run(app: &mut StudioApp, key: &Key) {
     let st = &mut app.auto.stamps;
     st.release_after.remove(key);
+    st.releasing.remove(key);
+    st.gliding.remove(key);
     st.in_force.remove(key);
     st.still.remove(key);
     forget_run(app, key);

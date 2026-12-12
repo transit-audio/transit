@@ -76,15 +76,19 @@ pub enum StampKind {
     /// The lane's stage read `at` last before a jump reached it (a loop wrap or a Locate) or before
     /// the mix stopped: the value in force there held through `at`.
     End,
-    /// After a jump the lane's stage reads on from `at` with the value in force.
+    /// The lane's stage reads on from `at` with the value in force: after a jump, and at its first
+    /// read of audio played since Play (render ordinal 0) when its earlier reads were lead-in.
     Start,
+    /// The hand glide of the fader stage (decision 7) landed on its target at `at`: the stage holds
+    /// the new value from there.
+    GlideEnd,
     /// The mix stopped playing under the snapshot of step `serial` (`track`, `lane` and `at` carry
     /// nothing). Every report of the play is in the ring before it.
     Stopped,
 }
 
 /// One report of the lane `lane` of `track`, named by the snapshot of step `serial`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WriteStamp {
     pub serial: u64,
     pub track: TrackId,
@@ -92,15 +96,39 @@ pub struct WriteStamp {
     pub at: Samples,
     pub kind: StampKind,
     /// The read lies before the first sample played since Play (the backward extension of the
-    /// first piece, P.4): lead-in audio that never played.
+    /// first piece, P.4): lead-in audio that never played (`ordinal < 0`).
     pub lead_in: bool,
+    /// The render ordinal of the audio read at `at` (P.4's `k` less the stage's offset; 0 is the
+    /// first sample rendered since Play).
+    pub ordinal: i64,
+    /// Where the fader stage's hand glide stood at `at`, in dB from its target (0 when no glide
+    /// runs; for an Applied report that starts a glide, the value just before it: the glide's
+    /// start). Fader stage lanes only; 0 for Mute, a master and a VCA.
+    pub glide_db: f32,
+    /// The identity of the tempo map the mix rendered the report under. 0 on this base, which has
+    /// one map per snapshot and no identities. MERGE(784-t2): with ADR 0066 T2 the mix fills it with
+    /// `TempoMap::fingerprint` of the map in force at the block, and the interface converts the
+    /// position from that map (`stamps::report_position`).
+    pub map: u64,
 }
 
 impl WriteStamp {
+    /// A report of `kind` with no glide, `lead_in` from `ordinal`.
+    #[must_use]
+    pub fn new(kind: StampKind, serial: u64, track: TrackId, lane: StampLane, at: Samples, ordinal: i64) -> WriteStamp {
+        WriteStamp { serial, track, lane, at, kind, lead_in: ordinal < 0, ordinal, glide_db: 0.0, map: 0 }
+    }
+
     /// An [`StampKind::Applied`] report outside the lead-in.
     #[must_use]
     pub fn applied(serial: u64, track: TrackId, lane: StampLane, at: Samples) -> WriteStamp {
-        WriteStamp { serial, track, lane, at, kind: StampKind::Applied, lead_in: false }
+        WriteStamp::new(StampKind::Applied, serial, track, lane, at, 0)
+    }
+
+    /// The same report with the stage's glide at `at`.
+    #[must_use]
+    pub fn with_glide(self, glide_db: f32) -> WriteStamp {
+        WriteStamp { glide_db, ..self }
     }
 }
 
@@ -184,8 +212,7 @@ impl StampWriter {
                     self.push(x);
                 }
                 self.ends.clear();
-                let (serial, track) = (self.serial, TrackId(0));
-                self.push(WriteStamp { serial, track, lane: StampLane::Volume, at: 0, kind: StampKind::Stopped, lead_in: false });
+                self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, 0));
             }
             return;
         }
@@ -199,53 +226,120 @@ impl StampWriter {
             else {
                 continue;
             };
-            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), due);
+            let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
+            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), due, glide);
         }
-        // A master's level stage and a VCA's own lanes read at offset 0 (P.9).
+        // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
+        // reported (A2).
         for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
-            self.lanes(&at, t, 0, due);
+            self.lanes(&at, t, 0, due, Glide::NONE);
         }
     }
 
-    /// One track's named lanes over the block, its stage `delta` behind.
-    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, due: bool) {
+    /// One track's named lanes over the block, its stage `delta` behind, its fader stage's glide
+    /// `glide`. Reports go in sample order: at a jump End then Start; at the first sample the Applied
+    /// report of a due step; where the reads cross from lead-in to ordinal 0, Start; where the glide
+    /// lands, GlideEnd.
+    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, due: bool, glide: Glide) {
         use crate::read_pos::Reads;
         let reads = Reads::new(at.history, at.ordinal, at.pos, delta, false);
         let k = at.ordinal.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
-        let lead = |i: usize| k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX)) < 0;
+        let ord = |i: usize| k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         // The read just before the block, for a jump at its first sample.
         let before = Reads::new(at.history, at.ordinal, at.pos, delta.saturating_add(1), false).at(0);
+        // The first read of audio played since Play, when the block's reads reach it from the lead-in.
+        // (At the block's first sample only when there were lead-in reads before it: a stage behind
+        // latency.)
+        let cross = ((k < 0 && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > 0) || (k == 0 && delta > 0))
+            .then(|| usize::try_from(-k).unwrap_or(usize::MAX));
+        let land = glide.lands(at.frames);
         let serial = self.serial;
+        let push = |w: &mut Self, kind: StampKind, x: Samples, o: i64, g: f32| {
+            for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
+                let g = if lane == StampLane::Mute { 0.0 } else { g };
+                w.push(WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g));
+            }
+        };
         let mut i = 0;
         let mut prev = before;
-        let mut prev_lead = k.saturating_sub(1) < 0;
         loop {
             let (x, end) = reads.segment(i, at.frames);
             if x != prev.saturating_add(1) {
-                for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
-                    self.push(WriteStamp { serial, track: t.id, lane, at: prev, kind: StampKind::End, lead_in: prev_lead });
-                    self.push(WriteStamp { serial, track: t.id, lane, at: x, kind: StampKind::Start, lead_in: lead(i) });
-                }
+                // At the block's first sample the glide's place before it is the previous block's.
+                let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
+                push(self, StampKind::End, prev, ord(i).saturating_sub(1), g);
+                push(self, StampKind::Start, x, ord(i), glide.db(i));
             }
             if i == 0 && due {
-                for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
-                    self.push(WriteStamp { serial, track: t.id, lane, at: x, kind: StampKind::Applied, lead_in: lead(0) });
-                }
+                push(self, StampKind::Applied, x, ord(0), glide.start_db());
+            }
+            // The crossing and the landing inside this segment, in sample order.
+            let mut inside = [
+                cross.filter(|c| (i..end).contains(c)).map(|c| (c, StampKind::Start)),
+                land.filter(|l| (i..end).contains(l)).map(|l| (l, StampKind::GlideEnd)),
+            ];
+            inside.sort_by_key(|e| e.map(|(c, _)| c));
+            for (c, kind) in inside.into_iter().flatten() {
+                push(self, kind, reads.at(c), ord(c), if kind == StampKind::GlideEnd { 0.0 } else { glide.db(c) });
             }
             if end >= at.frames {
                 break;
             }
             prev = reads.at(end - 1);
-            prev_lead = lead(end - 1);
             i = end;
         }
-        let last = reads.at(at.frames - 1);
+        let li = at.frames - 1;
+        let last = reads.at(li);
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
             if self.ends.len() < self.ends.capacity() {
-                self.ends.push(WriteStamp { serial, track: t.id, lane, at: last, kind: StampKind::End, lead_in: lead(at.frames - 1) });
+                let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
+                self.ends.push(WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g));
             }
         }
     }
+}
+
+/// A fader stage's hand glide over the block just rendered: its run and its target (the target at
+/// the block's last sample, which the glide is measured against).
+#[derive(Clone, Copy)]
+struct Glide {
+    run: crate::hand::RampRun,
+    target: f64,
+}
+
+impl Glide {
+    const NONE: Glide = Glide { run: crate::hand::RampRun::NONE, target: 0.0 };
+
+    /// Where the glide stands at sample `i`, in dB from its target (0 when none runs).
+    fn db(self, i: usize) -> f32 {
+        if self.run.ramp.idle() {
+            return 0.0;
+        }
+        ratio_db(self.run.at(i, self.target), self.target)
+    }
+
+    /// Where the glide stood at the sample before the block.
+    fn before_db(self) -> f32 {
+        ratio_db(self.run.before(self.target), self.target)
+    }
+
+    /// For an Applied report: where a glide starting in this block starts (the value before its
+    /// first sample), else where it stands at the first sample.
+    fn start_db(self) -> f32 {
+        if self.run.ramp.starts() { self.before_db() } else { self.db(0) }
+    }
+
+    /// The sample of the block where the glide lands on its target, if it lands inside it.
+    fn lands(self, frames: usize) -> Option<usize> {
+        let r = self.run.ramp.running_for();
+        (!self.run.ramp.idle() && r >= 1 && r <= frames).then(|| r - 1)
+    }
+}
+
+/// `h` against `t` in dB; 0 when either is not a positive gain (a fader at -inf steps, it does not
+/// glide in dB).
+fn ratio_db(h: f64, t: f64) -> f32 {
+    if h > 0.0 && t > 0.0 { (20.0 * (h / t).log10()) as f32 } else { 0.0 }
 }
 
 /// What a report reads of the block just rendered.

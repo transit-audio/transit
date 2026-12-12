@@ -66,7 +66,7 @@ fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
 /// A report of `kind` for `a`'s Volume under the published step.
 fn report_kind(t: &mut T, a: TrackId, kind: StampKind, at: i64, lead_in: bool) {
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp { serial, track: a, lane: StampLane::Volume, at, kind, lead_in });
+    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, if lead_in { -1 } else { 0 }));
     t.held(1);
 }
 
@@ -195,13 +195,35 @@ fn a_pass_keeps_the_lanes_automation_before_its_first_stamped_point() {
             "begun at {begun}: the curve begins at the first stamp: {pts:?}"
         );
     }
-    // A still Write lane: its hold begins at its first report, nothing at the pass start.
+    // A still Write lane behind latency (review 3, C4): its only Applied report is a lead-in read,
+    // so its hold begins at the mix's Start report of its first read of played audio and runs to
+    // the End report at Stop, replacing the old ride there; nothing before it changes.
     let mut t = T::new();
-    let a = stamped_pass(&mut t, 10_000);
-    let start = t.app.auto.stamps.pass_start().unwrap();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    t.click(mid(t.row(a).mode_chip));
+    t.menu("Write");
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
+    set_point(&mut t, a, 90_000, -2.0);
+    set_point(&mut t, a, 100_000, -10.0);
+    set_point(&mut t, a, 200_000, -4.0);
+    t.app.run("transport.locate", json!({"at": 96_000})).unwrap();
+    t.frames(2);
+    t.key("Space");
     t.frames(10);
-    report_named(&mut t, start + 1_000);
-    assert_eq!(t.points(a, &AutoParam::Volume), vec![(start + 1_000, 0.0)], "the hold begins at the first report");
+    report_kind(&mut t, a, StampKind::Applied, 93_952, true);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(90_000, -2.0), (100_000, -10.0), (200_000, -4.0)], "the lead-in writes nothing");
+    report_kind(&mut t, a, StampKind::Start, 96_000, false);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.held(1);
+    report_kind(&mut t, a, StampKind::End, 284_927, false);
+    t.held(STOP_WAIT_FRAMES as usize + 1);
+    assert_eq!(
+        t.points(a, &AutoParam::Volume),
+        vec![(90_000, -2.0), (96_000, -6.0), (284_927, -6.0)],
+        "the hold from the first read of played audio to Stop; the point before it as it was"
+    );
 }
 
 /// Review of A1 (C3's lesson): a lane's run breaks only where the mix reports that its reads jumped.
@@ -432,12 +454,12 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     assert!(t.app.auto.stamps.is_waiting(), "the pass waits for the mix");
     report(&mut t, a, s, 20_000);
     report_kind(&mut t, a, StampKind::End, 40_000, false);
-    t.app.auto.stamps.deliver(WriteStamp { serial: 0, track: a, lane: StampLane::Volume, at: 0, kind: StampKind::Stopped, lead_in: false });
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, 0, a, StampLane::Volume, 0, 0));
     t.held(1);
     // Stopped under step 0: not a step of this pass.
     assert!(t.app.auto.stamps.is_waiting(), "a Stopped report of another pass ends nothing");
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp { serial, track: a, lane: StampLane::Volume, at: 0, kind: StampKind::Stopped, lead_in: false });
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, serial, a, StampLane::Volume, 0, 0));
     t.held(1);
     assert!(!t.app.auto.stamps.is_waiting(), "this pass's Stopped report ends the wait");
     assert_eq!(
@@ -459,7 +481,7 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     assert!(!t.app.auto.stamps.is_waiting(), "the bound ends the wait");
     // Play again at once: the earlier pass's Stopped report arrives late, during the new pass.
     t.key("Space");
-    t.app.auto.stamps.deliver(WriteStamp { serial: old, track: a, lane: StampLane::Volume, at: 0, kind: StampKind::Stopped, lead_in: false });
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, old, a, StampLane::Volume, 0, 0));
     t.held(1);
     move_to(&mut t, a, -3.0);
     t.app.run("transport.stop", json!({})).unwrap();
@@ -484,48 +506,272 @@ fn a_hold_across_a_wrap_closes_at_the_mix_s_end_report() {
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(2_000, 0.0), (10_000, 0.0), (47_999, 0.0)], "the old point under the hold is replaced");
 }
 
-/// Review of A1, Touch release: a released Touch lane is named once more at its release, and only a
-/// released lane's points can have never taken effect. Here its release step is replaced before it
-/// renders and a later step (naming only the other track) reports: the released lane's points are
-/// not written and its run ends, so a touch again shortly after starts a new run and leaves the
-/// automation between the touches alone.
-///
-/// Negative control: in `stamps::place`, skip the lapsed-release rule (the old run continues and the
-/// new touch clears back to it).
-#[test]
-fn a_touch_released_with_a_superseded_step_ends_its_run() {
-    let mut t = T::new();
+/// Touch in this module's tests: lane `a` in Touch over old points, `b` in Write; a drag of `a`'s
+/// header volume by `dx` in `steps` steps, released at its end.
+fn touch_scene(t: &mut T, old: &[(i64, f32)]) -> (TrackId, TrackId) {
     t.app.auto.stamps.seam = true;
     t.app.ui.thin_after_write = false;
     let a = t.with_lane();
     t.app.set_automation_mode(a, AutomationMode::Touch).unwrap();
     let b = t.track("audio", "Bass");
     t.app.set_automation_mode(b, AutomationMode::Write).unwrap();
-    const X0: i64 = 200_000;
-    set_point(&mut t, a, X0 + 1_000, -20.0);
+    for (at, v) in old {
+        set_point(t, a, *at, *v);
+    }
     t.frames(3);
     t.key("Space");
+    (a, b)
+}
+
+/// Review 3, C5: the ordinary Touch gesture. Grab, move to a value, hold still over old points,
+/// let go: the hold is written up to the release report (the run's last point, whatever the value),
+/// so the old points under the hold are replaced, and nothing after the release changes.
+///
+/// Negative control: in `stamps::applied`, write the closing report with the step's `held` (false
+/// for a still lane: no point, the hold forgotten).
+#[test]
+fn a_touch_held_still_then_released_writes_its_hold_to_the_release() {
+    let mut t = T::new();
+    let (a, _) = touch_scene(&mut t, &[(150_000, -20.0), (250_000, -8.0), (400_000, -1.0)]);
     let drag = |t: &mut T, dx: f32| {
         let (x, y) = mid(t.row(a).volume);
         t.input("ui.drag", json!({"x": x, "y": y, "to_x": x + dx, "to_y": y, "steps": 10}));
         t.frames(15);
     };
     drag(&mut t, 40.0);
-    let first = t.app.auto.stamps.pending_for(a);
-    assert!(first.len() >= 2, "the touch named its moves: {first:?}");
-    report(&mut t, a, first[0], X0);
-    assert!(t.points(a, &AutoParam::Volume).iter().any(|p| p.0 == X0), "the touch's first point");
-    let released = t.app.engine.session().track(a).unwrap().mixer.writing.is_empty();
-    assert!(released, "after its release step the lane is no longer named");
-    // A later step reports, naming only B: A's release step never rendered.
-    let sb = move_to(&mut t, b, -3.0);
-    t.app.auto.stamps.deliver(WriteStamp::applied(sb, b, StampLane::Volume, X0 + 500));
+    // The moves' reports: the last pending step at 100,500, then the release step at 340,000.
+    let moved = *t.app.auto.stamps.pending_for(a).last().expect("the touch named its moves");
+    report(&mut t, a, moved, 100_500);
+    let v = t.points(a, &AutoParam::Volume).iter().find(|p| p.0 == 100_500).expect("the move").1;
+    assert!(t.app.engine.session().write_serial > moved, "the release step is published");
+    report_named(&mut t, 340_000);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(pts.contains(&(340_000, v)), "the release report is the run's last point: {pts:?}");
+    assert!(!pts.iter().any(|p| p.0 == 150_000 || p.0 == 250_000), "the old points under the hold are replaced: {pts:?}");
+    assert!(pts.contains(&(400_000, -1.0)), "after the release the lane is as it was: {pts:?}");
+}
+
+/// C5 across a loop wrap: a Touch hold that a wrap interrupts is closed at the End report, starts
+/// again at the Start report, and ends at the release report.
+///
+/// Negative control: as above.
+#[test]
+fn a_touch_hold_across_a_wrap_is_written_to_the_release() {
+    let mut t = T::new();
+    let (a, _) = touch_scene(&mut t, &[(5_000, -12.0), (30_000, -20.0)]);
+    let (x, y) = mid(t.row(a).volume);
+    t.input("ui.drag", json!({"x": x, "y": y, "to_x": x + 40.0, "to_y": y, "steps": 10}));
+    t.frames(15);
+    let moved = *t.app.auto.stamps.pending_for(a).last().expect("moves");
+    report(&mut t, a, moved, 20_000);
+    let v = t.points(a, &AutoParam::Volume).iter().find(|p| p.0 == 20_000).expect("the move").1;
+    report_kind(&mut t, a, StampKind::End, 47_999, false);
+    report_kind(&mut t, a, StampKind::Start, 0, false);
+    // The second lap's hold ends at the release, before it reaches the first lap's points.
+    report_named(&mut t, 10_000);
+    let pts = t.points(a, &AutoParam::Volume);
+    for p in [(0, v), (10_000, v), (20_000, v), (47_999, v)] {
+        assert!(pts.contains(&p), "{p:?} in {pts:?}");
+    }
+    assert!(!pts.iter().any(|p| p.0 == 5_000 || p.0 == 30_000), "the old points under the holds are replaced: {pts:?}");
+}
+
+/// C5 in Latch: a latched lane still after the release keeps being written; its hold closes at the
+/// End report at Stop.
+///
+/// Negative control: in `stamps::place`, ignore End.
+#[test]
+fn a_latch_hold_is_written_to_stop() {
+    let mut t = T::new();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    t.app.set_automation_mode(a, AutomationMode::Latch).unwrap();
+    set_point(&mut t, a, 150_000, -20.0);
+    t.frames(3);
+    t.key("Space");
+    let (x, y) = mid(t.row(a).volume);
+    t.input("ui.drag", json!({"x": x, "y": y, "to_x": x + 40.0, "to_y": y, "steps": 10}));
+    t.frames(15);
+    let moved = *t.app.auto.stamps.pending_for(a).last().expect("moves");
+    report(&mut t, a, moved, 100_000);
+    let v = t.points(a, &AutoParam::Volume).iter().find(|p| p.0 == 100_000).expect("the move").1;
+    t.frames(20);
+    t.app.run("transport.stop", json!({})).unwrap();
     t.held(1);
+    report_kind(&mut t, a, StampKind::End, 200_000, false);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(pts.contains(&(200_000, v)) && !pts.iter().any(|p| p.0 == 150_000), "the hold to Stop: {pts:?}");
+    t.held(STOP_WAIT_FRAMES as usize + 1);
+}
+
+/// Review 3, N1: the last move's step and the release step are both replaced before they render;
+/// the released lane stays named, so the next snapshot's report writes the last move there as the
+/// run's last point (nothing of the ride is dropped).
+///
+/// Negative control: in `stamps::step`, name a released lane only once (the old rule).
+#[test]
+fn a_release_whose_steps_coalesce_still_writes_the_rides_end() {
+    let mut t = T::new();
+    let (a, b) = touch_scene(&mut t, &[]);
+    let (x, y) = mid(t.row(a).volume);
+    t.input("ui.drag", json!({"x": x, "y": y, "to_x": x + 40.0, "to_y": y, "steps": 10}));
+    t.frames(15);
+    // Another lane moves: its snapshot is the first to render.
+    move_to(&mut t, b, -3.0);
+    assert!(t.app.engine.session().track(a).unwrap().mixer.writing.contains(&AutoParam::Volume), "the released lane is still named");
+    report_named(&mut t, 200_000);
+    assert!(t.points(a, &AutoParam::Volume).iter().any(|p| p.0 == 200_000), "the ride's end: {:?}", t.points(a, &AutoParam::Volume));
     assert!(t.app.auto.stamps.pending_for(a).is_empty());
+}
+
+/// Review 3, N2: touched again before the release report arrives: the new touch's points are kept
+/// and written at their reports, and its run goes on.
+///
+/// Negative control: in `stamps::applied`, drop every pending point of the lane at a closing
+/// report (the old `retain`).
+#[test]
+fn a_retouch_before_the_release_report_keeps_the_new_touchs_points() {
+    let mut t = T::new();
+    let (a, _) = touch_scene(&mut t, &[]);
+    let drag = |t: &mut T, dx: f32| {
+        let (x, y) = mid(t.row(a).volume);
+        t.input("ui.drag", json!({"x": x, "y": y, "to_x": x + dx, "to_y": y, "steps": 10}));
+        t.frames(15);
+    };
+    drag(&mut t, 40.0);
+    let release = t.app.engine.session().write_serial;
     drag(&mut t, -40.0);
     let second = t.app.auto.stamps.pending_for(a);
-    assert!(!second.is_empty(), "the second touch named its moves");
-    report(&mut t, a, second[0], X0 + 2_000);
+    let newest = *second.last().expect("the new touch's moves");
+    assert!(newest > release);
+    // The release step's report comes first, then the new touch's.
+    t.app.auto.stamps.deliver(WriteStamp::applied(release, a, StampLane::Volume, 100_000));
+    t.held(1);
+    assert!(t.app.auto.stamps.pending_for(a).contains(&newest), "the new touch's points are kept");
+    report(&mut t, a, newest, 110_000);
+    assert!(t.points(a, &AutoParam::Volume).iter().any(|p| p.0 == 110_000), "{:?}", t.points(a, &AutoParam::Volume));
+}
+
+/// Review 3, C4's milder form: a latent Write lane still from Play and moved later: its hold runs
+/// from its first read of played audio (the mix's Start report) to the move, replacing the old
+/// points there; before that read nothing changes.
+///
+/// Negative control: in `stamps::place`, ignore Start.
+#[test]
+fn a_latent_still_lane_moved_later_holds_from_its_first_read_of_played_audio() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 96_000);
+    set_point(&mut t, a, 90_000, -2.0);
+    set_point(&mut t, a, 120_000, -10.0);
+    t.frames(10);
+    report_kind(&mut t, a, StampKind::Applied, 93_952, true);
+    report_kind(&mut t, a, StampKind::Start, 96_000, false);
+    t.frames(10);
+    let s = move_to(&mut t, a, -6.0);
+    report(&mut t, a, s, 150_000);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(90_000, -2.0), (96_000, 0.0), (149_999, 0.0), (150_000, -6.0)]);
+}
+
+/// Review 3, the hard step at the interface: a move's glide is written as heard, both ends at the
+/// mix's reports: the move's report writes where the glide starts (after a hold, the old value: the
+/// hold ends there), GlideEnd writes the new value where it landed. A move before the glide lands
+/// starts from where it stood and no stale end is written; a wrap inside a glide writes where it
+/// stood at End and Start, and it lands after the wrap.
+///
+/// Negative control: in `stamps::place`, ignore GlideEnd.
+#[test]
+fn a_moves_glide_is_written_from_where_it_started_to_where_it_landed() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 0);
+    report_named(&mut t, 10_000);
+    t.frames(10);
+    let glide = |t: &mut T, kind: StampKind, serial: u64, at: i64, db: f32| {
+        t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, 0).with_glide(db));
+        t.held(1);
+    };
+    let s1 = move_to(&mut t, a, -6.0);
+    glide(&mut t, StampKind::Applied, s1, 60_000, 6.0);
+    glide(&mut t, StampKind::GlideEnd, s1, 60_959, 0.0);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(10_000, 0.0), (60_000, 0.0), (60_959, -6.0)], "a hold, then the glide");
+    let s2 = move_to(&mut t, a, -12.0);
+    glide(&mut t, StampKind::Applied, s2, 70_000, 6.0);
+    let s3 = move_to(&mut t, a, -18.0);
+    glide(&mut t, StampKind::Applied, s3, 70_480, 3.0);
+    glide(&mut t, StampKind::GlideEnd, s3, 71_439, 0.0);
     let pts = t.points(a, &AutoParam::Volume);
-    assert!(pts.contains(&(X0 + 1_000, -20.0)), "the automation between the touches is left alone: {pts:?}");
+    assert!(!pts.iter().any(|p| p.1 == -12.0), "the first glide never landed: no point at its target: {pts:?}");
+    for p in [(70_000, -6.0), (70_480, -15.0), (71_439, -18.0)] {
+        assert!(pts.contains(&p), "{p:?} in {pts:?}");
+    }
+    let s4 = move_to(&mut t, a, -6.0);
+    glide(&mut t, StampKind::Applied, s4, 80_000, -12.0);
+    glide(&mut t, StampKind::End, s4, 80_479, -6.0);
+    glide(&mut t, StampKind::Start, s4, 2_000, -6.0);
+    glide(&mut t, StampKind::GlideEnd, s4, 2_479, 0.0);
+    let pts = t.points(a, &AutoParam::Volume);
+    for p in [(80_479, -12.0), (2_000, -12.0), (2_479, -6.0)] {
+        assert!(pts.contains(&p), "{p:?} in {pts:?}");
+    }
+}
+
+/// Review 3, N4: after the ring dropped a report, no lane's remembered value is written (the dropped
+/// report may have carried a newer one): an End at Stop writes nothing for the lane, and the status
+/// line says points could not be written; the lane's next report of a step that moved it is trusted
+/// again.
+///
+/// Negative control: in `stamps::receive`, keep the trusted lanes when the dropped count moves.
+#[test]
+fn after_a_dropped_report_no_remembered_value_is_written() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 0);
+    let s1 = move_to(&mut t, a, -6.0);
+    report(&mut t, a, s1, 10_000);
+    set_point(&mut t, a, 30_000, -20.0);
+    // A later step's report is dropped: the lane's value there is unknown.
+    move_to(&mut t, a, -9.0);
+    t.app.auto.stamps.seam_dropped = 1;
+    report_kind(&mut t, a, StampKind::End, 40_000, false);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(10_000, -6.0), (30_000, -20.0)], "no stale value at the End");
+    assert_eq!(t.app.status.message().map(|m| m.text.as_str()), Some(DROPPED_NOTE));
+    let s3 = move_to(&mut t, a, -12.0);
+    report(&mut t, a, s3, 50_000);
+    assert!(t.points(a, &AutoParam::Volume).contains(&(50_000, -12.0)), "trusted again at its next moved step");
+}
+
+/// MERGE(784-t2): MUST BE ENABLED when the tempo fix of `feat/784-t2-limits` is underneath (each
+/// report then carries the identity of the map the mix rendered it under, `WriteStamp::map`, and
+/// `stamps::report_position` converts from that map). Not compiled on this base (`cfg(any())`),
+/// because the base has no map identities to deliver.
+///
+/// A ride across a tempo edit during play: points reported before the edit (under 120 BPM), between
+/// the edit and the re-anchor (still rendered under 120 BPM), and after it (under 60 BPM) are each
+/// written within one block of the beat they were heard at.
+#[cfg(any())]
+#[test]
+fn a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at() {
+    const BLOCK: i64 = 256;
+    let mut t = T::new();
+    let old = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
+    let new = transit_time::TempoMap::new(60.0, 4, 4).unwrap();
+    t.app.engine.session_mut().tempo = old.clone();
+    let a = stamped_pass(&mut t, 0);
+    t.app.engine.session_mut().track_mut(a).unwrap().ticks_timebase = true;
+    let beat = |m: &transit_time::TempoMap, at: i64| m.beat_at(at);
+    let mut heard = Vec::new();
+    for (db, at, map) in [(-1.0, 24_000, &old), (-2.0, 43_200, &old), (-3.0, 96_000, &new), (-4.0, 120_000, &new)] {
+        let s = move_to(&mut t, a, db);
+        if map == &new {
+            t.app.engine.session_mut().tempo = new.clone();
+        }
+        t.app.auto.stamps.deliver(WriteStamp { map: map.fingerprint(), ..WriteStamp::applied(s, a, StampLane::Volume, at) });
+        t.held(1);
+        heard.push((db, beat(map, at)));
+    }
+    let pts = t.points(a, &AutoParam::Volume);
+    for (db, b) in heard {
+        let p = pts.iter().find(|p| p.1 == db).expect("written");
+        let block_beats = beat(&new, BLOCK);
+        assert!((beat(&new, p.0) - b).abs() <= block_beats, "{db} dB heard at beat {b}, written at {}", beat(&new, p.0));
+    }
 }

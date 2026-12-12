@@ -544,6 +544,7 @@ fn render_level(
     // The hand state keeps the stage's last read position (P.10: G4's detection compares there).
     let last = reads.at(li);
     strip.ramps.fader.rendered(snapshot, frames, last, t, exact, touch);
+    strip.ramps.fader_last = run;
     strip.touch.rendered(frames);
 }
 
