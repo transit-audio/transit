@@ -139,7 +139,7 @@ impl Shared {
             let before = self.position_seq.load(Ordering::Acquire);
             let pair = (self.position.load(Ordering::Relaxed), self.position_map.load(Ordering::Relaxed));
             std::sync::atomic::fence(Ordering::Acquire);
-            if before % 2 == 0 && self.position_seq.load(Ordering::Relaxed) == before {
+            if before.is_multiple_of(2) && self.position_seq.load(Ordering::Relaxed) == before {
                 return pair;
             }
             std::hint::spin_loop();
