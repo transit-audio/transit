@@ -185,9 +185,11 @@ fn the_cc_lane_shows_and_edits_only_points_after_the_left_edge() {
     t.frames(3);
     let points: Vec<usize> = t.app.keys.layout.cc.points.iter().map(|(i, _)| *i).collect();
     assert_eq!(points, vec![1], "the hidden point is not drawn; the visible one carries its sequence index");
-    // Drag the visible point to tick 960 at value 40.
+    // Drag the visible point to tick 960 at value 40: a diagonal, so Ctrl at the press frees both
+    // axes (each past its dead zone, `cc::AXIS_LOCK`).
     let (from, to) = (lane_at(&t, 480, 90), lane_at(&t, 960, 40));
-    t.drag(from, to, json!({}));
+    let lock = 2.0; // the lane's `cc::AXIS_LOCK`
+    t.drag(from, (to.0 + lock, to.1 + lock), json!({"cmd": true}));
     let c = ctrls_of(&t, clip);
     assert_eq!(c[0], cc1(-10, 5), "the hidden point is unchanged");
     assert_eq!((c.len(), c[1].tick), (2, 960), "the visible point moved: {c:?} {}", t.app.status);
