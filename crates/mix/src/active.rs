@@ -76,6 +76,10 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
     std::mem::swap(&mut new.ramps, &mut old.ramps);
     new.gr = old.gr;
     new.latency = old.latency;
+    // The strip's own latency terms go on with it (ADR 0072 definition 4 (c)); a slot's go with
+    // its instance, a hardware insert's and an External Instrument's are rebuilt with the plan.
+    new.frozen_term = old.frozen_term;
+    new.midi_term = old.midi_term;
     new.failures = old.failures;
     for (a, b) in [(&mut old.tap, &mut new.tap), (&mut old.tap_pre, &mut new.tap_pre)] {
         if b.is_placeholder() {
