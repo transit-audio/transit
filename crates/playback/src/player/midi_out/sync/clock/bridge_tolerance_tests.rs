@@ -86,3 +86,77 @@ fn a_late_worker_sweep_faults_a_bridge_clock_exactly_where_it_faults_an_ordinary
         }
     }
 }
+
+/// How many pulses ahead of transit's own count a bridge's clock `j` goes: `j` against transit's
+/// fractional count at its deadline, the crossings at the times `c` (crossing i is count i).
+fn early(b: &Bridge, c: &[f64], j: i64) -> f64 {
+    let t = b.deadline(j);
+    let i = c.iter().rposition(|&x| x <= t).unwrap_or(0);
+    let next = c.get(i + 1).copied().unwrap_or(b.to.max(c[i] + 1e-9));
+    j as f64 - (i as f64 + (t - c[i]) / (next - c[i]))
+}
+
+/// Limit (a)'s earliness bound and where it holds (review r2 of the limits, N1). A bridge spaces its
+/// clocks evenly over the span it stands for. With its crossings a pulse apart (one tempo, or a
+/// slowdown) clock `j` of `n` comes less than `j / n` of a pulse early: under one pulse for any `n`.
+/// A tempo that rises inside one bridged span breaks that premise: one crossing at 120 BPM then
+/// three `r` times faster (four clocks, the count kept: one clock per crossing) come up to 0.875
+/// pulse early at 1.5x, exactly 1 at 2x, 1.125 at 2.5x and 1.5 at 4x (the reviewer's probe,
+/// reproduced on the product's `Bridge::deadline`). Base: holds (pins the measure). Control: the
+/// spacing taken over `count - 1` (fails the values).
+#[test]
+fn a_bridge_is_under_a_pulse_early_at_one_tempo_and_up_to_one_and_a_half_across_a_fourfold_rise() {
+    let bridge = |c: &[f64]| Bridge {
+        count: c.len() as i64,
+        sent: 0,
+        from: c[0],
+        to: c[c.len() - 1] + 1.0,
+        period: P,
+        first_period: P,
+        last_period: P,
+        read_ns: 0,
+    };
+    let worst = |c: &[f64]| {
+        let b = bridge(c);
+        assert_eq!(b.count as usize, c.len(), "one clock per crossing: the count is kept");
+        (0..b.count).map(|j| early(&b, c, j)).fold(f64::MIN, f64::max)
+    };
+    for n in [2usize, 3, 8, 50] {
+        let c: Vec<f64> = (0..n).map(|i| i as f64 * P).collect();
+        let w = worst(&c);
+        assert!(w < 1.0 && w <= (n - 1) as f64 / n as f64 + 1e-6, "one tempo, {n} clocks: {w} pulses early");
+    }
+    for (r, want) in [(1.5f64, 0.875), (2.0, 1.0), (2.5, 1.125), (4.0, 1.5)] {
+        let c = [0.0, P, P + P / r, P + 2.0 * P / r];
+        let w = worst(&c);
+        eprintln!("limit (a): a {r}x rise inside one bridged span: {w:.4} pulses early at worst");
+        assert!((w - want).abs() < 1e-3, "a {r}x rise: {w} pulses early, measured {want}");
+    }
+}
+
+/// D11 through `Run::bridge_into` across a real tempo change (review r2 of the limits, N3): a run at
+/// 60 BPM whose map turns to 120 BPM at crossing 2 is dropped at the run limit by a record after
+/// its crossing 4. Its bridge stands for crossings 0 to 4: five clocks; its tolerance is the local
+/// period of the crossing each stands for at the ends (41.67 ms at crossing 0, 20.83 ms at crossing
+/// 4), not the spacing period the clamps keep. Base: holds. Control: `first_period` and
+/// `last_period` taken as the spacing period (the end assertions fail).
+#[test]
+fn a_bridge_made_across_a_tempo_change_carries_its_crossings_periods() {
+    let mut map = TempoMap::new(60.0, 4, 4).unwrap();
+    map.set_tempo(80, 120.0).unwrap();
+    let map = Arc::new(map);
+    let dropped = Run::new(record(0, AppliedKind::Basis, 0, true, 48_000), Arc::clone(&map), 0, false);
+    // Crossings 0 and 1 at 60 BPM (2 000 frames apart), 2 at frame 52 000, then 1 000 apart.
+    let incoming = Run::new(record(1, AppliedKind::Basis, 6_003, true, 54_003), Arc::clone(&map), 5, true);
+    let b = dropped.bridge_into(&incoming, 0, H0).expect("a bridge");
+    let p60 = 60e9 / (60.0 * 24.0);
+    assert_eq!(b.count, 5, "crossings 0 to 4");
+    assert!((b.first_period - p60).abs() < 1.0 && (b.last_period - P).abs() < 1.0, "ends: {} and {}", b.first_period, b.last_period);
+    assert!((b.tolerance(0) - p60).abs() < 1.0 && (b.tolerance(4) - P).abs() < 1.0, "clock 0 and clock 4 take their crossings' periods");
+    eprintln!(
+        "a bridge across 60 to 120 BPM: spacing period {:.3} ms, tolerances {:.3} to {:.3} ms",
+        b.period / 1e6,
+        b.first_period / 1e6,
+        b.last_period / 1e6
+    );
+}
