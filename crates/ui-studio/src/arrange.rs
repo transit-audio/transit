@@ -297,6 +297,8 @@ pub struct Layout {
     /// is hovered or dragged (#516).
     pub header_edge: R4,
     pub header_edge_line: Option<R4>,
+    /// The moving playhead's x while playing, as drawn: the heard position (ADR 0072 section 3).
+    pub playhead: Option<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -1157,9 +1159,12 @@ fn overlays(app: &StudioApp, ui: &Ui, s: &Session, map: Map, ruler: Rect, tl: Re
     lp.line_segment([pos2(cx, ruler.min.y), pos2(cx, tl.max.y)], Stroke::new(1.0, TOKENS.cursor.gamma_multiply(0.8)));
     let tri = vec![pos2(cx - 5.0, ruler.max.y - 8.0), pos2(cx + 5.0, ruler.max.y - 8.0), pos2(cx, ruler.max.y - 1.0)];
     lp.add(egui::Shape::convex_polygon(tri, TOKENS.cursor, Stroke::NONE));
+    // The playhead is drawn at the heard position: what Main plays now (ADR 0072 section 3).
+    layout.playhead = None;
     if app.is_playing() {
-        let px = map.x(app.engine.transport.position);
+        let px = map.x(app.heard_position());
         lp.line_segment([pos2(px, ruler.min.y), pos2(px, tl.max.y)], Stroke::new(1.5, TOKENS.accent));
+        layout.playhead = Some(px);
     }
 }
 
@@ -1246,14 +1251,15 @@ fn scroll_and_zoom(app: &mut StudioApp, ui: &Ui, map: Map, full: Rect, tl: Rect,
     let _ = map;
 }
 
-/// While playing, page the view so the playhead stays on screen.
+/// While playing, page the view so the drawn (heard) playhead stays on screen (ADR 0072 section 3).
 fn follow_playhead(app: &mut StudioApp, map: Map, tl: Rect) {
     if !app.is_playing() || app.arrange.gesture.is_some() {
         return;
     }
-    let x = map.x(app.engine.transport.position);
+    let at = app.heard_position();
+    let x = map.x(at);
     if x > tl.max.x - 8.0 || x < tl.min.x {
-        let to = app.engine.transport.position - (f64::from(tl.width()) * map.spp * 0.05) as Samples;
+        let to = at - (f64::from(tl.width()) * map.spp * 0.05) as Samples;
         let to = crate::at_or_after_start(app.engine.session(), to);
         let _ = app.execute_ui("view.scroll", &json!({"to": to}));
     }

@@ -238,6 +238,8 @@ pub struct StudioApp {
     player_requests: host::PlayerRequests,
     /// What the host keeps across admissions: the reset generation and its barriers (ADR 0062).
     pub(crate) admission: host::Admission,
+    /// The heard position as the host last read it (ADR 0072 rules 2.12 to 2.14).
+    pub(crate) heard: host::heard::HeardView,
     /// The typed transport lifecycle (ADR 0062): the phase, the tracked requests, held and
     /// deferred work, `faulted`. The one authority for what the transport is doing.
     pub(crate) lifecycle: host::HostLifecycle,
@@ -485,6 +487,7 @@ impl StudioApp {
             player,
             player_requests: host::PlayerRequests::default(),
             admission: host::Admission::default(),
+            heard: host::heard::HeardView::default(),
             lifecycle: host::HostLifecycle::default(),
             host_now: std::time::Duration::ZERO,
             mono_epoch: std::time::Instant::now(),
@@ -792,6 +795,10 @@ impl StudioApp {
             "recent_menu": self.recent_menu,
             "theme": if theme::current() == egui::Theme::Light { "light" } else { "dark" },
         });
+        // ADR 0072 rule 2.12: the heard position beside the render position, and whether the host
+        // shows it as approximate.
+        v["heard_position"] = json!(self.engine.transport.heard);
+        v["heard_approximate"] = json!(self.heard.shown.map(|h| h.approximate));
         v["bounce_in_place"] = json!(self.bounce_place.layout);
         // Added apart from the literal: it is at the macro's recursion limit.
         v["midi_learn"] = midi_learn::inspect(self);
