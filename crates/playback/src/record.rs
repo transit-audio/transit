@@ -120,10 +120,19 @@ struct Shared {
     /// without the header and the cleanup a finished take gets ([`Recorder::kill_writer_for_test`]).
     #[cfg(feature = "test-hooks")]
     killed: std::sync::atomic::AtomicBool,
+    /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
+    /// 3.13); no take creates, clears or ends it.
+    history: history::InputHistory,
 }
 
 impl Shared {
+    /// Without an input history (it holds nothing and the callback copies nothing into it).
+    #[cfg(test)]
     fn new(ring: CaptureRing) -> Shared {
+        Shared::with_history(ring, history::InputHistory::with_frames(0, 0, 0))
+    }
+
+    fn with_history(ring: CaptureRing, history: history::InputHistory) -> Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
         Shared {
             capture_state: AtomicU64::new(0),
@@ -138,6 +147,7 @@ impl Shared {
             failed,
             #[cfg(feature = "test-hooks")]
             killed: std::sync::atomic::AtomicBool::new(false),
+            history,
         }
     }
 
@@ -318,6 +328,11 @@ fn capture_callbacks(
                 }
                 let feed = |at: usize, frames: &[f32]| {
                     mon.push(frames);
+                    // The input's history first, so a take that sees a block in the capture FIFO
+                    // finds it committed in the history too (the handoff, ADR 0073 rule 3.13).
+                    if let Some(frame) = first_frame.checked_add(at as u64) {
+                        sh.history.write(frame, frames);
+                    }
                     if capture.is_some()
                         && let Some(frame) = first_frame.checked_add(at as u64)
                     {
@@ -353,6 +368,7 @@ fn capture_callbacks(
         // no such block joins it. One atomic; `finish` still joins the writer as usual.
         if matches!(e, ab::StreamError::ResetRequested | ab::StreamError::Stalled) {
             errors.stop_capture();
+            errors.history.cut();
         }
         let _ = errors.fault.compare_exchange(0, fault, Ordering::Relaxed, Ordering::Relaxed);
     };
@@ -485,7 +501,9 @@ impl Recorder {
         };
         let channels = tap.as_ref().map_or(device_channels, crate::system_audio::Tap::channels);
         let ring = CaptureRing::new((format.rate as usize).saturating_mul(channels * RING_SECONDS).min(1 << 25));
-        let shared = Arc::new(Shared::new(ring));
+        // A new history for every open: a reopen, a new rate or a new channel count never reads
+        // the last open's frames.
+        let shared = Arc::new(Shared::with_history(ring, history::InputHistory::new(format.rate, channels)));
         let monitor = InputRing::with_pairing(channels, format.rate, backend.capture_precedes_render(endpoint));
         if tap.is_some() {
             monitor.set_system_channel(device_channels);
@@ -520,6 +538,12 @@ impl Recorder {
             writer: None,
             seen,
         })
+    }
+
+    /// This input's history (ADR 0073 rule 3.13): the last four seconds of every channel, kept
+    /// whenever the input runs, across takes; bound to this open.
+    pub fn input_history(&self) -> &history::InputHistory {
+        &self.shared.history
     }
 
     /// The first live input channel of the System Audio pair, when this input carries one (it is
@@ -1014,6 +1038,8 @@ impl TakeWriter {
 mod loss;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod history_capture_tests;
 
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
