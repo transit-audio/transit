@@ -1,35 +1,41 @@
 //! `placement_matches_the_baseline` (ADR 0073 section 7): the proof every preparatory step S1 to
-//! S5 owes, that the step changes nothing a musician can observe about where takes land. A fixed
-//! set of passes is recorded through the scripted native ASIO driver (`asio_rig`), the input a
-//! step per 256-frame block whose every sample is an exact 256th, for the three placement
-//! references with a plan delay `A` of 2,400 samples (five 10 ms lookahead compressors): an audio
-//! take, a MIDI take, a cycle pass with laps, a punch in on the fly, a pass with automation written
-//! on the armed track, crash recovery killed at several points of a pass, and (through the engine,
-//! which is where a punch range is placed until Autopunch lands) an Autopunch audio and MIDI pass.
+//! S5 owes, that the step changes nothing a musician can observe about where takes land. Passes
+//! are recorded through the scripted native ASIO driver (`asio_rig`): the input a step per
+//! 256-frame block whose every sample is an exact 256th, a plan delay `A` of 2,400 samples (five
+//! 10 ms lookahead compressors, threshold 0 dB so they delay and never change a sample), for the
+//! three placement references. Every pass goes through the host: an audio take, a MIDI take, a
+//! cycle pass with laps, a punch in on the fly, a pass with automation written on the armed track,
+//! an Autopunch pass (the host's plan given a punch range while it records, as Autopunch does), a
+//! count-in with a pickup, and crash recovery killed before the latch and at three points after
+//! it; the audio and MIDI passes also on a validated device clock.
 //!
 //! Each fixture prints one text snapshot: every clip of every track (playlist, start, length,
-//! source offset) with its take file's samples as exact runs (so a take file must be the base's
-//! sample for sample, not only its clip), every MIDI note and controller, every automation point,
-//! the status line, and the write-order trace of the pass (from frame to frame: the recovery plan
-//! written, the takes and journal it names, the journal's lines, the take files present). Nothing
-//! in it depends on wall-clock time or the machine: frames are counted, journal and take file
-//! names are not printed (a journal's name carries the time), and every number is an integer.
+//! source offset) with its take file byte for byte (length and FNV-1a of the whole file) and
+//! both channels' samples as exact runs; every MIDI note and controller in stored order (the
+//! events sit off the 25-sample tick grid and two controllers share a tick, so a move of one
+//! sample or a reorder shows); every automation point; the monitored output of both channels,
+//! from the first block to the last; the status line; and the write-order trace (block by block:
+//! the recovery plans and what they name, the journal's lines, the take files present). Nothing
+//! depends on wall-clock time or the machine: frames are counted, the journal and autosave
+//! writers are flushed every block, a crash stops the take writer through a join
+//! (`Recorder::kill_writer_for_test`), names carrying times are not printed, and every number is
+//! an integer or an exact sample.
 //!
-//! **How a step uses it.** The snapshots of the base the steps build on are committed under
-//! `placement_baseline/` next to this file; a step's head must print the same. Run
-//! `cargo test -p transit-ui-studio placement_baseline`; a difference fails with both texts. To
-//! record a baseline, run the same with `TRANSIT_PLACEMENT_BASELINE=write` on a `git archive` copy
-//! of the base (this file and the folder copied in, built in a fresh target): the file uses
-//! commands, frames and engine calls that the base has, so it builds there unchanged. A step that
-//! intends a change (S5's press lead) records its new snapshot the same way and says which lines
-//! changed and why. A step adds fixtures by adding a `Fixture` row.
+//! **How a step uses it.** The base's snapshots are committed under `placement_baseline/`; a
+//! step's head must print the same: `cargo test -p transit-ui-studio --lib -- placement_baseline`.
+//! A difference fails, printing each differing fixture's first differing line and both texts. To
+//! record a base, run the same with `TRANSIT_PLACEMENT_BASELINE=write` on the base with this file
+//! and the take writer's test hook applied (they build there unchanged), in a target that never
+//! built the head; write mode writes and then FAILS, so no run that writes is ever green. A chain
+//! guards a step that intends no change with `git diff --exit-code <base> --
+//! crates/ui-studio/src/audio_devices/placement_baseline/`. A step that intends a change (S5's
+//! press lead) records its new snapshots the same way and lists every changed line with its reason.
 //!
-//! What this does not cover, and where it is covered: the audio callback's allocation and work
-//! (`crates/playback/tests/publication_contract.rs`, unchanged by S1, run by the gate); a zero-shift
-//! journal and plan read by a reader without the new fields
-//! (`transit_engine::take_placement::tests`, and the base's own run of these fixtures: it reads
-//! the plans and journals the head writes in the crash fixtures only if the gate runner points it
-//! at them, see the result note).
+//! Not covered here, and where: the audio callback's allocation and work
+//! (`crates/playback/tests/publication_contract.rs`); the order of writes within one block (a
+//! recording fake of the writes is step S2's, the first step that adds a write); readers that
+//! predate the new fields (`transit_engine::take_placement::tests`, `tests_placement_recovery`,
+//! `transit_model`'s `placement_setting`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -58,31 +64,48 @@ enum Pass {
     Cycle,
     PunchOnTheFly,
     Automation,
-    /// Killed `n` duplex blocks after the Record, then recovered from the autosave folder.
+    Autopunch,
+    CountIn,
+    /// Killed `n` duplex blocks after the Record (0: before the latch), then recovered.
     Crash(u32),
 }
 
-const REFERENCES: [Reference; 3] = [Reference::Heard, Reference::Monitored, Reference::Sent];
-const PASSES: [Pass; 8] =
-    [Pass::Audio, Pass::Midi, Pass::Cycle, Pass::PunchOnTheFly, Pass::Automation, Pass::Crash(3), Pass::Crash(12), Pass::Crash(25)];
+/// The device clock the driver's stamps give: none (the latch falls back to the duplex ordinal and
+/// the take is approximate) or a validated one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clock {
+    Degraded,
+    Validated,
+}
 
-/// One driver cycle per frame, as a duplex ASIO driver calls back: the capture block (every
-/// sample `signal(block)`), then the render block, then the frame.
-fn run_duplex(t: &mut T, driver: &ab::fake::FakeBackend, n: usize, block: &mut u32) {
-    for _ in 0..n {
-        let value = signal(*block);
-        *block += 1;
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                let data = [value; 512];
-                let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
-                assert!(driver.pump_capture(256, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
-                let mut out = [0.0f32; 512];
-                driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
-            });
-        });
-        t.frames(1);
+/// Every fixture: (reference, pass, clock).
+fn fixtures() -> Vec<(Reference, Pass, Clock)> {
+    let mut out = Vec::new();
+    for r in [Reference::Heard, Reference::Monitored, Reference::Sent] {
+        for p in [
+            Pass::Audio,
+            Pass::Midi,
+            Pass::Cycle,
+            Pass::PunchOnTheFly,
+            Pass::Automation,
+            Pass::Autopunch,
+            Pass::Crash(0),
+            Pass::Crash(3),
+            Pass::Crash(12),
+            Pass::Crash(25),
+        ] {
+            out.push((r, p, Clock::Degraded));
+        }
+        out.push((r, Pass::Audio, Clock::Validated));
+        out.push((r, Pass::Midi, Clock::Validated));
     }
+    out.push((Reference::Heard, Pass::CountIn, Clock::Degraded));
+    out
+}
+
+fn name(r: Reference, p: Pass, c: Clock) -> String {
+    let clock = if c == Clock::Validated { "-validated" } else { "" };
+    format!("{r:?}-{p:?}{clock}").to_lowercase().replace(['(', ')'], "")
 }
 
 /// A step per block, `(block % 255 + 1) / 256`: exact in every sample format a take is written in.
@@ -90,7 +113,33 @@ fn signal(block: u32) -> f32 {
     f32::from(u8::try_from(block % 255).unwrap_or(0) + 1) / 256.0
 }
 
-/// The plan delay's inserts: five compressors with 10 ms of lookahead, 480 samples each at 48 kHz.
+/// The host time of the first block's callbacks on a validated clock.
+const T0: u64 = 1_000_000_000;
+
+/// 256 frames at 48 kHz, in nanoseconds, truncated per block (under 1 ns of jitter).
+fn block_ns(block: u32) -> i64 {
+    i64::from(block) * 256 * 1_000_000_000 / 48_000
+}
+
+/// A validated stamp, as a driver reporting its own clock gives it: the output presented 2 ms
+/// after its callback, the input captured 1 ms before.
+fn stamp(clock: Clock, block: u32, output: bool) -> ab::Stamp {
+    if clock == Clock::Degraded {
+        return ab::Stamp::INVALID;
+    }
+    let callback = block_ns(block);
+    let frame = if output { callback + 2_000_000 } else { callback - 1_000_000 };
+    ab::Stamp {
+        host_callback_ns: T0 + u64::try_from(callback).unwrap_or(0),
+        backend_callback_ns: callback,
+        backend_frame_ns: frame,
+        quality: ab::Quality::BackendEstimate,
+        offset_uncertainty_ns: None,
+    }
+}
+
+/// The plan delay's inserts: five compressors with 10 ms of lookahead, 480 samples each at 48 kHz,
+/// threshold 0 dB, so the path is delayed and no sample changes.
 fn latent_inserts(t: &mut T, track: TrackId) {
     let s = t.app.engine.session_mut();
     s.edit.delay_compensation = true;
@@ -98,35 +147,52 @@ fn latent_inserts(t: &mut T, track: TrackId) {
     for slot in 0..5 {
         let mut ins = transit_model::Insert::new("compressor");
         ins.params.insert("lookahead".into(), 10.0);
+        ins.params.insert("threshold".into(), 0.0);
         m.inserts[slot] = Some(ins);
     }
 }
 
-fn new_track(t: &mut T, kind: &str, name: &str) -> TrackId {
-    TrackId(t.app.run("track.new", json!({"kind": kind, "name": name})).unwrap()["tracks"][0].as_u64().unwrap())
+fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
+    let mut p = json!({"kind": kind, "name": name});
+    if let Some(f) = format {
+        p["format"] = json!(f);
+    }
+    TrackId(t.app.run("track.new", p).unwrap()["tracks"][0].as_u64().unwrap())
 }
 
-/// The session of a reference: a "Bed" audio track, the armed "Take" audio track (and for MIDI
-/// passes the armed "Keys"), configured as the reference resolves.
+/// The session of a reference: a "Bed" audio track, the armed stereo "Take" audio track (and for
+/// MIDI passes the armed "Keys", muted so its instrument adds nothing to the output), configured
+/// as the reference resolves.
 struct Rig {
     t: T,
     driver: ab::fake::FakeBackend,
     dir: transit_test_support::TestDir,
+    clock: Clock,
     take: TrackId,
     keys: Option<TrackId>,
     block: u32,
     trace: Vec<String>,
+    /// The monitored output, both channels, every block.
+    out: [Vec<f32>; 2],
+    /// A validated clock's stepped host time, installed for the clocks this thread starts.
+    host: Option<(transit_playback::device_clock::stepped::HostClock, transit_playback::device_clock::stepped::Installed)>,
 }
 
-fn rig(reference: Reference, midi: bool, tag: &str) -> Rig {
+fn rig(reference: Reference, midi: bool, clock: Clock, tag: &str) -> Rig {
+    // Installed before the devices open, so their clocks read the stepped host time.
+    let host = (clock == Clock::Validated).then(|| {
+        let c = transit_playback::device_clock::stepped::HostClock::new(T0);
+        let installed = transit_playback::device_clock::stepped::install(&c);
+        (c, installed)
+    });
     let driver = scarlett_driver();
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
     let dir = transit_test_support::TestDir::new(&format!("placement-baseline-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     t.app.autosave_dir = Some(dir.join("Autosave"));
-    let bed = new_track(&mut t, "audio", "Bed");
-    let take = new_track(&mut t, "audio", "Take");
+    let bed = new_track(&mut t, "audio", "Bed", None);
+    let take = new_track(&mut t, "audio", "Take", Some("stereo"));
     match reference {
         Reference::Heard => {
             latent_inserts(&mut t, bed);
@@ -138,28 +204,91 @@ fn rig(reference: Reference, midi: bool, tag: &str) -> Rig {
         }
         Reference::Sent => {
             latent_inserts(&mut t, bed);
-            let synth = new_track(&mut t, "instrument", "Synth");
+            let synth = new_track(&mut t, "instrument", "Synth", None);
             t.app
                 .run(
                     "instrument.external",
                     json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1", "manual_ms": 5.0}),
                 )
                 .unwrap();
+            t.app.run("mix.mute", json!({"tracks": [synth.0], "value": true})).unwrap();
             t.app.run("track.input", json!({"tracks": [take.0], "input": "In 1"})).unwrap();
         }
     }
-    let keys = midi.then(|| new_track(&mut t, if reference == Reference::Monitored { "instrument" } else { "midi" }, "Keys"));
+    let keys = midi.then(|| new_track(&mut t, if reference == Reference::Monitored { "instrument" } else { "midi" }, "Keys", None));
+    if let Some(k) = keys {
+        t.app.run("mix.mute", json!({"tracks": [k.0], "value": true})).unwrap();
+    }
     let armed: Vec<u64> = std::iter::once(take.0).chain(keys.map(|k| k.0)).collect();
     t.app.run("mix.record_arm", json!({"tracks": armed, "value": true})).unwrap();
-    Rig { t, driver, dir, take, keys, block: 0, trace: Vec::new() }
+    Rig { t, driver, dir, clock, take, keys, block: 0, trace: Vec::new(), out: [Vec::new(), Vec::new()], host }
 }
 
 impl Rig {
-    /// `n` duplex blocks, the write-order trace read after each.
+    /// `n` duplex blocks, as a duplex ASIO driver calls back (capture, then render, then the
+    /// frame), the output kept and the write-order trace read after each.
     fn run(&mut self, n: usize) {
         for _ in 0..n {
-            run_duplex(&mut self.t, &self.driver, 1, &mut self.block);
+            let (value, block, clock) = (signal(self.block), self.block, self.clock);
+            if let Some((host, _)) = &self.host {
+                host.set(T0 + u64::try_from(block_ns(block)).unwrap_or(0) + 1_000_000);
+            }
+            let driver = &self.driver;
+            let out = std::thread::scope(|s| {
+                s.spawn(|| {
+                    // A validated clock on the output side too: the callback (this thread) presents
+                    // output frame `f` at `T0 + 2 ms + f / 48 kHz`, as the output stamps say.
+                    if clock == Clock::Validated {
+                        transit_playback::Player::present_device_free_by_frame(Some(T0 + 2_000_000));
+                    }
+                    let data = [value; 512];
+                    let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+                    let source = &mut ab::fake::SliceSource { data: &data, channels: 2 };
+                    assert!(driver.pump_capture(256, stamp(clock, block, false), format, source));
+                    let mut out = [0.0f32; 512];
+                    driver.pump_render(256, stamp(clock, block, true), &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+                    out
+                })
+                .join()
+                .unwrap()
+            });
+            for frame in out.as_chunks::<2>().0 {
+                self.out[0].push(frame[0]);
+                self.out[1].push(frame[1]);
+            }
+            self.block += 1;
+            self.wait_for_the_clocks();
+            self.t.frames(1);
             self.observe();
+        }
+    }
+
+    /// On a validated clock: waits until the output's and the input's maintained clocks have a map
+    /// that observed the block just pumped (their workers are threads; the stepped host time
+    /// stands still meanwhile, so the wait decides only when, never what), as the device-clock
+    /// tests do. A stall bound only ends a hung wait.
+    fn wait_for_the_clocks(&mut self) {
+        // A fit needs 100 ms of blocks (19 at 256 frames) before any map exists.
+        if self.host.is_none() || self.block < 24 {
+            return;
+        }
+        let frames = u64::from(self.block) * 256;
+        let observed =
+            |r: Option<transit_playback::device_clock::ClockReport>| r.and_then(|r| r.map).is_some_and(|m| *m.frame_range().end() >= frames + 4_800);
+        // timing: a stall bound on real clock-worker threads; success requires the named state.
+        let deadline = transit_rt::testing::stall::deadline();
+        loop {
+            let out = observed(self.t.app.player.as_ref().and_then(transit_playback::Player::clock_report));
+            let inp = self.t.app.recorder.as_mut().is_none_or(|r| observed(r.clock_report()));
+            if out && inp {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                let out = self.t.app.player.as_ref().and_then(transit_playback::Player::clock_report);
+                let inp = self.t.app.recorder.as_mut().map(|r| r.clock_report());
+                panic!("the validated clocks never observed block {}: output {out:?}, input {inp:?}", self.block);
+            }
+            std::thread::yield_now();
         }
     }
 
@@ -169,34 +298,54 @@ impl Rig {
     }
 
     /// What the pass has written so far, recorded when it changes: the recovery plans and what
-    /// they name, the journals' lines, the take files present.
+    /// they name, the journals' lines, the take files present. Both writers flush here, so what is
+    /// on disk after a block never depends on the time a frame took (the journal otherwise flushes
+    /// every 250 ms of wall-clock time).
     fn observe(&mut self) {
-        // Both writers flush here, so what is on disk after a block never depends on the time a
-        // frame took (the journal otherwise flushes every 250 ms of wall-clock time).
         if let Some(j) = self.t.app.midi_journal.as_mut() {
             let _ = j.flush();
         }
         if let Some(a) = self.t.app.autosaver.as_ref() {
             let _ = a.flush();
         }
-        let line = format!("block {}: {}", self.block, written(&self.dir.join("Autosave")));
-        if self.trace.last().map(|l| l.split_once(": ").map(|(_, w)| w.to_string())) != Some(line.split_once(": ").map(|(_, w)| w.to_string())) {
-            self.trace.push(line);
+        let now = written(&self.dir.join("Autosave"));
+        let last = self.trace.iter().rev().find_map(|l| l.split_once(": w ").map(|(_, w)| w.to_string()));
+        if last.as_deref() != Some(now.as_str()) {
+            self.trace.push(format!("block {}: w {now}", self.block));
         }
     }
 
-    /// Notes on the Keys track, `(offset since the latch, pitch, on)`.
-    fn play(&mut self, notes: &[(u64, u8, bool)]) {
+    /// The MIDI events of every MIDI fixture on the Keys track, offsets since the latch, off the
+    /// 25-sample tick grid: a note at 112 (tick 4.48) and one at 113 (4.52), so a move of one
+    /// sample either way changes a tick; two controllers at one tick (1,013 and 1,014 are both
+    /// tick 41), so a reorder shows; a note left held to the end.
+    fn play(&mut self) {
         let Some(keys) = self.keys else { return };
         let latch = self.t.app.player.as_ref().unwrap().midi_recording_latch().expect("the MIDI pass latched").output_frame;
-        for &(offset, key, on) in notes {
-            let message = if on {
-                transit_mix::Message::NoteOn { key, velocity: 100, id: transit_mix::NoteId::NONE }
-            } else {
-                transit_mix::Message::NoteOff { key, velocity: 0, id: transit_mix::NoteId::NONE }
-            };
+        use transit_mix::{Message, NoteId};
+        let on = |key| Message::NoteOn { key, velocity: 100, id: NoteId::NONE };
+        let off = |key| Message::NoteOff { key, velocity: 0, id: NoteId::NONE };
+        let events = [
+            (112, on(60)),
+            (113, on(62)),
+            (1_013, Message::Control { cc: 1, value: 40 }),
+            (1_014, Message::Control { cc: 1, value: 41 }),
+            (2_012, off(60)),
+            (2_637, off(62)),
+            (3_013, on(64)),
+        ];
+        for (offset, message) in events {
             let ev = transit_playback::midi_capture::CapturedEvent { frame: latch + offset, track: keys, channel: 0, message, approximate: false };
             self.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
+        }
+        self.trace.push(format!("block {}: notes played", self.block));
+    }
+
+    /// Plays the MIDI once the pass has latched.
+    fn play_once_latched(&mut self, played: &mut bool) {
+        if !*played && self.keys.is_some() && self.t.app.player.as_ref().and_then(|p| p.midi_recording_latch()).is_some() {
+            self.play();
+            *played = true;
         }
     }
 }
@@ -231,13 +380,11 @@ fn written(root: &Path) -> String {
     format!("{} journals {journals:?} wavs {wavs}", plans.join(" "))
 }
 
-/// The samples of channel 1 of `path` as runs of (value in 256ths, frames); a sample that is not
-/// an exact 256th is printed as its bits, so a changed sample is never rounded onto a step.
-fn runs(path: &Path) -> String {
-    let Ok(bytes) = std::fs::read(path) else { return "unreadable".into() };
-    let Ok((_, buffer)) = transit_audio_io::decode(&bytes, Some("wav")) else { return "undecodable".into() };
+/// Samples as runs of (value in 256ths, count); a sample that is not an exact 256th is printed as
+/// its bits, so a changed sample is never rounded onto a step.
+fn sample_runs(samples: &[f32]) -> String {
     let mut out: Vec<(String, usize)> = Vec::new();
-    for sample in buffer.channels.first().map(Vec::as_slice).unwrap_or_default() {
+    for sample in samples {
         let scaled = sample * 256.0;
         let v = if scaled.to_bits() == scaled.trunc().to_bits() { format!("{}", scaled as i32) } else { format!("bits{:08x}", sample.to_bits()) };
         match out.last_mut() {
@@ -248,12 +395,34 @@ fn runs(path: &Path) -> String {
     out.iter().map(|(v, n)| format!("{v}x{n}")).collect::<Vec<_>>().join(" ")
 }
 
-/// Every track's clips (with their files' samples), MIDI and automation, in session order.
-/// `killed`: the session recovered after a kill, whose take files hold what the take writer had
-/// written by then. That writer polls its input every 10 ms of wall-clock time, so how far a file
-/// reached at the kill is the machine's, not the pass's: such a clip prints its start, offset, its
-/// file's first step and whether it covers exactly what the file holds, never its length.
-fn session_text(s: &transit_model::Session, folder: &Path, killed: bool) -> String {
+/// The monitored output as runs; past 1,500 runs (non-exact samples, as a click's are) the count
+/// of runs and FNV-1a of every sample's bits instead.
+fn output_runs(samples: &[f32]) -> String {
+    let runs = sample_runs(samples);
+    let n = runs.split(' ').count();
+    if n <= 1_500 {
+        return runs;
+    }
+    let bits: Vec<u8> = samples.iter().flat_map(|s| s.to_bits().to_le_bytes()).collect();
+    format!("{n} runs fnv {:016x}", fnv(&bits))
+}
+
+/// FNV-1a over `bytes`.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// A take file byte for byte (length and hash of every byte, header included) and each channel's
+/// samples as runs.
+fn file_text(path: &Path) -> String {
+    let Ok(bytes) = std::fs::read(path) else { return "unreadable".into() };
+    let Ok((_, buffer)) = transit_audio_io::decode(&bytes, Some("wav")) else { return "undecodable".into() };
+    let channels: Vec<String> = buffer.channels.iter().enumerate().map(|(c, s)| format!("ch{} {}", c + 1, sample_runs(s))).collect();
+    format!("bytes {} fnv {:016x} {}", bytes.len(), fnv(&bytes), channels.join(" | "))
+}
+
+/// Every track's clips (with their files), MIDI and automation, in session order.
+fn session_text(s: &transit_model::Session, folder: &Path) -> String {
     let mut out = String::new();
     for tr in &s.tracks {
         out.push_str(&format!("track {} {:?} active playlist {}\n", tr.name, tr.kind, tr.active_playlist));
@@ -265,18 +434,7 @@ fn session_text(s: &transit_model::Session, folder: &Path, killed: bool) -> Stri
                     transit_model::ClipContent::Audio { source, offset, .. } => {
                         let path = s.source(*source).map(|x| PathBuf::from(&x.path)).unwrap_or_default();
                         let path = if path.is_absolute() { path } else { folder.join(path) };
-                        let text = runs(&path);
-                        if killed {
-                            let first = text.split(' ').next().unwrap_or_default().split('x').next().unwrap_or_default().to_string();
-                            let held: i64 = text.split(' ').filter_map(|r| r.rsplit('x').next()?.parse::<i64>().ok()).sum();
-                            let covers = c.length + offset == held;
-                            out.push_str(&format!(
-                                "  p{p} audio at {} off {} name {}: first {first} covers the file {covers}\n",
-                                c.start, offset, c.name
-                            ));
-                        } else {
-                            out.push_str(&format!("  p{p} audio at {} len {} off {} name {}: {text}\n", c.start, c.length, offset, c.name));
-                        }
+                        out.push_str(&format!("  p{p} audio at {} len {} off {} name {}: {}\n", c.start, c.length, offset, c.name, file_text(&path)));
                     }
                     transit_model::ClipContent::Midi { sequence: seq } => {
                         out.push_str(&format!("  p{p} midi at {} len {} name {}\n", c.start, c.length, c.name));
@@ -304,14 +462,18 @@ fn session_text(s: &transit_model::Session, folder: &Path, killed: bool) -> Stri
 }
 
 /// Records one fixture and prints its snapshot.
-fn record(reference: Reference, pass: Pass) -> String {
-    let midi = matches!(pass, Pass::Midi | Pass::Crash(_));
-    let tag = format!("{reference:?}-{pass:?}").to_lowercase().replace(['(', ')'], "");
-    let mut r = rig(reference, midi, &tag);
-    r.run(10);
+fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
+    let midi = matches!(pass, Pass::Midi | Pass::Crash(_) | Pass::Autopunch | Pass::CountIn);
+    let mut r = rig(reference, midi, clock, &name(reference, pass, clock));
+    r.run(if clock == Clock::Validated { 30 } else { 10 });
     match pass {
         Pass::Cycle => r.cmd("transport.loop", json!({"start": 0, "end": 7_680, "enabled": true})),
         Pass::Automation => r.cmd("mix.automation_mode", json!({"tracks": [r.take.0], "mode": "write"})),
+        Pass::CountIn => {
+            r.t.app.ui.count_in = true;
+            r.t.app.ui.count_in_bars = 1;
+            r.trace.push(format!("block {}: count-in 1 bar", r.block));
+        }
         _ => {}
     }
     if pass == Pass::PunchOnTheFly {
@@ -319,107 +481,106 @@ fn record(reference: Reference, pass: Pass) -> String {
         r.run(10);
     }
     r.cmd("transport.record", json!({}));
+    let mut played = false;
+    // A count-in's pickup: played during the count-in, 1,000 samples before its end.
+    if pass == Pass::CountIn {
+        r.run(371);
+        if let Some(keys) = r.keys {
+            let frame = r.t.app.player.as_ref().unwrap().midi_recording_latch().map(|p| p.output_frame);
+            r.trace.push(format!("block {}: pickup, latched {}", r.block, frame.is_some()));
+            let now = u64::from(r.block) * 256;
+            use transit_mix::{Message, NoteId};
+            for (at, message) in [
+                (now + 13, Message::NoteOn { key: 59, velocity: 90, id: NoteId::NONE }),
+                (now + 1_513, Message::NoteOff { key: 59, velocity: 0, id: NoteId::NONE }),
+            ] {
+                let ev = transit_playback::midi_capture::CapturedEvent { frame: at, track: keys, channel: 0, message, approximate: false };
+                r.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
+            }
+        }
+    }
     let recording = match pass {
         Pass::Cycle => 70,
         Pass::Crash(n) => usize::try_from(n).unwrap(),
         _ => 25,
     };
-    let mut played = false;
     for k in 0..recording {
         r.run(1);
-        // Played once the MIDI pass has latched, so the offsets are since its latch.
-        if !played && r.keys.is_some() && r.t.app.player.as_ref().and_then(|p| p.midi_recording_latch()).is_some() {
-            r.play(&[(100, 60, true), (2_000, 60, false), (3_000, 64, true)]);
-            r.trace.push(format!("block {}: notes played", r.block));
-            played = true;
-        }
+        r.play_once_latched(&mut played);
         if pass == Pass::Automation {
             let v = -30.0 + k as f32 * 0.5;
             r.t.app.set_value_merged(crate::fine::Target::Fader(r.take), v, None).unwrap();
         }
+        if pass == Pass::Autopunch && k == 4 {
+            // The range Autopunch latches with the pass (ADR 0069): the host's own plan carries it.
+            if let Some(plan) = r.t.app.take_plan.as_mut() {
+                plan.punch = Some(transit_time::Range::new(2_560, 4_864));
+            }
+            r.trace.push(format!("block {}: punch range [2560, 4864)", r.block));
+        }
     }
     let folder = r.dir.join("Autosave").join(transit_engine::io::sanitize_name(&r.t.app.engine.session().name));
+    // The output is compared exactly, except where a fader's dB gain (Write automation) or the
+    // count-in's click make it a transcendental function's result, which may differ between
+    // platforms' math libraries in the last bit: said so in the snapshot.
+    let output = |r: &Rig| {
+        if matches!(pass, Pass::Automation | Pass::CountIn) {
+            return "output not compared: transcendental gains (fader dB or click)\n".to_string();
+        }
+        format!("output ch1 {}\noutput ch2 {}\n", output_runs(&r.out[0]), output_runs(&r.out[1]))
+    };
     if let Pass::Crash(_) = pass {
-        // The process dies here: nothing is finalized, nothing more is written.
+        // The process dies here. The take writer ends through a join once it has written all the
+        // input delivered so far, with no final header; the autosave writer ends with what it
+        // wrote; nothing of the pass is finalized. Recovery then reads exactly what was captured.
+        if let Some(rec) = r.t.app.recorder.as_mut() {
+            rec.kill_writer_for_test();
+        }
+        drop(r.t.app.autosaver.take());
         r.observe();
         let root = r.dir.join("Autosave");
-        let Rig { mut t, dir, trace, .. } = r;
-        // The autosave writer ends with what it had written (its folder lock goes with it, as
-        // with the process); the rest of the app is never dropped, so nothing is finalized.
-        drop(t.app.autosaver.take());
-        std::mem::forget(t);
-        let mut text = format!("{reference:?} {pass:?}\nwrites\n{}\n", trace.join("\n"));
+        let mut text = format!("{}\nwrites\n{}\n{}", name(reference, pass, clock), r.trace.join("\n"), output(&r));
         let mut left = transit_engine::autosave::leftovers(&root);
         left.sort_by_key(|l| l.dir.clone());
+        text.push_str(&format!("leftovers {}\n", left.len()));
         for l in &left {
             let mut e = transit_engine::Engine::default();
             match transit_engine::autosave::recover(&mut e, l) {
                 Ok(rec) => {
                     text.push_str(&format!("recovered refused {:?} missing {}\n", rec.refused.is_some(), rec.missing.len()));
-                    text.push_str(&session_text(e.session(), &folder, true));
+                    text.push_str(&session_text(e.session(), &folder));
                     let said: Vec<String> = e.messages_since(0).iter().map(ToString::to_string).collect();
                     text.push_str(&format!("said {said:?}\n"));
                 }
                 Err(err) => text.push_str(&format!("recovery failed: {err}\n")),
             }
         }
-        drop(dir);
         return text;
     }
     r.cmd("transport.stop", json!({}));
     r.run(15);
     let status = r.t.app.status.to_string();
-    format!("{reference:?} {pass:?}\nwrites\n{}\nstatus {status}\n{}", r.trace.join("\n"), session_text(r.t.app.engine.session(), &folder, false))
-}
-
-/// An Autopunch pass as the engine places a plan with a punch range (until ADR 0069's Autopunch
-/// lands on the base, the protocol plan's and crash recovery's path): a take file of the same
-/// exact steps over 30 blocks, latched at 24,000 with the range [26,000, 30,000), and its MIDI.
-fn autopunch() -> String {
-    let dir = transit_test_support::TestDir::new("placement-baseline-autopunch");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut e = transit_engine::Engine::default();
-    let take = TrackId(e.execute("track.new", &json!({"name": "Take", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
-    let keys = TrackId(e.execute("track.new", &json!({"kind": "midi", "name": "Keys"})).unwrap()["tracks"][0].as_u64().unwrap());
-    let path = dir.join("Take_01.wav");
-    let frames: Vec<f32> = (0..30u32).flat_map(|b| std::iter::repeat_n(signal(b), 256)).collect();
-    let mut bytes = transit_audio_io::wav_float_header(1, 48_000, frames.len() as u64).unwrap();
-    bytes.extend(frames.iter().flat_map(|v| v.to_le_bytes()));
-    std::fs::write(&path, bytes).unwrap();
-    // Built from JSON so the same file reads at the base and at a head with more plan fields.
-    let plan: transit_engine::io::Recording = serde_json::from_value(json!({
-        "start": 24_000, "pass": null, "punch": {"start": 26_000, "end": 30_000}, "rate": 48_000,
-        "takes": [{"track": take.0, "path": path, "channels": 1}], "count_in": 0
-    }))
-    .unwrap();
-    let placed = transit_engine::io::place_pass(&mut e, &plan, vec![(take, path.clone())], true, None);
-    let ev = |offset, msg| transit_engine::midi_take::RecEvent { track: keys, channel: 0, offset, msg };
-    use transit_engine::midi_take::Msg;
-    let events = [
-        ev(1_000, Msg::NoteOn { pitch: 60, velocity: 90 }),
-        ev(2_500, Msg::NoteOn { pitch: 62, velocity: 90 }),
-        ev(3_000, Msg::NoteOff { pitch: 60, velocity: 0 }),
-        ev(5_000, Msg::NoteOff { pitch: 62, velocity: 0 }),
-        ev(7_000, Msg::NoteOn { pitch: 64, velocity: 90 }),
-    ];
-    let midi = transit_engine::midi_take::place_midi_recording_wrapping(&mut e, &plan, &events, 7_680, None);
-    let said: Vec<String> = e.messages_since(0).iter().map(ToString::to_string).collect();
-    format!("autopunch audio {} midi {}\n{}said {said:?}\n", placed.audio.len(), midi.len(), session_text(e.session(), &dir, false))
+    format!(
+        "{}\nwrites\n{}\nstatus {status}\n{}{}",
+        name(reference, pass, clock),
+        r.trace.join("\n"),
+        output(&r),
+        session_text(r.t.app.engine.session(), &folder)
+    )
 }
 
 fn baseline_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/audio_devices/placement_baseline")
 }
 
-/// Compares a fixture's snapshot with the base's, or records it with
-/// `TRANSIT_PLACEMENT_BASELINE=write`.
+/// Compares a fixture's snapshot with the base's (`Ok`), or with `TRANSIT_PLACEMENT_BASELINE=write`
+/// writes it and returns `Err`, so a writing run is never green.
 fn matches_the_baseline(name: &str, text: &str) -> Result<(), String> {
     let file = baseline_dir().join(format!("{name}.txt"));
     if std::env::var("TRANSIT_PLACEMENT_BASELINE").is_ok_and(|v| v == "write") {
         std::fs::create_dir_all(baseline_dir()).unwrap();
         std::fs::write(&file, text).unwrap();
-        return Ok(());
+        return Err(format!("{name}: baseline written; run again without TRANSIT_PLACEMENT_BASELINE to compare"));
     }
     let want = std::fs::read_to_string(&file).map_err(|e| format!("{name}: no baseline at {} ({e}); record it on the base", file.display()))?;
     let want = want.replace("\r\n", "\n");
@@ -436,16 +597,18 @@ fn matches_the_baseline(name: &str, text: &str) -> Result<(), String> {
 #[test]
 fn placement_matches_the_baseline() {
     let mut failures = Vec::new();
-    for reference in REFERENCES {
-        for pass in PASSES {
-            let name = format!("{reference:?}-{pass:?}").to_lowercase().replace(['(', ')'], "");
-            if let Err(why) = matches_the_baseline(&name, &record(reference, pass)) {
-                failures.push(why);
-            }
+    // `TRANSIT_PLACEMENT_BASELINE_ONLY=<part of a name>` runs only the fixtures whose names hold it
+    // (a run that skips any fails, so it is never mistaken for the whole harness).
+    let only = std::env::var("TRANSIT_PLACEMENT_BASELINE_ONLY").ok();
+    for (r, p, c) in fixtures() {
+        if let Some(part) = only.as_deref().filter(|part| !name(r, p, c).contains(part)) {
+            failures.push(format!("{}: skipped (only `{part}`)", name(r, p, c)));
+            continue;
+        }
+        if let Err(why) = matches_the_baseline(&name(r, p, c), &record(r, p, c)) {
+            failures.push(why);
         }
     }
-    if let Err(why) = matches_the_baseline("autopunch", &autopunch()) {
-        failures.push(why);
-    }
-    assert!(failures.is_empty(), "{} fixture(s) differ from the base:\n{}", failures.len(), failures.join("\n\n"));
+    let first_lines: Vec<&str> = failures.iter().filter_map(|f| f.lines().next()).collect();
+    assert!(failures.is_empty(), "{} fixture(s) differ from the base:\n{}\n\n{}", failures.len(), first_lines.join("\n"), failures.join("\n\n"));
 }
