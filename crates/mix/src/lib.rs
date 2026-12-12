@@ -229,6 +229,8 @@ pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 pub use graph::TailWhy;
+#[cfg(feature = "testing")]
+pub use graph::SwitchGuard;
 pub use hardware::{HardwareReport, HardwareState, hardware_report};
 pub use heard::{EDGE_CROSSFADE, HeardBlock};
 pub use instance::{
