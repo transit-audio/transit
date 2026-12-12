@@ -199,6 +199,19 @@ fn without_plugin(ev: &PluginEvent) -> bool {
     ev.message.survives_reset()
 }
 
+/// A hosted plug-in is never handed more frames per call than it was prepared for: the engine
+/// renders no longer block (`transit-playback`'s hosted block caps the live render; an offline
+/// render prepares for its own block). Its host would split such a call and count it; in a debug
+/// build it is a bug here.
+fn within_prepared(p: &dyn Plugin, frames: usize) {
+    debug_assert!(
+        p.prepared_max_block().is_none_or(|max| frames <= max),
+        "{}: handed {frames} frames, prepared for at most {:?}",
+        p.info().id,
+        p.prepared_max_block()
+    );
+}
+
 impl Plugin for Hosted {
     fn service_idle_state(&mut self) {
         if let Some(p) = &mut self.inner {
@@ -226,13 +239,18 @@ impl Plugin for Hosted {
     }
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         if let Some(p) = &mut self.inner {
+            within_prepared(&**p, frames);
             p.process(io, frames);
         }
     }
     fn process_with_key(&mut self, io: &mut [Vec<f32>], key: &[Vec<f32>], frames: usize) {
         if let Some(p) = &mut self.inner {
+            within_prepared(&**p, frames);
             p.process_with_key(io, key, frames);
         }
+    }
+    fn prepared_max_block(&self) -> Option<usize> {
+        self.inner.as_ref().and_then(|p| p.prepared_max_block())
     }
     fn has_key_input(&self) -> bool {
         self.inner.as_ref().is_some_and(|p| p.has_key_input())
