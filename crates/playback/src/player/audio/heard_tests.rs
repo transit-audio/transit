@@ -276,9 +276,10 @@ fn a_start_shows_its_position_until_its_frame_is_heard() {
 
 /// `a_new_stream_generation_restarts_the_heard_record`: a device change or a buffer-size change is
 /// a new `Audio` on a new clock key; its records name its own generation and its shown frame
-/// starts again (a frame of the old generation is never compared with one of the new). Negative
-/// control: carrying the shown frame across (the new generation's records then hold at the old
-/// generation's frame).
+/// starts again (a frame of the old generation is never compared with one of the new). No
+/// mutation of the code can fail it: each `Audio` makes its own heard state, so a carried shown
+/// frame cannot be written; the test pins that the generation is named and the frame is the new
+/// generation's.
 #[test]
 fn a_new_stream_generation_restarts_the_heard_record() {
     let mut frames = Vec::new();
@@ -321,5 +322,68 @@ fn a_start_from_stopped_and_a_quick_stop_then_play_open_no_interval() {
         callback(&mut audio, 256, 256);
     }
     assert!(audio.transport.heard.entries().iter().all(|e| !e.approximate), "{:?}", audio.transport.heard.entries());
+    control.retire(audio.plans, audio.actions);
+}
+
+/// The callback's entry takes the mix's per-strip gap count (review r1, `report.gaps` in
+/// `AudioHeard::rendered`): a block in which two strips resumed from a gap appends an entry whose
+/// `gaps` is 2 and whose bound is unknown; a later resume of one strip inside the same interval
+/// makes it 3. Driven at the entry point the callback calls after each render. Negative control:
+/// `rendered` passing the per-block flag (`report(.., report.gap, ..)`) gives 1, then 2.
+#[test]
+fn two_strips_resuming_in_one_block_count_two_gaps_in_the_callbacks_entry() {
+    use transit_mix::HeardBlock;
+    let mut heard = AudioHeard::new(512, 1);
+    let steady = HeardBlock { changed: false, gap: false, gaps: 0, s: 500, latency: 960, compensated: true };
+    heard.rendered(0, 512, steady);
+    heard.rendered(512, 512, HeardBlock { changed: true, gap: true, gaps: 2, ..steady });
+    let e = *heard.entries().last().unwrap();
+    assert_eq!((e.key, e.gaps, e.unknown, e.approximate), (512, 2, true, true), "two strips resumed in one block");
+    heard.rendered(1_024, 512, HeardBlock { changed: true, gap: true, gaps: 1, ..steady });
+    assert_eq!(heard.entries().last().unwrap().gaps, 3, "a third resume inside the same interval");
+}
+
+/// `a_discarded_block_removes_its_compensation_entry` through the callback at a converted rate (48 kHz
+/// on 44.1 kHz): a plug-in whose figure changes every block (`clap:test.varlat3`) makes every block
+/// its own entry; a Locate serviced with a block pending restarts the converter, so the pending
+/// block's entry names frames that are never presented. The fresh block is keyed at the restart
+/// frame, no entry is keyed after it, and the keys stay strictly increasing. Negative control:
+/// appending without removing entries at or after the new key leaves the discarded one.
+#[test]
+fn a_discarded_block_removes_its_compensation_entry_through_the_callback() {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    use transit_model::{ChannelFormat, Insert, TrackKind};
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.varlat3")));
+    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(s));
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    for k in 0..12 {
+        super::super::tests::fakes::VARLAT3.store(100 + k % 5, AtomicOrdering::Relaxed);
+        callback(&mut audio, 300, 300);
+    }
+    // One-frame callbacks until the converter has rendered a block whose first frame is not yet
+    // presented (it renders a block as soon as its taps reach into it, ahead of presenting it).
+    let mut found = false;
+    for k in 0..4_000 {
+        super::super::tests::fakes::VARLAT3.store(100 + k % 5, AtomicOrdering::Relaxed);
+        callback(&mut audio, 1, 1);
+        if audio.pending > 0 && audio.transport.heard.last_key > audio.transport.timeline.next_output() {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a pending block not yet presenting");
+    let pending_key = audio.transport.heard.last_key;
+    let restart = audio.transport.timeline.next_output();
+    assert!(audio.transport.heard.entries().iter().any(|e| e.key == pending_key), "its entry was appended");
+    control.send_action(Command::Locate(20_000), true).unwrap();
+    callback(&mut audio, 1, 1);
+    let keys: Vec<u64> = audio.transport.heard.entries().iter().map(|e| e.key).collect();
+    assert_eq!(audio.transport.heard.last_key, restart, "the fresh block is keyed at the restart frame");
+    assert!(keys.windows(2).all(|w| w[0] < w[1]), "strictly increasing: {keys:?}");
+    assert!(keys.iter().all(|&k| k <= restart), "no entry of the discarded block ({pending_key}) is left: {keys:?}");
     control.retire(audio.plans, audio.actions);
 }
