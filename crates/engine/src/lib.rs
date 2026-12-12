@@ -105,7 +105,24 @@ pub enum TransportRequest {
 pub struct TransportStatus {
     pub playing: bool,
     pub recording: bool,
+    /// The render position (ADR 0072 definition 1): scheduling, recording, meters and the
+    /// metronome pulse read it.
     pub position: Samples,
+    /// The heard position while playing (ADR 0072 rules 2.12 and 2.14): where the playhead is
+    /// drawn, the position of Main's audio leaving the converter, through the document's tempo
+    /// map. `None` when the host has no playing heard record (no Player, the simulated transport,
+    /// the step a start straddles); readers then use `position`.
+    #[serde(rename = "heard_position")]
+    pub heard: Option<Samples>,
+}
+
+impl TransportStatus {
+    /// Where a command "at the playhead" acts while playing (ADR 0072 section 3): the drawn
+    /// playhead, the heard position, else the render position.
+    #[must_use]
+    pub fn playhead(&self) -> Samples {
+        self.heard.unwrap_or(self.position)
+    }
 }
 
 /// Clipboard contents: per-track clip copies relative to the copied range start.
