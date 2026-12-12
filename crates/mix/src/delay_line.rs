@@ -1,5 +1,6 @@
-//! Delay compensation's delay lines and the edge taps that read them (F05), moved out of the
-//! crate root as they were.
+//! Delay compensation's delay lines and the edge taps that read them (F05). Each observes itself
+//! per sub-block for the heard position (ADR 0072 definition 4 (a) and (b), [`crate::heard`]): it
+//! compares what it does now with what it stored itself, and stores the sub-block number.
 
 use super::*;
 
@@ -21,6 +22,8 @@ pub(crate) struct DelayLine {
     pub(crate) written: usize,
     /// The line started this block (it was idle): its taps start at their delay, from silence.
     pub(crate) fresh: bool,
+    /// The sub-block the line last advanced in (0: never; ADR 0072 definition 4 (b)).
+    pub(crate) sub: u64,
 }
 
 /// Samples over which an edge crossfades from its old delay to a new one.
@@ -72,14 +75,21 @@ impl DelayLine {
         self.written = n;
         self.live = old.live && n > 0;
         self.fresh = false;
+        // A new line: its first advance is a change (no identity is carried across plans).
+        self.sub = 0;
     }
 
-    /// Appends one block. A line that was idle is zeroed first, so no stale audio comes back.
-    pub(crate) fn write(&mut self, src: &[Vec<f32>], frames: usize) {
+    /// Appends one block in sub-block `sub`. A line that was idle is zeroed first, so no stale
+    /// audio comes back. True when the line advances for the first time or after a sub-block in
+    /// which it did not (ADR 0072 definition 4 (b)): one compare and one store.
+    #[must_use]
+    pub(crate) fn write(&mut self, src: &[Vec<f32>], frames: usize, sub: u64) -> bool {
         let size = self.ring();
         if size == 0 || frames > size {
-            return;
+            return false;
         }
+        let resumed = self.sub.wrapping_add(1) != sub;
+        self.sub = sub;
         self.fresh = !self.live;
         if !self.live {
             self.clear();
@@ -102,6 +112,7 @@ impl DelayLine {
         }
         self.idx = (start + frames) % size;
         self.written = self.written.saturating_add(frames).min(size);
+        resumed
     }
 
     /// Nothing reads this block delayed: the line is not written, and is zeroed before it is next.
@@ -150,20 +161,30 @@ pub(crate) struct EdgeTap {
     pub(crate) left: usize,
     pub(crate) pre: bool,
     pub(crate) init: bool,
+    /// The sub-block the tap last stepped in (0: never; ADR 0072 definition 4 (a)).
+    pub(crate) sub: u64,
 }
 
 impl EdgeTap {
-    /// This block's read for target delay `d` on `line` (written this block): (from, to, done).
-    pub(crate) fn step(&mut self, d: usize, pre: bool, line: &DelayLine, frames: usize) -> (usize, usize, usize) {
+    /// This sub-block's read for target delay `d` on `line` (written this sub-block, `sub`):
+    /// (from, to, done). Sets `changed` when the tap reads at a delay other than the one it last
+    /// read at, reads clamped (`d` beyond the line's capacity), switches between the pre- and the
+    /// post-fader line, steps for the first time, or steps after a sub-block in which it did not
+    /// (ADR 0072 definition 4 (a)).
+    pub(crate) fn step(&mut self, d: usize, pre: bool, line: &DelayLine, frames: usize, sub: u64, changed: &mut bool) -> (usize, usize, usize) {
+        let clamped = d > line.len;
         let d = d.min(line.len);
+        let (was, was_pre, resumed) = (self.eff, self.pre, !self.init || self.sub.wrapping_add(1) != sub);
         if !self.init || self.pre != pre || line.fresh || !line.live {
-            *self = EdgeTap { eff: d, from: d, left: 0, pre, init: true };
+            *self = EdgeTap { eff: d, from: d, left: 0, pre, init: true, sub };
         }
+        self.sub = sub;
         if self.left == 0 && d != self.eff && (d < self.eff || line.written >= d.saturating_add(frames)) {
             self.from = self.eff;
             self.eff = d;
             self.left = XFADE;
         }
+        *changed |= clamped || resumed || was_pre != pre || was != self.eff;
         let r = (self.from, self.eff, XFADE - self.left.min(XFADE));
         self.left = self.left.saturating_sub(frames);
         if self.left == 0 {

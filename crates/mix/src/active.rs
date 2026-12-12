@@ -282,6 +282,8 @@ impl MixEngine {
         env.committing = true;
         let replaced = active.id.generation;
         let plan = &mut env.plan;
+        // A structural plan's first sub-block is a change (ADR 0072 definition 4 (e)).
+        let structural = plan.tables.is_some();
         if let Some(new) = plan.tables.as_mut() {
             for mv in plan.moves.iter() {
                 let (Some(src), Some(dst)) = (active.tables.cells.get(usize::from(mv.from)).copied(), new.cells.get(usize::from(mv.to)).copied())
@@ -340,6 +342,9 @@ impl MixEngine {
         active.status = PlanStatus::default();
         active.faulted = false;
         env.state = EnvelopeState::Returned { replaced };
+        if structural {
+            self.heard.structural();
+        }
         Adoption::Adopted
     }
 
@@ -391,6 +396,14 @@ impl MixEngine {
         self.plan.as_deref().map_or(&*NO_METER, |p| &p.tables.main_meter)
     }
 
+    /// What the last host block observed for the heard position (ADR 0072 definition 4, rule
+    /// 2.2): whether it was a change, its `S` and its compensation `A`. Read by the audio thread
+    /// after [`MixEngine::render_active`].
+    #[must_use]
+    pub fn heard_block(&self) -> crate::HeardBlock {
+        self.heard.block()
+    }
+
     /// What the audio thread noticed since the last adoption, in fixed storage.
     #[must_use]
     pub fn status(&self) -> PlanStatus {
@@ -437,6 +450,9 @@ impl MixEngine {
         let start = self.pool.is_some().then(std::time::Instant::now);
         let callback_deadline = self.block_deadline.take();
         let frames = frames.min(self.max_block);
+        // The sub-block's number: the delay elements observe themselves against it (ADR 0072
+        // definition 4).
+        let sub = self.heard.next_sub();
         let Some(plan) = self.plan.as_deref_mut().filter(|p| !p.faulted) else {
             self.events.next_frame = self.events.next_frame.saturating_add(frames as u64);
             for o in out.iter_mut() {
@@ -475,6 +491,7 @@ impl MixEngine {
             m.enter(Phase::Mixdown, None);
         }
         tables.clear_block(frames);
+        tables.keys.sub = sub;
         tables.graph.recovery_skipped.fill(false);
         let tail_eligible = self.pool.as_ref().is_some_and(|pool| {
             (tables.phase1..tables.aux_end).any(|i| pool.is_away(i))
@@ -514,6 +531,7 @@ impl MixEngine {
             monitor_armed: self.monitor_armed,
             no_suspend: self.no_suspend,
             frame,
+            sub,
             marker: self.marker.as_deref(),
             aligned: self.input_aligned,
             gains: gain_indexes,
@@ -776,7 +794,11 @@ impl MixEngine {
             }
         }
         main_meter.measure(main, frames, 0.0, host_frame);
-        crate::low_latency::observe_raw(p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()), &session.tracks, status);
+        // The strips' and key lines' observations, gathered in the same loop (ADR 0072 rule 2.2).
+        let mut heard = crate::heard::HeardSum::default();
+        crate::low_latency::observe_raw(p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()), &session.tracks, status, &mut heard);
+        keys.gather_heard(&mut heard);
+        self.heard.end_sub(heard, device, s.edit.delay_compensation);
         for (_, bus) in &mut busses.0 {
             for (dst, src) in bus.host_buf.iter_mut().zip(&bus.buf) {
                 for (d, v) in dst.iter_mut().skip(offset).zip(src).take(frames) {
