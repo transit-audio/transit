@@ -449,20 +449,26 @@ fn every_note_on_gets_exactly_one_note_off_through_random_edits_mid_note() {
 /// old map and lies before R' under the new one, so the track takes cursors and the owed note is sent
 /// at the boundary (proof that the cursors are in force). Note 60 (ticks 3 000 to 6 000) sounds
 /// across R. One block after the re-anchor the clip is removed. For both instruments, at block sizes
-/// 1, 7, 64 and 512. Base: holds (the product already releases it; the test pins the frame). The
-/// removal retires the clip's cursor, so the strip's edit release (`release_edited_clip_notes`)
-/// sends the off. Control: that release skipped: no off at all (a hanging note).
+/// 1, 7, 64 and 512. A second clip, whose own note changes side too, keeps the cursors in force
+/// when the first is removed, so the release runs with cursors held. Base: holds (the product
+/// already releases it; the test pins the frame). Control: the strip's edit release
+/// (`release_edited_clip_notes`) skipped only while cursors are held: no off for note 60.
 #[test]
 fn a_sounding_note_of_a_clip_removed_while_cursors_are_held_ends_at_the_next_blocks_first_frame() {
     for id in INSTRUMENTS {
         for block in [1usize, 7, 64, 512] {
             let what = format!("{id}, block {block}");
-            let (mut old, t) = session(id, &[(0, 48_000 * 30, vec![note(60, 3_000, 3_000), note(61, 3_700, 30)])]);
+            // A second clip keeps the track's cursors in force after the first is removed (review r2
+            // of the limits, N5): its own note 62 changes side at the re-anchor too.
+            let (mut old, t) =
+                session(id, &[(0, 48_000 * 30, vec![note(60, 3_000, 3_000), note(61, 3_700, 30)]), (0, 48_000 * 30, vec![note(62, 3_710, 4_000)])]);
             old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
             // 60 BPM: the clip keeps its ticks, so its length in samples doubles.
             let mut new = old.clone();
             new.tempo = transit_time::TempoMap::new(60.0, 4, 4).unwrap();
-            new.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].length = 48_000 * 60;
+            for c in new.track_mut(t).unwrap().playlist_mut().unwrap().clips.iter_mut() {
+                c.length = 48_000 * 60;
+            }
             let r = 96_000 / block as i64 * block as i64;
             let at = 2 * r;
             let mut rig = Rig::new(block);
@@ -476,7 +482,7 @@ fn a_sounding_note_of_a_clip_removed_while_cursors_are_held_ends_at_the_next_blo
             rig.mix.re_anchor(&old, r, at);
             rig.render(at);
             let mut gone = new.clone();
-            gone.track_mut(t).unwrap().playlist_mut().unwrap().clips.clear();
+            gone.track_mut(t).unwrap().playlist_mut().unwrap().clips.remove(0);
             rig.publish(&gone);
             let mut pos = at + block as i64;
             while pos < at + 48_000 {
