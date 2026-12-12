@@ -9,6 +9,8 @@
 //! "Show clock pulses" is on (the taps skip it otherwise, and rows kept from while it was on are
 //! hidden); it is a per-port tempo readout instead. The copies hold exactly what the list shows.
 
+pub mod log_file;
+
 use crate::StudioApp;
 use crate::theme::{RADIUS, SPACE, TOKENS};
 use egui::{Align2, Color32, Sense, pos2, vec2};
@@ -1056,5 +1058,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     app.ui.midi_monitor = prefs;
 }
 
+#[cfg(test)]
+mod log_file_tests;
 #[cfg(test)]
 mod tests;
