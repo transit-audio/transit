@@ -129,28 +129,46 @@ fn without_a_presentation_map_the_heard_position_is_the_last_presented_frame() {
 }
 
 /// `a_stop_and_a_natural_end_show_the_cursor_at_once`, the natural-end half (rule 2.14): Play Edit
-/// over a short selection ends by itself; in every step B9 publishes stopped, no heard position is
-/// published and the drawn playhead is the cursor. Negative control: `heard_shown` ignoring B9's
-/// playing: the record of the callback that ended still says playing in the step that publishes
-/// stopped, and `transport.heard` stays set.
+/// over a short selection ends by itself. Two runs: with the Player's own records, and with a
+/// record still saying playing once play has begun (as with a latent session, where the heard
+/// audio ends `A` plus the output delay after the render: "the last `A` plus output delay of
+/// audio is not followed"). In every step in which B9 publishes stopped, no heard position is
+/// published and the drawn playhead is the cursor. Negative control (run): `heard_shown` ignoring
+/// B9's playing. With the Player's own records alone it PASSED: at `A` = 0 the record of the
+/// callback that ended already says stopped, so the mutation changes nothing there; the scripted
+/// run is the one that catches it.
 #[test]
 fn a_natural_end_shows_the_cursor_at_once() {
-    let mut r = Rig::new(transit_engine::Engine::default());
-    r.app.run("edit.select", json!({"start": 48_000, "end": 50_048})).unwrap();
-    r.app.run("transport.play_selection", json!({})).unwrap();
-    let mut played = false;
-    for _ in 0..40 {
-        r.step();
-        played |= r.app.is_playing();
-        if !r.app.is_playing() {
-            assert_eq!(r.app.engine.transport.heard, None, "stopped: nothing published as heard");
-            assert_eq!(r.app.heard_position(), r.app.cursor(), "stopped: the drawn playhead is the cursor");
+    for lagging in [false, true] {
+        let mut r = Rig::new(transit_engine::Engine::default());
+        r.app.run("edit.select", json!({"start": 48_000, "end": 50_048})).unwrap();
+        r.app.run("transport.play_selection", json!({})).unwrap();
+        let mut played = false;
+        for _ in 0..40 {
+            r.step();
+            if r.app.is_playing() && !played && lagging {
+                let record = HeardRecord {
+                    position: Position { sample: 48_000, fraction: 0, denominator: 1 },
+                    plan: r.newest_plan(),
+                    frame: 1,
+                    playing: true,
+                    approximate: false,
+                    generation: 1,
+                    output_delay_ns: Some(1_000_000),
+                };
+                r.app.player.as_ref().unwrap().script_heard_for_test(HeardPublication { record, ..HeardPublication::none() }, None);
+            }
+            played |= r.app.is_playing();
+            if !r.app.is_playing() {
+                assert_eq!(r.app.engine.transport.heard, None, "lagging {lagging}: stopped: nothing published as heard");
+                assert_eq!(r.app.heard_position(), r.app.cursor(), "lagging {lagging}: stopped: the drawn playhead is the cursor");
+            }
+            if played && !r.app.is_playing() {
+                break;
+            }
         }
-        if played && !r.app.is_playing() {
-            break;
-        }
+        assert!(played && !r.app.is_playing(), "lagging {lagging}: the playback ended by itself: {}", r.app.status);
     }
-    assert!(played && !r.app.is_playing(), "the playback ended by itself: {}", r.app.status);
 }
 
 /// A real tempo edit through the engine while playing (ADR 0066 section 2 with rule 2.13): the
