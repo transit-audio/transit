@@ -195,3 +195,27 @@ fn cycle_off_read_before_the_laps_last_clock_never_faults_the_port() {
         assert_clock_runs_on(&trace, 15.0, &format!("Cycle off {back} frames before lap 2's end, Delay +15 ms, lead 10 ms"));
     }
 }
+
+/// The presentation (host ns) of the trace's Loop record: where Cycle went off.
+fn loop_record(trace: &Trace) -> u64 {
+    trace.records.iter().find(|r| r.3 == AppliedKind::Loop).expect("a Loop record").0
+}
+
+/// A Clock-only port, Cycle off folded into the wrap at Delay -15 ms with a 0.7 ms lead: the clock
+/// runs on as at a Wrap on a Clock-only port (its first crossing after the record, by the
+/// Clock-only rule), never sent late as a constant lateness: every Clock from 100 ms after the
+/// fold goes on its deadline, and no fault.
+#[test]
+fn a_clock_only_port_runs_on_through_a_folded_wrap_with_no_constant_lateness() {
+    for delay in [-15.0, 0.0] {
+        let config = PortConfig { transport: false, song_position: false, clock: true, idle_clock: true, output_delay_ms: delay };
+        let trace = cycle_off(config, 0, 700_000);
+        assert_eq!(trace.counts.faults, 0, "Delay {delay}");
+        let fold = loop_record(&trace);
+        let after: Vec<_> = trace.sent.iter().filter(|s| s.message == Message::Clock && s.at > fold + 100_000_000).collect();
+        assert!(after.len() > 200, "Delay {delay}: the clock runs on: {} Clocks after the fold", after.len());
+        for s in after {
+            assert!(s.at <= s.deadline + 1_000, "Delay {delay}: a Clock {} ns after its deadline", s.at - s.deadline);
+        }
+    }
+}

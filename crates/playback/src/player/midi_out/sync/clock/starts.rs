@@ -137,16 +137,21 @@ impl Sender {
     }
 
     /// A continuing record that reports a wrap in its own block ([`Run::wrapped_into`]: Cycle
-    /// turned off at the wrap, a tempo adopted in the wrap's block): a Pattern or Clock-only port
-    /// continues its clock as at a wrap ([`Self::clock_carry`]), as a Wrap record would have it do
-    /// (#804). A Song Position port, which a wrap repositions with transport bytes, is left as it
-    /// was before this correction: this record continues nothing for it.
+    /// turned off at the wrap, a tempo adopted in the wrap's block): the port's clock goes on as a
+    /// Wrap record would have it (#804): a Pattern port's continues ([`Self::clock_carry`]); a
+    /// Clock-only port's restarts by the Clock-only rule, as at its wraps. A Song Position port,
+    /// which a wrap repositions with transport bytes, is left as it was before this correction:
+    /// this record continues nothing for it.
     pub(in super::super) fn clock_wrapped(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
         let Some(p) = self.ports.get(i) else { return };
-        if p.config.transport && p.config.song_position {
-            return;
+        match (p.config.transport, p.config.song_position) {
+            (true, true) => {}
+            (true, false) => self.clock_carry(i, event, map, now_ns),
+            (false, _) => {
+                self.cancel_recovery(i);
+                self.start(i, event, map, now_ns as i64, now_ns, false, false);
+            }
         }
-        self.clock_carry(i, event, map, now_ns);
     }
 
     /// A Pattern start's Start was queued for crossing `k` of `event`: the run it starts goes behind
