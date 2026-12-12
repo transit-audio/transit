@@ -215,7 +215,7 @@ fn with_compensation_off_the_heard_position_follows_the_master_chain_through_the
 
 /// `a_backward_refit_still_finds_its_compensation_entry` and
 /// `the_shown_heard_frame_never_decreases_under_a_refit` through the callback: the map is refitted
-/// 100 frames later mid-play, so the presented frame steps back; the record keeps its heard frame
+/// 400 frames later mid-play (more than one 256-frame callback), so the presented frame steps back; the record keeps its heard frame
 /// (never backward), its compensation entry is still found (the record stays exact), and it moves
 /// on once the computed frame passes the shown one. Negative control: showing every computed
 /// record (dropping `Decision::Keep`) moves the heard frame back.
@@ -226,16 +226,22 @@ fn a_backward_refit_through_the_callback_keeps_the_heard_frame_and_its_entry() {
     scripted(&mut audio, 0);
     control.service(&mut make);
     control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
-    let mut last = 0;
+    let (mut last, mut last_f, mut kept) = (0, 0, 0);
     for k in 0..60u64 {
-        scripted(&mut audio, if k < 30 { 0 } else { 100 });
+        // A refit 400 frames later: more than one callback, so the presented frame steps back.
+        let (f, _) = scripted(&mut audio, if k < 30 { 0 } else { 400 });
         let r = audio.transport.heard.record();
         assert!(r.frame >= last, "callback {k}: the heard frame never decreases ({} after {last})", r.frame);
+        if f < last_f {
+            assert_eq!(r.frame, last, "callback {k}: the presented frame stepped back, the shown record is kept");
+            kept += 1;
+        }
         if k > 10 {
             assert!(!r.approximate, "callback {k}: the entry is found after the refit");
         }
-        last = r.frame;
+        (last, last_f) = (r.frame, f);
     }
+    assert!(kept > 0, "the refit stepped the presented frame back at least once");
     assert!(last > 30 * 256, "the record moved on after the refit");
     control.retire(audio.plans, audio.actions);
 }
