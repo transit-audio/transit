@@ -401,6 +401,20 @@ note-off.
 Overlapping notes of one key inside a clip are the exception and keep their 0.7.0 behavior: the
 later note starts the key again and the first note-off ends it.
 
+## MIDI input on an armed track
+
+An armed or input-monitored MIDI or instrument track keeps the MIDI input it selects open for as
+long as it selects it, whatever its instrument is doing: while the instrument loads, while you
+replace it, if it failed to load, and when the track has none. A track without a working instrument
+records what you play, silently, as Logic Pro and Ableton Live do; you hear it once an instrument is
+in place. A track set to **All inputs** holds every connected MIDI input port while it is armed or
+monitored; on a system whose MIDI driver lets only one program open a port at a time, other programs
+cannot use those ports meanwhile. A port closes when no track, the MIDI Monitor, a MIDI mapping or a
+transport button needs it any more, or when it is unplugged.
+
+After you swap the instrument on an armed track, a pedal you are already holding is not passed to
+the new instrument until you move it again; the next take still knows it is held.
+
 ## Notes played during the count-in
 
 Notes you play on an armed MIDI or instrument track during the count-in are kept, as in Logic Pro,
