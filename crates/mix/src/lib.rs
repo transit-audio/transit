@@ -230,7 +230,7 @@ pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 pub use graph::TailWhy;
 pub use hardware::{HardwareReport, HardwareState, hardware_report};
-pub use heard::HeardBlock;
+pub use heard::{EDGE_CROSSFADE, HeardBlock};
 pub use instance::{
     InstanceSpec, NewInstance, create_instance, create_instance_for, create_instance_with, creating_instance, creation_line, hosted_instance_keys,
     instance_specs, realtime_instance_specs,

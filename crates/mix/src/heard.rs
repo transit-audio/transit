@@ -16,6 +16,10 @@
 /// real sub-block's number and an element's first observation is a change.
 pub(crate) const FIRST_SUB: u64 = 2;
 
+/// Render samples over which an edge crossfades to a new delay (`XFADE`): the `XFADE` of the
+/// Player's interval `W = 2 × (S_old + S_new) + XFADE + 2 × N` (ADR 0072 rule 2.3).
+pub const EDGE_CROSSFADE: usize = crate::delay_line::XFADE;
+
 /// What one strip observed in its latest sub-block: written by the thread rendering it, gathered
 /// (and its flag cleared) on the audio thread.
 #[derive(Debug, Clone, Copy, Default)]
