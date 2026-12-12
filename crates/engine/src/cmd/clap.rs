@@ -60,26 +60,51 @@ fn hosted_info(id: &str, wait: std::time::Duration) -> std::result::Result<Optio
     if let Some(info) = transit_clap_host::cached_info(id).or_else(|| transit_vst3_host::cached_info(id)) {
         return Ok(Some(info));
     }
+    hosted_info_on(transit_plugin_host::shared(), id, wait, read_hosts)
+}
+
+/// Reads `id`'s description from whichever host knows it (on the plug-in main thread).
+fn read_hosts(id: &str) -> Option<&'static PluginInfo> {
+    transit_clap_host::plugin_info(id).or_else(|| transit_vst3_host::plugin_info(id)).or_else(|| transit_au_host::plugin_info(id))
+}
+
+/// [`hosted_info`] past the caches, on `host` with `read`:
+/// - a read already pending for `id` is polled and kept, never submitted again (ADR 0018 F.1: a
+///   second read would only queue behind the first, one per command while a plug-in hangs);
+/// - with none pending, while the plug-in main thread does not answer (stuck in a call past its
+///   budget), "loading" at once: nothing is queued behind the hang and the caller does not wait;
+/// - otherwise a read is submitted and waited for at most `wait`.
+fn hosted_info_on(
+    host: &transit_plugin_host::Host,
+    id: &str,
+    wait: std::time::Duration,
+    read: fn(&str) -> Option<&'static PluginInfo>,
+) -> std::result::Result<Option<&'static PluginInfo>, Loading> {
     let running = {
         let mut reads = info_reads();
-        reads.iter().position(|(read, _)| read == id).map(|i| reads.swap_remove(i).1)
+        reads.iter().position(|(r, _)| r == id).map(|i| reads.swap_remove(i).1)
     };
-    let submit = || {
-        let owned = id.to_owned();
-        transit_plugin_host::shared().submit(move |_| {
-            transit_clap_host::plugin_info(&owned).or_else(|| transit_vst3_host::plugin_info(&owned)).or_else(|| transit_au_host::plugin_info(&owned))
-        })
+    let read = match running {
+        Some(read) => read,
+        None if !host.creation_thread_answers() => return Err(Loading),
+        None => {
+            let owned = id.to_owned();
+            host.submit(move |_| read(&owned))
+        }
     };
-    let read = running.unwrap_or_else(submit);
     let deadline = std::time::Instant::now() + wait;
     loop {
         match read.poll() {
             transit_plugin_host::Status::Ready(info) => return Ok(info),
             transit_plugin_host::Status::Failed => return Ok(None),
             // The plug-in main thread is not responding, or is busy (another plug-in's dialog):
-            // say so; the next call polls the same read again (ADR 0018 F.1: no other thread to
-            // ask, and a second read would only queue behind the first).
+            // say so; the next call polls the same read again.
             transit_plugin_host::Status::Stuck => {
+                info_reads().push((id.to_owned(), read));
+                return Err(Loading);
+            }
+            // Queued behind a call that has since run past its budget: no wait for it either.
+            transit_plugin_host::Status::Waiting { running: false } if !host.creation_thread_answers() => {
                 info_reads().push((id.to_owned(), read));
                 return Err(Loading);
             }
@@ -100,7 +125,9 @@ pub fn require_info(cmd: &str, id: &str) -> Result<&'static PluginInfo> {
 /// The error for a plug-in whose description a command could not get: unknown, or not read yet
 /// because the plug-in host is busy (a slow load, another plug-in's dialog) or not responding.
 pub fn unknown(cmd: &str, id: &str) -> EngineError {
-    if loading(id) {
+    // A read pending, or none submitted because the plug-in main thread is stuck in a call.
+    let held = transit_mix::is_third_party(id) && transit_plugin_host::shared_if_started().is_some_and(|h| !h.creation_thread_answers());
+    if loading(id) || held {
         bad(cmd, format!("`{id}` has not finished loading its parameter table (the plug-in host is busy or not responding); try again in a moment"))
     } else {
         bad(cmd, format!("unknown plugin `{id}`"))
@@ -182,6 +209,100 @@ mod tests {
         }
         assert_eq!(super::hosted_info(id, super::INFO_WAIT), Ok(None), "the read finished: no host knows the id");
         assert!(!super::loading(id));
+    }
+
+    /// Stall guard for the host-thread handshakes below: never a measurement.
+    const STALL: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn held_host() -> transit_plugin_host::Host {
+        let budget = std::time::Duration::from_millis(100);
+        transit_plugin_host::Host::new(transit_plugin_host::Config {
+            timeout: budget,
+            creation_timeout: budget,
+            inline: false,
+            hooks: transit_plugin_host::Hooks::default(),
+            ..transit_plugin_host::Config::default()
+        })
+    }
+
+    static KEPT_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static KEPT_GATE: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> = std::sync::Mutex::new(None);
+
+    /// A description read that hangs on its first call until the test releases it.
+    fn kept_read(_: &str) -> Option<&'static transit_dsp::PluginInfo> {
+        KEPT_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(gate) = KEPT_GATE.lock().unwrap().take() {
+            let _ = gate.recv_timeout(STALL);
+        }
+        None
+    }
+
+    /// ADR 0018 F.1 (review N10): a read that itself runs past its budget is kept and polled by
+    /// the next call, never submitted again: with one thread a second read could only queue
+    /// behind the first.
+    /// Negative control: submit a new read when the kept one reads `Stuck` (the pre-G.3 branch):
+    /// the read runs twice.
+    #[test]
+    fn a_stuck_description_read_is_kept_not_submitted_again() {
+        let host = held_host();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        *KEPT_GATE.lock().unwrap() = Some(gate);
+        let id = "clap:test.kept-read";
+        assert_eq!(super::hosted_info_on(&host, id, STALL, kept_read), Err(super::Loading), "past its budget: loading");
+        assert!(super::loading(id), "the read is kept");
+        assert_eq!(super::hosted_info_on(&host, id, STALL, kept_read), Err(super::Loading), "still stuck: loading again");
+        drop(release);
+        let mut answer = super::hosted_info_on(&host, id, STALL, kept_read);
+        let deadline = std::time::Instant::now() + STALL;
+        // timing: stall-bound the released read returns on the host thread; STALL guard
+        while answer.is_err() && std::time::Instant::now() < deadline {
+            answer = super::hosted_info_on(&host, id, STALL, kept_read);
+        }
+        assert_eq!(answer, Ok(None), "the kept read answered");
+        assert_eq!(KEPT_READS.load(std::sync::atomic::Ordering::SeqCst), 1, "read once: never submitted again");
+        assert!(host.shutdown(STALL));
+    }
+
+    static BEHIND_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn behind_read(_: &str) -> Option<&'static transit_dsp::PluginInfo> {
+        BEHIND_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+
+    /// Review N2: with the plug-in main thread stuck in another plug-in's call, a lookup with no
+    /// read pending says "loading" at once and queues nothing behind the hang. "At once" is shown
+    /// by handshake: the lookup returns while the stuck call is still held, though it may wait
+    /// twice as long as the hold lasts.
+    /// Negative control: drop the `None if !host.creation_thread_answers()` arm: a read is queued
+    /// behind the hang and runs once the call returns (`BEHIND_READS == 1`).
+    #[test]
+    fn a_lookup_while_the_main_thread_is_stuck_answers_loading_at_once_and_queues_nothing() {
+        let host = held_host();
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let inside = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let i = std::sync::Arc::clone(&inside);
+        let _stuck = host.submit(move |ctx| {
+            ctx.name_job("Tape Hiss Pro");
+            i.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = hold.recv_timeout(STALL);
+            i.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+        let deadline = std::time::Instant::now() + STALL;
+        // timing: stall-bound the watchdog marks the held call past its 100 ms budget; STALL guard
+        while host.stuck().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the held call never read stuck");
+            host.check();
+            std::thread::yield_now();
+        }
+        let id = "clap:test.behind-a-hang";
+        assert_eq!(super::hosted_info_on(&host, id, STALL * 2, behind_read), Err(super::Loading));
+        assert!(inside.load(std::sync::atomic::Ordering::SeqCst), "answered while the stuck call is still held: no wait");
+        assert!(!super::loading(id), "no read was queued");
+        drop(release);
+        assert_eq!(host.submit(|_| ()).wait(STALL), Some(()), "the thread answers again");
+        assert_eq!(BEHIND_READS.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing ran behind the hang");
+        assert!(host.shutdown(STALL));
     }
 
     #[test]
