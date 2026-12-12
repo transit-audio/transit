@@ -21,9 +21,27 @@ pub const CENTER_SNAP: f32 = 3.0;
 /// at 12 is 683, at 24 it is 341).
 pub const DRAW_SNAP: f32 = 0.5;
 
-/// A drag that moves a point less than this many points up or down keeps its value exactly: a
-/// drag in time with a hand's wobble is a move in time.
+/// A drag that moves a point less than this many points up or down keeps its value exactly, and
+/// one that moves it less than this sideways keeps its tick. Past it, the dominant axis decides
+/// ([`AXIS_RATIO`]).
 pub const VERTICAL_HOLD: f32 = 1.0;
+
+/// A drag whose travel on one axis is more than this many times its travel on the other is a move
+/// along that axis alone: a drag in time keeps the value to the bit whatever the hand's wobble (at
+/// 150% display scaling one pixel is 0.67 point), and a value nudge keeps the tick to the bit.
+pub const AXIS_RATIO: f32 = 3.0;
+
+/// Whether a drag `press` → `pos` keeps the point's value: it moved mostly in time.
+fn holds_value(press: Pos2, pos: Pos2) -> bool {
+    let (dx, dy) = ((pos.x - press.x).abs(), (pos.y - press.y).abs());
+    dy < VERTICAL_HOLD || dy * AXIS_RATIO < dx
+}
+
+/// Whether a drag `press` → `pos` keeps the point's tick: it moved mostly up or down.
+fn holds_tick(press: Pos2, pos: Pos2) -> bool {
+    let (dx, dy) = ((pos.x - press.x).abs(), (pos.y - press.y).abs());
+    dx < VERTICAL_HOLD || dx * AXIS_RATIO < dy
+}
 
 /// What the lane under the piano roll shows (#676): note velocities, or one kind of controller
 /// data on the lane's channel. `Ctrl` admits every kind a clip holds, so aftertouch and program
@@ -269,15 +287,15 @@ fn drawn(rect: Rect, kind: CtrlKind, y: f32, free: bool) -> Placed {
     if !free && value != 0 && within(rect, kind, value, DRAW_SNAP) { Placed { value: 0, snapped: true } } else { Placed::kept(value) }
 }
 
-/// The value point `old` gets from a drag `press` → `pos`: it moves by the distance dragged, so a
-/// drag in time ([`VERTICAL_HOLD`]) keeps every bit. A bend snaps to no bend only when the drag
+/// The value point `old` gets from a drag `press` → `pos`: it moves by the distance dragged, and a
+/// drag that is mostly in time ([`holds_value`]) keeps every bit. A bend snaps to no bend only when the drag
 /// crosses the center line or comes into [`CENTER_SNAP`] from outside it, never for being small,
 /// and never when `free` (Alt).
 fn dragged(rect: Rect, kind: CtrlKind, old: i32, press: Pos2, pos: Pos2, free: bool) -> Placed {
-    let dy = press.y - pos.y;
-    if dy.abs() < VERTICAL_HOLD {
+    if holds_value(press, pos) {
         return Placed::kept(old);
     }
+    let dy = press.y - pos.y;
     let (lo, hi) = bounds(kind);
     let new = (old as f32 + dy / (rect.height() - 8.0).max(1.0) * (hi - lo) as f32).round().clamp(lo as f32, hi as f32) as i32;
     let crossed = (old > 0 && new < 0) || (old < 0 && new > 0);
@@ -436,7 +454,8 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         match app.keys.cc.drag {
             Some(Drag::Point { old, press, .. }) => {
                 let placed = dragged(rect, kind, old.value, press, pos, free);
-                let preview = CtrlEvent { tick: tick_at(map, cv, pos.x), channel, kind, value: placed.value };
+                let tick = if holds_tick(press, pos) { old.tick } else { tick_at(map, cv, pos.x) };
+                let preview = CtrlEvent { tick, channel, kind, value: placed.value };
                 painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
                 shown = Some(placed);
             }
@@ -463,6 +482,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
             // A clip switch or external edit during a drag must never edit a different point.
             Some(Drag::Point { clip: drag_clip, index, old, press }) => {
                 let value = dragged(rect, kind, old.value, press, pos, free).value;
+                let tick = if holds_tick(press, pos) { old.tick } else { tick };
                 if drag_clip == clip && cv.ctrl_at(index) == Some(&old) && (tick != old.tick || value != old.value) {
                     let _ = app.run("midi.cc_edit", with(json!({"clip": clip.0, "index": index, "tick": tick, "value": value})));
                 }

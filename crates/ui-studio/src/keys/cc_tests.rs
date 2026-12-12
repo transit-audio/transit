@@ -68,15 +68,24 @@ fn cc_lane_pointer_draw_move_delete_and_undo_with_sustain_regions() {
     assert!((h.points()[0].value - 100).abs() <= 1);
     assert_eq!(h.app.engine.undo_pushes(), before + 1);
     assert!(!h.app.keys.layout.cc.sustain.is_empty());
-    let from = h.pos(480, h.points()[0].value);
-    let to = h.pos(960, 75);
+    // A drag's dominant axis decides what it moves (review r2): sideways moves the point in time
+    // and keeps its value, up or down changes the value and keeps its tick.
+    let value = h.points()[0].value;
+    let from = h.pos(480, value);
+    let to = h.pos(960, value - 3);
     h.input("ui.drag", json!({"x":from.x,"y":from.y,"to_x":to.x,"to_y":to.y}));
+    assert_eq!((h.points()[0].tick, h.points()[0].value), (960, value), "mostly sideways: in time only");
+    let from = h.pos(960, value);
+    let to = h.pos(960, 75);
+    h.input("ui.drag", json!({"x":from.x + 1.0,"y":from.y,"to_x":to.x,"to_y":to.y}));
     assert_eq!(h.points()[0].tick, 960);
     assert!((h.points()[0].value - 75).abs() <= 1);
-    assert_eq!(h.app.engine.undo_pushes(), before + 2);
+    assert_eq!(h.app.engine.undo_pushes(), before + 3);
+    assert!(h.app.engine.undo());
     assert!(h.app.engine.undo());
     h.frames();
     assert_eq!(h.points()[0].tick, 480);
+    assert!(h.app.engine.redo());
     assert!(h.app.engine.redo());
     h.frames();
     let pos = h.pos(960, h.points()[0].value);
@@ -717,11 +726,10 @@ fn a_point_at_tick_0_and_a_point_under_the_chip_can_be_dragged() {
     h.input("ui.move", json!({"x": p.x, "y": p.y}));
     h.input("ui.drag", json!({"x": p.x, "y": p.y, "to_x": p.x, "to_y": p.y + 10.0}));
     let want = (8191.0 - 10.0 * per_point(lane)).round() as i32;
-    // A point past the clip's end comes back inside it, as every lane drag keeps its tick in the clip.
-    let inside = tick.min(h.app.keys.layout.clip_ticks - 1);
-    assert_eq!(h.bends(), [bend(inside, want)], "taken from under the chip");
-    // The chip itself still opens away from points.
-    h.press(chip);
+    // A drag straight down keeps the point's tick (here past the clip's end) to the bit.
+    assert_eq!(h.bends(), [bend(tick, want)], "taken from under the chip");
+    // The chip itself still opens away from the point (now at its middle height).
+    h.click(pos2(chip[2] - 4.0, (chip[1] + chip[3]) / 2.0));
     assert!(!h.app.keys.layout.also.delete.is_empty(), "the chip's list opened");
 }
 
@@ -777,4 +785,52 @@ fn shift_drag_draws_a_velocity_ramp_over_the_notes_it_spans() {
     assert!(h.app.engine.undo());
     h.frames();
     assert!(h.sequence().notes.iter().all(|n| n.velocity == 100), "{:?}", h.sequence().notes);
+}
+
+// ---- review r2: the drag axis, the field's commit, the press areas ---------------------------------
+
+/// A drag that is mostly in time keeps the value to the bit at every display scale and with a
+/// wobble of up to two points, and a recorded 1200 (outside the center band) is never snapped to
+/// no bend by it (review r2 B-C1: 1200 ending one pixel low at 100% became 0).
+/// Fails before the fix: at a 1.0 point wobble the value moved by 372. Negative control: in
+/// `holds_value`, drop `|| dy * AXIS_RATIO < dx`.
+#[test]
+fn a_drag_in_time_keeps_a_bends_value_at_every_scale_and_wobble() {
+    for ppp in [1.0f32, 1.5, 2.0] {
+        for value in [4097, 1200, -1489] {
+            for wobble in [0.6f32, 1.0, 1.333, 2.0, -1.0, -2.0] {
+                let mut h = Harness::new();
+                h.ctx.set_pixels_per_point(ppp);
+                h.store(&[bend(240, value)]);
+                h.bend_lane();
+                let from = h.bend_pos(240, value);
+                h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x + 60.0, "to_y": from.y + wobble}));
+                let got = h.bends();
+                assert_eq!(got.len(), 1, "ppp {ppp} value {value} wobble {wobble}");
+                assert_eq!(got[0].value, value, "ppp {ppp} wobble {wobble}: the value is kept to the bit");
+                assert!(got[0].tick > 240, "ppp {ppp} wobble {wobble}: it moved in time: {got:?}");
+            }
+        }
+    }
+}
+
+/// A drag that is mostly up or down keeps the point's tick to the bit, even off the grid and with
+/// a sideways wobble (review r2 B-N1: a value nudge re-read the tick and snapped it to the grid).
+/// Fails before: the off-grid tick 1333 was snapped to the grid. Negative control: in
+/// `holds_tick`, return `false`.
+#[test]
+fn a_value_drag_keeps_an_off_grid_tick_at_every_scale_and_wobble() {
+    for ppp in [1.0f32, 1.5, 2.0] {
+        for wobble in [0.6f32, 1.0, 1.333, 2.0, -2.0] {
+            let mut h = Harness::new();
+            h.ctx.set_pixels_per_point(ppp);
+            h.store(&[bend(1333, 2000)]);
+            h.bend_lane();
+            let per = per_point(h.lane());
+            let from = h.bend_pos(1333, 2000);
+            h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x + wobble, "to_y": from.y - 12.0}));
+            let want = (2000.0 + 12.0 * per).round() as i32;
+            assert_eq!(h.bends(), [bend(1333, want)], "ppp {ppp} wobble {wobble}");
+        }
+    }
 }
