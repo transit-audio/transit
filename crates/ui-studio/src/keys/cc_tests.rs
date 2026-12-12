@@ -529,10 +529,10 @@ fn the_chip_deletes_a_kind_in_one_undo_step_and_shows_bends_in_the_lane() {
 
 impl Harness {
     fn sequence(&self) -> transit_midi::Sequence {
-        match &self.app.engine.session().find_clip(self.clip).unwrap().1.content {
-            transit_model::ClipContent::Midi { sequence } => sequence.clone(),
-            _ => unreachable!(),
-        }
+        let transit_model::ClipContent::Midi { sequence } = &self.app.engine.session().find_clip(self.clip).unwrap().1.content else {
+            panic!("the harness clip is a MIDI clip")
+        };
+        sequence.clone()
     }
     fn bend_lane(&mut self) {
         self.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
