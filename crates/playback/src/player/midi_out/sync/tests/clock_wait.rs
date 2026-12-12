@@ -59,6 +59,8 @@ enum Read {
 struct Case {
     stamped: Vec<(u64, Wire)>,
     read: u64,
+    /// How many wires had gone when the jump's record was fed.
+    fed: usize,
     faults: u64,
 }
 
@@ -86,9 +88,10 @@ fn case(song: bool, clock: bool, jump: Jump, x: u64, read: Read, late: u64) -> C
         Jump::Stop => record(2, AppliedKind::Stop, 19_200 + x as i64, false, frame),
         Jump::Locate => record(2, AppliedKind::Locate, 0, true, frame),
     };
+    let fed = stamped.len();
     rig.feed(e, jump_read);
     run_late(&mut rig.sender, jump_read, jump_read + 2_000_000_000, late, &mut stamped);
-    Case { stamped, read: jump_read, faults: rig.sender.counts(0).faults }
+    Case { stamped, read: jump_read, fed, faults: rig.sender.counts(0).faults }
 }
 
 /// One transport byte's wait: sent `wait` ns after the later of its deadline and the read of its
@@ -112,6 +115,22 @@ fn waits(c: &Case) -> Vec<Wait> {
         out.push(Wait { message: w.message, wait: sent.saturating_sub(from), owed });
     }
     out
+}
+
+/// The receiver's count at the jump: the Clocks sent from the Start before the first transport byte
+/// after the jump's record was read must be every crossing before the jump's frame, `x` frames
+/// after B (crossings 0 to 95 at 60 BPM, then one every 200 frames at 600 BPM; a crossing on the
+/// jump's frame belongs after it), or, when more had gone before the record was read (Delay -100
+/// ms sends a crossing 100 ms before its frame, and the record arrives 10 ms ahead), those: a
+/// Clock sent cannot be recalled, and none more follows. A regression that canceled owed Clocks
+/// would send the byte with none to wait behind, and pass the wait bound (review of the limits,
+/// the count assertion).
+fn assert_count_at_the_jump(c: &Case, x: u64, what: &str) {
+    let Some(byte) = c.stamped.iter().position(|(t, w)| *t >= c.read && w.message != Message::Clock) else { return };
+    let start = c.stamped.iter().position(|(_, w)| w.message == Message::Start).unwrap();
+    let clocks = |end: usize| c.stamped[start..end].iter().filter(|(_, w)| w.message == Message::Clock).count() as u64;
+    let want = (96 + x.div_ceil(200)).max(clocks(c.fed.max(start)));
+    assert_eq!(clocks(byte), want, "{what}: the receiver's count before {:?}", c.stamped[byte].1.message);
 }
 
 /// No Clock between a Stop and the Start or Continue that follows it.
@@ -159,6 +178,9 @@ fn a_transport_byte_behind_owed_clocks_waits_at_most_their_count_times_the_minim
                         let c = case(song, clock, jump, x, read, 0);
                         assert_eq!(c.faults, 0, "{what}: no fault");
                         assert_no_clock_inside_a_restart(&c, &what);
+                        if clock {
+                            assert_count_at_the_jump(&c, x, &what);
+                        }
                         let w = waits(&c);
                         // A Pattern locate with Clock on carries the clock and sends no byte.
                         assert!(!w.is_empty() || (!song && matches!(jump, Jump::Locate)), "{what}: a transport byte");
@@ -217,6 +239,7 @@ fn a_transport_byte_behind_owed_clocks_with_a_late_worker_waits_count_times_spac
                             faulted.push(what);
                             continue;
                         }
+                        assert_count_at_the_jump(&c, x, &what);
                         for b in waits(&c) {
                             let bound = b.owed as f64 * (H_600 + late as f64) + late as f64 + 1_000.0;
                             assert!(b.wait as f64 <= bound, "{what}: {:?} waits {} ns behind {} owed Clocks", b.message, b.wait, b.owed);
