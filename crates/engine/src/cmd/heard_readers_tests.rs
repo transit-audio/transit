@@ -42,11 +42,12 @@ fn a_marker_added_while_playing_lands_at_the_heard_position() {
 #[test]
 fn cycle_on_while_playing_makes_its_region_at_the_heard_position() {
     // The bar the drawn playhead is in, not the bar the render position has reached: the heard
-    // position is the last sample of bar 2, the render position is in bar 3.
+    // position is 2,000 samples before bar 3 (a sample within a tick of the bar line reads as the
+    // next bar: positions round to the nearest tick), the render position is in bar 3.
     let mut e = playing(None);
     let (tempo, sr) = (e.session().tempo.clone(), e.session().sample_rate);
     let bar = |n: i64| tempo.tick_to_samples(tempo.bar_start_tick(n), sr);
-    e.transport = TransportStatus { playing: true, position: bar(3) + 2_000, heard: Some(bar(3) - 1), ..TransportStatus::default() };
+    e.transport = TransportStatus { playing: true, position: bar(3) + 2_000, heard: Some(bar(3) - 2_000), ..TransportStatus::default() };
     e.execute("options.loop_playback", &json!({"value": true})).unwrap();
     assert_eq!(e.session().edit.loop_range, Range::new(bar(2), bar(6)), "four bars from the bar the playhead is drawn in");
 }
