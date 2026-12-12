@@ -393,3 +393,14 @@ bullets = [
   "MIDI Mappings (#142): with no mapping the window keeps the layout, height and columns it has with one, and the empty line sits in the row area.",
   "Multiband Dynamics (#448), first installment: the insert is registered with a designed panel (crossover frequency strip, band controls, empty meters) and a factory preset, Over the top.",
 ]
+
+[[entries]]
+id = "landing-e75bc7a8"
+kind = "landing"
+date = 2026-12-12T13:37:04Z
+url = "https://github.com/transit-audio/transit/compare/4059213ded7a5bbeed6374f4d1a3ab8376113fd8...e75bc7a8c7f77d6c96f32e9a513c98c758a73178"
+bullets = [
+  "Multi-output instruments (#365): a VST3 or CLAP instrument's extra outputs can feed other tracks: New Track from Output on the instrument's card makes a track that takes that output; Export Stems and the DAWproject export give the source and each receiving track a stem of its own, and Freeze, Flatten and the deactivating bounce choices are refused for a source whose outputs are taken.",
+  "Quit while a render runs (#781, #789): Quit asks one question before anything is cancelled; Cancel leaves the render running; Save and Quit ends it first.",
+  "Freeze, Flatten, Bounce in Place, Export Stems and the DAWproject export (#781): they render in the export progress window with a waiting line and Cancel, and the window stays usable.",
+]
