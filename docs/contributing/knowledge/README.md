@@ -12,6 +12,7 @@ the ADRs. A new topic gets a new file and a row here.
 | [`asio-backend.md`](asio-backend.md) | The native ASIO backend: host thread, bindings, driver listing, streaming, stamps, the open-order rule. |
 | [`jack-backend.md`](jack-backend.md) | The native JACK backend (Linux): runtime-loaded libjack, port groups, the client lifecycle, the watcher. |
 | [`plan-renderer.md`](plan-renderer.md) | `crates/mix`: compile, render, PDC, sinks. |
+| [`hosted-block.md`](hosted-block.md) | What hosted plug-ins are told about block size, the render cap, the preparation log lines. |
 | [`render-graph-measurement.md`](render-graph-measurement.md) | Render graph counters, snapshot accounting, and the tail default-flip measurement. |
 | [`automation-modes.md`](automation-modes.md) | Automation modes, how the mix reads lanes, Touch holds and the return ramp. |
 | [`routing.md`](routing.md) | Outputs, inputs, device channel maps, the route graph. |
