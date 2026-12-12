@@ -39,6 +39,7 @@ use transit_mix::{
 };
 use transit_model::{Bus, BusId, ChannelFormat, Clip, Insert, KeyFrom, KeySource, Route, Session, SourceAudio, SourceId, Tap, TrackId, TrackKind};
 use transit_rt::testing::measure;
+use transit_rt::worker_set::figures::StripFigures;
 use transit_rt::worker_set::{Outcome, OverrunCause};
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -615,13 +616,59 @@ fn wait_all_home(rig: &Rig) {
 
 /// Renders block `b` with instrument `source`'s strip held on a worker under the deterministic
 /// deadline (no clock ends the block; it ends once the held strip is the only one left and a worker
-/// has claimed it): the source is late and each of `dependents` skips for its missed key. Every
-/// strip is home first, so no dependent is busy instead. Then the hold ends, the strip comes home
+/// has claimed it): the source is late and each of `dependents` skips for its missed key. A calm
+/// window comes first ([`begin_calm`], `CALM_BLOCKS`), so every other strip can be rendered by
+/// the callback when the only worker is the held one. Then the hold ends, the strip comes home
 /// and the clock deadline is back.
 fn forced_miss(rig: &mut Rig, b: u64, source: usize, dependents: &[usize]) {
-    arm_forced_miss(rig, source);
+    let calm = begin_calm(rig);
+    for _ in 0..CALM_BLOCKS {
+        rig.block();
+    }
+    assert_admissible(rig, b, source, &calm);
+    let held = arm_forced_miss(rig, source);
     rig.block();
     end_forced_miss(rig, b, source, dependents);
+    drop(held);
+}
+
+/// Starts a calm window (between blocks): every strip home, then the deterministic deadline with
+/// nothing held, so each following block waits for every strip and none overruns. Every strip's
+/// figures as the window starts (for [`assert_admissible`]).
+fn begin_calm(rig: &mut Rig) -> Vec<StripFigures> {
+    wait_all_home(rig);
+    rig.mix.hold_until_alone(&[]);
+    rig.mix.strip_counts()
+}
+
+/// Before a forced miss of `source` in block `b`, `CALM_BLOCKS` blocks after [`begin_calm`]
+/// returned `calm`: every other strip can be rendered inline by the callback in a block that
+/// waits for it, as it must be when the one worker is the held one. Admission needs a cost history
+/// (a known worst render time; the deterministic deadline leaves any worst case room) and no busy
+/// or late overrun in the last `OVERRUN_BAR_BLOCKS` (8) blocks. The window started with every
+/// strip home and waits for every strip, so none can be busy or late in it; checked here, so a
+/// breach is a failed assertion with the figures, never a block that does not end (a slow CI host: a strip
+/// away when the window began was busy in it, barred, and the one-worker block waited for it
+/// forever).
+fn assert_admissible(rig: &Rig, b: u64, source: usize, calm: &[StripFigures]) {
+    let s = instrument_strip(rig, source);
+    let now = rig.mix.strip_counts();
+    for (i, (was, is)) in calm.iter().zip(&now).enumerate().filter(|&(i, _)| i != s) {
+        assert!(
+            is.worst_ns > 0 && (is.overruns_busy, is.overruns_late) == (was.overruns_busy, was.overruns_late),
+            "block {b}: strip {i} is not admitted inline (no history, or busy or late in the calm window): {was:?} -> {is:?}"
+        );
+    }
+}
+
+/// Clears an instrument's hold when dropped: a failed assertion while a worker is held releases it
+/// (the unwinding test thread is the only one that can).
+struct Held(Arc<common::workers::Shared>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.hold.store(false, Ordering::Release);
+    }
 }
 
 /// Instrument `k`'s strip (table index).
@@ -630,14 +677,16 @@ fn instrument_strip(rig: &Rig, k: usize) -> usize {
 }
 
 /// The setup of [`forced_miss`], before its block: every strip home, instrument `source` held on
-/// a worker, with a cost history no deadline fits, under the deterministic deadline.
-fn arm_forced_miss(rig: &mut Rig, source: usize) {
+/// a worker, with a cost history no deadline fits, under the deterministic deadline. The guard
+/// releases the hold if the test fails while it is held.
+fn arm_forced_miss(rig: &mut Rig, source: usize) -> Held {
     let s = instrument_strip(rig, source);
     wait_all_home(rig);
     rig.shared[source].hold.store(true, Ordering::Release);
     // A cost history no deadline fits: the callback never renders the held strip inline.
     rig.mix.set_strip_cost(s, Duration::MAX);
     rig.mix.hold_until_alone(&[s]);
+    Held(Arc::clone(&rig.shared[source]))
 }
 
 /// The checks and the release of [`forced_miss`], after its block `b`.
@@ -792,9 +841,10 @@ fn the_callback_allocates_nothing_through_the_graph_8_workers() {
 /// source's instrument, the instruments keyed from it).
 const ALLOC_FORCED_MISSES: [(u64, usize, &[usize]); 4] = [(400, 0, &[1, 2]), (700, 3, &[4]), (1000, 0, &[1, 2]), (1300, 3, &[4])];
 /// Blocks before each forced miss that wait for every strip (the deterministic deadline, nothing
-/// held): no strip overruns in them, so none is still barred from inline renders
-/// (`OVERRUN_BAR_BLOCKS`, 8) when the forced block comes. With one worker, held on the source, the
-/// callback renders every other strip inline, which needs them admitted.
+/// held), starting with every strip home ([`begin_calm`]): no strip overruns in them, so none is
+/// still barred from inline renders (`OVERRUN_BAR_BLOCKS`, 8) when the forced block comes. With one
+/// worker, held on the source, the callback renders every other strip inline, which needs them
+/// admitted ([`assert_admissible`]).
 const CALM_BLOCKS: u64 = 9;
 /// A key `Player` never strikes (it plays 36 to 90): the note a forced miss defers.
 const DEFERRED_KEY: u8 = 100;
@@ -826,6 +876,8 @@ fn callback_allocates_nothing(workers: Option<usize>) {
         };
         // The dependent whose deferred note is released in the block after a forced miss.
         let mut release: Option<usize> = None;
+        // Every strip's figures as the current calm window began.
+        let mut calm = Vec::new();
         for b in 200..1400u64 {
             if ALLOC_FORCED_MISSES.iter().any(|m| m.0 + 1 == b) {
                 continue; // Rendered with its forced miss.
@@ -835,7 +887,7 @@ fn callback_allocates_nothing(workers: Option<usize>) {
                 rig.shared[k].stall_ns.store(1_000_000 + rng.below(3_000_000), Ordering::Relaxed);
             }
             if ALLOC_FORCED_MISSES.iter().any(|m| m.0 - CALM_BLOCKS == b) {
-                rig.mix.hold_until_alone(&[]);
+                calm = begin_calm(&mut rig);
             }
             let forced = ALLOC_FORCED_MISSES.iter().find(|m| m.0 == b);
             let Some(&(_, source, dependents)) = forced else {
@@ -854,13 +906,15 @@ fn callback_allocates_nothing(workers: Option<usize>) {
                 continue;
             };
             // Block b: the source is held on a worker (late), its dependents skip.
-            arm_forced_miss(&mut rig, source);
+            assert_admissible(&rig, b, source, &calm);
+            let held = arm_forced_miss(&mut rig, source);
             let ((), s) = measure(|| {
                 player.play(&mut rig, b);
                 rig.block();
             });
             add(s);
             check_forced_miss(&rig, b, source, dependents, OverrunCause::Late);
+            assert_admissible(&rig, b + 1, source, &calm);
             // Block b + 1, the source still held (busy): a note queued for it while it is away is
             // parked, and deferred to its next processed block when the block skips it.
             let deferred = rig.mix.strip_faults().unwrap().snapshot().midi_deferred;
@@ -874,6 +928,7 @@ fn callback_allocates_nothing(workers: Option<usize>) {
             let now = rig.mix.strip_faults().unwrap().snapshot().midi_deferred;
             assert!(now > deferred, "block {}: the held instrument {source}'s note was deferred ({deferred} -> {now})", b + 1);
             release_forced_miss(&mut rig, source);
+            drop(held);
             release = Some(source);
         }
         for s in &rig.shared {
