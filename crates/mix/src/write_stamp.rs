@@ -283,7 +283,12 @@ impl StampWriter {
                 cross.filter(|c| (i..end).contains(c)).map(|c| (c, StampKind::Start)),
                 land.filter(|l| (i..end).contains(l)).map(|l| (l, StampKind::GlideEnd)),
             ];
-            inside.sort_by_key(|e| e.map(|(c, _)| c));
+            // Two at most: one compare puts them in order (a crossing first when both fall at once).
+            if let [Some((a, _)), Some((b, _))] = inside
+                && b < a
+            {
+                inside.swap(0, 1);
+            }
             for (c, kind) in inside.into_iter().flatten() {
                 push(self, kind, reads.at(c), ord(c), if kind == StampKind::GlideEnd { 0.0 } else { glide.db(c) });
             }
