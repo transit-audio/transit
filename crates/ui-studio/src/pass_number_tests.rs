@@ -199,7 +199,7 @@ fn recovery_checkpoint_never_records_only_half_a_prepared_pass() {
     journaled_loop_pass(&mut app, m, &journal);
     let audio = takes_of(&app, &root).join("A_01.wav");
     write_take(&audio, usize::try_from(8 * BEAT).unwrap());
-    app.take_plan.as_mut().unwrap().takes = vec![transit_engine::io::Take { track: a, path: audio.clone(), channels: 1 }];
+    app.take_plan.as_mut().unwrap().takes = vec![transit_engine::io::Take::new(a, audio.clone(), 1)];
     assert!(app.write_autosave());
     drop(app);
     let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
@@ -334,7 +334,7 @@ fn empty_unplaced_and_merged_passes_report_actual_counts() {
 /// The take files of `a`'s pass go with the pass under way: written, planned and finished.
 fn with_audio(app: &mut StudioApp, a: TrackId, file: &Path) {
     write_take(file, usize::try_from(8 * BEAT).unwrap());
-    app.take_plan.as_mut().unwrap().takes = vec![transit_engine::io::Take { track: a, path: file.to_path_buf(), channels: 1 }];
+    app.take_plan.as_mut().unwrap().takes = vec![transit_engine::io::Take::new(a, file.to_path_buf(), 1)];
     app.finished_test_takes = Some((vec![(a, file.to_path_buf())], None));
 }
 
@@ -465,7 +465,7 @@ fn a_refused_pass_stays_on_offer_through_another_recording_a_save_and_a_close() 
     drop(app);
     let (left, plan) = offer(&root, &journal);
     assert!(left.recording && !left.midi_placed, "{left:?}");
-    assert_eq!(plan.takes, vec![transit_engine::io::Take { track: a, path: file.clone(), channels: 1 }], "the whole plan");
+    assert_eq!(plan.takes, vec![transit_engine::io::Take::new(a, file.clone(), 1)], "the whole plan");
     let owned = left.dir.join(journal.file_name().unwrap());
     assert_eq!((plan.midi_journal.as_deref(), plan.midi_placed), (Some(owned.as_path()), false), "the retained folder owns its journal");
     assert_eq!(std::fs::read(&owned).unwrap(), std::fs::read(&journal).unwrap(), "a whole copy");
@@ -642,7 +642,7 @@ fn discarding_an_older_autosave_does_not_delete_a_retained_pass_journal() {
         let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
         transit_engine::autosave::discard(left.iter().find(|l| l.dir == *gone).unwrap());
         let owned = if survivor == &retained { retained.join(journal.file_name().unwrap()) } else { journal.clone() };
-        let whole = vec![transit_engine::io::Take { track: a, path: file.clone(), channels: 1 }];
+        let whole = vec![transit_engine::io::Take::new(a, file.clone(), 1)];
         for round in 0..3 {
             let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
             let kept = left.iter().find(|l| l.dir == *survivor);
@@ -679,7 +679,7 @@ fn an_audio_track_deleted_while_recording_refuses_the_whole_live_pass() {
     let (fa, fb) = (takes_of(&app, &root).join("A_01.wav"), takes_of(&app, &root).join("B_01.wav"));
     with_audio(&mut app, a, &fa);
     write_take(&fb, usize::try_from(8 * BEAT).unwrap());
-    app.take_plan.as_mut().unwrap().takes.push(transit_engine::io::Take { track: b, path: fb.clone(), channels: 1 });
+    app.take_plan.as_mut().unwrap().takes.push(transit_engine::io::Take::new(b, fb.clone(), 1));
     app.finished_test_takes = Some((vec![(a, fa.clone()), (b, fb.clone())], None));
     app.run("track.delete", json!({"tracks": [b.0]})).unwrap();
     app.stop_play();

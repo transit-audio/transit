@@ -283,7 +283,7 @@ fn crash_recovery_keeps_a_finished_or_interrupted_unplaced_take_listed() {
         let t = gone_track(&mut e);
         let mut plan = Recording::new(0);
         plan.rate = 48_000;
-        plan.takes.push(Take { track: t, path: path.clone(), channels: 1 });
+        plan.takes.push(Take::new(t, path.clone(), 1));
         if finished {
             place_recording(&mut e, &plan, vec![(t, path.clone())]);
         }
@@ -317,7 +317,7 @@ fn crash_recovery_places_a_finished_or_interrupted_take_from_before_bar_1_in_the
         let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
         let mut plan = Recording::new(-960);
         plan.rate = 48_000;
-        plan.takes.push(Take { track: t, path: path.clone(), channels: 1 });
+        plan.takes.push(Take::new(t, path.clone(), 1));
         if finished {
             assert_eq!(place_pass(&mut e, &plan, vec![(t, path.clone())], true, None).audio.len(), 1);
         }

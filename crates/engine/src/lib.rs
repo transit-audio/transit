@@ -36,6 +36,7 @@ pub mod score;
 pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
+pub mod take_placement;
 pub mod takes;
 pub mod tempo_lock;
 pub mod zone_read;

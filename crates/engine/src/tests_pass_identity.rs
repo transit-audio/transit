@@ -99,7 +99,7 @@ fn journal_entry(pass: PassId, journal: &Path) -> Listed {
 
 /// The plan of a pass on `takes`, identified as `pass`, latched at 0 and ending `L` in.
 fn plan_of(pass: Option<PassId>, takes: &[(TrackId, &Path)]) -> Recording {
-    let takes = takes.iter().map(|(t, p)| Take { track: *t, path: p.to_path_buf(), channels: 1 }).collect();
+    let takes = takes.iter().map(|(t, p)| Take::new(*t, p.to_path_buf(), 1)).collect();
     Recording { pass_id: pass, takes, ..plan(0, None, L) }
 }
 
