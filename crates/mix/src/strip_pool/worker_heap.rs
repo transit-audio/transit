@@ -20,6 +20,8 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct WorkerHeap {
     slots: [Slot; MAX_RENDER_WORKERS],
+    /// Renders on a thread whose name gives no worker index: uncounted, so a test fails on any.
+    unnamed: AtomicU64,
 }
 
 /// What one render worker allocated and freed while it rendered strips, as a test reads it.
@@ -51,13 +53,24 @@ fn worker_index() -> Option<usize> {
 impl WorkerHeap {
     /// Runs `render` (one strip on a render worker) with the worker's heap operations counted.
     pub(super) fn around(&self, render: impl FnOnce()) {
+        /// Puts the thread's counting back on drop, also when the render unwinds (the worker
+        /// catches the panic and goes on rendering).
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                count_this_thread(self.0);
+            }
+        }
         let slot = worker_index().and_then(|k| self.slots.get(k));
-        let was = counting();
+        if slot.is_none() {
+            self.unnamed.fetch_add(1, Relaxed);
+        }
+        let restore = Restore(counting());
         count_this_thread(true);
         let before = thread_stats();
         render();
         let heap = thread_stats().since(before);
-        count_this_thread(was);
+        drop(restore);
         if let Some(slot) = slot {
             if slot.renders.fetch_add(1, Relaxed) == 0 {
                 add(&slot.first, heap);
@@ -66,11 +79,56 @@ impl WorkerHeap {
         }
     }
 
+    /// Renders on a thread whose name gives no worker index (a renamed worker thread): their heap
+    /// operations went uncounted.
+    pub(super) fn unnamed(&self) -> u64 {
+        self.unnamed.load(Relaxed)
+    }
+
     /// Every worker's figures so far, by index.
     pub(super) fn read(&self) -> [WorkerHeapFigures; MAX_RENDER_WORKERS] {
         std::array::from_fn(|k| {
             let s = &self.slots[k];
             WorkerHeapFigures { renders: s.renders.load(Relaxed), total: load(&s.total), first: load(&s.first) }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A render that unwinds leaves the worker thread's counting as it was.
+    #[test]
+    fn a_render_that_unwinds_puts_the_counting_back() {
+        let heap = WorkerHeap::default();
+        let counted_after = std::thread::Builder::new()
+            .name("transit-strip-0".into())
+            .spawn(move || {
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| heap.around(|| panic!("inside the render"))));
+                assert!(unwound.is_err());
+                counting()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!counted_after, "the counting is restored on unwind");
+    }
+
+    /// A render on a thread that is not named as a render worker is counted as unnamed, never
+    /// silently dropped.
+    #[test]
+    fn a_render_on_an_unnamed_thread_is_counted_as_unnamed() {
+        let heap = WorkerHeap::default();
+        let unnamed = std::thread::Builder::new()
+            .name("some other thread".into())
+            .spawn(move || {
+                heap.around(|| {});
+                heap.unnamed()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(unnamed, 1);
     }
 }

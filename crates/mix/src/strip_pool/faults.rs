@@ -67,6 +67,14 @@ impl StripFaultsReader {
         self.counters.worker_heap.read()
     }
 
+    /// Test seam: renders on a thread not named as a render worker (their heap operations went
+    /// uncounted; a test fails on any).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn unnamed_worker_renders(&self) -> u64 {
+        self.counters.worker_heap.unnamed()
+    }
+
     /// The ids of the tracks whose strips a render worker has
     /// held for [`HELD_SECS`] or more: the plug-in on it does not return from `process`. Relaxed
     /// loads off the audio thread (#213).
