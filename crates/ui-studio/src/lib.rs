@@ -694,14 +694,14 @@ impl StudioApp {
                     "{} is not responding (it has not finished loading); it loads when the plug-in host returns",
                     self.plugin_name(id, *slot == transit_mix::INSTRUMENT_SLOT)
                 ),
-                many => format!("{} plug-ins are not responding (they have not finished loading); they load when the plug-in host returns", many.len()),
+                many => {
+                    format!("{} plug-ins are not responding (they have not finished loading); they load when the plug-in host returns", many.len())
+                }
             };
             self.status.set(said);
         } else if wedged > self.host_wedged_shown && stuck.is_empty() {
             let plugin = p.plugin_host_stuck().first().map_or_else(|| "A plug-in".to_string(), |s| s.plugin.to_string());
-            self.status.set(format!(
-                "{plugin} is not responding; every plug-in waits for it, and their live state is not saved until it returns"
-            ));
+            self.status.set(format!("{plugin} is not responding; every plug-in waits for it, and their live state is not saved until it returns"));
         } else if wedged == 0 && self.host_wedged_shown > 0 {
             self.status.set("The plug-in that was not responding has returned; every plug-in answers again and its state is saved again");
         }

@@ -218,7 +218,9 @@ fn the_hover_text_names_the_cause_and_what_to_do() {
     // ADR 0018 F.1: another plug-in waits for the stuck one, which is named.
     let other = tip(Hang::HostThread, "Amp", std::slice::from_ref(&call));
     assert!(
-        other.starts_with("Amp is unresponsive: it waits for Tape Hiss Pro, which has not returned from a window message for 130 s; every plug-in waits"),
+        other.starts_with(
+            "Amp is unresponsive: it waits for Tape Hiss Pro, which has not returned from a window message for 130 s; every plug-in waits"
+        ),
         "{other}"
     );
     // No stuck call: no call and no choice is named.

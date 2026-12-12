@@ -368,8 +368,7 @@ impl Handles {
         self.retrying.retain(|st| st.spec != *spec);
         let since = self.now();
         let mut staged = Staged::new(spec.clone(), Stage::Queued, since);
-        let pending =
-            self.host.submit(creation(spec.clone(), Arc::clone(factory), Arc::clone(&staged.phases), Arc::clone(&self.clock)));
+        let pending = self.host.submit(creation(spec.clone(), Arc::clone(factory), Arc::clone(&staged.phases), Arc::clone(&self.clock)));
         match pending.poll() {
             Status::Ready(Ok(made)) => {
                 // Made before this call returned (a quick plug-in, or the inline host): taken by
@@ -398,9 +397,8 @@ impl Handles {
         for st in self.retrying.iter_mut().filter(|st| st.remake) {
             log::info!("{}: made again for its slot's new state", st.spec.id);
             st.phases = PhaseLog::new(now);
-            st.stage = Stage::Requested(
-                self.host.submit(creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))),
-            );
+            st.stage =
+                Stage::Requested(self.host.submit(creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))));
             st.since = now;
             st.stuck = false;
             st.remake = false;
@@ -546,9 +544,8 @@ impl Handles {
         // Inline (macOS) runs each job where it is submitted: one per call, as before.
         let inline = self.host.is_inline();
         for st in self.staged.iter_mut().filter(|st| matches!(st.stage, Stage::Announced)) {
-            st.stage = Stage::Requested(
-                self.host.submit(creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))),
-            );
+            st.stage =
+                Stage::Requested(self.host.submit(creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))));
             if inline {
                 break;
             }
