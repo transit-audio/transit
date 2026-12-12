@@ -304,6 +304,7 @@ fn a_recording_pass_captures_admitted_events_at_the_frames_the_instrument_gets_t
 #[test]
 fn a_pedal_held_before_the_capture_starts_is_in_its_snapshot_not_its_events() {
     let mut rig = Rig::new(48_000);
+    rig.capture.begin_pass(&[1]);
     rig.audio.transport.playing = true;
     let mut pedal = rig.packet(100, 0, false);
     pedal.message = Message::Control { cc: 64, value: 127 };

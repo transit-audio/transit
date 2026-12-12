@@ -28,12 +28,15 @@
 //!   is reset at the new input's first message (its identity differs), and [`attribute`] reads a
 //!   row only under the identity a track's route names, so a stale row is never read.
 //! - The snapshot queue holds [`STREAMS`] x [`ENTRIES`] entries, every entry the table can hold,
-//!   and is written once per pass: no entry of the snapshot is ever dropped.
+//!   and is written once per pass: no entry of the snapshot is ever dropped. It copies only the
+//!   rows of the streams the pass's tracks take (named when the pass is prepared) and only their
+//!   written entries, so its cost follows what is in use.
 //!
-//! What it cannot hold: a value sent while no track received the stream. Transit opens an input
-//! only while some track takes it (armed or input-monitored) or the MIDI Monitor, MIDI Learn or a
-//! transport button needs it, and only a track's route carries the stream's messages to the audio
-//! thread, so such a value never reaches it.
+//! What it leaves out, by rule: a value sent while no track received the stream. Transit opens an
+//! input only while some track takes it (armed or input-monitored) or the MIDI Monitor, MIDI Learn
+//! or a transport button needs it, and only a track's route carries the stream's messages to the
+//! audio thread. Such a value never reached the instrument either, so leaving it out keeps the
+//! take as it was heard.
 //!
 //! The table is allocated once, before the audio thread owns it; updating it and reading it out
 //! are bounded and allocation free.
@@ -219,11 +222,14 @@ impl LiveControllers {
         true
     }
 
-    /// Every written entry, row by row (the reader sorts by `order`): at most [`STREAMS`] x
-    /// [`ENTRIES`]. Bounded and allocation free.
-    pub fn snapshot(&self, mut out: impl FnMut(StreamEntry)) {
+    /// Every written entry of the rows of `streams` (the reader sorts by `order`): at most
+    /// `streams.len()` x [`ENTRIES`]. Bounded and allocation free.
+    pub fn snapshot(&self, streams: &[u64], mut out: impl FnMut(StreamEntry)) {
         for (row, id) in self.ids.iter().enumerate() {
             let Some(stream) = *id else { continue };
+            if !streams.contains(&stream) {
+                continue;
+            }
             for &k in &self.written[row][..self.counts[row]] {
                 let (k, e) = (usize::from(k), self.entries[row][usize::from(k)]);
                 let channel = u8::try_from(k / KINDS).unwrap_or(0);
@@ -245,9 +251,11 @@ mod tests {
         Message::Control { cc, value }
     }
 
+    /// Every row's entries.
     fn entries(t: &LiveControllers) -> Vec<StreamEntry> {
+        let all: Vec<u64> = t.ids.iter().flatten().copied().collect();
         let mut v = Vec::new();
-        t.snapshot(|e| v.push(e));
+        t.snapshot(&all, |e| v.push(e));
         v.sort_by_key(|e| e.order);
         v
     }
