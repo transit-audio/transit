@@ -697,14 +697,20 @@ and **Quit** or **Cancel**. With unsaved changes it is the save question with th
 it, **Save changes to "Song"?**, "An export is running. Quitting cancels it. Your changes are lost
 if you don't save them.", and **Don't Save**, **Cancel** or **Save and Quit**. Enter is the
 highlighted button and Escape is Cancel. **Cancel** leaves everything as it was: the render keeps
-going and the session is untouched. **Quit**, **Don't Save** and **Save and Quit** cancel the
-render (nothing it would have applied is applied and no partial file stays), then save if asked and
-quit. If that save fails, transit stays open and the status line says so, for example "Not saved:
-\<reason>. The export was cancelled; transit stays open.": the cancelled render cannot be resumed,
-so start it again when you are ready. If the render finishes while the question is up, the question
-goes away and Quit goes on as if asked then: the save question if there are unsaved changes (a
-finished freeze is one), otherwise transit quits. The control channel's `app.quit` asks nothing:
-it cancels a running render and quits, as it always has.
+going and the session is untouched (a take being recorded was stopped when you chose Quit, and is
+kept). **Quit**, **Don't Save** and **Save and Quit** cancel the render (nothing it would have
+applied is applied and no partial file stays), then save if asked and quit. If that save fails,
+transit stays open and the status line says so, for example "Not saved: \<reason>. The export was
+cancelled; transit stays open.": the cancelled render cannot be resumed, so start it again when you
+are ready.
+
+transit never quits on a question you have not answered. If the render finishes while the question
+is up, the question stays and says so ("The export finished.", "The freeze finished."); a finished
+freeze, flatten or bounce changes the session, so the question becomes the save question. During a
+freeze, flatten, bounce or real-time export the question goes by the changes the session has
+recorded; if, once the render is cancelled, transit finds a change only a plug-in held, it asks to
+save, saying "The freeze was cancelled.", with **Stay Open** in place of Cancel. The control
+channel's `app.quit` asks nothing: it cancels a running render and quits, as it always has.
 
 ## Audio setup
 
