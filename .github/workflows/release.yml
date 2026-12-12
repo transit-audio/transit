@@ -1,5 +1,5 @@
 # Builds transit for Windows, macOS and Linux and attaches the archives to the GitHub Release for
-# the tag. Linux is unsigned; Windows is unsigned unless the optional signing secrets are set
+# the tag. Linux is unsigned; Windows tag builds are signed with Azure Artifact Signing, and a signing failure stops the release
 # (docs/releasing.md). macOS ships transit.app on a DMG (packaging/macos/package.sh, in the
 # macos-dmg job with the app icon compiled by the app-icon job), ad-hoc signed unless the optional
 # signing secrets are set (docs/releasing.md), plus a tarball with the bare binary and the bench
@@ -15,6 +15,10 @@ on:
     inputs:
       discord_test:
         description: "Only post a test message to Discord (skips the build jobs)"
+        type: boolean
+        default: false
+      sign:
+        description: "Sign the Windows build with Azure Artifact Signing (nothing is published without a tag)"
         type: boolean
         default: false
 
@@ -34,6 +38,16 @@ jobs:
     if: ${{ !inputs.discord_test }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Windows signing: every tag build signs, and a manual run signs when its "sign" input is on.
+    # Only that Windows job enters the release-signing environment (its variables and the Azure
+    # federated credential belong to it); every other job and every unsigned run has none.
+    environment: ${{ (matrix.name == 'windows-x86_64' && (github.ref_type == 'tag' || inputs.sign)) && 'release-signing' || '' }}
+    # id-token: the short-lived OIDC token azure/login exchanges for the signing session.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SIGN_WINDOWS: ${{ (github.ref_type == 'tag' || inputs.sign) && 'true' || 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,15 +95,15 @@ jobs:
       # the v3 toolset preinstalled on windows-latest cannot compile). The numeric MSI version is the
       # tag without "v" and without any pre-release suffix (v0.2.0 is 0.2.0, v0.1.0-alpha.1 is
       # 0.1.0); the full tag is recorded in the installer's comments and in HKLM\Software\transit.
-      # Optional signing: with WINDOWS_CERTIFICATE_PFX (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD
-      # set, sign.ps1 signs transit.exe, audio-bench.exe (before they go into the MSI and the zip)
-      # and the MSI with signtool; without them it logs "unsigned" and the build continues.
-      - name: Build MSI (Windows)
+      # Signing (Azure Artifact Signing, GitHub OIDC, no stored secret): on a tag build, and on a
+      # manual run with "sign" on, transit.exe and audio-bench.exe are signed before they go into
+      # the MSI and the zip, then the MSI is signed. Signing is required there: a missing setting
+      # or any signing or verification failure fails this job, and publish needs this job. Other
+      # runs skip the signing steps and say so; their files are unsigned.
+      - name: MSI version (Windows)
         if: runner.os == 'Windows'
+        id: msiver
         shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $full = $env:GITHUB_REF_NAME -replace '^v', ''
@@ -101,11 +115,37 @@ jobs:
               if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $full = $Matches[1]; break }
             }
           }
+          if (-not $full) { throw 'no version found (tag or [workspace.package] in Cargo.toml)' }
           $msiVersion = ($full -split '-')[0]
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+$') { throw "version '$full' does not map to an MSI major.minor.build version" }
           Write-Output "MSI version $msiVersion (full version $full)"
-          ./packaging/windows/sign.ps1 target/release/transit.exe target/release/audio-bench.exe
+          "full=$full" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "msi=$msiVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Unsigned build notice (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS != 'true'
+        shell: pwsh
+        run: Write-Output "::notice::Windows files in this run are unsigned (not a tag build, and the sign input is off)."
+      - name: Sign the executables (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/windows-sign
+        with:
+          files: |
+            target/release/transit.exe
+            target/release/audio-bench.exe
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      - name: Build MSI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $full = "${{ steps.msiver.outputs.full }}"
+          $msiVersion = "${{ steps.msiver.outputs.msi }}"
           dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed with exit code $LASTEXITCODE" }
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           wix extension add --global WixToolset.UI.wixext/5.0.2
           if ($LASTEXITCODE -ne 0) { throw "wix extension add failed with exit code $LASTEXITCODE" }
@@ -116,8 +156,18 @@ jobs:
             -d "IconPath=$PWD/assets/app-icon/transit.ico" -o $msi
           if ($LASTEXITCODE -ne 0) { throw "wix build failed with exit code $LASTEXITCODE" }
           Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($msi, '.wixpdb'))
-          ./packaging/windows/sign.ps1 $msi
           Get-Item $msi | Format-Table Name, Length
+      - name: Sign the MSI (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/windows-sign
+        with:
+          files: ${{ steps.ver.outputs.name }}.msi
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -188,6 +238,15 @@ jobs:
           https://github.com/transit-audio/transit/issues/new/choose
           EOF
           tar -czf "$d.tar.gz" "$d"
+      # Last check before anything leaves this job: every .exe, .dll and .msi that ships (the
+      # package folder the zip was made from, and the MSI) must carry a valid, trusted, timestamped
+      # signature. A binary added to the package later cannot ship unsigned without failing here.
+      - name: Verify everything shipped is signed (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        shell: pwsh
+        run: |
+          ./.github/actions/windows-sign/verify.ps1 -Files "${{ steps.ver.outputs.name }}.msi" -RequireAll "${{ steps.ver.outputs.name }}"
+          if (-not $?) { throw 'signature verification failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.ver.outputs.name }}
@@ -356,6 +415,15 @@ jobs:
           path: dist
           pattern: transit-*
           merge-multiple: true
+      # Checksums of the files as they ship: made here, after every build job (and so after Windows
+      # signing) has finished, and before the attestation and the upload, so both cover this file.
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          ls -1 transit-* > /dev/null
+          sha256sum transit-* > "transit-${GITHUB_REF_NAME}-SHA256SUMS.txt"
+          cat "transit-${GITHUB_REF_NAME}-SHA256SUMS.txt"
       # Build provenance: a signed statement, stored by GitHub, that each file below was built by this
       # workflow from this tag's commit. Anyone can check a download with
       # `gh attestation verify <file> --repo transit-audio/transit` (docs/releasing.md). It covers
