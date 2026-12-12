@@ -33,7 +33,7 @@ fn run(audio: &mut Audio, rate: u32, frames: usize, shift: u64) -> (u64, Vec<(u6
     let next = audio.transport.timeline.next_output();
     let mut buffer = vec![0.0f32; 2 * frames];
     audio.fill(&mut buffer, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
-    let out = buffer.chunks_exact(2).enumerate().map(|(i, x)| (next + i as u64, x[0])).collect();
+    let out = buffer.as_chunks::<2>().0.iter().enumerate().map(|(i, x)| (next + i as u64, x[0])).collect();
     (next.saturating_sub(DELAY + shift), out)
 }
 
@@ -259,9 +259,11 @@ fn a_tempo_re_anchor_through_a_plan_adoption_is_heard_through_the_old_map_until_
 /// delaying fake `clap:test.delay`), while another path (two inserts of 960) keeps
 /// `A` = 1,920. The bus's edge into Main moves from 0 to 960 on a line that was idle: it starts
 /// fresh and emits silence, then the clicks it holds. Every record inside the interval is within
-/// its bound of the audio actually leaving Main, and exact after it. Negative control: a line's
-/// first advance after idling not marked (`DelayLine::write` returning false when `!live`): the
-/// fresh line's start is then not a change and records go exact while its audio is off.
+/// its bound of the audio actually leaving Main, and exact after it. The fresh line's own mark is
+/// not what opens this interval: the term that moved its delay is a change in the same block (run
+/// 2026-12-12: with fresh lines and their taps not marked, the test still passes). What it pins is
+/// that the interval's bound and length cover the fresh line's audio; its controls are the bound's
+/// (`Interval::report` with the latest `S` alone, which `records_in_an_interval...` fails).
 #[test]
 fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
     use transit_midi::{Note, Sequence};
