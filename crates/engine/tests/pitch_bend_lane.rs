@@ -240,7 +240,7 @@ fn a_ramp_with_the_largest_step_writes_its_two_ends_without_overflow() {
 }
 
 /// The 4096-point cap counts the points the ramp writes: `from + i * step` up to before `to`, and
-/// `to` (review r2: 0..8191 step 2 wrote 4097). Negative control: restore `(to - from) / step >=
+/// `to` (0..8191 step 2 used to write 4097). Negative control: restore `(to - from) / step >=
 /// MAX_RAMP_POINTS`.
 #[test]
 fn a_ramp_writes_at_most_4096_points() {

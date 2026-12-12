@@ -68,7 +68,7 @@ fn cc_lane_pointer_draw_move_delete_and_undo_with_sustain_regions() {
     assert!((h.points()[0].value - 100).abs() <= 1);
     assert_eq!(h.app.engine.undo_pushes(), before + 1);
     assert!(!h.app.keys.layout.cc.sustain.is_empty());
-    // A drag's dominant axis decides what it moves (review r2): sideways moves the point in time
+    // A drag's dominant axis decides what it moves (`drag_axis_rule`): sideways moves the point in time
     // and keeps its value, up or down changes the value and keeps its tick.
     let value = h.points()[0].value;
     let from = h.pos(480, value);
@@ -787,13 +787,13 @@ fn shift_drag_draws_a_velocity_ramp_over_the_notes_it_spans() {
     assert!(h.sequence().notes.iter().all(|n| n.velocity == 100), "{:?}", h.sequence().notes);
 }
 
-// ---- review r2: the drag axis, the field's commit, the press areas ---------------------------------
+// ---- the drag axis, the field's commit, the press areas (#676) -------------------------------------
 
 /// A drag that is mostly in time keeps the value to the bit at every display scale and with a
 /// wobble of up to two points, and a recorded 1200 (outside the center band) is never snapped to
-/// no bend by it (review r2 B-C1: 1200 ending one pixel low at 100% became 0).
+/// no bend by it (before the axis rule, 1200 dragged in time ending one pixel low at 100% became 0).
 /// Fails before the fix: at a 1.0 point wobble the value moved by 372. Negative control: in
-/// `holds_value`, drop `|| dy * AXIS_RATIO < dx`.
+/// `drag_axis_rule`, drop `|| dy * AXIS_RATIO < dx` from `value`.
 #[test]
 fn a_drag_in_time_keeps_a_bends_value_at_every_scale_and_wobble() {
     for ppp in [1.0f32, 1.5, 2.0] {
@@ -815,9 +815,9 @@ fn a_drag_in_time_keeps_a_bends_value_at_every_scale_and_wobble() {
 }
 
 /// A drag that is mostly up or down keeps the point's tick to the bit, even off the grid and with
-/// a sideways wobble (review r2 B-N1: a value nudge re-read the tick and snapped it to the grid).
+/// a sideways wobble (before the axis rule, a value nudge re-read the tick and snapped it to the grid).
 /// Fails before: the off-grid tick 1333 was snapped to the grid. Negative control: in
-/// `holds_tick`, return `false`.
+/// `drag_axis_rule`, make `tick` always `false`.
 #[test]
 fn a_value_drag_keeps_an_off_grid_tick_at_every_scale_and_wobble() {
     for ppp in [1.0f32, 1.5, 2.0] {
@@ -836,9 +836,9 @@ fn a_value_drag_keeps_an_off_grid_tick_at_every_scale_and_wobble() {
 }
 
 /// The value field commits before the lane acts on the press that ends it, against the point it
-/// was opened on (review r2 B-C2). A click on empty lane space while typing only commits: no new
-/// point is drawn under it (the click was to leave the field). A right-click on another point
-/// only commits too. Fails before: the click drew a point at 480, the typed value went to it, and
+/// was opened on, never another one the same frame's press added or removed. A click on empty lane
+/// space while typing only commits: no new point is drawn under it (the click was to leave the
+/// field). A right-click on another point only commits too. Fails before: the click drew a point at 480, the typed value went to it, and
 /// the point at 960 kept 4097. Negative control: in `cc::lane`, ignore the field's result (do not
 /// return) and call `field` after the click handling, as before.
 #[test]
@@ -898,8 +898,8 @@ fn the_value_field_finds_its_point_after_other_edits_and_drops_a_point_that_is_g
 }
 
 /// A point at the lane's left edge, or under the chip, takes presses on its dot only: the lane
-/// selector, the channel field and the chip keep the rest of their own press areas (review r2,
-/// bad816e4 took a 14-point square). Fails before: a press 6 points from the point's center on
+/// selector, the channel field and the chip keep the rest of their own press areas (a point's
+/// 14-point grab square used to take them). Fails before: a press 6 points from the point's center on
 /// the selector or the chip grabbed the point. Negative control: size the point's press area by
 /// `GRAB` instead of `DOT` (each half fails).
 #[test]
