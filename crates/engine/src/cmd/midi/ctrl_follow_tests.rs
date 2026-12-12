@@ -185,3 +185,38 @@ fn writing_the_tracks_transpose_into_the_notes_moves_their_pressure() {
     e.execute("track.write_midi_rtp", &json!({"tracks": [track.0]})).unwrap();
     assert_eq!(pressure(&mut e, clip), vec![(100, 48), (100, 52), (200, 72), (700, 60), (1000, 48)]);
 }
+
+/// Writing the track's Delay into the clip moves every controller event with the notes, as
+/// playback delayed them (crates/mix: notes and the controller walk both add the delay): pitch bend,
+/// sustain and other CC, channel pressure, program changes and poly aftertouch. Fails before: the
+/// notes moved and the channel data stayed, so after the bake sustain and bends sounded early.
+/// Negative control: drop the `sequence.retime(..)` call in `write_rtp` (and put the start shift back
+/// on the notes).
+#[test]
+fn writing_the_tracks_delay_moves_every_controller_with_the_notes() {
+    let (mut e, clip) = fixture();
+    let seq = seq_mut(&mut e, ClipId(clip), "test").unwrap();
+    seq.ctrls = vec![
+        chan(0, CtrlKind::Program, 5),
+        chan(50, CtrlKind::PitchBend, 4000),
+        chan(60, CtrlKind::ChannelPressure, 70),
+        chan(70, CtrlKind::Cc(64), 127),
+        poly(100, 60, 10),
+    ];
+    let notes_before: Vec<i64> = seq.notes.iter().map(|n| n.start).collect();
+    let track = e.session().find_clip(ClipId(clip)).unwrap().0;
+    e.session_mut().edit.values.insert(crate::cmd::more_util::track_key("rtp", track, "delay"), 120.0);
+    e.execute("track.write_midi_rtp", &json!({"tracks": [track.0]})).unwrap();
+    let seq = seq_mut(&mut e, ClipId(clip), "test").unwrap();
+    assert_eq!(seq.notes.iter().map(|n| n.start).collect::<Vec<_>>(), notes_before.iter().map(|s| s + 120).collect::<Vec<_>>());
+    assert_eq!(
+        seq.ctrls.iter().map(|c| (c.tick, c.kind)).collect::<Vec<_>>(),
+        vec![
+            (120, CtrlKind::Program),
+            (170, CtrlKind::PitchBend),
+            (180, CtrlKind::ChannelPressure),
+            (190, CtrlKind::Cc(64)),
+            (220, CtrlKind::PolyPressure(60)),
+        ]
+    );
+}
