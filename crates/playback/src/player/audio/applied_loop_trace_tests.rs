@@ -118,6 +118,20 @@ pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, 
 /// [`run_session`] on a session whose plan has `compensation` samples of delay compensation (the
 /// first Start record must carry exactly that).
 pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64, compensation: u64) -> Trace {
+    run_blocks(session, config, script, frames, compensation, 128, LATENCY)
+}
+
+/// [`run_compensated`] in callbacks of `block` frames, each record observed `latency` nanoseconds
+/// before the frame it describes is presented.
+pub(super) fn run_blocks(
+    session: Session,
+    config: PortConfig,
+    script: &[(u64, Action)],
+    frames: u64,
+    compensation: u64,
+    block: usize,
+    latency: u64,
+) -> Trace {
     let expected = compensation;
     let mut session = session;
     let mut heard = Vec::new();
@@ -127,7 +141,7 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
     let (publisher, mut consumer) = channel(1);
     audio.set_applied(publisher);
     clock_through(&mut audio, 0);
-    fill(&mut audio, 128);
+    fill(&mut audio, block);
     let mut control = control;
     control.service(&mut super::super::tests::make);
 
@@ -170,7 +184,7 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
             script.next();
             // The command is sent when the frame it is due at is about to be rendered: the worker is
             // then one latency before that frame's presentation.
-            advance(&mut sender, &mut now, host_of(frame).saturating_sub(LATENCY), &mut sent);
+            advance(&mut sender, &mut now, host_of(frame).saturating_sub(latency), &mut sent);
             match action {
                 Action::Play { from, looped } => {
                     control.note_loop(looped);
@@ -199,9 +213,9 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
             }
         }
         clock_through(&mut audio, frame);
-        let mut out = [0.0f32; 256];
+        let mut out = vec![0.0f32; 2 * block];
         audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
-        heard.extend((0..128).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
+        heard.extend((0..block).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
         control.service(&mut super::super::tests::make);
         // The control side's notices, collected so session requests get their credits back.
         let mut notices = [None; 16];
@@ -223,14 +237,14 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
                 let fraction = if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 };
                 records.push((host, p.sample as f64 + fraction, std::sync::Arc::clone(&map), e.kind, e.settled));
             }
-            let arrival = e.host_ns.map_or(now, |h| h.saturating_sub(LATENCY));
+            let arrival = e.host_ns.map_or(now, |h| h.saturating_sub(latency));
             advance(&mut sender, &mut now, arrival, &mut sent);
             if origin.is_none() && e.kind == AppliedKind::Start {
                 origin = Some((e.host_ns.unwrap(), e.position.sample, e.compensation));
             }
             sender.observe(&e, &map, e.plan, now);
         }
-        done += 128;
+        done += block as u64;
     }
     let end = host_of(base + frames);
     advance(&mut sender, &mut now, end, &mut sent);
