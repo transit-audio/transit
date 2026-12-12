@@ -90,6 +90,12 @@ pub type EditorEdit = (TrackId, usize, String, f32);
 
 struct Shared {
     position: AtomicI64,
+    /// The fingerprint of the tempo map `position` is a sample of ([`TempoMap::fingerprint`]; 0
+    /// before the first plan with a tempo change), published with it under `position_seq`.
+    position_map: AtomicU64,
+    /// Odd while the audio thread writes `position` and `position_map`: a reader takes the pair
+    /// only between two equal even values ([`Shared::publish_position`], [`Shared::read_position`]).
+    position_seq: AtomicU64,
     /// The output frame the transport's timeline has consumed to (`Timeline::next_output`),
     /// stored beside `position` at each consumed-progress publication, which occurs at render
     /// boundaries, including zero-progress calls, and at the end of each conversion chunk:
@@ -112,6 +118,33 @@ struct Shared {
     /// just after it.
     #[cfg(feature = "test-hooks")]
     skip_actions: AtomicBool,
+}
+
+impl Shared {
+    /// The audio thread publishes the transport position with the fingerprint of the tempo map it
+    /// is a sample of (a sequence lock: plain atomic stores, never a wait).
+    fn publish_position(&self, position: i64, map: u64) {
+        let seq = self.position_seq.load(Ordering::Relaxed);
+        self.position_seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.position.store(position, Ordering::Relaxed);
+        self.position_map.store(map, Ordering::Relaxed);
+        self.position_seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The position and its map's fingerprint as one pair (control side: retries while the audio
+    /// thread is between its two stores, a few instructions).
+    fn read_position(&self) -> (i64, u64) {
+        loop {
+            let before = self.position_seq.load(Ordering::Acquire);
+            let pair = (self.position.load(Ordering::Relaxed), self.position_map.load(Ordering::Relaxed));
+            std::sync::atomic::fence(Ordering::Acquire);
+            if before % 2 == 0 && self.position_seq.load(Ordering::Relaxed) == before {
+                return pair;
+            }
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// The click's level and the record count-in, shared between Main and the audio thread. Plain

@@ -58,6 +58,10 @@ impl Transport {
     fn adopted(&mut self, a: Adopted<'_>, ahead: u64) -> Option<Samples> {
         let (old, new) = (&a.old.tempo, &a.new.tempo);
         let sr = a.new.sample_rate;
+        if old.tempos() != new.tempos() {
+            // The position published from the next consumed frame on is a sample of this map.
+            self.map_fp = new.fingerprint();
+        }
         let differs = old.tempos() != new.tempos() && a.old.sample_rate == sr;
         let fenced = self.recording || self.count_in.is_some() || self.waiting.is_some();
         let plan = a.looped.filter(|l| l.revision > self.loop_revision);

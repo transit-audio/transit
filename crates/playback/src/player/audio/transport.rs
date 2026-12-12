@@ -533,7 +533,7 @@ impl Transport {
                 position
             }
         };
-        shared.position.store(shown, Ordering::Relaxed);
+        shared.publish_position(shown, self.map_fp);
         shared.output_frame.store(self.timeline.next_output(), Ordering::Relaxed);
         shared.playing.store(self.playing, Ordering::Relaxed);
         Ok(())

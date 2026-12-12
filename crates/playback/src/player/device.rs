@@ -417,6 +417,13 @@ impl Player {
     pub fn position(&self) -> Samples {
         self.shared.position.load(Ordering::Relaxed)
     }
+    /// The position with the fingerprint of the tempo map it is a sample of
+    /// ([`transit_time::TempoMap::fingerprint`]; 0 before the first plan that changed the tempos),
+    /// read as one pair: a host that edits the tempo converts a position read under an older map
+    /// (ADR 0066, the automation stamp).
+    pub fn position_and_map(&self) -> (Samples, u64) {
+        self.shared.read_position()
+    }
     /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
     /// the transport has consumed to: how far a pass has run, laps included, read from the clock
     /// the audio thread already keeps, so no wrap between two reads is missed (#522). The MIDI

@@ -145,6 +145,9 @@ struct Transport {
     /// sample), added at the next one (ADR 0066 rule 1.3); cleared by a Start, Locate, Wrap, Stop,
     /// End or count-in.
     remainder: f64,
+    /// The fingerprint of the tempo map the position is a sample of: the first plan's, then the
+    /// adopted plan's at every adoption that changes the tempos; published with the position.
+    map_fp: u64,
     discard_pending: bool,
     count_in: Option<Counting>,
     timeline_fault: Option<timeline_map::MapError>,
@@ -350,6 +353,7 @@ impl Audio {
         };
         let (record_control, record_start) = start::pair(transit_mix::EngineEpoch(key.generation));
         let monitor = crate::monitor_path::MonitorStage::new(target.sample_rate, &shared.monitor);
+        let map_fp = ports.plans.engine().session().tempo.fingerprint();
         Ok((
             Self {
                 plans: ports.plans,
@@ -400,6 +404,7 @@ impl Audio {
                     loop_engaged: false,
                     loop_revision: 0,
                     remainder: 0.0,
+                    map_fp,
                     discard_pending: false,
                     count_in: None,
                     timeline_fault: None,
@@ -528,7 +533,7 @@ impl Audio {
             self.restart_converter();
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(self.transport.epoch));
             self.plans.reset();
-            self.shared.position.store(end, Ordering::Relaxed);
+            self.shared.publish_position(end, self.transport.map_fp);
             self.shared.playing.store(false, Ordering::Relaxed);
         }
         Ok(())
