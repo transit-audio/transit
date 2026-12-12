@@ -62,3 +62,39 @@ fn ui_set_cannot_change_low_latency_during_a_take() {
     app.set_ui(&json!({"low_latency_limit_ms": 7.0})).unwrap();
     assert_eq!(app.ui.low_latency_limit_ms, 7.0, "accepted after the pass");
 }
+
+/// The transport button while a take records, at 1x, 1.5x and 2x: drawn disabled (its look at the
+/// disabled alpha, the disabled-with-reason pattern), the same size and place as when it is not,
+/// and a click on it toggles nothing. Negative control: painting `look` unchanged while refused
+/// fails the drawn colors.
+#[test]
+fn the_button_is_drawn_disabled_during_a_take_at_every_scale() {
+    let (mut app, _dir) = recording();
+    let held = preference(&app);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0));
+    for ppp in [1.0f32, 1.5, 2.0] {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let frame = |app: &mut StudioApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| app.low_latency_button(ui));
+            out.textures_delta.clear();
+            app.arrange.layout.transport["low_latency"]
+        };
+        frame(&mut app, Vec::new()); // the first frame sizes the fonts
+        let rect = frame(&mut app, Vec::new());
+        let (on, pending) = (app.ui.low_latency, app.low_latency.pending);
+        let (fill, glyph) = crate::low_latency::look(on, pending, false);
+        assert_eq!(
+            app.low_latency.drawn,
+            Some((fill.gamma_multiply(crate::theme::DISABLED_ALPHA), glyph.gamma_multiply(crate::theme::DISABLED_ALPHA), true)),
+            "{ppp}x: drawn disabled"
+        );
+        let at = egui::pos2((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
+        let after = frame(&mut app, vec![press(false)]);
+        assert_eq!(after, rect, "{ppp}x: same place");
+        assert_eq!(preference(&app), held, "{ppp}x: a click toggles nothing");
+    }
+}

@@ -8,6 +8,8 @@ pub(crate) struct State {
     pub pending: bool,
     notice: Option<bool>,
     pub bypass: BTreeSet<u64>,
+    /// The transport button's fill and glyph as last painted, and whether it was refused then.
+    pub drawn: Option<(egui::Color32, egui::Color32, bool)>,
 }
 
 pub(crate) fn deserialize_limit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
@@ -125,12 +127,15 @@ impl StudioApp {
         use crate::icons::{self, Icon};
         // An icon button the size of its neighbors, so it is the same width in every
         // state and never moves what sits to its right (#417).
-        // While a take records the switch is refused (ADR 0073 rule 3.7): the button keeps its
-        // look, takes no click and says why in its hover.
+        // While a take records the switch is refused (ADR 0073 rule 3.7): the button is drawn
+        // disabled (its look at egui's disabled alpha, the disabled-with-reason pattern), takes no
+        // click and says why in its hover.
         let refused = self.record_engaged();
         let sense = if refused { egui::Sense::hover() } else { egui::Sense::click() };
         let (r, b) = ui.allocate_exact_size(crate::transport::BUTTON_SIZE, sense);
         let (fill, glyph) = look(self.ui.low_latency, self.low_latency.pending, b.hovered() && !refused);
+        let (fill, glyph) = if refused { disabled(fill, glyph) } else { (fill, glyph) };
+        self.low_latency.drawn = Some((fill, glyph, refused));
         ui.painter().rect_filled(r, crate::theme::RADIUS, fill);
         icons::paint_in(ui.painter(), r, Icon::Zap, glyph);
         self.arrange.layout.transport.insert("low_latency".into(), [r.min.x, r.min.y, r.max.x, r.max.y]);
@@ -189,6 +194,11 @@ pub(crate) fn look(on: bool, pending: bool, hovered: bool) -> (egui::Color32, eg
     } else {
         (if hovered { TOKENS.button_hover } else { TOKENS.button }, TOKENS.text)
     }
+}
+
+/// A look at the disabled alpha egui dims a disabled widget by (`theme::DISABLED_ALPHA`).
+pub(crate) fn disabled(fill: egui::Color32, glyph: egui::Color32) -> (egui::Color32, egui::Color32) {
+    (fill.gamma_multiply(crate::theme::DISABLED_ALPHA), glyph.gamma_multiply(crate::theme::DISABLED_ALPHA))
 }
 
 fn notice(on: bool, count: usize, saved: f64) -> String {
