@@ -195,6 +195,7 @@ impl Player {
             midi_error: None,
             applied: RefCell::new(None),
             heard: RefCell::new(None),
+            heard_maps: None,
             external_off: RefCell::new(Vec::new()),
             record_start: RefCell::new(None),
             capture: RefCell::new(None),
@@ -304,6 +305,9 @@ impl Player {
         // section 5): the output worker's transport sender reads it from there.
         let map_book = Arc::new(crate::plan_bridge::MapBook::default());
         owner.set_map_book(Arc::clone(&map_book));
+        // The heard reader (ADR 0072 rule 2.13) takes its watermark when the book is made, before
+        // any sync worker binds.
+        player.heard_maps = Some(super::heard_api::HeardMaps::watch(&map_book));
         owner.service();
         if owner.faulted() {
             owner.retire(ports);
