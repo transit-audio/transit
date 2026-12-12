@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! The silent clock (no audio device opened) renders as a device callback does: its pass marks
-//! the thread as the audio thread, so a session of four or more strips renders them in turn on
-//! that thread, not on the shared offline pool, and no pass allocates.
+//! the thread as the audio thread, so a session of four or more strips renders on the strip pool
+//! (or in turn on that thread without render workers), not on the shared offline pool, and no
+//! pass allocates.
 use super::*;
 use transit_audio_io::AudioBuffer;
 use transit_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
-use transit_rt::testing::measure;
+use transit_rt::testing::{count_this_thread, measure, thread_stats};
 
 /// Four stereo audio tracks, each playing a constant 0.25 for a second.
 fn four_strips() -> Session {
@@ -44,4 +45,35 @@ fn a_silent_clock_pass_renders_four_strips_as_the_audio_thread_without_allocatin
     assert!(crate::on_audio_thread(), "the silent clock's thread is the audio thread");
     transit_mix::unmark_audio_thread();
     assert!(heard, "the four strips rendered");
+}
+
+/// The real no-device path: `start_silent` runs its loop on a thread this test spawns, which is
+/// counted from the start. After 100 passes over four strips the thread is marked as the audio
+/// thread and allocated only the loop's own buffer, before its first pass. Passes are waited for
+/// by count (`Fault::beats`), never by time.
+#[test]
+fn the_silent_clock_thread_is_the_audio_thread_and_allocates_only_its_buffer() {
+    let (mut player, access, _clock) = Player::prepare(Arc::new(four_strips()), 48_000, transit_model::IoMap::default()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    player.start_silent(access, move |task| {
+        std::thread::Builder::new().name("silent clock under test".into()).spawn(move || {
+            count_this_thread(true);
+            let before = thread_stats();
+            task();
+            let heap = thread_stats().since(before);
+            let marked = crate::on_audio_thread();
+            count_this_thread(false);
+            let _ = tx.send((heap, marked));
+        })
+    });
+    assert!(player.silent_worker.is_some(), "the silent clock started");
+    let beats = Arc::clone(&player.fault);
+    transit_rt::testing::stall::until("100 silent clock passes", || beats.beats.load(Ordering::Relaxed) >= 100);
+    player.silent_stop.store(true, Ordering::Release);
+    let worker = player.silent_worker.take().unwrap();
+    worker.thread().unpark();
+    worker.join().unwrap();
+    let (heap, marked) = rx.recv().unwrap();
+    assert!(marked, "the silent clock's passes mark their thread as the audio thread");
+    assert_eq!((heap.allocs, heap.bytes), (1, 16_384 * 4), "only the loop's buffer was allocated on the silent clock: {heap:?}");
 }
