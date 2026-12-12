@@ -341,7 +341,7 @@ mod tests {
         let id = s.new_clip_id();
         let n = |pitch, start| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: 480 };
         // A start trim left a note before the clip's edge (ADR 0052 decision 17).
-        let seq = Sequence { notes: vec![n(72, -960), n(60, 0)], ctrls: Vec::new() };
+        let seq = Sequence { notes: vec![n(72, -960), n(60, 0)].into(), ctrls: Vec::new() };
         crate::edit::place_clip(s, t, Clip::midi(id, "Trimmed", 48_000, 96_000, seq));
         assert_eq!(e.execute("file.export_clip_groups", &json!({"path": path, "clips": [id.0]})).unwrap()["clips"], 1);
         let text = std::fs::read_to_string(&path).unwrap();

@@ -118,7 +118,7 @@ fn at(heard: &[(u64, Heard)], at: u64) -> Vec<Heard> {
 fn controllers_precede_note_ons_at_one_sample() {
     // A modulation value and a pitch bend on the note's own tick (40: sample 1000).
     let (mut s, t) = instrument_session();
-    let seq = Sequence { notes: vec![note(60, 40, 10)], ctrls: vec![ctrl(40, CtrlKind::Cc(1), 64), ctrl(40, CtrlKind::PitchBend, 100)] };
+    let seq = Sequence { notes: vec![note(60, 40, 10)].into(), ctrls: vec![ctrl(40, CtrlKind::Cc(1), 64), ctrl(40, CtrlKind::PitchBend, 100)] };
     add_clip(&mut s, t, 0, 48_000, seq);
     let heard = play(&s, t, 512, 2048);
     // Bend +100 is 8292: LSB 100, MSB 64.
@@ -128,7 +128,7 @@ fn controllers_precede_note_ons_at_one_sample() {
 #[test]
 fn a_pitch_bend_on_a_notes_own_tick_applies_before_the_note() {
     let (mut s, t) = instrument_session();
-    let seq = Sequence { notes: vec![note(64, 0, 20)], ctrls: vec![ctrl(0, CtrlKind::PitchBend, -8192)] };
+    let seq = Sequence { notes: vec![note(64, 0, 20)].into(), ctrls: vec![ctrl(0, CtrlKind::PitchBend, -8192)] };
     add_clip(&mut s, t, 0, 48_000, seq);
     let heard = play(&s, t, 512, 1024);
     assert_eq!(at(&heard, 0), [Heard::Msg([0xE0, 0, 0]), Heard::On(64)]);
@@ -137,7 +137,7 @@ fn a_pitch_bend_on_a_notes_own_tick_applies_before_the_note() {
 #[test]
 fn a_pedal_down_and_a_note_at_one_tick_press_the_pedal_first() {
     let (mut s, t) = instrument_session();
-    let seq = Sequence { notes: vec![note(48, 8, 20)], ctrls: vec![ctrl(8, CtrlKind::Cc(64), 127)] };
+    let seq = Sequence { notes: vec![note(48, 8, 20)].into(), ctrls: vec![ctrl(8, CtrlKind::Cc(64), 127)] };
     add_clip(&mut s, t, 0, 48_000, seq);
     let heard = play(&s, t, 512, 1024);
     assert_eq!(at(&heard, 8 * TICK as u64), [Heard::Msg([0xB0, 64, 127]), Heard::On(48)]);
@@ -148,7 +148,7 @@ fn poly_pressure_on_a_notes_own_tick_follows_the_note_on() {
     // Polyphonic key pressure belongs to a sounding note: at its note's tick it comes after the
     // note-on (a synth drops pressure for a key that is not sounding), the other controllers before.
     let (mut s, t) = instrument_session();
-    let seq = Sequence { notes: vec![note(60, 40, 10)], ctrls: vec![ctrl(40, CtrlKind::PolyPressure(60), 50), ctrl(40, CtrlKind::Cc(1), 64)] };
+    let seq = Sequence { notes: vec![note(60, 40, 10)].into(), ctrls: vec![ctrl(40, CtrlKind::PolyPressure(60), 50), ctrl(40, CtrlKind::Cc(1), 64)] };
     add_clip(&mut s, t, 0, 48_000, seq);
     let heard = play(&s, t, 512, 2048);
     assert_eq!(at(&heard, 1000), [Heard::Msg([0xB0, 1, 64]), Heard::On(60), Heard::Msg([0xA0, 60, 50])]);
@@ -160,9 +160,9 @@ fn bank_select_then_program_then_other_controllers_at_one_sample() {
     // modulation, then CC 32, then CC 0. The order is bank (B's CC 0, then CC 32), program (A),
     // then the rest in track and stored order (A's volume, B's modulation), then the note-ons.
     let (mut s, t) = instrument_session();
-    let a = Sequence { notes: vec![note(60, 20, 10)], ctrls: vec![ctrl(20, CtrlKind::Cc(7), 100), ctrl(20, CtrlKind::Program, 5)] };
+    let a = Sequence { notes: vec![note(60, 20, 10)].into(), ctrls: vec![ctrl(20, CtrlKind::Cc(7), 100), ctrl(20, CtrlKind::Program, 5)] };
     let b = Sequence {
-        notes: vec![note(64, 20, 10)],
+        notes: vec![note(64, 20, 10)].into(),
         ctrls: vec![ctrl(20, CtrlKind::Cc(1), 64), ctrl(20, CtrlKind::Cc(32), 1), ctrl(20, CtrlKind::Cc(0), 2)],
     };
     add_clip(&mut s, t, 0, 48_000, a);
@@ -186,7 +186,7 @@ fn bank_select_then_program_then_other_controllers_at_one_sample() {
 fn a_program_change_at_a_clip_start_applies_to_its_first_note() {
     // The imported-file case: program 30 and a note on tick 0 of a clip at beat 2.
     let (mut s, t) = instrument_session();
-    let seq = Sequence { notes: vec![note(60, 0, 480)], ctrls: vec![ctrl(0, CtrlKind::Program, 30)] };
+    let seq = Sequence { notes: vec![note(60, 0, 480)].into(), ctrls: vec![ctrl(0, CtrlKind::Program, 30)] };
     add_clip(&mut s, t, 24_000, 24_000, seq);
     let heard = play(&s, t, 512, 25_000);
     assert_eq!(at(&heard, 24_000), [Heard::Msg([0xC0, 30, 0]), Heard::On(60)]);
@@ -197,8 +197,8 @@ fn note_offs_and_clip_end_releases_still_come_first() {
     // A holds the pedal and a note to its end at 1000; B starts there with a pedal-down,
     // modulation and the same pitch on its tick 0.
     let (mut s, t) = instrument_session();
-    let a = Sequence { notes: vec![note(60, 0, 200)], ctrls: vec![ctrl(0, CtrlKind::Cc(64), 127)] };
-    let b = Sequence { notes: vec![note(60, 0, 10)], ctrls: vec![ctrl(0, CtrlKind::Cc(64), 127), ctrl(0, CtrlKind::Cc(1), 64)] };
+    let a = Sequence { notes: vec![note(60, 0, 200)].into(), ctrls: vec![ctrl(0, CtrlKind::Cc(64), 127)] };
+    let b = Sequence { notes: vec![note(60, 0, 10)].into(), ctrls: vec![ctrl(0, CtrlKind::Cc(64), 127), ctrl(0, CtrlKind::Cc(1), 64)] };
     add_clip(&mut s, t, 0, 1000, a);
     add_clip(&mut s, t, 1000, 1000, b);
     let heard = play(&s, t, 512, 2048);
@@ -217,7 +217,7 @@ fn a_note_whose_on_and_off_share_a_sample_keeps_on_then_off_after_the_controller
     };
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     assert_eq!((s.tempo.tick_to_samples(1, s.sample_rate), s.tempo.tick_to_samples(2, s.sample_rate)), (1, 1));
-    let seq = Sequence { notes: vec![note(60, 0, 1), note(62, 1, 1)], ctrls: vec![ctrl(1, CtrlKind::Cc(1), 9)] };
+    let seq = Sequence { notes: vec![note(60, 0, 1), note(62, 1, 1)].into(), ctrls: vec![ctrl(1, CtrlKind::Cc(1), 9)] };
     add_clip(&mut s, t, 0, 100, seq);
     let mut got = Vec::new();
     sorted_clip_events(&s, s.track(t).unwrap(), 0, 64, |at, e| {
@@ -257,7 +257,7 @@ fn a_sample_with_more_events_than_the_scratch_keeps_the_same_time_order() {
         let mut notes = vec![note(50, 0, 20)];
         notes.extend((0..ons).map(|i| note(60 + (i % 8) as u8, 20, 5)));
         let ctrls = vec![ctrl(20, CtrlKind::Cc(1), 64), ctrl(20, CtrlKind::Program, 5), ctrl(20, CtrlKind::Cc(32), 1), ctrl(20, CtrlKind::Cc(0), 2)];
-        add_clip(&mut s, t, 0, 48_000, Sequence { notes, ctrls });
+        add_clip(&mut s, t, 0, 48_000, Sequence { notes: notes.into(), ctrls });
         let mut want = vec![Heard::Off(50), Heard::Msg([0xB0, 0, 2]), Heard::Msg([0xB0, 32, 1]), Heard::Msg([0xC0, 5, 0]), Heard::Msg([0xB0, 1, 64])];
         want.extend((0..ons).map(|i| Heard::On(60 + (i % 8) as u8)));
         let got = delivered(&s, t, 1024);
@@ -273,11 +273,11 @@ fn a_sample_with_more_events_than_the_scratch_keeps_the_same_time_order() {
 fn collisions() -> (Session, TrackId) {
     let (mut s, t) = instrument_session();
     let a = Sequence {
-        notes: vec![note(60, 0, 100), note(64, 25, 10)],
+        notes: vec![note(60, 0, 100), note(64, 25, 10)].into(),
         ctrls: vec![ctrl(0, CtrlKind::Cc(64), 127), ctrl(25, CtrlKind::Cc(7), 90), ctrl(25, CtrlKind::Cc(0), 3)],
     };
     let b = Sequence {
-        notes: vec![note(60, 0, 20), note(62, 20, 10)],
+        notes: vec![note(60, 0, 20), note(62, 20, 10)].into(),
         ctrls: vec![
             ctrl(0, CtrlKind::PitchBend, 100),
             ctrl(0, CtrlKind::Cc(64), 127),
@@ -360,7 +360,7 @@ fn midi_effects_receive_the_reordered_stream() {
         fx.params.insert("semitones".into(), 12.0);
         fx
     });
-    let seq = Sequence { notes: vec![note(60, 40, 10)], ctrls: vec![ctrl(40, CtrlKind::Cc(1), 64), ctrl(40, CtrlKind::Program, 7)] };
+    let seq = Sequence { notes: vec![note(60, 40, 10)].into(), ctrls: vec![ctrl(40, CtrlKind::Cc(1), 64), ctrl(40, CtrlKind::Program, 7)] };
     add_clip(&mut s, t, 0, 48_000, seq);
     let heard = play(&s, t, 512, 2048);
     assert_eq!(at(&heard, 1000), [Heard::Msg([0xC0, 7, 0]), Heard::Msg([0xB0, 1, 64]), Heard::On(72)]);
@@ -414,7 +414,7 @@ fn a_clip_end_release_compares_resolved_channels_on_an_external_destination() {
 fn a_program_change_at_a_clip_start_applies_to_its_first_note_on_an_external_destination() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
-    let seq = Sequence { notes: vec![note(60, 0, 480)], ctrls: vec![ctrl(0, CtrlKind::Program, 30)] };
+    let seq = Sequence { notes: vec![note(60, 0, 480)].into(), ctrls: vec![ctrl(0, CtrlKind::Program, 30)] };
     add_clip(&mut s, t, 24_000, 24_000, seq);
     s.track_mut(t).unwrap().midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
     let mut got = Vec::new();

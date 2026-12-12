@@ -12,7 +12,7 @@ fn fixture() -> (Engine, u64, Vec<Note>) {
         )
         .unwrap();
     }
-    let notes = seq_mut(&mut e, ClipId(clip), "test").unwrap().notes.clone();
+    let notes = seq_mut(&mut e, ClipId(clip), "test").unwrap().notes.to_vec();
     (e, clip, notes)
 }
 

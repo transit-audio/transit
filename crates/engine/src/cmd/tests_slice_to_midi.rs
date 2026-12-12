@@ -107,7 +107,7 @@ fn clip_of(e: &Engine, out: &Value) -> Clip {
 
 fn notes_of(c: &Clip) -> Vec<Note> {
     match &c.content {
-        ClipContent::Midi { sequence } => sequence.notes.clone(),
+        ClipContent::Midi { sequence } => sequence.notes.to_vec(),
         _ => panic!("not a MIDI clip"),
     }
 }

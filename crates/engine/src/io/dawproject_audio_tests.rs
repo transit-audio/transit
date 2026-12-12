@@ -436,7 +436,7 @@ fn original() -> (Engine, Vec<Vec<f32>>, Vec<Vec<f32>>) {
     crate::cmd::fill_builtin_defaults(&mut ins);
     s.track_mut(keys).unwrap().instrument = Some(ins);
     let notes = transit_midi::Sequence {
-        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 }],
+        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 }].into(),
         ctrls: vec![],
     };
     let id = s.new_clip_id();

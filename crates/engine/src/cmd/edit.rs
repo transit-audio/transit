@@ -1206,9 +1206,9 @@ mod tests {
         let (mut e, t, at) = keys();
         let s = e.session_mut();
         let cc = transit_midi::CtrlEvent { tick: 0, channel: 0, kind: transit_midi::CtrlKind::Cc(1), value: 64 };
-        let a = transit_midi::Sequence { notes: vec![note(0, 1, 60), note(3, 2, 62), note(5, 1, 63)], ctrls: vec![] };
-        let b = transit_midi::Sequence { notes: vec![note(0, 1, 64)], ctrls: vec![] };
-        let c = transit_midi::Sequence { notes: vec![note(1, 1, 65)], ctrls: vec![cc] };
+        let a = transit_midi::Sequence { notes: vec![note(0, 1, 60), note(3, 2, 62), note(5, 1, 63)].into(), ctrls: vec![] };
+        let b = transit_midi::Sequence { notes: vec![note(0, 1, 64)].into(), ctrls: vec![] };
+        let c = transit_midi::Sequence { notes: vec![note(1, 1, 65)].into(), ctrls: vec![cc] };
         for (start, end, seq, muted) in [(0, 4, a, false), (6, 8, b, true), (8, 12, c, false)] {
             let id = s.new_clip_id();
             let mut clip = Clip::midi(id, "Keys", at(start), at(end) - at(start), seq);

@@ -180,7 +180,7 @@ fn loop_ghost_cycles_show_the_notes_that_cycle_plays() {
     let (long, beat) = {
         let mut x = c.clone();
         if let transit_model::ClipContent::Midi { sequence } = &mut x.content {
-            sequence.notes[1].length = 3 * transit_time::TICKS_PER_QUARTER;
+            transit_midi::ops::edit_notes(sequence, |notes| notes[1].length = 3 * transit_time::TICKS_PER_QUARTER);
         }
         (x, beat)
     };

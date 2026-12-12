@@ -41,8 +41,10 @@ fn consolidated_stems_start_at_zero_and_each_midi_track_carries_the_tempo_map() 
     let audio_clip = s.new_clip_id();
     s.track_mut(audio).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(audio_clip, "tone", source, 0, 4800, 4800));
     let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
-    let sequence =
-        Sequence { notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 32, channel: 0, start: 0, length: 480 }], ctrls: Vec::new() };
+    let sequence = Sequence {
+        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 32, channel: 0, start: 0, length: 480 }].into(),
+        ctrls: Vec::new(),
+    };
     let keys_clip = s.new_clip_id();
     s.track_mut(keys).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(keys_clip, "phrase", 4800, 4800, sequence));
     let mut e = Engine::new(s);
@@ -142,7 +144,10 @@ fn looped_midi_is_written_as_it_sounds_and_empty_instruments_get_an_smf() {
         "Loop",
         0,
         48_000,
-        Sequence { notes: vec![Note { pitch: 64, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 }], ctrls: Vec::new() },
+        Sequence {
+            notes: vec![Note { pitch: 64, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 }].into(),
+            ctrls: Vec::new(),
+        },
     );
     clip.looping = Some(transit_model::ClipLoop { start: 0, end: 24_000 });
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
@@ -173,7 +178,8 @@ fn a_rack_members_midi_contains_the_rack_clips() {
         notes: vec![
             Note { pitch: 60, velocity: 110, release_velocity: 64, channel: 0, start: 0, length: 480 },
             Note { pitch: 67, velocity: 110, release_velocity: 64, channel: 0, start: 0, length: 480 },
-        ],
+        ]
+        .into(),
         ctrls: Vec::new(),
     };
     e.session_mut().track_mut(transit_model::TrackId(rack)).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(
@@ -184,8 +190,10 @@ fn a_rack_members_midi_contains_the_rack_clips() {
         sequence,
     ));
     let own_clip = e.session_mut().new_clip_id();
-    let own_sequence =
-        Sequence { notes: vec![Note { pitch: 60, velocity: 110, release_velocity: 32, channel: 0, start: 0, length: 960 }], ctrls: Vec::new() };
+    let own_sequence = Sequence {
+        notes: vec![Note { pitch: 60, velocity: 110, release_velocity: 32, channel: 0, start: 0, length: 960 }].into(),
+        ctrls: Vec::new(),
+    };
     e.session_mut().track_mut(transit_model::TrackId(member)).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(
         own_clip,
         "member notes",
@@ -225,8 +233,10 @@ fn track_rtp_and_offset_are_written_into_the_exported_notes() {
     let dir = scratch("consolidated-rtp");
     let mut s = Session::default();
     let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Timing"));
-    let sequence =
-        Sequence { notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 }], ctrls: Vec::new() };
+    let sequence = Sequence {
+        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 }].into(),
+        ctrls: Vec::new(),
+    };
     let clip = s.new_clip_id();
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "phrase", 4800, 48_000, sequence));
     let mut e = Engine::new(s);

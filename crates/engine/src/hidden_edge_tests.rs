@@ -49,7 +49,7 @@ fn session_with(start: Samples, length: Samples, seq: Sequence, looping: Option<
 /// A hidden note (pitch 61) and a hidden controller before the left edge, two visible notes and a
 /// visible controller after it.
 fn trimmed() -> Sequence {
-    let mut seq = Sequence { notes: vec![note(61, -Q, Q / 2), note(60, 0, Q), note(64, Q, Q)], ctrls: vec![cc(-10, 5), cc(10, 90)] };
+    let mut seq = Sequence { notes: vec![note(61, -Q, Q / 2), note(60, 0, Q), note(64, Q, Q)].into(), ctrls: vec![cc(-10, 5), cc(10, 90)] };
     seq.sort();
     seq
 }
@@ -160,7 +160,7 @@ fn the_bake_leaves_a_hidden_note_as_it_is_and_clamps_a_visible_note_at_tick_0_as
 
 #[test]
 fn the_bake_of_a_looped_clip_sounds_as_the_clip_did_before_it() {
-    let seq = Sequence { notes: vec![note(60, 0, Q / 2), note(62, Q, Q / 2), note(64, 2 * Q, Q / 2)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(60, 0, Q / 2), note(62, Q, Q / 2), note(64, 2 * Q, Q / 2)].into(), ctrls: Vec::new() };
     let (s, t, id) = session_with(BAR, 4 * BAR, seq, Some(ClipLoop { start: 0, end: BAR }));
     let mut e = Engine::new(s);
     run(&mut e, "event.midi_rtp", json!({"tracks": [t.0], "delay": -120}));
@@ -222,7 +222,7 @@ fn cc_commands_never_address_a_hidden_point() {
 fn whole_clip_note_operations_leave_hidden_notes_untouched() {
     // Off the quarter grid, so a quantize would move it; one beat from the next note, so legato would lengthen it.
     let mut seq = trimmed();
-    seq.notes[0] = note(61, -Q - 50, Q / 2);
+    transit_midi::ops::edit_notes(&mut seq, |notes| notes[0] = note(61, -Q - 50, Q / 2));
     let (s, _, id) = session_with(BAR, 2 * BAR, seq, None);
     let mut e = Engine::new(s);
     let c = id.0;
@@ -242,7 +242,7 @@ fn whole_clip_note_operations_leave_hidden_notes_untouched() {
 
 #[test]
 fn a_step_input_tie_does_not_extend_a_hidden_note() {
-    let seq = Sequence { notes: vec![note(60, -Q, 2 * Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(60, -Q, 2 * Q)].into(), ctrls: Vec::new() };
     let (s, t, id) = session_with(0, 2 * BAR, seq, None);
     let mut e = Engine::new(s);
     refused(&mut e, "event.step_input", json!({"track": t.0, "at": Q, "pitches": [60], "tie": true, "duration": Q}));
@@ -254,7 +254,7 @@ fn extract_chords_does_not_hear_a_hidden_note() {
     // A C major bar at bar 2; a D minor triad the left edge hides fills bar 1.
     let notes =
         vec![note(62, -4 * Q, 4 * Q), note(65, -4 * Q, 4 * Q), note(69, -4 * Q, 4 * Q), note(60, 0, 4 * Q), note(64, 0, 4 * Q), note(67, 0, 4 * Q)];
-    let mut seq = Sequence { notes, ctrls: Vec::new() };
+    let mut seq = Sequence { notes: notes.into(), ctrls: Vec::new() };
     seq.sort();
     let (s, t, _) = session_with(BAR, BAR, seq, None);
     let mut e = Engine::new(s);
@@ -266,7 +266,7 @@ fn extract_chords_does_not_hear_a_hidden_note() {
 #[test]
 fn tab_to_transients_does_not_stop_at_a_hidden_note() {
     // The hidden note ends one beat into the clip; the next visible note starts two beats in.
-    let seq = Sequence { notes: vec![note(61, -Q, 2 * Q), note(60, 2 * Q, Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(61, -Q, 2 * Q), note(60, 2 * Q, Q)].into(), ctrls: Vec::new() };
     let (mut s, t, _) = session_with(BAR, BAR, seq, None);
     s.edit.tab_to_transient = true;
     s.edit.selected_tracks = vec![t];
@@ -290,10 +290,11 @@ fn the_score_leaves_out_a_hidden_note() {
 #[test]
 fn an_overdub_that_moves_the_start_earlier_sounds_the_hidden_notes_it_passes() {
     // An existing clip at bar 3 hides a note one beat before its edge and one two bars before it.
-    let seq = Sequence { notes: vec![note(50, -8 * Q, Q), note(61, -Q, Q / 2), note(60, 0, Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(50, -8 * Q, Q), note(61, -Q, Q / 2), note(60, 0, Q)].into(), ctrls: Vec::new() };
     let (mut s, t, id) = session_with(2 * BAR, BAR, seq, None);
     // A take one bar earlier merges into it.
-    let built = Built { track: t, pass: 0, range: Range::new(BAR, 2 * BAR), sequence: Sequence { notes: vec![note(72, 0, Q)], ctrls: Vec::new() } };
+    let built =
+        Built { track: t, pass: 0, range: Range::new(BAR, 2 * BAR), sequence: Sequence { notes: vec![note(72, 0, Q)].into(), ctrls: Vec::new() } };
     let (tempo, sr) = (s.tempo.clone(), s.sample_rate);
     crate::midi_take::merge(&mut s, id, &built, &tempo, sr);
     let c = s.find_clip(id).unwrap().1;
@@ -307,12 +308,12 @@ fn an_overdub_that_moves_the_start_earlier_sounds_the_hidden_notes_it_passes() {
 #[test]
 fn an_incoming_count_in_controller_is_hidden_by_the_final_edge_only() {
     // The take starts where the clip starts: its count-in controller stays before the edge.
-    let seq = Sequence { notes: vec![note(60, 0, Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(60, 0, Q)].into(), ctrls: Vec::new() };
     let take = |start: Samples| Built {
         track: TrackId(0),
         pass: 0,
         range: Range::new(start, start + BAR),
-        sequence: Sequence { notes: vec![note(72, 0, Q)], ctrls: vec![cc(-Q, 64)] },
+        sequence: Sequence { notes: vec![note(72, 0, Q)].into(), ctrls: vec![cc(-Q, 64)] },
     };
     let (mut s, _, id) = session_with(BAR, BAR, seq.clone(), None);
     let (tempo, sr) = (s.tempo.clone(), s.sample_rate);

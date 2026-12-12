@@ -26,7 +26,7 @@ fn note(pitch: u8, start: i64) -> Note {
 /// A count-in take: a pedal press at its start (tick 0), then notes before and after bar 1.
 fn take() -> Sequence {
     Sequence {
-        notes: vec![note(48, Q / 4), note(52, 2 * Q), note(60, 4 * Q)],
+        notes: vec![note(48, Q / 4), note(52, 2 * Q), note(60, 4 * Q)].into(),
         ctrls: vec![CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(64), value: 127 }],
     }
 }
@@ -103,7 +103,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "a looped clip: its negative ticks are loop material, the session start",
             build: || {
-                let seq = Sequence { notes: vec![note(55, -Q), note(60, 0)], ctrls: Vec::new() };
+                let seq = Sequence { notes: vec![note(55, -Q), note(60, 0)].into(), ctrls: Vec::new() };
                 let (app, id) = studio(Session::default(), vec![(BAR, 2 * BAR, seq, Some(ClipLoop { start: 0, end: BAR }))]);
                 (app, id, None)
             },
@@ -114,7 +114,7 @@ fn cases() -> Vec<Case> {
             build: || {
                 let mut s = Session::default();
                 s.tempo.set_tempo(4 * Q, 60.0).unwrap();
-                let seq = Sequence { notes: vec![note(60, 0), note(64, 9_600)], ctrls: Vec::new() };
+                let seq = Sequence { notes: vec![note(60, 0), note(64, 9_600)].into(), ctrls: Vec::new() };
                 let (app, id) = studio(s, vec![(-BEAT, 360_000, seq, None)]);
                 trimmed(app, id, 288_000)
             },

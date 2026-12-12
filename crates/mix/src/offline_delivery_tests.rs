@@ -71,7 +71,7 @@ fn session() -> Session {
     s.track_mut(t).unwrap().instrument = Some(Insert::new("clap:test.owned"));
     let mut seq = transit_midi::Sequence::default();
     let note = |pitch, start, length| transit_midi::Note { pitch, velocity: 100, release_velocity: 0, channel: 0, start, length };
-    seq.notes = vec![note(60, 0, 4), note(62, 1, 2), note(60, 2, 4), note(64, 3, 2), note(65, 5, 1)];
+    seq.notes = vec![note(60, 0, 4), note(62, 1, 2), note(60, 2, 4), note(64, 3, 2), note(65, 5, 1)].into();
     let cc = |tick, n, value| transit_midi::CtrlEvent { tick, channel: 0, kind: transit_midi::CtrlKind::Cc(n), value };
     seq.ctrls = vec![cc(1, 64, 127), cc(3, 66, 127), cc(4, 64, 0), cc(5, 66, 0), cc(6, 64, 127), cc(7, 64, 0)];
     let id = s.new_clip_id();

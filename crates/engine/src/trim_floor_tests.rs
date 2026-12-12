@@ -40,7 +40,7 @@ fn cc(tick: i64, value: i32) -> CtrlEvent {
 /// (tick 0), before the first note; notes before and after bar 1.
 fn take() -> Sequence {
     Sequence {
-        notes: vec![note(48, Q / 4, Q), note(52, 2 * Q, Q), note(60, BAR_TICKS, Q), note(64, BAR_TICKS + 2 * Q, Q)],
+        notes: vec![note(48, Q / 4, Q), note(52, 2 * Q, Q), note(60, BAR_TICKS, Q), note(64, BAR_TICKS + 2 * Q, Q)].into(),
         ctrls: vec![cc(0, 127), cc(BAR_TICKS + Q, 0)],
     }
 }
@@ -74,8 +74,7 @@ fn seq_of(c: &Clip) -> &Sequence {
 /// `seq` with every event moved later by `ticks`.
 fn later(seq: &Sequence, ticks: i64) -> Sequence {
     let mut s = seq.clone();
-    s.notes.iter_mut().for_each(|n| n.start += ticks);
-    s.ctrls.iter_mut().for_each(|c| c.tick += ticks);
+    s.retime(|start, length| (start + ticks, length), |tick| tick + ticks);
     s
 }
 
@@ -112,7 +111,7 @@ fn with_a_longer_zone_the_trim_back_reaches_the_session_start_and_keeps_every_ev
 
 #[test]
 fn without_hidden_content_a_trim_back_stops_at_the_session_start_with_a_zone_and_at_bar_1_without() {
-    let one = || Sequence { notes: vec![note(60, 0, Q)], ctrls: Vec::new() };
+    let one = || Sequence { notes: vec![note(60, 0, Q)].into(), ctrls: Vec::new() };
     // No zone: bar 1, as before this slice.
     let (mut e, _, ids) = engine(vec![(2 * BAR, BAR, one())]);
     trim(&mut e, ids[0], FAR);
@@ -138,7 +137,7 @@ fn across_a_tempo_change_the_floor_is_found_in_ticks() {
     crate::edit::place_clip(
         &mut s,
         t,
-        Clip::midi(id, "m", -BEAT, 360_000, Sequence { notes: vec![note(60, 0, Q), note(64, 9_600, Q)], ctrls: Vec::new() }),
+        Clip::midi(id, "m", -BEAT, 360_000, Sequence { notes: vec![note(60, 0, Q), note(64, 9_600, Q)].into(), ctrls: Vec::new() }),
     );
     let mut e = Engine::new(s);
     let original = clip(&e, id).clone();
@@ -151,7 +150,7 @@ fn across_a_tempo_change_the_floor_is_found_in_ticks() {
 
 #[test]
 fn a_looped_clips_negative_ticks_are_loop_material_so_its_floor_is_the_session_start() {
-    let seq = Sequence { notes: vec![note(55, -Q, Q), note(60, 0, Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(55, -Q, Q), note(60, 0, Q)].into(), ctrls: Vec::new() };
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let id = s.new_clip_id();

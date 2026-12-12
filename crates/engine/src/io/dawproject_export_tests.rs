@@ -51,7 +51,7 @@ fn tracks_maps_markers_notes_expression_and_stem_clips_round_trip() {
         start,
         end - start,
         Sequence {
-            notes: vec![Note { pitch: 60, velocity: 64, release_velocity: 32, channel: 1, start: 480, length: 960 }],
+            notes: vec![Note { pitch: 60, velocity: 64, release_velocity: 32, channel: 1, start: 480, length: 960 }].into(),
             ctrls: vec![
                 CtrlEvent { tick: 0, channel: 1, kind: CtrlKind::Cc(64), value: 127 },
                 CtrlEvent { tick: 480, channel: 1, kind: CtrlKind::PitchBend, value: -8192 },
@@ -120,7 +120,10 @@ fn a_loop_keeps_its_content_window_and_a_plain_midi_track_needs_no_stem() {
         "Loop",
         0,
         48_000,
-        Sequence { notes: vec![Note { pitch: 64, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 }], ctrls: Vec::new() },
+        Sequence {
+            notes: vec![Note { pitch: 64, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 }].into(),
+            ctrls: Vec::new(),
+        },
     );
     clip.looping = Some(transit_model::ClipLoop { start: 0, end: 24_000 });
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
@@ -330,7 +333,7 @@ fn the_export_writes_nothing_a_clips_left_edge_hides() {
     let n = |pitch, start| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: 480 };
     let cc = |tick, value| CtrlEvent { tick, channel: 0, kind: CtrlKind::Cc(1), value };
     // A start trim left a note and a controller before the clip's edge (ADR 0052 decision 17).
-    let seq = Sequence { notes: vec![n(72, -960), n(60, 0)], ctrls: vec![cc(-480, 5), cc(240, 90)] };
+    let seq = Sequence { notes: vec![n(72, -960), n(60, 0)].into(), ctrls: vec![cc(-480, 5), cc(240, 90)] };
     let clip = Clip::midi(s.new_clip_id(), "Trimmed", 48_000, 96_000, seq);
     s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
     let xml = project_xml(&s, &[]);

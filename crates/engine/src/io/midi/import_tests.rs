@@ -4,7 +4,7 @@ use super::*;
 use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence, Smf, SmfTrack};
 
 fn track(name: &str, notes: Vec<Note>, ctrls: Vec<CtrlEvent>) -> SmfTrack {
-    SmfTrack { name: name.into(), sequence: Sequence { notes, ctrls } }
+    SmfTrack { name: name.into(), sequence: Sequence { notes: notes.into(), ctrls } }
 }
 
 #[test]

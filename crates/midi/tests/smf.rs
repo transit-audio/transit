@@ -47,7 +47,8 @@ fn round_trip() {
             Note { pitch: 64, velocity: 90, release_velocity: 30, channel: 3, start: 480, length: 960 },
             note(67, 960, 1),
             note(60, 1920, 240),
-        ],
+        ]
+        .into(),
         ctrls: vec![
             CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Program, value: 5 },
             CtrlEvent { tick: 10, channel: 0, kind: CtrlKind::Cc(7), value: 100 },
@@ -63,7 +64,7 @@ fn round_trip() {
         format: 1,
         tracks: vec![
             SmfTrack { name: "Piano".into(), sequence: seq.clone() },
-            SmfTrack { name: "Bass ♪".into(), sequence: Sequence { notes: vec![note(36, 100, 50)], ctrls: vec![] } },
+            SmfTrack { name: "Bass ♪".into(), sequence: Sequence { notes: vec![note(36, 100, 50)].into(), ctrls: vec![] } },
         ],
         tempos: vec![(0, 120.0), (3840, 90.0)],
         meters: vec![(0, 4, 4), (3840, 6, 8)],
@@ -118,7 +119,7 @@ fn write_rejects_bad_values() {
     let bad_meter = Smf { meters: vec![(0, 4, 3)], ..Default::default() };
     assert!(write_smf(&bad_meter).is_err());
     let huge_gap = Smf {
-        tracks: vec![SmfTrack { name: String::new(), sequence: Sequence { notes: vec![note(60, 0x1000_0000, 10)], ctrls: vec![] } }],
+        tracks: vec![SmfTrack { name: String::new(), sequence: Sequence { notes: vec![note(60, 0x1000_0000, 10)].into(), ctrls: vec![] } }],
         ..Default::default()
     };
     assert!(write_smf(&huge_gap).is_err());

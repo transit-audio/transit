@@ -885,7 +885,7 @@ mod name_tests {
     #[test]
     fn a_midi_track_name_is_cut_to_a_length_that_can_be_drawn() {
         let note = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
-        let sequence = transit_midi::Sequence { notes: vec![note], ..Default::default() };
+        let sequence = transit_midi::Sequence { notes: vec![note].into(), ..Default::default() };
         let smf = transit_midi::Smf { tracks: vec![transit_midi::SmfTrack { name: "n".repeat(1_000_000), sequence }], ..Default::default() };
         let mut e = Engine::default();
         let ids = import_midi_bytes(&mut e, &transit_midi::write_smf(&smf).unwrap(), 0, false).unwrap();
@@ -896,7 +896,7 @@ mod name_tests {
     #[test]
     fn midi_longer_than_a_day_is_refused() {
         let held = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: (1 << 28) - 1 };
-        let sequence = transit_midi::Sequence { notes: vec![held], ..Default::default() };
+        let sequence = transit_midi::Sequence { notes: vec![held].into(), ..Default::default() };
         let smf = transit_midi::Smf { tracks: vec![transit_midi::SmfTrack { name: String::new(), sequence }], ..Default::default() };
         let err = import_midi_bytes(&mut Engine::default(), &transit_midi::write_smf(&smf).unwrap(), 0, false).unwrap_err();
         assert!(err.to_string().contains("longer than 24 hours"), "{err}");
@@ -905,7 +905,7 @@ mod name_tests {
     #[test]
     fn midi_with_more_meter_changes_than_scores_have_is_refused() {
         let note = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
-        let sequence = transit_midi::Sequence { notes: vec![note], ..Default::default() };
+        let sequence = transit_midi::Sequence { notes: vec![note].into(), ..Default::default() };
         let meters = (0..=midi::MAX_MIDI_METERS as i64).map(|bar| (bar * 3840, 4, 4)).collect();
         let smf = transit_midi::Smf { tracks: vec![transit_midi::SmfTrack { name: String::new(), sequence }], meters, ..Default::default() };
         let err = import_midi_bytes(&mut Engine::default(), &transit_midi::write_smf(&smf).unwrap(), 0, true).unwrap_err();
