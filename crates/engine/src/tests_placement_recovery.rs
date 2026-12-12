@@ -178,3 +178,19 @@ fn a_zero_shift_journal_reads_as_before() {
     let _ = std::fs::remove_dir_all(&with.dir);
     let _ = std::fs::remove_dir_all(&without.dir);
 }
+
+/// Stop's pass end finds a take's lead by the take's identity (its track), never by the form of
+/// its path: the recorder may name a file one way and the plan another, and a silent lead of 0
+/// would end the pass `s` late. Negative control: the lookup by path equality gives 4,800.
+#[test]
+fn the_pass_end_finds_a_takes_lead_by_its_track_not_its_path_form() {
+    let s = scene("lead-by-track", None);
+    let mut p = plan(&s, Some(2_400));
+    let folder = s.take.parent().unwrap();
+    let other_form = folder.join("..").join(folder.file_name().unwrap()).join(s.take.file_name().unwrap());
+    p.takes[0].path = other_form;
+    assert_ne!(p.takes[0].path, s.take, "the two forms differ");
+    let end = crate::io::audio_end(&s.e, &p, std::iter::once((s.audio, s.take.as_path())));
+    assert_eq!(end, Some(4_800 - 2_400));
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
