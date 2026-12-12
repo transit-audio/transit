@@ -45,6 +45,8 @@ mod natural_end_retained_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
+mod reopen_controller_state_tests;
+#[cfg(test)]
 mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
