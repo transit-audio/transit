@@ -7,5 +7,6 @@
 pub mod audio_buffers;
 pub mod child;
 pub mod gate;
+pub mod oversize;
 pub mod probe;
 pub mod scan_cache;
