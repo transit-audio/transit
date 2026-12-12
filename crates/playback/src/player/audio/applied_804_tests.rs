@@ -102,7 +102,7 @@ fn assert_clock_runs_on(trace: &Trace, delay_ms: f64, what: &str) {
     );
     let spans: Vec<_> = trace.reads.iter().filter(|r| r.kind == AppliedKind::Span).rev().take(2).collect();
     assert!(
-        spans.len() == 2 && spans.iter().all(|r| r.playing) && spans[0].at > until && spans[0].position != spans[1].position,
+        spans.len() == 2 && spans.iter().all(|r| r.playing) && spans[0].at > until && spans[0].position > spans[1].position,
         "{what}: transit plays on at the end: {spans:?}"
     );
 }
@@ -184,6 +184,11 @@ fn cycle_off(config: PortConfig, back: u64, lead: u64) -> Trace {
     run_timed(Session::default(), config, &script, 400_000, 0, Timing { block: 128, latency: lead, hold: None, wake: None })
 }
 
+/// The presentation (host ns) of the trace's Loop record: where Cycle went off.
+fn loop_record(trace: &Trace) -> u64 {
+    trace.records.iter().find(|r| r.3 == AppliedKind::Loop).expect("a Loop record").0
+}
+
 /// Cycle off in the wrap's own block when the Loop record is read before the lap's last Clock is
 /// sent: a positive Delay (+15 ms) with a 10 ms record lead puts that Clock 5.8 ms before the
 /// wrap's presentation, after the record is read. The clock runs on with every crossing once.
@@ -194,11 +199,6 @@ fn cycle_off_read_before_the_laps_last_clock_never_faults_the_port() {
         let trace = cycle_off(config, back, 10_000_000);
         assert_clock_runs_on(&trace, 15.0, &format!("Cycle off {back} frames before lap 2's end, Delay +15 ms, lead 10 ms"));
     }
-}
-
-/// The presentation (host ns) of the trace's Loop record: where Cycle went off.
-fn loop_record(trace: &Trace) -> u64 {
-    trace.records.iter().find(|r| r.3 == AppliedKind::Loop).expect("a Loop record").0
 }
 
 /// A Clock-only port, Cycle off folded into the wrap at Delay -15 ms with a 0.7 ms lead: the clock
@@ -218,4 +218,19 @@ fn a_clock_only_port_runs_on_through_a_folded_wrap_with_no_constant_lateness() {
             assert!(s.at <= s.deadline + 1_000, "Delay {delay}: a Clock {} ns after its deadline", s.at - s.deadline);
         }
     }
+}
+
+/// A Song Position port, Cycle off folded into the wrap: unchanged by the running-clock
+/// correction (it adds no positioning policy): no fault and no transport byte after the fold; its
+/// running clock stops there, the known limit left for the positioning slice.
+#[test]
+fn a_song_position_port_is_unchanged_by_a_folded_wrap() {
+    let config = PortConfig { transport: true, song_position: true, clock: true, idle_clock: true, output_delay_ms: 0.0 };
+    let trace = cycle_off(config, 0, 700_000);
+    let fold = loop_record(&trace);
+    assert_eq!(trace.counts.faults, 0);
+    let late: Vec<Message> = trace.sent.iter().filter(|s| s.at > fold && s.message != Message::Clock).map(|s| s.message).collect();
+    assert!(late.is_empty(), "transport bytes after the fold: {late:?}");
+    let clocks = trace.sent.iter().filter(|s| s.at > fold + 100_000_000 && s.message == Message::Clock).count();
+    assert_eq!(clocks, 0, "the known limit: the clock stops on a Song Position port");
 }
