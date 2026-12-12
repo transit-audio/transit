@@ -95,7 +95,7 @@ pub fn lines(s: &StuckCall) -> Vec<String> {
         "Audio keeps playing. Saving keeps the state each plug-in had when it was last read, so changes made since then are not saved.".into(),
         END_TASK.into(),
         format!(
-            "{} asks the plug-in windows to hide{HIDE_WHEN}; transit sends {} nothing and keeps waiting. If the call returns, every plug-in answers again; if it never does, save and restart transit.",
+            "{} asks the plug-in windows to hide{HIDE_WHEN}; transit sends {} nothing and keeps waiting. If the call returns, every plug-in answers again and the hidden windows close: open an editor again from its slot. If it never returns, save and restart transit. If the plug-in shows a dialog of its own, choose Later first: it may recover when you answer it.",
             hide_label(s),
             s.plugin
         ),
@@ -253,6 +253,7 @@ mod tests {
         assert!(one[1].contains("the other plug-in stops responding, its windows too"), "the stuck plug-in is one of the two hosted: {}", one[1]);
         assert!(many[4].starts_with("Hide Tape Hiss Pro's windows asks the plug-in windows to hide"), "{}", many[4]);
         assert!(many[4].contains("transit sends Tape Hiss Pro nothing and keeps waiting"), "{}", many[4]);
+        assert!(many[4].contains("the hidden windows close: open an editor again from its slot"), "{}", many[4]);
         assert_eq!(hide_label(&stuck(call, 130, 3)), "Hide Tape Hiss Pro's windows");
     }
 }

@@ -8,7 +8,10 @@
 //! hung Windows keeps its "not responding" ghost in the window's place.
 //!
 //! It sends the thread no job and marks nothing: the thread is not quarantined, and when the call
-//! returns it serves every plug-in again, its queued requests and creations in order.
+//! returns it serves every plug-in again, its queued requests and creations in order. A hidden
+//! editor window does not come back: raising refuses an invisible window, and once the thread runs
+//! again the formats' editor idle tears an invisible window down as for a user close, so the editor
+//! reads closed and opens again from its slot.
 
 use crate::{Host, Worker, lock};
 use std::sync::Arc;
