@@ -4,7 +4,7 @@ link = "user-guide.md#low-latency-mode"
 [[entry]]
 id = "options.low_latency"
 name = "Low Latency"
-text = "The same per-machine Low Latency switch as the transport button. It does not change session bypass settings."
+text = "The same per-machine Low Latency switch as the transport button. It does not change session bypass settings, and it can't change during a take."
 
 [[entry]]
 id = "options.middle_c"
