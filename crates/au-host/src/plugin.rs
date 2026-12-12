@@ -92,6 +92,7 @@ impl Plugin for AuPlugin {
             Ok(_) => {
                 self.latency = self.inst.latency();
                 self.tail = self.inst.tail();
+                log::info!("{}", transit_dsp::prepared_line(self.info.id, self.inst.max_frames(), sr, self.latency));
             }
             Err(e) => {
                 log::warn!("{}: {e}", self.info.id);
@@ -201,6 +202,10 @@ impl Plugin for AuPlugin {
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    fn prepared_max_block(&self) -> Option<usize> {
+        self.inst.is_ready().then_some(self.inst.max_frames())
     }
 
     fn set_transport(&mut self, transport: &Transport) {
