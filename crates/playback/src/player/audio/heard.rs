@@ -6,7 +6,7 @@
 //! `consumed` (the history then holds every frame the callback produced), the record is computed
 //! from the frame presented at the callback's host time and written to a triple buffer: the writer
 //! never waits, nothing is allocated, the walk-back visits at most `SEGMENTS` segments and the ring
-//! at most 16 entries. Nothing reads a tempo map here; the record names its plan (rule 2.10).
+//! at most 64 entries. Nothing reads a tempo map here; the record names its plan (rule 2.10).
 
 use super::*;
 use crate::heard::{
