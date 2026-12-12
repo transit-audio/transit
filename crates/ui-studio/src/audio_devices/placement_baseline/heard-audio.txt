@@ -1,12 +1,14 @@
-Heard Audio
+heard-audio
 writes
-block 1:  journals [] wavs 0
+block 1: w  journals [] wavs 0
 block 10: transport.record
-block 11: plan(takes 1, journal false, placed false) journals [] wavs 1
+block 11: w plan(takes 1, journal false, placed false) journals [] wavs 1
 block 35: transport.stop
-block 36:  journals [] wavs 1
+block 36: w  journals [] wavs 1
 status Recorded 1 clip (0.1 s) on Take. Recorded with approximate alignment: the audio device clock did not validate
+output ch1 0x12800
+output ch2 0x12800
 track Bed Audio active playlist 0
 track Take Audio active playlist 0
-  p0 audio at 0 len 6400 off 0 name Take_01: 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256
+  p0 audio at 0 len 6400 off 0 name Take_01: bytes 51316 fnv e2ad200dc5d0bf92 ch1 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256 | ch2 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256
 unplaced 0

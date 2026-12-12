@@ -1,0 +1,15 @@
+sent-crash0
+writes
+block 1: w  journals [] wavs 0
+block 10: transport.record
+block 10: w plan(takes 1, journal false, placed false) journals [] wavs 1
+output ch1 0x2560
+output ch2 0x2560
+leftovers 1
+recovered refused false missing 0
+track Bed Audio active playlist 0
+track Take Audio active playlist 0
+track Synth Instrument active playlist 0
+track Keys Midi active playlist 0
+unplaced 0
+said []
