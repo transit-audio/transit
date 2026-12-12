@@ -459,6 +459,12 @@ impl Player {
     pub fn heard_ring(&self) -> Option<crate::heard::CompensationRing> {
         self.heard.borrow_mut().as_mut().map(|out| out.read().ring)
     }
+    /// The newest heard record and the compensation ring it was computed from, from one read of
+    /// the buffer (rule 2.12): calling [`Player::heard`] and [`Player::heard_ring`] apart can pair a
+    /// record with a later callback's ring. Control side; `None` without an open output.
+    pub fn heard_publication(&self) -> Option<crate::heard::HeardPublication> {
+        self.heard.borrow_mut().as_mut().map(|out| *out.read())
+    }
     /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
     /// the transport has consumed to: how far a pass has run, laps included, read from the clock
     /// the audio thread already keeps, so no wrap between two reads is missed (#522). The MIDI
