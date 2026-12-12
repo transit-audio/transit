@@ -85,7 +85,9 @@ pub fn lines(s: &StuckCall) -> Vec<String> {
     let waiting = match s.others() {
         0 => "Every plug-in waits until it returns: no plug-in loads meanwhile.".to_string(),
         1 => "Every plug-in waits until it returns: the other plug-in stops responding, its windows too, and no plug-in loads meanwhile.".to_string(),
-        n => format!("Every plug-in waits until it returns: the {n} other plug-ins stop responding, their windows too, and no plug-in loads meanwhile."),
+        n => format!(
+            "Every plug-in waits until it returns: the {n} other plug-ins stop responding, their windows too, and no plug-in loads meanwhile."
+        ),
     };
     vec![
         format!("{} has not returned from {} for {} s.", s.plugin, s.call, s.stuck_for.as_secs()),

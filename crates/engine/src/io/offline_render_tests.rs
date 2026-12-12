@@ -343,10 +343,13 @@ fn a_plugin_that_is_not_installed_completes_the_render_with_a_not_installed_entr
     let entries: Vec<String> = render.issues().iter().map(|x| issue_entry(&s, x)).collect();
     crate::cmd::midi_effect::set_listed_for_test(None);
     assert_eq!(out.unwrap().len(), 4096, "the render completes");
-    assert_eq!(entries, vec![
-        "Keys: clap:test.not-installed (insert 1) is not installed; its slot rendered silent.".to_string(),
-        "Keys: Listed Not Made (insert 2) could not be created; its slot rendered silent.".to_string(),
-    ]);
+    assert_eq!(
+        entries,
+        vec![
+            "Keys: clap:test.not-installed (insert 1) is not installed; its slot rendered silent.".to_string(),
+            "Keys: Listed Not Made (insert 2) could not be created; its slot rendered silent.".to_string(),
+        ]
+    );
     drop(render);
     assert!(host.shutdown(STALL));
 }
