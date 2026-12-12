@@ -113,6 +113,9 @@ pub const WAITING_FOR_SIXTEENTH: &str = "Waiting for the next sixteenth-note pos
 pub const OUTSIDE_SPP_RANGE: &str = "Device held stopped: this position is before bar 1 or beyond MIDI Song Position's range.";
 /// Shown while a port's sync is faulted (the fault card's text, item 5).
 pub const SYNC_FAULT: &str = "MIDI sync fault: resync required";
+/// Shown instead while the port's latest fault is a clock that kept falling behind its grid
+/// ([`Counts::behind`]): the MIDI output was sent too late to keep this tempo.
+pub const SYNC_BEHIND: &str = "MIDI sync fault: the clock fell behind at this tempo (MIDI output too late); resync required";
 /// Shown while a Pattern start waits for its bar line (ADR 0043 amendment 2026-12-09 (2), item 4,
 /// rule 1b): from an admitted Pattern start until its Start is sent.
 pub const WAITING_FOR_BAR: &str = "Waiting for the next bar line";
@@ -274,6 +277,9 @@ pub struct Counts {
     /// Runs dropped at the run limit, their clocks sent as a bridge before the run of the record
     /// that dropped them (ADR 0066 section 6).
     pub bridged: u64,
+    /// Faults of a recovery or a late start's catch-up whose lag behind its grid kept growing: the
+    /// sender could not keep up at this tempo (#784, the late-worker finding).
+    pub behind: u64,
 }
 
 /// The guard update the caller is to request for the current configuration.
@@ -372,6 +378,9 @@ struct Port {
     /// under the map it was planned with: a replan under another map keeps it when it is still a
     /// bar line. `None` when the start's lap holds no bar line.
     bar_target: Option<f64>,
+    /// The fault count at the port's latest falling-behind fault ([`Counts::behind`]): while the
+    /// port's latest fault is that one, its text names the cause ([`SYNC_BEHIND`]).
+    behind_fault: Option<u64>,
     /// Set while an unsent start is replanned (or held) from the record it was planned from (that
     /// record's publication) because of later Basis or Loop records: the latest of their positions.
     /// Bar lines of the new map before it were played under the earlier map, so they are not reached
@@ -404,6 +413,7 @@ impl Port {
             start_map: None,
             bar_start: None,
             bar_target: None,
+            behind_fault: None,
             reach: None,
             sixteenth: None,
         }
@@ -1013,6 +1023,7 @@ impl Sender {
     #[must_use]
     pub fn label(&self, port: usize, now_ns: u64) -> Option<&'static str> {
         match self.status(port, now_ns) {
+            Status::Fault if self.ports.get(port).is_some_and(|p| p.behind_fault == Some(p.counts.faults)) => Some(SYNC_BEHIND),
             Status::Fault => Some(SYNC_FAULT),
             Status::OutsideSppRange => Some(OUTSIDE_SPP_RANGE),
             Status::WaitingForSixteenth => Some(WAITING_FOR_SIXTEENTH),

@@ -78,8 +78,11 @@
 //! and it stays silent (idle included) until a fresh applied start or an explicit Resync. A tick
 //! that would go less than half that period after the previous tick's actual send (the previous one
 //! went late) is held until then instead, so two ticks never go closer than that and minor lateness
-//! never faults; a transport message due after a held tick waits for it. A Clock-only port's fault
-//! sends no transport byte.
+//! never faults; a transport message due after a held tick waits for it. A recovery or a late
+//! start's catch-up, whose lateness counts from the actual sends, faults instead when its lag
+//! behind its grid has grown at [`LAG_GROWTH`] consecutive crossings: a worker that cannot keep the
+//! grid never leaves the device silently off the beat. A Clock-only port's fault sends no
+//! transport byte.
 //!
 //! Nothing here allocates: the runs live in a preallocated queue and hold the record and a shared
 //! reference to its tempo map.
@@ -118,6 +121,15 @@ const BAR_START_SLACK_NS: u64 = 1_000_000;
 /// ruling 2). Lateness of its first tick beyond what they absorb stays with the run as a constant
 /// lateness ([`Run::offset`]).
 const CATCH_UP: u32 = 6;
+
+/// The most consecutive crossings a recovery or a late start's catch-up may fall further behind its
+/// grid (#784, the late-worker finding). Both measure lateness from the actual sends, so a worker
+/// late at every send by more than half a period never trips the lateness check there, yet sends a
+/// tick only every half period plus its lateness, slower than the grid: the device would drift off
+/// the beat without end. A recovery or catch-up that keeps up shrinks its lag at every crossing (by
+/// half a period less the worker's lateness), so one late wake makes it grow once; six in a row is
+/// the worker more than half a period late for a whole sixteenth, the span [`CATCH_UP`] allows.
+const LAG_GROWTH: u32 = CATCH_UP;
 
 /// One crossing of a run: deadline, local period, device frame.
 type RunTick = (u64, f64, u64);
@@ -547,6 +559,11 @@ pub(super) struct PortClock {
     /// sent by its grid deadline; it lasts, across any later continuing record, until a crossing is
     /// sent whose mandated deadline is its grid deadline.
     recovering: bool,
+    /// The lag behind its grid of the last recovery or catch-up tick sent (its send less its grid
+    /// deadline plus its run's constant lateness), and at how many consecutive such ticks it grew
+    /// ([`LAG_GROWTH`]).
+    lag: Option<u64>,
+    growing: u32,
     /// The runs ran out at their own end (a loop end) while the transport plays, with nothing ending
     /// them (no Stop or jump): the clock runs on, only no crossing is queued until the wrap's record
     /// arrives (it often arrives after the lap's last tick went). The constant lateness of the last
@@ -565,6 +582,8 @@ impl PortClock {
         self.last_cross = None;
         self.start_gap = None;
         self.recovering = false;
+        self.lag = None;
+        self.growing = 0;
     }
 
     /// A running tick is in progress: the current run sent a tick, or a run waits behind one that
@@ -733,6 +752,9 @@ impl Tick {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Tick {
     pub(super) deadline: u64,
+    /// Its grid deadline: `deadline` before the clamp of a continuing run moved it
+    /// ([`Sender::clamped`]); a recovery's lag is measured from it ([`LAG_GROWTH`]).
+    grid: u64,
     /// When it may be sent: its deadline, or later while it is held until half a period after the
     /// last tick's actual send (minor lateness never bunches two ticks: review item 5).
     pub(super) due: u64,
@@ -943,6 +965,7 @@ impl Sender {
             let own = bridge.is_none();
             let tick = Tick {
                 deadline,
+                grid: deadline,
                 due: deadline,
                 period,
                 idle: None,
@@ -971,6 +994,7 @@ impl Sender {
             let deadline = self.grid.deadline(j, delay)?;
             p.clock.idle_until.is_none_or(|until| deadline < until).then(|| Tick {
                 deadline,
+                grid: deadline,
                 due: deadline,
                 period: self.grid.period_ns(j),
                 idle: Some(j),
@@ -1119,11 +1143,24 @@ impl Sender {
         let spaced = tick.catch_up || tick.jump || p.clock.last.is_none_or(|(d, per)| tick.deadline as f64 >= d as f64 + per.min(tick.period) / 2.0);
         let apart = p.clock.sent_at.zip(p.clock.last).is_none_or(|(at, (_, per))| (now_ns.saturating_sub(at)) as f64 >= per.min(tick.period) / 2.0);
         let too_late = !tick.catch_up && late_by >= tick.period;
-        if !spaced || !apart || too_late || beyond {
+        // A recovery or catch-up measures lateness from the actual sends: it faults instead when its
+        // lag behind the grid has grown at [`LAG_GROWTH`] consecutive crossings (it cannot keep up).
+        let tracked = tick.idle.is_none() && (tick.mandated.is_some() || tick.catch_up);
+        let lag = now_ns.saturating_sub(tick.grid.saturating_add(offset));
+        let growing = match p.clock.lag {
+            Some(before) if tracked && lag > before => p.clock.growing + 1,
+            _ => 0,
+        };
+        let falling_behind = growing >= LAG_GROWTH;
+        if !spaced || !apart || too_late || beyond || falling_behind {
             if too_late && tick.period > 0.0 {
                 p.counts.missed += (late_by / tick.period).floor() as u64;
             }
+            p.counts.behind += u64::from(falling_behind && !(too_late || beyond));
             self.fault_port(i);
+            if falling_behind && let Some(p) = self.ports.get_mut(i) {
+                p.behind_fault = Some(p.counts.faults);
+            }
             return true;
         }
         let late = now_ns > tick.deadline;
@@ -1144,6 +1181,8 @@ impl Sender {
         }
         p.clock.last = Some((tick.deadline, tick.period));
         p.clock.sent_at = Some(now_ns);
+        p.clock.lag = tracked.then_some(lag);
+        p.clock.growing = growing;
         if tick.idle.is_none() {
             p.clock.recovering = tick.mandated.is_some() && !tick.ends_recovery;
         }
