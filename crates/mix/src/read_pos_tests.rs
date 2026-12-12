@@ -214,11 +214,12 @@ fn a_strips_source_takes_each_offset_at_its_ordinal() {
     src.note(k, 0);
     let reads = Reads::new(&h, k, 5_000, 10, false).of(src);
     assert_eq!((reads.at(0), reads.at(9), reads.at(10)), (4_990, 4_999, 5_000));
-    // Stop: the ordinal begins again, and nothing kept applies.
+    // Stop: the ordinal begins again, and nothing kept applies (a locate at ordinal 128 then reads
+    // across from the run before it, never from a stale floor).
     h.clear();
-    let k = h.begin(0, 64, true);
-    src.note(k, 0);
-    let k = h.begin(64, 64, true);
-    src.note(k, 0);
-    assert_eq!(Reads::new(&h, k, 64, 100, false).of(src).at(0), -36);
+    for pos in [0, 64, 10_000] {
+        let k = h.begin(pos, 64, true);
+        src.note(k, 0);
+    }
+    assert_eq!(Reads::new(&h, 128, 10_000, 100, false).of(src).at(0), 28);
 }
