@@ -1,9 +1,11 @@
 //! The heard position on the host (ADR 0072 rules 2.12 to 2.14, installment H2). Once per step,
 //! right after the B9 pair, the host reads the newest heard record with the tempo map of the plan
 //! it names, converts it, and keeps what the heard readers of section 3 show: the drawn playhead
-//! ([`StudioApp::heard_position`]) and Min:Secs ([`StudioApp::heard_time`]).
+//! ([`StudioApp::heard_position`]), Min:Secs ([`StudioApp::heard_time`]), and the figures of the
+//! Audio Devices Output latency line (section 5.1).
 
 use crate::StudioApp;
+use transit_playback::OutputProvenance;
 use transit_playback::heard::HeardRecord;
 use transit_time::{SampleRate, Samples, TempoMap};
 
@@ -25,10 +27,25 @@ pub(crate) struct Heard {
     pub(crate) generation: u64,
 }
 
+/// The Output latency line's figures (section 5.1), from the newest record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Latency {
+    /// How the open backend's stamps know the output delay (rule 2.15).
+    pub(crate) provenance: OutputProvenance,
+    /// The newest valid stamp's claimed output delay (`None`: no valid stamp yet).
+    pub(crate) output_delay_ns: Option<u64>,
+    /// `A` of the newest compensation entry, in session samples (rule 2.16's `M` with delay
+    /// compensation off).
+    pub(crate) compensation: u64,
+    /// The shown position is approximate.
+    pub(crate) approximate: bool,
+}
+
 /// The heard position as the host last read it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HeardView {
     pub(crate) shown: Option<Heard>,
+    pub(crate) latency: Option<Latency>,
 }
 
 /// Rule 2.13: one record converted. With the map of its plan, the heard tick (`samples_f_to_ticks_f`
@@ -59,16 +76,23 @@ pub(crate) fn convert(record: &HeardRecord, map: Option<&TempoMap>, doc: &TempoM
 
 impl StudioApp {
     /// Rule 2.12's host read, once per step right after the B9 pair: the newest heard record,
-    /// converted (rule 2.13). Without an open output there is no record and nothing is kept.
+    /// converted (rule 2.13), and the Output latency line's figures. Without an open output there
+    /// is no record and nothing is kept.
     pub(crate) fn refresh_heard(&mut self) {
-        let Some(reading) = self.player.as_ref().and_then(transit_playback::Player::heard_reading) else {
+        let Some((reading, provenance)) = self.player.as_ref().and_then(|p| p.heard_reading().map(|r| (r, p.output_provenance))) else {
             self.heard = HeardView::default();
             self.publish_heard();
             return;
         };
         let s = self.engine.session();
         let shown = convert(&reading.record, reading.map.as_deref(), &s.tempo, s.sample_rate, self.heard.shown);
-        self.heard = HeardView { shown: Some(shown) };
+        let latency = Latency {
+            provenance,
+            output_delay_ns: reading.record.output_delay_ns,
+            compensation: reading.compensation,
+            approximate: shown.approximate,
+        };
+        self.heard = HeardView { shown: Some(shown), latency: Some(latency) };
         self.publish_heard();
     }
 

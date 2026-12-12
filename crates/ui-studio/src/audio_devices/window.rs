@@ -580,6 +580,20 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                                                     ui.end_row();
                                                 }
 
+                                                // Beside the Calibration line, in its dim text: how far the playhead follows
+                                                // what Main plays (ADR 0072 section 5.1), while an output is open.
+                                                if let Some(line) = super::output_latency::text(app) {
+                                                    label(ui, "Output latency");
+                                                    ui.vertical(|ui| {
+                                                        ui.set_max_width(ui.available_width());
+                                                        let text = egui::RichText::new(&line).color(TOKENS.text_dim).size(11.5);
+                                                        let shown = ui.add(egui::Label::new(text).wrap());
+                                                        controls.push((line.clone(), "output_latency", shown.rect));
+                                                    });
+                                                    lay.output_latency = Some(line);
+                                                    ui.end_row();
+                                                }
+
                                                 // An ASIO driver is described only while it is open: any other shows the standard
                                                 // choices, marked, until Apply opens it.
                                                 let stale = sys
