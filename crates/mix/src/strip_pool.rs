@@ -265,13 +265,19 @@ impl StripRunner for Runner {
         #[cfg(test)]
         tests::late_panic(strip);
         // A worker never writes the callback's phase marker (#162).
-        if !self.cells.with(strip, |job| {
-            job.render(generation, None);
-            #[cfg(test)]
-            tests::corrupt_stamp(strip, &mut job.rendered);
-        }) {
-            self.counters.conflicts.fetch_add(1, Ordering::Relaxed);
-        }
+        let render = || {
+            if !self.cells.with(strip, |job| {
+                job.render(generation, None);
+                #[cfg(test)]
+                tests::corrupt_stamp(strip, &mut job.rendered);
+            }) {
+                self.counters.conflicts.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        #[cfg(feature = "testing")]
+        self.counters.worker_heap.around(render);
+        #[cfg(not(feature = "testing"))]
+        render();
     }
 }
 
@@ -1216,9 +1222,13 @@ mod host;
 mod seam;
 mod tail;
 #[cfg(feature = "testing")]
+mod worker_heap;
+#[cfg(feature = "testing")]
 pub(crate) use seam::pinned;
 #[cfg(feature = "testing")]
 pub(crate) use seam::{Parked, ParkedEvent};
+#[cfg(feature = "testing")]
+pub use worker_heap::WorkerHeapFigures;
 
 #[cfg(test)]
 pub(crate) mod tests;

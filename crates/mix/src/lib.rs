@@ -251,6 +251,8 @@ pub use scope::{INSTRUMENT_UID, LiveReading, SCOPE_FRAMES, ScopeHub, ScopeTap};
 use sink::Sink;
 pub use sink::{MAX_SINK_CHANNELS, SinkPlan, SinkSpec, plan_sinks, unresolved_routes};
 use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_master, process_strip};
+#[cfg(feature = "testing")]
+pub use strip_pool::WorkerHeapFigures;
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
 use touch::TouchRamps;

@@ -39,6 +39,9 @@ pub(super) struct Counters {
     pub(super) aux_overruns_busy: AtomicU64,
     pub(super) aux_overruns_late: AtomicU64,
     pub(super) aux_holes: AtomicU64,
+    /// Test seam: the render workers' heap operations while they render.
+    #[cfg(feature = "testing")]
+    pub(super) worker_heap: super::worker_heap::WorkerHeap,
 }
 
 /// Reads an engine's [`StripFaults`] from any thread (relaxed loads; each figure exact on its own).
@@ -57,6 +60,13 @@ pub struct StripFaultsReader {
 }
 
 impl StripFaultsReader {
+    /// Test seam: what each render worker (by index) allocated and freed while it rendered.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn worker_heap(&self) -> [super::WorkerHeapFigures; crate::MAX_RENDER_WORKERS] {
+        self.counters.worker_heap.read()
+    }
+
     /// The ids of the tracks whose strips a render worker has
     /// held for [`HELD_SECS`] or more: the plug-in on it does not return from `process`. Relaxed
     /// loads off the audio thread (#213).
