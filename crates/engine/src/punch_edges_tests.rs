@@ -141,7 +141,7 @@ fn cc(tick: i64, cc: u8, value: i32) -> CtrlEvent {
 fn old_clip(e: &mut Engine, t: TrackId, start: i64, length: i64, notes: Vec<Note>, ctrls: Vec<CtrlEvent>) -> ClipId {
     let s = e.session_mut();
     let id = s.new_clip_id();
-    let mut seq = Sequence { notes, ctrls };
+    let mut seq = Sequence { notes: notes.into(), ctrls };
     seq.sort();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "old", start, length, seq));
     s.track_mut(t).unwrap().playlist_mut().unwrap().sort();

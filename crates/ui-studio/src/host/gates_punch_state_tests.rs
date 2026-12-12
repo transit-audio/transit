@@ -248,7 +248,7 @@ fn a_punch_in_over_an_existing_clip_whose_pedal_is_down() {
         let s = app.engine.session_mut();
         let id = s.new_clip_id();
         let seq = transit_midi::Sequence {
-            notes: vec![transit_midi::Note { pitch: 40, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 10 }],
+            notes: vec![transit_midi::Note { pitch: 40, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: 10 }].into(),
             ctrls: vec![transit_midi::CtrlEvent { tick: 0, channel: 0, kind: transit_midi::CtrlKind::Cc(64), value: 127 }],
         };
         s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::midi(id, "old", 0, 48_000 * 60, seq));
