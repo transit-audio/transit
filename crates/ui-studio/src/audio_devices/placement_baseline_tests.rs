@@ -275,21 +275,12 @@ impl Rig {
         let frames = u64::from(self.block) * 256;
         let observed =
             |r: Option<transit_playback::device_clock::ClockReport>| r.and_then(|r| r.map).is_some_and(|m| *m.frame_range().end() >= frames + 4_800);
-        // timing: a stall bound on real clock-worker threads; success requires the named state.
-        let deadline = transit_rt::testing::stall::deadline();
-        loop {
-            let out = observed(self.t.app.player.as_ref().and_then(transit_playback::Player::clock_report));
-            let inp = self.t.app.recorder.as_mut().is_none_or(|r| observed(r.clock_report()));
-            if out && inp {
-                return;
-            }
-            if std::time::Instant::now() >= deadline {
-                let out = self.t.app.player.as_ref().and_then(transit_playback::Player::clock_report);
-                let inp = self.t.app.recorder.as_mut().map(|r| r.clock_report());
-                panic!("the validated clocks never observed block {}: output {out:?}, input {inp:?}", self.block);
-            }
-            std::thread::yield_now();
-        }
+        // The shared stall guard (transit_rt::testing::stall, a deadlock bound no healthy run
+        // reaches) polls the two reports; this helper reads no clock itself.
+        let (player, recorder) = (self.t.app.player.as_ref(), &mut self.t.app.recorder);
+        transit_rt::testing::stall::until("the validated device clocks observe the block just pumped", || {
+            observed(player.and_then(transit_playback::Player::clock_report)) && recorder.as_mut().is_none_or(|r| observed(r.clock_report()))
+        });
     }
 
     fn cmd(&mut self, id: &str, p: Value) {
