@@ -5,6 +5,7 @@
 //! streams the ring into one WAV file per take, rewriting the header every second so a crash leaves
 //! a playable file.
 
+pub mod history;
 pub mod start;
 
 use std::fs::File;
