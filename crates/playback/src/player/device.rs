@@ -624,8 +624,10 @@ impl DeviceOutput {
 
     /// One pass of the silent clock (no device opened). Its thread is marked as the audio thread
     /// each pass, as a device callback marks its own, so the engine renders exactly as it does on
-    /// a device: strips in turn on this thread, never on the shared offline pool (which allocates).
-    /// The device callback's timing telemetry is left out: this clock is not a device's.
+    /// a device: with four or more strips on the strip pool's render workers (started by default)
+    /// or, without them, in turn on this thread; never on the shared offline pool (which
+    /// allocates). The device callback's timing telemetry is left out: this clock is not a
+    /// device's.
     fn silent_block(&mut self, data: &mut [f32]) {
         crate::mark_audio_thread();
         self.fill_f32(data);
