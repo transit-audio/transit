@@ -1,0 +1,17 @@
+Heard Crash(3)
+writes
+block 1:  journals [] wavs 0
+block 10: transport.record
+block 11: plan(takes 1, journal true, placed false) journals [1] wavs 1
+block 11: notes played
+block 12: plan(takes 1, journal true, placed false) journals [4] wavs 1
+recovered refused false missing 0
+track Bed Audio active playlist 0
+track Take Audio active playlist 0
+  p0 audio at 0 off 0 name Take_01: first 11 covers the file true
+track Keys Midi active playlist 0
+  p0 midi at 0 len 15000 name Keys_recovered
+    note 60 at 4 len 76 vel 100/64
+    note 64 at 120 len 480 vel 100/64
+unplaced 0
+said []
