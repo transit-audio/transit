@@ -93,8 +93,8 @@ fn across_a_slowdown_inside_a_recovery_the_first_interval_is_half_the_new_period
 }
 
 /// D12 outside a recovery (review r2 of the limits, N2): an on-time 600 to 120 BPM edit whose
-/// boundary lies one frame before a crossing. The next crossing's grid deadline is then 4.27 ms after
-/// the last 600 BPM clock, under half the new 20.83 ms period, so the clamp holds it to half the new
+/// boundary lies one frame before a crossing. The next crossing's grid deadline is then 4.25 ms (204
+/// frames) after the last 600 BPM clock, under half the new 20.83 ms period, so the clamp holds it to half the new
 /// period after that clock: one clock late by at most half the new period less the old (6.25 ms),
 /// then every later crossing on its 120 BPM grid, with no fault. Base: holds (pins the cost of the
 /// ruled spacing). Control: the clamp's lower bound, the recovery spacing and the hold at half the

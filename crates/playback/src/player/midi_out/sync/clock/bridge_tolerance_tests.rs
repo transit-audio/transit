@@ -194,3 +194,74 @@ fn a_bridge_clock_in_a_recovery_may_fall_behind_by_its_crossings_period_not_its_
     assert_eq!(rig.sender.counts(0).faults, 0, "a 15 ms rise of the lag (now {lag:?}) under the crossing's 20.83 ms period: no fault");
     assert_eq!(lag, Some(20_000_000), "the second clock sent 20 ms behind its grid");
 }
+
+/// The balance rule's faulting side on the bridge of the test above (review of the limits' delta,
+/// F1): after the 15 ms rise its third clock goes 7 ms after its mandated deadline (itself 20 ms
+/// behind the grid, held half the spacing period after the late second clock): lag 27 ms, a rise of
+/// 22 ms above the lowest (5 ms), more than the crossing's 20.83 ms period, though only 7 ms late:
+/// the port faults on balance (behind), not on lateness. Controls: the balance clause deleted, the
+/// port goes on.
+#[test]
+fn a_bridge_clock_in_a_recovery_whose_lag_rises_more_than_its_crossings_period_faults_on_balance() {
+    let mut rig = Rig::new(PortConfig { clock: true, ..song() });
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    let _ = rig.run_all(H0, at(59_500));
+    let s = 5_000_000.0;
+    let from = at(59_900) as f64;
+    {
+        let port = &mut rig.sender.ports[0];
+        port.clock.sent_at = Some(from as u64);
+        port.clock.recovering = true;
+        let mut run = port.clock.runs.pop_back().unwrap();
+        run.bridge =
+            Bridge { count: 3, sent: 0, from, to: from + 3.0 * s, period: P.clamp(s, 2.0 * s), first_period: P, last_period: P, read_ns: H0 };
+        port.clock.runs.push_back(run);
+    }
+    let first = rig.sender.next_deadline().unwrap();
+    rig.sender.dispatch(first, &mut |_| Outcome::Sent);
+    let second = rig.sender.next_deadline().unwrap();
+    rig.sender.dispatch(second + 15_000_000, &mut |_| Outcome::Sent);
+    assert_eq!(rig.sender.counts(0).faults, 0, "the 15 ms rise goes");
+    let third = rig.sender.next_deadline().unwrap();
+    assert_eq!(third as f64, (from + 2.0 * s + 20e6).ceil(), "the third clock's mandated deadline is 20 ms behind its grid");
+    rig.sender.dispatch(third + 7_000_000, &mut |_| Outcome::Sent);
+    let counts = rig.sender.counts(0);
+    assert_eq!((counts.faults, counts.behind, counts.missed), (1, 1, 0), "a 22 ms rise faults on balance, not on lateness");
+}
+
+/// The balance bound on a bridge whose clocks are spaced wider than the crossings they stand for
+/// (P < s: spaced 30 ms, crossings 20.83 ms apart at 120 BPM): the bound is the crossing's period,
+/// not the 30 ms spacing period, so the bridge allows no more drift than an ordinary clock. In a
+/// recovery whose lowest lag was 0, the first bridge clock is held half the spacing period after a
+/// previous send `held` ns after the bridge's start: sent on its mandated deadline (not late), its
+/// lag is `held` + 15 ms. 20 ms goes; 25 ms faults on balance, where the spacing bound (and a bound
+/// that never tightens below it) allowed up to 30 ms. Controls: the bound at
+/// `tick.tolerance.max(tick.period)`, and the balance clause deleted: 25 ms goes.
+#[test]
+fn a_wide_bridges_lag_may_rise_by_its_crossings_period_not_its_wider_spacing() {
+    let rise = |held: f64| {
+        let mut rig = Rig::new(PortConfig { clock: true, ..song() });
+        rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+        let _ = rig.run_all(H0, at(59_500));
+        let s = 30_000_000.0;
+        let from = at(59_900) as f64;
+        {
+            let port = &mut rig.sender.ports[0];
+            port.clock.sent_at = Some((from + held) as u64);
+            port.clock.recovering = true;
+            port.clock.lag = Some(0);
+            port.clock.lag_low = Some(0);
+            let mut run = port.clock.runs.pop_back().unwrap();
+            run.bridge =
+                Bridge { count: 3, sent: 0, from, to: from + 3.0 * s, period: P.clamp(s, 2.0 * s), first_period: P, last_period: P, read_ns: H0 };
+            port.clock.runs.push_back(run);
+        }
+        let first = rig.sender.next_deadline().unwrap();
+        assert_eq!(first as f64, (from + held + s / 2.0).ceil(), "held half the spacing period after the previous send");
+        rig.sender.dispatch(first, &mut |_| Outcome::Sent);
+        let counts = rig.sender.counts(0);
+        (counts.faults, counts.behind, counts.missed)
+    };
+    assert_eq!(rise(5_000_000.0), (0, 0, 0), "a 20 ms rise goes");
+    assert_eq!(rise(10_000_000.0), (1, 1, 0), "a 25 ms rise faults on balance, above the crossing's 20.83 ms period");
+}
