@@ -474,7 +474,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                     std::mem::swap(&mut a, &mut b);
                 }
                 let mut step = map.step.max(1);
-                while (b.0 - a.0) / step >= 4096 {
+                while (b.0 - a.0 - 1) / step + 2 > 4096 {
                     step *= 2;
                 }
                 if drag_clip == clip && b.0 > a.0 {
