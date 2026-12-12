@@ -172,7 +172,7 @@ other kind 0..=127 (`CtrlKind::values`). `CtrlKind::name` gives the command name
 
 The piano roll's lane is `keys::LaneKind` (Velocity, or `Ctrl(CtrlKind)` on one channel); it shows
 control changes and pitch bend in this version, and the type admits the other kinds for their lanes.
-A stored value changes only by an explicit edit: a hover, a press, a drag that is mostly in time (`cc::drag_axis_rule`, every lane kind: under `VERTICAL_HOLD` up or down, or `AXIS_RATIO` times further sideways) and opening, switching or closing the lane keep it bit for bit; a drag that is mostly up or down keeps the tick bit for bit (the same rule). A
+A stored value changes only by an explicit edit: a hover, a press, a point drag locked to time (`cc::point_drag`, every lane kind with points: the first `AXIS_LOCK` of travel picks time or value, a tie goes to time, Ctrl at pointer-down frees both; decided by the maintainer 2026-12-12) and opening, switching or closing the lane keep it bit for bit; a drag locked to the value keeps the tick bit for bit. A
 bend snaps to no bend only when drawn on the center line (`DRAW_SNAP`) or dragged across it or into
 `CENTER_SNAP` from outside; Alt bypasses the center snap for draw, drag and ramp. A double-click on
 a point types its value (`keys/cc_entry.rs`: raw, semitones to the nearest 14-bit value, percent).
