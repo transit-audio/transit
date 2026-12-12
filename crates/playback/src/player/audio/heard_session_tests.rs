@@ -37,7 +37,7 @@ fn run(audio: &mut Audio, rate: u32, frames: usize, shift: u64) -> (u64, Vec<(u6
     (next.saturating_sub(DELAY + shift), out)
 }
 
-/// A 120 BPM session: an instrument track of clicks (`clap:test.impulse`) every sixteenth from
+/// A 120 BPM session: an instrument track of clicks (`clap:test.impulse`) every 64th note (1,500 samples) from
 /// `from`, routed to Main or, with `bus`, through a bus read by an aux; and a track holding the
 /// fake `clap:test.latent` (A = `LATENT`) when `latent`.
 fn clicks(latent: bool, bus: bool) -> Session {
@@ -48,7 +48,7 @@ fn clicks(latent: bool, bus: bool) -> Session {
     s.edit.click = false;
     let sr = s.sample_rate;
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
-    let notes = (0..512).map(|k| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: k * Q / 4, length: Q / 16 }).collect();
+    let notes = (0..2048).map(|k| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: k * Q / 16, length: Q / 64 }).collect();
     let end = s.tempo.tick_to_samples(128 * Q, sr);
     let tr = s.track_mut(t).unwrap();
     tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "clicks", 0, end, Sequence { notes, ..Default::default() }));
@@ -66,19 +66,29 @@ fn clicks(latent: bool, bus: bool) -> Session {
     s
 }
 
-/// The session position of each click: one every sixteenth (6,000 samples at 120 BPM).
-const SIXTEENTH: i64 = 6_000;
+/// The clicks' spacing in samples at 120 BPM: every 64th note (1,500) where no path delays more
+/// than 960, every 32nd (3,000) where a path delays up to 1,920, so a copy names its click.
+const SPACING_960: i64 = 1_500;
+const SPACING_1920: i64 = 3_000;
 
-/// `a_plan_that_moves_a_delay_opens_an_interval`, `a_new_delay_line_after_a_latency_drop_is_inside_the_interval`
-/// and `the_interval_covers_blended_audio_in_a_downstream_bus`, the audio-age halves: a latent
-/// plug-in removed while playing drops `A` from 960 to 0, so every other path's delay shrinks
-/// (directly into Main, and through a bus read by an aux). At each callback, the audio leaving
+/// Output frames after a change at which a click copy again shows the age of the audio after it:
+/// the click copy at `p` names the age of what leaves at `f` only if no change lies between them.
+/// A shorter delay is taken at once (one crossfade, within a block); a longer one waits for its
+/// line's history (up to 1,920 plus a block) and then crossfades.
+const SHORTER: u64 = 1_000;
+const LONGER: u64 = 3_000;
+
+/// `a_plan_that_moves_a_delay_opens_an_interval`, the audio-age half: a latent plug-in removed while
+/// playing drops `A` from 960 to 0, so every other path's delay shrinks (directly into Main, and
+/// through a bus with one source read by an aux; the bus with two sources of different age is
+/// `the_interval_covers_blended_audio_in_a_downstream_bus`). At each callback, the audio leaving
 /// Main at the presented frame is found from the clicks themselves: the latest click copy
 /// presented at or before `f` (a crossfade presents two weaker copies) is at its session position
-/// plus the frames since. Every record inside the interval is within its entry's accumulated bound
-/// of that, every record after it is exact and equal to it, and the playhead never moves back.
-/// Negative control: `Interval::report` with `bound = s_new` alone (not `S_old + S_new`) gives a
-/// bound the audio leaves.
+/// plus the frames since. Every record marked approximate is within its entry's accumulated bound
+/// of that, every record not marked approximate is exact and equal to it (so the interval does not
+/// end early), and the playhead never moves back. Negative controls: `Interval::report` with
+/// `bound = s_new` alone (not `S_old + S_new`) gives a bound the audio leaves; `W` without its
+/// trailing `S_old + S_new`.
 #[test]
 fn records_in_an_interval_stay_within_its_bound_of_the_audio_leaving_main() {
     for bus in [false, true] {
@@ -87,10 +97,12 @@ fn records_in_an_interval_stay_within_its_bound_of_the_audio_leaving_main() {
         control.service(&mut make);
         control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
         let mut seen: Vec<(u64, f32)> = Vec::new();
+        let mut changed_at = u64::MAX;
         let mut last = 0u64;
         let (mut inside, mut after) = (0, 0);
         for k in 0..400 {
             if k == 120 {
+                changed_at = audio.transport.timeline.next_output();
                 control.request(Arc::new(clicks(false, bus)), None).unwrap();
                 control.service(&mut make);
             }
@@ -101,20 +113,25 @@ fn records_in_an_interval_stay_within_its_bound_of_the_audio_leaving_main() {
             last = r.frame;
             // The latest click copy presented at or before f, and the click it is.
             let Some(&(p, _)) = seen.iter().rev().find(|(at, _)| *at <= f) else { continue };
+            if f >= changed_at && p < changed_at.saturating_add(SHORTER) {
+                continue;
+            }
             // The copy presented at p is the render sample presented there, less the delay its path
-            // applied (0 to 960): the click is the sixteenth at or below that render sample.
+            // applied (0 to 960): the click is the one at or below that render sample.
             let at = crate::heard::position_at(&audio.transport.history, p).unwrap().sample;
-            let click = at.div_euclid(SIXTEENTH) * SIXTEENTH;
-            assert!(at - click <= 2 * fakes::LATENT as i64, "bus {bus}: a click copy {at} is a click's");
+            let click = at.div_euclid(SPACING_960) * SPACING_960;
+            assert!(at - click < SPACING_960, "bus {bus}: a click copy {at} is a click's");
             let truth = click + (f - p) as i64;
             let (entry, _) = audio.transport.heard.ring().entry_at(f).unwrap();
             let err = (r.position.sample - truth).unsigned_abs();
-            if entry.approximate {
+            // Every record not marked approximate is exact, from the first click on: in particular
+            // from the interval's end, whenever that comes.
+            if r.approximate {
                 inside += 1;
                 assert!(err <= entry.bound, "bus {bus}, f {f}: off by {err}, bound {}", entry.bound);
-            } else if k > 200 {
-                after += 1;
-                assert_eq!(err, 0, "bus {bus}, f {f}: exact after the interval");
+            } else if k >= 20 {
+                after += u32::from(k > 120);
+                assert_eq!(err, 0, "bus {bus}, f {f}: exact whenever not approximate");
             }
         }
         assert!(inside > 0 && after > 0, "bus {bus}: records inside ({inside}) and after ({after}) the interval");
@@ -262,8 +279,9 @@ fn a_tempo_re_anchor_through_a_plan_adoption_is_heard_through_the_old_map_until_
 /// its bound of the audio actually leaving Main, and exact after it. The fresh line's own mark is
 /// not what opens this interval: the term that moved its delay is a change in the same block (run
 /// 2026-12-12: with fresh lines and their taps not marked, the test still passes). What it pins is
-/// that the interval's bound and length cover the fresh line's audio; its controls are the bound's
-/// (`Interval::report` with the latest `S` alone, which `records_in_an_interval...` fails).
+/// the interval around the fresh line: every record marked approximate within its bound, and every
+/// record not marked approximate exact, so the interval does not end before the fresh line's audio
+/// is settled; its control is `W` without its trailing `S_old + S_new`.
 #[test]
 fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
     use transit_midi::{Note, Sequence};
@@ -274,7 +292,7 @@ fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
     s.edit.click = false;
     let sr = s.sample_rate;
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
-    let notes = (0..512).map(|k| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: k * Q / 4, length: Q / 16 }).collect();
+    let notes = (0..1024).map(|k| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: k * Q / 8, length: Q / 32 }).collect();
     let end = s.tempo.tick_to_samples(128 * Q, sr);
     let b = s.add_bus("Bus", ChannelFormat::Stereo);
     {
@@ -296,31 +314,113 @@ fn a_new_delay_line_after_a_latency_drop_is_inside_the_interval() {
     control.service(&mut make);
     control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
     let mut seen: Vec<(u64, f32)> = Vec::new();
+    let mut changed_at = u64::MAX;
     let (mut inside, mut after) = (0, 0);
     for k in 0..400 {
         if k == 120 {
+            changed_at = audio.transport.timeline.next_output();
             fakes::VARLAT2.store(0, AtomicOrdering::Relaxed);
         }
         let (f, out) = run(&mut audio, 48_000, 256, 0);
         seen.extend(out.into_iter().filter(|(_, x)| *x > 0.05));
         assert_eq!(audio.plans.engine().heard_block().latency, 1_920, "A is the other path's throughout");
         let Some(&(p, _)) = seen.iter().rev().find(|(at, _)| *at <= f) else { continue };
+        if f >= changed_at && p < changed_at.saturating_add(LONGER) {
+            continue;
+        }
         let at = crate::heard::position_at(&audio.transport.history, p).unwrap().sample;
-        let click = at.div_euclid(SIXTEENTH) * SIXTEENTH;
-        assert!(at - click <= 3_000, "a click copy {at} is a click's");
+        let click = at.div_euclid(SPACING_1920) * SPACING_1920;
+        assert!(at - click < SPACING_1920, "a click copy {at} is a click's");
         let truth = click + (f - p) as i64;
         let r = audio.transport.heard.record();
         let (entry, _) = audio.transport.heard.ring().entry_at(f).unwrap();
         let err = (r.position.sample - truth).unsigned_abs();
-        if k > 40 && k < 120 {
-            assert_eq!(err, 0, "f {f}: exact before the drop (the delaying fakes delay by what they report)");
-        }
-        if entry.approximate {
+        // Every record not marked approximate is exact from the first clicks on: before the drop
+        // (the delaying fakes delay by what they report) and from the interval's end, whenever
+        // that comes.
+        if r.approximate {
             inside += 1;
             assert!(err <= entry.bound, "f {f}: off by {err}, bound {}", entry.bound);
-        } else if k > 200 {
-            after += 1;
-            assert_eq!(err, 0, "f {f}: exact after the interval");
+        } else if k >= 20 {
+            after += u32::from(k > 120);
+            assert_eq!(err, 0, "f {f}: exact whenever not approximate");
+        }
+    }
+    assert!(inside > 0 && after > 0, "records inside ({inside}) and after ({after}) the interval");
+    control.retire(audio.plans, audio.actions);
+}
+
+/// `the_interval_covers_blended_audio_in_a_downstream_bus`: two sources of different age meet in a
+/// bus. The click track and a second track (the delaying fake `clap:test.varlat4`, 960) both feed a
+/// bus read by an aux, while another path (two inserts of 960) holds `A` at 1,920. So the click
+/// track's edge into the bus is 960 and the aux's edge into Main 960. The second track's latency
+/// drops to 0 in the running plan: the click track's edge into the bus crossfades from 960 to 0
+/// (the bus then holds a blend of two ages), and the aux's edge into Main moves from 960 to 1,920
+/// on its line, so the blended audio is still in the aux's line after the strip's crossfade ends.
+/// Every record not marked approximate is exact, so the record stays approximate until that
+/// audio has left Main; inside the interval every record is within its bound. Negative control:
+/// `W` without its trailing `S_old + S_new` (`W = (S_old + S_new) + XFADE + 2N`) ends the
+/// interval while the blend is still leaving.
+#[test]
+fn the_interval_covers_blended_audio_in_a_downstream_bus() {
+    use transit_midi::{Note, Sequence};
+    use transit_model::{ChannelFormat, Clip, ClipId, Insert, Route, TrackKind};
+    fakes::VARLAT4.store(960, AtomicOrdering::Relaxed);
+    let mut s = Session::default();
+    s.tempo.set_tempo(0, 120.0).unwrap();
+    s.edit.click = false;
+    let sr = s.sample_rate;
+    let b = s.add_bus("Bus", ChannelFormat::Stereo);
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let notes = (0..1024).map(|k| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: k * Q / 8, length: Q / 32 }).collect();
+    let end = s.tempo.tick_to_samples(128 * Q, sr);
+    {
+        let tr = s.track_mut(t).unwrap();
+        tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "clicks", 0, end, Sequence { notes, ..Default::default() }));
+        tr.instrument = Some(Insert::new("clap:test.impulse"));
+        tr.mixer.output = Route::Bus(b);
+    }
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    s.track_mut(other).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.varlat4")));
+    s.track_mut(other).unwrap().mixer.output = Route::Bus(b);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(b);
+    let held = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    for _ in 0..2 {
+        s.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+    }
+    let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(s));
+    run(&mut audio, 48_000, 64, 0);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    let mut seen: Vec<(u64, f32)> = Vec::new();
+    let mut changed_at = u64::MAX;
+    let (mut inside, mut after) = (0, 0u32);
+    for k in 0..400 {
+        if k == 120 {
+            changed_at = audio.transport.timeline.next_output();
+            fakes::VARLAT4.store(0, AtomicOrdering::Relaxed);
+        }
+        let (f, out) = run(&mut audio, 48_000, 256, 0);
+        seen.extend(out.into_iter().filter(|(_, x)| *x > 0.05));
+        assert_eq!(audio.plans.engine().heard_block().latency, 1_920, "A is the other path's throughout");
+        let Some(&(p, _)) = seen.iter().rev().find(|(at, _)| *at <= f) else { continue };
+        if f >= changed_at && p < changed_at.saturating_add(LONGER) {
+            continue;
+        }
+        let at = crate::heard::position_at(&audio.transport.history, p).unwrap().sample;
+        let click = at.div_euclid(SPACING_1920) * SPACING_1920;
+        assert!(at - click < SPACING_1920, "a click copy {at} is a click's");
+        let truth = click + (f - p) as i64;
+        let r = audio.transport.heard.record();
+        let (entry, _) = audio.transport.heard.ring().entry_at(f).unwrap();
+        let err = (r.position.sample - truth).unsigned_abs();
+        if r.approximate {
+            inside += 1;
+            assert!(err <= entry.bound, "f {f}: off by {err}, bound {}", entry.bound);
+        } else if k >= 20 {
+            after += u32::from(k > 120);
+            assert_eq!(err, 0, "f {f}: exact whenever not approximate (the blend has left Main)");
         }
     }
     assert!(inside > 0 && after > 0, "records inside ({inside}) and after ({after}) the interval");

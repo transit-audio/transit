@@ -40,6 +40,10 @@ impl transit_dsp::Plugin for Latent {
 pub(in crate::player::audio) static VARLAT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The same for `clap:test.varlat2` (another test's, so the two never share a figure).
 pub(in crate::player::audio) static VARLAT2: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The same for `clap:test.varlat3` (a reporting-only fake, another test's).
+pub(in crate::player::audio) static VARLAT3: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The same for `clap:test.varlat4` (a delaying fake, another test's).
+pub(in crate::player::audio) static VARLAT4: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Varlat {
     inner: Box<dyn transit_dsp::Plugin>,
@@ -78,13 +82,18 @@ const RING: usize = 8_192;
 /// figure, as a real plug-in's delay line would: the audio after it is exactly its figure old.
 struct Delaying {
     fixed: Option<usize>,
+    figure: &'static std::sync::atomic::AtomicUsize,
     ring: Vec<Vec<f32>>,
     at: usize,
 }
 
 impl Delaying {
+    fn new(fixed: Option<usize>, figure: &'static std::sync::atomic::AtomicUsize) -> Self {
+        Delaying { fixed, figure, ring: vec![vec![0.0; RING]; 8], at: 0 }
+    }
+
     fn figure(&self) -> usize {
-        self.fixed.unwrap_or_else(|| VARLAT2.load(std::sync::atomic::Ordering::Relaxed)).min(RING - 1)
+        self.fixed.unwrap_or_else(|| self.figure.load(std::sync::atomic::Ordering::Relaxed)).min(RING - 1)
     }
 }
 
@@ -177,8 +186,10 @@ pub(in crate::player::audio) fn make(spec: &InstanceSpec) -> Option<NewInstance>
         "clap:test.varlat" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT }),
         // The factory's instances are not prepared by the plan: the history is made here, on the
         // control thread, for up to eight channels.
-        "clap:test.varlat2" => Box::new(Delaying { fixed: None, ring: vec![vec![0.0; RING]; 8], at: 0 }),
-        "clap:test.delay" => Box::new(Delaying { fixed: Some(LATENT), ring: vec![vec![0.0; RING]; 8], at: 0 }),
+        "clap:test.varlat2" => Box::new(Delaying::new(None, &VARLAT2)),
+        "clap:test.varlat4" => Box::new(Delaying::new(None, &VARLAT4)),
+        "clap:test.delay" => Box::new(Delaying::new(Some(LATENT), &VARLAT2)),
+        "clap:test.varlat3" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT3 }),
         "clap:test.impulse" => Box::new(Impulse { inner: transit_dsp::create("gain")?, pending: [0; HELD], count: 0 }),
         _ => return None,
     };
