@@ -428,7 +428,7 @@ chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) 
 | `track.write_midi_rtp` (`track_more.rs:440`) | Refused when the track holds any step clip ("Convert step clips to notes first"). |
 | Split, start trim, heal, consolidate, take join, comp cuts, and `event.insert_time` / `event.cut_time` where they cut or shift content inside a step clip (`edit.rs:50, 88, 215`, `takes_join.rs:80`) | Refused (5.9, choice C4). |
 | MIDI overdub merge (`midi_take.rs`) | Not refused: takes the "clip in the way" path (5.6, choice C3). |
-| `midi.cc_add`, `midi.cc_edit`, `midi.cc_delete` | Allowed: controllers are not derived (1.2). |
+| `midi.cc_add`, `midi.cc_edit`, `midi.cc_delete`, `midi.cc_ramp`, `midi.ctrl_clear` | Allowed: controllers are not derived (1.2). |
 | Commands that create new clips from other sources (`midi.new_clip`, `file.import_midi`, `event.retrospective_record`, `mix.slice_to_midi`, audio to MIDI) | Unaffected: they make note clips. |
 
 ### 6. The surface
