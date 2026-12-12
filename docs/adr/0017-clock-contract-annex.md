@@ -335,8 +335,10 @@ late. The second stated a target of the alignment as if it were what places the 
 replaced in place (the paragraph after "Distinct coordinates").
 
 - **What the code does.** Each block is sized to the rest of the callback:
-  `let quantum = self.read.reach(callback_frames - at, step, self.plans.engine().max_block())?;`
-  (`crates/playback/src/player/audio.rs`), where `Phase::reach` returns the end of the last output
+  `let quantum = self.read.reach(callback_frames - at, step, self.plans.render_cap())?;`
+  (`crates/playback/src/player/audio/render.rs`; `render_cap` is the device's hosted block,
+  `player::hosted_block`, once the device's buffer is known, else the engine's 512: a block the
+  reach would make longer is rendered as several), where `Phase::reach` returns the end of the last output
   frame's span, `band_limited::span(x, q).end` (`crates/playback/src/player/audio/phase.rs`). At
   equal rates and a whole-frame position that is the callback's last frame. The input is placed by
   two lines of `crates/playback/src/record/monitor.rs`: the aligning read keeps at most
