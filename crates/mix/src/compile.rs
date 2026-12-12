@@ -914,8 +914,9 @@ impl PlanCompiler {
                 desc.midi.push((t.id, figures));
             }
         }
-        // Read as `build` reads them for each strip, so the two cannot disagree.
-        for &ti in rows {
+        // `build` gives each strip these taps and this set, so the two cannot disagree; a session
+        // with no audio route has none to read.
+        for &ti in rows.iter().filter(|_| s.has_audio_routes()) {
             let Some(t) = s.tracks.get(ti) else { continue };
             let taps: Vec<(u32, BusId)> = s.output_taps(ti).into_iter().map(|(key, bus)| (key.index, bus)).collect();
             let set = transit_dsp::OutputSet::from_indices(s.routed_outputs(ti));
