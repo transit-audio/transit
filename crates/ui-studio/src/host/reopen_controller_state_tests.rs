@@ -61,7 +61,8 @@ fn open(session: Arc<Session>, fake: &Fake) -> Player {
 /// while B is unplugged and plugged in again in between (not carried: a new identity). A take on
 /// both tracks after the reopen: A's track has the pedal in its snapshot, B's has nothing. Base:
 /// the replacement started with an empty table (both empty). Controls: the seed dropped in
-/// `Player::adopt_midi_inputs`; the old Player's drop not filling the slot.
+/// `Player::adopt_midi_inputs`; the old Player's drop not filling the slot; a carried input closed
+/// for want of a route while its bindings are pending (a new identity, the pedal lost).
 #[test]
 fn a_device_reopen_keeps_the_held_pedal_of_a_carried_input_and_drops_one_not_carried() {
     let fake = Fake::default();
@@ -85,12 +86,8 @@ fn a_device_reopen_keeps_the_held_pedal_of_a_carried_input_and_drops_one_not_car
     assert_eq!(ta2, ta);
     let new = open(s2, &fake);
     new.adopt_midi_inputs(inputs);
-    // The replacement's audio thread adopts its plan before the first service routes MIDI: a
-    // service before the instrument bindings exist closes the carried inputs for want of a route
-    // and opens them again under new identities, losing their held state (a #760 defect, found
-    // here and reported, not fixed in this test).
-    new.step_device_free();
-    new.step_device_free();
+    // `serve` services before it steps the device: the first service runs before the replacement's
+    // audio thread has adopted its plan, while the instrument bindings are still pending.
     until(&new, "both inputs open and routed after the reopen", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 2 && s.routes == 2));
 
     new.prepare_midi_recording(vec![ta2, tb2], None).unwrap();
@@ -107,4 +104,32 @@ fn a_device_reopen_keeps_the_held_pedal_of_a_carried_input_and_drops_one_not_car
     };
     assert_eq!(pedal(ta2), vec![transit_mix::Message::Control { cc: 64, value: 127 }], "the carried input's held pedal: {:?}", take.snapshot);
     assert!(pedal(tb2).is_empty(), "the input not carried has nothing: {:?}", take.snapshot);
+}
+
+/// A carried input that no track can route to once the replacement's plan is in is still closed:
+/// before the plan is adopted it is kept open (its track's binding is pending), and once the plan
+/// is adopted its track (a MIDI track with no instrument) has no binding and loads nothing, so the
+/// input closes as any unrouted input. Control: the bound dropped (an input kept open while any
+/// track that wants it has no binding).
+#[test]
+fn a_carried_input_with_no_route_once_the_plan_is_adopted_is_still_closed() {
+    let fake = Fake::default();
+    let a = fake.add_input("Keys A");
+    let c = fake.add_input("Keys C");
+    let (s, _, _) = session(&a, &c);
+    let old = open(s, &fake);
+    until(&old, "both inputs open and routed", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 2 && s.routes == 2));
+    let inputs = old.take_midi_inputs().expect("the old Player had MIDI");
+    drop(old);
+    // After the reopen C's track has no instrument: nothing will ever route C.
+    let (s2, _, tc) = session(&a, &c);
+    let mut s2 = Arc::unwrap_or_clone(s2);
+    let track = s2.track_mut(tc).unwrap();
+    track.kind = TrackKind::Midi;
+    track.instrument = None;
+    let new = open(Arc::new(s2), &fake);
+    new.adopt_midi_inputs(inputs);
+    new.service().unwrap();
+    assert_eq!(new.midi_status().unwrap().open_inputs, 2, "both carried inputs wait while the plan is pending");
+    until(&new, "A routed and C closed once the plan is adopted", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1));
 }
