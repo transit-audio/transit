@@ -141,6 +141,11 @@ impl Admission {
     /// A refusal of the session publication, the nested reopen's returned error, or a start
     /// precondition: kept for the port's diagnostic, and counted for the command only when the
     /// Player port is not the one that owns it.
+    /// The first refusal noted in the admission under way, if any (its cause).
+    pub(crate) fn noted_cause(&self) -> Option<&str> {
+        self.noted_during.as_ref().and_then(|n| n.as_deref())
+    }
+
     pub(crate) fn note_publication_refused(&mut self, text: &str) {
         if let Some(first @ None) = &mut self.noted_during {
             *first = Some(text.to_owned());

@@ -99,9 +99,14 @@ impl StudioApp {
     }
 
     /// A start refused because the audio side has not taken the current session yet (a reset
-    /// still preparing, a reopen pending): said, and the command's refusal.
+    /// still preparing, a reopen pending): said, and the command's refusal. When the cause was a
+    /// publication the Player refused in this attempt (its Low Latency or Monitor Armed Tracks
+    /// setting, the session itself), the status line keeps saying that cause: the user pressed
+    /// Play and it did not start, and is told why (ADR 0066 section 5 as amended, D8).
     pub(crate) fn refuse_while_updating(&mut self) {
-        self.status.set(super::plugin_state::STILL_UPDATING);
+        if self.admission.noted_cause().is_none() {
+            self.status.set(super::plugin_state::STILL_UPDATING);
+        }
         self.admission.note_publication_refused(super::plugin_state::STILL_UPDATING);
     }
 
