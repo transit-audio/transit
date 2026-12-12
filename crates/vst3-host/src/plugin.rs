@@ -231,6 +231,11 @@ pub(crate) struct Shared {
     /// What the plug-in reported for each parameter, and the plain value the session got for it
     /// (#651; written on the main thread, read by the audio side's [`Echoes`]).
     reported: Reported,
+    /// Calls handed more frames than the plug-in was set up for, each split to its maximum (never
+    /// expected: the host renders no longer block, `transit_dsp::Plugin::prepared_max_block`), and
+    /// how many of them the main thread has logged.
+    oversize: AtomicU64,
+    oversize_logged: AtomicU64,
 }
 
 fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
@@ -294,7 +299,9 @@ impl Shared {
                 core.max_block = core.block;
                 self.event_input.store(layout.event_input, Ordering::Relaxed);
                 // VST3: getLatencySamples returns the new latency after setActive(true).
-                self.latency.store(core.inst.latency() as usize, Ordering::Release);
+                let latency = core.inst.latency() as usize;
+                self.latency.store(latency, Ordering::Release);
+                log::info!("{}", transit_dsp::prepared_line(self.info.id, core.block, core.sample_rate, latency));
                 self.tail.store(core.inst.tail() as usize, Ordering::Relaxed);
                 self.map.publish(&core.inst.midi_mapping());
                 self.activation.fetch_add(1, Ordering::Release);
@@ -382,6 +389,10 @@ impl Shared {
                 Some(None) => {}
                 None => out.restarts_waiting += 1,
             }
+        }
+        let oversize = self.oversize.load(Ordering::Relaxed);
+        if oversize != self.oversize_logged.swap(oversize, Ordering::Relaxed) {
+            log::warn!("{}: {oversize} process calls carried more frames than the plug-in was set up for; each was split", self.info.id);
         }
         let rescanning = lock(&self.values).active || !synced;
         if h.midi_cc_changed.load(Ordering::Relaxed)
@@ -635,6 +646,8 @@ impl Vst3Plugin {
             view,
             to_controller: ids.iter().map(|_| AtomicBool::new(false)).collect::<Vec<_>>().into(),
             link,
+            oversize: AtomicU64::new(0),
+            oversize_logged: AtomicU64::new(0),
             reported: Reported::new(ids.len()),
         });
         live::register(&shared);
@@ -940,6 +953,10 @@ impl Vst3Plugin {
             return;
         }
         core.inputs.set_silent(self.silent);
+        if frames > core.max_block {
+            // The safeguard: split below; counted here, logged by the main thread's service.
+            shared.oversize.fetch_add(1, Ordering::Relaxed);
+        }
         let last = u32::try_from(frames - 1).unwrap_or(u32::MAX);
         self.delivery.prepare(u32::try_from(frames).unwrap_or(u32::MAX));
         for c in &mut self.timed {
@@ -1208,6 +1225,10 @@ impl Plugin for Vst3Plugin {
 
     fn latency(&self) -> usize {
         self.shared.latency.load(Ordering::Acquire)
+    }
+
+    fn prepared_max_block(&self) -> Option<usize> {
+        (self.block > 0).then_some(self.block)
     }
 
     fn set_transport(&mut self, transport: &Transport) {
