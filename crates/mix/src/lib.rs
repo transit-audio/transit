@@ -1081,6 +1081,14 @@ impl MixEngine {
             s.tap_pre.clear();
             s.tap.idle();
             s.tap_pre.idle();
+            // Cleared lines hold nothing to be the wrong age: their next advance, and their taps'
+            // next step, seed what they compare with (ADR 0072 rule 2.3, a Start opens no
+            // interval). The key lines are not cleared here and keep observing as they run.
+            s.tap.seed();
+            s.tap_pre.seed();
+            for e in &mut s.edges {
+                e.sub = crate::delay_line::SEED;
+            }
         }
         // Meters are fixed storage, zeroed in place.
         if let Some(p) = self.plan.as_deref_mut() {

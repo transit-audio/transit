@@ -325,3 +325,35 @@ fn with_compensation_off_the_heard_position_follows_the_master_chain() {
     let moved = block(&mut rig, &mut pos);
     assert!(moved.changed && moved.latency == M + 10, "a change of the master chain is a change of the heard compensation");
 }
+
+/// Rule 2.3 ("a Start, a Locate and a stream generation's first block change no table, so they open
+/// no interval") kept with definition 4: the engine's first block, and the first block after a
+/// reset (a Stop, which clears and idles the strips' lines and resets the plug-ins), seed what the
+/// elements compare with; nothing there holds samples to be the wrong age. A structural plan
+/// adopted at that same boundary is still a change. Negative controls: `reset` not seeding the
+/// lines and taps (the quick Stop then Play block reports a change); `EngineHeard::end_sub` not
+/// seeding the engine's first sub-block (the stream's first block reports one).
+#[test]
+fn a_stream_start_and_a_quick_stop_then_play_open_no_interval() {
+    let mut rig = PlanRig::new(BLOCK);
+    let (a, b) = (figure(700), figure(700));
+    let mut s = session();
+    let t = latent_track(&mut s, &mut rig, &[&a, &b]);
+    add_dc_track(&mut s, 0.25, 48_000);
+    rig.publish(&s);
+    let mut pos = 0;
+    for k in 0..8 {
+        assert!(!block(&mut rig, &mut pos).changed, "the stream's first blocks: block {k}");
+    }
+    // Stop, then Play from elsewhere at once.
+    rig.eng.reset();
+    pos = 96_000;
+    for k in 0..8 {
+        assert!(!block(&mut rig, &mut pos).changed, "a quick Stop then Play: block {k}");
+    }
+    // A structural plan at a reset's boundary still opens one.
+    rig.eng.reset();
+    s.track_mut(t).unwrap().mixer.inserts.swap(0, 1);
+    rig.publish(&s);
+    assert!(block(&mut rig, &mut pos).changed, "a structural plan is a change, reset or not");
+}

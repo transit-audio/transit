@@ -282,7 +282,7 @@ fn a_hardware_latency_switch_opens_an_interval() {
     map.device_rate = Some(SR);
     let r = render_full(&s, &map, (true, &|b| (12..24).contains(&b)), D, 2, Some, false);
     assert_eq!((r.latencies[11], r.latencies[12], r.latencies[24]), (D, 666, D));
-    assert!(r.changes[0], "the first observations are a change");
+    assert!(!r.changes[0], "a stream's first block seeds (ADR 0072 rule 2.3)");
     for (b, want) in [(10, false), (11, false), (12, true), (22, false), (23, false), (24, true)] {
         assert_eq!(r.changes[b], want, "block {b}");
     }
