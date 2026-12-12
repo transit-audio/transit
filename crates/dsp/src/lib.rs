@@ -622,6 +622,14 @@ pub fn silence_taps(taps: &mut [OutputTap], frames: usize) {
     }
 }
 
+/// The INFO line a hosted plug-in's host writes each time it prepares (activates) the plug-in: the
+/// most frames per call it was told, the sample rate, the processing mode (always realtime, offline
+/// renders included) and the latency the plug-in then reports, so a log shows both.
+#[must_use]
+pub fn prepared_line(id: &str, max_block: usize, sample_rate: f64, latency: usize) -> String {
+    format!("plug-in prepared: id={id} max_block={max_block} frames sample_rate={sample_rate} Hz mode=realtime latency={latency} samples")
+}
+
 /// A realtime audio processor or instrument.
 ///
 /// Contract: `process` never allocates or panics. It processes `min(frames, io[c].len())` frames
@@ -697,6 +705,13 @@ pub trait Plugin: Send {
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
         0
+    }
+    /// The most frames one `process` call may carry, as the last `prepare` told a hosted plug-in
+    /// (its host splits a longer call, counting it). The engine never renders a longer block for
+    /// it; the plug-in host's proxy asserts that in debug builds. `None` (the default): no such
+    /// limit is enforced here (built-ins take any block up to their `prepare`).
+    fn prepared_max_block(&self) -> Option<usize> {
+        None
     }
     /// How long the output keeps ringing after the input stops, in samples.
     fn tail_samples(&self) -> usize {
