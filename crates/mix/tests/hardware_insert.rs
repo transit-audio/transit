@@ -6,6 +6,10 @@
 //! through dry.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/rt_callback.rs"]
+mod rt_callback;
+
+use rt_callback::{Callback, rt_callback};
 use std::sync::Arc;
 use transit_audio_io::AudioBuffer;
 use transit_mix::{
@@ -13,7 +17,7 @@ use transit_mix::{
     plan_sinks, unresolved_routes,
 };
 use transit_model::{ChannelFormat, Clip, HardwareLatency, Insert, IoMap, Session, SourceAudio, SourceId, TrackId, TrackKind};
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+use transit_rt::testing::CountingAlloc;
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -137,8 +141,10 @@ fn render_full(
         } else {
             Vec::new()
         };
-        let (_, allocations) = measure(|| mix.render_active(pos as i64, BLOCK, &mut out));
-        assert_eq!(allocations, AllocStats::default(), "hardware rendering allocates and frees nothing");
+        // Hardware rendering allocates and frees nothing.
+        rt_callback(Callback { index: pos / BLOCK, phase: "hardware insert render", block: BLOCK }, || {
+            mix.render_active(pos as i64, BLOCK, &mut out)
+        });
         latency = mix.latency;
         latencies.push(latency);
         main.extend_from_slice(&out[0]);
