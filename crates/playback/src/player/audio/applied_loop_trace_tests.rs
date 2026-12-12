@@ -182,7 +182,9 @@ impl Worker {
             self.now = at;
             while self.pending.front().is_some_and(|p| p.0 <= at) {
                 let (_, e, map) = self.pending.pop_front().unwrap();
-                self.reads.push(Read { at, kind: e.kind, host_ns: e.host_ns, publication: e.publication });
+                let p = e.position;
+                let position = p.sample as f64 + if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 };
+                self.reads.push(Read { at, kind: e.kind, host_ns: e.host_ns, publication: e.publication, playing: e.playing, position });
                 self.sender.observe(&e, &map, e.plan, at);
             }
             let mut passes = 0u32;
@@ -200,13 +202,17 @@ impl Worker {
     }
 }
 
-/// A record the worker observed: when, its kind, its presentation and publication.
+/// A record the worker observed: when, its kind, its presentation, publication, playing state and
+/// position.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Read {
     pub(super) at: u64,
     pub(super) kind: AppliedKind,
     pub(super) host_ns: Option<u64>,
     pub(super) publication: u64,
+    /// Whether the transport plays, and its position (fractional), as the record says.
+    pub(super) playing: bool,
+    pub(super) position: f64,
 }
 
 /// [`run_compensated`] with the callback and worker timed by `timing`.
