@@ -136,6 +136,20 @@ fn layouts_past_the_limits_are_refused_before_activation() {
     }
 }
 
+/// ADR 0018 amendment E.4 (installment G.3): the refusal is exposed through `Plugin`, so an offline
+/// render can report it; a plug-in that activates says it was not refused.
+/// Base failure: `Plugin::refused_activation` does not exist. Negative control: drop the
+/// `refused.store(true, ..)` in `Shared::activate`'s error branch: the refused plug-in reads false.
+#[test]
+fn a_refused_activation_is_exposed_through_plugin() {
+    let mut p = create("Fixture Budget 1025");
+    let _ = prepare(&mut p);
+    assert!(p.refused_activation(), "refused: its slot is silent");
+    let mut p = create("Fixture Buses 64");
+    let _ = prepare(&mut p);
+    assert!(!p.refused_activation(), "activated");
+}
+
 #[test]
 fn an_allocation_failure_leaves_the_instance_inactive_with_an_error() {
     let mut p = create("Fixture Buses 64");

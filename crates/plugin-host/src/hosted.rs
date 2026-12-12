@@ -269,6 +269,9 @@ impl Plugin for Hosted {
             None => transit_dsp::silence_taps(taps, frames),
         }
     }
+    fn refused_activation(&self) -> bool {
+        self.inner.as_ref().is_some_and(|p| p.refused_activation())
+    }
     fn latency(&self) -> usize {
         self.inner.as_ref().map_or(0, |p| p.latency())
     }
