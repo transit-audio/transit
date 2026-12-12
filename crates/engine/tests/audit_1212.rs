@@ -54,7 +54,6 @@ fn placed(e: &Engine, t: TrackId) -> (Vec<u8>, usize) {
 // controller in its place, is the user's and must be placed; the same with the consumed endpoint
 // exactly 48,000.
 #[test]
-#[ignore = "audit 2026-12-12 A2-F4: reproduces a defect; unignore with the fix"]
 fn a_last_event_stamped_at_the_pass_end_is_placed() {
     let mut lost = Vec::new();
     for stop in [47_936, 48_000] {

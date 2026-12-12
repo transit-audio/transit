@@ -20,6 +20,9 @@
 //!   bar 1 too (ADR 0052 decision 8); without one, the count-in's controllers stay hidden before
 //!   the clip's start.
 //! - **Nothing played:** no clip.
+//! - **The pass's boundary:** every event the capture admitted before the applied Stop belongs to
+//!   the take, the last sample of the pass included: an attack or controller there lies inside
+//!   its clip, and a note still held at the end of the pass ends there, never vanishes (#808).
 
 use crate::Engine;
 use crate::io::Recording;
@@ -205,6 +208,15 @@ fn events_end(events: &[RecEvent], stop: Samples) -> Samples {
     events.iter().map(|e| e.offset.saturating_add(1)).fold(stop, Samples::max)
 }
 
+/// Where an unlooped take's clip ends, in samples since the latch: at Stop (`stop`) or later, so
+/// that it holds every event of the pass: past each attack and controller, which must lie inside
+/// the clip (a note-on or controller on the last sample of a pass included, #808), and at or past
+/// each release, which may end its note on the clip's end.
+fn clip_reach(mine: &[&RecEvent], stop: Samples) -> Samples {
+    let need = |e: &&RecEvent| if matches!(e.msg, Msg::NoteOff { .. }) { e.offset } else { e.offset.saturating_add(1) };
+    mine.iter().map(need).fold(stop, Samples::max)
+}
+
 /// As [`build_wrapping`], with `end` the pass's end (samples since the latch, the same for every
 /// track). Also returns how many laps a final take holds past the lap limit (0: none, #522).
 fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, wrap: Option<Range>, end: Samples) -> (Vec<Built>, i64) {
@@ -228,7 +240,7 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
             // Stop never cuts off what was captured: the transport can halt at a punch end or
             // the end of the session before Stop, leaving the position behind the events.
             let stop = cut.stop.max(last);
-            let end = cut.start.saturating_add(stop);
+            let end = cut.start.saturating_add(clip_reach(&mine, cut.stop));
             let range = cut.punch.map_or(Range::new(cut.start + lead, end), |p| Range::new(p.start.max(cut.start), p.end.min(end)));
             vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: cut.start + lead }]
         };
@@ -583,6 +595,10 @@ pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, t
     clip.start = start;
     clip.length = end - start;
 }
+
+#[cfg(test)]
+#[path = "midi_take_boundary_tests.rs"]
+mod boundary_tests;
 
 #[cfg(test)]
 mod tests {
