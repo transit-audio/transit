@@ -233,7 +233,7 @@ fn host<R>(rig: &mut PlanRig, f: impl FnOnce(&mut Host<'_, '_>, usize, usize) ->
             inputs: &mut tables.inputs,
             law: PanLaw::default(),
             host_frame: 0,
-            latency: DeviceLatency { main: 0, device: 0, aborted: false },
+            latency: DeviceLatency { main: 0, device: 0, heard: 0, aborted: false },
         }),
     };
     f(&mut h, at, at + 1)

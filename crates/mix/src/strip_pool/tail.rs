@@ -141,7 +141,7 @@ impl StripPool {
                 inputs,
                 law,
                 host_frame,
-                latency: DeviceLatency { main: 0, device: 0, aborted: false },
+                latency: DeviceLatency { main: 0, device: 0, heard: 0, aborted: false },
             }),
         };
         drive(&mut host, &graph.tail.graph, &mut graph.tail.run, deadline);

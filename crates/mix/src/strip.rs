@@ -727,6 +727,27 @@ pub(crate) fn frozen_latency(t: &Track) -> usize {
     t.freeze.as_ref().map_or(0, |f| f.latency as usize)
 }
 
+/// The latency of a master strip's inserts as [`note_insert_latency`] counts it, read only: no
+/// parameter is applied and the strip's `latency` is left alone (ADR 0072 rule 2.16, delay
+/// compensation off). Each term observes its figure (definition 4 (c)).
+pub(crate) fn master_chain_latency(t: &Track, strip: &mut Strip, duplex: bool, aligned: bool) -> usize {
+    strip.heard.terms = 0;
+    let mut latency = strip.frozen_term.see(frozen_latency(t), &mut strip.heard);
+    for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        if let Some(l) = hardware::slot_latency(ins, &mut strip.hw, i, duplex, aligned, &mut strip.heard) {
+            latency = latency.saturating_add(l);
+            continue;
+        }
+        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            slot.counted.see(0, &mut strip.heard);
+            continue;
+        }
+        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
+    }
+    latency.min(MAX_LATENCY)
+}
+
 pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, duplex: bool, aligned: bool) {
     // Each term observes the figure counted here (ADR 0072 definition 4 (c)).
     strip.heard.terms = 0;

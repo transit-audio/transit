@@ -237,6 +237,9 @@ pub(super) struct RenderPhases<'a> {
 pub(super) struct DeviceLatency {
     pub(super) main: usize,
     pub(super) device: usize,
+    /// Main's compensation for the heard position (ADR 0072): `device` with delay compensation
+    /// on; with it off, the master chain's latency `M` (rule 2.16), which `device` leaves out.
+    pub(super) heard: usize,
     pub(super) aborted: bool,
 }
 
@@ -267,19 +270,27 @@ pub(super) fn fold_latency(
         }
     }
     let mut lmax_m = 0usize;
-    if pdc {
-        for st in others.iter_mut() {
-            if let Some(t) = track(st).filter(|t| t.kind == TrackKind::Master && !t.inactive) {
+    // With delay compensation off the master inserts still delay Main: the heard position follows
+    // them alone (ADR 0072 rule 2.16). Their figure is read here without the block-start parameter
+    // application and kept out of the device latency, so no audio changes.
+    let mut heard_m = 0usize;
+    for st in others.iter_mut() {
+        if let Some(t) = track(st).filter(|t| t.kind == TrackKind::Master && !t.inactive) {
+            if pdc {
                 guarded(st, |st| {
                     let material = st.cont.material(pos);
                     note_insert_latency(t, st, material, duplex, aligned);
                 });
                 lmax_m = lmax_m.saturating_add(st.latency);
+            } else {
+                let mut m = 0;
+                guarded(st, |st| m = crate::strip::master_chain_latency(t, st, duplex, aligned));
+                heard_m = heard_m.saturating_add(m);
             }
         }
     }
     if auxes.iter().chain(others.iter()).any(|st| st.panic.is_some()) {
-        return DeviceLatency { main: 0, device: 0, aborted: true };
+        return DeviceLatency { main: 0, device: 0, heard: 0, aborted: true };
     }
     // Forward pass in render order (the table order): phase-1 strips, then the auxes.
     let mut main_arrival = 0usize;
@@ -304,5 +315,5 @@ pub(super) fn fold_latency(
     for k in sinks.iter_mut().filter(|k| !k.live) {
         k.arrival = device;
     }
-    DeviceLatency { main: main_arrival, device, aborted: false }
+    DeviceLatency { main: main_arrival, device, heard: if pdc { device } else { heard_m.min(MAX_LATENCY) }, aborted: false }
 }
