@@ -513,7 +513,7 @@ impl Out {
     }
 
     /// Tests: the output thread is held at the top of its loop ([`Self::stall`]).
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(feature = "test-hooks")]
     pub(in crate::player) fn stalled(&self) -> bool {
         self.shared.stalled.load(Ordering::Acquire)
     }
