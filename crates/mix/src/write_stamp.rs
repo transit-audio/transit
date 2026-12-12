@@ -227,12 +227,12 @@ impl StampWriter {
                 continue;
             };
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
-            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), st.cont.src, due, glide);
+            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), (st.cont.src.history(), st.cont.offset), due, glide);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
         // reported (A2).
         for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
-            self.lanes(&at, t, 0, crate::read_pos::Source::NONE, due, Glide::NONE);
+            self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE);
         }
     }
 
@@ -240,15 +240,18 @@ impl StampWriter {
     /// `glide`. Reports go in sample order: at a jump End then Start; at the first sample the Applied
     /// report of a due step; where the reads cross from lead-in to ordinal 0, Start; where the glide
     /// lands, GlideEnd.
-    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, src: crate::read_pos::Source, due: bool, glide: Glide) {
+    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, src: (&crate::read_pos::History, Samples), due: bool, glide: Glide) {
         use crate::read_pos::Reads;
-        // The stage's reads of the strip's source positions, as the fader read them.
-        let pos = at.pos.saturating_add(src.offset());
-        let reads = Reads::new(at.history, at.ordinal, pos, delta, false).of(src);
+        // The stage's reads of the source positions (`src`: a strip's own history and its
+        // continuation offset; the mix's render positions for the master and a VCA), as the fader
+        // read them.
+        let (history, offset) = src;
+        let pos = at.pos.saturating_add(offset);
+        let reads = Reads::new(history, at.ordinal, pos, delta, false);
         let k = at.ordinal.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
         let ord = |i: usize| k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         // The read just before the block, for a jump at its first sample.
-        let before = Reads::new(at.history, at.ordinal, pos, delta.saturating_add(1), false).of(src).at(0);
+        let before = Reads::new(history, at.ordinal, pos, delta.saturating_add(1), false).at(0);
         // The first read of audio played since Play, when the block's reads reach it from the lead-in.
         // (At the block's first sample only when there were lead-in reads before it: a stage behind
         // latency.)

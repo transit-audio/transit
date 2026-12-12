@@ -6,10 +6,11 @@
 //!   played across a tempo edit is read and reported exactly as the same ride played with no edit
 //!   (no misread for a latency's length after it, no End and Start pair at it), at latencies 0,
 //!   1,536 and 3,072 and blocks 32, 512 and 1024.
-//! - P.14.9: on a ticks-timebase strip the re-anchor is a jump of its lanes: from the re-anchor's
-//!   first sample the stage reads under the new map (the judging round's 120 to 60 example: the
-//!   mute retimed to 91,200 applies at once, 2,400 samples early against the audio, and every read
-//!   from 4,800 samples on is exact).
+//! - P.14.9: on a ticks-timebase strip the re-anchor clears the strip's history: from the
+//!   re-anchor's first sample the stage reads under the new map, continuous in beats (the judging
+//!   round's 120 to 60 example: the mute retimed to 91,200 applies at once, 2,400 samples early
+//!   against the audio, and every read from 4,800 samples on is exact).
+//! - A tempo drag (a re-anchor per adoption) inside one latency reads and reports as no drag.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "support/latent_automation.rs"]
@@ -89,12 +90,73 @@ fn play(s: &Session, edit: Option<&Session>, from: i64, first: i64, then: i64, b
     (got, drain(&mut rx))
 }
 
+/// Plays `s` from `from` for `first` samples in blocks of `block`, then drags the tempo: `drags`
+/// blocks each adopting the other of 120 and 60 BPM and re-anchoring (R' = 2R or R/2), then plays
+/// `then` more; stops for a block. The main mix's first channel and the reports.
+fn play_drag(s: &Session, from: i64, first: i64, drags: usize, then: i64, block: usize) -> (Vec<f32>, Vec<WriteStamp>) {
+    let shared = Arc::new(AtomicUsize::new(0));
+    let mut quiet = s.clone();
+    quiet.write_serial = 0;
+    let (mut mix, mut compiler) = engine(&quiet, block, &shared);
+    let mut rx = mix.write_stamps();
+    run_in(&mut mix, from, 2);
+    republish(&mut mix, &mut compiler, s, &shared, 2);
+    let mut slow = s.clone();
+    slow.tempo = TempoMap::new(60.0, 4, 4).unwrap();
+    let mut out = vec![vec![0.0f32; block]; 2];
+    let mut got = Vec::new();
+    let b = block as i64;
+    let mut pos = from;
+    let mut render = |mix: &mut MixEngine, pos: &mut i64, got: &mut Vec<f32>| {
+        mix.render_active(*pos, block, &mut out);
+        got.extend_from_slice(&out[0]);
+        *pos += b;
+    };
+    for _ in 0..first / b {
+        render(&mut mix, &mut pos, &mut got);
+    }
+    for d in 0..drags {
+        let (was_s, now_s, at) = if d % 2 == 0 { (s, &slow, 2 * pos) } else { (&slow, s, pos / 2) };
+        republish(&mut mix, &mut compiler, now_s, &shared, 3 + d as u64);
+        mix.re_anchor(was_s, pos, at);
+        pos = at;
+        render(&mut mix, &mut pos, &mut got);
+    }
+    for _ in 0..then / b {
+        render(&mut mix, &mut pos, &mut got);
+    }
+    mix.monitor_only = true;
+    mix.render_active(pos, block, &mut out);
+    (got, drain(&mut rx))
+}
+
+/// Review 4, N11: a tempo drag during play re-anchors at every adoption (one per interface frame).
+/// A samples-timebase strip's own history holds only its material's jumps, and a re-anchor its
+/// offset continues is none, so a drag of 100 re-anchors inside one latency (more than the 64
+/// pieces a history keeps, and more than the 8 offset changes the first per-strip version kept)
+/// reads and reports exactly as the same play with no drag, at latency 3,072, block 32.
+///
+/// Negative control: a piece pushed at every re-anchor (`Source::note` pushing whenever the render
+/// position jumped): the reads older than 64 re-anchors misread.
+#[test]
+fn a_tempo_drag_inside_one_latency_reads_and_reports_as_no_drag() {
+    let (s, _) = ride(3_072, false);
+    let (plain, plain_stamps) = play(&s, None, 48_000, 24_576, 3_200 + 24_576, 32);
+    let (heard, stamps) = play_drag(&s, 48_000, 24_576, 100, 24_576, 32);
+    assert_eq!(plain.len(), heard.len());
+    if let Some(i) = plain.iter().zip(&heard).position(|(a, b)| a.to_bits() != b.to_bits()) {
+        panic!("first difference at {i} ({} after the drag began): {} against {}", i as i64 - 24_576, heard[i], plain[i]);
+    }
+    let view = |v: &[WriteStamp]| v.iter().map(|x| (x.kind, x.at, x.ordinal)).collect::<Vec<_>>();
+    assert_eq!(view(&stamps), view(&plain_stamps), "the reports run on as with no drag");
+}
+
 /// A samples-timebase strip behind latency, a ride across a tempo edit during play: its lanes are
 /// read and its stamps reported exactly as with no edit, before, through and after the re-anchor.
 ///
-/// Negative control: the mix-wide history restored (a strip's reads take its current offset for
-/// every piece: `Source` ignored but for its last offset), which misreads for a latency's length
-/// after the re-anchor and reports an End and Start pair there.
+/// Negative control: the mix-wide history restored (a strip's reads take the render positions'
+/// pieces plus its current offset), which misreads for a latency's length after the re-anchor and
+/// reports an End and Start pair there.
 #[test]
 fn a_samples_timebase_ride_runs_on_through_a_tempo_re_anchor() {
     for latency in [0usize, 1_536, 3_072] {
@@ -122,8 +184,8 @@ fn a_samples_timebase_ride_runs_on_through_a_tempo_re_anchor() {
 /// applies at once, and it holds until the read reaches the retimed unmute. Position-free audio (the
 /// live input), so the gain shows the reads.
 ///
-/// Negative control: the re-anchor floor ignored (the stage reads the old map's positions for
-/// 4,800 samples, unmuted).
+/// Negative control: the re-anchor not clearing the history (the stage reads the old map's
+/// positions for 4,800 samples, unmuted).
 #[test]
 fn a_ticks_timebase_strip_reads_under_the_new_map_from_the_re_anchor() {
     const LAT: usize = 4_800;

@@ -191,35 +191,36 @@ fn zero_offset_reads_exactly_where_the_base_read() {
     }
 }
 
-/// A strip's own part of its source positions (P.4, P.7): its offsets by ordinal, the reads taking
-/// each piece's own offset, its re-anchor floor, its fixed size, and a fresh start when the ordinal
-/// begins again. Negative control: the backward-ordinal reset removed (the stale floor keeps
-/// extending the reads).
+/// A strip's own source positions (P.4, P.7): a samples-timebase strip's tempo re-anchors (its
+/// render position jumping, its offset taking it back) push no piece, however many (a tempo drag);
+/// a real jump of its material does; a ticks-timebase re-anchor clears them (reads before it extend
+/// the re-anchored piece backward); a fresh start when the ordinal begins again; the fixed size.
+/// Negative control: the backward-ordinal reset removed (a lead-in read after the restart extends
+/// the stale piece).
 #[test]
-fn a_strips_source_takes_each_offset_at_its_ordinal() {
-    assert_eq!(std::mem::size_of::<Source>(), 160, "the per-strip memory the record states");
-    let mut h = History::default();
-    let mut src = Source::NONE;
-    for (pos, off) in [(0, 0), (64, 0), (1_000, -872), (1_064, -872)] {
-        let k = h.begin(pos, 64, true);
-        src.note(k, off);
+fn a_strips_own_history_holds_only_its_materials_jumps() {
+    assert_eq!(std::mem::size_of::<Source>(), 1_080, "the per-strip memory the record states");
+    let mut src = Source::default();
+    // 500 re-anchors, one per 64-sample block: the material runs on, one piece.
+    for b in 0..500i64 {
+        src.note(b * 64, 1_000 + b * 64);
     }
-    // A samples-timebase strip: the render position jumped at ordinal 128 and its offset took it back.
-    let reads = Reads::new(&h, 192, 1_128 - 872, 100, false).of(src);
-    assert_eq!(reads.at(0), 92, "before the jump, the old offset");
-    assert_eq!((reads.at(35), reads.at(36)), (127, 128), "after it, the new one: one run");
-    // A ticks-timebase re-anchor: reads before the floor extend the re-anchored piece backward.
+    assert_eq!(src.history().pieces().count(), 1, "no piece for a re-anchor the offset continues");
+    let reads = Reads::new(src.history(), 499 * 64, 1_000 + 499 * 64, 8_192, false);
+    assert_eq!(reads.at(0), 1_000 + 499 * 64 - 8_192, "read exactly one latency back");
+    assert!(reads.straight(64));
+    // A Locate: a piece.
+    src.note(500 * 64, 90_000);
+    assert_eq!(src.history().pieces().count(), 2);
+    let reads = Reads::new(src.history(), 500 * 64, 90_000, 10, false);
+    assert_eq!((reads.at(9), reads.at(10)), (1_000 + 500 * 64 - 1, 90_000), "across the Locate");
+    // A ticks-timebase re-anchor: cleared, the earlier reads extend the re-anchored piece back.
     src.re_anchored();
-    let k = h.begin(5_000, 64, true);
-    src.note(k, 0);
-    let reads = Reads::new(&h, k, 5_000, 10, false).of(src);
-    assert_eq!((reads.at(0), reads.at(9), reads.at(10)), (4_990, 4_999, 5_000));
-    // Stop: the ordinal begins again, and nothing kept applies (a locate at ordinal 128 then reads
-    // across from the run before it, never from a stale floor).
-    h.clear();
-    for pos in [0, 64, 10_000] {
-        let k = h.begin(pos, 64, true);
-        src.note(k, 0);
-    }
-    assert_eq!(Reads::new(&h, 128, 10_000, 100, false).of(src).at(0), 28);
+    src.note(501 * 64, 200_000);
+    let reads = Reads::new(src.history(), 501 * 64, 200_000, 10, false);
+    assert_eq!((reads.at(0), reads.at(9), reads.at(10)), (199_990, 199_999, 200_000));
+    assert!(reads.straight(64));
+    // Stop missed: the ordinal begins again, and a lead-in read extends this run's first piece.
+    src.note(0, 0);
+    assert_eq!(Reads::new(src.history(), 0, 0, 100, false).at(0), -100);
 }
