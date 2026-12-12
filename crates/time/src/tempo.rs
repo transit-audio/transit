@@ -70,6 +70,24 @@ impl TempoMap {
     pub fn tempos(&self) -> &[TempoEvent] {
         &self.tempos
     }
+
+    /// A 64-bit fingerprint of the tempo events (FNV-1a over each event's tick and BPM bits),
+    /// never 0: two maps with the same tempos have the same one. Lets a reader name which map a
+    /// sample position was read under without sharing the map (ADR 0066, the automation stamp).
+    /// Allocation-free; one pass over the tempo events.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for e in &self.tempos {
+            for word in [e.tick as u64, e.bpm.to_bits()] {
+                for byte in word.to_le_bytes() {
+                    h ^= u64::from(byte);
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        h.max(1)
+    }
     pub fn meters(&self) -> &[MeterEvent] {
         &self.meters
     }
