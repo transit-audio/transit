@@ -80,6 +80,13 @@ pub fn count_this_thread(on: bool) {
     COUNTED.set(on);
 }
 
+/// Whether the calling thread is counted now (marked with [`count_this_thread`] or inside
+/// [`measure`]).
+#[must_use]
+pub fn counting() -> bool {
+    COUNTED.get()
+}
+
 /// What the calling thread has allocated and freed while it was counted.
 #[must_use]
 pub fn thread_stats() -> AllocStats {
@@ -175,6 +182,14 @@ mod tests {
             std::hint::black_box([0u8; 64]);
         });
         assert!(none.is_zero(), "stack data is not a heap allocation");
+    }
+
+    #[test]
+    fn the_thread_is_counting_only_inside_measure() {
+        assert!(!counting());
+        let (inside, _) = measure(counting);
+        assert!(inside);
+        assert!(!counting(), "the previous marking is restored");
     }
 
     #[test]
