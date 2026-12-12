@@ -298,17 +298,14 @@ fn the_60_to_600_bpm_recovery_sends_38_clocks_at_the_minimum_spacing_and_ends_81
     }
 }
 
-/// Limit (b) across a slowdown (the judge's point: the lower clamp is half the smaller of the two
-/// local periods, which is half the OLD period when the old one is shorter). 600 to 60 BPM, the
-/// Tempo record read 20 ms after its frame was presented (a late worker): the 600 BPM clocks the
-/// worker sent before reading it belong later on the 60 BPM grid, so the run is AHEAD of its grid,
-/// not behind, and the upper clamp (twice the larger period, 83.3 ms) times the next clocks; the
-/// lower one never binds. Measured (printed): 83.33 ms gaps until the grid is reached. A run behind
-/// its grid across a slowdown (where half the old period would be the spacing) was not reached by
-/// any record order tried here: a slowdown puts the clocks already sent ahead of the new grid.
-/// Base failure: none (guard of the spacing and the upper clamp).
+/// Limit (b) across a slowdown read late, 600 to 60 BPM, the Tempo record read 20 ms after its
+/// frame was presented: the 600 BPM clocks the worker sent before reading it belong later on the 60
+/// BPM grid, so the run is AHEAD of its grid and the upper clamp (twice the larger period, 83.3 ms)
+/// times the next clocks (the test asserts that clamp; the lower bound across a slowdown, half the
+/// NEW period, is pinned in `clock_transition.rs`). Measured (printed): 83.33 ms gaps until the
+/// grid is reached. Base failure: none (guard of the upper clamp).
 #[test]
-fn across_a_slowdown_the_minimum_spacing_is_half_the_old_shorter_period() {
+fn across_a_slowdown_read_late_the_clocks_already_sent_are_ahead_and_the_upper_clamp_times_the_next() {
     let mut rig = Rig::new(PortConfig { output_delay_ms: 0.0, ..super::clock::clocked() });
     rig.map = map(600.0);
     rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
