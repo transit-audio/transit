@@ -372,9 +372,9 @@ impl egui::Plugin for BlockReader {
     }
 
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
-        fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<Block>) {
+        fn walk(s: &egui::Shape, out: &mut Vec<Block>) {
             match s {
-                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
                 egui::Shape::Text(t) => {
                     let mut ink = egui::Rect::NOTHING;
                     for row in &t.galley.rows {
@@ -395,7 +395,7 @@ impl egui::Plugin for BlockReader {
         let mut found = Vec::new();
         ui.ctx().graphics(|g| {
             if let Some(list) = g.get(self.layer) {
-                list.all_entries().for_each(|e| walk(&e.shape, e.clip_rect, &mut found));
+                list.all_entries().for_each(|e| walk(&e.shape, &mut found));
             }
         });
         *self.blocks.lock().unwrap() = found;
