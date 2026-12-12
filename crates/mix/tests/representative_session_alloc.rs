@@ -6,6 +6,11 @@
 //! adoption of a structural plan during playback. Compile and reclaim run unmeasured, as on the
 //! control thread.
 //!
+//! Two configurations: serial (no render workers, every strip on the callback's thread), and with
+//! render workers as the live engine starts them (`start_render_workers`, the default), where a
+//! callback with four or more strips takes the strip pool path, as a device callback does. The
+//! count covers the callback's thread only: the render workers' own threads are not counted here.
+//!
 //! Each callback goes through the shared `rt_callback`, which marks the thread as the audio
 //! thread, as the device callback marks its own: an unmarked thread renders a run of four or more
 //! strips on Rayon's global pool (the offline path, `run_strips`), and that pool allocates: its
@@ -143,7 +148,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(s: &Session, block: usize, frames: usize) -> Self {
+    fn new(s: &Session, block: usize, frames: usize, workers: bool) -> Self {
         let io = io();
         let target =
             RenderTarget { device: DeviceGeneration(1), sample_rate: SR, max_block: block as u32, out_channels: io.outputs, in_channels: io.inputs };
@@ -153,6 +158,10 @@ impl Rig {
         let main_w = transit_mix::main_channels(s);
         let mut mix = MixEngine::realtime(target);
         mix.input = vec![vec![0.0; block]; usize::from(io.inputs)];
+        if workers {
+            // As the live engine starts them (playback's plan bridge), off the audio thread.
+            assert!(mix.start_render_workers(s.tracks.len()) > 0, "this machine runs render workers");
+        }
         Rig {
             mix,
             compiler,
@@ -219,12 +228,12 @@ impl Rig {
     }
 }
 
-fn play_representative_session(block: usize) {
+fn play_representative_session(block: usize, workers: bool) {
     // At least 60 callbacks and 4,096 frames per phase: more than 200 callbacks in all.
     let per_phase = 60.max(4_096usize.div_ceil(block));
     let frames = 5 * per_phase * block + block;
     let (mut s, dry) = representative();
-    let mut rig = Rig::new(&s, block, frames);
+    let mut rig = Rig::new(&s, block, frames, workers);
     // The first plan is adopted in the first callback, as the device's first callback does.
     let mut env = rig.compile(&s);
     let mut pos = 0;
@@ -280,41 +289,59 @@ fn play_representative_session(block: usize) {
     // A structural edit during playback: a lookahead compressor on the dry track changes the
     // plan's latency; the plan is adopted in a callback.
     s.track_mut(dry).unwrap().mixer.inserts[0] = Some(lookahead());
+    // As playback does, the plan is adopted only once every strip is home from the render workers.
     let mut env = rig.compile(&s);
-    rig.callback("plan adoption", pos, None, |mix| assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted));
+    let mut waited = 0;
+    loop {
+        let mut adopted = false;
+        rig.callback("plan adoption", pos, None, |mix| {
+            if mix.render_workers_settled() {
+                adopted = mix.adopt_plan(&mut env) == Adoption::Adopted;
+            }
+        });
+        pos += block;
+        waited += 1;
+        if adopted {
+            break;
+        }
+        assert!(waited < per_phase, "the plan was adopted within a phase");
+    }
     rig.reclaim(env);
-    pos += block;
-    for _ in 1..per_phase {
+    for _ in waited..per_phase {
         rig.callback("play after adoption", pos, None, |_| {});
         pos += block;
     }
     assert!(rig.blocks > 200, "{} callbacks", rig.blocks);
     assert_eq!(rig.mix.status().capacity_exceeded, 0, "the plan's delay lines hold the round trip");
+    if workers {
+        let pool = rig.mix.strip_faults().expect("render workers").snapshot();
+        assert!(pool.blocks > 0, "the strip pool rendered: {pool:?}");
+    }
 }
 
 #[test]
 fn the_representative_session_allocates_nothing_at_one_frame_blocks() {
-    play_representative_session(1);
+    play_representative_session(1, false);
 }
 
 #[test]
 fn the_representative_session_allocates_nothing_at_32_frame_blocks() {
-    play_representative_session(32);
+    play_representative_session(32, false);
 }
 
 #[test]
 fn the_representative_session_allocates_nothing_at_97_frame_blocks() {
-    play_representative_session(97);
+    play_representative_session(97, false);
 }
 
 #[test]
 fn the_representative_session_allocates_nothing_at_512_frame_blocks() {
-    play_representative_session(512);
+    play_representative_session(512, false);
 }
 
 #[test]
 fn the_representative_session_allocates_nothing_at_1024_frame_blocks() {
-    play_representative_session(1_024);
+    play_representative_session(1_024, false);
 }
 
 /// The engine's test guard: a count taken while this session's strips render on an unmarked thread
@@ -323,10 +350,35 @@ fn the_representative_session_allocates_nothing_at_1024_frame_blocks() {
 #[should_panic(expected = "measuring the offline path")]
 fn counting_an_unmarked_render_of_four_strips_is_refused_as_the_offline_path() {
     let (s, _) = representative();
-    let mut rig = Rig::new(&s, 256, 4 * 256);
+    let mut rig = Rig::new(&s, 256, 4 * 256, false);
     let mut env = rig.compile(&s);
     assert_eq!(rig.mix.adopt_plan(&mut env), Adoption::Adopted);
     rig.reclaim(env);
     assert!(!transit_mix::on_audio_thread());
     let _ = measure(|| rig.mix.render_active(0, 256, &mut rig.out));
+}
+
+#[test]
+fn with_render_workers_the_representative_session_allocates_nothing_at_one_frame_blocks() {
+    play_representative_session(1, true);
+}
+
+#[test]
+fn with_render_workers_the_representative_session_allocates_nothing_at_32_frame_blocks() {
+    play_representative_session(32, true);
+}
+
+#[test]
+fn with_render_workers_the_representative_session_allocates_nothing_at_97_frame_blocks() {
+    play_representative_session(97, true);
+}
+
+#[test]
+fn with_render_workers_the_representative_session_allocates_nothing_at_512_frame_blocks() {
+    play_representative_session(512, true);
+}
+
+#[test]
+fn with_render_workers_the_representative_session_allocates_nothing_at_1024_frame_blocks() {
+    play_representative_session(1_024, true);
 }
