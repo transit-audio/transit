@@ -212,6 +212,8 @@ The **switch** (below) is reserved for enabling an entire section; everything el
 
 **Momentary toggle** (#778, the Texture Synth's Seed): an option toggle that is on only while the pointer that pressed it is held. The press writes its parameter on and the release, wherever the pointer is then, writes it off (it senses drags, so the press survives the pointer leaving it). It is lit while the parameter is on, also when automation or MIDI holds it there, and then writes nothing. In code: `texture_synth_panel::sections` (`toggle::paint` with its own press).
 
+**Toggle with a live figure** (#805, the MIDI Monitor's Log to File): an option toggle (`chrome_pick::option_toggle`) whose label carries a running value after a middle dot while it is on (`Log to File · 1.2 KB`), so the lit control is also the readout; off it is the plain name. It sits in a row with a plain button for the action that belongs to it (Show in folder, disabled until there is something to show) and a status line (`chrome::status_label`, Warning) for what needs attention: events missing from the file, or why the toggle turned itself off. The toggle is disabled, not hidden, where it cannot work (no settings folder). The label grows as the figure does, so it sits in a wrapping row and never in a fixed-width cell. The layout tests draw it at 1x, 1.5x and 2x with its longest notice.
+
 ### Automation mode chip
 The track's automation mode (Off, Read, Touch, Latch, Write; Logic's words) on the arrangement's track header (#516). It governs every lane of the track, so it lives on the track's header, never on a lane header; every lane header is the same (parameter picker, +, x, the value).
 

@@ -97,6 +97,36 @@ remain visible and a reopening replaces their closed line. Direction uses the ex
 ChevronDown and OpenEditor icons beside the In/Out text, honoring the glyph guard.
 Bounded to 5000 rows.
 
+## Log to File (#805)
+
+`midi_monitor/log_file.rs`. A toggle in the window writes the rows to
+`<settings>/logs/midi-monitor-<UTC stamp>.log`, one new file per run (`create_new`, a `-2` suffix
+within the same second), never appended to.
+
+**The tap is the UI-thread drain, not a producer.** `midi_monitor_feed` already takes at most
+`PER_FRAME` events per ring per frame and builds the rows; `State::ingest` hands each row's
+`report_row` text to `Logger::line`. The ingress worker, the output thread and the OS callback gain
+nothing: no allocation, no lock, no wait; they push into the same preallocated rings as before. The
+one producer-side difference is the taps' Clock switch (`tap_clock`: the window's option or a log
+running), two relaxed stores per frame, so a Clock reaches the ring and the log whatever the window
+lists; `ingest` keeps a Clock the window does not list out of the rows, the rates and Learn.
+`Logger::line` is `try_send` into a bounded `sync_channel` (`QUEUE_LINES`, 16384): never blocks, a
+full queue counts the line (`queue_lost`). A writer thread owns the file, a `BufWriter` flushed when
+the queue is empty.
+
+**Where lines can still be lost.** (1) A ring holds 4096 events; the drain takes 1000 per ring per
+frame (60 frames a second), so a burst past 4096 between two drains, in practice a UI stall of
+seconds at a thousand messages a second, is dropped by the ring and counted in `dropped`.
+`State::note_ring_drops` hands the log the drops since it started. (2) The queue is full because
+the disk is slower than 16384 lines. Both counts go into the file where seen ("-- Events lost so
+far") and into the footer, and the window shows them (`log_file::notice`).
+
+**Stops.** Toggle off, window closed (`midi_monitor_feed` sees `open` false), quit (`begin_close`),
+the size cap (`MAX_BYTES`, 64 MB; the writer writes a note and stops, the next frame ends the log),
+a write error (`Status::failed`). `Logger` also finishes on drop. The header is built from `Facts`
+and passes `Redaction`; it never prints the log's own path (test
+`the_header_lists_what_a_troubleshooter_asks_for_and_nothing_that_names_the_person_or_machine`).
+
 ## Extending
 
 A new message kind: add its decode to `describe` and a row to the table test
