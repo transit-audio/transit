@@ -137,7 +137,7 @@ fn the_journal_handoff_interrupted_at_each_step_recovers_the_take_once() {
         }
         if step == 3 {
             app.poll_journal();
-            assert!(!journal.exists() && app.placed_journal.is_none(), "the handoff completed");
+            assert!(!journal.exists() && app.held_journals.is_empty(), "the handoff completed");
             drop(app);
             continue;
         }

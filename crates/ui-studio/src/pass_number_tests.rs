@@ -457,7 +457,7 @@ fn a_refused_pass_stays_on_offer_through_another_recording_a_save_and_a_close() 
         app.poll_journal();
         app.autosaver.as_ref().unwrap().flush().unwrap();
     }
-    assert!(!second.exists() && app.placed_journal.is_none(), "the second pass's journal was handed off");
+    assert!(!second.exists() && app.held_journals.is_empty(), "the second pass's journal was handed off");
     let saved = root.join("Song.transit").to_string_lossy().into_owned();
     app.run("session.save", json!({"path": saved})).unwrap();
     app.autosave_changes();
