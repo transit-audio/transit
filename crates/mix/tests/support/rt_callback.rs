@@ -20,16 +20,26 @@ pub struct Callback<'a> {
     pub block: usize,
 }
 
+/// Puts the thread's own mark back on drop, so a callback that unwinds leaves no thread marked
+/// as the audio thread for the next test on it.
+struct Restore(bool);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        if !self.0 {
+            transit_mix::unmark_audio_thread();
+        }
+    }
+}
+
 /// Runs `f` as one audio callback on this thread: marked as the audio thread, its heap operations
 /// counted. Panics, naming the callback, its phase and block size, if `f` allocated or freed
-/// anything. The thread's own mark is restored before the check.
+/// anything. The thread's own mark is restored before the check, and also when `f` unwinds.
 pub fn rt_callback<R>(at: Callback<'_>, f: impl FnOnce() -> R) -> R {
-    let was = transit_mix::on_audio_thread();
+    let restore = Restore(transit_mix::on_audio_thread());
     transit_mix::mark_audio_thread();
     let (r, stats) = measure(f);
-    if !was {
-        transit_mix::unmark_audio_thread();
-    }
+    drop(restore);
     assert!(stats.is_zero(), "callback {} ({}, block size {}) allocated or freed on the audio thread: {stats:?}", at.index, at.phase, at.block);
     r
 }

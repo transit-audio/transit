@@ -358,6 +358,16 @@ fn counting_an_unmarked_render_of_four_strips_is_refused_as_the_offline_path() {
     let _ = measure(|| rig.mix.render_active(0, 256, &mut rig.out));
 }
 
+/// The shared callback check puts the thread's mark back when the callback unwinds: a failing
+/// test leaves no thread marked as the audio thread for the next test on it.
+#[test]
+fn a_callback_that_unwinds_leaves_the_thread_unmarked() {
+    assert!(!transit_mix::on_audio_thread());
+    let unwound = std::panic::catch_unwind(|| rt_callback(Callback { index: 0, phase: "unwinding", block: 1 }, || panic!("inside the callback")));
+    assert!(unwound.is_err());
+    assert!(!transit_mix::on_audio_thread(), "the mark is restored on unwind");
+}
+
 #[test]
 fn with_render_workers_the_representative_session_allocates_nothing_at_one_frame_blocks() {
     play_representative_session(1, true);
