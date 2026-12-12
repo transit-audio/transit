@@ -263,8 +263,9 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 /// the sequence. `edit` gets the notes as a slice, so it can change any field of any note but not
 /// add or drop one, and the notes before and after line up.
 ///
-/// It is the only way to change a stored note: `Sequence::notes` is a [`crate::Notes`], read-only
-/// apart from adding, removing and reordering, so every command that changes a note (transpose,
+/// It is the only way to change a stored note in place: `Sequence::notes` is a [`crate::Notes`],
+/// read-only apart from adding, removing and reordering (a removal plus an added copy is not an edit
+/// and takes no aftertouch along), so every command that changes a note (transpose,
 /// constrain, a move, a note edit, quantize, a bake of the track's real-time properties, a step tie)
 /// and every future editor inherits the aftertouch handling. `crates/engine/tests/pitch_writes.rs`
 /// catches what the type cannot: a note list replaced whole.
@@ -283,10 +284,15 @@ pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) ->
 /// note in `before` with the same key and channel whose span `start..end` holds the event's tick;
 /// when no span holds it, to the first such note that ends exactly at the tick (recorded aftertouch
 /// often ends with a 0 at the release, which the half-open span leaves out). The event takes its
-/// note's new pitch (so it is clamped exactly as the note is) and moves in time by as much as the
-/// note's start moved, so it stays where it was inside its note (a diagonal drag, a move in time,
-/// quantize). Pressure no note owns, and pressure of notes that did not change, stays. Does
-/// nothing when the two slices differ in length. Use it through [`edit_notes`].
+/// note's new pitch (so it is clamped exactly as the note is). In time it follows a MOVE: when both
+/// edges of the note moved the same way (a drag in time or a diagonal, quantize keeping lengths, a
+/// move and a resize in one edit), the event moves by as much as the note's start, so it keeps its
+/// place after the note's onset ([`moved_by`]). A trim or an extension (an edge that stays, or edges
+/// that move apart or together) is not a move: the pressure keeps its time, so a left-edge trim never
+/// pushes it into the next note; events the new span no longer covers are kept where they were (no
+/// performance data is lost; a synth ignores poly pressure for a key it is not holding). Pressure no
+/// note owns, and pressure of notes that did not change, stays. Does nothing when the two slices
+/// differ in length. Use it through [`edit_notes`].
 pub fn follow_note_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
     if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch && b.start == a.start) {
         return;
@@ -300,9 +306,16 @@ pub fn follow_note_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[No
             .or_else(|| before.iter().position(|n| same(n) && n.end() == c.tick));
         if let Some(i) = owner {
             c.kind = CtrlKind::PolyPressure(after[i].pitch);
-            c.tick = c.tick.saturating_add(after[i].start.saturating_sub(before[i].start));
+            c.tick = c.tick.saturating_add(moved_by(&before[i], &after[i]));
         }
     }
+}
+
+/// How far in time a note's own controller data follows an edit of the note: the start's change when
+/// both edges moved the same way (a move), else 0 (a trim or an extension keeps absolute time).
+pub fn moved_by(before: &Note, after: &Note) -> i64 {
+    let (ds, de) = (after.start.saturating_sub(before.start), after.end().saturating_sub(before.end()));
+    if ds != 0 && de != 0 && (ds > 0) == (de > 0) { ds } else { 0 }
 }
 
 /// Select/Split Notes for controller data: returns `(events for the split-off clip, events left in

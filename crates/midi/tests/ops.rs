@@ -308,11 +308,49 @@ fn split_ctrls_copies_channel_wide_events_and_moves_poly_pressure_in_range() {
 
 /// Poly aftertouch moves in time with its note (#676, decided 2026-12-12): a diagonal move takes
 /// it to the new key AND the new time, so another note holding the new key at the old time does
-/// not receive it; a move in time alone and quantize carry it too.
-/// Fails before: the event kept its old tick. Negative control: drop the `c.tick = ..` line in
-/// `follow_note_changes`.
+/// not receive it; a move in time alone and quantize carry it too. A trim or an extension of a
+/// note's edges is not a move: its pressure keeps its time.
+/// Negative control: make `moved_by` return the start's change unconditionally (the trim cases fail).
 #[test]
 fn poly_aftertouch_moves_in_time_with_its_note() {
+    // A left-edge trim is not a move (#676): C4 0..960 and C4 960..1920, pressure every 120 ticks on
+    // each; the first trimmed to start at 480 keeps every tick, so none of its pressure lands in the
+    // second C4. Fails with the unconditional shift (its events moved to 480..1320).
+    let pressure = |from: i64| (0..8).map(move |k| poly(from + 120 * k, 0, 60));
+    let two = Sequence { notes: vec![n(60, 0, 960), n(60, 960, 960)].into(), ctrls: pressure(0).chain(pressure(960)).collect() };
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[0].start = 480;
+        notes[0].length = 480;
+    });
+    assert_eq!(seq.ctrls, two.ctrls, "a left trim keeps every tick; the events before 480 stay where they were");
+    // A right-edge trim (end earlier): the events past the new end stay where they were.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| notes[0].length = 240);
+    assert_eq!(seq.ctrls, two.ctrls);
+    // Both edges trimmed: still not a move.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[0].start = 240;
+        notes[0].length = 480;
+    });
+    assert_eq!(seq.ctrls, two.ctrls);
+    // Extended at the start (end kept): not a move either.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[1].start = 900;
+        notes[1].length = 1020;
+    });
+    assert_eq!(seq.ctrls, two.ctrls);
+    // A move and a resize in one edit (start +1920, end +1440): both edges moved later, so the
+    // pressure keeps its place after the onset: +1920.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[1].start = 960 + 1920;
+        notes[1].length = 480;
+    });
+    let moved: Vec<i64> = seq.ctrls.iter().map(|c| c.tick).filter(|t| *t >= 960).collect();
+    assert_eq!(moved, (0..8).map(|k| 2880 + 120 * k).collect::<Vec<_>>());
     // A chord C4 + E4 at 0..480 with aftertouch on C4 at 100 and on E4 at 200.
     let chord = Sequence { notes: vec![n(60, 0, 480), n(64, 0, 480)].into(), ctrls: vec![poly(100, 0, 60), poly(200, 0, 64)] };
     // Diagonal: C4 one bar later and up to E4. Its pressure goes to E4 at 1920 + 100, not into the E4 that stayed.
