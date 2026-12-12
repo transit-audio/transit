@@ -244,6 +244,17 @@ pub struct State {
     /// Tests: a file name that cannot be deleted.
     #[cfg(test)]
     pub clear_fail: Option<String>,
+    /// The system's name, read once on its own thread.
+    pub os_name: Option<log_file::OsName>,
+    /// Tests: what the next log is redacted with (instead of the environment's names).
+    #[cfg(test)]
+    pub log_redaction: Option<crate::diagnostics::Redaction>,
+    /// Tests: where the next log's writer writes instead of the file.
+    #[cfg(test)]
+    pub log_sink: Option<Box<dyn std::io::Write + Send>>,
+    /// Tests: why the file manager cannot start.
+    #[cfg(test)]
+    pub reveal_error: Option<String>,
     /// The folder the last "Show in folder" asked for (the real call is skipped in tests).
     pub revealed: Option<std::path::PathBuf>,
     /// Tests: the size cap a log starts with.
@@ -789,6 +800,9 @@ impl StudioApp {
         self.midi_monitor.set_convention(self.ui.middle_c);
         let open = self.ui.midi_monitor.open;
         let clock = self.ui.midi_monitor.show_clock;
+        if open && self.midi_monitor.os_name.is_none() {
+            self.midi_monitor.os_name = Some(log_file::OsName::start(log_file::os_name_now));
+        }
         // Nothing logs in the background: a closed window ends the log, and so does a log that hit
         // its cap or could not be written.
         if open {
@@ -1201,5 +1215,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
 mod log_clear_tests;
 #[cfg(test)]
 mod log_file_tests;
+#[cfg(test)]
+mod log_review_tests;
 #[cfg(test)]
 mod tests;

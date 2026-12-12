@@ -22,7 +22,7 @@
 //! facts listed in [`Facts`], and the whole header also goes through [`Redaction`]. It never
 //! prints the log's own path.
 
-use crate::diagnostics::{Machine, Redaction};
+use crate::diagnostics::Redaction;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -49,7 +49,6 @@ struct Shared {
     ring_lost_out: AtomicU64,
     /// The first write error, in words.
     failed: Mutex<Option<String>>,
-    reason: Mutex<String>,
 }
 
 /// What the window shows of a running or finished log.
@@ -89,12 +88,14 @@ pub struct PortFact {
 pub struct Facts {
     pub version: String,
     pub build: String,
-    /// `None`: the writer thread asks the system (it can take a moment).
-    pub os: Option<String>,
+    /// The system's name and version, read before the log starts ([`OsName`]).
+    pub os: String,
     pub midi_backend: String,
     pub ports: Vec<PortFact>,
-    /// The open audio stream's rate and buffer, in words.
+    /// The device in use, its audio system, rate and buffer, in words.
     pub audio: String,
+    /// The Middle C setting the notes are named in (`C3` or `C4`).
+    pub middle_c: String,
     pub tempo: String,
     pub loop_range: String,
     /// Seconds since the Unix epoch, printed as UTC.
@@ -143,11 +144,11 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// The header; the writer ends it with the blank line before the first log line.
-pub fn header_text(f: &Facts, os: &str) -> String {
+pub fn header_text(f: &Facts) -> String {
     let mut o = String::from("transit MIDI Monitor log\n");
     o.push_str(&format!("Started: {}\n", utc_text(f.started)));
     o.push_str(&format!("transit: {}{}\n", f.version, if f.build.is_empty() { String::new() } else { format!(" (build {})", f.build) }));
-    o.push_str(&format!("OS: {os} ({})\n", std::env::consts::ARCH));
+    o.push_str(&format!("OS: {} ({})\n", f.os, std::env::consts::ARCH));
     o.push_str(&format!("MIDI backend: {}\n", if f.midi_backend.is_empty() { "none (MIDI is not running)" } else { &f.midi_backend }));
     o.push_str(&format!("Audio: {}\n", f.audio));
     o.push_str(&format!("Tempo when logging started: {}\n", f.tempo));
@@ -159,9 +160,13 @@ pub fn header_text(f: &Facts, os: &str) -> String {
     o.push_str(&format!(
         "Size limit: {} (logging stops there and says so in the file)\n\
          Lines are the Monitor's lines with each message's bytes in brackets and its host time in nanoseconds.\n\
-         Clock pulses are always listed here, whatever the window lists. Times read as the window's do:\n\
-         the transport position while playing, the UTC time of day (Z) while stopped.\n",
-        size_text(MAX_BYTES)
+         The window's filters, Pause and Learn do not apply: every message the Monitor receives is listed, Clock pulses included.\n\
+         Time column: when the window took the event (the transport position while playing, the UTC time of day (Z) while stopped), at frame resolution.\n\
+         host_ns: the event's own time in nanoseconds on transit's host clock: when it arrived (In) or was sent (Out).\n\
+         Notes are named with Middle C = {}.\n\
+         SysEx rows give the total length and the first 64 bytes.\n",
+        size_text(MAX_BYTES),
+        f.middle_c
     ));
     o
 }
@@ -173,17 +178,32 @@ pub struct Options {
     /// Tests only: the writer does not take a line from the queue until this arrives, so a full
     /// queue can be driven without timing.
     pub hold: Option<Receiver<()>>,
+    /// What every line and the header are passed through: the user name, the home folder and the
+    /// computer's name never reach the file.
+    pub redaction: Redaction,
+    /// Creates the log file; it must fail with `AlreadyExists` for a name that is taken. Tests
+    /// swap it to make the system refuse.
+    pub create: fn(&Path) -> std::io::Result<File>,
+    /// Tests only: where the writer writes instead of the file.
+    pub sink: Option<Box<dyn Write + Send>>,
+}
+
+fn create_new(path: &Path) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { cap: MAX_BYTES, queue: QUEUE_LINES, hold: None }
+        Self { cap: MAX_BYTES, queue: QUEUE_LINES, hold: None, redaction: Redaction::from_env(), create: create_new, sink: None }
     }
 }
 
 /// What the queue carries.
 enum Msg {
     Line(String),
+    /// The last message: why the log ended. It travels in the queue, behind every line, so the
+    /// footer always has it.
+    End(String),
     /// Tests: the writer flushes and answers, so a test knows everything queued so far was seen.
     #[cfg(test)]
     Settle(SyncSender<()>),
@@ -196,6 +216,7 @@ pub struct Logger {
     join: Option<std::thread::JoinHandle<()>>,
     path: PathBuf,
     cap: u64,
+    redaction: Redaction,
 }
 
 /// The file name of a run started at `secs`, `n` times over in the same second.
@@ -208,20 +229,29 @@ impl Logger {
     /// the first thing in the file.
     pub fn start(dir: &Path, facts: Facts, options: Options) -> Result<Logger, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("the logs folder could not be made: {e}"))?;
-        let (file, path) = (0..1000)
-            .find_map(|n| {
-                let path = dir.join(file_name(facts.started, n));
-                std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok().map(|f| (f, path))
-            })
-            .ok_or_else(|| "a log file could not be created".to_owned())?;
+        let mut created = None;
+        for n in 0..1000 {
+            let path = dir.join(file_name(facts.started, n));
+            match (options.create)(&path) {
+                Ok(file) => {
+                    created = Some((file, path));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("the log file could not be created: {e}")),
+            }
+        }
+        let (file, path) = created.ok_or_else(|| "every log file name of this second is taken".to_owned())?;
+        let out: Box<dyn Write + Send> = options.sink.unwrap_or_else(|| Box::new(file));
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::sync_channel::<Msg>(options.queue.max(1));
-        let writer = Writer { out: BufWriter::new(file), shared: Arc::clone(&shared), cap: options.cap, stopped: false, noted: (0, 0, 0) };
+        let writer = Writer { out: BufWriter::new(out), shared: Arc::clone(&shared), cap: options.cap, stopped: false, noted: (0, 0, 0) };
+        let header = options.redaction.apply(&header_text(&facts));
         let join = std::thread::Builder::new()
             .name("transit-midi-log".into())
-            .spawn(move || writer.run(&rx, &facts, options.hold))
+            .spawn(move || writer.run(&rx, &header, options.hold))
             .map_err(|e| format!("the log writer could not start: {e}"))?;
-        Ok(Logger { tx: Some(tx), shared, join: Some(join), path, cap: options.cap })
+        Ok(Logger { tx: Some(tx), shared, join: Some(join), path, cap: options.cap, redaction: options.redaction })
     }
 
     /// The file this run writes.
@@ -234,10 +264,11 @@ impl Logger {
         self.cap
     }
 
-    /// Queues one line; a full queue counts it as lost. Never blocks.
+    /// Queues one line, with the user name, home folder and computer name replaced; a full queue
+    /// counts it as lost. Never blocks.
     pub fn line(&self, text: String) {
         let Some(tx) = &self.tx else { return };
-        match tx.try_send(Msg::Line(text)) {
+        match tx.try_send(Msg::Line(self.redaction.apply(&text))) {
             Ok(()) => {}
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                 self.shared.queue_lost.fetch_add(1, Ordering::Relaxed);
@@ -274,8 +305,9 @@ impl Logger {
 
     fn close(&mut self, reason: &str) {
         let Some(tx) = self.tx.take() else { return };
-        // The writer reads the reason once the queue disconnects: set it before the sender goes.
-        *self.shared.reason.lock().unwrap_or_else(PoisonError::into_inner) = reason.to_owned();
+        // The reason goes through the queue, behind every line: the writer ends on it, so it can
+        // never read the footer's reason before it is set. A writer that is gone ends the wait.
+        let _ = tx.send(Msg::End(reason.to_owned()));
         drop(tx);
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -302,7 +334,7 @@ impl Shared {
 }
 
 struct Writer {
-    out: BufWriter<File>,
+    out: BufWriter<Box<dyn Write + Send>>,
     shared: Arc<Shared>,
     cap: u64,
     /// Nothing more is written: the cap was reached or the disk refused.
@@ -312,18 +344,17 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(mut self, rx: &Receiver<Msg>, facts: &Facts, hold: Option<Receiver<()>>) {
-        let os = facts.os.clone().unwrap_or_else(|| Machine::probe().os);
-        let header = Redaction::from_env().apply(&header_text(facts, &os));
-        self.put(&header, true);
+    fn run(mut self, rx: &Receiver<Msg>, header: &str, hold: Option<Receiver<()>>) {
+        self.put(header, true);
         if let Some(hold) = hold {
             let _ = hold.recv();
         }
+        let mut reason = "transit closed the log".to_owned();
         loop {
             let msg = match rx.try_recv() {
                 Ok(msg) => msg,
                 Err(mpsc::TryRecvError::Empty) => {
-                    let _ = self.out.flush();
+                    self.flush();
                     match rx.recv() {
                         Ok(msg) => msg,
                         Err(_) => break,
@@ -333,22 +364,38 @@ impl Writer {
             };
             match msg {
                 Msg::Line(line) => self.event(&line),
+                Msg::End(why) => {
+                    reason = why;
+                    break;
+                }
                 #[cfg(test)]
                 Msg::Settle(ack) => {
-                    let _ = self.out.flush();
+                    self.flush();
                     let _ = ack.send(());
                 }
             }
         }
         self.losses();
-        let reason = self.shared.reason.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let s = self.shared.status();
         let footer = format!(
             "-- End of log ({reason}). Lines written: {}. Events lost: {} not queued, {} dropped by the input ring, {} by the output ring.",
             s.lines, s.lost.0, s.lost.1, s.lost.2
         );
         self.put(&footer, true);
-        let _ = self.out.flush();
+        self.flush();
+    }
+
+    /// Flushes; a refusal (a full disk) fails the log, so the window says so.
+    fn flush(&mut self) {
+        if let Err(e) = self.out.flush() {
+            self.fail(&e);
+        }
+    }
+
+    fn fail(&mut self, e: &std::io::Error) {
+        self.stopped = true;
+        let mut failed = self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.get_or_insert_with(|| format!("the log file could not be written: {e}"));
     }
 
     fn event(&mut self, line: &str) {
@@ -387,7 +434,7 @@ impl Writer {
             self.shared.capped.store(true, Ordering::Relaxed);
             let said = format!("-- Size limit of {} reached: logging stopped. Nothing after this line was written.", size_text(self.cap));
             self.put(&said, true);
-            let _ = self.out.flush();
+            self.flush();
             return false;
         }
         match self.out.write_all(text.as_bytes()).and_then(|()| self.out.write_all(b"\n")) {
@@ -396,11 +443,87 @@ impl Writer {
                 true
             }
             Err(e) => {
-                self.stopped = true;
-                *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("the log file could not be written: {e}"));
+                self.fail(&e);
                 false
             }
         }
+    }
+}
+
+/// The system's name and version for the header. It is read once, on a thread nobody waits for:
+/// until it has answered [`OsName::get`] says so and the header carries that, so no log ever
+/// starts, stops or closes waiting on it. (On Linux and macOS the read is of a file; on Windows
+/// it asks `cmd /C ver`, which is why it must not be on the writer's or the UI's path.)
+#[derive(Clone, Debug, Default)]
+pub struct OsName(Arc<std::sync::OnceLock<String>>, Arc<Mutex<Option<std::thread::JoinHandle<()>>>>);
+
+impl OsName {
+    /// Starts reading with `probe` on its own thread.
+    pub fn start(probe: fn() -> String) -> OsName {
+        let cell = Arc::new(std::sync::OnceLock::new());
+        let theirs = Arc::clone(&cell);
+        let spawned = std::thread::Builder::new().name("transit-os-name".into()).spawn(move || {
+            let _ = theirs.set(probe());
+        });
+        let handle = match spawned {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                let _ = cell.set(format!("{} (version unknown)", std::env::consts::OS));
+                None
+            }
+        };
+        OsName(cell, Arc::new(Mutex::new(handle)))
+    }
+
+    /// Tests: returns once the read has answered.
+    #[cfg(test)]
+    pub fn wait(&self) {
+        let handle = self.1.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    /// The name, or what is known until the read answers.
+    pub fn get(&self) -> String {
+        self.0.get().cloned().unwrap_or_else(|| format!("{} (version still being read)", std::env::consts::OS))
+    }
+
+    /// Whether the read has answered.
+    pub fn is_ready(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+
+/// `PRETTY_NAME` of an os-release file.
+pub fn os_release_name(text: &str) -> Option<String> {
+    text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim().trim_matches('"').to_owned()).filter(|v| !v.is_empty())
+}
+
+/// `macOS <version>` from SystemVersion.plist.
+pub fn plist_os_name(text: &str) -> Option<String> {
+    let after = text.split_once("<key>ProductVersion</key>")?.1;
+    let version = after.split_once("<string>")?.1.split_once("</string>")?.0.trim();
+    (!version.is_empty()).then(|| format!("macOS {version}"))
+}
+
+/// The operating system's name. Read from a file on Linux and macOS; on Windows from
+/// `cmd /C ver`, so only [`OsName::start`]'s thread calls it.
+pub fn os_name_now() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/etc/os-release").ok().and_then(|t| os_release_name(&t)).unwrap_or_else(|| "Linux".into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist")
+            .ok()
+            .and_then(|t| plist_os_name(&t))
+            .unwrap_or_else(|| "macOS".into())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        crate::diagnostics::Machine::probe().os
     }
 }
 
@@ -414,7 +537,7 @@ pub struct Ended {
     pub notice: Option<String>,
 }
 
-/// Where the Log to File toggle was last drawn.
+/// Where the Log to File toggle was last drawn, for the tests.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ToggleLayout {
     pub label: String,
@@ -481,8 +604,14 @@ impl crate::StudioApp {
         #[allow(unused_mut)]
         let mut options = Options::default();
         #[cfg(test)]
-        if let Some(cap) = self.midi_monitor.log_cap {
-            options.cap = cap;
+        {
+            if let Some(cap) = self.midi_monitor.log_cap {
+                options.cap = cap;
+            }
+            if let Some(redaction) = self.midi_monitor.log_redaction.clone() {
+                options.redaction = redaction;
+            }
+            options.sink = self.midi_monitor.log_sink.take();
         }
         match Logger::start(&dir, facts, options) {
             Ok(log) => {
@@ -506,6 +635,10 @@ impl crate::StudioApp {
         let status = log.finish(reason);
         let notice =
             if status.capped { Some(format!("Logging stopped: the file reached its {} size limit.", size_text(cap))) } else { status.failed.clone() };
+        if let Some(text) = &notice {
+            // Nothing fails silently: the status line says it too, with the system's reason.
+            self.status.set(text.clone());
+        }
         self.midi_monitor.log_last = Some(Ended { path, status, notice });
         self.midi_monitor.old_logs_stale = true;
     }
@@ -524,9 +657,11 @@ impl crate::StudioApp {
     /// else the logs folder (made when it is absent). `None` only without a settings folder.
     pub(crate) fn monitor_log_target(&self) -> Option<PathBuf> {
         let s = &self.midi_monitor;
+        // A file that was deleted while it was written is not a place to show: its folder is.
         s.log
             .as_ref()
             .map(|l| l.path().to_path_buf())
+            .filter(|p| p.is_file())
             .or_else(|| s.log_last.as_ref().map(|e| e.path.clone()).filter(|p| p.is_file()))
             .or_else(|| self.monitor_log_dir())
     }
@@ -534,21 +669,37 @@ impl crate::StudioApp {
     /// "Show in folder": the file in the system's file manager. Tests record the request.
     pub(crate) fn reveal_monitor_log(&mut self) {
         let Some(target) = self.monitor_log_target() else { return };
-        if !target.exists() {
-            // Before the first log the folder does not exist yet: the button still opens it.
+        if !target.exists() && self.monitor_log_dir().as_deref() == Some(target.as_path()) {
+            // Before the first log the folder does not exist yet: the button still opens it. Only
+            // that folder is ever made here, never a path that was a file.
             let _ = std::fs::create_dir_all(&target);
         }
         self.midi_monitor.revealed = Some(target.clone());
+        let (program, args) = reveal_command(std::env::consts::OS, &target);
+        #[cfg(test)]
+        let spawned: std::io::Result<()> = match self.midi_monitor.reveal_error.clone() {
+            Some(why) => Err(std::io::Error::other(why)),
+            None => Ok(()),
+        };
         #[cfg(not(test))]
-        {
-            let (program, args) = reveal_command(std::env::consts::OS, &target);
-            if let Err(e) = std::process::Command::new(program).args(args).spawn() {
+        let spawned = std::process::Command::new(program).args(&args).spawn().map(|mut child| {
+            // Reaped on its own thread: no zombie until transit exits.
+            let _ = std::thread::Builder::new().name("transit-reveal".into()).spawn(move || {
+                let _ = child.wait();
+            });
+        });
+        #[cfg(test)]
+        let _ = (program, args);
+        self.midi_monitor.log_note = match spawned {
+            Ok(()) => None,
+            Err(e) => {
                 log::warn!("MIDI Monitor log: the file manager could not be opened: {e}");
+                Some((format!("The file manager could not be opened: {e}."), Some(crate::chrome::Severity::Warning)))
             }
-        }
+        };
     }
 
-    /// The header's facts, read now (the UI thread; the OS name is asked on the writer thread).
+    /// The header's facts, read now on the UI thread; the OS name was read earlier ([`OsName`]).
     pub(crate) fn monitor_log_facts(&self) -> Facts {
         use transit_model::midi_sync::{OutputSync, SyncMode};
         let world = self.sync_world();
@@ -583,7 +734,7 @@ impl crate::StudioApp {
             Some(p) => {
                 let buffer = p.device_buffer.map_or("driver default buffer".to_owned(), |b| format!("{b}-sample buffer"));
                 let silent = if p.silent { " (silent device)" } else { "" };
-                format!("{} Hz, {buffer}{silent}; session {} Hz", p.device_rate, rate.hz())
+                format!("{} via {}: {} Hz, {buffer}{silent}; session {} Hz", p.device_name, crate::telemetry::host_name(p), p.device_rate, rate.hz())
             }
             None => format!("no audio device is open in this run; session {} Hz", rate.hz()),
         };
@@ -612,9 +763,10 @@ impl crate::StudioApp {
             version: if self.about.app_version.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { self.about.app_version.clone() },
             build: self.about.build.clone(),
             #[cfg(test)]
-            os: Some("Test OS 1.0".into()),
+            os: "Test OS 1.0".into(),
             #[cfg(not(test))]
-            os: None,
+            os: self.midi_monitor.os_name.as_ref().map_or_else(|| format!("{} (version still being read)", std::env::consts::OS), OsName::get),
+            middle_c: format!("{:?}", self.ui.middle_c),
             midi_backend: world.backend.unwrap_or_default(),
             ports,
             audio,

@@ -6,7 +6,8 @@ pub(super) fn facts() -> Facts {
     Facts {
         version: "9.8.7".into(),
         build: "abc1234 2026-12-12".into(),
-        os: Some("Test OS 1.2".into()),
+        os: "Test OS 1.2".into(),
+        middle_c: "C3".into(),
         midi_backend: "test-backend".into(),
         ports: vec![
             PortFact { name: "Test Keys".into(), input: true, sync: "Transport".into(), delay_ms: 12.5 },
@@ -76,7 +77,7 @@ fn the_header_lists_what_a_troubleshooter_asks_for_and_nothing_that_names_the_pe
         "Out \u{b7} Test Synth \u{b7} sync: Clock, Transport \u{b7} delay -3 ms",
         "Started: 2023-11-14 22:13:20 UTC",
         "Size limit: 64.0 MB",
-        "Clock pulses are always listed here",
+        "Clock pulses included",
     ] {
         assert!(text.contains(wanted), "the header says {wanted:?}: {text}");
     }
@@ -131,7 +132,7 @@ fn each_run_makes_a_new_file_and_never_appends() {
 #[test]
 fn the_size_cap_stops_logging_and_the_file_says_so() {
     let dir = TestDir::created("midi-log-cap");
-    let header = header_text(&facts(), "Test OS 1.2").len() as u64;
+    let header = header_text(&facts()).len() as u64;
     let line = "line 0123456789012345678901234567890123456789".to_owned(); // 46 bytes with the newline
     let cap = header + 5 * 46 + 10;
     let log = Logger::start(&dir, facts(), Options { cap, ..Options::default() }).unwrap();
@@ -501,22 +502,4 @@ fn the_toggle_is_off_where_there_is_no_settings_folder_and_a_click_does_nothing(
     click(&mut app, centre(toggle.rect));
     frames(&ctx, &mut app, 2.0);
     assert!(app.midi_monitor.log.is_none() && app.midi_monitor.log_last.is_none());
-}
-
-/// The writer reads the reason when the queue disconnects, so the reason must be set before the
-/// sender goes: a race the first version had (the footer then read `End of log ()`). The window
-/// of the race is a few microseconds, so the test runs many logs; with the order wrong it fails on
-/// some of them.
-#[test]
-fn the_footer_always_names_why_the_log_ended() {
-    let dir = TestDir::created("midi-log-reason");
-    for i in 0..150 {
-        let log = Logger::start(&dir, facts(), Options::default()).unwrap();
-        // Let the writer reach its wait for the next line, where the race is.
-        log.settle();
-        let path = log.path().to_path_buf();
-        log.finish("the reason");
-        let text = read(&path);
-        assert!(text.contains("-- End of log (the reason)."), "run {i}: {}", text.lines().last().unwrap_or_default());
-    }
 }
