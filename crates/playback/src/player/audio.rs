@@ -499,6 +499,12 @@ impl Audio {
         self.capture = Some(capture);
     }
 
+    /// Main only, after callback quiescence: the live controller table, for the replacement of a
+    /// Player being dropped across an audio device reopen (ADR 0069 section 4.3, S1).
+    pub(super) fn take_live_controllers(&mut self) -> Option<crate::live_controllers::LiveControllers> {
+        self.capture.take().map(crate::midi_capture::Sink::into_table)
+    }
+
     /// Main only, after callback quiescence. Retained panic payloads are dropped
     /// here; plugin and session owners travel back through RuntimeControl::retire.
     pub(super) fn into_ports(self) -> AudioPorts<Command, ActionResult> {
@@ -657,6 +663,8 @@ impl Audio {
         // the live controller table goes into it once (ADR 0069 section 4.3, S1).
         let capturing = self.transport.count_in.is_some() || (self.transport.recording && self.transport.playing);
         if let Some(capture) = &mut self.capture {
+            // A table carried across a device reopen is in place before any message is observed.
+            capture.take_seed();
             capture.follow_capture(capturing);
         }
         let Some(midi) = &mut self.midi else { return };

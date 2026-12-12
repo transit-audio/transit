@@ -165,6 +165,7 @@ impl Player {
             external_off: RefCell::new(Vec::new()),
             record_start: RefCell::new(None),
             capture: RefCell::new(None),
+            carried_table: RefCell::new(None),
             midi_pass: RefCell::new(None),
             state: None,
             #[cfg(feature = "test-hooks")]

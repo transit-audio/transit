@@ -26,6 +26,10 @@ pub type PlayerNotice = Notice<Command, ActionResult>;
 /// opens the machine's real devices.
 const TEST_PLAYER_INPUT: &str = "this test Player has no audio input device";
 /// A prepared MIDI recording pass.
+/// The live controller table of a Player being dropped, on its way to the replacement that carries
+/// its MIDI inputs (ADR 0069 section 4.3, S1; #760). Control thread only.
+pub(super) type CarriedTable = Arc<std::sync::Mutex<Option<Box<crate::live_controllers::LiveControllers>>>>;
+
 struct MidiPass {
     reader: record::start::Reader,
     tracks: Vec<TrackId>,
@@ -93,6 +97,9 @@ pub struct Player {
     record_start: RefCell<Option<record::start::Control>>,
     /// MIDI recording capture (control side) and the pass it is collecting.
     capture: RefCell<Option<crate::midi_capture::Capture>>,
+    /// Where this Player's live controller table goes when it is dropped, set when its MIDI inputs
+    /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
+    carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
     state: Option<Anchor<Audio>>,
     #[cfg(feature = "test-hooks")]
@@ -544,7 +551,13 @@ impl Drop for Player {
         // Retained endpoints can only produce silence. Their eventual teardown
         // may free the empty handoff allocation, outside timed rendering; it
         // cannot destroy Audio, plug-ins or retained panic payloads.
-        let audio = self.state.take().map(Anchor::take);
+        let mut audio = self.state.take().map(Anchor::take);
+        // The live controller table goes with the MIDI inputs a replacement carries (#760).
+        if let (Some(slot), Some(audio)) = (self.carried_table.get_mut().take(), audio.as_mut())
+            && let (Some(table), Ok(mut held)) = (audio.take_live_controllers(), slot.lock())
+        {
+            *held = Some(Box::new(table));
+        }
         if let (Some(owner), Some(audio)) = (self.owner.get_mut().take(), audio) {
             owner.retire(audio.into_ports());
         }

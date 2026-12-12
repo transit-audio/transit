@@ -9,7 +9,7 @@
 //! refuses is kept and sent again before any port is opened.
 //!
 //! From the handover on, the worker matches, learns and captures nothing. The replacement
-//! ([`Native::adopt`]) gives the carried side its own action lane, output thread and monitor, sent
+//! ([`Native::adopt_carried`]) gives the carried side its own action lane, output thread and monitor, sent
 //! to the worker at its first service ([`Native::bind`]); a full worker queue keeps what was not
 //! taken for the next service, and no route of the new runtime is made before all of it went
 //! through. Then the boundary is drawn, once, for everything that arrived while no runtime was open:
@@ -132,15 +132,22 @@ impl Native {
         self.playback = None;
     }
 
+    /// Tests: [`Native::adopt_carried`]'s Native alone.
+    #[cfg(test)]
+    pub(in crate::player) fn adopt(fresh: Native, carried: Native) -> Native {
+        Self::adopt_carried(fresh, carried).0
+    }
+
     /// The Native the replacement Player installs: `carried` on `fresh`'s runtime, or `fresh` when
     /// nothing can be carried (the carried device thread or worker ended, or the replacement runs
     /// no MIDI: not enabled, as for the silent diagnostic device, or already serviced). Dropping
-    /// `carried` closes its inputs, as every reopen did before.
-    pub(in crate::player) fn adopt(mut fresh: Native, mut carried: Native) -> Native {
+    /// `carried` closes its inputs, as every reopen did before. The flag says whether `carried`
+    /// was kept (its inputs, with their identities).
+    pub(in crate::player) fn adopt_carried(mut fresh: Native, mut carried: Native) -> (Native, bool) {
         let alive = carried.io.as_ref().is_some_and(|io| !io.finished.load(Ordering::Acquire)) && !carried.worker.finished();
         let fresh_bind = fresh.unbound.as_ref().is_some_and(|bind| bind.handover.is_none() && bind.queue.len() == 3);
         if fresh.io.is_none() || !fresh_bind || !alive {
-            return fresh;
+            return (fresh, false);
         }
         let (idle, _, _) = midi_out::Out::new();
         carried.out = std::mem::replace(&mut fresh.out, idle);
@@ -152,6 +159,11 @@ impl Native {
         carried.status.error = None;
         let kept = carried.inputs.len();
         log::info!("MIDI: {kept} open inputs kept across the audio device reopen");
-        carried
+        (carried, true)
+    }
+
+    /// The identities of the inputs attached to the ingress worker (their streams).
+    pub(in crate::player) fn attached_streams(&self) -> Vec<u64> {
+        self.inputs.iter().filter_map(|input| input.attached.as_ref().map(|(id, _)| *id)).collect()
     }
 }
