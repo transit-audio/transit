@@ -224,6 +224,10 @@ pub(super) struct Audio {
     /// The pending block's live input was read with the #709 term in force: only then does the
     /// probe's click go through the output converter's reader (elsewhere it is the click as before).
     probe_aligned: bool,
+    /// Converter restarts so far (tests read it: a re-anchor whose lead the timeline cannot
+    /// represent restarts the converter, [`Transport::re_anchor`]).
+    #[cfg(test)]
+    restarts: u64,
     /// The External Instrument Measure (control arms it; this thread sends its notes through
     /// the MIDI output ring and records the return).
     ext_probe: Option<Arc<crate::external_probe::ExtProbe>>,
@@ -358,6 +362,8 @@ impl Audio {
                 probe: None,
                 probe_block: None,
                 probe_aligned: false,
+                #[cfg(test)]
+                restarts: 0,
                 ext_probe: None,
                 render_tap: None,
                 preview: None,
@@ -553,6 +559,10 @@ impl Audio {
     /// converter on instead and lead in to the frame presenting their start (#725), unless the
     /// timeline cannot represent that lead.
     fn restart_converter(&mut self) {
+        #[cfg(test)]
+        {
+            self.restarts += 1;
+        }
         self.pending = 0;
         self.read.reset();
         self.history.reset();

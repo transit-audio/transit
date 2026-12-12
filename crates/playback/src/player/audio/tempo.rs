@@ -193,10 +193,16 @@ impl Transport {
         self.timeline.re_anchor(epoch, target, looped.map(|r| (r.start, r.end)), engaged)?;
         // At a converted rate the timeline leads in to the frame presenting the first block
         // rendered under the new plan, the shown position held there meanwhile (rule 1.4, as a
-        // start's, #725). A lead the timeline cannot represent presents it on the next frame.
+        // start's, #725). A lead the timeline cannot represent (a target within it of the earliest
+        // representable position) restarts the converter instead, as a start's does, so the first
+        // block rendered under the new plan is presented on the next frame, where the record names
+        // the change; running on, it would be presented the lead later than the record says.
         self.hold = None;
-        if ahead > 0 && self.timeline.lead_in(ahead).is_ok() {
-            self.hold = self.timeline.next_output().checked_add(ahead).map(|until| Hold { until, sample: target });
+        if ahead > 0 {
+            match self.timeline.lead_in(ahead) {
+                Ok(()) => self.hold = self.timeline.next_output().checked_add(ahead).map(|until| Hold { until, sample: target }),
+                Err(_) => self.discard_pending = true,
+            }
         }
         self.epoch = epoch;
         self.render_position = target;

@@ -518,3 +518,41 @@ fn a_tempo_edit_while_stopped_re_anchors_the_parked_position() {
     assert_eq!(rig.audio.transport.render_position, 192_000);
     assert!(rig.records[records..].is_empty(), "nothing published: {:?}", &rig.records[records..]);
 }
+
+/// ADR 0066 rule 1.4, the lead the timeline cannot represent (D13 (l)): at a 44.1 kHz device under
+/// a 48 kHz session the converter's lead is a few output frames, and the timeline leads in by it
+/// (`Timeline::lead_in`). It cannot when the re-anchored position lies within that lead of the
+/// earliest representable position, -2^40 samples (`transit_time::MAX_POSITION`, about 265 days
+/// before bar 1 at 48 kHz): only then. The record names the change on the next frame there (no
+/// hold); the converter must then restart, as a start's does, or the first block rendered under the
+/// new plan is presented the lead later than the record says. Pinned: the same play and edit
+/// (120 to 60 BPM, which doubles the render position) once near song zero and once ending two
+/// samples after -2^40: the record's frame differs by exactly the lead (printed), and only the
+/// edge case restarts the converter. Base failure: the edge case does not restart it (the error is
+/// the lead). Control: the fallback without the restart.
+#[test]
+fn a_re_anchor_whose_lead_the_timeline_cannot_represent_restarts_the_converter() {
+    let run = |from: Samples| {
+        let mut rig = Rig::new(session(120.0), 44_100);
+        rig.play(from, None);
+        for _ in 0..8 {
+            rig.fill(128);
+        }
+        let r = rig.audio.transport.render_position;
+        let restarts = rig.audio.restarts;
+        rig.tempo(map(60.0), None);
+        rig.fill(128);
+        let record = *rig.records.iter().find(|e| e.kind == AppliedKind::Tempo).expect("a Tempo record");
+        (r - from, record, rig.audio.restarts - restarts)
+    };
+    let (delta, near_zero, restarts) = run(96_000);
+    assert_eq!(restarts, 0, "a representable lead: the converter runs on");
+    // Two samples after the earliest position once doubled.
+    let from = (-transit_time::MAX_POSITION + 2) / 2 - delta;
+    let (_, edge, restarts) = run(from);
+    assert_eq!(edge.position.sample, -transit_time::MAX_POSITION + 2, "the edge case's target");
+    let lead = near_zero.output_frame - edge.output_frame;
+    eprintln!("the converter's lead at 44.1 kHz under 48 kHz: {lead} output frames");
+    assert!(lead > 0, "the edge case's record names the next frame, the lead earlier");
+    assert_eq!(restarts, 1, "the edge case restarts the converter, so its new block is presented there");
+}
