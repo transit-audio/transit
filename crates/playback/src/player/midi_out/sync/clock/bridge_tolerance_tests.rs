@@ -52,3 +52,37 @@ fn a_bridge_clocks_lateness_tolerance_is_its_crossings_local_period_whatever_its
         assert_eq!(first_bridge_clock_late(s, 21_000_000), 1, "spacing {:.1} ms: 21 ms late faults", s / 1e6);
     }
 }
+
+/// Faults after an ordinary clock of the same running clock (crossing 12, local period [`P`]) is
+/// sent `late` ns after its deadline.
+fn ordinary_clock_late(late: u64) -> u64 {
+    let mut rig = Rig::new(PortConfig { clock: true, ..song() });
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    let _ = rig.run_all(H0, at(59_500));
+    let due = rig.sender.next_deadline().unwrap();
+    assert_eq!(due, at(60_000), "crossing 12 is next");
+    rig.sender.dispatch(due + late, &mut |_| Outcome::Sent);
+    rig.sender.counts(0).faults
+}
+
+/// The ruling's third test: a sweep of lateness from on time to 30 ms in 0.25 ms steps, through
+/// both sides of the period (20.833 ms), on a bridge clock spaced 30 ms (P < s), 5 ms (P > 2s) and
+/// one period, against an ordinary clock of the same run at the same lateness: the bridge clock
+/// faults exactly when the ordinary one does, no fault the ordinary clock would not raise and no
+/// acceptance it would not grant. Base failure (the spacing tolerance): the 30 ms bridge accepts
+/// 21 to 29.75 ms, the 5 ms bridge faults from 10 ms. Control: as above.
+#[test]
+fn a_late_worker_sweep_faults_a_bridge_clock_exactly_where_it_faults_an_ordinary_clock() {
+    for late in (0..=120u64).map(|i| i * 250_000) {
+        let ordinary = ordinary_clock_late(late);
+        for s in [30_000_000.0, 5_000_000.0, P] {
+            assert_eq!(
+                first_bridge_clock_late(s, late),
+                ordinary,
+                "{:.2} ms late, a bridge spaced {:.2} ms against an ordinary clock",
+                late as f64 / 1e6,
+                s / 1e6
+            );
+        }
+    }
+}
