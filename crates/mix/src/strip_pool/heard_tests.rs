@@ -54,7 +54,8 @@ fn path(rig: &PlanRig) -> u32 {
 
 /// Puts `rig` on the pool path: no worker, every strip with a cost history, a far deadline (a 60 s
 /// stall guard: a strip is refused inline only if the callback stalled that long), the thread
-/// marked as the audio thread and the serial switch off. `done` undoes the global parts.
+/// marked as the audio thread and the serial switch off. `done` undoes the mark; the caller's
+/// `switches()` guard puts the switch back.
 fn on_the_pool(rig: &mut PlanRig) {
     rig.eng.start_render_workers_with(64, 0);
     rig.eng.seed_strip_costs(Duration::from_nanos(1));
@@ -63,9 +64,9 @@ fn on_the_pool(rig: &mut PlanRig) {
     mark_audio_thread();
 }
 
+/// Undoes the thread mark; the test's `switches()` guard puts the serial switch back.
 fn done() {
     unmark_audio_thread();
-    MixEngine::force_serial(true);
 }
 
 /// Renders until a block reports no change (at most 16).
@@ -91,9 +92,15 @@ fn session() -> Session {
 /// latent insert) is blocked while its figure changes; it keeps the last noted figure and misses
 /// those blocks; when it is no longer blocked, the block is a change, with a gap (its line kept its
 /// samples). Negative control: `DelayLine::write` without its sub-block compare (no gap, and the
-/// change then comes only from the term).
+/// change then comes only from the term). Run on both pool paths, each set here and asserted: the
+/// plain worker path (tail graph off) and the tail graph.
 #[test]
 fn an_aux_whose_preparation_is_blocked_returns_inside_an_interval() {
+    aux_blocked(false, PATH_WORKERS);
+    aux_blocked(true, PATH_TAIL);
+}
+
+fn aux_blocked(tail: bool, expected: u32) {
     let _switch = crate::strip_pool::switches();
     let mut rig = PlanRig::new(BLOCK);
     let mut s = session();
@@ -114,6 +121,8 @@ fn an_aux_whose_preparation_is_blocked_returns_inside_an_interval() {
     rig.publish(&s);
     let at = rig.eng.strip_index(aux).unwrap();
     on_the_pool(&mut rig);
+    MixEngine::force_graph(true);
+    MixEngine::force_tail(tail);
     let mut pos = 0;
     settle(&mut rig, &mut pos);
     let taken = path(&rig);
@@ -127,7 +136,7 @@ fn an_aux_whose_preparation_is_blocked_returns_inside_an_interval() {
     let back = block(&mut rig, &mut pos);
     settle(&mut rig, &mut pos);
     done();
-    assert!([PATH_WORKERS, PATH_TAIL].contains(&taken), "a pool path ({taken})");
+    assert_eq!(taken, expected, "the pool path set (tail graph {tail})");
     assert!(blocked.iter().skip(2).all(|c| !c), "steady while the aux is blocked: {blocked:?}");
     assert!(back.changed, "the aux's return is a change");
     assert!(back.gap, "its line kept samples through the gap: {back:?}");
@@ -213,6 +222,7 @@ fn a_keyed_strip_held_on_a_stalled_worker_returns_inside_an_interval() {
     // keyed plan would then render serially on this thread), and the test assumed the default.
     MixEngine::force_serial(false);
     MixEngine::force_graph(true);
+    MixEngine::force_tail(false);
     mark_audio_thread();
     let mut pos = 0;
     settle(&mut rig, &mut pos);
@@ -263,7 +273,7 @@ fn a_keyed_strip_held_on_a_stalled_worker_returns_inside_an_interval() {
     rig.eng.clock_deadline();
     done();
     drop(rig.eng.into_retired());
-    assert!([PATH_GRAPH, PATH_TAIL].contains(&taken), "the task graph ({taken})");
+    assert_eq!(taken, PATH_GRAPH, "the task graph, tail graph off");
     assert!(held, "the keyed strip was held on its worker");
     let back = back.expect("the keyed strip's return is a change");
     assert!(back.gap, "its key line kept samples through the gap: {back:?}");
