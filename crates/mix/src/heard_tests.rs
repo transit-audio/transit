@@ -1,0 +1,322 @@
+//! ADR 0072 installment H1, the mix side: each block reports whether any delay element changed
+//! (definition 4 (a) to (e)) and its bound `S`. The Player's interval, ring and records are in
+//! `transit-playback` (`heard`); these tests pin what the mix reports for each case the record
+//! names, through a plan rig (serial render, fakes only).
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::sched_seam::Mute;
+use crate::tests::{PlanRig, add_dc_track};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use transit_model::{Insert, SendSlot};
+
+const BLOCK: usize = 256;
+
+/// A pass-through insert whose reported latency the test sets between blocks.
+struct Latent(Arc<AtomicUsize>);
+
+impl Plugin for Latent {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        &transit_dsp::plugins::texture::TEXTURE_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+    fn latency(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+fn figure(n: usize) -> Arc<AtomicUsize> {
+    Arc::new(AtomicUsize::new(n))
+}
+
+/// A session with delay compensation on and no click.
+fn session() -> Session {
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    s.edit.click = false;
+    s
+}
+
+/// A dc track with a latent insert in each of `slots` (the fakes are given to `rig`).
+fn latent_track(s: &mut Session, rig: &mut PlanRig, slots: &[&Arc<AtomicUsize>]) -> TrackId {
+    let t = add_dc_track(s, 0.25, 48_000);
+    for (i, f) in slots.iter().enumerate() {
+        s.track_mut(t).unwrap().mixer.inserts[i] = Some(Insert::new("gain"));
+        rig.fakes.push((t, i, Box::new(Latent(Arc::clone(f)))));
+    }
+    t
+}
+
+/// Renders one block at `*pos` and advances it: the block's report.
+fn block(rig: &mut PlanRig, pos: &mut i64) -> HeardBlock {
+    rig.render(*pos);
+    *pos += BLOCK as i64;
+    rig.eng.heard_block()
+}
+
+/// Renders until a block reports no change (at most 16 blocks): the delay elements are steady.
+fn settle(rig: &mut PlanRig, pos: &mut i64) {
+    for _ in 0..16 {
+        if !block(rig, pos).changed {
+            return;
+        }
+    }
+    panic!("the mix never reported a steady block");
+}
+
+/// `a_series_swap_of_latencies_opens_an_interval`, the mix's part: two inserts in series change
+/// `(D, 0)` to `(0, D)` in one block. `A`, the strip's total and every edge target are unchanged;
+/// the block is a change by the strip latency terms (definition 4 (c)), and the next is not.
+/// Negative control: `Term::see` not marking a changed figure (comparing totals and edge targets
+/// only) reports the swap block unchanged.
+#[test]
+fn a_series_swap_of_latencies_opens_an_interval() {
+    const D: usize = 300;
+    let mut rig = PlanRig::new(BLOCK);
+    let (a, b) = (figure(D), figure(0));
+    let mut s = session();
+    latent_track(&mut s, &mut rig, &[&a, &b]);
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    let before = rig.eng.heard_block();
+    assert_eq!((before.latency, rig.eng.latency), (D, D));
+    a.store(0, Ordering::Relaxed);
+    b.store(D, Ordering::Relaxed);
+    let swap = block(&mut rig, &mut pos);
+    assert_eq!(swap.latency, D, "the total is unchanged");
+    assert!(swap.changed, "the swap of two terms is a change");
+    assert!(swap.s >= 2 * D, "S counts each term at the larger of its two figures: {}", swap.s);
+    assert!(!block(&mut rig, &mut pos).changed, "and the table is steady after it");
+}
+
+/// `a_latency_change_with_the_total_unchanged_opens_an_interval`, the mix's part: a track insert
+/// on a path that is not the slowest rises by Δ while `A` stays; that block is a change (its term,
+/// and its edge's target, definition 4 (a) and (c)). A rise beyond the edge's line capacity makes
+/// every block it clamps in a change until a plan grows the line. Negative control: ignoring the
+/// strips' gather in `EngineHeard::end_sub` (comparing `A` only) reports the rise unchanged.
+#[test]
+fn a_latency_change_with_the_total_unchanged_opens_an_interval() {
+    const SLOW: usize = 2_000;
+    let mut rig = PlanRig::new(BLOCK);
+    let (slow, fast) = (figure(SLOW), figure(100));
+    let mut s = session();
+    latent_track(&mut s, &mut rig, &[&slow]);
+    latent_track(&mut s, &mut rig, &[&fast]);
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    fast.store(600, Ordering::Relaxed);
+    let rise = block(&mut rig, &mut pos);
+    assert_eq!(rise.latency, SLOW, "A is unchanged");
+    assert!(rise.changed, "a term and an edge target moved");
+    settle(&mut rig, &mut pos);
+    // The slow path's line holds what its plan provisioned: a figure far beyond it clamps.
+    slow.store(SLOW, Ordering::Relaxed);
+    fast.store(SLOW + 300_000, Ordering::Relaxed);
+    for _ in 0..4 {
+        let clamped = block(&mut rig, &mut pos);
+        assert!(clamped.changed, "every clamped block is a change");
+    }
+    assert!(rig.eng.status().capacity_exceeded > 0, "the clamp is reported for the next plan");
+}
+
+/// `reordering_two_equal_delays_opens_an_interval`, the mix's part: two inserts of equal latency D
+/// swapped while playing. Every latency, edge delay and `A` = 2D is unchanged, and the instances
+/// move with their slots (their last figures with them); the structural plan's first sub-block is
+/// a change by definition 4 (e), and only that one. Negative control: `adopt_plan` not marking
+/// the structural plan reports the adoption block unchanged.
+#[test]
+fn reordering_two_equal_delays_opens_an_interval() {
+    const D: usize = 400;
+    let mut rig = PlanRig::new(BLOCK);
+    let (a, b) = (figure(D), figure(D));
+    let mut s = session();
+    let t = latent_track(&mut s, &mut rig, &[&a, &b]);
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    s.track_mut(t).unwrap().mixer.inserts.swap(0, 1);
+    rig.publish(&s);
+    let first = block(&mut rig, &mut pos);
+    assert_eq!(first.latency, 2 * D);
+    assert!(first.changed, "the structural plan's first sub-block is a change");
+    assert!(!block(&mut rig, &mut pos).changed, "only its first");
+}
+
+/// `rerouting_a_track_between_busses_is_structural` (H1-D): a track's output and a send moved from
+/// one bus to another of equal latency; the plans' structures differ and the plan is structural.
+/// Negative control: `describe` without the strips' destinations issues a Session-only plan.
+#[test]
+fn rerouting_a_track_between_busses_is_structural() {
+    let mut s = session();
+    let (b1, b2) = (s.add_bus("One", ChannelFormat::Stereo), s.add_bus("Two", ChannelFormat::Stereo));
+    for b in [b1, b2] {
+        let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        s.track_mut(aux).unwrap().mixer.input = Route::Bus(b);
+    }
+    let t = add_dc_track(&mut s, 0.25, 48_000);
+    {
+        let tr = s.track_mut(t).unwrap();
+        tr.mixer.output = Route::Bus(b1);
+        tr.mixer.sends[0] = Some(SendSlot { level_db: 0.0, ..SendSlot::new(Route::Bus(b1)) });
+    }
+    let mut rig = PlanRig::new(BLOCK);
+    rig.publish(&s);
+    for (what, output, send) in [("the output", b2, b1), ("a send", b2, b2)] {
+        let tr = s.track_mut(t).unwrap();
+        tr.mixer.output = Route::Bus(output);
+        tr.mixer.sends[0].as_mut().unwrap().target = Route::Bus(send);
+        rig.issued += 1;
+        let mut make = |spec: &InstanceSpec, _: SlotGen| create_instance(&spec.id, spec.state.as_deref(), 48_000.0, BLOCK, spec.ch);
+        let mut env = rig.comp.compile(Arc::new(s.clone()), rig.comp.active(), PlanGeneration::from_raw(rig.issued), &mut make).unwrap();
+        assert!(env.plan().is_structural(), "{what} moved to another bus: a structural plan");
+        assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
+        rig.comp.reclaim(env);
+    }
+}
+
+/// `a_plan_that_moves_a_delay_opens_an_interval`, the mix's part: each plan or switch that moves a
+/// delay element while playing makes the next block a change, and a Session-only plan from a fader
+/// move, a mute, a solo or a parameter move does not. Negative control: comparing `A` alone
+/// (`EngineHeard::end_sub` ignoring the strips and the structural flag) misses the moved route,
+/// whose `A` is unchanged.
+#[test]
+fn a_plan_that_moves_a_delay_opens_an_interval() {
+    const D: usize = 500;
+    let mut rig = PlanRig::new(BLOCK);
+    let latent = figure(D);
+    let mut s = session();
+    let slow = latent_track(&mut s, &mut rig, &[&latent]);
+    let bus = s.add_bus("Bus", ChannelFormat::Stereo);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let dry = add_dc_track(&mut s, 0.25, 48_000);
+    s.track_mut(dry).unwrap().mixer.sends[0] = Some(SendSlot { level_db: -6.0, ..SendSlot::new(Route::Bus(bus)) });
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+
+    // Session-only plans open nothing.
+    let quiet: [(&str, fn(&mut Session, TrackId)); 4] = [
+        ("a fader move", |s, t| s.track_mut(t).unwrap().mixer.volume_db = -3.0),
+        ("a mute", |s, t| s.track_mut(t).unwrap().mixer.mute = true),
+        ("a solo", |s, t| s.track_mut(t).unwrap().mixer.solo = true),
+        ("a parameter move", |s, t| {
+            s.track_mut(t).unwrap().mixer.inserts[0].as_mut().unwrap().params.insert("gain".into(), -2.0);
+        }),
+    ];
+    for (what, edit) in quiet {
+        edit(&mut s, slow);
+        rig.publish(&s);
+        assert!(!block(&mut rig, &mut pos).changed, "{what}: a Session-only plan moves no delay");
+    }
+
+    // Each of these moves a delay element.
+    let moving: [(&str, fn(&mut Session, TrackId, TrackId)); 5] = [
+        ("compensation off", |s, _, _| s.edit.delay_compensation = false),
+        ("compensation on", |s, _, _| s.edit.delay_compensation = true),
+        ("a send switched pre to post", |s, _, dry| s.track_mut(dry).unwrap().mixer.sends[0].as_mut().unwrap().pre_fader = true),
+        ("a route moved", |s, _, dry| s.track_mut(dry).unwrap().mixer.output = Route::Bus(s.busses[0].id)),
+        // What freezing does to a track with no populated inserts: the frozen session clears its
+        // insert vector (`Session::with_frozen_audio`), whose length the plan's structure records.
+        ("a track with no populated inserts frozen", |s, _, dry| s.track_mut(dry).unwrap().mixer.inserts.clear()),
+    ];
+    for (what, edit) in moving {
+        edit(&mut s, slow, dry);
+        rig.publish(&s);
+        assert!(block(&mut rig, &mut pos).changed, "{what}: a change");
+        settle(&mut rig, &mut pos);
+    }
+
+    // A latent plug-in removed, then added again (fresh instance).
+    s.track_mut(slow).unwrap().mixer.inserts[0] = None;
+    rig.publish(&s);
+    assert!(block(&mut rig, &mut pos).changed, "a latent plug-in removed");
+    settle(&mut rig, &mut pos);
+    s.track_mut(slow).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    rig.fakes.push((slow, 0, Box::new(Latent(figure(D)))));
+    rig.publish(&s);
+    assert!(block(&mut rig, &mut pos).changed, "a latent plug-in added");
+    settle(&mut rig, &mut pos);
+}
+
+/// `a_strip_skipped_for_a_gap_resumes_inside_an_interval`, the mix's part: a strip with a delayed
+/// edge misses a whole block, then runs again; the block it resumes in is a change (its lines
+/// advance and its taps step after a sub-block in which they did not, definition 4 (a), (b)).
+/// Negative control: `DelayLine::write` and `EdgeTap::step` not comparing the stored sub-block
+/// number report the resume unchanged.
+#[test]
+fn a_strip_skipped_for_a_gap_resumes_inside_an_interval() {
+    let mut rig = PlanRig::new(BLOCK);
+    let latent = figure(700);
+    let mut s = session();
+    latent_track(&mut s, &mut rig, &[&latent]);
+    add_dc_track(&mut s, 0.25, 48_000);
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    // The dry strip (table index 1) has the delayed edge: it waits for the latent one.
+    rig.eng.mute_next_block(&[(1, Mute::Skip)]);
+    assert!(!block(&mut rig, &mut pos).changed, "the skipped block observes nothing of the strip");
+    assert!(block(&mut rig, &mut pos).changed, "the resume is a change");
+    assert!(!block(&mut rig, &mut pos).changed);
+}
+
+/// `a_strip_skipped_in_one_sub_block_resumes_inside_an_interval`, the mix's part: a host block
+/// rendered as two sub-blocks (as `render_active` does across a tempo change); the strip with the
+/// delayed edge is skipped in the first and runs in the second, where its line's advance is a
+/// change. Negative control: a counter advanced once per host block (`next_sub` in
+/// `render_active`, not in `render_sub_block`) marks nothing.
+#[test]
+fn a_strip_skipped_in_one_sub_block_resumes_inside_an_interval() {
+    let mut rig = PlanRig::new(BLOCK);
+    let latent = figure(700);
+    let mut s = session();
+    latent_track(&mut s, &mut rig, &[&latent]);
+    add_dc_track(&mut s, 0.25, 48_000);
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    let half = BLOCK / 2;
+    let mut out = vec![vec![0.0f32; BLOCK]; 2];
+    rig.eng.heard.begin_block();
+    rig.eng.mute_next_block(&[(1, Mute::Skip)]);
+    rig.eng.render_sub_block(pos, half, &mut out, 0);
+    rig.eng.mutes.clear();
+    rig.eng.render_sub_block(pos + half as i64, half, &mut out, half);
+    assert!(rig.eng.heard_block().changed, "the second sub-block resumes the strip's line");
+}
+
+/// `with_compensation_off_the_heard_position_follows_the_master_chain`, the mix's part: with
+/// compensation off and a master insert of latency M, the block reports M (rule 2.16) while the
+/// device latency stays 0; a latent track does not enter it. Negative control: reporting the
+/// device latency (`DeviceLatency::heard` = `device`) gives 0.
+#[test]
+fn with_compensation_off_the_heard_position_follows_the_master_chain() {
+    const M: usize = 320;
+    let mut rig = PlanRig::new(BLOCK);
+    let (m, track) = (figure(M), figure(900));
+    let mut s = session();
+    s.edit.delay_compensation = false;
+    latent_track(&mut s, &mut rig, &[&track]);
+    let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    s.track_mut(master).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    rig.fakes.push((master, 0, Box::new(Latent(Arc::clone(&m)))));
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    let b = rig.eng.heard_block();
+    assert_eq!((b.latency, b.compensated, rig.eng.latency), (M, false, 0), "M, not the device latency");
+    m.store(M + 10, Ordering::Relaxed);
+    let moved = block(&mut rig, &mut pos);
+    assert!(moved.changed && moved.latency == M + 10, "a change of the master chain is a change of the heard compensation");
+}
