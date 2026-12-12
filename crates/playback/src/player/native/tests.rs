@@ -506,10 +506,19 @@ fn removed_and_replaced_routes_release_old_generations_and_can_rearm() {
     f.ready(1, 2);
     let old = f.native.inputs[0].routes.iter().find(|b| b.route.target.0 == edit).unwrap().port.permit();
     let old_target = f.owner.binding(edit, INSTRUMENT_SLOT).unwrap();
+    // With its instrument removed the armed track keeps its input through a capture-only route (#760:
+    // input ownership follows the selection; this test expected the route gone until 2026-12-12).
+    // The instrument's route is still replaced and its old generation released.
     session.track_mut(edit).unwrap().instrument = None;
     f.owner.update_session(Arc::new(session.clone())).unwrap();
-    f.ready(1, 1);
-    assert_eq!(f.native.inputs[0].routes[0].route.target.0, keep);
+    until(|| {
+        f.tick();
+        f.native.inputs[0].routes.iter().any(|b| b.route.target == (edit, INSTRUMENT_SLOT, SlotGen::VACANT))
+    });
+    f.ready(1, 2);
+    let capture = f.native.inputs[0].routes.iter().find(|b| b.route.target.0 == edit).unwrap();
+    assert!(!capture.route.deliver, "capture only: nothing is delivered to an instrument");
+    assert!(f.native.inputs[0].routes.iter().any(|b| b.route.target.0 == keep));
     assert!(!old.admits());
     assert!(f.release_sources().contains(&(old.token().port(), old.token().generation())));
     f.tick();

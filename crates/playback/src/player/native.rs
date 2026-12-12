@@ -758,12 +758,18 @@ impl Native {
                 // needs no instrument binding.
                 let external = track.midi_output.is_external() && !track.is_rack();
                 // A rack (ADR 0034) has no instrument: the engine fans its input out to the members.
+                // A track whose instrument has no binding (loading, being replaced, failed, or none)
+                // keeps its input through a capture-only route, as an external destination does: its
+                // input stays open, a recording takes what is played and the controller state stays
+                // current, and nothing is delivered (#760: input ownership follows the selection).
+                let bound = if track.is_rack() || external { None } else { owner.binding(track.id, INSTRUMENT_SLOT) };
+                let capture_only = !track.is_rack() && !external && bound.is_none();
                 let target = if track.is_rack() {
                     Some(transit_mix::rack_binding(track.id))
-                } else if external {
+                } else if external || capture_only {
                     Some((track.id, INSTRUMENT_SLOT, SlotGen::VACANT))
                 } else {
-                    owner.binding(track.id, INSTRUMENT_SLOT)
+                    bound
                 };
                 // No self-echo (#99): the echo is held back per input port when it is the same
                 // device as the destination, unless the track allows it.
@@ -779,7 +785,7 @@ impl Native {
                             target,
                             channels,
                             lookahead: LOOKAHEAD,
-                            deliver: !external,
+                            deliver: !external && !capture_only,
                             echo: external,
                             self_echo: false,
                         },
