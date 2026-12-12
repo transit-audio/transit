@@ -262,7 +262,7 @@ impl Continuation {
 
     /// Renders the entries into `strip`'s buffer for the block at `pos` (ticks timebase, so the
     /// render position) and drops those that have ended.
-    pub(crate) fn render_entries(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, frames: usize) {
+    pub(crate) fn render_entries(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, frames: usize, gains: &crate::compile::GainIndexes) {
         for i in 0..strip.cont.entries.len() {
             let Some(e) = strip.cont.entries.get(i).copied().flatten() else { continue };
             if pos >= e.end() {
@@ -279,7 +279,7 @@ impl Continuation {
             }
             let read = ClipRead { clip, start: e.start, map: e.map, fade_in: e.fade_in, fade_out: e.fade_out, env_shift: Some(e.shift) };
             let n = usize::try_from(e.until.saturating_sub(pos)).unwrap_or(frames).min(frames);
-            crate::clips::render_read_fx(s, strip, &read, pos, n);
+            crate::clips::render_read_fx(s, strip, &read, pos, n, crate::clips::envelope_index(gains, t, clip));
         }
     }
 }

@@ -498,3 +498,58 @@ fn keyboard_routes_and_tab_order() {
         assert_eq!(r.l().view, v, "{ppp}x: the keys are the arrangement's again");
     }
 }
+
+/// `the_editor_draws_the_rendered_gain` (ADR 0056 9.6 h; ADR 0058 decision 13, slice G3): over a
+/// constant source, each drawn column inside the region is the source scaled by the gain the render
+/// applies at the clip sample under the column, bit for bit, through strongly curved fades, a static
+/// gain and an envelope with a group sharing a time and a stretch at the floor. The expected value is
+/// `transit_mix::render_clips`' output, so the drawing is held to what sounds.
+#[test]
+fn the_editor_draws_the_rendered_gain() {
+    let level = 0.5f32;
+    let (start, length) = (BAR, 2_000);
+    for ppp in SCALES {
+        // Opened on a bar-long clip (a 2,000-sample clip is too narrow to double-click), then
+        // shortened and zoomed to.
+        let mut r = R::new(1, 0, start, BAR).ppp(ppp).open();
+        r.set_audio(Some(transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4 * BAR as usize]] }));
+        {
+            let c = r.app.engine.session_mut().find_clip_mut(r.clip).unwrap();
+            c.length = length;
+            c.gain_db = -3.0;
+            c.gain_env = vec![(0, -150.0), (150, -20.0), (1_000, 0.0), (1_000, -10.0), (1_999, 4.0)];
+            c.fade_in = transit_model::Fade { len: 800, shape: transit_model::FadeShape::SCurve, curvature: 0.9 };
+            c.fade_out = transit_model::Fade { len: 900, shape: transit_model::FadeShape::Exponential, curvature: -0.7 };
+        }
+        r.frames(2);
+        r.key("Z", json!({}));
+        // The track's clips through the render's clip path (no mixer stage after it).
+        let sound = transit_mix::render_clips(r.app.engine.session(), r.track, transit_time::Range::new(start, start + length));
+        let l = r.l();
+        let x0 = l.well[0];
+        // A column's gain is read at its centre's timeline position, `pos(x0) + (col + 0.5) · step`
+        // (the column's index recovered from its drawn centre, which is rounded to f32).
+        let step = l.view.spp / f64::from(ppp);
+        let mut checked = 0;
+        for c in l.columns.iter().filter(|c| c.region) {
+            let col = (f64::from(c.x - x0) * f64::from(ppp) - 0.5).round();
+            assert!((f64::from(x0) + (col + 0.5) / f64::from(ppp) - f64::from(c.x)).abs() < 1.0e-3, "{ppp}x: column {col} at {}", c.x);
+            let rel = l.view.pos(x0, x0) + (col + 0.5) * step - start as f64;
+            // A column whose centre sits on a sample boundary could name either sample.
+            if (rel - rel.round()).abs() < 1.0e-6 || !(0.0..length as f64).contains(&rel) {
+                continue;
+            }
+            let k = rel.floor() as usize;
+            assert_eq!(
+                c.hi.to_bits(),
+                sound[0][k].to_bits(),
+                "{ppp}x: the column at clip sample {k} draws {} where the render gives {}",
+                c.hi,
+                sound[0][k]
+            );
+            assert_eq!(c.lo.to_bits(), c.hi.to_bits(), "{ppp}x: a constant source draws one value a column");
+            checked += 1;
+        }
+        assert!(checked > 100, "{ppp}x: {checked} columns compared");
+    }
+}

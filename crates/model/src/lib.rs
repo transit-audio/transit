@@ -60,7 +60,8 @@ pub use unplaced_take::{PassId, UnplacedTake};
 
 pub use automation::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
 pub use clip::{
-    Clip, ClipContent, ClipLoop, Fade, FadeShape, MAX_STRETCH, MIN_CYCLE, MIN_STRETCH, WholeFades, clip_load_note, is_clip_load_note, snap_stretch,
+    Clip, ClipContent, ClipGain, ClipLoop, Fade, FadeShape, MAX_STRETCH, MIN_CYCLE, MIN_STRETCH, WholeFades, clip_load_note, envelope_db,
+    is_clip_load_note, snap_stretch,
 };
 pub use clip_map::{MAX_ANCHOR, new_clip_domain_problem};
 pub use device_pages::{DeviceRef, MAX_USER_PAGES, PagesError, UserPage};

@@ -3,7 +3,7 @@
 use super::*;
 use crate::cmd;
 use serde_json::json;
-use transit_model::{AutoParam, AutomationMode, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId};
+use transit_model::{AutoParam, AutomationMode, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId, envelope_db};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -841,21 +841,6 @@ fn write_current(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
     Ok(json!({}))
 }
 
-/// Clip-gain envelope value in dB. An empty envelope contributes nothing, and the last point holds.
-fn env_db(env: &[(i64, f32)], at: i64) -> f32 {
-    let mut prev: Option<(i64, f32)> = None;
-    for &(t, v) in env {
-        if t >= at {
-            return match prev {
-                Some((pt, pv)) if t > pt => pv + (v - pv) * ((at - pt) as f32 / (t - pt) as f32),
-                _ => v,
-            };
-        }
-        prev = Some((t, v));
-    }
-    prev.map_or(0.0, |(_, v)| v)
-}
-
 fn vol_to_clip_gain(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "automation.volume_to_clip_gain", p)?;
     let r = range_param(e, "automation.volume_to_clip_gain", p)?;
@@ -879,23 +864,23 @@ fn vol_to_clip_gain(e: &mut Engine, p: &Value) -> Result<Value> {
                 let mut pts: Vec<(i64, f32)> =
                     c.gain_env.iter().copied().filter(|&(at, _)| at < rel0.saturating_sub(1) || (sel1 < c.end() && at > rel1)).collect();
                 if rel0 > 0 {
-                    pts.push((rel0 - 1, env_db(&c.gain_env, rel0 - 1)));
+                    pts.push((rel0 - 1, envelope_db(&c.gain_env, rel0 - 1)));
                 }
-                pts.push((rel0, env_db(&c.gain_env, rel0) + delta(sel0)));
+                pts.push((rel0, envelope_db(&c.gain_env, rel0) + delta(sel0)));
                 for pt in lane.points.iter().filter(|pt| pt.at > sel0 && pt.at < sel1) {
                     let at = rel(pt.at);
-                    pts.push((at, env_db(&c.gain_env, at) + delta(pt.at)));
+                    pts.push((at, envelope_db(&c.gain_env, at) + delta(pt.at)));
                 }
                 // The clip's own gain points inside the selection keep their shape, offset by the lane.
                 for &(at, _) in c.gain_env.iter().filter(|&&(at, _)| at > rel0 && at < rel1) {
-                    pts.push((at, env_db(&c.gain_env, at) + delta(c.start.saturating_add(at))));
+                    pts.push((at, envelope_db(&c.gain_env, at) + delta(c.start.saturating_add(at))));
                 }
                 if sel1 - 1 > sel0 {
                     let at = rel(sel1 - 1);
-                    pts.push((at, env_db(&c.gain_env, at) + delta(sel1 - 1)));
+                    pts.push((at, envelope_db(&c.gain_env, at) + delta(sel1 - 1)));
                 }
                 if sel1 < c.end() {
-                    pts.push((rel1, env_db(&c.gain_env, rel1)));
+                    pts.push((rel1, envelope_db(&c.gain_env, rel1)));
                 }
                 pts.sort_by_key(|p| p.0);
                 let mut env = Vec::new();

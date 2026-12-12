@@ -434,7 +434,9 @@ fn waveform(p: &egui::Painter, c: &Clip, audio: &SourceAudio, lanes: &[Rect], ov
     l.region_ink = region_ink.to_array();
     let outside_ink = t.ink_ghost;
     let channels = audio.buffer.channels.len().max(audio.disk.as_ref().map_or(0, |d| d.channels()));
-    let gain = |pos: f64| c.gain_at(((pos - c.start as f64).floor() as Samples).clamp(0, c.length.saturating_sub(1)));
+    // The render's clip gain at the clip sample under `pos` (ADR 0058 decision 13), prepared once.
+    let eval = c.gain_eval();
+    let gain = |pos: f64| eval.at(((pos - c.start as f64).floor() as Samples).clamp(0, c.length.saturating_sub(1)));
     // Sample zoom: a line through the samples (in-memory sources; a disk-backed one stops above).
     if axis.frames(step) <= 1.0 && audio.disk.is_none() {
         l.polyline = true;
@@ -507,6 +509,7 @@ fn polylines(
     let first = axis.frame_at(pa).floor().max(0.0) as usize;
     let last = (axis.frame_at(pb).ceil().max(0.0) as usize).saturating_add(1).min(samples.len());
     let (start, end) = (c.start as f64, c.end() as f64);
+    let eval = c.gain_eval();
     let mut before = Vec::new();
     let mut after = Vec::new();
     let from = first.saturating_sub(1);
@@ -537,7 +540,7 @@ fn polylines(
             let pos = ax.pos_of(i as f64);
             if pos >= start + a as f64 && pos < start + b as f64 {
                 let rel = ((pos - start).floor() as Samples).clamp(0, c.length.saturating_sub(1));
-                pts.push(pos2(v.x(x0, pos), y(value * c.gain_at(rel))));
+                pts.push(pos2(v.x(x0, pos), y(value * eval.at(rel))));
             }
         }
         s = seg.2.max(s + 1);

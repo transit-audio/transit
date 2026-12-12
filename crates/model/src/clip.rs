@@ -1,7 +1,10 @@
 //! Clips: windows onto audio sources or MIDI sequences, placed on a playlist.
 
 use crate::clip_map::MAX_ANCHOR;
+use crate::fade_law::ClipFades;
+use crate::gain_lane::{GainCursor, gain_value_at, is_sorted_by_time};
 use crate::{ClipId, MAX_NAME_CHARS, SourceId, truncate_chars};
+use transit_math::gain::{CLIP_CAP_DB, db_to_gain_f64_unrounded};
 use transit_midi::Sequence;
 use transit_time::{MAX_POSITION, Range, Samples};
 
@@ -58,7 +61,10 @@ pub struct Fade {
 }
 
 impl Fade {
-    /// The envelope used by both rendering and audio, with fixed zero/unity endpoints.
+    /// The fade's `f32` curve at `t` ∈ [0, 1], with fixed zero/unity endpoints. Not a clip gain
+    /// evaluator: clip fades are rendered and drawn through [`crate::fade_law`] (ADR 0058, decision
+    /// 13); this curve stays for what is defined by it (the curvature drag's inverse below and the
+    /// built-in instruments' curve tables in `transit-dsp`).
     pub fn gain(self, t: f32) -> f32 {
         let base = self.shape.gain(t);
         let curvature = if self.curvature.is_finite() { self.curvature.clamp(-1.0, 1.0) } else { 0.0 };
@@ -313,27 +319,29 @@ impl Clip {
         self.looping = range.filter(|l| l.is_valid());
     }
 
-    /// Gain (linear) at `rel` samples from the clip start: clip gain × envelope × fades.
+    /// The clip's gain at clip sample `rel` (ADR 0058, decision 13): the static gain, the envelope and
+    /// both fades, as the render applies it. A caller outside `0..length` gets the value at the
+    /// nearest end. For many samples, prepare [`Clip::gain_eval`] once.
     pub fn gain_at(&self, rel: Samples) -> f32 {
-        self.gain_at_with_fades(rel, self.fade_in, self.fade_out)
+        self.gain_eval().at(rel)
     }
 
-    /// Evaluate temporary fades while retaining clip gain and its envelope.
-    /// UI previews can use this without modifying the clip or rebuilding media.
+    /// [`Clip::gain_at`] with temporary fades in place of the clip's own, keeping its gain and
+    /// envelope: what a drag preview draws, without modifying the clip or rebuilding media.
     pub fn gain_at_with_fades(&self, rel: Samples, fade_in: Fade, fade_out: Fade) -> f32 {
-        let mut db = self.gain_db;
-        if !self.gain_env.is_empty() {
-            db += env_value(&self.gain_env, rel);
-        }
-        let mut g = db_to_gain(db);
-        if fade_in.len > 0 && rel < fade_in.len {
-            g *= fade_in.gain(rel as f32 / fade_in.len as f32);
-        }
-        let from_end = self.length.saturating_sub(rel);
-        if fade_out.len > 0 && from_end <= fade_out.len {
-            g *= fade_out.gain(from_end as f32 / fade_out.len as f32);
-        }
-        g
+        ClipGain::new(self, fade_in, fade_out, None).at(rel)
+    }
+
+    /// The clip's gain path with its own fades, prepared for many samples ([`ClipGain`]).
+    pub fn gain_eval(&self) -> ClipGain<'_> {
+        ClipGain::new(self, self.fade_in, self.fade_out, None)
+    }
+
+    /// The clip's gain in dB at clip sample `rel`: the static gain plus the envelope's value, summed
+    /// in `f64` and rounded once to `f32` (ADR 0058, decision 13; no fades). What an edit stores when
+    /// it writes the played gain as a point.
+    pub fn gain_db_at(&self, rel: Samples) -> f32 {
+        (f64::from(self.gain_db) + envelope_value(&self.gain_env, rel)) as f32
     }
 
     /// Move the start edge to `new_start` keeping material anchored (trim start).
@@ -366,7 +374,8 @@ impl Clip {
         self.clamp_fades();
         // Keep the gain at the cut when earlier breakpoints are dropped.
         if self.gain_env.iter().any(|&(t, _)| t < delta) && self.gain_env.iter().all(|&(t, _)| t != delta) {
-            self.gain_env.insert(0, (delta, env_value(&self.gain_env, delta)));
+            // The envelope's value at the cut, rounded once to f32 dB (ADR 0058, decision 13).
+            self.gain_env.insert(0, (delta, envelope_db(&self.gain_env, delta)));
         }
         self.gain_env.retain(|&(t, _)| t >= delta);
         self.gain_env.iter_mut().for_each(|(t, _)| *t = t.saturating_sub(delta));
@@ -424,6 +433,9 @@ impl Clip {
         self.length = self.length.clamp(1, MAX_POSITION);
         bound(&mut self.sync_point);
         self.gain_env.iter_mut().for_each(|(at, _)| bound(at));
+        // Sorted stably by time, so breakpoints sharing a time keep their order (ADR 0056 decision
+        // 9.2): the gain evaluator reads only a sorted envelope (ADR 0058, decision 2).
+        self.gain_env.sort_by_key(|&(at, _)| at);
         match &mut self.content {
             // An anchor past +-2^46 only comes from a hand edit (ADR 0056 decision 5.5): it is reset
             // and [`Clip::sanitize_noting`] says so.
@@ -502,31 +514,158 @@ pub(crate) fn bound_sequence(s: &mut Sequence) {
     s.ctrls.iter_mut().for_each(|c| bound(&mut c.tick));
 }
 
-fn env_value(env: &[(Samples, f32)], at: Samples) -> f32 {
-    let mut prev: Option<(Samples, f32)> = None;
-    for &(t, v) in env {
-        if t >= at {
-            return match prev {
-                Some((pt, pv)) if t > pt => {
-                    let elapsed = i128::from(at).saturating_sub(i128::from(pt));
-                    let span = i128::from(t).saturating_sub(i128::from(pt));
-                    pv + (v - pv) * (elapsed as f32 / span as f32)
-                }
-                _ => v,
-            };
-        }
-        prev = Some((t, v));
+/// The value in dB of the clip gain envelope `env` at clip sample `at` (ADR 0058, decisions 2 and 13),
+/// in `f64`: the shared gain-lane evaluator with clip time as the position, 0 for an empty envelope.
+/// An envelope whose points are not sorted by time is not read (0 dB): [`Clip::sanitize`] sorts every
+/// envelope it loads and the edit commands keep them sorted, so only a hand-built clip can hold one.
+fn envelope_value(env: &[(Samples, f32)], at: Samples) -> f64 {
+    if !is_sorted_by_time(env) {
+        return 0.0;
     }
-    prev.map_or(0.0, |(_, v)| v)
+    gain_value_at(env, at, false).unwrap_or(0.0)
 }
 
-pub(crate) fn db_to_gain(db: f32) -> f32 {
-    if db.is_nan() || db <= -144.0 { 0.0 } else { 10f32.powf(db.min(48.0) / 20.0) }
+/// [`envelope_value`] rounded once to `f32` dB: the value an edit stores when it inserts a point from
+/// the envelope (a start trim's or a split's cut point, copy and paste of clip gain, the coalescing
+/// commands and volume automation to clip gain), so an inserted point takes the played value.
+pub fn envelope_db(env: &[(Samples, f32)], at: Samples) -> f32 {
+    envelope_value(env, at) as f32
 }
+
+/// `E64`, a clip's envelope and static gain in dB converted unrounded (ADR 0058, decisions 3 and 13):
+/// exactly 0.0 at or below −144 dB (and for NaN), capped at +48 dB.
+#[inline]
+fn envelope_gain(db: f64) -> f64 {
+    db_to_gain_f64_unrounded(db, CLIP_CAP_DB)
+}
+
+/// `k0 + i`, saturating.
+#[inline]
+fn offset(k0: Samples, i: usize) -> Samples {
+    k0.saturating_add(i64::try_from(i).unwrap_or(i64::MAX))
+}
+
+/// A clip's gain path prepared for many samples (ADR 0058, decision 13): the one evaluator the
+/// renderer, the waveform, the fade overlay and drag previews read. For clip sample `k` (moved into
+/// `0..length`) the gain is `((E64(k) · Fin(k)) · Fout(k))` in `f64`, rounded once to `f32`, where
+/// `E64(k)` converts `gain_db + env(k)` (summed in `f64`; exactly 0.0 at or below −144 dB, capped at
+/// +48 dB) and `Fin`, `Fout` are the closed fade law's factors ([`ClipFades`]). So 0 dB with no fade
+/// and no envelope is exactly 1.0, and a fade's zero sample or the floor is exactly 0.0.
+///
+/// The envelope is evaluated per sample by the gain-lane evaluator ([`crate::gain_lane`]) with clip
+/// time as the position, crossing a group of breakpoints sharing a time in one step through the
+/// plan's group index when given one (the index changes cost, never a value). An envelope that is not
+/// sorted by time is not read ([`envelope_db`]). Allocation-free: the audio thread builds one per
+/// clip per block.
+#[derive(Debug, Clone, Copy)]
+pub struct ClipGain<'a> {
+    /// The read's length: its fades run over `0..length` (the clip's own, or a continued read's).
+    length: Samples,
+    /// How much later the read's clip time is than the clip's at the same source position: the
+    /// envelope is read at `k - shift` (0 for the clip as stored; ADR 0066 section 7).
+    shift: Samples,
+    /// The clip's last sample, where the envelope position is held past the clip's end.
+    env_last: Samples,
+    gain_db: f64,
+    /// The envelope read: empty when the clip has none or its points are not sorted by time.
+    env: &'a [(Samples, f32)],
+    index: Option<&'a [u32]>,
+    /// `E64` without an envelope: one constant per clip.
+    fixed: f64,
+    fades: ClipFades,
+}
+
+impl<'a> ClipGain<'a> {
+    /// `clip`'s gain path with the fades `fade_in` and `fade_out`; `index` is the group index of the
+    /// clip's envelope (the plan compiler's, which exists only for a sorted envelope), or `None`, and
+    /// then the envelope's order is checked here once.
+    pub fn new(clip: &'a Clip, fade_in: Fade, fade_out: Fade, index: Option<&'a [u32]>) -> Self {
+        Self::shifted(clip, clip.length, 0, fade_in, fade_out, index)
+    }
+
+    /// A read of `clip` that runs `length` samples with the fades `fade_in` and `fade_out` over that
+    /// length, and reads `clip`'s static gain and envelope at clip time `k - shift` (held inside the
+    /// clip): a continued clip (ADR 0066 section 7), whose stream map and fades are the plan's it
+    /// was made under. `shifted(clip, clip.length, 0, ..)` is [`Self::new`], sample for sample.
+    pub fn shifted(clip: &'a Clip, length: Samples, shift: Samples, fade_in: Fade, fade_out: Fade, index: Option<&'a [u32]>) -> Self {
+        let env = clip.gain_env.as_slice();
+        let read = !env.is_empty() && (index.is_some() || is_sorted_by_time(env));
+        let gain_db = f64::from(clip.gain_db);
+        ClipGain {
+            length: length.max(1),
+            shift,
+            env_last: clip.length.max(1) - 1,
+            gain_db,
+            env: if read { env } else { &[] },
+            index: index.filter(|_| read),
+            fixed: envelope_gain(gain_db),
+            fades: ClipFades::new(length, fade_in, fade_out),
+        }
+    }
+
+    /// The envelope's position for the read's clip sample `k`.
+    #[inline]
+    fn env_pos(&self, k: Samples) -> Samples {
+        k.saturating_sub(self.shift).clamp(0, self.env_last)
+    }
+
+    #[inline]
+    fn product(&self, e: f64, k: Samples) -> f32 {
+        let (fin, fout) = self.fades.at(k);
+        ((e * fin) * fout) as f32
+    }
+
+    /// The gain at clip sample `k` (moved into `0..length`): one binary search for the envelope.
+    pub fn at(&self, k: Samples) -> f32 {
+        let k = k.clamp(0, self.length - 1);
+        let e = if self.env.is_empty() {
+            self.fixed
+        } else {
+            envelope_gain(self.gain_db + gain_value_at(self.env, self.env_pos(k), false).unwrap_or(0.0))
+        };
+        self.product(e, k)
+    }
+
+    /// The gains of the consecutive clip samples `k0..k0 + out.len()` into `out`, each exactly
+    /// [`Self::at`]: one binary search, then the envelope's cursor walks forward (at most one group
+    /// crossing a sample). Without an envelope, a run outside both fades is one constant. Returns the
+    /// most steps the envelope's cursor took for one sample (decision 2's bound, at most one: what a
+    /// test counts; the render ignores it).
+    pub fn fill(&self, k0: Samples, out: &mut [f32]) -> usize {
+        let last = self.length - 1;
+        let k1 = offset(k0, out.len());
+        if self.env.is_empty() {
+            if k0 >= self.fades.in_end() && k1 <= self.fades.out_start() {
+                // Both factors are exactly 1 here: the product is `fixed` itself.
+                out.fill(self.fixed as f32);
+                return 0;
+            }
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = self.product(self.fixed, offset(k0, i).clamp(0, last));
+            }
+            return 0;
+        }
+        let mut cursor = GainCursor::seek(self.env, self.env_pos(k0.clamp(0, last)));
+        let mut most = 0;
+        for (i, o) in out.iter_mut().enumerate() {
+            let k = offset(k0, i).clamp(0, last);
+            let ke = self.env_pos(k);
+            most = most.max(cursor.advance(self.env, self.index, ke));
+            let db = self.gain_db + cursor.value(self.env, ke, false).unwrap_or(0.0);
+            *o = self.product(envelope_gain(db), k);
+        }
+        most
+    }
+}
+
+#[cfg(test)]
+#[path = "clip_gain_tests.rs"]
+mod gain_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transit_math::gain::db_to_gain;
 
     fn looped(start: Samples, end: Samples, length: Samples) -> Clip {
         let mut c = Clip::audio(ClipId(1), "c", SourceId(1), 0, 0, length);
@@ -641,7 +780,14 @@ mod tests {
         let before = clip.clone();
         let fade_in = Fade { len: 1000, shape: FadeShape::Linear, curvature: 0.5 };
         let fade_out = Fade { len: 1000, shape: FadeShape::Linear, curvature: -0.5 };
-        assert!((clip.gain_at_with_fades(500, fade_in, fade_out) - db_to_gain(-3.0) * 0.16).abs() < 1e-6);
+        // The closed law at clip sample 500 of 1000 (ADR 0058, decision 13): the fade-in's argument is
+        // 500/999 and the fade-out's 499/999, each weighted by 2^(4c) (4 and 1/4). Re-pinned in G3
+        // from the half-open law's 0.5 and 0.5 (factors 0.8 and 0.2, product 0.16).
+        let weighted = |b: f64, k: f64| b * k / ((b * k + 1.0) - b);
+        let fades = weighted(500.0 / 999.0, 4.0) * weighted(499.0 / 999.0, 0.25);
+        assert!((fades - 0.16).abs() < 1e-3, "{fades}");
+        let expected = db_to_gain(-3.0) * fades as f32;
+        assert!((clip.gain_at_with_fades(500, fade_in, fade_out) - expected).abs() < 1e-6);
         let mut committed = clip.clone();
         committed.fade_in = fade_in;
         committed.fade_out = fade_out;
@@ -655,7 +801,7 @@ mod tests {
         assert_eq!(clip, before);
         clip.gain_env = vec![(i64::MIN, 0.0), (i64::MAX, 6.0)];
         assert!((clip.gain_at(500) - db_to_gain(-3.0)).abs() < 1e-6);
-        assert!((clip.gain_at_with_fades(500, fade_in, fade_out) - db_to_gain(-3.0) * 0.16).abs() < 1e-6);
+        assert!((clip.gain_at_with_fades(500, fade_in, fade_out) - expected).abs() < 1e-6);
     }
 
     #[test]
@@ -663,10 +809,16 @@ mod tests {
         let mut c = Clip::audio(ClipId(1), "a", SourceId(1), 0, 100, 1000);
         c.fade_in = Fade { len: 100, shape: FadeShape::Linear, curvature: 0.0 };
         c.fade_out = Fade { len: 100, shape: FadeShape::Linear, curvature: 0.0 };
-        assert!(c.gain_at(0).abs() < 1e-6);
-        assert!((c.gain_at(50) - 0.5).abs() < 1e-6);
-        assert!((c.gain_at(500) - 1.0).abs() < 1e-6);
-        assert!((c.gain_at(950) - 0.5).abs() < 1e-6);
+        // The closed law (ADR 0058, decision 13), re-pinned in G3: sample 50 of a 100-sample linear
+        // fade-in is 50/99 (the half-open law gave 0.5), sample 950 of the fade-out over 900..1000 is
+        // 49/99 (was 0.5), the fade-in reaches exactly 1 on its last sample (99) and the fade-out
+        // ends at exactly 0 on the clip's last sample (999; was 0.01).
+        assert_eq!(c.gain_at(0), 0.0);
+        assert_eq!(c.gain_at(50), (50.0f64 / 99.0) as f32);
+        assert_eq!(c.gain_at(99), 1.0);
+        assert_eq!(c.gain_at(500), 1.0);
+        assert_eq!(c.gain_at(950), (49.0f64 / 99.0) as f32);
+        assert_eq!(c.gain_at(999), 0.0);
     }
 
     #[test]

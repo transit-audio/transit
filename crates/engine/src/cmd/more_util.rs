@@ -85,24 +85,10 @@ pub fn activate_playlist(s: &mut Session, t: TrackId, idx: usize) -> bool {
     true
 }
 
-/// Interpolated value of a `(offset, dB)` envelope (0 when empty), like the model's clip gain.
-pub fn env_db(env: &[(Samples, f32)], at: Samples) -> f32 {
-    let mut prev: Option<(Samples, f32)> = None;
-    for &(t, v) in env {
-        if t >= at {
-            return match prev {
-                Some((pt, pv)) if t > pt => pv + (v - pv) * ((at - pt) as f32 / (t - pt) as f32),
-                _ => v,
-            };
-        }
-        prev = Some((t, v));
-    }
-    prev.map_or(0.0, |(_, v)| v)
-}
-
-/// Absolute clip gain (static gain + envelope) in dB at `rel` samples from the clip start.
+/// Absolute clip gain (static gain + envelope) in dB at `rel` samples from the clip start: the played
+/// value, by the shared clip gain evaluator ([`Clip::gain_db_at`], ADR 0058 decision 13).
 pub fn clip_db(c: &Clip, rel: Samples) -> f32 {
-    c.gain_db + if c.gain_env.is_empty() { 0.0 } else { env_db(&c.gain_env, rel) }
+    c.gain_db_at(rel)
 }
 
 /// Replace a clip's gain with an absolute envelope (sorted, deduplicated, clamped).
@@ -213,12 +199,23 @@ mod tests {
         assert_eq!(text(&ed, "engine.device"), None);
     }
 
+    /// The envelope the edit commands read is the shared clip gain evaluator (ADR 0058 decision 13,
+    /// slice G3): it interpolates in `f64` and rounds once, so a breakpoint reads back exactly its stored
+    /// value. Re-pinned from the commands' own `f32` copy (`env_db`), which read the end of a
+    /// −144 dB to `f32(0.1)` segment as 0.100006103515625.
     #[test]
     fn envelope_interpolates() {
         let env = [(0, 0.0f32), (100, -10.0)];
-        assert!((env_db(&env, 50) + 5.0).abs() < 1e-6);
-        assert_eq!(env_db(&[], 50), 0.0);
-        assert_eq!(env_db(&env, 500), -10.0);
+        assert_eq!(transit_model::envelope_db(&env, 50), -5.0);
+        assert_eq!(transit_model::envelope_db(&[], 50), 0.0);
+        assert_eq!(transit_model::envelope_db(&env, 500), -10.0);
+        let segment = [(0, -144.0f32), (100, 0.1)];
+        assert_eq!(transit_model::envelope_db(&segment, 100), 0.1f32);
+        assert_eq!(f64::from(transit_model::envelope_db(&segment, 100)), 0.10000000149011612);
+        let mut c = Clip::audio(transit_model::ClipId(1), "c", SourceId(1), 0, 0, 1000);
+        c.gain_db = -3.0;
+        c.gain_env = segment.to_vec();
+        assert_eq!(clip_db(&c, 100), (-3.0f64 + f64::from(0.1f32)) as f32, "the static gain and the envelope summed in f64, rounded once");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use crate::arrange::Map;
 use egui::{Color32, Mesh, Painter, Rect, Shape, Stroke, pos2, vec2};
-use transit_model::{Clip, Session, SourceAudio};
+use transit_model::{Clip, ClipGain, Session, SourceAudio};
 use transit_time::Samples;
 
 /// Draw a clip's audio across `body`, one band per channel, `channels` of them at most, through
@@ -29,7 +29,8 @@ fn disk_channel(painter: &Painter, s: &Session, map: Map, clip: &Clip, peaks: &t
     let Some(g) = Grid::new(painter, map, band) else { return };
     let (rectified, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.outlines"));
     let axis = SourceAxis::of(clip);
-    let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * s.edit.zoom.waveform_zoom;
+    let eval = clip.gain_eval();
+    let gain = |pos: f64| drawn_gain(&eval, clip.start, pos) * s.edit.zoom.waveform_zoom;
     let (start, overlap) = (axis.frame_at(g.start()), axis.frames(g.overlap()));
     let step = axis.frames(g.step.max(1.0));
     let base = g.cy + g.half;
@@ -46,6 +47,13 @@ fn disk_channel(painter: &Painter, s: &Session, map: Map, clip: &Clip, peaks: &t
         })
         .collect();
     g.paint(painter, &ys, wave, outlines, rectified);
+}
+
+/// The clip gain the waveform is scaled by at timeline position `pos`, for a clip starting at `start`:
+/// the render's own clip gain function ([`ClipGain`], ADR 0058 decision 13) at the clip sample under
+/// `pos` (moved into the clip at its ends), so what is drawn is what sounds.
+pub(crate) fn drawn_gain(eval: &ClipGain<'_>, start: Samples, pos: f64) -> f32 {
+    eval.at((pos.floor() as Samples).saturating_sub(start))
 }
 
 /// Where a clip's source frames sit on the timeline, through the clip's mapping (ADR 0056 decisions
@@ -92,7 +100,8 @@ fn channel(painter: &Painter, s: &Session, map: Map, clip: &Clip, audio: &Source
     let Some(g) = Grid::new(painter, map, band) else { return };
     let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
     let axis = SourceAxis::of(clip);
-    let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * s.edit.zoom.waveform_zoom;
+    let eval = clip.gain_eval();
+    let gain = |pos: f64| drawn_gain(&eval, clip.start, pos) * s.edit.zoom.waveform_zoom;
     let step = axis.frames(g.step);
     if step <= 1.0 {
         let first = axis.frame_at(g.pos_at(g.vis.min.x)).floor().max(0.0) as usize;
