@@ -1,0 +1,119 @@
+# Signing smoke test: proves the Azure Artifact Signing setup end to end without building transit
+# and without publishing anything. Run it by hand (Actions > Signing smoke test > Run workflow).
+#
+# It builds a tiny executable and DLL with the runner's Rust, signs them through the same
+# composite action the release workflow uses (.github/actions/windows-sign), wraps the executable
+# in a minimal MSI, signs that, verifies every signature, and uploads the three files as a
+# short-lived workflow artifact so the publisher name can be checked by hand in Windows.
+#
+# The first step prints the subject of this job's OIDC token: that exact string is what the Azure
+# federated credential must name (docs/releasing.md).
+name: Signing smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signing-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: sign and verify (no release)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Prints only the claims Azure matches on. The token itself is never printed.
+      - name: OIDC subject of this job
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $r = Invoke-RestMethod -Uri "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)&audience=api://AzureADTokenExchange" `
+            -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" }
+          $p = $r.value.Split('.')[1].Replace('-', '+').Replace('_', '/')
+          switch ($p.Length % 4) { 2 { $p += '==' } 3 { $p += '=' } }
+          $c = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json
+          Write-Output "issuer:   $($c.iss)"
+          Write-Output "audience: $($c.aud)"
+          Write-Output "subject:  $($c.sub)"
+          "### OIDC subject`n`n``$($c.sub)``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Build a tiny executable and DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory smoke | Out-Null
+          'fn main() { println!("transit signing smoke test"); }' | Set-Content smoke/main.rs
+          '#[unsafe(no_mangle)] pub extern "C" fn transit_signing_smoke() -> u32 { 1 }' | Set-Content smoke/lib.rs
+          rustc --edition 2024 -O -o smoke/transit-signing-smoke.exe smoke/main.rs
+          if ($LASTEXITCODE -ne 0) { throw "rustc (exe) failed with exit code $LASTEXITCODE" }
+          rustc --edition 2024 -O --crate-type cdylib -o smoke/transit-signing-smoke.dll smoke/lib.rs
+          if ($LASTEXITCODE -ne 0) { throw "rustc (dll) failed with exit code $LASTEXITCODE" }
+          Get-ChildItem smoke -File | Format-Table Name, Length
+      - name: Sign the executable and DLL
+        uses: ./.github/actions/windows-sign
+        with:
+          files: |
+            smoke/transit-signing-smoke.exe
+            smoke/transit-signing-smoke.dll
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      - name: Build a minimal MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed with exit code $LASTEXITCODE" }
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix build packaging/windows/signing-smoke.wxs -arch x64 -d "BinDir=$PWD/smoke" -o smoke/transit-signing-smoke.msi
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed with exit code $LASTEXITCODE" }
+          Remove-Item -Force -ErrorAction SilentlyContinue smoke/transit-signing-smoke.wixpdb
+      - name: Sign the MSI
+        uses: ./.github/actions/windows-sign
+        with:
+          files: smoke/transit-signing-smoke.msi
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      # The same last check the release runs: everything in the folder, by scan, not by list.
+      - name: Verify everything in the folder
+        shell: pwsh
+        run: |
+          ./.github/actions/windows-sign/verify.ps1 -RequireAll smoke
+          if (-not $?) { throw 'signature verification failed' }
+      # The negative control: an unsigned copy must FAIL verification, or the check proves nothing.
+      - name: Negative control (an unsigned file must fail)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory control | Out-Null
+          rustc --edition 2024 -O -o control/unsigned.exe smoke/main.rs
+          if ($LASTEXITCODE -ne 0) { throw "rustc failed with exit code $LASTEXITCODE" }
+          $failed = $false
+          try { ./.github/actions/windows-sign/verify.ps1 -RequireAll control } catch { $failed = $true; Write-Output "as expected: $_" }
+          if (-not $failed) { throw 'verify.ps1 accepted an unsigned file: the verification does not bite' }
+          $global:LASTEXITCODE = 0
+      - name: Checksums
+        shell: pwsh
+        run: Get-FileHash -Algorithm SHA256 smoke/transit-signing-smoke.* | Format-Table Hash, @{ n = 'File'; e = { Split-Path $_.Path -Leaf } } -AutoSize
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signing-smoke
+          retention-days: 3
+          path: |
+            smoke/transit-signing-smoke.exe
+            smoke/transit-signing-smoke.dll
+            smoke/transit-signing-smoke.msi
