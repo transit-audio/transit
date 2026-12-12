@@ -339,7 +339,10 @@ impl StudioApp {
         let loop_range = self.take_cycle;
         let mut plan = plan.clone();
         plan.start = point.position.sample;
-        let header = transit_engine::midi_journal::Header::new(latch, &plan, loop_range, take.tracks.clone());
+        // Each armed track's shift, latched with the start and written with the header before
+        // anything is placed (ADR 0073 rule 3.12): 0 until activation.
+        let shifts = take.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: 0 }).collect();
+        let header = transit_engine::midi_journal::Header::new(latch, &plan, loop_range, take.tracks.clone()).with_shifts(shifts);
         let from = journal.consumed().min(take.events.len());
         let records: Vec<_> = take.events[from..].iter().filter_map(journal_record).collect();
         // Render-worker overruns while the pass recorded (ADR 0029) go in as marks, never events.
@@ -384,7 +387,15 @@ impl StudioApp {
         if plan.is_empty() {
             return Err("no audio track is record-enabled".into());
         }
-        let takes = plan.iter().map(|(track, inputs, path)| transit_engine::io::Take::new(*track, path.clone(), inputs.len())).collect();
+        // Each take's placement goes into the plan at preparation, so the first plan autosaved
+        // holds it before anything is placed (ADR 0073 rule 3.12): a shift of 0 until activation.
+        let takes = plan
+            .iter()
+            .map(|(track, inputs, path)| transit_engine::io::Take {
+                placement: Some(transit_engine::take_placement::ResolvedPlacement::ZERO),
+                ..transit_engine::io::Take::new(*track, path.clone(), inputs.len())
+            })
+            .collect();
         if let Some(player) = &self.player {
             player.prepare_recording(r, plan)?;
         } else {
