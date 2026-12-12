@@ -123,7 +123,7 @@ impl T {
 
     fn notes(&self) -> Vec<Note> {
         match &self.app.engine.session().find_clip(self.clip).unwrap().1.content {
-            ClipContent::Midi { sequence } => sequence.notes.clone(),
+            ClipContent::Midi { sequence } => sequence.notes.to_vec(),
             _ => Vec::new(),
         }
     }

@@ -92,12 +92,12 @@ fn session_with_sequence(seq: Sequence, looping: Option<crate::ClipLoop>) -> Ses
 fn the_hidden_notes_need_is_listed_exactly_when_an_unlooped_clip_holds_an_event_before_tick_0() {
     let ctrl = |tick| transit_midi::CtrlEvent { tick, channel: 0, kind: transit_midi::CtrlKind::Cc(64), value: 127 };
     let cases = [
-        (Sequence { notes: vec![note(0)], ctrls: vec![ctrl(0)] }, None, false),
-        (Sequence { notes: vec![note(-1), note(0)], ctrls: Vec::new() }, None, true),
-        (Sequence { notes: vec![note(0)], ctrls: vec![ctrl(-1)] }, None, true),
+        (Sequence { notes: vec![note(0)].into(), ctrls: vec![ctrl(0)] }, None, false),
+        (Sequence { notes: vec![note(-1), note(0)].into(), ctrls: Vec::new() }, None, true),
+        (Sequence { notes: vec![note(0)].into(), ctrls: vec![ctrl(-1)] }, None, true),
         // A valid loop's negative ticks are loop material; an invalid loop is no loop.
-        (Sequence { notes: vec![note(-480)], ctrls: Vec::new() }, Some(crate::ClipLoop { start: 0, end: 48_000 }), false),
-        (Sequence { notes: vec![note(-480)], ctrls: Vec::new() }, Some(crate::ClipLoop { start: 0, end: 10 }), true),
+        (Sequence { notes: vec![note(-480)].into(), ctrls: Vec::new() }, Some(crate::ClipLoop { start: 0, end: 48_000 }), false),
+        (Sequence { notes: vec![note(-480)].into(), ctrls: Vec::new() }, Some(crate::ClipLoop { start: 0, end: 10 }), true),
     ];
     for (i, (seq, looping, listed)) in cases.into_iter().enumerate() {
         let s = session_with_sequence(seq, looping);
@@ -109,14 +109,14 @@ fn the_hidden_notes_need_is_listed_exactly_when_an_unlooped_clip_holds_an_event_
     let t = s.tracks[0].id;
     s.track_mut(t).unwrap().playlists.push(Playlist {
         name: "take 2".into(),
-        clips: vec![Clip::midi(ClipId(12), "p", 0, 48_000, Sequence { notes: vec![note(-10)], ctrls: Vec::new() })],
+        clips: vec![Clip::midi(ClipId(12), "p", 0, 48_000, Sequence { notes: vec![note(-10)].into(), ctrls: Vec::new() })],
     });
     assert!(s.needs().contains(&"midi_hidden_notes"));
 }
 
 #[test]
 fn a_session_with_hidden_notes_round_trips_and_a_build_without_the_entry_warns() {
-    let s = session_with_sequence(Sequence { notes: vec![note(-960), note(0)], ctrls: Vec::new() }, None);
+    let s = session_with_sequence(Sequence { notes: vec![note(-960), note(0)].into(), ctrls: Vec::new() }, None);
     let text = s.to_json().unwrap();
     let back = Session::from_json(&text).unwrap();
     assert!(back.load_notes.is_empty(), "{:?}", back.load_notes);

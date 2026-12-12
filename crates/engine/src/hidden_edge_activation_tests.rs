@@ -35,7 +35,7 @@ fn cc(tick: i64, value: i32) -> CtrlEvent {
 /// 17.3); C4, E4 and G4 after it. Two controllers before the cut and one after.
 fn fixture() -> Sequence {
     let notes = vec![note(48, 0, Q), note(50, Q / 2, 2 * Q), note(60, 2 * Q, Q), note(64, 4 * Q, Q), note(67, 6 * Q, Q)];
-    Sequence { notes, ctrls: vec![cc(0, 10), cc(Q, 20), cc(3 * Q, 30)] }
+    Sequence { notes: notes.into(), ctrls: vec![cc(0, 10), cc(Q, 20), cc(3 * Q, 30)] }
 }
 
 /// An instrument track (its default instrument renders) holding one clip at `start`, two bars long.
@@ -188,7 +188,7 @@ fn after_a_trim_playback_bounce_and_a_clip_copy_agree_on_what_sounds() {
 /// A session file whose unlooped clip holds notes before tick 0 (a start trim of a looped clip
 /// followed by Clear Loop writes one; so can a hand edit).
 fn loaded_with_hidden_notes() -> (Engine, TrackId, Samples) {
-    let seq = Sequence { notes: vec![note(72, -2 * Q, Q), note(61, -Q, 2 * Q), note(60, 0, Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(72, -2 * Q, Q), note(61, -Q, 2 * Q), note(60, 0, Q)].into(), ctrls: Vec::new() };
     let (e, t, _) = engine_with(BAR, seq, None);
     let text = e.session().to_json().unwrap();
     (Engine::new(Session::from_json(&text).unwrap()), t, BAR)
@@ -212,7 +212,7 @@ fn a_loaded_clip_with_notes_before_its_left_edge_plays_chases_and_bounces_none_o
     assert_eq!(held, vec![60], "the external chase");
     let played = transit_mix::sequence_as_played(s, s.track(t).unwrap(), Range::new(0, 4 * BAR)).unwrap();
     assert_eq!(played.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60], "the MIDI bounce");
-    let (reference, _, _) = engine_with(at, Sequence { notes: vec![note(60, 0, Q)], ctrls: Vec::new() }, None);
+    let (reference, _, _) = engine_with(at, Sequence { notes: vec![note(60, 0, Q)].into(), ctrls: Vec::new() }, None);
     assert_eq!(render(s), render(reference.session()), "the audio bounce");
 }
 
@@ -239,7 +239,7 @@ fn the_hidden_notes_need_is_listed_exactly_while_hidden_content_exists() {
     trim(&mut e, id, START);
     assert!(!needs_hidden(e.session()), "the trim back shows them again");
     // Only a controller hidden.
-    let ctrl_only = Sequence { notes: vec![note(60, 4 * Q, Q)], ctrls: vec![cc(0, 1)] };
+    let ctrl_only = Sequence { notes: vec![note(60, 4 * Q, Q)].into(), ctrls: vec![cc(0, 1)] };
     let (mut e, _, id) = engine_with(START, ctrl_only, None);
     trim(&mut e, id, START + BEAT);
     assert_eq!(negatives(seq_of(&e, id)), (0, 1));
@@ -250,7 +250,8 @@ fn the_hidden_notes_need_is_listed_exactly_while_hidden_content_exists() {
 fn clear_loop_on_a_start_trimmed_looped_clip_hides_its_loop_material_and_lists_the_need() {
     // A one-bar loop; the start trimmed two beats in moves the first two beats' notes to negative
     // ticks, where later cycles play them.
-    let seq = Sequence { notes: vec![note(48, 0, Q / 2), note(55, Q, Q / 2), note(60, 2 * Q, Q / 2), note(64, 3 * Q, Q / 2)], ctrls: Vec::new() };
+    let seq =
+        Sequence { notes: vec![note(48, 0, Q / 2), note(55, Q, Q / 2), note(60, 2 * Q, Q / 2), note(64, 3 * Q, Q / 2)].into(), ctrls: Vec::new() };
     let (mut e, t, id) = engine_with(START, seq, Some(ClipLoop { start: 0, end: BAR }));
     trim(&mut e, id, START + 2 * BEAT);
     assert_eq!(negatives(seq_of(&e, id)), (2, 0));
@@ -330,7 +331,7 @@ fn holds_left_hidden_agrees_with_left_hidden_on_every_kind_of_clip() {
         for tick in [-1, 0, 1] {
             for (notes, ctrls) in [(vec![note(60, tick, Q)], Vec::new()), (Vec::new(), vec![cc(tick, 9)]), (vec![note(60, 5, Q)], vec![cc(tick, 9)])]
             {
-                let mut c = Clip::midi(ClipId(1), "m", BAR, 2 * BAR, Sequence { notes, ctrls });
+                let mut c = Clip::midi(ClipId(1), "m", BAR, 2 * BAR, Sequence { notes: notes.into(), ctrls });
                 c.looping = looping;
                 let ClipContent::Midi { sequence } = &c.content else { panic!() };
                 let mix = sequence.notes.iter().any(|n| transit_mix::left_hidden(&c, n.start))

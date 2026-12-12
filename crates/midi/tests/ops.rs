@@ -184,7 +184,7 @@ fn split_by_pitch() {
 #[test]
 fn sequence_helpers() {
     let mut seq = Sequence {
-        notes: vec![n(64, 100, 50), n(60, 100, 10), n(60, 100, 30), n(60, 0, 10), Note { channel: 2, ..n(60, 0, 10) }],
+        notes: vec![n(64, 100, 50), n(60, 100, 10), n(60, 100, 30), n(60, 0, 10), Note { channel: 2, ..n(60, 0, 10) }].into(),
         ctrls: vec![
             CtrlEvent { tick: 500, channel: 0, kind: CtrlKind::Cc(1), value: 1 },
             CtrlEvent { tick: 5, channel: 0, kind: CtrlKind::Cc(1), value: 2 },
@@ -210,7 +210,8 @@ fn sequence_helpers() {
 
 #[test]
 fn sequence_serde_round_trip() {
-    let seq = Sequence { notes: vec![n(60, 0, 1)], ctrls: vec![CtrlEvent { tick: 1, channel: 0, kind: CtrlKind::PolyPressure(60), value: 9 }] };
+    let seq =
+        Sequence { notes: vec![n(60, 0, 1)].into(), ctrls: vec![CtrlEvent { tick: 1, channel: 0, kind: CtrlKind::PolyPressure(60), value: 9 }] };
     let json = serde_json::to_string(&seq).unwrap();
     assert_eq!(serde_json::from_str::<Sequence>(&json).unwrap(), seq);
 }
@@ -274,7 +275,7 @@ fn pressure_at_a_notes_end_tick_follows_that_note_unless_the_next_note_starts_th
 /// `edit_notes`.
 #[test]
 fn edit_notes_changes_pitches_with_their_aftertouch_and_sorts() {
-    let mut seq = Sequence { notes: vec![n(60, 480, 480), n(64, 0, 480)], ctrls: vec![poly(500, 0, 60), poly(10, 0, 64)] };
+    let mut seq = Sequence { notes: vec![n(60, 480, 480), n(64, 0, 480)].into(), ctrls: vec![poly(500, 0, 60), poly(10, 0, 64)] };
     let returned = edit_notes(&mut seq, |notes| {
         notes[0].pitch = 48;
         notes.len()

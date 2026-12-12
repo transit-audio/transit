@@ -325,7 +325,7 @@ fn place(s: &mut Session, t: TrackId, plan: &Plan, numbers: &crate::takes::pass:
     }
     let id = s.new_clip_id();
     let name = s.track(t).map(|tr| tr.name.clone()).unwrap_or_default();
-    let mut sequence = Sequence { notes: plan.notes.clone(), ..Sequence::default() };
+    let mut sequence = Sequence { notes: plan.notes.clone().into(), ..Sequence::default() };
     sequence.sort();
     crate::edit::place_clip(s, t, Clip::midi(id, name, plan.range.start, plan.range.len(), sequence));
     if plan.overlap || numbers.take(0).is_some() {

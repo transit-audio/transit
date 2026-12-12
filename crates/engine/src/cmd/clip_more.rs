@@ -331,7 +331,7 @@ mod tests {
         if let Some(c) = e.session_mut().find_clip_mut(id)
             && let ClipContent::Midi { sequence } = &mut c.content
         {
-            sequence.notes[0].length = 1100;
+            transit_midi::ops::edit_notes(sequence, |notes| notes[0].length = 1100);
         }
         e.execute("clip.unloop", &json!({"clip": id.0})).unwrap();
         let left: Vec<ClipId> = e.session().track(t).unwrap().clips().iter().map(|c| c.id).collect();

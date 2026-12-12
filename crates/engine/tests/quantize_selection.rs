@@ -19,7 +19,7 @@ fn fixture() -> (Engine, ClipId) {
 
 fn notes(e: &Engine, clip: ClipId) -> Vec<Note> {
     match &e.session().find_clip(clip).unwrap().1.content {
-        ClipContent::Midi { sequence } => sequence.notes.clone(),
+        ClipContent::Midi { sequence } => sequence.notes.to_vec(),
         _ => panic!("fixture must be MIDI"),
     }
 }

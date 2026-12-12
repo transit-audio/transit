@@ -359,7 +359,7 @@ pub(super) fn clip_base_color(c: &Clip, t: &Track) -> Color32 {
 /// (ADR 0052 decision 17), so they neither draw nor widen the pitch span.
 fn shown_notes(c: &Clip) -> impl Iterator<Item = &transit_midi::Note> {
     let notes = match &c.content {
-        ClipContent::Midi { sequence } => sequence.notes.as_slice(),
+        ClipContent::Midi { sequence } => &sequence.notes[..],
         ClipContent::Audio { .. } => &[],
     };
     notes.iter().filter(move |n| !transit_mix::left_hidden(c, n.start))
@@ -715,7 +715,7 @@ mod hidden_edge_tests {
     fn clip(looping: Option<ClipLoop>) -> Clip {
         let n = |pitch: u8, start: i64| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: 240 };
         // A hidden note far below the visible ones, before the left edge (ADR 0052 decision 17).
-        let mut c = Clip::midi(ClipId(1), "m", 96_000, 96_000, Sequence { notes: vec![n(30, -480), n(60, 0), n(64, 480)], ctrls: Vec::new() });
+        let mut c = Clip::midi(ClipId(1), "m", 96_000, 96_000, Sequence { notes: vec![n(30, -480), n(60, 0), n(64, 480)].into(), ctrls: Vec::new() });
         c.looping = looping;
         c
     }

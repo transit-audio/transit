@@ -166,7 +166,7 @@ fn session(start: Samples, length: Samples) -> (Session, TrackId) {
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
     s.track_mut(t).unwrap().instrument = Some(transit_model::Insert::new(transit_model::DEFAULT_INSTRUMENT));
     let seq = Sequence {
-        notes: vec![note(60, 0, 960), note(64, 1920, 480)],
+        notes: vec![note(60, 0, 960), note(64, 1920, 480)].into(),
         ctrls: vec![CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(64), value: 127 }],
     };
     let mut clip = Clip::midi(s.new_clip_id(), "m", start, length, seq);

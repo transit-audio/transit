@@ -125,7 +125,7 @@ fn a_followed_piano_roll_leaves_the_arrangement_its_keys() {
         assert!(!r.app.keys.active, "{ppp}x: and leaves the keyboard with the arrangement");
         // Up: a note selected in the roll does not move.
         let notes = |r: &R| match &r.app.engine.session().find_clip(ids[1]).unwrap().1.content {
-            transit_model::ClipContent::Midi { sequence } => sequence.notes.clone(),
+            transit_model::ClipContent::Midi { sequence } => sequence.notes.to_vec(),
             _ => Vec::new(),
         };
         let before = notes(&r);
