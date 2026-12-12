@@ -263,6 +263,7 @@ fn swapping_or_adding_an_instrument_keeps_the_input_open_under_the_same_identity
         let requested = Arc::new(next.clone());
         p.update_session(Arc::clone(&requested)).unwrap();
         // Every service on the way: the input never closes.
+        // timing: stall-bound the plan is adopted by the stepped audio side and made by the plug-in host thread; success requires the new plan playing, 30 s is a give-up
         let deadline = Instant::now() + Duration::from_secs(30);
         while !p.plays(&requested) {
             assert!(Instant::now() < deadline, "the plan with {instrument} never played");
