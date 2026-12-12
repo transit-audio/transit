@@ -185,6 +185,8 @@ pub struct Layout {
     pub snapped: bool,
     /// The axis the point drag in progress took, once chosen.
     pub axis: Option<DragAxis>,
+    /// Where the point being dragged would land if let go now (drawn as the preview ring).
+    pub landing: Option<CtrlEvent>,
     /// Points whose grab reaches past the lane's plot (the key column at tick 0) or under the
     /// "also in this clip" chip: each takes its own presses, above both (sequence indices).
     pub over: Vec<usize>,
@@ -545,16 +547,20 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         app.keys.cc.cancel_drag();
     }
     let mut shown: Option<Placed> = None;
+    // A point drag past the lock shows where the point would land whenever it would land somewhere,
+    // whether or not egui calls the gesture a drag yet.
+    if layout.axis.is_some()
+        && let Some((preview, placed)) = landing
+    {
+        painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
+        layout.landing = Some(preview);
+        shown = Some(placed);
+    }
     if resp.dragged()
         && let Some(pos) = resp.interact_pointer_pos()
     {
         match app.keys.cc.drag {
-            Some(Drag::Point { .. }) => {
-                if let Some((preview, placed)) = landing {
-                    painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
-                    shown = Some(placed);
-                }
-            }
+            Some(Drag::Point { .. }) => {}
             Some(Drag::Ramp { press, .. }) => {
                 let a = pos2(map.x(tick_at(map, cv, press.x)), y_of(rect, kind, drawn(rect, kind, press.y, free).value));
                 let placed = drawn(rect, kind, pos.y, free);
@@ -567,7 +573,9 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                 shown = Some(placed);
             }
         }
-    } else if let Some(pos) = resp.hover_pos() {
+    } else if shown.is_none()
+        && let Some(pos) = resp.hover_pos()
+    {
         shown = Some(near(pos).map_or_else(|| drawn(rect, kind, pos.y, free), |(_, c)| Placed::kept(c.value)));
     }
     if (resp.clicked() || resp.drag_stopped())
@@ -575,10 +583,12 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     {
         let tick = tick_at(map, cv, pos.x);
         match app.keys.cc.drag.take() {
-            // A clip switch or external edit during a drag must never edit a different point.
+            // A clip switch or external edit during a drag must never edit a different point. A
+            // release egui calls a click (a short, quick travel) commits nothing: a click on a point
+            // never moves it; only a drag commits, and it commits what its preview showed.
             Some(Drag::Point { clip: drag_clip, index, old, .. }) => {
                 let (tick, value) = landing.map_or((old.tick, old.value), |(e, _)| (e.tick, e.value));
-                if drag_clip == clip && cv.ctrl_at(index) == Some(&old) && (tick != old.tick || value != old.value) {
+                if resp.drag_stopped() && drag_clip == clip && cv.ctrl_at(index) == Some(&old) && (tick != old.tick || value != old.value) {
                     let _ = app.run("midi.cc_edit", with(json!({"clip": clip.0, "index": index, "tick": tick, "value": value})));
                 }
             }
