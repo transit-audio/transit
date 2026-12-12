@@ -1,0 +1,260 @@
+//! ADR 0072 H1: the heard position's pieces, each driven by hand (no device, no clock): the
+//! compensation ring, the interval, the walk-back, the shown record and the plan ring.
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::device_clock::{ClockKey, Direction};
+use crate::timeline_map::{Rate, Timeline};
+
+const KEY: ClockKey = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
+
+fn comp(key: u64, latency: u64) -> Compensation {
+    Compensation { key, latency, approximate: false }
+}
+
+/// A history built by advancing `timeline` by `frames` in callbacks of `chunk`.
+fn history_of(timeline: &mut Timeline, frames: u32, chunk: u32) -> History {
+    let mut h = History::default();
+    let mut left = frames;
+    while left > 0 {
+        let n = left.min(chunk);
+        timeline.advance(n, |s| h.push(s).unwrap()).unwrap();
+        left -= n;
+    }
+    h
+}
+
+/// A playing timeline at `sample` on a device of `device` Hz for a session of `session` Hz, with
+/// `looped` engaged when given.
+fn playing(sample: i64, session: u64, device: u64, looped: Option<(i64, i64)>) -> Timeline {
+    let rate = Rate::new(session, device).unwrap();
+    let mut t = Timeline::new(KEY, 1, 0, 0, rate).unwrap();
+    t.change(2, Some(sample), rate, true, looped).unwrap();
+    t
+}
+
+fn heard(h: &History, f: u64, a: u64) -> (Position, Walk) {
+    let w = walk_back(h.segments(), f, a);
+    (position_at(h, w.g.nearest()).unwrap(), w)
+}
+
+/// `the_compensation_key_is_taken_before_the_block_renders`, the ring's part: rule 2.2's worked
+/// example keys 0, 256, 512, 768 with the block's own `A`; each frame finds the block presenting
+/// it. (The capture point itself is pinned through the callback in `player::audio::heard_tests`.)
+#[test]
+fn compensation_is_taken_from_the_block_presenting_the_frame() {
+    let mut r = CompensationRing::default();
+    for (key, a) in [(0, 100), (256, 100), (512, 300), (768, 300)] {
+        r.append(comp(key, a));
+    }
+    assert_eq!(r.entries().len(), 2, "an entry only where A changes");
+    assert_eq!(r.lookup(511), Some((100, false)), "before the changed block's key: the old value");
+    assert_eq!(r.lookup(512), Some((300, false)), "from it: the new");
+    assert_eq!(r.lookup(10_000), Some((300, false)));
+}
+
+/// `a_discarded_block_removes_its_compensation_entry`, the ring's part: a restart discarded a
+/// pending block whose entry was appended; the fresh block's key is not after it, so the entry
+/// goes and the ring stays strictly increasing. Negative control: appending without removing
+/// leaves a key at or after the new one.
+#[test]
+fn a_discarded_block_removes_its_compensation_entry() {
+    let mut r = CompensationRing::default();
+    r.append(comp(0, 100));
+    r.append(comp(512, 300));
+    // A Locate restarts the converter at 400: the block keyed 512 is never presented.
+    r.append(comp(400, 200));
+    let keys: Vec<u64> = r.entries().iter().map(|e| e.key).collect();
+    assert_eq!(keys, vec![0, 400]);
+    assert!(r.entries().windows(2).all(|w| w[0].key < w[1].key));
+    assert_eq!(r.lookup(600), Some((200, false)), "the fresh block's value from the restart frame");
+}
+
+/// `more_compensation_entries_than_the_ring_holds_use_the_oldest_and_mark_approximate`: 17
+/// entries inside one output delay: a frame before the oldest retained key finds the oldest,
+/// approximate. Negative control: dropping entries by the presented frame instead of by count
+/// loses the entry a refit needs (`a_backward_refit_still_finds_its_compensation_entry`).
+#[test]
+fn more_compensation_entries_than_the_ring_holds_use_the_oldest_and_mark_approximate() {
+    let mut r = CompensationRing::default();
+    for k in 0..17u64 {
+        r.append(comp(k * 10, k + 1));
+    }
+    assert_eq!(r.entries().len(), RING);
+    assert_eq!(r.entries()[0].key, 10, "the oldest of 17 left when the 17th came");
+    assert_eq!(r.lookup(5), Some((2, true)), "before the oldest: the oldest, approximate");
+    assert_eq!(r.lookup(10), Some((2, false)));
+}
+
+/// `a_backward_refit_still_finds_its_compensation_entry`, the ring's part: entries are kept by
+/// count, so a presented frame that moves back across a key still finds the entry before it.
+#[test]
+fn a_backward_refit_still_finds_its_compensation_entry() {
+    let mut r = CompensationRing::default();
+    r.append(comp(0, 100));
+    r.append(comp(1_000, 200));
+    assert_eq!(r.lookup(1_500), Some((200, false)));
+    assert_eq!(r.lookup(900), Some((100, false)), "f moved back across the key: the earlier entry, exact");
+}
+
+/// `repeated_latency_changes_keep_the_record_approximate_until_w_after_the_last`, the interval's
+/// part: changes every few blocks keep `quiet` moving; after the last, approximate until its `W`.
+/// Totals falling 10,000, 1,000, 0 in three changes: the first change's deadline governs.
+#[test]
+fn repeated_latency_changes_keep_the_record_approximate_until_w_after_the_last() {
+    const N: usize = 256;
+    let mut i = Interval::new(256, N);
+    assert!(!i.block(N, false, 4_800), "steady: exact");
+    for k in 0..40 {
+        assert!(i.block(N, k % 4 == 0, 4_800), "approximate while changes come");
+    }
+    let (n, quiet) = i.counts();
+    // The last change was at block 37 (k = 36): W = 2 × (4,800 + 4,800) + 256 + 512.
+    assert_eq!(quiet, (37 * N as u64) + 2 * 9_600 + 256 + 512);
+    let mut at = n;
+    while at < quiet {
+        assert!(i.block(N, false, 4_800));
+        at += N as u64;
+    }
+    assert!(!i.block(N, false, 4_800), "exact from the first block beginning at or past quiet");
+
+    let mut f = Interval::new(256, N);
+    f.block(N, false, 10_000);
+    f.block(N, true, 1_000);
+    let (_, first) = f.counts();
+    assert_eq!(first, N as u64 + 2 * 11_000 + 256 + 512, "the first change: S_old + S_new = 11,000");
+    f.block(N, true, 0);
+    assert_eq!(f.counts().1, first, "a later, shorter deadline does not shorten the interval");
+}
+
+/// `heard_position_walks_back_across_a_loop_wrap`: loop `[48,000, 96,000)`, `A` = 4,800, equal
+/// rates. For 4,800 render samples after the wrap the heard position is in the previous lap, and
+/// `g` increases throughout while the session position drops at the wrap.
+#[test]
+fn heard_position_walks_back_across_a_loop_wrap() {
+    let mut t = playing(90_000, 48_000, 48_000, Some((48_000, 96_000)));
+    let h = history_of(&mut t, 20_000, 512);
+    // Frame 6,000 presents 96,000 → wrapped to 48,000.
+    let (at_wrap, w) = heard(&h, 6_000, 4_800);
+    assert_eq!((at_wrap.sample, w.g.nearest(), w.beyond), (91_200, 1_200, false));
+    let (after, _) = heard(&h, 6_000 + 4_799, 4_800);
+    assert_eq!(after.sample, 95_999, "still the previous lap");
+    let (heard_wrap, _) = heard(&h, 6_000 + 4_800, 4_800);
+    assert_eq!(heard_wrap.sample, 48_000, "the wrap is heard 4,800 samples after it was presented");
+    let mut last = Frames::whole(0);
+    for f in (1_000..20_000).step_by(97) {
+        let w = walk_back(h.segments(), f, 4_800);
+        assert!(w.g.after(last) || w.g == last, "g never decreases");
+        last = w.g;
+    }
+}
+
+/// `a_loop_shorter_than_the_compensation_walks_back_over_several_laps`: a loop of 1,000 samples,
+/// `A` = 4,800: the walk-back counts 4.8 laps.
+#[test]
+fn a_loop_shorter_than_the_compensation_walks_back_over_several_laps() {
+    let mut t = playing(0, 48_000, 48_000, Some((0, 1_000)));
+    let h = history_of(&mut t, 20_000, 512);
+    let (p, w) = heard(&h, 10_000, 4_800);
+    assert!(!w.beyond);
+    assert_eq!(w.g.nearest(), 5_200);
+    assert_eq!(p.sample, 200, "5,200 frames from the start of a 1,000-sample loop");
+}
+
+/// `heard_position_beyond_the_kept_history_is_approximate`: a loop of 50 samples and `A` = 4,800:
+/// more segment boundaries than the history keeps lie inside one window, so the walk-back reaches
+/// the oldest segment's first frame and the record is approximate. Negative control: treating
+/// the end of the segments as found marks it exact.
+#[test]
+fn heard_position_beyond_the_kept_history_is_approximate() {
+    let mut t = playing(0, 48_000, 48_000, Some((0, 50)));
+    let h = history_of(&mut t, 20_000, 512);
+    let w = walk_back(h.segments(), 19_000, 4_800);
+    assert!(w.beyond, "64 segments of 50 frames are 3,200 frames: less than 4,800");
+    let oldest = h.segments().next().unwrap().first_output;
+    assert_eq!(w.g, Frames::whole(oldest));
+    // A frame past the history's end is approximate too.
+    assert!(walk_back(h.segments(), 20_000, 0).beyond);
+}
+
+/// `a_speed_change_inside_the_window_walks_back_at_each_segment_rate`: speed 1 to 0.5 inside one
+/// latency window, and steady half speed. At half speed a frame presents half a render sample.
+#[test]
+fn a_speed_change_inside_the_window_walks_back_at_each_segment_rate() {
+    let full = Rate::new(48_000, 48_000).unwrap();
+    let half = Rate::new(24_000, 48_000).unwrap();
+    let mut t = Timeline::new(KEY, 1, 0, 0, full).unwrap();
+    t.change(2, Some(0), full, true, None).unwrap();
+    let mut h = History::default();
+    t.advance(10_000, |s| h.push(s).unwrap()).unwrap();
+    t.change(3, None, half, true, None).unwrap();
+    t.advance(10_000, |s| h.push(s).unwrap()).unwrap();
+    // 2,000 frames at half speed are 1,000 samples; the other 3,800 at full speed.
+    let (p, w) = heard(&h, 12_000, 4_800);
+    assert_eq!(w.g.nearest(), 6_200);
+    assert_eq!(p.sample, 6_200);
+    // Steady half speed: 4,800 samples are 9,600 frames.
+    let (p, w) = heard(&h, 20_000, 4_800);
+    assert_eq!((w.g.nearest(), p.sample), (10_400, 10_200));
+}
+
+/// At a converted rate the heard frame is an exact fraction: 48 kHz on 44.1 kHz, `A` = 1,636 is
+/// 1,503.0 + 0.0825 output frames, so it rounds to 1,503 frames back and keeps its fraction.
+#[test]
+fn a_converted_rate_keeps_the_heard_frame_exact() {
+    let mut t = playing(0, 48_000, 44_100, None);
+    let h = history_of(&mut t, 10_000, 441);
+    let w = walk_back(h.segments(), 5_000, 1_636);
+    // 1,636 × 147 / 160 = 1,503.075 frames.
+    assert_eq!(w.g, Frames { num: 5_000 * 160 - 1_636 * 147, den: 160 });
+    assert_eq!(w.g.nearest(), 3_497);
+}
+
+/// `the_shown_heard_frame_never_decreases_under_a_refit`: a computed record whose frame is not
+/// after the one shown does not replace it; the first one after it does. Negative control:
+/// showing every computed record moves the shown frame back.
+#[test]
+fn the_shown_heard_frame_never_decreases_under_a_refit() {
+    let mut s = Shown::default();
+    assert_eq!(s.next(Frames::whole(1_000)), Decision::Show);
+    assert_eq!(s.next(Frames::whole(990)), Decision::Keep, "a refit stepped back");
+    assert_eq!(s.next(Frames::whole(1_000)), Decision::Keep, "equal is not after");
+    assert_eq!(s.next(Frames { num: 2_001, den: 2 }), Decision::Show);
+}
+
+/// `a_running_locate_is_released_by_counted_samples_not_its_position`, the shown part: a boundary
+/// holds until a computed `g` reaches its frame, whatever position it names; two Locates to the
+/// same position each hold until their own frame. With the walk-back at 48 kHz on 44.1 kHz and
+/// `A` = 1,636: `B + 1,503` counts 1,635.918 render samples and holds, `B + 1,504` releases.
+#[test]
+fn a_running_locate_is_released_by_counted_samples_not_its_position() {
+    const B: u64 = 10_000;
+    let mut t = playing(0, 48_000, 44_100, None);
+    let h = history_of(&mut t, 20_000, 441);
+    let at = Position { sample: 0, fraction: 0, denominator: 1 };
+    let mut s = Shown::default();
+    s.boundary(Boundary { frame: B, position: at });
+    let hold = s.next(walk_back(h.segments(), B + 1_503, 1_636).g);
+    assert_eq!(hold, Decision::Hold(Boundary { frame: B, position: at }), "1,635.918 samples do not reach A");
+    assert_eq!(s.next(walk_back(h.segments(), B + 1_504, 1_636).g), Decision::Show, "B + 1,504 releases");
+    // A second Locate to the same position later holds again until its own frame.
+    s.boundary(Boundary { frame: B + 5_000, position: at });
+    assert!(matches!(s.next(walk_back(h.segments(), B + 5_000 + 100, 1_636).g), Decision::Hold(_)));
+}
+
+/// `each_re_anchor_names_its_plan_from_its_applied_frame`, the ring's part: each re-anchor's plan
+/// from its frame; an adoption with an equal map raises the newest entry in place; a `g` before
+/// the oldest entry names the oldest, approximate; a `g` inside a re-anchor's lead `[s, B)` is
+/// approximate (the lead segments of rule 2.10 are not built in H1 yet).
+#[test]
+fn each_re_anchor_names_its_plan_from_its_applied_frame() {
+    let mut p = PlanRing::default();
+    p.re_anchor(100, 100, 1);
+    // A re-anchor applied at 4,985 whose converter lead presents the new plan from 5,000.
+    p.re_anchor(4_985, 5_000, 4);
+    p.raise(6);
+    assert_eq!(p.plan_at(4_984), Some((1, false)));
+    assert_eq!(p.plan_at(4_990), Some((1, true)), "inside the lead [s, B): the old plan, approximate");
+    assert_eq!(p.plan_at(5_000), Some((6, false)), "raised in place");
+    assert_eq!(p.plan_at(50), Some((1, true)), "before the oldest: approximate");
+}
