@@ -8,9 +8,14 @@
 //! consecutive removals, track delete, a 70-entry map, 40 clip-effect chains, drop thread),
 //! now on the plan API.
 //!
-//! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
+//! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only. Every
+//! block is one measured callback (`rt_callback`), from the first plan's first block on.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/rt_callback.rs"]
+mod rt_callback;
+
+use rt_callback::{Callback, rt_callback};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use transit_audio_io::AudioBuffer;
@@ -101,6 +106,8 @@ struct Rig {
     out: Vec<Vec<f32>>,
     pos: i64,
     generation: PlanGeneration,
+    /// Callbacks rendered so far, for the failure message.
+    blocks: usize,
 }
 
 /// What one measured edit did on the audio thread.
@@ -127,10 +134,10 @@ impl Rig {
             out: vec![vec![0.0; BLOCK]; 2],
             pos: 0,
             generation: PlanGeneration::EMPTY,
+            blocks: 0,
         };
-        // Warm up (not measured): the first plan and the first blocks.
-        let e = rig.edit(s);
-        assert!(matches!(e.adoption, Adoption::Adopted));
+        // The first plan and its first blocks are measured like every other edit.
+        no_cost("the first plan", &rig.edit(s));
         rig
     }
 
@@ -141,21 +148,43 @@ impl Rig {
         self.compiler.compile(Arc::new(s.clone()), self.compiler.active(), self.generation, &mut f).unwrap()
     }
 
-    /// The audio thread's part: adopt the envelope, then render `BLOCKS` blocks.
-    fn callback(&mut self, env: &mut PlanEnvelope) -> Adoption {
-        let a = self.mix.adopt_plan(env);
-        for _ in 0..BLOCKS {
-            self.mix.render_active(self.pos, BLOCK, &mut self.out);
+    /// The audio thread's part: adopt the envelope in the first of `BLOCKS` callbacks, each one
+    /// block, each measured.
+    fn callback(&mut self, env: &mut PlanEnvelope, phase: &str) -> Adoption {
+        let mut adoption = None;
+        for k in 0..BLOCKS {
+            let (mix, out, pos) = (&mut self.mix, &mut self.out, self.pos);
+            let a = rt_callback(Callback { index: self.blocks, phase, block: BLOCK }, || {
+                let a = (k == 0).then(|| mix.adopt_plan(&mut *env));
+                mix.render_active(pos, BLOCK, out);
+                a
+            });
+            adoption = adoption.or(a);
             self.pos += BLOCK as i64;
+            self.blocks += 1;
         }
-        a
+        adoption.unwrap()
+    }
+
+    /// One measured callback: `before` (the transport's work on the audio thread), then one block
+    /// at `self.pos`, which then moves by `step`.
+    fn block(&mut self, phase: &str, step: i64, before: impl FnOnce(&mut MixEngine)) {
+        let (mix, out, pos) = (&mut self.mix, &mut self.out, self.pos);
+        rt_callback(Callback { index: self.blocks, phase, block: BLOCK }, || {
+            before(mix);
+            mix.render_active(pos, BLOCK, out);
+        });
+        self.pos += step;
+        self.blocks += 1;
     }
 
     /// One document edit: compile (control), callback (audio, measured), reclaim (control).
     fn edit(&mut self, s: &Session) -> Edit {
         let mut env = self.compile(s);
         let before = self.shared.drops.lock().unwrap().len();
-        let (adoption, stats) = measure(|| self.callback(&mut env));
+        // Named outside the measured part: the name allocates.
+        let phase = format!("adopting plan {:?}", self.generation);
+        let (adoption, stats) = measure(|| self.callback(&mut env, &phase));
         let dropped_in_callback = self.shared.drops.lock().unwrap().len() - before;
         let status = self.mix.status();
         let retired = env.plan().instances();
@@ -219,18 +248,15 @@ fn moving_fader_trim_vca_and_master_lanes_and_a_touch_return_allocate_nothing() 
     let mut rig = Rig::new(&s);
     s.track_mut(t).unwrap().mixer.touched.clear();
     no_cost("a Touch release over moving fader, trim, VCA and master lanes", &rig.edit(&s));
-    let (_, rest) = measure(|| {
-        rig.pos = 20_000;
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-            rig.pos += 61;
-        }
-        rig.mix.monitor_only = true;
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-        }
-    });
-    assert_eq!(rest, AllocStats::default(), "a locate, overlapping blocks and stopped blocks");
+    // A locate, overlapping blocks and stopped blocks.
+    rig.pos = 20_000;
+    for _ in 0..BLOCKS {
+        rig.block("after a locate, overlapping blocks", 61, |_| {});
+    }
+    rig.block("stopped", 0, |mix| mix.monitor_only = true);
+    for _ in 1..BLOCKS {
+        rig.block("stopped", 0, |_| {});
+    }
 }
 
 /// ADR 0058 slice G2 (test 11 and the amendment's test 7): the gate, the sends and the pans per
@@ -273,18 +299,15 @@ fn moving_gates_sends_and_pans_and_their_touch_returns_allocate_nothing() {
         tr.mixer.mute = true;
     }
     no_cost("a hand mute and Touch releases over moving gates, sends and pans", &rig.edit(&s));
-    let (_, rest) = measure(|| {
-        rig.pos = 20_000;
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-            rig.pos += 61;
-        }
-        rig.mix.monitor_only = true;
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-        }
-    });
-    assert_eq!(rest, AllocStats::default(), "a locate, overlapping blocks and stopped blocks");
+    // A locate, overlapping blocks and stopped blocks.
+    rig.pos = 20_000;
+    for _ in 0..BLOCKS {
+        rig.block("after a locate, overlapping blocks", 61, |_| {});
+    }
+    rig.block("stopped", 0, |mix| mix.monitor_only = true);
+    for _ in 1..BLOCKS {
+        rig.block("stopped", 0, |_| {});
+    }
 }
 
 #[test]
@@ -309,7 +332,7 @@ fn new_document_replaces_every_slot_kind_without_callback_allocation() {
         })
         .unwrap();
     let before = rig.shared.drops.lock().unwrap().len();
-    let (adoption, stats) = measure(|| rig.callback(&mut env));
+    let (adoption, stats) = measure(|| rig.callback(&mut env, "a new document"));
     assert_eq!(adoption, Adoption::Adopted);
     assert_eq!(stats, AllocStats::default());
     assert_eq!(rig.shared.drops.lock().unwrap().len(), before);
@@ -588,25 +611,20 @@ fn seek_stop_and_a_volume_only_plan_allocate_nothing() {
     let mut rig = Rig::new(&s);
     s.track_mut(t).unwrap().mixer.volume_db = -6.0;
     no_cost("volume only", &rig.edit(&s));
-    let (_, seek) = measure(|| {
-        rig.pos = 96_000;
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-            rig.pos += BLOCK as i64;
-        }
+    rig.pos = 96_000;
+    for _ in 0..BLOCKS {
+        rig.block("seek", BLOCK as i64, |_| {});
+    }
+    rig.block("stop", 0, |mix| {
+        mix.reset();
+        mix.all_notes_off();
+        mix.monitor_only = true;
+        mix.flush_releases(BLOCK);
     });
-    assert_eq!(seek, AllocStats::default(), "seek");
-    let (_, stop) = measure(|| {
-        rig.mix.reset();
-        rig.mix.all_notes_off();
-        rig.mix.monitor_only = true;
-        rig.mix.flush_releases(BLOCK);
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-        }
-        rig.mix.live_note(t, 60, 100);
-    });
-    assert_eq!(stop, AllocStats::default(), "stop");
+    for _ in 1..BLOCKS {
+        rig.block("stopped", 0, |_| {});
+    }
+    rig.block("a live note while stopped", 0, |mix| mix.live_note(t, 60, 100));
 }
 
 /// F05: path-based delay compensation reads every edge from the strip's prepared delay lines.
@@ -739,13 +757,9 @@ fn scope_taps_fill_and_report_gain_reduction_without_callback_allocation() {
     assert!(frames.iter().any(|x| *x > 0.0), "the compressor's output reaches the ring");
     assert!(hub.gain_reduction_db(t, uid) > 0.0, "gain reduction is reported");
     assert!(hub.set_enabled(t, uid, false));
-    let (_, stats) = measure(|| {
-        for _ in 0..BLOCKS {
-            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
-            rig.pos += BLOCK as i64;
-        }
-    });
-    assert_eq!(stats, AllocStats::default());
+    for _ in 0..BLOCKS {
+        rig.block("tap disabled again", BLOCK as i64, |_| {});
+    }
 }
 
 #[test]
