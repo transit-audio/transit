@@ -75,6 +75,9 @@ impl Rig {
         self.steps += 1;
         let now = crate::host::testing::FRAME * self.steps;
         self.app.step_host(now.as_secs_f64(), crate::host::testing::FRAME.as_secs_f64(), now);
+        // Every record the block published is read before the clock moves on: at the presentation
+        // time of the block's first frame, whenever the real output thread's own passes run.
+        self.clock.settle();
         let at = host(self.frames).max(self.clock.now_ns());
         self.clock.step_to(at);
     }
@@ -89,6 +92,9 @@ impl Rig {
         self.steps += 1;
         let now = crate::host::testing::FRAME * self.steps;
         self.app.step_host(now.as_secs_f64(), crate::host::testing::FRAME.as_secs_f64(), now);
+        // Every record the block published is read before the clock moves on: at the presentation
+        // time of the block's first frame, whenever the real output thread's own passes run.
+        self.clock.settle();
         let at = host(self.frames).max(self.clock.now_ns());
         let mut passes = 0;
         while let Some(due) = self.clock.next_due().filter(|&d| d <= at) {
