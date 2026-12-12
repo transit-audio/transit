@@ -6,10 +6,10 @@
 //! `StudioApp::sync_player_session` that a device-free host can reach (plugin_state.rs: a reset in
 //! progress, :19-23; a pending reopen, :26-28, refused first by the reopen guard; Low Latency
 //! refused, :39-45; Monitor Armed Tracks refused, :46-51; the session's publication refused,
-//! :75-78), each: the command refused, its reason on the status line, and nothing replayed once the
-//! cause has gone. Paths :55-60 and :66-71 (a session that needs a reopen whose reconnect fails, or
-//! whose new Player has not taken the session) are not reached here: they need a session sample
-//! rate the device-free Player does not run at. And an ordinary tempo drag never refuses a Play.
+//! :75-78; a session that needs a reopen whose reconnect fails, :55-60, or whose reopened Player has
+//! not taken the session, :66-71, both with a 44.1 kHz session against the 48 kHz device-free Player
+//! and the reopen seam), each: the command refused, its reason on the status line, and nothing
+//! replayed once the cause has gone. And an ordinary tempo drag never refuses a Play.
 use crate::{Services, StudioApp};
 use serde_json::json;
 use transit_engine::Engine;
@@ -113,6 +113,44 @@ fn a_play_after_a_refused_session_publication_is_refused_and_never_replayed() {
     app.run("track.new", json!({"kind": "midi"})).unwrap();
     refused(&mut app, "transport.play", json!({}), "Play after the session's publication was refused");
     nothing_replayed(&mut app, |a| a.player.as_ref().unwrap().refuse_for_test(TestRefusal::UpdateSession, false), "Play after a refused publication");
+}
+
+/// :55-60, a session the Player can only take by reopening (its sample rate differs from the
+/// device's: 44.1 kHz against the device-free Player's 48 kHz) whose reconnect fails (the old
+/// Player refuses to close its editors, the first close of a replacement): the Play is refused with
+/// the reconnect's error on the status line, and nothing is replayed once the Player closes again.
+#[test]
+fn a_play_whose_session_needs_a_reopen_that_fails_is_refused_and_never_replayed() {
+    let mut app = app();
+    app.reopen_with = Some(Box::new(|session, _cfg| transit_playback::Player::prepare_device_free(session).unwrap()));
+    app.player.as_ref().unwrap().refuse_for_test(TestRefusal::CloseEditors, true);
+    app.engine.session_mut().sample_rate = transit_time::SampleRate::new(44_100).unwrap();
+    let e = refused(&mut app, "transport.play", json!({}), "Play whose reopen fails");
+    assert_ne!(e, super::plugin_state::STILL_UPDATING, "the reconnect's own error, not the generic sentence");
+    nothing_replayed(
+        &mut app,
+        |a| {
+            if let Some(p) = a.player.as_ref() {
+                p.refuse_for_test(TestRefusal::CloseEditors, false);
+            }
+        },
+        "Play whose reopen failed",
+    );
+}
+
+/// :66-71, a session that needs a reopen whose reconnect opens a Player that has not taken the
+/// session (the reopen seam hands back a Player prepared with another document): the Play is
+/// refused "still updating", on the status line, and the new Player starts nothing by itself.
+#[test]
+fn a_play_whose_reopened_player_has_not_taken_the_session_is_refused_and_never_replayed() {
+    let mut app = app();
+    app.reopen_with = Some(Box::new(|_session, _cfg| {
+        transit_playback::Player::prepare_device_free(std::sync::Arc::new(transit_model::Session::default())).unwrap()
+    }));
+    app.engine.session_mut().sample_rate = transit_time::SampleRate::new(44_100).unwrap();
+    let e = refused(&mut app, "transport.play", json!({}), "Play whose reopened Player lacks the session");
+    assert_eq!(e, super::plugin_state::STILL_UPDATING);
+    nothing_replayed(&mut app, |_| {}, "Play whose reopened Player lacked the session");
 }
 
 /// :26-28, a pending reopen (the driver asked for a reset; the Player is about to be replaced): a
