@@ -259,7 +259,7 @@ fn following_the_playhead_does_not_page_under_a_lane_point_drag() {
     let p = egui::pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
     t.app.run("transport.play", json!({"from": 0})).unwrap();
     let press = egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
-    t.app.synthetic.extend([egui::Event::PointerMoved(p), press, egui::Event::PointerMoved(p + egui::vec2(12.0, 0.0))]);
+    t.app.synthetic.extend([egui::Event::PointerMoved(p), press, egui::Event::PointerMoved(p + egui::vec2(100.0, 0.0))]);
     t.frames(5);
     let view = t.view().0;
     let c0 = 7 * bar;
@@ -267,7 +267,7 @@ fn following_the_playhead_does_not_page_under_a_lane_point_drag() {
         t.playhead_at(at);
         assert_eq!(t.view().0, view, "no paging while the point is dragged");
     }
-    let to = p + egui::vec2(12.0, 0.0);
+    let to = p + egui::vec2(100.0, 0.0);
     t.app.synthetic.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
     t.frames(3);
     let ClipContent::Midi { sequence } = &t.app.engine.session().find_clip(clip).unwrap().1.content else { panic!("a MIDI clip") };
