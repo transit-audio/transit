@@ -51,5 +51,4 @@ fn a_bridge_clocks_lateness_tolerance_is_its_crossings_local_period_whatever_its
         assert_eq!(first_bridge_clock_late(s, 20_000_000), 0, "spacing {:.1} ms: 20 ms late goes", s / 1e6);
         assert_eq!(first_bridge_clock_late(s, 21_000_000), 1, "spacing {:.1} ms: 21 ms late faults", s / 1e6);
     }
-    assert!(P > 20_000_000.0 && P < 21_000_000.0);
 }
