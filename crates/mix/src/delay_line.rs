@@ -24,6 +24,10 @@ pub(crate) struct DelayLine {
     pub(crate) fresh: bool,
     /// The sub-block the line last advanced in (0: never; ADR 0072 definition 4 (b)).
     pub(crate) sub: u64,
+    /// The last write resumed a line that kept its samples through sub-blocks in which it was
+    /// neither written nor idled (a strip skipped for a gap): its retained samples are older than
+    /// any delay it holds says, so the heard record's error is unknown (ADR 0072 rule 2.3, L4).
+    pub(crate) gap: bool,
 }
 
 /// Samples over which an edge crossfades from its old delay to a new one.
@@ -89,6 +93,7 @@ impl DelayLine {
             return false;
         }
         let resumed = self.sub.wrapping_add(1) != sub;
+        self.gap = resumed && self.live && self.sub != 0;
         self.sub = sub;
         self.fresh = !self.live;
         if !self.live {

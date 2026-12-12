@@ -149,11 +149,13 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     let (mut seen, mut holds_post, mut holds_pre) = (false, 0usize, 0usize);
     if post.max(held_post) > 0 {
         seen |= tap.write(buf, frames, sub);
+        heard.gap |= tap.gap;
     } else {
         tap.idle();
     }
     if pre_max.max(held_pre) > 0 {
         seen |= tap_pre.write(pre, frames, sub);
+        heard.gap |= tap_pre.gap;
     } else {
         tap_pre.idle();
     }

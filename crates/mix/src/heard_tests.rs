@@ -252,8 +252,10 @@ fn a_plan_that_moves_a_delay_opens_an_interval() {
 /// `a_strip_skipped_for_a_gap_resumes_inside_an_interval`, the mix's part: a strip with a delayed
 /// edge misses a whole block, then runs again; the block it resumes in is a change (its lines
 /// advance and its taps step after a sub-block in which they did not, definition 4 (a), (b)).
-/// Negative control: `DelayLine::write` and `EdgeTap::step` not comparing the stored sub-block
-/// number report the resume unchanged.
+/// The resume also reports a gap (rule 2.3, L4: the error is unknown), and a line idled by
+/// `reset` or by needing no delay (cleared before its next write) does not. Negative control:
+/// `DelayLine::write` and `EdgeTap::step` not comparing the stored sub-block number report the
+/// resume unchanged; `gap` set without `self.live` reports gaps after every idle line.
 #[test]
 fn a_strip_skipped_for_a_gap_resumes_inside_an_interval() {
     let mut rig = PlanRig::new(BLOCK);
@@ -267,8 +269,11 @@ fn a_strip_skipped_for_a_gap_resumes_inside_an_interval() {
     // The dry strip (table index 1) has the delayed edge: it waits for the latent one.
     rig.eng.mute_next_block(&[(1, Mute::Skip)]);
     assert!(!block(&mut rig, &mut pos).changed, "the skipped block observes nothing of the strip");
-    assert!(block(&mut rig, &mut pos).changed, "the resume is a change");
-    assert!(!block(&mut rig, &mut pos).changed);
+    let resume = block(&mut rig, &mut pos);
+    assert!(resume.changed, "the resume is a change");
+    assert!(resume.gap, "with retained samples: its error is not bounded by S");
+    let after = block(&mut rig, &mut pos);
+    assert!(!after.changed && !after.gap);
 }
 
 /// `a_strip_skipped_in_one_sub_block_resumes_inside_an_interval`, the mix's part: a host block
