@@ -148,37 +148,37 @@ type RunTick = (u64, f64, u64);
 /// before the carrier: no unsent start of the carrier holds them, and a transport byte waits behind
 /// them ([`PortClock::current_ended`]).
 #[derive(Clone, Copy, Debug, Default)]
-struct Bridge {
-    count: i64,
-    sent: i64,
-    from: f64,
-    to: f64,
+pub(super) struct Bridge {
+    pub(super) count: i64,
+    pub(super) sent: i64,
+    pub(super) from: f64,
+    pub(super) to: f64,
     /// The local period the spacing clamps take for each clock: the dropped run's own local period
     /// at its first unsent crossing (or the period of the bridge it carried), kept between the
     /// spacing (the dropped span's mean period) and, for two or more clocks, twice the spacing; the
     /// deadlines keep the spacing ([`Run::bridge_into`]). Spacing only: never the lateness
     /// tolerance, which is the represented crossing's own period ([`Self::tolerance`]).
-    period: f64,
+    pub(super) period: f64,
     /// The local periods of the first and the last crossing the bridge represents (ruled
     /// 2026-12-12, D11: a clock's lateness tolerance is the local period of the crossing it stands
     /// for, as an ordinary clock's is, whatever queue overflow changed its representation). Clock
     /// `j` takes the period interpolated between them: exact at one tempo; across a tempo change
     /// inside a merged span, between its ends' periods. Two values whatever the merges: a merge
     /// keeps the carried bridge's first period and takes the dropped run's last.
-    first_period: f64,
-    last_period: f64,
+    pub(super) first_period: f64,
+    pub(super) last_period: f64,
     /// The worker's readout when the run was dropped: no clock of the bridge is due before it.
-    read_ns: u64,
+    pub(super) read_ns: u64,
 }
 
 impl Bridge {
     /// Clocks still to send.
-    fn left(&self) -> i64 {
+    pub(super) fn left(&self) -> i64 {
         self.count - self.sent
     }
 
     /// The lateness tolerance of clock `j` (0-based): the local period of the crossing it stands for.
-    fn tolerance(&self, j: i64) -> f64 {
+    pub(super) fn tolerance(&self, j: i64) -> f64 {
         if self.count <= 1 {
             return self.first_period;
         }
@@ -186,7 +186,7 @@ impl Bridge {
     }
 
     /// The grid deadline of clock `j` (0-based).
-    fn deadline(&self, j: i64) -> f64 {
+    pub(super) fn deadline(&self, j: i64) -> f64 {
         self.from + (self.to - self.from) * j as f64 / self.count as f64
     }
 }
