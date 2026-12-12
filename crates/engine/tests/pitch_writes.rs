@@ -9,7 +9,9 @@
 //! a plain `Vec` and put back. This source check, line-based and deliberately simple, flags those two
 //! shapes in the non-test code of every crate and app:
 //! (a) an assignment over a `notes` field: `x.notes = ...`;
-//! (b) a `notes` field taken out or swapped: `std::mem::take(&mut x.notes)`, `mem::replace`, `mem::swap`.
+//! (b) a `notes` field taken out, swapped or overwritten in place: `std::mem::take(&mut x.notes)`,
+//!     `mem::replace`, `mem::swap`, `x.notes.clone_from(..)`;
+//! (c) a destructured `notes` binding written through: `*notes = ...`.
 //! A line that rustfmt splits (`x` / `.notes` / ` = ...`) is joined to the line before it first. Each
 //! flagged line carries `// pitch: kept <reason>` on the line or the line above (the reason is
 //! mandatory): the list it writes is not a sequence's notes, or no stored note's pitch or time changes
@@ -47,6 +49,15 @@ fn flagged(line: &str) -> Option<&'static str> {
         !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') && assigns(rest)
     }) {
         return Some("replaces a note list whole");
+    }
+    if code.contains(".notes.clone_from(") {
+        return Some("overwrites a note list from another");
+    }
+    if code.match_indices("*notes").any(|(at, _)| {
+        let rest = &code[at + "*notes".len()..];
+        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') && assigns(rest)
+    }) {
+        return Some("writes a note list through a binding");
     }
     for call in ["mem::take(&mut ", "mem::replace(&mut ", "mem::swap(&mut "] {
         for (at, _) in code.match_indices(call) {
@@ -123,11 +134,17 @@ fn no_code_replaces_a_stored_note_list_whole_without_saying_why() {
 /// The rule's own cases: what it flags, what a marker clears, and a chain rustfmt splits.
 #[test]
 fn the_note_list_rule_flags_whole_replacements_and_honors_its_markers() {
-    for line in ["sequence.notes = moved.into();", "let old = std::mem::take(&mut seq.notes);", "std::mem::swap(&mut a.notes, &mut b);"] {
+    for line in [
+        "sequence.notes = moved.into();",
+        "let old = std::mem::take(&mut seq.notes);",
+        "std::mem::swap(&mut a.notes, &mut b);",
+        "seq.notes.clone_from(&edited);",
+        "*notes = edited.into();",
+    ] {
         assert!(flagged(line).is_some(), "{line}");
         assert!(marked(&format!("{line} // pitch: kept a split moves notes out whole")));
     }
-    for line in ["if a.notes == b.notes {", "let notes = &seq.notes;", "seq.notes.push(n);", "let n = seq.notes.len();"] {
+    for line in ["if a.notes == b.notes {", "let notes = &seq.notes;", "seq.notes.push(n);", "let n = seq.notes.len();", "if *notes == other {"] {
         assert!(flagged(line).is_none(), "{line}");
     }
     assert!(!marked("seq.notes = v.into(); // pitch: kept"), "a kept marker needs its reason");
