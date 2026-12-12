@@ -80,8 +80,9 @@
 //! went late) is held until then instead, so two ticks never go closer than that and minor lateness
 //! never faults; a transport message due after a held tick waits for it. A recovery or a late
 //! start's catch-up, whose lateness counts from the actual sends, faults instead when its lag
-//! behind its grid has grown at [`LAG_GROWTH`] consecutive crossings: a worker that cannot keep the
-//! grid never leaves the device silently off the beat. A Clock-only port's fault sends no
+//! behind its grid has grown at [`LAG_GROWTH`] consecutive crossings, or has risen more than one
+//! period above the lowest it reached since the recovery began: a worker that cannot keep the grid
+//! never leaves the device silently off the beat. A Clock-only port's fault sends no
 //! transport byte.
 //!
 //! Nothing here allocates: the runs live in a preallocated queue and hold the record and a shared
@@ -128,7 +129,10 @@ const CATCH_UP: u32 = 6;
 /// tick only every half period plus its lateness, slower than the grid: the device would drift off
 /// the beat without end. A recovery or catch-up that keeps up shrinks its lag at every crossing (by
 /// half a period less the worker's lateness), so one late wake makes it grow once; six in a row is
-/// the worker more than half a period late for a whole sixteenth, the span [`CATCH_UP`] allows.
+/// the worker more than half a period late for a whole sixteenth, the span [`CATCH_UP`] allows. A
+/// slower drift between short streaks is caught on balance: the lag may never rise more than one
+/// clock period above the lowest it reached since the recovery or catch-up began, the smallest
+/// drift a musician hears as a flam against the grid; a recovery that converges only falls.
 const LAG_GROWTH: u32 = CATCH_UP;
 
 /// One crossing of a run: deadline, local period, device frame.
@@ -564,6 +568,8 @@ pub(super) struct PortClock {
     /// ([`LAG_GROWTH`]).
     lag: Option<u64>,
     growing: u32,
+    /// The lowest such lag since the recovery or catch-up began (the balance rule, [`LAG_GROWTH`]).
+    lag_low: Option<u64>,
     /// The runs ran out at their own end (a loop end) while the transport plays, with nothing ending
     /// them (no Stop or jump): the clock runs on, only no crossing is queued until the wrap's record
     /// arrives (it often arrives after the lap's last tick went). The constant lateness of the last
@@ -584,6 +590,7 @@ impl PortClock {
         self.recovering = false;
         self.lag = None;
         self.growing = 0;
+        self.lag_low = None;
     }
 
     /// A running tick is in progress: the current run sent a tick, or a run waits behind one that
@@ -1159,7 +1166,11 @@ impl Sender {
             Some(before) if tracked && lag > before => p.clock.growing + 1,
             _ => 0,
         };
-        let falling_behind = growing >= LAG_GROWTH;
+        let low = match p.clock.lag_low {
+            Some(low) if tracked => low.min(lag),
+            _ => lag,
+        };
+        let falling_behind = growing >= LAG_GROWTH || (tracked && lag as f64 > low as f64 + tick.period);
         if !spaced || !apart || too_late || beyond || falling_behind {
             if too_late && tick.period > 0.0 {
                 p.counts.missed += (late_by / tick.period).floor() as u64;
@@ -1191,6 +1202,7 @@ impl Sender {
         p.clock.sent_at = Some(now_ns);
         p.clock.lag = tracked.then_some(lag);
         p.clock.growing = growing;
+        p.clock.lag_low = tracked.then_some(low);
         if tick.idle.is_none() {
             p.clock.recovering = tick.mandated.is_some() && !tick.ends_recovery;
         }

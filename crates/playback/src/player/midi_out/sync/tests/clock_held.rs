@@ -166,16 +166,15 @@ fn a_converging_recovery_never_faults_however_far_behind() {
     }
 }
 
-/// The bound's edge: in the same recovery, a worker 3 ms late at five sends in a row and on time
-/// at the sixth (the lag grows five times, then shrinks) never faults; six late sends in a row
-/// fault at the sixth growth. The fault names its cause on the port ([`SYNC_BEHIND`]). Measured
-/// (printed): with five late sends in six the lag still grows on balance, about 2.5 ms a sixteenth
-/// (5 x 0.917 - 2.083 ms): the rule bounds a streak, not the balance (a finding for the record).
-/// Base failure: none (the five-in-six case), the six-in-a-row case does not fault. Control: the
-/// bound one larger (the six-in-a-row case passes).
+/// The streak rule's edge, in the same recovery: a worker 2.2 ms late (0.117 ms over half the 600
+/// BPM period, so each late send grows the lag by that little, far under a period in all) at five
+/// sends in a row and on time at the sixth never faults; six late sends in a row fault at the
+/// sixth growth. Base failure: none (the five-in-six case), the six-in-a-row case does not fault.
+/// Control: the streak bound one larger (the six-in-a-row case passes).
 #[test]
 fn five_growing_crossings_then_one_shrinking_never_fault_and_six_in_a_row_do() {
-    let five = rise(-100.0, &|n| if n % 6 == 5 { 0 } else { 3_000_000 });
+    let late = 2_200_000;
+    let five = rise(-100.0, &|n| if n % 6 == 5 { 0 } else { late });
     let l = lags(&five);
     assert_eq!(five.faults, 0, "five late in six: no fault: {l:?}");
     let mut streak = (0usize, 0usize);
@@ -184,9 +183,46 @@ fn five_growing_crossings_then_one_shrinking_never_fault_and_six_in_a_row_do() {
         streak.1 = streak.1.max(streak.0);
     }
     assert_eq!(streak.1, 5, "the longest growth is five crossings: {l:?}");
-    eprintln!("five late sends in six: {} Clocks, the lag from {:.2} to {:.2} ms (grows on balance)", l.len(), l[3], l[l.len() - 1]);
-    let six = rise(-100.0, &|n| if n % 7 == 6 { 0 } else { 3_000_000 });
+    let six = rise(-100.0, &|n| if n % 7 == 6 { 0 } else { late });
     assert!(six.faults >= 1, "six late in a row: the port faults: {:?}", lags(&six));
+}
+
+/// The balance rule: a worker 3 ms late at five sends in six never grows the lag six times in a
+/// row, yet drifts on balance (5 x 0.917 - 2.083 = +2.5 ms a sixteenth; before the rule measured
+/// from 80.5 to 171.4 ms over 221 Clocks with no fault). It now faults once the lag has risen more
+/// than a period (4.167 ms) above the lowest it reached since the recovery began (printed: after how
+/// many Clocks and at what lag). Base failure (streak rule only): no fault. Control: the balance
+/// bound at two periods (this case then faults later; the boundary test below fails).
+#[test]
+fn a_recovery_that_drifts_on_balance_faults_once_its_lag_rises_a_period_above_its_lowest() {
+    let r = rise(-100.0, &|n| if n % 6 == 5 { 0 } else { 3_000_000 });
+    let l = lags(&r);
+    assert!(r.faults >= 1, "five late in six: the drift faults: {l:?}");
+    let low = l[3..].iter().copied().fold(f64::INFINITY, f64::min);
+    let last = l[l.len() - 1];
+    eprintln!("five late sends in six: faulted after {} Clocks of the recovery, the last sent {last:.2} ms behind (lowest {low:.2} ms)", l.len() - 3);
+    assert!(last - low <= 4.167 + 0.01, "it faults at the first Clock that would rise past a period: {l:?}");
+}
+
+/// The balance rule's edge: an on-time recovery (converging) whose worker is late at five sends in
+/// a row (passes 10 to 14) by just enough that the lag rises in all by just under a period (no
+/// fault) or just over (fault: the send that would rise past it), then on time again; and a
+/// recovery that converges, plateaus (the worker late by half a period less a nanosecond: the lag
+/// stays within a nanosecond) for twenty Clocks, and converges again (no fault). Base failure: the
+/// just-over case does not fault. Control: the balance bound at two periods.
+#[test]
+fn a_rise_of_just_under_a_period_never_faults_and_just_over_does() {
+    let period: f64 = 60e9 / (600.0 * 24.0);
+    let half = (period / 2.0).ceil();
+    for (rise_ns, faults) in [(period - 50_000.0, false), (period + 50_000.0, true)] {
+        let late = (half + rise_ns / 5.0 - (half * 2.0 - period)).round() as u64;
+        let r = rise(-100.0, &|n| if (10..15).contains(&n) { late } else { 0 });
+        let l = lags(&r);
+        assert_eq!(r.faults >= 1, faults, "a rise of {:.3} ms (late {late} ns at five sends): {l:?}", rise_ns / 1e6);
+    }
+    let plateau = (period - half).floor() as u64;
+    let r = rise(-100.0, &|n| if (10..30).contains(&n) { plateau } else { 0 });
+    assert_eq!(r.faults, 0, "a plateau then convergence: no fault: {:?}", lags(&r));
 }
 
 /// The port's text names the cause of a falling-behind fault, and only of that fault.
