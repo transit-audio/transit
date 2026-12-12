@@ -85,7 +85,10 @@ mod tests {
         let map = Arc::new(transit_time::TempoMap::default());
         let issue = |plan: u64| book.issue(PlanGeneration::from_raw(plan), Arc::clone(&map), PlanGeneration::from_raw(plan));
         issue(1);
-        maps.mark.as_ref().expect("a free slot").consumed(PlanGeneration::from_raw(1));
+        // As `heard_reading` does: the watermark, when the reader holds one, is raised to the plan read.
+        if let Some(mark) = &maps.mark {
+            mark.consumed(PlanGeneration::from_raw(1));
+        }
         (2..=65).for_each(issue);
         assert!(maps.book.get(PlanGeneration::from_raw(1)).is_some(), "64 plans issued after it: kept for the heard reader");
         issue(66);
