@@ -31,6 +31,9 @@
 //!   and is written once per pass: no entry of the snapshot is ever dropped. It copies only the
 //!   rows of the streams the pass's tracks take (named when the pass is prepared) and only their
 //!   written entries, so its cost follows what is in use.
+//! - An audio device reopen carries the table with the inputs it carries (#760): the old Player
+//!   hands its table over when it is dropped, the rows of inputs that did not survive are dropped,
+//!   and the replacement's audio thread takes it before any message of the new runtime.
 //!
 //! What it leaves out, by rule: a value sent while no track received the stream. Transit opens an
 //! input only while some track takes it (armed or input-monitored) or the MIDI Monitor, MIDI Learn
@@ -236,6 +239,21 @@ impl LiveControllers {
                 if let Some(message) = message(k % KINDS, e.value) {
                     out(StreamEntry { stream, channel, message, order: e.order });
                 }
+            }
+        }
+    }
+
+    /// Drop every row whose input is not among `streams` (the inputs an audio device reopen
+    /// carried). Control side, before the table is handed to the replacement.
+    pub fn retain_streams(&mut self, streams: &[u64]) {
+        for row in 0..STREAMS {
+            if self.ids[row].is_some_and(|id| !streams.contains(&id)) {
+                let count = self.counts[row];
+                for &k in &self.written[row][..count] {
+                    self.entries[row][usize::from(k)] = Entry::default();
+                }
+                self.counts[row] = 0;
+                self.ids[row] = None;
             }
         }
     }

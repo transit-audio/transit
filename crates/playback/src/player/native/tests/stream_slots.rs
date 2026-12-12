@@ -1,6 +1,7 @@
 //! The live controller state's construction on the native MIDI layer (ADR 0069 section 4.3, S1):
-//! the ingress worker gives each attached input a stream slot no other attached input holds, and the
-//! snapshot's routes name the worker's input identity.
+//! the ingress worker gives each attached input a stream slot no other attached input holds, the
+//! snapshot's routes name the worker's input identity, and an audio device reopen carries the
+//! table with the inputs it carries (#760).
 use super::*;
 
 fn pedal() -> [u8; 3] {
@@ -84,4 +85,44 @@ fn snapshot_routes_name_the_identity_the_packets_carry() {
     let routes = f.native.snapshot_routes(&[t]);
     assert_eq!(routes.iter().map(|r| (r.track, r.stream)).collect::<Vec<_>>(), [(t, stream)]);
     f.finish();
+}
+
+/// A pedal down, an audio device reopen that carries the input, then a pass: its snapshot holds the
+/// pedal. The old table is handed over as the Player being dropped hands it, kept for the inputs
+/// the reopen carried, and taken by the replacement's sink before any message. Control: no seed
+/// (the replacement's empty table).
+#[test]
+fn a_reopen_that_carries_the_input_carries_its_held_pedal_into_the_next_snapshot() {
+    let fake = Fake::default();
+    let key = fake.add_input("Keys");
+    let mut session = Session::default();
+    track(&mut session, MidiInput::default());
+    let mut old = Fixture::new(session.clone(), fake.io());
+    old.ready(1, 1);
+    let (_old_capture, mut old_sink) = crate::midi_capture::pair(64);
+    assert!(fake.input_port(&key).unwrap().deliver(0, &pedal()));
+    let packet = old.packets(1)[0];
+    old_sink.observe(packet.stream, packet.source.channel, &packet.message);
+    let carried = old.hand_over();
+    let mut table = Box::new(old_sink.into_table());
+    let mut kept = false;
+    let mut new = Fixture::on(session, fake.io(), ingress::IDLE, EngineEpoch(EPOCH.0 + 1), |fresh| {
+        let (native, carried) = Native::adopt_carried(fresh, carried);
+        kept = carried;
+        native
+    });
+    new.ready(1, 1);
+    assert!(kept, "the reopen carried the input");
+    let streams = new.native.attached_streams();
+    assert_eq!(streams, [packet.stream.id], "the carried input keeps its identity");
+    table.retain_streams(&streams);
+    let (mut capture, mut sink) = crate::midi_capture::pair(64);
+    assert!(capture.seed(table));
+    sink.take_seed();
+    capture.begin_pass(&streams);
+    sink.follow_capture(true);
+    capture.poll();
+    let held: Vec<_> = capture.snapshot().iter().map(|e| (e.stream, e.message)).collect();
+    assert_eq!(held, [(packet.stream.id, transit_mix::Message::Control { cc: 64, value: 127 })]);
+    new.finish();
 }

@@ -102,6 +102,10 @@ pub struct Sink {
     /// The live controller table (S1), updated by every live event from an input stream.
     table: LiveControllers,
     snapshot: rtrb::Producer<StreamEntry>,
+    /// A table carried across an audio device reopen ([`Capture::seed`]), taken before any message
+    /// of the new runtime; the empty table it replaces goes back for the control side to drop.
+    seed: rtrb::Consumer<Box<LiveControllers>>,
+    spent: rtrb::Producer<Box<LiveControllers>>,
     /// The capture was running at the last [`Sink::follow_capture`].
     capturing: bool,
 }
@@ -116,6 +120,8 @@ pub struct Capture {
     snapshot_rx: rtrb::Consumer<StreamEntry>,
     /// The pass's live controller snapshot, per stream, in the order its values were sent.
     snapshot: Vec<StreamEntry>,
+    seed_tx: rtrb::Producer<Box<LiveControllers>>,
+    spent_rx: rtrb::Consumer<Box<LiveControllers>>,
     /// Snapshot queue entries written and read once when the pair was made, so its memory is
     /// touched off the audio thread, before any capture start.
     pretouched: usize,
@@ -142,6 +148,8 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
         pretouched += 1;
     }
     while snapshot_rx.pop().is_ok() {}
+    let (seed_tx, seed) = rtrb::RingBuffer::new(1);
+    let (spent, spent_rx) = rtrb::RingBuffer::new(1);
     let counters = Arc::new(Counters::default());
     (
         Capture {
@@ -152,6 +160,8 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
             marks: Vec::new(),
             snapshot_rx,
             snapshot: Vec::new(),
+            seed_tx,
+            spent_rx,
             pretouched,
             #[cfg(feature = "test-hooks")]
             injected_held: Vec::new(),
@@ -161,7 +171,7 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
             #[cfg(feature = "test-hooks")]
             injected: Vec::new(),
         },
-        Sink { queue: producer, marks, counters, table: LiveControllers::default(), snapshot, capturing: false },
+        Sink { queue: producer, marks, counters, table: LiveControllers::default(), snapshot, seed, spent, capturing: false },
     )
 }
 
@@ -190,6 +200,25 @@ impl Sink {
     /// (S1), whether or not a pass records. Bounded and allocation free.
     pub fn observe(&mut self, stream: Stream, channel: u8, message: &Message) {
         self.table.observe(stream, channel, message);
+    }
+
+    /// Take a table carried across an audio device reopen, if one waits: called before any
+    /// message of a service is observed. The empty table it replaces goes back to the control side
+    /// (never dropped here). Bounded and allocation free.
+    pub fn take_seed(&mut self) {
+        let Ok(mut carried) = self.seed.pop() else { return };
+        std::mem::swap(&mut self.table, &mut *carried);
+        if let Err(rtrb::PushError::Full(back)) = self.spent.push(carried) {
+            // One seed per Player, and the control side drains `spent`: never full.
+            debug_assert!(false, "the spent table queue holds one table");
+            std::mem::forget(back);
+        }
+    }
+
+    /// The table, for the Player being dropped to carry to its replacement (control side, after
+    /// the audio thread let go of it).
+    pub fn into_table(self) -> LiveControllers {
+        self.table
     }
 
     /// Whether the capture runs now (a record count-in, or recording while playing). At the first
@@ -225,6 +254,8 @@ impl Sink {
 impl Capture {
     /// Move everything the audio side committed into the take list. Control thread, any rate.
     pub fn poll(&mut self) {
+        // An empty table the audio thread swapped out for a carried one is dropped here.
+        while self.spent_rx.pop().is_ok() {}
         while let Ok(event) = self.queue.pop() {
             if self.events.len() < CAPACITY {
                 self.events.push(event);
@@ -326,6 +357,12 @@ impl Capture {
         }
         self.counters.wanted_len.store(n, Ordering::Release);
         self.counters.snapshot_armed.store(true, Ordering::Release);
+    }
+
+    /// Hand the replacement's audio thread a table carried across an audio device reopen; false
+    /// when one already waits. Control side.
+    pub fn seed(&mut self, table: Box<LiveControllers>) -> bool {
+        self.seed_tx.push(table).is_ok()
     }
 
     /// Snapshot queue entries touched when the pair was made: the whole queue.
@@ -556,6 +593,30 @@ mod tests {
         let (capture, _sink) = pair(64);
         assert_eq!(capture.pretouched(), SNAPSHOT_CAPACITY);
         assert!(capture.snapshot().is_empty(), "the touch leaves nothing in the queue");
+    }
+
+    /// A table carried across an audio device reopen: the pedal held before the reopen is in the
+    /// replacement's snapshot (its input was carried, same identity); a row of an input that did
+    /// not survive is dropped. The empty table the carried one replaced goes back to the control
+    /// side. Control: no seed (the replacement's empty table).
+    #[test]
+    fn a_table_carried_across_a_reopen_keeps_the_held_pedal_of_a_carried_input() {
+        let keys = Stream { slot: 0, id: 11 };
+        let gone = Stream { slot: 1, id: 12 };
+        let (_old_capture, mut old) = pair(64);
+        old.observe(keys, 0, &Message::Control { cc: 64, value: 127 });
+        old.observe(gone, 0, &Message::Control { cc: 64, value: 127 });
+        let mut table = Box::new(old.into_table());
+        table.retain_streams(&[11]);
+        let (mut capture, mut sink) = pair(64);
+        assert!(capture.seed(table));
+        let ((), heap) = measure(|| sink.take_seed());
+        assert!(heap.is_zero(), "{heap:?}");
+        capture.begin_pass(&[11, 12]);
+        sink.follow_capture(true);
+        capture.poll();
+        let got: Vec<(u64, Message)> = capture.snapshot().iter().map(|e| (e.stream, e.message)).collect();
+        assert_eq!(got, vec![(11, Message::Control { cc: 64, value: 127 })]);
     }
 
     #[test]
