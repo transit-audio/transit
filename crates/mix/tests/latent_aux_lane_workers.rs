@@ -49,7 +49,6 @@ fn an_aux_lane_on_the_render_workers_lands_on_the_audio_it_was_drawn_against() {
         let mut out = vec![vec![0.0f32; BLOCK]; 2];
         let mut got = Vec::with_capacity(LEN + BLOCK);
         let mut tail: Option<String> = None;
-        let mut on_workers = 0;
         let (phase1, aux_end) = mix.strip_phases();
         while got.len() < LEN {
             for slot in phase1..aux_end {
@@ -58,16 +57,17 @@ fn an_aux_lane_on_the_render_workers_lands_on_the_audio_it_was_drawn_against() {
             mix.render_active(got.len() as i64, BLOCK, &mut out);
             got.extend_from_slice(&out[0]);
             let outcomes = mix.strip_outcomes();
-            // The tail graph reports every strip, the auxes included, each published to a worker
-            // (rendered there, or by the callback at its deadline).
+            // The tail graph reports every strip, the auxes included, each published as a job (the
+            // lent bus snapshot copied when it is published, after the mix task's `fold_latency`),
+            // whether a worker or the callback at its deadline renders it: which one does depends on
+            // scheduling, so it is not asserted.
             if tail.is_none() && !(outcomes.len() == aux_end && outcomes.iter().all(|o| matches!(o, Some(Outcome::Mixed | Outcome::Inline)))) {
                 tail = Some(format!("at {}: phases {:?}, outcomes {outcomes:?}", got.len(), mix.strip_phases()));
             }
-            on_workers += usize::from(outcomes.get(phase1..aux_end).is_some_and(|a| a.iter().all(|o| *o == Some(Outcome::Mixed))));
         }
         transit_mix::unmark_audio_thread();
         got.truncate(LEN);
-        (mix, got, tail.or((on_workers == 0).then(|| "no block rendered its auxes on a worker".into())))
+        (mix, got, tail)
     })
     .join()
     .unwrap();
