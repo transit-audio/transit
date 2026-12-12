@@ -78,6 +78,8 @@ struct Rendered {
     latencies: Vec<usize>,
     /// What the device played on its channel 2 (the first channel of "Out 3-4").
     sent: Vec<f32>,
+    /// Whether each block was a change of the latency table (ADR 0072 definition 4).
+    changes: Vec<bool>,
 }
 
 /// Renders `s` on the fake device. `duplex` feeds the input from the device output `delay` frames
@@ -128,6 +130,7 @@ fn render_full(
     // The device's output stream, per device channel, from sample 0.
     let mut device: Vec<Vec<f32>> = vec![Vec::new(); outs];
     let (mut main, mut pos, mut latency, mut latencies) = (Vec::new(), 0usize, 0usize, Vec::new());
+    let mut changes = Vec::new();
     while main.len() < LEN + latency + 2 * D {
         mix.input_aligned = aligned(pos / BLOCK);
         mix.input = if duplex {
@@ -141,6 +144,7 @@ fn render_full(
         assert_eq!(allocations, AllocStats::default(), "hardware rendering allocates and frees nothing");
         latency = mix.latency;
         latencies.push(latency);
+        changes.push(mix.heard_block().changed);
         main.extend_from_slice(&out[0]);
         for c in &mut device {
             c.extend(std::iter::repeat_n(0.0, BLOCK));
@@ -153,7 +157,7 @@ fn render_full(
         pos += BLOCK;
     }
     assert_eq!(mix.status().capacity_exceeded, 0, "the plan's delay lines hold the round trip");
-    Rendered { main, latency, latencies, sent: device.swap_remove(sent) }
+    Rendered { main, latency, latencies, sent: device.swap_remove(sent), changes }
 }
 
 fn hits(x: &[f32]) -> Vec<usize> {
@@ -257,6 +261,31 @@ fn a_term_figure_is_used_in_exactly_the_aligned_blocks_and_the_measured_total_el
     plain.device_rate = Some(44_100);
     let r = render_full(&s, &plain, (true, &|_| true), D, 2, Some, false);
     assert_eq!((r.latency, hits(&r.main)), (D, vec![AT + D]));
+}
+
+/// `a_hardware_latency_switch_opens_an_interval` (ADR 0072 definition 4 (c)), the mix's part: a
+/// hardware insert whose measured and term figures differ (700 and 666), playing with live input;
+/// the input's alignment switching on (block 12) and off again (block 24, an alignment loss) moves
+/// the round trip with no plan and no plug-in report, and each switch block is a change, while the
+/// steady blocks before them are not. (Half speed and the return to speed 1 reach the mix as the same
+/// alignment flag.) Negative control: the slot's figure read without the block's input state
+/// (`round_trip(false)` in `slot_latency` and `run_slot`) reports both switch blocks unchanged.
+#[test]
+fn a_hardware_latency_switch_opens_an_interval() {
+    let mut s = session();
+    impulse_track(&mut s, "Dry");
+    let t = impulse_track(&mut s, "Outboard");
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::hardware(SEND, RET));
+    let mut map = io(None);
+    let normalized = D as u32 - transit_model::converter_term(SR, 44_100);
+    map.set_hardware_latency(HardwareLatency { device_rate: 44_100, normalized_frames: Some(normalized), ..io(Some(D)).hardware_latency[0].clone() });
+    map.device_rate = Some(SR);
+    let r = render_full(&s, &map, (true, &|b| (12..24).contains(&b)), D, 2, Some, false);
+    assert_eq!((r.latencies[11], r.latencies[12], r.latencies[24]), (D, 666, D));
+    assert!(r.changes[0], "the first observations are a change");
+    for (b, want) in [(10, false), (11, false), (12, true), (22, false), (23, false), (24, true)] {
+        assert_eq!(r.changes[b], want, "block {b}");
+    }
 }
 
 #[test]
