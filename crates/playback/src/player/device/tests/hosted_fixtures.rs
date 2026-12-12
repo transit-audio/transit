@@ -66,32 +66,46 @@ fn compensation(format: Format, fake: &ab::fake::FakeBackend) -> u32 {
         fake.pump_render(buffer, ab::Stamp::INVALID, &mut SliceSink { data: &mut output, channels: 2 });
         player.service().unwrap();
     };
-    // Made on the plug-in host thread: the slot loads while blocks run, then a plan that holds it
-    // is adopted by the device's blocks. While the slot loads the wait is for that thread (busy
-    // with other tests' work in a parallel run), so it sleeps between blocks; the bound only
-    // guards against a hang.
-    let mut latency = None;
-    for _ in 0..600_000 {
-        block();
-        if let Some(status) = player.path_latency_status()
-            && status.status.engine_latency > 0
-        {
-            latency = Some(status.status.engine_latency);
-            break;
-        }
-        if player.loading(track, 0) {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-    latency.unwrap_or_else(|| {
-        panic!(
-            "{format:?} at {buffer} frames: the fixture never joined the plan (loading {}, slot {:?}, status {:?}, report {:?})",
+    // The fake device is stepped: each step is one block and one service, so the Player makes
+    // progress only here. Each wait is for PUBLISHED state, with a yield between steps and the shared
+    // stall guard as the only bound (no sleep, no count).
+    let status = |player: &Player| {
+        format!(
+            "loading {}, slot {:?}, plan {:?}",
             player.loading(track, 0),
             player.slot_load(track, 0),
-            player.path_latency_status().map(|s| s.status),
-            player.service(),
+            player.path_latency_status().map(|s| s.status)
         )
-    })
+    };
+    // 1. The slot reads loaded: the plug-in host thread made the instance, a compile took it
+    // (`take_loaded` names it) and the slot no longer reads loading.
+    let deadline = transit_rt::testing::stall::deadline();
+    let mut taken = false;
+    loop {
+        block();
+        taken |= !player.take_loaded().is_empty();
+        if taken && !player.loading(track, 0) {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            transit_rt::testing::stall::stalled(&format!("{format:?} at {buffer} frames: the slot to read loaded ({})", status(&player)));
+        }
+        std::thread::yield_now();
+    }
+    // 2. The adopted plan carries the instance: its compensation includes the fixture's latency.
+    let deadline = transit_rt::testing::stall::deadline();
+    loop {
+        block();
+        if let Some(report) = player.path_latency_status()
+            && report.status.engine_latency > 0
+        {
+            return report.status.engine_latency;
+        }
+        if std::time::Instant::now() >= deadline {
+            transit_rt::testing::stall::stalled(&format!("{format:?} at {buffer} frames: a plan carrying the instance ({})", status(&player)));
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// On the base every hosted instance was told 512 whatever the device ran: 1,024 here.
