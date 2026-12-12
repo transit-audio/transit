@@ -709,7 +709,7 @@ fn a_point_at_tick_0_and_a_point_under_the_chip_can_be_dragged() {
     let lane = h.lane();
     let p = h.bend_pos(0, 3000);
     assert!((p.x - lane.min.x).abs() < 0.5, "tick 0 sits on the lane's edge");
-    let from = pos2(lane.min.x - 4.0, p.y);
+    let from = pos2(lane.min.x - 3.0, p.y);
     h.input("ui.move", json!({"x": from.x, "y": from.y}));
     let to = pos2(h.bend_pos(480, 0).x, from.y);
     h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
@@ -895,4 +895,40 @@ fn the_value_field_finds_its_point_after_other_edits_and_drops_a_point_that_is_g
     assert!(h.app.keys.cc.entry.is_none(), "the entry is dropped");
     assert_eq!(h.bends(), [bend(100, -5)], "nothing else was edited");
     assert!(h.app.status.last_text().contains("gone"), "{}", h.app.status.last_text());
+}
+
+/// A point at the lane's left edge, or under the chip, takes presses on its dot only: the lane
+/// selector, the channel field and the chip keep the rest of their own press areas (review r2,
+/// bad816e4 took a 14-point square). Fails before: a press 6 points from the point's center on
+/// the selector or the chip grabbed the point. Negative control: size the point's press area by
+/// `GRAB` instead of `DOT` (each half fails).
+#[test]
+fn the_selector_and_the_chip_keep_their_presses_beside_a_point() {
+    let mut h = Harness::new();
+    h.bend_lane();
+    let lane = h.lane();
+    let sel = h.app.keys.layout.cc.selector;
+    let y = (sel[1] + sel[3]) / 2.0;
+    let value = value_at(lane, CtrlKind::PitchBend, y);
+    h.store(&[bend(0, value), CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::ChannelPressure, value: 9 }]);
+    let before = h.bends();
+    assert!((h.bend_pos(0, value).x - lane.min.x).abs() < 0.5 && (h.bend_pos(0, value).y - y).abs() < 0.5);
+    h.click(pos2(lane.min.x - 6.0, y));
+    assert!(!h.app.keys.layout.cc.choices.is_empty(), "the selector opened");
+    h.input("ui.key", json!({"key": "escape"}));
+    assert_eq!(h.bends(), before);
+    // The chip: a point under its top half; a press 6 points below the point's center opens it.
+    let chip = h.app.keys.layout.also.chip.expect("the chip names the aftertouch");
+    let x = chip[0] + 10.0;
+    let l = &h.app.keys.layout;
+    let tick = (f64::from(x - l.velocity[0]) / l.px_per_tick + l.scroll_ticks).round() as i64;
+    let top = value_at(lane, CtrlKind::PitchBend, chip[1] + 5.0);
+    h.app.run("midi.cc_add", json!({"clip": h.clip.0, "kind": "pitch_bend", "tick": tick, "value": top})).unwrap();
+    h.frames();
+    let p = h.bend_pos(tick, top);
+    let press = pos2(p.x, p.y + 6.0);
+    assert!(press.y < chip[3] && press.y > chip[1]);
+    h.input("ui.move", json!({"x": press.x, "y": press.y}));
+    h.click(press);
+    assert!(!h.app.keys.layout.also.delete.is_empty(), "the chip opened");
 }
