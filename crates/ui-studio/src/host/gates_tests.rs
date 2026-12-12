@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use transit_engine::Engine;
 
+#[path = "gates_audit_tests.rs"]
+mod audit_tests;
 #[path = "gates_low_latency_tests.rs"]
 mod low_latency_tests;
 #[path = "gates_pass_number_tests.rs"]
