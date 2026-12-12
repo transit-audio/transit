@@ -16,6 +16,8 @@ mod link_restore_tests;
 mod no_audio_tests;
 #[path = "audio_devices/null_audio_tests.rs"]
 mod null_audio_tests;
+#[path = "audio_devices/output_latency_tests.rs"]
+mod output_latency_tests;
 #[path = "audio_devices/placement_baseline_tests.rs"]
 mod placement_baseline_tests;
 #[path = "audio_devices/s2d_rig_tests.rs"]
