@@ -340,12 +340,13 @@ fn with_compensation_off_the_heard_position_follows_the_master_chain() {
 }
 
 /// Rule 2.3 ("a Start, a Locate and a stream generation's first block change no table, so they open
-/// no interval") kept with definition 4: the engine's first block, and the first block after a
-/// reset (a Stop, which clears and idles the strips' lines and resets the plug-ins), seed what the
-/// elements compare with; nothing there holds samples to be the wrong age. A structural plan
-/// adopted at that same boundary is still a change. Negative controls: `reset` not seeding the
-/// lines and taps (the quick Stop then Play block reports a change); `EngineHeard::end_sub` not
-/// seeding the engine's first sub-block (the stream's first block reports one).
+/// no interval") kept with definition 4. The engine's first sub-block seeds what every element
+/// compares with: all of them are new and hold no samples. A Stop's reset clears and idles the
+/// strips' lines between two sub-blocks, so their next advance follows the previous sub-block and
+/// their taps restart at the same delay: no change, with nothing seeded (checked: a reset that
+/// seeded them changed no outcome of this test). A structural plan adopted at that boundary is
+/// still a change. Negative control: `EngineHeard::end_sub` not seeding the engine's first
+/// sub-block (the stream's first block reports a change).
 #[test]
 fn a_stream_start_and_a_quick_stop_then_play_open_no_interval() {
     let mut rig = PlanRig::new(BLOCK);
