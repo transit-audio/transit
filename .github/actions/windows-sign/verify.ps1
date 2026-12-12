@@ -5,7 +5,8 @@
 .DESCRIPTION
   Two independent checks per file:
     1. `signtool verify /pa /tw`: the signature chains to a root Windows trusts for code signing
-       (the policy SmartScreen and the installer prompt use); /tw makes a missing timestamp an error.
+       (the policy SmartScreen and the installer prompt use); /tw warns on a missing timestamp, and
+       any exit code but 0 (a warning is 2) fails the file.
     2. Get-AuthenticodeSignature: Status is Valid and a timestamp certificate is present.
   A file must pass both; any failure throws.
 

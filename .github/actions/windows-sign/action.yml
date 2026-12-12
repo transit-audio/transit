@@ -58,7 +58,10 @@ runs:
         if (-not $files) { throw 'No files were given to sign.' }
         $full = foreach ($f in $files) {
           if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "File to sign not found: $f" }
-          (Resolve-Path -LiteralPath $f).Path
+          $resolved = (Resolve-Path -LiteralPath $f).Path
+          # The list is handed on comma-separated (the signing action's own format).
+          if ($resolved.Contains(',')) { throw "A path with a comma cannot be signed here: $resolved" }
+          $resolved
         }
         Write-Output "Signing $($full.Count) file(s):"
         $full | ForEach-Object { Write-Output "  $_" }
