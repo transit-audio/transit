@@ -927,6 +927,18 @@ in qpwgraph. macOS needs a virtual audio device for now.
 System Audio records what the computer plays, as a loopback cable would. You are responsible for
 the rights to what you record.
 
+## Instruments with more than one output
+
+Some instrument plug-ins, drum machines above all, have more outputs than the main one: a snare, a hat, a room. When an instrument declares them, its card in the Devices pane shows a chip beside the format line: **+9 outputs** while none is routed, **3 of 9 outputs** once some have their own track. The card of an instrument with a single output has no chip.
+
+Click the chip for the **New Track from Output** list: one row per output ("2 · Snare (stereo)"). Pick a row and transit adds a receiving track after the instrument's track. A receiving track is an aux track fed by that one output; put effects on it, mix it and route it like any aux track. An output that already has a receiving track shows that track's name and cannot be picked again.
+
+Things to know:
+
+- The plug-in's main output usually still carries everything, the outputs you took included, until you tell the plug-in itself to stop sending them there. Until then a sound can be heard twice, once on the instrument's own track and once on its receiving track. The plug-in's own window is where that is set.
+- Muting the instrument's own track keeps the receiving tracks playing. Mute a receiving track on its own to silence just that output.
+- A receiving track cannot be recorded to audio yet ([#319](https://github.com/transit-audio/transit/issues/319)).
+
 ## Plug-in windows
 
 On Windows, plug-in editor windows stay with transit's window: minimizing transit hides them and
