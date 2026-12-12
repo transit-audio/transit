@@ -331,13 +331,230 @@ fn the_about_window_is_wide_and_fits_small_screens() {
             assert!(w[0] >= 0.0 && w[1] >= 0.0 && w[2] <= screen.x && w[3] <= screen.y, "{what}: {w:?} must fit {screen:?}");
             let wm = rect(&about["wordmark"]);
             assert!(((wm[0] + wm[2]) / 2.0 - (w[0] + w[2]) / 2.0).abs() < 2.0, "{what}: the wordmark stays centered");
-            // Before the widening the credits took 18 rows, the trademark lines 6 and the privacy line 2.
+            // Before the widening the credits took 18 rows and the trademark lines 6. The credits are now a hanging list
+            // (a name column and a description column): each description takes at most two rows. The privacy sentence
+            // belongs to the update check and shows only with its notice (the layout test below).
             let rows = rows.lock().unwrap();
-            assert!(rows[crate::about::THIRD_PARTY] <= 10, "{what}: credits rows {}", rows[crate::about::THIRD_PARTY]);
+            for line in crate::about::THIRD_PARTY.lines() {
+                let what_ = line.split_once(": ").unwrap().1;
+                assert!(rows[what_] <= 2, "{what}: credit rows {} for {what_}", rows[what_]);
+            }
             assert_eq!(rows[crate::about::TRADEMARKS], 3, "{what}: one row a trademark line");
-            assert_eq!(rows[crate::update::PRIVACY], 1, "{what}: the privacy line on one row");
+            assert!(!rows.contains_key(crate::update::PRIVACY), "{what}: no privacy sentence without an update notice");
             drop(rows);
             crate::layout_gate::assert_clean(&t.ctx, layer);
         }
+    }
+}
+
+/// One painted text block of the About window: its text, the ink rectangle (per row, unioned), the font size and
+/// the color it was painted in.
+#[derive(Debug, Clone)]
+struct Block {
+    text: String,
+    ink: egui::Rect,
+    rows: usize,
+    /// The shape's top: two labels of one size with one top share a baseline.
+    top: f32,
+    size: f32,
+    color: egui::Color32,
+}
+
+/// Reads, at the end of every pass, every text block one layer painted.
+struct BlockReader {
+    layer: egui::LayerId,
+    blocks: std::sync::Arc<std::sync::Mutex<Vec<Block>>>,
+}
+
+impl egui::Plugin for BlockReader {
+    fn debug_name(&self) -> &'static str {
+        "about_block_reader"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<Block>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                egui::Shape::Text(t) => {
+                    let mut ink = egui::Rect::NOTHING;
+                    for row in &t.galley.rows {
+                        ink = ink.union(row.visuals.mesh_bounds.translate(row.pos.to_vec2() + t.pos.to_vec2()));
+                    }
+                    let f = t.galley.job.sections.first().map(|s| (s.format.font_id.size, s.format.color));
+                    let (size, mut color) = f.unwrap_or((0.0, egui::Color32::PLACEHOLDER));
+                    if color == egui::Color32::PLACEHOLDER {
+                        color = t.override_text_color.unwrap_or(t.fallback_color);
+                    }
+                    if ink.is_positive() && !t.galley.job.text.trim().is_empty() {
+                        out.push(Block { text: t.galley.job.text.clone(), ink, rows: t.galley.rows.len(), top: t.pos.y, size, color });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        ui.ctx().graphics(|g| {
+            if let Some(list) = g.get(self.layer) {
+                list.all_entries().for_each(|e| walk(&e.shape, e.clip_rect, &mut found));
+            }
+        });
+        *self.blocks.lock().unwrap() = found;
+    }
+}
+
+/// Open About at `zoom` on a 1400x800 screen, optionally with an update notice, and read what it painted.
+fn about_blocks(zoom: f32, update: bool) -> (Vec<Block>, [f32; 4]) {
+    let layer = crate::layout_gate::modal_window("About transit");
+    let mut t = T::new();
+    let blocks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    t.ctx.add_plugin(BlockReader { layer, blocks: blocks.clone() });
+    t.app.ui.ui_zoom = zoom;
+    t.app.about.app_version = "0.7.6".into();
+    if update {
+        t.app.update.notice = Some(crate::update::UpdateNotice { version: "9.9.9".into(), url: "https://example.invalid/r".into() });
+    }
+    t.menu("Help");
+    t.menu("About transit…");
+    t.frames(5);
+    assert_eq!(t.ctx.pixels_per_point(), zoom);
+    let win = rect(&t.inspect()["about"]["window"]);
+    let mut b = blocks.lock().unwrap().clone();
+    b.sort_by(|a, b| a.ink.min.y.total_cmp(&b.ink.min.y).then(a.ink.min.x.total_cmp(&b.ink.min.x)));
+    (b, win)
+}
+
+/// Writes the layout of About at three scales as a text dump and, when `ABOUT_DUMP` names a folder, as SVG
+/// pictures of the laid-out text rectangles (the harness has no renderer: the real screenshot path needs a window).
+#[test]
+fn the_about_layout_dump() {
+    let Ok(dir) = std::env::var("ABOUT_DUMP") else { return };
+    let tag = std::env::var("ABOUT_TAG").unwrap_or_else(|_| "dump".into());
+    for zoom in [1.0f32, 1.5, 2.0] {
+        let (blocks, win) = about_blocks(zoom, false);
+        let mut txt = format!("zoom {zoom}: window {win:?}\n");
+        let (w, h) = (win[2] - win[0], win[3] - win[1]);
+        let mut svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' viewBox='0 0 {w} {h}' font-family='sans-serif'><rect width='{w}' height='{h}' fill='#1b1d21'/>",
+            w * zoom,
+            h * zoom
+        );
+        for b in &blocks {
+            let r = b.ink;
+            txt += &format!(
+                "  x {:.1}..{:.1} y {:.1}..{:.1} rows {} size {} color {:?} | {}\n",
+                r.min.x - win[0],
+                r.max.x - win[0],
+                r.min.y - win[1],
+                r.max.y - win[1],
+                b.rows,
+                b.size,
+                b.color.to_array(),
+                b.text.replace('\n', " / ")
+            );
+            let (x, y) = (r.min.x - win[0], r.min.y - win[1]);
+            let c = b.color;
+            svg += &format!("<rect x='{x}' y='{y}' width='{}' height='{}' fill='none' stroke='#4a90d9' stroke-width='0.5'/>", r.width(), r.height());
+            let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+            for (i, line) in b.text.lines().enumerate() {
+                let lh = r.height() / b.text.lines().count().max(1) as f32;
+                svg += &format!(
+                    "<text x='{x}' y='{}' font-size='{}' fill='rgb({},{},{})'>{}</text>",
+                    y + lh * (i as f32 + 0.8),
+                    b.size.max(8.0) * 0.8,
+                    c.r(),
+                    c.g(),
+                    c.b(),
+                    esc(line)
+                );
+            }
+        }
+        svg += "</svg>";
+        std::fs::write(format!("{dir}/about-{tag}-ppp{zoom}.txt"), txt).unwrap();
+        std::fs::write(format!("{dir}/about-{tag}-ppp{zoom}.svg"), svg).unwrap();
+    }
+}
+
+/// The About window's layout (the breathing-space fix): a centered header, the groups on one left edge, the fork credit
+/// last and in the fine-print style, every credit present, nothing clipped or in the padding, at 1x, 1.5x and 2x.
+#[test]
+fn the_about_window_has_one_alignment_scheme_at_three_scales() {
+    let fine = crate::theme::TOKENS.text_faint;
+    for zoom in [1.0f32, 1.5, 2.0] {
+        let (all, win) = about_blocks(zoom, false);
+        let what = format!("zoom {zoom}");
+        let (x0, x1) = (win[0] + 16.0, win[2] - 16.0);
+        // Skip the title bar's text.
+        let blocks: Vec<&Block> = all.iter().filter(|b| b.ink.min.y > win[1] + 30.0).collect();
+        let find = |t: &str| *blocks.iter().find(|b| b.text.trim() == t.trim()).unwrap_or_else(|| panic!("{what}: no block {t:?}"));
+        // Every block inside the padding, and inside the window.
+        for b in &blocks {
+            assert!(b.ink.min.x >= x0 - 1.0 && b.ink.max.x <= x1 + 1.0, "{what}: {:?} outside the padding {x0}..{x1}: {:?}", b.text, b.ink);
+            assert!(b.ink.min.y >= win[1] && b.ink.max.y <= win[3] - 4.0, "{what}: {:?} clipped by the window", b.text);
+        }
+        // The header shares one center line with the window.
+        let cx = (win[0] + win[2]) / 2.0;
+        for t in ["transit 0.7.6", "github.com/transit-audio/transit", "Licensed MIT OR Apache-2.0"] {
+            let r = find(t).ink;
+            assert!(((r.min.x + r.max.x) / 2.0 - cx).abs() < 1.5, "{what}: {t} is off the center line {cx}: {r:?}");
+        }
+        // The groups share one left edge: the credit names, the trademark lines, the fork credit's first part.
+        let edge = find("Macro Oscillator").ink.min.x;
+        let mut left = vec![find(crate::about::TRADEMARKS).ink.min.x, find("Based on").ink.min.x];
+        let mut desc_edge = Vec::new();
+        for line in crate::about::THIRD_PARTY.lines() {
+            let (name, what_) = line.split_once(": ").unwrap();
+            let (n, d) = (find(name), find(what_));
+            left.push(n.ink.min.x);
+            desc_edge.push(d.ink.min.x);
+            // A name and its description: one size, one top, so one baseline.
+            assert_eq!(n.size, d.size, "{what}: {name}: size");
+            assert!((n.top - d.top).abs() < 0.01, "{what}: {name}: top {} vs {}", n.top, d.top);
+            assert!(d.rows <= 2, "{what}: {name}: {} rows", d.rows);
+            assert!(d.ink.min.x > n.ink.max.x, "{what}: {name}: description clear of the name");
+        }
+        assert!(left.iter().all(|x| (x - edge).abs() < 1.5), "{what}: left edges {left:?} vs {edge}");
+        let first = desc_edge[0];
+        assert!(desc_edge.iter().all(|x| (x - first).abs() < 1.5), "{what}: description edges {desc_edge:?}");
+        // The fork credit is the last line, the smallest size, and in the fine-print color; its link stays.
+        let parts = ["Based on", "SoundCraft by storytold", "(MIT or Apache 2.0)"].map(find);
+        let tops: Vec<f32> = parts.iter().map(|b| b.top).collect();
+        assert!(tops.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01), "{what}: the fork credit's parts share a baseline: {tops:?}");
+        let last_bottom = parts.iter().map(|b| b.ink.max.y).fold(f32::MIN, f32::max);
+        for b in &blocks {
+            if parts.iter().any(|p| std::ptr::eq(*p, *b)) {
+                continue;
+            }
+            assert!(b.ink.max.y < parts[0].ink.min.y, "{what}: {:?} is not above the fork credit", b.text);
+            assert!(b.size >= parts[0].size, "{what}: {:?} is smaller than the fork credit", b.text);
+        }
+        assert!(last_bottom >= blocks.iter().map(|b| b.ink.max.y).fold(f32::MIN, f32::max) - 0.01, "{what}: the fork credit is last");
+        assert_eq!(parts[0].size, 11.0, "{what}: fine print is label.caption, 11");
+        assert_eq!(parts[0].color, fine, "{what}: dim color");
+        assert_eq!(parts[2].color, fine, "{what}: dim color");
+        // Breathing space: the groups are set apart by at least two steps of the spacing scale.
+        let gap = |above: &Block, below: &Block| below.ink.min.y - above.ink.max.y;
+        assert!(gap(find("Licensed MIT OR Apache-2.0"), find("Macro Oscillator")) >= 16.0, "{what}: header to credits");
+        assert!(
+            gap(find("Opus export and import"), find(crate::about::TRADEMARKS)) >= 16.0
+                || gap(find(crate::about::THIRD_PARTY.lines().last().unwrap().split_once(": ").unwrap().1), find(crate::about::TRADEMARKS)) >= 16.0,
+            "{what}: credits to trademarks"
+        );
+        assert!(gap(find("Close"), parts[0]) >= 16.0, "{what}: buttons to the fork credit");
+        // Every credit and trademark line is still there.
+        let text: String = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
+        for line in crate::about::THIRD_PARTY.lines() {
+            let (name, what_) = line.split_once(": ").unwrap();
+            assert!(text.contains(name) && text.contains(what_), "{what}: credit {name} missing");
+        }
+        for line in crate::about::TRADEMARKS.lines() {
+            assert!(text.contains(line), "{what}: trademark line {line} missing");
+        }
+        assert!(text.contains("Émilie Gillet") && text.contains("Oliver Rockstedt") && text.contains("Xiph.Org Foundation"));
+        // The privacy sentence is not shown alone; it follows the update notice it belongs to.
+        assert!(!text.contains(crate::update::PRIVACY), "{what}: privacy sentence without its notice");
+        let (with, _) = about_blocks(zoom, true);
+        let notice = with.iter().find(|b| b.text == "transit v9.9.9 is available").expect("the notice line");
+        let privacy = with.iter().find(|b| b.text == crate::update::PRIVACY).expect("the privacy sentence with the notice");
+        assert!(privacy.ink.min.y > notice.ink.max.y && privacy.ink.min.y - notice.ink.max.y < 40.0, "{what}: privacy under its notice");
     }
 }

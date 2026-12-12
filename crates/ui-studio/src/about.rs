@@ -68,13 +68,19 @@ Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other cou
 /// points). Fixed, not a default, so the window does not change width with the content (a long version string, an
 /// update notice).
 const CONTENT_W: f32 = 560.0;
-/// The window's height in points with the third-party notices collapsed (measured at the width above, with room
-/// for the window's edge): what is left of the screen below this is the notices list's, up to [`NOTICES_MAX_H`].
-const NOTICES_RESERVE_H: f32 = 560.0;
+/// The window's height in points with the third-party notices collapsed (measured at the width above: about 580 since
+/// the groups got their breathing room, was 513; plus room for the window's edge): what is left of the screen below this is the notices list's, up to [`NOTICES_MAX_H`].
+const NOTICES_RESERVE_H: f32 = 630.0;
 /// The most height the third-party notices list takes when it is expanded.
 const NOTICES_MAX_H: f32 = 220.0;
 /// Wordmark width in points.
 const WORDMARK_W: f32 = 260.0;
+/// Fine print: the design language's `label.caption` size (Sans 400 11), the smallest sans text.
+const FINE_PRINT: f32 = 11.0;
+/// The gap between the window's groups (two steps of the spacing scale).
+const GROUP_GAP: f32 = 2.0 * SPACE;
+/// The credits list's name column (19 steps of the spacing scale: "Texture and Texture Synth" fits).
+const CREDIT_NAME_W: f32 = 19.0 * SPACE;
 
 /// The About window's state and last frame's layout (for `ui.inspect` and tests).
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -144,6 +150,8 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_width(CONTENT_W);
+            // One scheme: a centered header (the product), then groups that share the content's left edge, set apart by
+            // GROUP_GAP; the fine print is last and smallest.
             ui.vertical_centered(|ui| {
                 ui.add_space(SPACE);
                 let (r, _) = ui.allocate_exact_size(egui::vec2(WORDMARK_W, WORDMARK_W / crate::icons::WORDMARK_ASPECT), egui::Sense::hover());
@@ -154,46 +162,64 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                 ui.add_space(SPACE / 2.0);
                 if let Some(n) = &app.update.notice {
                     crate::update::notice_line(ui, n);
+                    // The privacy sentence belongs to the update check: it shows with the notice that check produced.
+                    ui.label(egui::RichText::new(crate::update::PRIVACY).color(TOKENS.text_faint).size(FINE_PRINT));
+                    ui.add_space(SPACE / 2.0);
                 }
                 s.repo = REPO_URL.to_string();
                 ui.hyperlink_to(REPO_LINK, REPO_URL);
                 ui.add_space(SPACE / 2.0);
                 s.licenses = LICENSES.to_string();
                 ui.label(egui::RichText::new(format!("Licensed {LICENSES}")).color(TOKENS.text_dim));
-                s.credit = CREDIT.to_string();
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(egui::RichText::new(CREDIT_BEFORE).color(TOKENS.text_dim));
-                    ui.hyperlink_to(CREDIT_LINK, CREDIT_URL);
-                    ui.label(egui::RichText::new(CREDIT_AFTER).color(TOKENS.text_dim));
-                });
-                ui.label(egui::RichText::new(crate::update::PRIVACY).color(TOKENS.text_dim).size(11.0));
-                ui.add_space(SPACE / 2.0);
-                s.third_party = THIRD_PARTY.to_string();
-                ui.label(egui::RichText::new(THIRD_PARTY).color(TOKENS.text_dim).size(11.0));
-                ui.add_space(SPACE / 2.0);
-                s.trademarks = TRADEMARKS.to_string();
-                ui.label(egui::RichText::new(TRADEMARKS).color(TOKENS.text_dim).size(11.0));
-                let notices = egui::CollapsingHeader::new("Third-party notices").id_salt("about_notices").show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(notices_h).show(ui, |ui| {
-                        ui.label(egui::RichText::new(THIRD_PARTY_NOTICES).monospace().size(10.0).color(TOKENS.text_dim));
-                    });
-                });
-                s.notices = r4(notices.header_response.rect);
-                ui.add_space(SPACE);
-                ui.horizontal(|ui| {
-                    let copy = ui.button("Copy version info");
-                    s.copy = r4(copy.rect);
-                    if copy.clicked() {
-                        ui.ctx().copy_text(info.clone());
-                        s.copied = info.clone();
-                    }
-                    let b = ui.button("Close");
-                    s.close = r4(b.rect);
-                    close = b.clicked();
-                });
-                ui.add_space(SPACE / 2.0);
             });
+            ui.add_space(GROUP_GAP);
+            // Credits: a hanging list, the name in a fixed column and the description wrapping inside its own, so a
+            // wrapped line never returns under the name.
+            s.third_party = THIRD_PARTY.to_string();
+            for line in THIRD_PARTY.lines() {
+                let (name, what) = line.split_once(": ").unwrap_or(("", line));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE;
+                    ui.allocate_ui(egui::vec2(CREDIT_NAME_W, 0.0), |ui| {
+                        ui.set_min_width(CREDIT_NAME_W);
+                        ui.label(egui::RichText::new(name).color(TOKENS.text_dim).size(FINE_PRINT));
+                    });
+                    ui.add(egui::Label::new(egui::RichText::new(what).color(TOKENS.text_faint).size(FINE_PRINT)).wrap());
+                });
+            }
+            ui.add_space(GROUP_GAP);
+            s.trademarks = TRADEMARKS.to_string();
+            ui.label(egui::RichText::new(TRADEMARKS).color(TOKENS.text_faint).size(FINE_PRINT));
+            ui.add_space(SPACE);
+            let notices = egui::CollapsingHeader::new("Third-party notices").id_salt("about_notices").show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(notices_h).show(ui, |ui| {
+                    ui.label(egui::RichText::new(THIRD_PARTY_NOTICES).monospace().size(10.0).color(TOKENS.text_dim));
+                });
+            });
+            s.notices = r4(notices.header_response.rect);
+            ui.add_space(GROUP_GAP);
+            ui.horizontal(|ui| {
+                let copy = ui.button("Copy version info");
+                s.copy = r4(copy.rect);
+                if copy.clicked() {
+                    ui.ctx().copy_text(info.clone());
+                    s.copied = info.clone();
+                }
+                let b = ui.button("Close");
+                s.close = r4(b.rect);
+                close = b.clicked();
+            });
+            ui.add_space(GROUP_GAP);
+            // The origin credit, last: the smallest, faintest line, with its link (the upstream license asks for the
+            // notice to stay).
+            s.credit = CREDIT.to_string();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.label(egui::RichText::new(CREDIT_BEFORE).color(TOKENS.text_faint).size(FINE_PRINT));
+                ui.hyperlink_to(egui::RichText::new(CREDIT_LINK).size(FINE_PRINT), CREDIT_URL);
+                ui.label(egui::RichText::new(CREDIT_AFTER).color(TOKENS.text_faint).size(FINE_PRINT));
+            });
+            ui.add_space(SPACE / 2.0);
         });
     if let Some(r) = r {
         s.window = r4(r.response.rect);
