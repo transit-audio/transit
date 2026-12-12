@@ -8,60 +8,92 @@
 //! and so moves it past the loop end), the clock used to stop for good with no fault, no Stop and
 //! no counted gap, at any Delay.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use super::loop_trace_tests::{Action, Timing, Trace, run_timed, transit_pulse};
+use super::loop_trace_tests::{Action, Timing, Trace, run_timed};
+use crate::player::applied::AppliedKind;
 use crate::player::midi_out::sync::{Message, PortConfig};
 use transit_model::Session;
 use transit_time::Range;
 
-/// The clock runs on with every crossing once, in order: each running Clock after the Start (a
-/// pattern receiver's count `n`, from 0) is presented on transit's pulse `n` of the bar (96 pulses,
-/// the loops here are one bar long), consecutive Clocks are one pulse apart in transit's musical
-/// time (none missing, none repeated), the last Clock is within two periods of the trace's end
-/// (playback continued and so did the clock), the Start is the only transport byte, and
-/// no fault or gap is counted.
+/// How far a sent Clock's presentation may lie from its crossing, ns: a deadline is the crossing's
+/// exact presentation rounded up to a device frame (20.8 us), and during a tempo drag the next-tick
+/// rule keeps a crossing's sample position across each step, so it lies a few frames from the new
+/// map's own crossing (measured: up to 41 us). One millisecond keeps the match one to one (the
+/// shortest period here is 17 ms) without depending on that rounding.
+const MATCH_NS: i64 = 1_000_000;
+
+/// The presentation times of every clock crossing transit's applied playback passes from its Start
+/// to `until` (ns), computed from the applied records alone, independently of the sender: between
+/// two records the playhead moves linearly at the session rate (spans republish the same
+/// progression), each record's own tempo map places the crossings (model tick `40 k`), and a
+/// crossing within half a sample before a segment's end belongs to the next segment (the sender's
+/// half-sample rule at a loop end).
+fn expected_crossings(trace: &Trace, until: u64) -> Vec<u64> {
+    let rate = transit_time::SampleRate::new(48_000).unwrap();
+    let first = trace.records.iter().position(|r| r.3 == AppliedKind::Start).expect("a Start record");
+    let records = &trace.records[first..];
+    let mut out = Vec::new();
+    for (i, (host, pos, map, ..)) in records.iter().enumerate() {
+        let end_host = records.get(i + 1).map_or(until, |r| r.0).min(until);
+        if end_host <= *host {
+            continue;
+        }
+        let end_pos = pos + (end_host - host) as f64 * 48_000.0 / 1e9;
+        let mut k = (map.samples_to_ticks_f(pos.floor() as i64 - 1, rate) / 40.0).floor() as i64;
+        loop {
+            let s = map.tick_to_samples_f(40 * k, rate);
+            if s >= end_pos - 0.5 {
+                break;
+            }
+            if s >= pos - 0.5 {
+                out.push(host + ((s - pos) * 1e9 / 48_000.0).round() as u64);
+            }
+            k += 1;
+        }
+    }
+    out
+}
+
+/// The clock runs on with every crossing once, in order, through a terminal presentation boundary
+/// 100 ms before the trace's last read: the running Clocks after the Start, by presentation (their
+/// deadline less the Delay), are exactly [`expected_crossings`] (same count, each within
+/// [`MATCH_NS`] of its crossing); transit still plays at the end (the last two running spans read say so,
+/// at advancing positions); the Start is the only transport byte; no fault or gap is counted.
 fn assert_clock_runs_on(trace: &Trace, delay_ms: f64, what: &str) {
-    let first = trace.sent.iter().position(|s| s.message == Message::Start).expect("a Start");
-    let delay = (delay_ms * 1e6).round() as i64;
-    let pulses: Vec<(u64, f64)> = trace.sent[first..]
-        .iter()
-        .filter(|s| s.message == Message::Clock)
-        .map(|s| (s.at, transit_pulse(trace, (s.deadline as i64 - delay) as u64).unwrap_or(f64::NAN)))
-        .collect();
     let transport: Vec<Message> = trace.sent.iter().filter(|s| s.message != Message::Clock).map(|s| s.message).collect();
     assert_eq!(transport, [Message::Start], "{what}: transport bytes");
     assert_eq!((trace.counts.faults, trace.gaps), (0, 0), "{what}: {:?}", trace.counts);
-    let off = |d: f64| d - (d / 96.0).round() * 96.0;
-    for (n, (at, p)) in pulses.iter().enumerate() {
-        assert!(off(n as f64 - p).abs() < 0.01, "{what}: Clock {n} (sent {at}) presented at transit's pulse {p}");
+    let last_read = trace.reads.last().map_or(0, |r| r.at);
+    let mut until = last_read - 100_000_000;
+    let delay = (delay_ms * 1e6).round() as i64;
+    let start = trace.sent.iter().position(|s| s.message == Message::Start).unwrap();
+    let presented = |until: u64| -> Vec<u64> {
+        trace.sent[start..]
+            .iter()
+            .filter(|s| s.message == Message::Clock)
+            .map(|s| (s.deadline as i64 - delay) as u64)
+            .filter(|&p| p < until)
+            .collect()
+    };
+    // A boundary clear of every crossing by more than a frame, so rounding never decides membership.
+    while expected_crossings(trace, until + 1_000_000).iter().any(|&e| e.abs_diff(until) <= 100_000) {
+        until += 1_000_000;
     }
-    for w in pulses.windows(2) {
-        assert!(
-            ((w[1].1 - w[0].1).rem_euclid(96.0) - 1.0).abs() < 0.01,
-            "{what}: Clocks at pulses {} and {} (sent {} and {})",
-            w[0].1,
-            w[1].1,
-            w[0].0,
-            w[1].0
-        );
-    }
-    let end = trace.reads.last().map_or(0, |r| r.at);
-    let now = transit_pulse(trace, end).unwrap();
-    let last = pulses.last().unwrap();
-    let after: Vec<String> = trace
-        .reads
-        .iter()
-        .filter(|r| r.at > last.0 && r.kind != crate::player::applied::AppliedKind::Span)
-        .take(8)
-        .map(|r| format!("{:?} pub {} read {} presented {:?}", r.kind, r.publication, r.at, r.host_ns))
-        .collect();
-    // The last Clock within two periods of the end (at most 46.3 ms here): with the checks above,
-    // the clock ran to the end with nothing missing.
+    let expected = expected_crossings(trace, until);
+    let sent = presented(until);
+    assert!(expected.len() > 300, "{what}: {} crossings expected", expected.len());
+    let first_off = expected.iter().zip(&sent).position(|(e, s)| (*s as i64 - *e as i64).abs() > MATCH_NS);
     assert!(
-        last.0 + 47_000_000 >= end,
-        "{what}: the last Clock at pulse {} sent {}, transit at pulse {now} at the end {end} ({} Clocks); records read after it: {after:?}",
-        last.1,
-        last.0,
-        pulses.len()
+        sent.len() == expected.len() && first_off.is_none(),
+        "{what}: {} Clocks against {} crossings through {until}; first mismatch at {first_off:?}: sent {:?}, expected {:?}",
+        sent.len(),
+        expected.len(),
+        first_off.and_then(|k| sent.get(k.saturating_sub(1)..(k + 2).min(sent.len()))),
+        first_off.and_then(|k| expected.get(k.saturating_sub(1)..(k + 2).min(expected.len()))),
+    );
+    let spans: Vec<_> = trace.reads.iter().filter(|r| r.kind == AppliedKind::Span).rev().take(2).collect();
+    assert!(
+        spans.len() == 2 && spans.iter().all(|r| r.playing) && spans[0].at > until && spans[0].position != spans[1].position,
+        "{what}: transit plays on at the end: {spans:?}"
     );
 }
 
@@ -107,5 +139,29 @@ fn a_slower_tempo_adopted_just_before_a_wrap_without_a_cycle_retime_never_silenc
             let trace = run_timed(session, config, &script, 400_000, 0, timing);
             assert_clock_runs_on(&trace, delay, &format!("108 BPM {back} frames before lap 2's end, Delay {delay}"));
         }
+    }
+}
+
+/// The acceptance's own control: with the final Clock before the terminal boundary removed from a
+/// passing trace (the Cycle-off fixture), the assertion fails; so does the same trace with that
+/// Clock sent twice.
+#[test]
+fn the_acceptance_rejects_a_missing_or_repeated_final_crossing() {
+    let looped = Some(Range { start: 0, end: 96_000 });
+    let script = [(0, Action::Play { from: 0, looped }), (192_000, Action::SetLoop(None))];
+    let (config, timing) = config(0.0);
+    let trace = run_timed(Session::default(), config, &script, 400_000, 0, timing);
+    assert_clock_runs_on(&trace, 0.0, "the unaltered trace");
+    let until = trace.reads.last().unwrap().at - 100_000_000;
+    let last = trace.sent.iter().rposition(|s| s.message == Message::Clock && s.deadline < until).unwrap();
+    for repeat in [false, true] {
+        let mut altered = Trace { sent: trace.sent.clone(), records: trace.records.clone(), reads: trace.reads.clone(), heard: Vec::new(), ..trace };
+        if repeat {
+            altered.sent.insert(last, altered.sent[last]);
+        } else {
+            altered.sent.remove(last);
+        }
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_clock_runs_on(&altered, 0.0, "altered"))).is_err();
+        assert!(failed, "the final crossing {}: the assertion must fail", if repeat { "repeated" } else { "missing" });
     }
 }
