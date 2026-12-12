@@ -790,7 +790,7 @@ mod tests {
             },
             open_asio_driver: None,
             strips: Vec::new(),
-            plugin_host: vec!["Plug-in host: Guitar Rig 7 stuck in a window message (its editor or a dialog it opened) for 240 s".into()],
+            plugin_host: vec!["Plug-in host: Tape Hiss Pro stuck in a window message (its editor or a dialog it opened) for 240 s".into()],
             deferred_services: 3,
             note_view_dropped: Some(7),
             unplaced_takes: Vec::new(),
@@ -900,7 +900,7 @@ mod tests {
             "Callbacks: 42",
             "Log folder: /home/alice/.config/transit/logs",
             "WARN something",
-            "Plug-in host: Guitar Rig 7 stuck in a window message (its editor or a dialog it opened) for 240 s",
+            "Plug-in host: Tape Hiss Pro stuck in a window message (its editor or a dialog it opened) for 240 s",
             "Request servicing deferred until a plug-in call returned: 3",
             "Note view events dropped (inserts that read notes): 7",
         ] {
