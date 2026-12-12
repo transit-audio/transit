@@ -1,0 +1,129 @@
+//! ADR 0073: a take's placement reference, its shift, its press lead, and the arithmetic that
+//! places a take's material from them. Step S1 builds the schema and the arithmetic with every
+//! shift zero: nothing here changes where a take lands until activation (S6) writes nonzero
+//! shifts.
+//!
+//! - **Audio** (rule 3.3): a take's origin, the sample placed at the latch position, is
+//!   `audio_lead = L_s + L_p + s` session samples after its first sample (`L_s`: ADR 0052's
+//!   count-in audio, not recorded yet, so 0; `L_p`: the press lead's length, rule 3.13; `s`: the
+//!   shift). Laps are cut over the file's frames less `audio_lead` with lead 0, `audio_lead` is
+//!   added to every piece's offset, and the audio part of a pass's end is `max(0, takes_end -
+//!   audio_lead)` per take ([`crate::io::pass_end`]). Material before the origin stays in the file.
+//! - **MIDI** (rule 3.5): an event's offset `o` since the latch is placed at `o - s`; what is
+//!   kept, dropped or a pickup is decided on `o` unshifted, so an event with `0 <= o < s` is lead,
+//!   kept and hidden before the clip's start unless the take has a pickup, never dropped.
+//! - **Recovery** (rule 3.12): a plan written before S1 has no placement and recovers as today; a
+//!   take whose placement was latched but whose shift is missing recovers with shift 0 and says
+//!   [`MISSING_SHIFT_NOTE`].
+
+use transit_model::TrackId;
+use transit_time::Samples;
+
+/// What a take's performer timed to (rule 2): resolved on the host when the pass is prepared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reference {
+    Heard,
+    Monitored,
+    Sent,
+}
+
+/// A take's placement as its plan carries it (`Recording.takes[i].placement`, rule 3.12): the
+/// reference resolved at preparation and the shift latched with the start. Until activation the
+/// host writes [`ResolvedPlacement::ZERO`]: no reference resolved (S2 observes it, S6 applies it)
+/// and a shift of 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct ResolvedPlacement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Reference>,
+    /// Session samples the take subtracts from today's positions; `None` until it is latched (a
+    /// crash before then recovers with 0 and [`MISSING_SHIFT_NOTE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<Samples>,
+}
+
+impl ResolvedPlacement {
+    /// What every take carries before activation: no reference applied, a shift of 0.
+    pub const ZERO: ResolvedPlacement = ResolvedPlacement { reference: None, shift: Some(0) };
+}
+
+/// One piece of a punch's press lead (rule 3.13): `len` session samples of the take file, before
+/// its latch, placed at `at` through the transport history. Empty until S5 keeps the press lead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeadPiece {
+    pub at: Samples,
+    pub len: Samples,
+}
+
+/// One MIDI track's shift as the journal header carries it (rule 3.12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrackShift {
+    pub track: TrackId,
+    pub shift: Samples,
+}
+
+/// What [`ResolvedPlacement`] gives placement: the shift, and whether it was missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Shift {
+    pub samples: Samples,
+    /// The placement was latched but its shift was not written (a crash between the two): the
+    /// take recovers with 0 and is marked.
+    pub missing: bool,
+}
+
+/// What a crash-recovered take says when its shift was not written (rule 3.12).
+pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";
+
+/// The shift a take is placed with: none for a plan written before S1 (`None`, as today), the
+/// latched one, or 0 and missing. A negative or absent shift is never applied.
+pub fn shift_of(placement: Option<&ResolvedPlacement>) -> Shift {
+    match placement {
+        None => Shift::default(),
+        Some(ResolvedPlacement { shift: Some(s), .. }) => Shift { samples: (*s).max(0), missing: false },
+        Some(ResolvedPlacement { shift: None, .. }) => Shift { samples: 0, missing: true },
+    }
+}
+
+/// The press lead's length in the file, `L_p` (rule 3.3): the sum of its pieces.
+pub fn press_lead(pieces: &[LeadPiece]) -> Samples {
+    pieces.iter().fold(0, |n: Samples, p| n.saturating_add(p.len.max(0)))
+}
+
+/// The take's origin after its first sample, `audio_lead = L_s + L_p + s` (rule 3.3), every term
+/// in session samples and never negative.
+pub fn audio_lead(count_in: Samples, press: Samples, shift: Samples) -> Samples {
+    count_in.max(0).saturating_add(press.max(0)).saturating_add(shift.max(0))
+}
+
+/// The audio part of a pass's end for one take of `len` session samples: `max(0, len -
+/// audio_lead)` (ADR 0052 decision 18.6 with rule 3.3's lead).
+pub fn take_end(len: Samples, lead: Samples) -> Samples {
+    len.saturating_sub(lead).max(0)
+}
+
+/// The per-track MIDI shifts of a pass, looked up by track: a header written before S1 carries
+/// none, and every track places as today; one written since carries every armed track's, and a
+/// track it lacks recovers with 0 and is missing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Shifts<'a>(pub &'a [TrackShift]);
+
+impl Shifts<'_> {
+    pub fn of(&self, track: TrackId) -> Shift {
+        if self.0.is_empty() {
+            return Shift::default();
+        }
+        match self.0.iter().find(|t| t.track == track) {
+            Some(t) => Shift { samples: t.shift.max(0), missing: false },
+            None => Shift { samples: 0, missing: true },
+        }
+    }
+
+    /// Any track recovered without its shift.
+    pub fn any_missing<'t>(&self, tracks: impl IntoIterator<Item = &'t TrackId>) -> bool {
+        tracks.into_iter().any(|t| self.of(*t).missing)
+    }
+}
+
+#[cfg(test)]
+#[path = "take_placement_tests.rs"]
+mod tests;

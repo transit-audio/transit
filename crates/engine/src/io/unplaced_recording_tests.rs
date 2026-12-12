@@ -268,7 +268,7 @@ fn crash_recovery_keeps_a_finished_or_interrupted_early_take_listed() {
         let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
         let mut plan = Recording::new(-960);
         plan.rate = 48_000;
-        plan.takes.push(Take { track: t, path: path.clone(), channels: 1 });
+        plan.takes.push(Take::new(t, path.clone(), 1));
         if finished {
             place_recording(&mut e, &plan, vec![(t, path.clone())]);
         }

@@ -165,7 +165,7 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
     if plan.end.is_some() {
         return plan.end;
     }
-    let audio = takes_end(e, plan.takes.iter().map(|t| t.path.as_path()));
+    let audio = audio_end(e, plan, plan.takes.iter().map(|t| t.path.as_path()));
     let midi = plan
         .midi_journal
         .as_deref()
@@ -175,6 +175,19 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
         })
         .and_then(|j| j.events().iter().map(|ev| ev.offset.saturating_add(1)).max());
     audio.into_iter().chain(midi).max()
+}
+
+/// The audio part of a pass's end: the furthest of the take files at `paths` from each one's
+/// origin on, `max(0, takes_end - audio_lead)` with the lead of the plan's take at that path (ADR
+/// 0073 rule 3.3; 0 for a file the plan does not name). The one function that computes it, for
+/// [`pass_end`] and for Stop; with every lead 0 it is [`takes_end`].
+pub fn audio_end<'a>(e: &Engine, plan: &Recording, paths: impl Iterator<Item = &'a Path>) -> Option<Samples> {
+    paths
+        .filter_map(|p| {
+            let lead = plan.takes.iter().find(|t| t.path == p).map_or(0, Take::audio_lead);
+            takes_end(e, std::iter::once(p)).map(|n| crate::take_placement::take_end(n, lead))
+        })
+        .max()
 }
 
 /// The longest of the take files at `paths`, in session samples (read from their headers), `None`
@@ -197,6 +210,31 @@ pub struct Take {
     pub track: TrackId,
     pub path: PathBuf,
     pub channels: usize,
+    /// The placement latched for this take (ADR 0073 rule 3.12): `None` in a plan written before
+    /// it existed, which places as today; until activation every take carries a shift of 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::take_placement::ResolvedPlacement>,
+    /// The punch's press lead in the file before the latch (rule 3.13): empty until S5 keeps it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub press_lead: Vec<crate::take_placement::LeadPiece>,
+}
+
+impl Take {
+    /// A take with no placement recorded: placed as a plan written before ADR 0073 is.
+    pub fn new(track: TrackId, path: PathBuf, channels: usize) -> Take {
+        Take { track, path, channels, placement: None, press_lead: Vec::new() }
+    }
+
+    /// The shift this take is placed with ([`crate::take_placement::shift_of`]).
+    pub fn shift(&self) -> crate::take_placement::Shift {
+        crate::take_placement::shift_of(self.placement.as_ref())
+    }
+
+    /// Its origin after its first sample, `audio_lead` (rule 3.3): the press lead and the shift;
+    /// ADR 0052's count-in audio is not recorded yet (its slice 10), so `L_s` is 0.
+    pub fn audio_lead(&self) -> Samples {
+        crate::take_placement::audio_lead(0, crate::take_placement::press_lead(&self.press_lead), self.shift().samples)
+    }
 }
 
 /// Place recorded take files as `plan` says, as one undo step ("Record").
@@ -392,6 +430,8 @@ pub(crate) struct KeptSource {
     pub frames: usize,
     pub path: PathBuf,
     pub name: String,
+    /// Its origin after its first sample (ADR 0073 rule 3.3), from the retained plan's take.
+    pub lead: Samples,
 }
 
 /// A pass the core could not place whole ([`place_core`]): what [`refuse`] needs to keep it.
@@ -818,8 +858,8 @@ fn prepare_audio(
     }
     let mut out = PreparedAudio { destinations, takes: Vec::new(), unplaced: Vec::new() };
     for (tid, input) in takes {
-        let (path, name, mut got, member) = match input {
-            TakeInput::Kept(KeptSource { src, frames, path, name }) => (path, name, Got::Kept(src, frames), None),
+        let (path, name, mut got, member, lead) = match input {
+            TakeInput::Kept(KeptSource { src, frames, path, name, lead }) => (path, name, Got::Kept(src, frames), None, lead),
             TakeInput::File(path, member) => {
                 let name = path.file_stem().and_then(|x| x.to_str()).unwrap_or("Take").to_string();
                 let kept = kept_source(e.session(), identity.zip(member), &path);
@@ -833,7 +873,10 @@ fn prepare_audio(
                         }
                     },
                 };
-                (path, name, got, member)
+                // The take's origin in its file (ADR 0073 rule 3.3), from the plan's entry for it;
+                // a take the plan does not name starts at its latch, as before.
+                let lead = member.and_then(|m| plan.takes.get(m)).map_or(0, Take::audio_lead);
+                (path, name, got, member, lead)
             }
         };
         // Every length below is in session samples, the take's length on the timeline: a take the
@@ -848,7 +891,10 @@ fn prepare_audio(
             }
             Got::Disk(_) | Got::Kept(..) => false,
         };
-        if got.frames() == 0 {
+        let frames = i64::try_from(got.frames()).unwrap_or(0);
+        // A file that holds nothing from its origin on is empty (ADR 0073 rule 3.3, as ADR 0052
+        // decision 18.3 has it for the count-in): with every lead 0, a file of no frames.
+        if crate::take_placement::take_end(frames, lead) == 0 {
             e.message(format!("The take {} is empty; no audio was recorded.", path.display()));
             continue;
         }
@@ -856,10 +902,11 @@ fn prepare_audio(
         // The pass ends where its end says, also when the file holds more: a pass punched out while
         // playback continued ends at the record-off's applied frame, and its writer ran on until
         // the take was collected (ADR 0069 section 1.5). What lies past the end stays in the file,
-        // hidden past the clip's edge. A pass ended by Stop has an end at or past its files.
-        let frames = i64::try_from(got.frames()).unwrap_or(0);
-        let frames = end.map_or(frames, |end| frames.min(end.max(1)));
-        let (pieces, merged, short) = take_pieces(start, pass, cycle, frames, end.unwrap_or(frames));
+        // hidden past the clip's edge. A pass ended by Stop has an end at or past its files. The end
+        // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
+        let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
+        let (pieces, merged, short) =
+            take_pieces(start, pass, cycle, frames, end.unwrap_or_else(|| crate::take_placement::take_end(frames, lead)), lead);
         let early_laps = (pieces.len() > 1).then(|| pieces.iter().filter(|p| p.at < 0).count());
         let (pieces, hidden) = from_bar_one(pieces);
         // A loop's laps all lie over the loop.
@@ -1108,12 +1155,25 @@ struct Piece {
 /// of the whole file. `end` is the pass's end. A last lap shorter than an eighth of the loop is no
 /// take (ADR 0026). Also returns how many laps the final take holds past the lap limit (0: none,
 /// #522) and how many frames that short last lap held (#634).
-fn take_pieces(start: Samples, pass: Option<Samples>, cycle: Option<Range>, frames: Samples, end: Samples) -> (Vec<Piece>, i64, Samples) {
+///
+/// `lead` is the take's origin after its first sample (ADR 0073 rule 3.3, `audio_lead`): the laps
+/// are cut over the `frames - lead` from the origin on with lead 0, and `lead` is added to every
+/// piece's offset, so what came before the origin stays in the file before the first clip.
+fn take_pieces(
+    start: Samples,
+    pass: Option<Samples>,
+    cycle: Option<Range>,
+    frames: Samples,
+    end: Samples,
+    lead: Samples,
+) -> (Vec<Piece>, i64, Samples) {
+    let lead = lead.max(0);
+    let frames = frames.saturating_sub(lead);
     if frames <= 0 {
         return (Vec::new(), 0, 0);
     }
     let Some(laps) = crate::take_laps::laps(start, pass, cycle, 0, frames - 1, end) else {
-        return (vec![Piece { offset: 0, at: start, len: frames, lap: 0 }], 0, 0);
+        return (vec![Piece { offset: lead, at: start, len: frames, lap: 0 }], 0, 0);
     };
     // The loop's length: a final take past the lap limit is longer, never short.
     let loop_len = pass.or(cycle.map(|c| c.len())).unwrap_or(0);
@@ -1128,7 +1188,7 @@ fn take_pieces(start: Samples, pass: Option<Samples>, cycle: Option<Range>, fram
             short += len;
             continue;
         }
-        pieces.push(Piece { offset: lap.window.start, at: lap.range.start, len, lap: lap.index });
+        pieces.push(Piece { offset: lap.window.start.saturating_add(lead), at: lap.range.start, len, lap: lap.index });
     }
     (pieces, laps.merged, short)
 }
@@ -1264,3 +1324,7 @@ mod punch_out_audio_tests;
 #[cfg(test)]
 #[path = "record_tests.rs"]
 mod record_tests;
+
+#[cfg(test)]
+#[path = "placement_arith_tests.rs"]
+mod placement_arith_tests;

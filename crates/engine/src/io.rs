@@ -877,7 +877,7 @@ pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
 mod save_media;
 pub use recording::{
-    BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take,
+    BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end,
     before_bar_one_note, frozen_refusal, inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording,
     place_recording_take, plan_takes, plan_takes_with, takes_end,
 };

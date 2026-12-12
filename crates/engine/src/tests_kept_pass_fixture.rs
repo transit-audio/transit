@@ -130,7 +130,7 @@ pub(in crate::kept_pass) fn refused(dir: &Path, root: &Path, setup: Setup) -> Ke
     let journal = dir.join("Audio Files/Song_1.midijournal");
     let plan = Recording {
         rate: 48_000,
-        takes: takes.iter().map(|(track, path)| Take { track: *track, path: path.clone(), channels: 1 }).collect(),
+        takes: takes.iter().map(|(track, path)| Take::new(*track, path.clone(), 1)).collect(),
         midi_journal: setup.midi.then(|| journal.clone()),
         end: Some(FRAMES),
         count_in: Some(0),

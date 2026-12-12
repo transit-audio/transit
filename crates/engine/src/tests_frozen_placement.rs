@@ -116,8 +116,8 @@ fn stop_checks_destinations_of_unreadable_and_empty_takes() {
             std::fs::write(&journal, b"retained journal").unwrap();
             let p = Recording {
                 takes: vec![
-                    crate::io::Take { track: a, path: fa.1.clone(), channels: 1 },
-                    crate::io::Take { track: b, path: fb.1.clone(), channels: 1 },
+                    crate::io::Take::new(a, fa.1.clone(), 1),
+                    crate::io::Take::new(b, fb.1.clone(), 1),
                 ],
                 midi_journal: Some(journal.clone()),
                 ..plan(0, None, L)
@@ -176,8 +176,8 @@ fn recovery_checks_destinations_of_failed_and_empty_repairs() {
             let fb = take(&folder, b, 1, if empty { 0 } else { L });
             let p = Recording {
                 takes: vec![
-                    crate::io::Take { track: a, path: fa.1.clone(), channels: 1 },
-                    crate::io::Take { track: b, path: fb.1.clone(), channels: 1 },
+                    crate::io::Take::new(a, fa.1.clone(), 1),
+                    crate::io::Take::new(b, fb.1.clone(), 1),
                 ],
                 end: None,
                 ..plan(0, None, L)

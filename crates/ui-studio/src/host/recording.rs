@@ -384,8 +384,7 @@ impl StudioApp {
         if plan.is_empty() {
             return Err("no audio track is record-enabled".into());
         }
-        let takes =
-            plan.iter().map(|(track, inputs, path)| transit_engine::io::Take { track: *track, path: path.clone(), channels: inputs.len() }).collect();
+        let takes = plan.iter().map(|(track, inputs, path)| transit_engine::io::Take::new(*track, path.clone(), inputs.len())).collect();
         if let Some(player) = &self.player {
             player.prepare_recording(r, plan)?;
         } else {
@@ -594,7 +593,8 @@ impl StudioApp {
         // the transport wrapped (#567). Stop, the take files and the last MIDI event,
         // whichever is furthest; the applied frame alone for a pass punched out.
         let rate = self.engine.session().sample_rate.hz();
-        let files = finished.as_ref().map(|(takes, _)| transit_engine::io::takes_end(&self.engine, takes.iter().map(|(_, p)| p.as_path())));
+        // Each take from its origin on (ADR 0073 rule 3.3), as crash recovery's end counts it.
+        let files = finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(_, p)| p.as_path())));
         let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let pushes = self.engine.undo_pushes();

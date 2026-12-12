@@ -108,7 +108,7 @@ pub(super) fn scene(dir: &Path, cause: Cause, timing: Timing) -> Scene {
         ),
     };
     write_take(&take, frames);
-    let mut plan = plan_of(vec![Take { track: a, path: take.clone(), channels: 1 }]);
+    let mut plan = plan_of(vec![Take::new(a, take.clone(), 1)]);
     plan.midi_journal = Some(journal.clone());
     // The latch is the count-in's end: a record before it is played in the count-in.
     let latch = plan.count_in.unwrap();

@@ -42,7 +42,7 @@ fn layout(dir: &Path, root: &Path, tracks: &[(&str, &str, u16)]) -> (super::fixt
         takes: takes
             .iter()
             .zip(tracks.iter().copied().chain([("Gone", "mono", 1)]))
-            .map(|((t, p), (_, _, c))| crate::io::Take { track: *t, path: p.clone(), channels: usize::from(c) })
+            .map(|((t, p), (_, _, c))| crate::io::Take::new(*t, p.clone(), usize::from(c)))
             .collect(),
         midi_journal: Some(journal.clone()),
         end: Some(L),

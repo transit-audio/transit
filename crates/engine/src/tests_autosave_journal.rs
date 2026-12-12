@@ -41,12 +41,8 @@ fn pass(name: &str, make: impl FnOnce(&Path, TrackId) -> PathBuf) -> Pass {
     let frames: Vec<u8> = (0..480).flat_map(|i| (i as f32 / 1000.0).to_le_bytes()).collect();
     std::fs::write(&take, [transit_audio_io::wav_float_header(1, 48_000, 100).unwrap(), frames].concat()).unwrap();
     let journal = make(&takes, midi);
-    let plan = Recording {
-        takes: vec![Take { track: audio, path: take.clone(), channels: 1 }],
-        midi_journal: Some(journal.clone()),
-        rate: 48_000,
-        ..Recording::new(48_000)
-    };
+    let plan =
+        Recording { takes: vec![Take::new(audio, take.clone(), 1)], midi_journal: Some(journal.clone()), rate: 48_000, ..Recording::new(48_000) };
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(plan));
     drop(w);
@@ -238,7 +234,7 @@ fn a_kept_pass_lists_readable_takes_and_reports_takes_rejected_during_repair_as_
     let damaged = p.take.with_file_name("Vox_02.wav");
     std::fs::write(&damaged, b"damaged take").unwrap();
     let mut plan = plan_of(&p.left.dir).unwrap();
-    plan.takes.push(Take { track: p.audio, path: damaged.clone(), channels: 1 });
+    plan.takes.push(Take::new(p.audio, damaged.clone(), 1));
     std::fs::write(p.left.dir.join(RECORDING), serde_json::to_vec(&plan).unwrap()).unwrap();
 
     let mut r = Engine::default();

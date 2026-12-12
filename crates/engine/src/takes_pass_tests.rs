@@ -327,7 +327,7 @@ fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackI
     write_take(&audio, frames);
     let journal = takes.join("Song_1.midijournal");
     let plan = Recording {
-        takes: vec![crate::io::Take { track: a, path: audio, channels: 1 }],
+        takes: vec![crate::io::Take::new(a, audio, 1)],
         midi_journal: m.map(|_| journal.clone()),
         end: None,
         ..plan(0, pass, frames)
