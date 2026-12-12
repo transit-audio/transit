@@ -469,6 +469,10 @@ mod prime_tests;
 mod delivery_tests;
 
 #[cfg(test)]
+#[path = "offline_block_tests.rs"]
+mod block_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use transit_audio_io::AudioBuffer;
