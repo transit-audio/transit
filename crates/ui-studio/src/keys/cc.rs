@@ -121,6 +121,10 @@ impl State {
 /// How far from a point's center a press still takes the point.
 pub const GRAB: f32 = 7.0;
 
+/// Half the side of the press area a point keeps over the key column's fields and the chip: its
+/// drawn dot (3.5 radius) and half a point.
+pub const DOT: f32 = 4.0;
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Layout {
     pub selector: R4,
@@ -410,16 +414,19 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     let mut resp = ui.interact(rect, ui.id().with("keys_cc"), Sense::click_and_drag());
     super::also::chip(app, ui, rect, cv, also);
     // A point whose grab reaches past the plot's left edge (a bend reset at tick 0 lies on it, half
-    // its grab over the key column's fields) or under the chip takes its presses above both.
+    // its grab over the key column's fields) or under the chip takes presses on its drawn dot
+    // ([`DOT`]) above both; everywhere else the selector, the channel field and the chip keep
+    // their own presses.
     let chip = also.chip.map(|r| Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3])));
     for (index, c) in &points {
         let pos = at(map, rect, *c);
         let grab = Rect::from_center_size(pos, vec2(2.0 * GRAB, 2.0 * GRAB));
-        let under_chip = chip.is_some_and(|r| r.intersects(grab));
+        let dot = Rect::from_center_size(pos, vec2(2.0 * DOT, 2.0 * DOT));
+        let under_chip = chip.is_some_and(|r| r.intersects(dot));
         if !rect.intersects(grab) || !(grab.min.x < rect.min.x || under_chip) {
             continue;
         }
-        resp = resp.union(ui.interact(grab, ui.id().with(("keys_cc_point", *index)), Sense::click_and_drag()));
+        resp = resp.union(ui.interact(dot, ui.id().with(("keys_cc_point", *index)), Sense::click_and_drag()));
         layout.over.push(*index);
         if under_chip {
             ui.painter().with_clip_rect(rect).circle_filled(pos, 3.5, TOKENS.accent);
