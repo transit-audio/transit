@@ -259,7 +259,7 @@ impl OfflineServicing {
     }
 
     /// False while an entry that has not finished sits on a thread that does not answer: wedged in
-    /// a section (this entry's or another's, past its budget), parked after a Give up, or closed.
+    /// a section (this entry's or another's, past its budget) or closed.
     /// [`OfflineServicing::poll`] reads [`Status::Waiting`] for an entry queued behind such a
     /// section; ADR 0018 E.4 makes that the render's stop all the same (its second class).
     #[must_use]

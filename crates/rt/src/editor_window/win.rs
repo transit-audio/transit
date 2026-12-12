@@ -927,8 +927,8 @@ pub fn current_thread_id() -> u32 {
 }
 
 /// Asks every visible top-level window of `thread` to hide, without waiting for that thread:
-/// issue #205's "Give up" on a plug-in host thread stuck inside a plug-in, whose editor window the
-/// user cannot close otherwise. Returns how many windows were asked.
+/// "Hide <plug-in>'s windows" (issue #205, ADR 0018 F.6) for a plug-in host thread stuck inside a
+/// plug-in, whose editor window the user cannot close otherwise. Returns how many windows were asked.
 ///
 /// What Windows allows from a thread that does not own the window (Win32 documentation):
 ///

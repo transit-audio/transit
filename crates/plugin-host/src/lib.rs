@@ -247,7 +247,8 @@ pub(crate) struct Worker {
     /// The thread's id as the OS knows it (Windows: for hiding its windows from another thread).
     os_thread: AtomicU32,
     /// How many adopted instances this thread hosts (their handles live in its `Ctx`), for the
-    /// give-up message (#205 review): kept in step by the thread itself.
+    /// stuck message, which says how many plug-ins wait (#205 review): kept in step by the thread
+    /// itself.
     hosted: AtomicUsize,
 }
 
@@ -678,8 +679,8 @@ impl Ctx {
         }
     }
 
-    /// Publishes how many instances this thread hosts (#205 review: the give-up message counts
-    /// them while the thread is stuck).
+    /// Publishes how many instances this thread hosts (#205 review: the stuck message counts them
+    /// while the thread is stuck).
     pub(crate) fn count_hosted(&self) {
         if let Some(worker) = &self.worker {
             worker.hosted.store(self.entries.len(), Ordering::Release);

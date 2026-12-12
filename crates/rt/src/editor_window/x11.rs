@@ -792,8 +792,8 @@ pub fn current_thread_id() -> u32 {
     THREAD_ID.with(|id| *id)
 }
 
-/// Asks every editor window of `thread` to hide, without waiting for that thread: issue #205's
-/// "Give up" on a plug-in host thread stuck inside a plug-in. Returns how many windows were asked.
+/// Asks every editor window of `thread` to hide, without waiting for that thread: "Hide
+/// <plug-in>'s windows" (issue #205, ADR 0018 F.6) for a plug-in host thread stuck inside a plug-in. Returns how many windows were asked.
 ///
 /// X11 lets any client unmap any window, so a short-lived helper thread opens its own connection
 /// and unmaps them; neither the calling (UI) thread nor the stuck thread's connection is used, so
