@@ -510,6 +510,10 @@ impl ab::Backend for JackBackend {
         crate::SYSTEM
     }
 
+    fn output_provenance(&self) -> ab::OutputProvenance {
+        crate::OUTPUT_PROVENANCE
+    }
+
     /// The port groups with ports in `direction`; a missing library or server is an error with
     /// the panel's text.
     fn endpoints(&self, direction: ab::Direction) -> Result<Vec<ab::Endpoint>, ab::OpenError> {

@@ -8,6 +8,8 @@ pub mod cpal;
 mod cpal_convert_golden;
 pub mod native;
 pub mod null;
+#[cfg(test)]
+mod provenance_tests;
 
 /// The doors from the Player to a system audio backend ([`native::factory_for`] and
 /// [`cpal::CpalFactory`]) count each use on the calling thread in test builds, so a test proves a
