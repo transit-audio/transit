@@ -316,8 +316,19 @@ impl<'a> Progression<'a> {
     /// The session position this progression presents at output frame `frame` (fractional; before
     /// the anchor's position for a frame before the anchor's).
     pub(super) fn position_at_frame(&self, frame: u64) -> f64 {
-        let frames = (i128::from(frame) - i128::from(self.event.output_frame)) as f64;
+        self.position_at_frame_f(frame as f64)
+    }
+
+    /// [`Self::position_at_frame`] at a fractional output frame.
+    pub(super) fn position_at_frame_f(&self, frame: f64) -> f64 {
+        let frames = frame - self.event.output_frame as f64;
         self.origin() + frames * self.rate_milli() as f64 / (f64::from(self.event.device_rate) * 1000.0)
+    }
+
+    /// The exact (fractional, unrounded) output frame presenting session position `s`: the inverse of
+    /// [`Self::position_at_frame_f`].
+    pub(super) fn frame_exact(&self, s: f64) -> f64 {
+        self.event.output_frame as f64 + (s - self.origin()) * f64::from(self.event.device_rate) * 1000.0 / self.rate_milli() as f64
     }
 }
 

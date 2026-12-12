@@ -131,14 +131,22 @@ impl Sender {
     /// Clock after the Start. A Start too late for its lead goes at once, and the bar line's
     /// crossing can then lie within [`BAR_START_SLACK_NS`] of it; as a crossing of the waiting clock
     /// it would go just before the Start, and the device would count the next crossing as step 1.
+    /// Each run is cut where ITS OWN progression stands at the output frame presenting the bar
+    /// line's crossing, as [`Self::clock_record`] trims runs at a record's frame: a run of the lap
+    /// or span before a wrap or playing locate stands past its own end there and keeps every
+    /// crossing it still owes (a jump never cancels clocks of a played span, ADR 0066 section 6).
     pub(in super::super) fn clock_await(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64) {
         let now = self.readout;
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
             return;
         }
-        if let Some(bar) = Progression::new(event, map, 0).map(|prog| prog.crossing(k)) {
-            p.clock.runs.for_each(|run| run.end = run.end.min(bar - HALF_SAMPLE));
+        if let Some(frame) = Progression::new(event, map, 0).map(|prog| prog.frame_exact(prog.crossing(k))) {
+            p.clock.runs.for_each(|run| {
+                if let Some(at) = run.prog(0).map(|prog| prog.position_at_frame_f(frame)) {
+                    run.end = run.end.min(at - HALF_SAMPLE);
+                }
+            });
         }
         let mut run = Run::new(*event, Arc::clone(map), k, false);
         run.awaits = true;
