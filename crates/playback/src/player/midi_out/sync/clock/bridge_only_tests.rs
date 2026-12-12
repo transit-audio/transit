@@ -38,7 +38,16 @@ fn a_canceled_pattern_starts_bridge_is_not_taken_as_reached_and_the_waiting_cloc
         assert!(start.awaits && start.k == 96, "the Start's run awaits it, from bar 2's crossing");
         // A bridge of one clock 0.45 of a period after crossing 59, checked with half a period (so
         // the clamp, half the smaller period after the clock before, moves neither it nor 60).
-        start.bridge = Bridge { count: 1, sent: 0, from: bridge_at as f64, to: bridge_at as f64, period: 1e9 / 96.0, read_ns: H0 };
+        start.bridge = Bridge {
+            count: 1,
+            sent: 0,
+            from: bridge_at as f64,
+            to: bridge_at as f64,
+            period: 1e9 / 96.0,
+            first_period: 1e9 / 96.0,
+            last_period: 1e9 / 96.0,
+            read_ns: H0,
+        };
         runs.push_back(start);
     }
     let read = host(58_500);
@@ -76,7 +85,16 @@ fn play_with_a_bridged_start(delay_ms: f64, bridge_at: u64, waiting_ends: Option
     assert_eq!(runs.len, 2, "the waiting clock and the Start's run");
     let mut start = runs.pop_back().unwrap();
     assert!(start.awaits && start.k == 96, "the Start's run awaits it, from bar 2's crossing");
-    start.bridge = Bridge { count: 1, sent: 0, from: bridge_at as f64, to: bridge_at as f64, period: 1e9 / 96.0, read_ns: H0 };
+    start.bridge = Bridge {
+        count: 1,
+        sent: 0,
+        from: bridge_at as f64,
+        to: bridge_at as f64,
+        period: 1e9 / 96.0,
+        first_period: 1e9 / 96.0,
+        last_period: 1e9 / 96.0,
+        read_ns: H0,
+    };
     if let Some(end) = waiting_ends {
         runs.front_mut().unwrap().end = end;
     }

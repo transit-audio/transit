@@ -99,6 +99,8 @@ mod starts;
 
 #[cfg(test)]
 mod bridge_only_tests;
+#[cfg(test)]
+mod bridge_tolerance_tests;
 
 /// A required running span is missing when a running tick's device frame lies more than this many
 /// span intervals past the newest record (plus the frames a negative output delay sends ahead): the
@@ -151,11 +153,20 @@ struct Bridge {
     sent: i64,
     from: f64,
     to: f64,
-    /// The local period the clamp and the lateness check take for each clock: the dropped run's own
-    /// local period at its first unsent crossing (or the period of the bridge it carried), kept
-    /// between the spacing (the dropped span's mean period) and, for two or more clocks, twice the
-    /// spacing; the deadlines keep the spacing ([`Run::bridge_into`]).
+    /// The local period the spacing clamps take for each clock: the dropped run's own local period
+    /// at its first unsent crossing (or the period of the bridge it carried), kept between the
+    /// spacing (the dropped span's mean period) and, for two or more clocks, twice the spacing; the
+    /// deadlines keep the spacing ([`Run::bridge_into`]). Spacing only: never the lateness
+    /// tolerance, which is the represented crossing's own period ([`Self::tolerance`]).
     period: f64,
+    /// The local periods of the first and the last crossing the bridge represents (ruled
+    /// 2026-12-12, D11: a clock's lateness tolerance is the local period of the crossing it stands
+    /// for, as an ordinary clock's is, whatever queue overflow changed its representation). Clock
+    /// `j` takes the period interpolated between them: exact at one tempo; across a tempo change
+    /// inside a merged span, between its ends' periods. Two values whatever the merges: a merge
+    /// keeps the carried bridge's first period and takes the dropped run's last.
+    first_period: f64,
+    last_period: f64,
     /// The worker's readout when the run was dropped: no clock of the bridge is due before it.
     read_ns: u64,
 }
@@ -164,6 +175,14 @@ impl Bridge {
     /// Clocks still to send.
     fn left(&self) -> i64 {
         self.count - self.sent
+    }
+
+    /// The lateness tolerance of clock `j` (0-based): the local period of the crossing it stands for.
+    fn tolerance(&self, j: i64) -> f64 {
+        if self.count <= 1 {
+            return self.first_period;
+        }
+        self.first_period + (self.last_period - self.first_period) * j as f64 / (self.count - 1) as f64
     }
 
     /// The grid deadline of clock `j` (0-based).
@@ -347,12 +366,15 @@ impl Run {
         if count == 0 {
             return Some(Bridge::default());
         }
-        let (from, period) = if carried > 0 {
-            (self.bridge.deadline(self.bridge.sent), self.bridge.period)
+        let (from, period, first_period) = if carried > 0 {
+            (self.bridge.deadline(self.bridge.sent), self.bridge.period, self.bridge.tolerance(self.bridge.sent))
         } else {
             let (deadline, period, _) = self.tick(self.k, delay_ns)?;
-            (deadline as f64, period)
+            (deadline as f64, period, period)
         };
+        // The last crossing it stands for: the dropped run's own last one, else the carried
+        // bridge's last.
+        let last_period = if own > 0 { self.prog(delay_ns)?.period_at_crossing(self.k + own - 1) } else { self.bridge.last_period };
         let to = Progression::new(&incoming.anchor, &incoming.map, delay_ns)?.boundary()? as f64;
         // The spacing sets the deadlines; the clamp and the lateness check take a real local period:
         // a lone clock owed just before the boundary has a spacing of a few microseconds, which as
@@ -368,7 +390,7 @@ impl Run {
         } else {
             period.clamp(spacing, 2.0 * spacing)
         };
-        Some(Bridge { count, sent: 0, from, to: to.max(from), period, read_ns: now_ns })
+        Some(Bridge { count, sent: 0, from, to: to.max(from), period, first_period, last_period, read_ns: now_ns })
     }
 
     /// A running span: when it republishes this run's progression (the same transport epoch, rates,
@@ -766,6 +788,9 @@ pub(super) struct Tick {
     /// last tick's actual send (minor lateness never bunches two ticks: review item 5).
     pub(super) due: u64,
     period: f64,
+    /// Its lateness tolerance: its own local period, or for a bridge clock the local period of the
+    /// crossing it stands for ([`Bridge::tolerance`]).
+    tolerance: f64,
     idle: Option<i64>,
     /// A running tick's device frame.
     frame: Option<u64>,
@@ -961,6 +986,7 @@ impl Sender {
                 Some((deadline, period)) => (deadline, period, None),
                 None => r.tick(k, delay).map(|(deadline, period, frame)| (deadline, period, Some(frame)))?,
             };
+            let tolerance = if bridge.is_some() { r.bridge.tolerance(r.bridge.sent) } else { period };
             // While a Pattern start's Start is unsent, the running clock its device waits with sends
             // no crossing after that Start (a crossing within a frame's rounding of it goes just
             // before it); its later crossings end with that Start ([`PortClock::end_waiting`]).
@@ -975,6 +1001,7 @@ impl Sender {
                 grid: deadline,
                 due: deadline,
                 period,
+                tolerance,
                 idle: None,
                 frame,
                 catch_up: catch_up && own,
@@ -1004,6 +1031,7 @@ impl Sender {
                 grid: deadline,
                 due: deadline,
                 period: self.grid.period_ns(j),
+                tolerance: self.grid.period_ns(j),
                 idle: Some(j),
                 frame: None,
                 catch_up: false,
@@ -1157,7 +1185,7 @@ impl Sender {
         // start was late) nor its lateness faults it (review round 2, must-fix 3).
         let spaced = tick.catch_up || tick.jump || p.clock.last.is_none_or(|(d, per)| tick.deadline as f64 >= d as f64 + per.min(tick.period) / 2.0);
         let apart = p.clock.sent_at.zip(p.clock.last).is_none_or(|(at, (_, per))| (now_ns.saturating_sub(at)) as f64 >= per.min(tick.period) / 2.0);
-        let too_late = !tick.catch_up && late_by >= tick.period;
+        let too_late = !tick.catch_up && late_by >= tick.tolerance;
         // A recovery or catch-up measures lateness from the actual sends: it faults instead when its
         // lag behind the grid has grown at [`LAG_GROWTH`] consecutive crossings (it cannot keep up).
         let tracked = tick.idle.is_none() && (tick.mandated.is_some() || tick.catch_up);
@@ -1172,8 +1200,8 @@ impl Sender {
         };
         let falling_behind = growing >= LAG_GROWTH || (tracked && lag as f64 > low as f64 + tick.period);
         if !spaced || !apart || too_late || beyond || falling_behind {
-            if too_late && tick.period > 0.0 {
-                p.counts.missed += (late_by / tick.period).floor() as u64;
+            if too_late && tick.tolerance > 0.0 {
+                p.counts.missed += (late_by / tick.tolerance).floor() as u64;
             }
             p.counts.behind += u64::from(falling_behind && !(too_late || beyond));
             self.fault_port(i);
