@@ -12,8 +12,12 @@ use transit_model::{Insert, SendSlot};
 
 const BLOCK: usize = 256;
 
-/// A pass-through insert whose reported latency the test sets between blocks.
+/// A pass-through insert whose reported latency the test sets between blocks; it fails (writes a
+/// non-finite sample, which the strip contains by silencing it and counting its figure 0) while
+/// its figure is `FAIL`.
 struct Latent(Arc<AtomicUsize>);
+
+const FAIL: usize = usize::MAX;
 
 impl Plugin for Latent {
     fn info(&self) -> &'static transit_dsp::PluginInfo {
@@ -27,9 +31,18 @@ impl Plugin for Latent {
     fn param(&self, _: &str) -> Option<f32> {
         None
     }
-    fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+    fn process(&mut self, io: &mut [Vec<f32>], _: usize) {
+        if self.0.load(Ordering::Relaxed) == FAIL
+            && let Some(x) = io.first_mut().and_then(|c| c.first_mut())
+        {
+            *x = f32::NAN;
+        }
+    }
     fn latency(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        match self.0.load(Ordering::Relaxed) {
+            FAIL => 1_000,
+            n => n,
+        }
     }
 }
 
@@ -356,4 +369,69 @@ fn a_stream_start_and_a_quick_stop_then_play_open_no_interval() {
     s.track_mut(t).unwrap().mixer.inserts.swap(0, 1);
     rig.publish(&s);
     assert!(block(&mut rig, &mut pos).changed, "a structural plan is a change, reset or not");
+}
+
+/// `every_input_of_an_edge_delay_opens_an_interval`, the mix's part for the appendix rows a plan
+/// rig reaches (the rest are their own tests: the compensation switch, routes and pre/post in
+/// `a_plan_that_moves_a_delay_opens_an_interval`, input alignment in `hardware_insert.rs`, a skip
+/// in the two gap tests, a clamp in `a_latency_change_with_the_total_unchanged...`; the render
+/// pool's blocked preparation and a keyed strip away are not reached here). Each input changed
+/// alone opens an interval through the term it moves: an insert's bypass and its active flag
+/// (Session-only plans: the term counts 0), and a slot's failure in the running plan (its figure
+/// then counts 0). Negative control: `process_strip` not observing a skipped slot (`see(0)`
+/// removed on the bypassed/failed paths) misses all three.
+#[test]
+fn every_input_of_an_edge_delay_opens_an_interval() {
+    let mut rig = PlanRig::new(BLOCK);
+    let (a, slow) = (figure(300), figure(900));
+    let mut s = session();
+    let t = latent_track(&mut s, &mut rig, &[&a]);
+    latent_track(&mut s, &mut rig, &[&slow]);
+    rig.publish(&s);
+    let mut pos = 0;
+    settle(&mut rig, &mut pos);
+    for (what, edit) in [
+        ("bypass on", (|i: &mut Insert| i.bypass = true) as fn(&mut Insert)),
+        ("bypass off", |i| i.bypass = false),
+        ("inactive", |i| i.active = false),
+        ("active", |i| i.active = true),
+    ] {
+        edit(s.track_mut(t).unwrap().mixer.inserts[0].as_mut().unwrap());
+        rig.publish(&s);
+        let b = block(&mut rig, &mut pos);
+        assert!(b.changed, "{what}: a change");
+        assert_eq!(b.latency, 900, "{what}: A unchanged (the slow path)");
+        settle(&mut rig, &mut pos);
+    }
+    a.store(FAIL, Ordering::Relaxed);
+    assert!(block(&mut rig, &mut pos).changed, "a slot failing in the running plan");
+    assert!(!block(&mut rig, &mut pos).changed, "and steady after");
+}
+
+/// `rebuilt_elements_mark_their_first_observation`: a hardware insert's and an External
+/// Instrument's slots and a key line are rebuilt by every structural plan (no identity carried
+/// across plans), so their first observation is a change, whatever figure it sees. Negative
+/// control: a `Term` that starts with the figure it is built for (no first-observation change).
+#[test]
+fn rebuilt_elements_mark_their_first_observation() {
+    use crate::hardware::{HwSlot, HwSpec};
+    let mut heard = crate::heard::StripHeard::default();
+    let spec = HwSpec { slot: 0, sink: Some(0), sink_width: 2, src: vec![0, 1], latency: 700, aligned_latency: 666, measured: true };
+    let mut hw = vec![HwSlot::new(spec, BLOCK)];
+    let ins = Some(Insert::hardware("Out 3-4", "In 3-4"));
+    assert_eq!(crate::hardware::slot_latency(&ins, &mut hw, 0, true, false, &mut heard), Some(700));
+    assert!(std::mem::take(&mut heard.changed), "a rebuilt hardware insert's first observation");
+    crate::hardware::slot_latency(&ins, &mut hw, 0, true, false, &mut heard);
+    assert!(!heard.changed, "then steady");
+    let mut ext = crate::external::ExtSlot::new(crate::external::ExtSpec { src: vec![0], latency: 960, aligned_latency: 960 });
+    let fig = ext.latency(true, false);
+    ext.counted.see(fig, &mut heard);
+    assert!(std::mem::take(&mut heard.changed), "a rebuilt External Instrument's first observation");
+    let mut line = crate::key::KeyLine::new(2, 1_024, BLOCK);
+    let mut buf = vec![vec![0.0f32; BLOCK]; 2];
+    let mut scratch: Vec<Vec<f32>> = (0..2).map(|_| Vec::with_capacity(BLOCK)).collect();
+    line.apply(100, &mut buf, &mut scratch, BLOCK, crate::heard::FIRST_SUB + 7, &mut heard);
+    assert!(std::mem::take(&mut heard.changed), "a rebuilt key line's first advance and step");
+    line.apply(100, &mut buf, &mut scratch, BLOCK, crate::heard::FIRST_SUB + 8, &mut heard);
+    assert!(!heard.changed, "then steady");
 }
