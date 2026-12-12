@@ -585,3 +585,66 @@ fn a_record_cancelled_before_it_is_applied_does_not_arm_the_clock_wait() {
         control.retire(audio.plans, audio.actions);
     }
 }
+
+/// #801 through the real callback: a plan whose delay compensation is [`fakes::LATENT`] (an empty
+/// track holding `clap:test.latent`), a dry track playing a unit impulse on bar 1's first three
+/// beats (panned hard right) and the click on. The count-in's four clicks and bar 1's clicks come
+/// out evenly spaced, each `LATENT` after its beat's frame, and bar 1's clicks sit on bar 1's
+/// impulses: the count-in leads into the music the player hears. Base failure: the clicks are
+/// `LATENT` early against the impulses.
+#[test]
+fn the_count_in_and_the_click_land_on_the_music_with_delay_compensation() {
+    use transit_model::{ChannelFormat, Clip, ClipId, Insert, SourceAudio, SourceId, TrackKind};
+    let latent = fakes::LATENT;
+    let mut session = Session::default();
+    session.edit.click = true;
+    let mut beats = vec![0.0f32; 2 * 24_000 + 1];
+    for b in 0..3 {
+        beats[b * 24_000] = 1.0;
+    }
+    session.pool.insert(SourceId(801), Arc::new(SourceAudio::new(transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![beats] })));
+    let dry = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let tr = session.track_mut(dry).unwrap();
+    tr.playlist_mut().unwrap().clips.push(Clip::audio(ClipId(801), "beats", SourceId(801), 0, 0, 2 * 24_000 + 1));
+    tr.mixer.pan = vec![1.0];
+    let held = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    session.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+    for callback in [480usize, 700] {
+        let (mut control, mut audio, _shared, _start, reader) = counting_on(48_000, session.clone(), 0, 1);
+        let first = audio.transport.timeline.next_output();
+        let mut out = vec![0.0f32; callback * 2];
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        let mut latch = None;
+        while left.len() < 96_000 + 3 * 24_000 {
+            let now = audio.transport.timeline.next_output();
+            track_clock(&mut audio, 48_000, now);
+            fill(&mut audio, &mut out);
+            control.service(&mut make);
+            left.extend(out.as_chunks::<2>().0.iter().map(|f| f[0]));
+            right.extend(out.as_chunks::<2>().0.iter().map(|f| f[1]));
+            if let start::Status::Started(point) = reader.status() {
+                latch.get_or_insert(point.output_frame);
+            }
+        }
+        assert_eq!(latch.map(|l| l - first), Some(96_000), "callback {callback}: the latch presents bar 1's render");
+        // The click alone is on the left: an onset is the sample before the first nonzero one after
+        // at least 64 silent samples (a blip's first sample is sin 0 = 0).
+        let mut clicks = Vec::new();
+        let mut quiet = usize::MAX;
+        for (i, v) in left.iter().enumerate() {
+            if *v != 0.0 {
+                if quiet >= 64 && i > 0 {
+                    clicks.push(i - 1);
+                }
+                quiet = 0;
+            } else {
+                quiet = quiet.saturating_add(1);
+            }
+        }
+        let music: Vec<usize> = right.iter().enumerate().filter(|(_, v)| v.abs() > 0.75).map(|(i, _)| i).collect();
+        let want: Vec<usize> = (0..7).map(|b| b * 24_000 + latent).collect();
+        assert_eq!(music, want[4..], "callback {callback}: bar 1's music, delayed by the plan's compensation");
+        assert_eq!(clicks, want, "callback {callback}: the count-in and bar 1's clicks with the music");
+        control.retire(audio.plans, audio.actions);
+    }
+}
