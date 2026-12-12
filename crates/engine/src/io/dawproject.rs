@@ -934,13 +934,7 @@ fn from_zero(cx: &mut Cx, s: &Session, mut c: ClipIn) -> Result<Option<ClipIn>> 
         let ctrls = c.seq.ctrls.len();
         c.seq.ctrls.retain(|e| e.tick >= cut);
         cx.skip("controller points before the start of the arrangement", ctrls - c.seq.ctrls.len());
-        // pitch: kept the import shifts time only
-        for n in &mut c.seq.notes {
-            n.start -= cut;
-        }
-        for e in &mut c.seq.ctrls {
-            e.tick -= cut;
-        }
+        c.seq.retime(|start, length| (start - cut, length), |tick| tick - cut);
         (c.start, c.len) = (0, c.len - cut);
         if c.len <= 0 {
             cx.skip("clips before the start of the arrangement", 1);

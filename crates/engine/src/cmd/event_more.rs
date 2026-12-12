@@ -288,7 +288,7 @@ fn select_split(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(cl) = s.find_clip_mut(cid)
             && let ClipContent::Midi { sequence } = &mut cl.content
         {
-            sequence.notes = rest; // pitch: kept the split moves notes out whole
+            sequence.notes = rest.into(); // pitch: kept the split moves notes out whole
             sequence.ctrls = rest_ctrls;
         }
         let nt = match new_tracks.get(&t.0) {
@@ -302,7 +302,7 @@ fn select_split(e: &mut Engine, p: &Value) -> Result<Value> {
         };
         let mut nc = c.clone();
         nc.id = s.new_clip_id();
-        nc.content = ClipContent::Midi { sequence: transit_midi::Sequence { notes: hit, ctrls: hit_ctrls } };
+        nc.content = ClipContent::Midi { sequence: transit_midi::Sequence { notes: hit.into(), ctrls: hit_ctrls } };
         crate::edit::place_clip(s, nt, nc);
     }
     Ok(json!({"matched": matched, "split": split, "tracks": new_tracks.values().collect::<Vec<_>>()}))
@@ -443,10 +443,8 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
                 for i in &previous {
                     sequence.notes[*i].length.checked_add(dur).ok_or_else(|| bad(id, "tied note length is out of range"))?;
                 }
-                for i in previous {
-                    sequence.notes[i].length += dur;
-                    added += 1;
-                }
+                added += previous.len();
+                transit_midi::ops::edit_notes(sequence, |notes| previous.iter().for_each(|&i| notes[i].length += dur));
             } else if !rest {
                 for (i, pitch) in pitches.iter().enumerate() {
                     let velocity = velocities.get(i).copied().unwrap_or(vel);
@@ -791,8 +789,8 @@ fn retro_record(e: &mut Engine, p: &Value) -> Result<Value> {
     let performance = seq.clone();
     let quantized = s.edit.flag("midi.input_quantize");
     if quantized {
-        transit_midi::ops::quantize(&mut seq.notes, &quantize_opts(s)); // pitch: kept input quantize moves time only
-        seq.sort();
+        let opts = quantize_opts(s);
+        transit_midi::ops::edit_notes(&mut seq, |notes| transit_midi::ops::quantize(notes, &opts));
     }
     let start = s.tempo.tick_to_samples(clip_tick, sr);
     let end = s.tempo.tick_to_samples(end_tick, sr);
