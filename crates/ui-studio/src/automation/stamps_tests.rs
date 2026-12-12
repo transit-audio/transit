@@ -57,7 +57,7 @@ fn move_to(t: &mut T, a: TrackId, db: f32) -> u64 {
 }
 
 fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
-    t.app.auto.stamps.deliver(WriteStamp { serial, track: a, lane: StampLane::Volume, at });
+    t.app.auto.stamps.deliver(WriteStamp::applied(serial, a, StampLane::Volume, at));
     t.held(1);
 }
 
@@ -354,7 +354,7 @@ fn a_touch_released_with_a_superseded_step_ends_its_run() {
     assert!(t.points(a, &AutoParam::Volume).iter().any(|p| p.0 == X0), "the touch's first point");
     // A later step names only the other track: the released lane's last steps never took effect.
     let sb = move_to(&mut t, b, -3.0);
-    t.app.auto.stamps.deliver(WriteStamp { serial: sb, track: b, lane: StampLane::Volume, at: X0 + 500 });
+    t.app.auto.stamps.deliver(WriteStamp::applied(sb, b, StampLane::Volume, X0 + 500));
     t.held(1);
     assert!(t.app.auto.stamps.pending_for(a).is_empty());
     drag(&mut t, -40.0);

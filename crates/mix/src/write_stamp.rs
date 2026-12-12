@@ -74,6 +74,14 @@ pub struct WriteStamp {
     pub at: Samples,
 }
 
+impl WriteStamp {
+    /// A report of `lane` of `track` under step `serial`, at `at`.
+    #[must_use]
+    pub fn applied(serial: u64, track: TrackId, lane: StampLane, at: Samples) -> WriteStamp {
+        WriteStamp { serial, track, lane, at }
+    }
+}
+
 /// The consumer of an engine's write stamps (control or interface thread).
 pub struct WriteStamps {
     rx: rtrb::Consumer<WriteStamp>,
