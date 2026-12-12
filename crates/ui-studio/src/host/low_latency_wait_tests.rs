@@ -182,7 +182,8 @@ fn a_low_latency_change_waits_for_a_real_time_render() {
 #[test]
 fn a_capture_saves_without_publishing_a_waiting_low_latency_change() {
     let mut app = app();
-    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    // No edit before the Play: its plan is the applied one, so only the start itself is pending
+    // (a Play that published an edit refuses any capture until the audio side applies it).
     assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
     turn_on_while_waiting(&mut app);
     assert_eq!(app.capture_plugin_states(), Ok(()));
@@ -212,7 +213,8 @@ fn an_explicit_save_during_a_pending_play_after_a_low_latency_toggle_saves() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("saved.transit");
     let mut app = app();
-    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    // No edit before the Play: its plan is the applied one, so only the start itself is pending
+    // (a Play that published an edit refuses any capture until the audio side applies it).
     assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
     turn_on_while_waiting(&mut app);
     app.run("session.save", json!({"path": path.to_string_lossy()})).unwrap();
