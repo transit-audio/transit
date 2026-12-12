@@ -313,6 +313,13 @@ pub(crate) fn listed(id: &str) -> Option<Option<String>> {
     }
 }
 
+/// Test seam: what [`listed`] reads on this thread (`None`: no scan has published; `Some` lists
+/// (id, name) pairs), for tests outside this module (the offline render's not-installed report).
+#[cfg(test)]
+pub(crate) fn set_listed_for_test(listed: Option<Vec<(String, String)>>) {
+    tests::LISTED.with(|l| *l.borrow_mut() = listed);
+}
+
 /// What a note calls hosted plug-in `id`: its scanned name, else its id (a plug-in that is not
 /// installed has no name this build knows).
 pub(crate) fn hosted_name(id: &str) -> String {

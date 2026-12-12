@@ -44,6 +44,8 @@ struct Log {
     error_from: AtomicUsize,
     /// The service waits for this before it answers (a stuck service).
     hold_service: Mutex<Option<mpsc::Receiver<()>>>,
+    /// The instance says it refused its activation (`Plugin::refused_activation`).
+    refused_activation: AtomicBool,
 }
 
 struct Fake {
@@ -91,6 +93,9 @@ impl Plugin for Fake {
     }
     fn main_thread_requests_pending(&self) -> bool {
         self.log.pending.load(Ordering::Acquire)
+    }
+    fn refused_activation(&self) -> bool {
+        self.log.refused_activation.load(Ordering::Acquire)
     }
 }
 
@@ -291,6 +296,56 @@ fn plugin_reported_failures_complete_the_render_with_their_entries() {
         "Keys: clap:test.not-made (insert 3) could not be created; its slot rendered silent.".to_string(),
         "Keys: clap:test.refuses-state (insert 2) did not accept its stored state; it rendered in whatever state it was left in, which may be partly restored."
             .to_string(),
+    ]);
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// H.5, refused activation (installment G.3, ADR 0018 E.4 as amended 2026-12-11): a plug-in that
+/// refuses to activate at creation (exposed through `Plugin::refused_activation`, forwarded by the
+/// host's wrapper) completes the render, and its entry says it could not start and rendered silent.
+/// Base failure: `Plugin::refused_activation` and `Issue::CouldNotStart` do not exist; on the base
+/// nothing was reported. Negative control: drop the `CouldNotStart` push in `OfflineRender::prepare`:
+/// `issues()` is empty.
+#[test]
+fn a_plugin_that_refuses_to_activate_completes_the_render_with_a_could_not_start_entry() {
+    let host = host(Config::default());
+    let log = Arc::new(Log::default());
+    log.refused_activation.store(true, Ordering::Release);
+    let s = session(48_000);
+    let mut render = start(&host, &log, &s, Range::new(0, 4096));
+    assert_eq!(run(&mut render).unwrap().len(), 4096, "the render completes");
+    let issues = render.issues();
+    assert_eq!(issues.iter().map(|x| x.issue).collect::<Vec<_>>(), vec![Issue::CouldNotStart]);
+    assert_eq!(issue_entry(&s, &issues[0]), format!("Keys: {ID} (insert 1) could not start (it refused to activate); its slot rendered silent."));
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// H.5, not installed (owed since G.2): a hosted insert that no published scan lists, whose factory
+/// makes nothing, completes the render with an entry saying it is not installed; one the scan lists
+/// but cannot be made says it could not be created.
+/// Base failure: none expected (G.2 built the classification); this is the test G.2's review found
+/// missing. Negative control: classify every `Ok(None)` as `NotCreated`: the first entry reads
+/// "could not be created".
+#[test]
+fn a_plugin_that_is_not_installed_completes_the_render_with_a_not_installed_entry() {
+    let host = host(Config::default());
+    let mut s = session(48_000);
+    let t = s.tracks[0].id;
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.not-installed"));
+    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.listed-not-made"));
+    // A scan has published and lists one of the two.
+    crate::cmd::midi_effect::set_listed_for_test(Some(vec![("clap:test.listed-not-made".to_string(), "Listed Not Made".to_string())]));
+    let factory: OfflineFactory = Arc::new(|_: &InstanceSpec, _, _| None);
+    let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    let out = run(&mut render);
+    let entries: Vec<String> = render.issues().iter().map(|x| issue_entry(&s, x)).collect();
+    crate::cmd::midi_effect::set_listed_for_test(None);
+    assert_eq!(out.unwrap().len(), 4096, "the render completes");
+    assert_eq!(entries, vec![
+        "Keys: clap:test.not-installed (insert 1) is not installed; its slot rendered silent.".to_string(),
+        "Keys: Listed Not Made (insert 2) could not be created; its slot rendered silent.".to_string(),
     ]);
     drop(render);
     assert!(host.shutdown(STALL));
