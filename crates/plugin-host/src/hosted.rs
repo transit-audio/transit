@@ -240,6 +240,9 @@ impl Plugin for Hosted {
     fn refused_activation(&self) -> bool {
         self.inner.as_ref().is_some_and(|p| p.refused_activation())
     }
+    fn activation_refusal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.inner.as_ref().and_then(|p| p.activation_refusal())
+    }
     fn latency(&self) -> usize {
         self.inner.as_ref().map_or(0, |p| p.latency())
     }

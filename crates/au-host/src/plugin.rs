@@ -40,7 +40,7 @@ pub struct AuPlugin {
     tail: usize,
     /// The last `prepare` could not configure and initialize the unit
     /// ([`Plugin::refused_activation`]).
-    refused: bool,
+    refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AuPlugin {
@@ -60,7 +60,7 @@ impl AuPlugin {
             channels: 2,
             latency: 0,
             tail: 0,
-            refused: false,
+            refused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -96,13 +96,13 @@ impl Plugin for AuPlugin {
             Ok(_) => {
                 self.latency = self.inst.latency();
                 self.tail = self.inst.tail();
-                self.refused = false;
+                self.refused.store(false, std::sync::atomic::Ordering::Release);
             }
             Err(e) => {
                 log::warn!("{}: {e}", self.info.id);
                 self.latency = 0;
                 self.tail = 0;
-                self.refused = true;
+                self.refused.store(true, std::sync::atomic::Ordering::Release);
             }
         }
         // Re-send every value so a re-initialized unit matches the session.
@@ -112,7 +112,11 @@ impl Plugin for AuPlugin {
     }
 
     fn refused_activation(&self) -> bool {
-        self.refused
+        self.refused.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn activation_refusal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        Some(std::sync::Arc::clone(&self.refused))
     }
 
     fn reset(&mut self) {

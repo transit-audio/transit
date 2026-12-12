@@ -816,6 +816,14 @@ pub trait Plugin: Send {
     fn refused_activation(&self) -> bool {
         false
     }
+    /// The flag [`Plugin::refused_activation`] reads, shared, so a holder that does not hold the
+    /// instance (the slot's display, while the instance is in a render plan) follows every later
+    /// activation result too: a restart or reactivation that is refused sets it, one that succeeds
+    /// clears it. `None` (the default): the plug-in has no such flag; read
+    /// [`Plugin::refused_activation`] once instead.
+    fn activation_refusal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
+    }
     /// The instance's lifecycle generation and whether it is active (ADR 0064, decision 6). Two
     /// atomic reads, not one snapshot: the generation can be an activation older than the flag.
     /// The generation each native call ran under is in [`Plugin::take_note_output`]'s report,

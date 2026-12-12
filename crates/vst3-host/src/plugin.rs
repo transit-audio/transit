@@ -184,7 +184,7 @@ pub(crate) struct Shared {
     /// The plug-in takes a sidechain key (declared at creation, confirmed by each activation).
     key_input: AtomicBool,
     /// The last activation was refused ([`Plugin::refused_activation`]).
-    refused: AtomicBool,
+    refused: Arc<AtomicBool>,
     /// Bumped by every (re)activation: the audio side then sends the values the host set again.
     activation: AtomicU64,
     /// Live state loads (#78): the audio side drops what it queued before one.
@@ -580,7 +580,7 @@ impl Vst3Plugin {
             tail: AtomicUsize::new(0),
             event_input: AtomicBool::new(false),
             key_input: AtomicBool::new(key_input),
-            refused: AtomicBool::new(false),
+            refused: Arc::new(AtomicBool::new(false)),
             activation: AtomicU64::new(0),
             loads: Loads::default(),
             generation: AtomicU64::new(0),
@@ -1143,6 +1143,10 @@ impl Plugin for Vst3Plugin {
 
     fn refused_activation(&self) -> bool {
         self.shared.refused.load(Ordering::Acquire)
+    }
+
+    fn activation_refusal(&self) -> Option<Arc<AtomicBool>> {
+        Some(Arc::clone(&self.shared.refused))
     }
 
     fn latency(&self) -> usize {

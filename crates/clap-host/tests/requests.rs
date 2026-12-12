@@ -395,12 +395,16 @@ fn a_restart_whose_activation_fails_is_faded_silence() {
         io
     };
     let wet = block(&mut p)[0][BLOCK - 1];
+    // Review G-1 of G.3: the shared activation flag follows the restart, not only the creation.
+    let refusal = p.activation_refusal().expect("the CLAP adapter shares its activation flag");
+    assert!(!refusal.load(std::sync::atomic::Ordering::Acquire), "activated at creation");
     assert!(p.load_state(b"CMD:restart-fail-now"));
     assert_eq!(transit_clap_host::service_requests().restarts_waiting, 1);
     let mut out = block(&mut p)[0].clone(); // parks
     let s = transit_clap_host::service_requests();
     assert_eq!((s.restarted, s.failed), (0, 1), "{s:?}");
     assert_eq!(p.latency(), 0);
+    assert!(refusal.load(std::sync::atomic::Ordering::Acquire) && p.refused_activation(), "the refused restart sets it");
     for _ in 0..3 {
         out.extend(block(&mut p)[0].iter().copied());
     }

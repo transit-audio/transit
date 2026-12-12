@@ -179,7 +179,7 @@ pub(crate) struct Shared {
     /// The plug-in has a sidechain input port (read at each activation).
     key_input: AtomicBool,
     /// The last activation (at a preparation or a restart) was refused ([`Plugin::refused_activation`]).
-    refused: AtomicBool,
+    refused: Arc<AtomicBool>,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
     /// An offline render processes it (ADR 0018, amendment section E.3): the live servicing
@@ -518,7 +518,7 @@ impl ClapPlugin {
             life: AtomicU8::new(RUNNING),
             latency: AtomicUsize::new(0),
             key_input: AtomicBool::new(key_input),
-            refused: AtomicBool::new(false),
+            refused: Arc::new(AtomicBool::new(false)),
             main: std::thread::current().id(),
             offline: AtomicBool::new(false),
             host: Arc::clone(&host),
@@ -1102,6 +1102,10 @@ impl Plugin for ClapPlugin {
 
     fn refused_activation(&self) -> bool {
         self.shared.refused.load(Ordering::Acquire)
+    }
+
+    fn activation_refusal(&self) -> Option<Arc<AtomicBool>> {
+        Some(Arc::clone(&self.shared.refused))
     }
 
     fn latency(&self) -> usize {
