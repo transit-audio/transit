@@ -160,3 +160,36 @@ fn a_bridge_made_across_a_tempo_change_carries_its_crossings_periods() {
         b.last_period / 1e6
     );
 }
+
+/// The balance rule on a bridge clock inside a recovery (review r2 of the limits, N3): the lag may
+/// rise up to the local period of the crossing the clock stands for (20.83 ms here), as for an
+/// ordinary clock, not the bridge's spacing period (10 ms for clocks spaced 5 ms). A bridge of three
+/// clocks spaced 5 ms in a recovery, the previous clock sent just at the bridge's start, so its first
+/// clock's mandated deadline is 5 ms behind its grid (lag 5 ms); its second clock sent 15 ms after its mandated deadline (lag
+/// 20 ms: a rise of 15 ms, under the crossing's period): no fault. Base failure: the balance bound
+/// took the spacing period and faulted at the 15 ms rise. Control: the bound back on `tick.period`.
+#[test]
+fn a_bridge_clock_in_a_recovery_may_fall_behind_by_its_crossings_period_not_its_spacing() {
+    let mut rig = Rig::new(PortConfig { clock: true, ..song() });
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    let _ = rig.run_all(H0, at(59_500));
+    let s = 5_000_000.0;
+    let from = at(59_900) as f64;
+    {
+        let port = &mut rig.sender.ports[0];
+        port.clock.sent_at = Some(from as u64);
+        port.clock.recovering = true;
+        let mut run = port.clock.runs.pop_back().unwrap();
+        run.bridge = Bridge { count: 3, sent: 0, from, to: from + 3.0 * s, period: P.clamp(s, 2.0 * s), first_period: P, last_period: P, read_ns: H0 };
+        port.clock.runs.push_back(run);
+    }
+    let first = rig.sender.next_deadline().unwrap();
+    assert!(first as f64 >= from + s, "the first bridge clock is held half its spacing period: a recovery");
+    rig.sender.dispatch(first, &mut |_| Outcome::Sent);
+    assert!(rig.sender.ports[0].clock.recovering, "the recovery goes on");
+    let second = rig.sender.next_deadline().unwrap();
+    rig.sender.dispatch(second + 15_000_000, &mut |_| Outcome::Sent);
+    let lag = rig.sender.ports[0].clock.lag;
+    assert_eq!(rig.sender.counts(0).faults, 0, "a 15 ms rise of the lag (now {lag:?}) under the crossing's 20.83 ms period: no fault");
+    assert_eq!(lag, Some(20_000_000), "the second clock sent 20 ms behind its grid");
+}

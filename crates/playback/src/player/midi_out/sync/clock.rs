@@ -135,9 +135,11 @@ const CATCH_UP: u32 = 6;
 /// the beat without end. A recovery or catch-up that keeps up shrinks its lag at every crossing (by
 /// half a period less the worker's lateness), so one late wake makes it grow once; six in a row is
 /// the worker more than half a period late for a whole sixteenth, the span [`CATCH_UP`] allows. A
-/// slower drift between short streaks is caught on balance: the lag may never rise more than one
-/// clock period above the lowest it reached since the recovery or catch-up began, the smallest
-/// drift a musician hears as a flam against the grid; a recovery that converges only falls.
+/// slower drift between short streaks is caught on balance: the lag may never rise more than the
+/// tick's lateness tolerance (one local clock period; a bridge clock's is that of the crossing it
+/// stands for, not its spacing) above the lowest it reached since the recovery or catch-up began,
+/// the smallest drift a musician hears as a flam against the grid; a recovery that converges only
+/// falls.
 const LAG_GROWTH: u32 = CATCH_UP;
 
 /// One crossing of a run: deadline, local period, device frame.
@@ -1150,7 +1152,9 @@ impl Sender {
             Some(low) if tracked => low.min(lag),
             _ => lag,
         };
-        let falling_behind = growing >= LAG_GROWTH || (tracked && lag as f64 > low as f64 + tick.period);
+        // The balance bound is the tick's lateness tolerance: a bridge clock's is the local period of the
+        // crossing it stands for (D11), never its spacing period.
+        let falling_behind = growing >= LAG_GROWTH || (tracked && lag as f64 > low as f64 + tick.tolerance);
         if !spaced || !apart || too_late || beyond || falling_behind {
             if too_late && tick.tolerance > 0.0 {
                 p.counts.missed += (late_by / tick.tolerance).floor() as u64;
