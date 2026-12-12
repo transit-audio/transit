@@ -332,6 +332,7 @@ ids! {
     MidiMonitorRealTime => "midi_monitor.real_time",
     MidiMonitorShowClock => "midi_monitor.show_clock",
     MidiMonitorCopyReport => "midi_monitor.copy_report",
+    MidiMonitorLogToFile => "midi_monitor.log_to_file",
     // help\mixer-strip.toml
     MixerStripName => "mixer_strip.name",
     MixerStripRack => "mixer_strip.rack",
