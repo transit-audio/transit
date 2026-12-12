@@ -1,7 +1,8 @@
 //! The hidden-content trim floor (ADR 0052 decision 7, slice 6b): a MIDI clip's start trim reaches
 //! back to the earlier of the session start and the clip's own hidden content, never further; a
-//! looped clip's negative ticks are loop material, so its floor is the session start; an audio
-//! clip's floor stays at bar 1. Every trim here goes through the real `edit.trim_clip` command.
+//! looped clip's negative ticks are loop material, so its floor is the session start (an audio
+//! clip's floor is its file start: `audio_zone_tests`). Every trim here goes through the real
+//! `edit.trim_clip` command.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -162,14 +163,6 @@ fn a_looped_clips_negative_ticks_are_loop_material_so_its_floor_is_the_session_s
     assert_eq!(start_trim_floor(e.session(), &original), 0, "not the material's position, a beat before bar 1");
     trim(&mut e, id, FAR);
     assert_eq!(clip(&e, id), &original, "the start stays at bar 1");
-}
-
-#[test]
-fn an_audio_clips_start_trim_floor_stays_at_bar_1_with_a_zone() {
-    let (e, ..) = engine(vec![(-2 * BAR, BAR, Sequence::default())]);
-    let audio = Clip::audio(ClipId(999), "a", transit_model::SourceId(1), 0, BAR, BAR);
-    assert_eq!(e.session().start(), -2 * BAR);
-    assert_eq!(start_trim_floor(e.session(), &audio), 0, "ADR 0052 decision 11");
 }
 
 #[test]

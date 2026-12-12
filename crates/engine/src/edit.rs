@@ -519,26 +519,29 @@ pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(Trac
     n
 }
 
-/// The earliest start a clip may be moved, pasted or copied to (ADR 0052 decisions 7 and 11): a
-/// MIDI clip may go back to the session start `zone`, an audio clip to bar 1.
-pub fn start_floor(c: &Clip, zone: Samples) -> Samples {
-    if c.is_audio() { 0 } else { zone }
+/// The earliest start a clip may be moved, pasted or copied to (ADR 0052 decisions 7 and 18.1):
+/// the session start `zone`, for an audio clip as for a MIDI clip. A move never grows the zone.
+pub fn start_floor(_c: &Clip, zone: Samples) -> Samples {
+    zone
 }
 
 /// The earliest position a start trim may move `c`'s start edge to (ADR 0052 decision 7), shared
 /// by `edit.trim_clip` and the arranger's start-trim drag and preview so the three agree. An audio
-/// clip floors at bar 1 (decision 11; its file start is a separate bound). A MIDI clip floors at
-/// the session start, or earlier at its own hidden content: for a clip whose left edge hides
+/// clip floors at the earlier of the session start and its file start (decision 18.1): the file
+/// start is [`file_span`]'s, the bound [`trim_bounds`] applies, so the floor and that bound agree
+/// and a trim reveals the audio the file holds before the clip, into the pre-count zone too. A
+/// MIDI clip floors at the session start, or earlier at its own hidden content: for a clip whose left edge hides
 /// ([`transit_mix::left_edge_hides`]), the position of its earliest event before tick 0, found as
 /// a tick (the clip start's tick plus the event's) and converted once, so a tempo change inside the
 /// clip moves it with the music. A looped clip's negative ticks are loop material, not hidden, so
 /// its floor is the session start. Only captured content can be revealed: a trim to this floor
 /// grows the zone to it and no further.
 pub fn start_trim_floor(s: &Session, c: &Clip) -> Samples {
-    if c.is_audio() {
-        return 0;
-    }
     let zone = s.start();
+    if c.is_audio() {
+        let file = file_span(s, c).map_or_else(|| c.start.saturating_sub(c.source_offset()), |(f, _)| f);
+        return file.min(zone).max(-transit_time::MAX_POSITION);
+    }
     hidden_from(s, c).map_or(zone, |h| h.min(zone))
 }
 

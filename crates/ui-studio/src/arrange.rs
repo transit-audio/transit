@@ -602,14 +602,14 @@ pub fn drag_copies(m: egui::Modifiers) -> bool {
 
 /// Where a dragged clip's start lands: `start` moved by `dx` (through `snap`, the session grid's
 /// snapped delta, unless Shift is held), never before `floor`: the clip's own floor, the session
-/// start for a MIDI clip and bar 1 for an audio clip (ADR 0052 decisions 7 and 11). Moves and
-/// copies share this.
+/// start for audio and MIDI clips alike (ADR 0052 decisions 7 and 18.1). Moves and copies share
+/// this.
 pub fn drop_start(start: Samples, dx: Samples, shift: bool, floor: Samples, snap: impl Fn(Samples) -> Samples) -> Samples {
     start.saturating_add(if shift { dx } else { snap(dx) }).max(floor)
 }
 
 /// The earliest start the dragged clip may preview at: where the first clip the drag carries
-/// reaches its own floor (`edit::lowest_delta`, the session start for MIDI and bar 1 for audio),
+/// reaches its own floor (`edit::lowest_delta`, the session start),
 /// so the whole group stops together, as `edit.move_clips` and `edit.copy_clips` stop it. A clip
 /// already before its floor (only from a hand-edited file) does not hold the others, as there.
 fn group_floor(app: &StudioApp, clip: ClipId, start: Samples) -> Samples {

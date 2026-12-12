@@ -105,16 +105,6 @@ fn a_move_of_several_clips_that_reaches_bar_1_stops_for_all_of_them() {
 }
 
 #[test]
-fn a_mixed_midi_and_audio_move_stops_at_the_audio_clips_bar_1_floor() {
-    let (mut s, _, ids) = midi_session(&[(-BAR, BAR / 4), (10_000, 5_000)]);
-    let (_, audio) = add_audio(&mut s, 30_000, 5_000);
-    let mut e = Engine::new(s);
-    run(&mut e, "edit.move_clips", json!({"clips": [ids[1].0, audio.0], "by": -50_000}));
-    // The MIDI clip could go back to -96,000; the audio clip stops at bar 1 and holds it.
-    assert_eq!((start_of(&e, ids[1]), start_of(&e, audio)), (-20_000, 0));
-}
-
-#[test]
 fn a_copy_of_a_zone_clip_lands_in_the_zone_and_stops_at_the_floors() {
     let (mut s, _, ids) = midi_session(&[(-BAR, BAR / 8)]);
     let (_, audio) = add_audio(&mut s, 20_000, 1_000);
@@ -126,9 +116,9 @@ fn a_copy_of_a_zone_clip_lands_in_the_zone_and_stops_at_the_floors() {
     // refused rather than lifted to bar 1.
     let err = e.execute("edit.copy_clips", &json!({"clips": [ids[0].0], "by": -BAR})).unwrap_err().to_string();
     assert!(err.contains("would land on an original clip"), "{err}");
-    // A copy of the audio clip stops at bar 1.
+    // A copy of the audio clip reaches the zone too (ADR 0052 decision 18.1).
     let out = run(&mut e, "edit.copy_clips", json!({"clips": [audio.0], "by": -BAR}));
-    assert_eq!(out["by"], -20_000);
+    assert_eq!(out["by"], -BAR);
 }
 
 #[test]

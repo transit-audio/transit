@@ -1159,6 +1159,8 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod anchor_tests;
 #[cfg(test)]
+mod audio_zone_tests;
+#[cfg(test)]
 mod hidden_edge_activation_tests;
 #[cfg(test)]
 mod hidden_edge_tests;
