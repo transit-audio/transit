@@ -695,7 +695,7 @@ impl MixEngine {
             std::panic::resume_unwind(panic);
         }
         mark(Phase::Mixdown, None);
-        let DeviceLatency { main: main_arrival, device, .. } = tail_latency.unwrap_or_else(|| {
+        let DeviceLatency { main: main_arrival, device, heard: heard_latency, .. } = tail_latency.unwrap_or_else(|| {
             fold_latency(s, RenderPhases { p1, auxes, others, phase1 }, busses, sinks, pos, (!self.input.is_empty(), self.input_aligned), &|i| {
                 self.pool.as_ref().is_some_and(|p| p.preparation_blocked(i))
             })
@@ -798,7 +798,7 @@ impl MixEngine {
         let mut heard = crate::heard::HeardSum::default();
         crate::low_latency::observe_raw(p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()), &session.tracks, status, &mut heard);
         keys.gather_heard(&mut heard);
-        self.heard.end_sub(heard, device, s.edit.delay_compensation);
+        self.heard.end_sub(heard, heard_latency, s.edit.delay_compensation);
         for (_, bus) in &mut busses.0 {
             for (dst, src) in bus.host_buf.iter_mut().zip(&bus.buf) {
                 for (d, v) in dst.iter_mut().skip(offset).zip(src).take(frames) {
