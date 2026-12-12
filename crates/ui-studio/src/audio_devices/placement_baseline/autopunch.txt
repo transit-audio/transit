@@ -1,0 +1,8 @@
+autopunch audio 1 midi 1
+track Take Audio active playlist 0
+  p0 audio at 26000 len 4000 off 2000 name Take_01: 1x256 2x256 3x256 4x256 5x256 6x256 7x256 8x256 9x256 10x256 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256
+track Keys Midi active playlist 0
+  p0 midi at 26000 len 4000 name Keys_01
+    note 62 at 20 len 100 vel 90/64
+unplaced 0
+said []

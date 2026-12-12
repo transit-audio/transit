@@ -1,0 +1,14 @@
+Heard Automation
+writes
+block 1:  journals [] wavs 0
+block 10: mix.automation_mode
+block 10: transport.record
+block 11: plan(takes 1, journal false, placed false) journals [] wavs 1
+block 35: transport.stop
+block 36:  journals [] wavs 1
+status Thinned the write pass as its own step (Thin), since the pass is no longer the newest step: 4 points removed
+track Bed Audio active playlist 0
+track Take Audio active playlist 0
+  p0 audio at 0 len 6144 off 0 name Take_01: 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256
+  auto Volume 256:c1f00000 5376:c1a00000
+unplaced 0
