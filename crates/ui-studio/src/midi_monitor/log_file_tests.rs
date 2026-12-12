@@ -2,7 +2,7 @@
 use super::log_file::*;
 use transit_test_support::TestDir;
 
-fn facts() -> Facts {
+pub(super) fn facts() -> Facts {
     Facts {
         version: "9.8.7".into(),
         build: "abc1234 2026-12-12".into(),
@@ -19,7 +19,7 @@ fn facts() -> Facts {
     }
 }
 
-fn read(path: &std::path::Path) -> String {
+pub(super) fn read(path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
@@ -191,17 +191,17 @@ use crate::{Services, StudioApp};
 use serde_json::json;
 use std::path::Path;
 
-fn app_in(dir: &Path) -> StudioApp {
+pub(super) fn app_in(dir: &Path) -> StudioApp {
     let mut app = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
     app.services.config_dir = Some(dir.to_path_buf());
     app
 }
 
-fn event(dir: Dir, status: u8, d1: u8, d2: u8) -> MonitorEvent {
+pub(super) fn event(dir: Dir, status: u8, d1: u8, d2: u8) -> MonitorEvent {
     MonitorEvent::message(dir, 1, 5_000_000_000, &[status, d1, d2][..if status >= 0xF8 { 1 } else { 3 }])
 }
 
-fn logs(dir: &Path) -> Vec<std::path::PathBuf> {
+pub(super) fn logs(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut files: Vec<_> = std::fs::read_dir(dir.join(DIR)).map(|d| d.map(|e| e.unwrap().path()).collect()).unwrap_or_default();
     files.sort();
     files
@@ -411,7 +411,8 @@ fn show_in_folder_names_the_file_and_each_system_opens_it_its_own_way() {
     let dir = TestDir::created("midi-log-app-reveal");
     let mut app = app_in(&dir);
     app.reveal_monitor_log();
-    assert!(app.midi_monitor.revealed.is_none(), "nothing to show before a log exists");
+    assert_eq!(app.midi_monitor.revealed.as_deref(), Some(dir.join(DIR).as_path()), "before any log it opens the logs folder");
+    assert!(dir.join(DIR).is_dir(), "and makes it when it is absent");
     app.start_monitor_log();
     let path = app.midi_monitor.log.as_ref().unwrap().path().to_path_buf();
     app.reveal_monitor_log();
@@ -430,7 +431,7 @@ fn show_in_folder_names_the_file_and_each_system_opens_it_its_own_way() {
 
 use super::tests::{centre, click};
 
-fn frames(ctx: &egui::Context, app: &mut StudioApp, from: f64) {
+pub(super) fn frames(ctx: &egui::Context, app: &mut StudioApp, from: f64) {
     for i in 0..6 {
         frame(ctx, app, from + f64::from(i) / 60.0);
     }

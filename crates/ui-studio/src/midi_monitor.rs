@@ -9,6 +9,7 @@
 //! "Show clock pulses" is on (the taps skip it otherwise, and rows kept from while it was on are
 //! hidden); it is a per-port tempo readout instead. The copies hold exactly what the list shows.
 
+pub mod log_clear;
 pub mod log_file;
 
 use crate::StudioApp;
@@ -229,6 +230,20 @@ pub struct State {
     log_ring_base: (u64, u64),
     /// Where the log toggle was last drawn: its label and place, for `ui.inspect` and the tests.
     pub log_toggle: Option<log_file::ToggleLayout>,
+    /// The old logs a Delete would remove, while its question is open.
+    pub clear_plan: Option<Vec<(std::path::PathBuf, u64)>>,
+    /// How many old logs there are and their size, counted off the UI thread (`None`: not yet).
+    pub old_logs: Option<(usize, u64)>,
+    old_logs_scan: Option<std::sync::mpsc::Receiver<(usize, u64)>>,
+    old_logs_stale: bool,
+    old_logs_seen_open: bool,
+    /// What the window last said about the logs folder (a clear's result), with its severity.
+    pub log_note: Option<(String, Option<crate::chrome::Severity>)>,
+    /// Where the Show in folder and Clear old logs buttons were last drawn.
+    pub log_buttons: Option<log_clear::Buttons>,
+    /// Tests: a file name that cannot be deleted.
+    #[cfg(test)]
+    pub clear_fail: Option<String>,
     /// The folder the last "Show in folder" asked for (the real call is skipped in tests).
     pub revealed: Option<std::path::PathBuf>,
     /// Tests: the size cap a log starts with.
@@ -973,6 +988,8 @@ fn spotlight(ui: &mut egui::Ui, row: &Row, dismiss: &mut bool) {
 pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
     app.midi_monitor_feed(now);
+    app.poll_old_logs(app.ui.midi_monitor.open);
+    app.clear_logs_dialog(ctx);
     app.midi_monitor.window = [0.0; 4];
     app.midi_monitor.update_spotlight(now);
     if !app.ui.midi_monitor.open {
@@ -984,7 +1001,10 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let (mut clear, mut copy, mut copy_report, mut dismiss) = (false, false, false, false);
     let (mut log_toggled, mut show_folder) = (false, false);
     let can_log = app.services.config_dir.is_some();
-    let can_show = app.monitor_log_target().is_some();
+    let can_show = can_log;
+    let can_clear = can_log && app.midi_monitor.old_logs.is_none_or(|(n, _)| n > 0);
+    let mut clear_logs = false;
+    let mut buttons_layout = None;
     let mut log_layout = None;
     let mut pause = app.midi_monitor.paused_at.is_some();
     let mut learn = app.midi_monitor.learn != Learn::Off;
@@ -1069,12 +1089,32 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                 crate::help::hover(ui, &toggle, crate::help::Id::MidiMonitorLogToFile);
                 log_toggled = toggle.changed();
                 log_layout = Some(log_file::ToggleLayout { label, on: log_on, rect: crate::arrange::r4(toggle.rect) });
-                show_folder = ui
+                let show = ui
                     .add_enabled(can_show, egui::Button::new("Show in folder"))
-                    .on_hover_text("Shows the log file, or the logs folder, in your file manager.")
-                    .clicked();
+                    .on_hover_text("Shows the log file, or the logs folder, in your file manager. Logs are kept until you delete them.");
+                crate::help::hover(ui, &show, crate::help::Id::MidiMonitorShowLogFolder);
+                show_folder = show.clicked();
+                let clear_label = log_clear::button_label(s.old_logs);
+                let clear = ui
+                    .add_enabled(can_clear, egui::Button::new(&clear_label))
+                    .on_hover_text("Deletes the old MIDI Monitor logs in the logs folder after you confirm. The log being written and transit.log are never touched.");
+                crate::help::hover(ui, &clear, crate::help::Id::MidiMonitorClearLogs);
+                clear_logs = clear.clicked();
+                buttons_layout = Some(log_clear::Buttons {
+                    show: log_clear::ButtonLayout { label: "Show in folder".into(), enabled: can_show, rect: crate::arrange::r4(show.rect) },
+                    clear: log_clear::ButtonLayout { label: clear_label, enabled: can_clear, rect: crate::arrange::r4(clear.rect) },
+                });
                 if let Some((text, severity)) = log_file::notice(status.as_ref(), s.log_last.as_ref()) {
                     crate::chrome::status_label(ui, text, 12.0, severity);
+                } else if let Some((text, severity)) = &s.log_note {
+                    match severity {
+                        Some(severity) => {
+                            crate::chrome::status_label(ui, text.clone(), 12.0, *severity);
+                        }
+                        None => {
+                            ui.label(egui::RichText::new(text).size(12.0).color(TOKENS.text_dim));
+                        }
+                    }
                 }
             });
             match &s.learn {
@@ -1116,6 +1156,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let s = &mut app.midi_monitor;
     s.hover_key = hover;
     s.log_toggle = log_layout;
+    s.log_buttons = buttons_layout;
     s.drawn_spotlight = drawn_spotlight;
     s.filter_bar = filter_bar_layout;
     s.spotlight_scroll = None;
@@ -1149,10 +1190,15 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     if show_folder {
         app.reveal_monitor_log();
     }
+    if clear_logs {
+        app.ask_clear_logs();
+    }
     prefs.open = open;
     app.ui.midi_monitor = prefs;
 }
 
+#[cfg(test)]
+mod log_clear_tests;
 #[cfg(test)]
 mod log_file_tests;
 #[cfg(test)]

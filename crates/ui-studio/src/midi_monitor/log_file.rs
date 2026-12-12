@@ -36,7 +36,7 @@ pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const QUEUE_LINES: usize = 16_384;
 /// The folder inside the settings folder, beside `transit.log`.
 pub const DIR: &str = "logs";
-const FILE_PREFIX: &str = "midi-monitor-";
+pub(super) const FILE_PREFIX: &str = "midi-monitor-";
 
 /// What the writer and the window share.
 #[derive(Default)]
@@ -489,6 +489,7 @@ impl crate::StudioApp {
                 self.midi_monitor.log_ring_base = self.midi_monitor.dropped;
                 self.midi_monitor.log = Some(log);
                 self.midi_monitor.log_last = None;
+                self.midi_monitor.log_note = None;
             }
             Err(e) => {
                 self.midi_monitor.log_last =
@@ -506,6 +507,7 @@ impl crate::StudioApp {
         let notice =
             if status.capped { Some(format!("Logging stopped: the file reached its {} size limit.", size_text(cap))) } else { status.failed.clone() };
         self.midi_monitor.log_last = Some(Ended { path, status, notice });
+        self.midi_monitor.old_logs_stale = true;
     }
 
     /// Once a frame: a log that hit its cap or failed to write is over.
@@ -518,20 +520,24 @@ impl crate::StudioApp {
         }
     }
 
-    /// What "Show in folder" opens: the running log's file, else the last one's, else the logs
-    /// folder when it exists.
+    /// What "Show in folder" opens: the running log's file, else the last one's while it exists,
+    /// else the logs folder (made when it is absent). `None` only without a settings folder.
     pub(crate) fn monitor_log_target(&self) -> Option<PathBuf> {
         let s = &self.midi_monitor;
         s.log
             .as_ref()
             .map(|l| l.path().to_path_buf())
             .or_else(|| s.log_last.as_ref().map(|e| e.path.clone()).filter(|p| p.is_file()))
-            .or_else(|| self.monitor_log_dir().filter(|d| d.is_dir()))
+            .or_else(|| self.monitor_log_dir())
     }
 
     /// "Show in folder": the file in the system's file manager. Tests record the request.
     pub(crate) fn reveal_monitor_log(&mut self) {
         let Some(target) = self.monitor_log_target() else { return };
+        if !target.exists() {
+            // Before the first log the folder does not exist yet: the button still opens it.
+            let _ = std::fs::create_dir_all(&target);
+        }
         self.midi_monitor.revealed = Some(target.clone());
         #[cfg(not(test))]
         {

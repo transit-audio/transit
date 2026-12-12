@@ -217,6 +217,7 @@ impl crate::StudioApp {
         bit(zone, 16);
         bit(replace, 17);
         bit(self.closing(), 18);
+        bit(self.midi_monitor.clear_plan.is_some(), 19);
         // A new dialog: give it a bit here and a row in `modal_hold_tests::every_dialog_flag_is_in_the_mask`
         // (its call-site census fails until both are done).
         m
