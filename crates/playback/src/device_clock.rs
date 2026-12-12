@@ -625,13 +625,14 @@ mod tests;
 
 pub mod service;
 
-#[cfg(test)]
-pub(crate) mod stepped;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod stepped;
 
 /// Native device clocks are maintained independently of UI progress.
 pub(crate) struct MaintainedClock {
     service: Box<service::ClockService>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     stepped: Option<stepped::HostClock>,
 }
 impl MaintainedClock {
@@ -649,7 +650,7 @@ impl MaintainedClock {
     }
 
     pub(crate) fn start(reader: ClockReader) -> std::io::Result<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = stepped::installed() {
             let now = clock.clone();
             let service = service::ClockService::start_with(reader, move || Some(now.now_ns()), service::PERIOD)?;
@@ -657,12 +658,12 @@ impl MaintainedClock {
         }
         Ok(Self {
             service: Box::new(service::ClockService::start(reader)?),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             stepped: None,
         })
     }
     pub(crate) fn report(&mut self) -> ClockReport {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = &self.stepped {
             return self.service.report_at(clock.now_ns());
         }

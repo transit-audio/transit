@@ -145,7 +145,7 @@ impl ClockService {
     }
 
     /// [`Self::report`] at host time `now_ns` (test builds: a stepped clock's time).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn report_at(&self, now_ns: u64) -> ClockReport {
         self.ui.lock().unwrap_or_else(PoisonError::into_inner).poll_with(|| Some(now_ns))
     }
