@@ -81,7 +81,10 @@ impl Run {
 
     fn seen(self) -> Seen {
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let (mut control, mut audio, shared) = fixture_session(self.device_rate, Arc::new(self.session));
+        // The fixture's plan is made without the instrument (its own factory makes no hosted
+        // plug-in); the session is asked for again so this factory makes it.
+        let (mut control, mut audio, shared) = fixture_session(self.device_rate, Arc::new(Session::default()));
+        control.request(Arc::new(self.session), None).unwrap();
         if let Some(frames) = self.hosted {
             control.sessions.bridge.set_hosted_block(frames);
         }

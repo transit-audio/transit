@@ -44,7 +44,8 @@ impl transit_dsp::Plugin for Told {
 #[test]
 fn a_new_device_size_prepares_hosted_instances_for_it_and_the_compensation_follows() {
     for (buffer, compensation) in [(128u32, 256usize), (256, 512), (1024, 1024)] {
-        let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(plain()));
+        let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(Session::default()));
+        control.request(Arc::new(plain()), None).unwrap();
         control.sessions.bridge.set_hosted_block(hosted_block::bound(buffer, 48_000, 48_000, 512));
         let (target, hosted) = (control.sessions.target, control.sessions.bridge.hosted_block());
         let mut factory = |spec: &InstanceSpec, generation: SlotGen| {
