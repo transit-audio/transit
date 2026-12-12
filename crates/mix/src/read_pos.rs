@@ -150,6 +150,10 @@ pub(crate) struct Reads<'a> {
     pos: Samples,
     k_block: i64,
     stopped: bool,
+    /// Added to every position the history gives: a samples-timebase strip's continuation offset
+    /// (ADR 0066 section 2), so the reads are of the strip's material. MERGE(T2, D1): exact while no
+    /// re-anchor lies inside the stage's offset; the per-strip history replaces it (P.7).
+    shift: Samples,
 }
 
 impl<'a> Reads<'a> {
@@ -157,12 +161,18 @@ impl<'a> Reads<'a> {
     /// render position `pos` and ordinal `k_block` (`stopped`: every sample at `pos`).
     pub(crate) fn new(history: &'a History, k_block: i64, pos: Samples, delta: usize, stopped: bool) -> Self {
         let delta = i64::try_from(delta).unwrap_or(i64::MAX);
-        Reads { history, k: k_block.saturating_sub(delta), pos, k_block, stopped }
+        Reads { history, k: k_block.saturating_sub(delta), pos, k_block, stopped, shift: 0 }
+    }
+
+    /// The same reads of the strip's material, `shift` after the render position's (the strip's
+    /// continuation offset; `pos` is already the material position).
+    pub(crate) fn shifted(self, shift: Samples) -> Self {
+        Reads { shift, ..self }
     }
 
     /// The reads of a stage with no offset outside any history: the render position, as before #614.
     pub(crate) fn plain(pos: Samples, stopped: bool) -> Reads<'static> {
-        Reads { history: &EMPTY, k: 0, pos, k_block: 0, stopped }
+        Reads { history: &EMPTY, k: 0, pos, k_block: 0, stopped, shift: 0 }
     }
 
     /// True when every sample reads the parked position.
@@ -177,7 +187,10 @@ impl<'a> Reads<'a> {
             return (self.pos, frames);
         }
         let kk = self.k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-        let (p, next) = self.history.at(kk).unwrap_or((Piece { k0: self.k_block, x0: self.pos }, None));
+        let (p, next) = match self.history.at(kk) {
+            Some((p, next)) => (Piece { k0: p.k0, x0: p.x0.saturating_add(self.shift) }, next),
+            None => (Piece { k0: self.k_block, x0: self.pos }, None),
+        };
         let x = p.x0.saturating_add(kk.saturating_sub(p.k0));
         let end = next.and_then(|k0| usize::try_from(k0.saturating_sub(self.k)).ok()).filter(|&e| e > i && e < frames).unwrap_or(frames);
         (x, end)

@@ -509,7 +509,7 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // `Δ_f` samples of render ordinal behind (#614, P.4 to P.6); the hand gate is live state and
     // is not offset (P.10).
     let delta = fader_offset(t, strip, busses, s, live.monitor_only);
-    let reads = crate::read_pos::Reads::new(live.history, live.ordinal, pos, delta, live.monitor_only);
+    let reads = crate::read_pos::Reads::new(live.history, live.ordinal, pos, delta, live.monitor_only).shifted(strip.cont.offset);
     #[cfg(test)]
     let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
     let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
