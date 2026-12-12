@@ -663,7 +663,7 @@ mod audio_thread_tests {
         assert!(serial[0].iter().any(|x| x.abs() > 1e-3), "the fixture should sound");
         assert!(serial == render_blocks(&s, false, false, 40), "global pool differs from serial");
         assert!(serial == render_blocks(&s, true, true, 40), "serial on the audio thread differs");
-        let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _switch = crate::strip_pool::switches();
         MixEngine::force_serial(false);
         let pool = render_blocks_with(&s, false, true, true, 40);
         MixEngine::force_serial(true);

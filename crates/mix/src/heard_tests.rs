@@ -540,7 +540,7 @@ fn a_keyed_strip_returning_after_w_moves_its_key_delay_inside_an_interval() {
 /// taps' own sub-block compare, and the gap count is what fails (0, not at least 1).
 #[test]
 fn a_pooled_strip_skipped_and_resumed_is_a_change_with_a_gap() {
-    let _switch = crate::strip_pool::tests::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut rig = PlanRig::new(BLOCK);
     let latent = figure(700);
     let mut s = session();
