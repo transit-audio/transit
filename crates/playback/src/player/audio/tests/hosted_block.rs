@@ -108,6 +108,18 @@ impl Run {
             fill(&mut audio, &mut out);
             control.service(&mut factory);
         }
+        // Stop and play again: a stop restarts the converter, so the first block after it reads
+        // from a fresh position (the case where the reader's reach adds most to a block).
+        control.stop().unwrap();
+        for _ in 0..4 {
+            fill(&mut audio, &mut out);
+            control.service(&mut factory);
+        }
+        control.send_action(Command::Play { from: 0, end: None, looped: self.looped }, true).unwrap();
+        for _ in 0..8 {
+            fill(&mut audio, &mut out);
+            control.service(&mut factory);
+        }
         control.retire(audio.plans, audio.actions);
         let seen = std::mem::take(&mut *seen.lock().unwrap());
         assert!(seen.calls > 0, "the instrument was processed");
