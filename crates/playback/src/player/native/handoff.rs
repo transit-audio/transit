@@ -112,8 +112,6 @@ impl Native {
             input.routes_applied = None;
             input.dirty = true;
             if input.attached.is_some() {
-                // Kept open through the replacement's first services, until its bindings settle.
-                input.awaits_bindings = true;
                 return true;
             }
             // An open still in flight is kept too: the carried device thread completes it, and
