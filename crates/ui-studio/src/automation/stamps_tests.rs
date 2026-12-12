@@ -16,6 +16,21 @@ use crate::automation::stamps::{DROPPED_NOTE, STOP_WAIT_FRAMES};
 use transit_mix::{StampKind, StampLane, WriteStamp};
 
 impl T {
+    /// `n` frames, the clock running (`advance`: write steps fall in them) or held, with `touch`'s
+    /// Volume touched in each (a Touch or Latch hand on the control).
+    fn steps(&mut self, n: usize, advance: bool, touch: Option<TrackId>) {
+        for _ in 0..n {
+            if let Some(a) = touch {
+                self.app.auto.stamps.seam_touch.push((a, Lane::Volume));
+            }
+            if advance {
+                self.frames(1);
+            } else {
+                self.held(1);
+            }
+        }
+    }
+
     /// `n` frames in which no time passes: the simulated transport stands still, so no write step
     /// falls in them (a value that changes is still named).
     fn held(&mut self, n: usize) {
@@ -739,39 +754,120 @@ fn after_a_dropped_report_no_remembered_value_is_written() {
     assert!(t.points(a, &AutoParam::Volume).contains(&(50_000, -12.0)), "trusted again at its next moved step");
 }
 
-/// MERGE(784-t2): MUST BE ENABLED when the tempo fix of `feat/784-t2-limits` is underneath (each
-/// report then carries the identity of the map the mix rendered it under, `WriteStamp::map`, and
-/// `stamps::report_position` converts from that map). Not compiled on this base (`cfg(any())`),
-/// because the base has no map identities to deliver.
+/// MERGE(784-t2): MUST BE ENABLED when the tempo fix of `feat/784-t2-limits` is underneath: each
+/// report then carries the identity of the map the mix rendered it under (`WriteStamp::map`,
+/// `TempoMap::fingerprint`), and `stamps::report_position` converts from that map for every report
+/// kind. Not compiled on this base (`cfg(any())`): the base has no map identities to deliver.
+/// Enabling it is the merge's task: remove the `cfg(any())`, and it must pass with the conversion
+/// and fail with `report_position` ignoring `x.map`.
 ///
-/// A ride across a tempo edit during play: points reported before the edit (under 120 BPM), between
-/// the edit and the re-anchor (still rendered under 120 BPM), and after it (under 60 BPM) are each
-/// written within one block of the beat they were heard at.
+/// A Write ride with a hold across a tempo edit made by the engine's tempo command during play (the
+/// lane's points retimed by it): a move heard before the edit, a hold mark reported between the
+/// edit and the re-anchor (still rendered under 120 BPM, so in the old map's positions), a move
+/// after it under 60 BPM, End at Stop. Every point lands on the beat it was heard at; the hold
+/// covers exactly the beats the pass ran over; the old automation the pass did not run over is
+/// kept, retimed.
 #[cfg(any())]
 #[test]
 fn a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at() {
-    const BLOCK: i64 = 256;
-    let mut t = T::new();
     let old = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
     let new = transit_time::TempoMap::new(60.0, 4, 4).unwrap();
+    let mut t = T::new();
     t.app.engine.session_mut().tempo = old.clone();
     let a = stamped_pass(&mut t, 0);
     t.app.engine.session_mut().track_mut(a).unwrap().ticks_timebase = true;
-    let beat = |m: &transit_time::TempoMap, at: i64| m.beat_at(at);
-    let mut heard = Vec::new();
-    for (db, at, map) in [(-1.0, 24_000, &old), (-2.0, 43_200, &old), (-3.0, 96_000, &new), (-4.0, 120_000, &new)] {
-        let s = move_to(&mut t, a, db);
-        if map == &new {
-            t.app.engine.session_mut().tempo = new.clone();
-        }
-        t.app.auto.stamps.deliver(WriteStamp { map: map.fingerprint(), ..WriteStamp::applied(s, a, StampLane::Volume, at) });
+    set_point(&mut t, a, 10_000, -20.0);
+    set_point(&mut t, a, 300_000, -1.0);
+    let deliver = |t: &mut T, x: WriteStamp, map: &transit_time::TempoMap| {
+        t.app.auto.stamps.deliver(WriteStamp { map: map.fingerprint(), ..x });
         t.held(1);
-        heard.push((db, beat(map, at)));
-    }
-    let pts = t.points(a, &AutoParam::Volume);
-    for (db, b) in heard {
-        let p = pts.iter().find(|p| p.1 == db).expect("written");
-        let block_beats = beat(&new, BLOCK);
-        assert!((beat(&new, p.0) - b).abs() <= block_beats, "{db} dB heard at beat {b}, written at {}", beat(&new, p.0));
+    };
+    let s1 = move_to(&mut t, a, -6.0);
+    deliver(&mut t, WriteStamp::applied(s1, a, StampLane::Volume, 24_000), &old);
+    t.frames(10);
+    t.app.run("event.tempo", json!({"bpm": 60.0, "at": 0})).unwrap();
+    // The hold's mark from a block rendered before the re-anchor: old map, 40,000 (new 80,000).
+    let serial = t.app.engine.session().write_serial;
+    deliver(&mut t, WriteStamp::applied(serial, a, StampLane::Volume, 40_000), &old);
+    t.frames(10);
+    let s2 = move_to(&mut t, a, -9.0);
+    deliver(&mut t, WriteStamp::applied(s2, a, StampLane::Volume, 120_000), &new);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.held(1);
+    let serial = t.app.engine.session().write_serial;
+    deliver(&mut t, WriteStamp::new(StampKind::End, serial, a, StampLane::Volume, 144_000, 0), &new);
+    t.held(STOP_WAIT_FRAMES as usize + 1);
+    assert_eq!(
+        t.points(a, &AutoParam::Volume),
+        vec![(20_000, -20.0), (48_000, -6.0), (119_999, -6.0), (120_000, -9.0), (144_000, -9.0), (600_000, -1.0)],
+        "on the beats heard; the hold over exactly what the pass ran over"
+    );
+}
+
+/// Review 4, C6: a ride with a hold across a tempo edit made by the engine's tempo command during a
+/// pass, on a bar-timebase track, in Write, Touch and Latch, slowing down (120 to 60 BPM) and
+/// speeding up (120 to 240): the edit retimes the lane's points, and the run goes on in beats (the
+/// mix reports no jump at a bar-timebase re-anchor). A move after the edit, reported at its new
+/// map position, closes the hold there; End at Stop ends the run. The lane holds exactly the ride
+/// as retimed, the hold over what the pass ran over (the old point under it replaced), and the old
+/// automation the pass did not run over, retimed: nothing before the lane's first stamped point is
+/// overwritten, nothing the pass did not run over is deleted.
+///
+/// Negative control: `stamps::follow_tempo` not converting (the run's last point stays in the old
+/// map's positions: slowing down deletes the retimed ride; speeding up keeps the old point under
+/// the hold).
+#[test]
+fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_it_ran_over() {
+    for mode in [AutomationMode::Write, AutomationMode::Touch, AutomationMode::Latch] {
+        for bpm in [60.0, 240.0] {
+            let ctx = format!("{mode:?}, 120 to {bpm} BPM");
+            let conv = |x: i64| (x as f64 * 120.0 / bpm).round() as i64;
+            let mut t = T::new();
+            t.app.engine.session_mut().tempo = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
+            t.app.auto.stamps.seam = true;
+            t.app.ui.thin_after_write = false;
+            let a = t.with_lane();
+            t.app.engine.session_mut().track_mut(a).unwrap().ticks_timebase = true;
+            t.app.set_automation_mode(a, mode).unwrap();
+            // Before the ride, under the hold, after the pass.
+            for (at, v) in [(10_000, -20.0), (30_000, -15.0), (300_000, -1.0)] {
+                set_point(&mut t, a, at, v);
+            }
+            t.frames(3);
+            t.key("Space");
+            assert!(t.app.is_playing(), "{ctx}");
+            let hand = (mode != AutomationMode::Write).then_some(a);
+            t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
+            t.steps(2, false, hand);
+            let s1 = *t.app.auto.stamps.pending_for(a).last().expect("the move is named");
+            t.app.auto.stamps.deliver(WriteStamp::applied(s1, a, StampLane::Volume, 24_000));
+            t.steps(1, false, hand);
+            // The hand holds still over the old point at 30,000; the tempo command at old 48,000.
+            t.steps(10, true, hand);
+            t.app.run("event.tempo", json!({"bpm": bpm, "at": 0})).unwrap();
+            assert!(t.points(a, &AutoParam::Volume).contains(&(conv(24_000), -6.0)), "{ctx}: the edit retimed the lane");
+            t.steps(10, true, hand);
+            t.app.run("mix.volume", json!({"tracks": [a.0], "db": -9.0})).unwrap();
+            t.steps(2, false, hand);
+            let s2 = *t.app.auto.stamps.pending_for(a).last().expect("the move is named");
+            t.app.auto.stamps.deliver(WriteStamp::applied(s2, a, StampLane::Volume, conv(60_000)));
+            t.steps(1, false, hand);
+            t.app.run("transport.stop", json!({})).unwrap();
+            t.held(1);
+            report_kind(&mut t, a, StampKind::End, conv(72_000), false);
+            t.held(STOP_WAIT_FRAMES as usize + 1);
+            assert_eq!(
+                t.points(a, &AutoParam::Volume),
+                vec![
+                    (conv(10_000), -20.0),
+                    (conv(24_000), -6.0),
+                    (conv(60_000) - 1, -6.0),
+                    (conv(60_000), -9.0),
+                    (conv(72_000), -9.0),
+                    (conv(300_000), -1.0)
+                ],
+                "{ctx}"
+            );
+        }
     }
 }

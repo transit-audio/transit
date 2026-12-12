@@ -37,7 +37,11 @@
 //! - **Tempo.** A report belongs to its snapshot's tempo map. If the document's map has changed
 //!   since (a tempo edit while writing), the point on a bar-timebase track is moved by the same
 //!   retime the edit applied to the lane's points (`retime::Conversion`, the old map's tick at the
-//!   new map's sample); a samples-timebase track's point keeps its sample.
+//!   new map's sample); a samples-timebase track's point keeps its sample. The runs of a
+//!   bar-timebase track follow the edit too ([`follow_tempo`]): where each lane's run last wrote,
+//!   where its hold ran to and the spans it wrote are moved by the same retime, so a run goes on
+//!   across the edit in beats (the mix reports no jump at a bar-timebase strip's re-anchor: its
+//!   reads run on in beats, P.7) and clears exactly what it ran over.
 //! - **Lead-in** (decided by the maintainer 2026-12-12, "Keep old automation"): a report the mix
 //!   flags as lead-in (read before the first sample rendered since Play) is not written, and no
 //!   point is written at the pass start: before a lane's first written point the lane keeps its
@@ -116,6 +120,8 @@ pub(crate) struct Stamps {
     /// Released Touch lanes still named, and those released at this step.
     releasing: HashMap<Key, StampLane>,
     closing: Vec<(Key, StampLane)>,
+    /// The document's tempo map the runs' positions are in ([`follow_tempo`]).
+    run_map: Option<Arc<TempoMap>>,
     /// Lanes whose fader glide from a move is running: the move's step (its GlideEnd report writes
     /// the new value where the glide landed).
     gliding: HashMap<Key, u64>,
@@ -282,6 +288,40 @@ fn tempo(app: &mut StudioApp) -> Arc<TempoMap> {
             let m = Arc::new(app.engine.session().tempo.clone());
             app.auto.stamps.tempo = Some(Arc::clone(&m));
             m
+        }
+    }
+}
+
+/// A tempo edit while writing (review 4, C6): the edit retimed every bar-timebase lane's points
+/// (`retime`), so each such lane's run state, which is in the old map's positions, is moved by the
+/// same conversion: where its run last wrote (`from` for the next point), where its hold ran to,
+/// and the spans the pass wrote (thinned at its end). The lane's next point then clears exactly
+/// what the run ran over, in beats. Nothing else of a run is a position: pending points carry
+/// their snapshot's map ([`report_position`]), glides and releases are step numbers. Called every
+/// frame before the reports are taken.
+pub(super) fn follow_tempo(app: &mut StudioApp) {
+    let s = app.engine.session_arc();
+    let old = match &app.auto.stamps.run_map {
+        Some(m) if **m == s.tempo => return,
+        Some(m) => Arc::clone(m),
+        None => {
+            app.auto.stamps.run_map = Some(Arc::new(s.tempo.clone()));
+            return;
+        }
+    };
+    app.auto.stamps.run_map = Some(Arc::new(s.tempo.clone()));
+    let conv = transit_engine::retime::Conversion::new(&old, &s.tempo, s.sample_rate);
+    let bars = |k: &Key| s.track(k.0).is_some_and(|t| t.ticks_timebase);
+    for (k, at) in app.auto.last.iter_mut().chain(app.auto.skipped.iter_mut()) {
+        if bars(k) {
+            *at = conv.at(*at);
+        }
+    }
+    for (k, segs) in app.auto.spans.iter_mut() {
+        if bars(k) {
+            for seg in segs.iter_mut() {
+                *seg = (conv.at(seg.0), conv.at(seg.1));
+            }
         }
     }
 }

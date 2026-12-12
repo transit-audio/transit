@@ -24,8 +24,10 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     let any = app.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
     let may = playing && any;
     app.engine.hold_merge(may.then_some(PASS));
-    // The points whose moves the mix has reported go in first: each report is where a value took
-    // effect while playing (P.8).
+    // A tempo edit moves the runs of bar-timebase lanes with their points (review 4, C6); then the
+    // points whose moves the mix has reported go in: each report is where a value took effect
+    // while playing (P.8).
+    stamps::follow_tempo(app);
     stamps::receive(app);
     if !may {
         // Stopped: nothing new is written, and a click leaves no pulse for the next Play. The
