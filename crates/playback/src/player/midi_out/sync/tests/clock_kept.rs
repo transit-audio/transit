@@ -1,6 +1,7 @@
 //! The run kept at its loop end while the clock waits for the record that takes over (#804, the
-//! running-clock correction): a Stop ends the wait whatever its settlement, so idle clock resumes.
-//! Every record, time and outcome is injected (the fixture of `tests.rs`: 48 kHz, 120 BPM, one clock period is 1000
+//! running-clock correction): a Stop ends the wait whatever its settlement, so idle clock resumes;
+//! a Loop record and a Wrap record for the same wrap carry the clock once (no duplicate). Every record, time and
+//! outcome is injected (the fixture of `tests.rs`: 48 kHz, 120 BPM, one clock period is 1000
 //! samples).
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::clock::{at, clocked, clocks};
@@ -41,4 +42,19 @@ fn a_stop_ends_the_wait_at_the_loop_end_so_idle_clock_resumes() {
         let after = clocks(&rig.run_all(at(150_000) - LATENCY, at(198_000)));
         assert!(after.len() >= 40, "settled {settled}: {} idle Clocks in the second after the Stop: {after:?}", after.len());
     }
+}
+
+/// A Pattern port: a Loop record that reports the wrap (the new lap's start, the loop kept: a
+/// start-only edit landing at the loop end) and then the Wrap record for the same frame: the new
+/// lap's crossings go once each, on their deadlines.
+#[test]
+fn a_loop_record_and_a_wrap_record_for_the_same_wrap_carry_the_clock_once() {
+    let pattern = PortConfig { song_position: false, ..clocked() };
+    let mut rig = played(pattern);
+    rig.feed(looped(record(1, AppliedKind::Loop, 0, true, 144_000), bar()), at(144_000) - LATENCY);
+    rig.feed(looped(record(2, AppliedKind::Wrap, 0, true, 144_000), bar()), at(144_000) - LATENCY);
+    let after = clocks(&rig.run_all(at(143_500), at(150_500)));
+    let expected: Vec<u64> = (0..7).map(|j| at(144_000 + 1_000 * j)).collect();
+    assert_eq!(after, expected);
+    assert_eq!(rig.sender.counts(0).faults, 0);
 }
