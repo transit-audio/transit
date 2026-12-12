@@ -3,7 +3,7 @@
 //! real is ignored with the audit id until the fix lands.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::tests::PlanRig;
+use super::tests::{PlanRig, add_dc_track};
 use super::*;
 
 // Audit 2026-12-12 A3-F1. The multi-output fake instrument (outputs Snare, Hat, Tom at levels
@@ -226,4 +226,77 @@ fn an_unrelated_structural_edit_keeps_a_pending_early_key_aligned_with_its_audio
 #[test]
 fn an_uninterrupted_keyed_run_meets_its_key_at_the_delayed_frame() {
     assert_eq!(keyed_run(false), (560, 560));
+}
+
+/// Main's gain on a mono track (center pan, -3 dB law).
+const PAN: f32 = 0.707_945_8;
+
+// Audit 2026-12-12 A5-F1. Playing, 48 kHz, 512-frame blocks, four audio strips each with a 0.5
+// clip; track A is unarmed with Input Monitoring on and a live input of 0.25. After A's gate rests
+// on its input, Input Monitoring off is published together with a new silent track (structural
+// adoption). The transition block must crossfade from the input to the clip over 240 samples on
+// the render workers exactly as on the serial path: its first sample has A at
+// 0.25 * 239/240 + 0.5 * 1/240 = 0.2510417 (plus the three other clips). Worker counts 0 (the pool
+// path inline), 1, 2, 4 and 8; the plain pool and the task graph.
+#[test]
+#[ignore = "audit 2026-12-12 A5-F1: reproduces a defect; unignore with the fix"]
+fn input_monitoring_off_crossfades_the_live_input_on_render_workers_as_on_the_serial_path() {
+    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Session::default();
+    s.edit.click = false;
+    let tracks: Vec<TrackId> = (0..4).map(|_| add_dc_track(&mut s, 0.5, 48_000)).collect();
+    let a = tracks[0];
+    s.track_mut(a).unwrap().mixer.input_monitor = true;
+    let mut off = s.clone();
+    off.track_mut(a).unwrap().mixer.input_monitor = false;
+    off.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let a_first = 0.25 * 239.0 / 240.0 + 0.5 / 240.0;
+    let want_first = (3.0 * 0.5 + a_first) * PAN;
+    let mut failures = Vec::new();
+    for graph in [false, true] {
+        for workers in [0usize, 1, 2, 4, 8] {
+            let what = format!("graph {graph}, {workers} workers");
+            let mut reference = PlanRig::new(512);
+            let mut rig = PlanRig::new(512);
+            for r in [&mut reference, &mut rig] {
+                r.publish(&s);
+                r.eng.input = vec![vec![0.25; 512]];
+            }
+            rig.eng.start_render_workers_with(64, workers);
+            rig.eng.seed_strip_costs(std::time::Duration::from_nanos(1));
+            rig.eng.set_strip_deadline(Some(std::time::Duration::from_secs(60)));
+            let block = |rig: &mut PlanRig, reference: &mut PlanRig, pos: i64| {
+                MixEngine::force_graph(graph);
+                MixEngine::force_tail(false);
+                MixEngine::force_serial(false);
+                crate::render_pool::mark_audio_thread();
+                let out = rig.render(pos);
+                crate::render_pool::unmark_audio_thread();
+                MixEngine::force_serial(true);
+                let serial = reference.render(pos);
+                (out, serial, rig.eng.block_overruns())
+            };
+            for pos in [0, 512, 1024] {
+                let _ = block(&mut rig, &mut reference, pos);
+            }
+            for r in [&mut reference, &mut rig] {
+                r.publish(&off);
+            }
+            rig.eng.seed_strip_costs(std::time::Duration::from_nanos(1));
+            let (out, serial, overruns) = block(&mut rig, &mut reference, 1536);
+            MixEngine::force_graph(false);
+            eprintln!("A5-F1 observed, {what}: first sample workers {} serial {} want {want_first}; overruns {overruns}", out[0][0], serial[0][0]);
+            if (serial[0][0] - want_first).abs() > 1e-5 {
+                failures.push(format!("{what}: the serial path's first sample {} is not {want_first}", serial[0][0]));
+            }
+            if out != serial {
+                let first_diff = out[0].iter().zip(&serial[0]).position(|(x, y)| x != y);
+                failures.push(format!("{what}: workers differ from serial from sample {first_diff:?}: {} vs {}", out[0][0], serial[0][0]));
+            }
+            if overruns != 0 {
+                failures.push(format!("{what}: {overruns} overruns"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
