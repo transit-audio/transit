@@ -895,7 +895,7 @@ impl Player {
                 let len = frames * 2;
                 fault.beats.fetch_add(1, Ordering::Relaxed);
                 if let Some(data) = data.get_mut(..len) {
-                    callback.fill_f32(data);
+                    callback.silent_block(data);
                 }
             }
         }));

@@ -622,6 +622,15 @@ impl DeviceOutput {
         });
     }
 
+    /// One pass of the silent clock (no device opened). Its thread is marked as the audio thread
+    /// each pass, as a device callback marks its own, so the engine renders exactly as it does on
+    /// a device: strips in turn on this thread, never on the shared offline pool (which allocates).
+    /// The device callback's timing telemetry is left out: this clock is not a device's.
+    fn silent_block(&mut self, data: &mut [f32]) {
+        crate::mark_audio_thread();
+        self.fill_f32(data);
+    }
+
     /// The same callback scope over `f32` samples with no device conversion (the silent clock).
     fn fill_f32(&mut self, data: &mut [f32]) {
         let mut plans = plan_bridge::callback_scope();
@@ -784,6 +793,8 @@ mod external_tests;
 mod monitor_armed_tests;
 #[cfg(test)]
 mod realtime_render_tests;
+#[cfg(test)]
+mod silent_clock_tests;
 #[cfg(test)]
 mod tests;
 
