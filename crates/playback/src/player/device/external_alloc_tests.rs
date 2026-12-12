@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! The external MIDI sender (#61, `External::block_owned`) on the audio thread allocates nothing in
-//! any callback while its clips send notes and controllers in every block: a bare MIDI-out track
-//! and an External Instrument track, through the real Player's callback, across a Locate and loop
-//! wraps. The output thread runs on a stepped clock; the callbacks are stamped by frame.
+//! any callback while its clips send notes and controllers: a bare MIDI-out track and an External
+//! Instrument track, through the real Player's callback, across a Locate and loop wraps. The clips
+//! are dense enough that every playing callback has events due (a controller every 375 samples, a
+//! callback is 512 frames); what is asserted is each callback's zero allocation and the totals
+//! sent, not each callback's sends. The output thread runs on a stepped clock; the callbacks are
+//! stamped by frame.
 use super::*;
 use crate::player::midi_out::stepped::{self, MidiClock};
 use transit_midi_io::fake::Fake;
@@ -15,7 +18,7 @@ const T0: u64 = 1_000_000_000;
 const FRAMES: usize = 512;
 
 /// A clip of four quarters: a note every eighth (a sixteenth long) and a controller every 1/64
-/// (375 samples, less than a callback), so every callback sends something.
+/// (375 samples, less than a callback), so every playing callback has events due.
 fn dense_clip(id: u64, channel: u8) -> Clip {
     let ppq = transit_time::TICKS_PER_QUARTER;
     let notes: Vec<_> = (0..8i64)
@@ -45,7 +48,7 @@ fn session(fake: &Fake) -> (Session, [TrackId; 2]) {
 }
 
 #[test]
-fn the_external_midi_sender_allocates_nothing_while_clips_send_every_block_across_a_locate_and_loop_wraps() {
+fn the_external_midi_sender_allocates_nothing_while_dense_clips_send_across_a_locate_and_loop_wraps() {
     let fake = Fake::default();
     let (s, tracks) = session(&fake);
     let (mut player, access, _clock) = Player::prepare(Arc::new(s), 48_000, transit_model::IoMap::default()).unwrap();
