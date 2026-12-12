@@ -18,6 +18,7 @@ use transit_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackId, 
 
 /// What happens before a block (at an output sample).
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Act {
     Publish(Session),
     Locate(i64),
