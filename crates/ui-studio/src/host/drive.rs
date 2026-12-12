@@ -457,11 +457,14 @@ impl StudioApp {
     /// playback ended since the last publication.
     pub(crate) fn refresh_playback(&mut self) -> bool {
         let Some(p) = &self.player else { return false };
-        let (playing, position) = (p.is_playing(), p.position());
+        let (playing, (position, map)) = (p.is_playing(), p.position_and_map());
         let ended = self.engine.transport.playing && !playing;
         if ended {
             p.set_speed(1.0);
         }
+        // A position the Player read under an earlier tempo map (the frames between a tempo edit
+        // and its re-anchor) is put on its beat under the document's map (ADR 0066, the stamp).
+        let position = self.played_position(position, map);
         self.publish_pair(playing, position);
         ended
     }

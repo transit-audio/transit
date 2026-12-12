@@ -60,9 +60,37 @@ pub(crate) struct Positions {
     stopped: Option<StoppedPosition>,
     /// The tempo map the stopped publication's position was written under.
     stopped_map: TempoMap,
+    /// The document's latest tempo maps with their fingerprints, newest first, at most
+    /// [`PLAYED_MAPS`]: the maps a position the Player publishes may still be a sample of
+    /// ([`StudioApp::played_position`]).
+    played_maps: std::collections::VecDeque<(u64, TempoMap)>,
 }
 
+/// How many of the document's latest tempo maps are kept for converting the Player's position: a
+/// re-anchor follows its edit within a frame or two, a tempo drag makes a map a frame.
+const PLAYED_MAPS: usize = 8;
+
 impl StudioApp {
+    /// A position the Player published, a sample of the tempo map with fingerprint `map` (0: the
+    /// Player has played no plan that changed the tempos), on the document's map: kept on its bar
+    /// and beat ([`kept_on_its_beat`]) when the Player read it under an earlier map, in the frames
+    /// between a tempo edit (the document's map changes at once) and the re-anchor the Player then
+    /// applies. Every reader of the transport position (the write pass's automation stamps, the
+    /// playhead) gets the musical moment the audio was at. A map no longer kept: as read.
+    pub(crate) fn played_position(&mut self, at: Samples, map: u64) -> Samples {
+        let session = self.engine.session();
+        let current = session.tempo.fingerprint();
+        let maps = &mut self.positions.played_maps;
+        if maps.front().is_none_or(|(f, _)| *f != current) {
+            maps.push_front((current, session.tempo.clone()));
+            maps.truncate(PLAYED_MAPS);
+        }
+        if map == 0 || map == current {
+            return at;
+        }
+        maps.iter().find(|(f, _)| *f == map).map_or(at, |(_, placed)| kept_on_its_beat(placed, session, at))
+    }
+
     /// The retained position: where MIDI Continue starts, on the bar and beat it was written at
     /// whatever tempo edits came since (ADR 0066 rule 1.9, 2026-12-11).
     pub(crate) fn retained(&self) -> Samples {
