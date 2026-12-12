@@ -621,6 +621,21 @@ fn a_take_over_a_later_repeat_of_a_looped_clip_is_a_clip_of_its_own_and_heard() 
     assert_ne!(ids, vec![id], "not merged into the looped clip");
 }
 
+/// After a take over a looped clip, the old loop resumes on its own phase (the review's N-E): the
+/// clip runs to 240,000, the take from 120,000 to 150,000; the loop plays at 0, 48,000 and 96,000,
+/// the repeat at 144,000 is under the take, and the next is heard at 192,000, not at the take's
+/// end. Pins the split's behavior; no U1b code decides it.
+#[test]
+fn the_loop_resumes_on_its_phase_after_a_take_over_a_looped_clip() {
+    let (mut e, t) = engine();
+    let id = old_clip(&mut e, t, 0, 240_000, vec![note(48, 0, 40)], vec![]);
+    e.session_mut().find_clip_mut(id).unwrap().set_loop(Some(transit_model::ClipLoop { start: 0, end: 48_000 }));
+    record(&mut e, &punch(120_000, 150_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &[]);
+    let heard = hear(e.session(), t, 0, 240_000, 256);
+    let ons: Vec<i64> = heard.iter().filter(|(_, h)| *h == Heard::On(48)).map(|(f, _)| *f).collect();
+    assert_eq!(ons, vec![0, 48_000, 96_000, 192_000]);
+}
+
 // ---- the record's remaining U1b tests ----
 
 /// An old note sounding across `b` (25,000 to 75,000): in a take of its own the split at `b` ends
