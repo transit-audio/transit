@@ -97,8 +97,10 @@ fn across_a_slowdown_inside_a_recovery_the_first_interval_is_half_the_new_period
 /// the last 600 BPM clock, under half the new 20.83 ms period, so the clamp holds it to half the new
 /// period after that clock: one clock late by at most half the new period less the old (6.25 ms),
 /// then every later crossing on its 120 BPM grid, with no fault. Base: holds (pins the cost of the
-/// ruled spacing). Control: the clamp's lower bound at half the smaller period again (the clock on
-/// its grid deadline: the lateness assertion fails).
+/// ruled spacing). Control: the clamp's lower bound, the recovery spacing and the hold at half the
+/// smaller period again, as before D12 (the clock on its grid deadline: the lateness assertion
+/// fails). The clamp's bound alone is not a control here: the hold still keeps the clock half the
+/// new period after the last send.
 #[test]
 fn an_on_time_slowdown_of_more_than_twice_sends_one_clock_late_by_at_most_half_the_new_period_less_the_old() {
     let mut rig = Rig::new(PortConfig { output_delay_ms: 0.0, ..super::clock::clocked() });
