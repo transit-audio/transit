@@ -1,0 +1,104 @@
+# Signs Windows files with Azure Artifact Signing and checks the result. Used by the release
+# workflow and by the signing smoke test, so both exercise the same steps.
+#
+# Authentication is GitHub OIDC through azure/login: no client secret is stored anywhere. The
+# calling job needs `permissions: id-token: write` and the `release-signing` environment (the
+# Azure federated credential is issued for that environment's subject; see docs/releasing.md).
+#
+# It fails closed: a missing setting, a failed login, a failed signature, a signature Windows does
+# not trust, or a signature without a timestamp each fail the step, and with it the job.
+name: Sign Windows files
+description: Sign files with Azure Artifact Signing (OIDC) and verify every signature.
+inputs:
+  files:
+    description: Files to sign, one path per line (relative to the workspace or absolute).
+    required: true
+  client-id:
+    description: Client ID of the Azure app registration or managed identity (not a secret).
+    required: true
+  tenant-id:
+    description: Azure tenant ID (not a secret).
+    required: true
+  subscription-id:
+    description: Azure subscription ID; may be empty (login then runs without a subscription).
+    required: false
+    default: ""
+  endpoint:
+    description: Artifact Signing endpoint of the account's region.
+    required: true
+  account:
+    description: Artifact Signing account name.
+    required: true
+  profile:
+    description: Certificate profile name.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check signing settings and files
+      id: list
+      shell: pwsh
+      env:
+        IN_FILES: ${{ inputs.files }}
+        IN_CLIENT_ID: ${{ inputs.client-id }}
+        IN_TENANT_ID: ${{ inputs.tenant-id }}
+        IN_ENDPOINT: ${{ inputs.endpoint }}
+        IN_ACCOUNT: ${{ inputs.account }}
+        IN_PROFILE: ${{ inputs.profile }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $missing = @()
+        foreach ($n in 'IN_CLIENT_ID', 'IN_TENANT_ID', 'IN_ENDPOINT', 'IN_ACCOUNT', 'IN_PROFILE') {
+          if (-not [Environment]::GetEnvironmentVariable($n)) { $missing += $n.Substring(3) }
+        }
+        if ($missing) {
+          throw "Signing is required for this run but these settings are empty: $($missing -join ', '). Set the variables on the release-signing environment (docs/releasing.md)."
+        }
+        $files = @($env:IN_FILES -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (-not $files) { throw 'No files were given to sign.' }
+        $full = foreach ($f in $files) {
+          if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "File to sign not found: $f" }
+          (Resolve-Path -LiteralPath $f).Path
+        }
+        Write-Output "Signing $($full.Count) file(s):"
+        $full | ForEach-Object { Write-Output "  $_" }
+        "files=$($full -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+    - name: Azure login (OIDC)
+      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+        allow-no-subscriptions: true
+    # Only the Azure CLI session from the login step above may be used: every other credential
+    # source is excluded, so a stray environment variable or a machine identity can never sign.
+    - name: Sign
+      uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+      with:
+        endpoint: ${{ inputs.endpoint }}
+        signing-account-name: ${{ inputs.account }}
+        certificate-profile-name: ${{ inputs.profile }}
+        files: ${{ steps.list.outputs.files }}
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        description: transit
+        description-url: https://github.com/transit-audio/transit
+        exclude-environment-credential: true
+        exclude-workload-identity-credential: true
+        exclude-managed-identity-credential: true
+        exclude-shared-token-cache-credential: true
+        exclude-visual-studio-credential: true
+        exclude-visual-studio-code-credential: true
+        exclude-azure-cli-credential: false
+        exclude-azure-powershell-credential: true
+        exclude-azure-developer-cli-credential: true
+        exclude-interactive-browser-credential: true
+    - name: Verify signatures
+      shell: pwsh
+      env:
+        SIGNED_FILES: ${{ steps.list.outputs.files }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        & (Join-Path $env:ACTION_DIR 'verify.ps1') -Files @($env:SIGNED_FILES -split ',')
+        if (-not $?) { throw 'verify.ps1 failed' }
