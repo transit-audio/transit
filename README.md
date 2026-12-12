@@ -184,7 +184,7 @@ Issues labeled good first issue are scoped and documented enough to start with. 
 - Clip-internal loops: drag the loop handle at a clip header's upper right to repeat the clip in cycles (dividers show each cycle; Alt-drag makes independent copies, Ctrl/Cmd-drag overwrites the clips in the way). Edits inside the loop apply to every cycle.
 - Track height from 24 to 440 points: drag a header's bottom edge (Alt resizes every track), Alt+wheel over one track, Alt+= and Alt+- for the presets, View > Track Height to reset. Heights are saved in the session; automation and take lanes follow their track.
 - View > Grid Over Clips draws the grid above the clips as one structure carrying the tempo, meter and triplets, as Ableton draws it; off by default, as in Logic.
-- Notes you play during the record count-in are kept where you played them, as in Logic, also when recording from bar 1 at the very start of a session: the clip then covers the whole count-in, before bar 1 (a pre-count zone whose bars count down 0, -1, ...), and Return to Zero and Play start there.
+- Notes you play during the record count-in are kept where you played them, as in Logic, also when recording from bar 1 at the very start of a session: the clip then covers the whole count-in, before bar 1 (a pre-count zone whose bars count down 0, -1, ...), and Return to Zero and Play start there. Audio takes recorded from the zone are placed there too, and an audio clip's start drags back into it as far as its file reaches.
 
 ### Mixer and routing
 
@@ -285,7 +285,7 @@ Issues labeled good first issue are scoped and documented enough to start with. 
 - Export the main mix or any bus over the selection or loop range to WAV, AIFF or FLAC at 16-bit, 24-bit or 32-bit float; float files keep every sample as it is, even above 0 dBFS.
 - Opus export for sharing: mix, stems and clips as `.opus` at 96 to 256 kb/s (160 by default), encoded by the reference libopus. No MP3, on purpose: Opus sounds better at every bitrate and its license is BSD.
 - Stems by output path from the Export Audio dialog.
-- A take that could not be placed (an audio take wholly before bar 1, a deleted track, an unreadable file) is listed under Unplaced takes with its reason and file, and Save As keeps the listing working. A hosted plug-in's own state changes mark the session modified, and transit autosaves the plug-ins' settings every two minutes. ASIO close, reopen and stop are safe against a driver or plug-in that misbehaves, and a recording says when and where a take lost input.
+- A take that could not be placed (a deleted track, an unreadable file) is listed under Unplaced takes with its reason and file, and Save As keeps the listing working. A hosted plug-in's own state changes mark the session modified, and transit autosaves the plug-ins' settings every two minutes. ASIO close, reopen and stop are safe against a driver or plug-in that misbehaves, and a recording says when and where a take lost input.
 - Bounce in Place turns a track's clips, or only the selected clips, into audio: to a new track or an existing one, with the source left, muted or hidden, and its clips and takes always kept.
 - Dialogs hold the app: a modal dialog opens centered and cannot be dragged, dims everything behind it, and keys, shortcuts, the transport and clicks behind it do nothing until you answer it; Escape and Enter answer only the top dialog.
 - Full undo history; every edit is a command.

@@ -440,11 +440,11 @@ a little darker, Return to Zero (Home) goes to its start, Play from there plays 
 audio or MIDI file export starts there. The zone lasts as long as a clip is in it: delete the clip
 or move it to bar 1 or later and the session starts at bar 1 again (undo brings it back). You can
 also record from the cursor in the zone, with a pre-roll that reaches into it, or with a cycle range
-that starts in it. An audio take that starts in the zone still starts its clip at bar 1: the audio
-before bar 1 stays in the take file, and the status line says so. Drag that clip's start edge back
-to reveal it: an audio clip's start drags back as far as the start of its file, into the zone too,
-and the zone grows to it. Moving, pasting or copying an audio clip stops at the zone's start, as it
-does for MIDI clips; it never makes the zone longer.
+that starts in it. An audio take recorded from the zone is placed where it was recorded, before
+bar 1 too, and so is every lap of a cycle take in the zone. An audio clip's start edge drags back
+as far as the start of its file, into the zone too, and the zone grows to it. Moving, pasting or
+copying an audio clip stops at the zone's start, as it does for MIDI clips; it never makes the zone
+longer.
 
 Because the clip now covers the whole count-in, a take recorded right after an earlier clip on the
 same track overlaps it more often, and so merges into it (or starts a take stack) where it used to
@@ -665,7 +665,7 @@ five above); a `path` ending in `.opus` picks Opus on its own.
 
 Choose **Track > Bounce in Place** (Commit, **Alt+Shift+C**) to print the focused track through
 its inserts, before its fader. The print starts at bar 1 and ends two seconds after the last clip
-on the active playlist. Until audio can sit before bar 1, this print (and Commit) leaves out
+on the active playlist. Until prints can start before bar 1, this print (and Commit) leaves out
 anything a track plays in the pre-count zone before bar 1; the source keeps it. With the source set
 to Mute, Mute and deactivate, or Hide, the status line says when that part stops playing; choose
 Leave to keep it sounding. There is no notice if the source track or all its clips before bar 1
@@ -700,8 +700,8 @@ or the **Edit** menu (Logic's Bounce Regions in Place). The form's second line g
 example "2 clips on 1 track, 1.1.1 to 9.1.1". On each track the print runs from the earliest
 selected clip's start to the latest one's end, plus a two-second tail, and starts at the span's
 start; clips outside the span are untouched. A span that starts in the pre-count zone prints from
-bar 1: the zone's part is in the printed file, hidden before the new clip's start (audio cannot sit
-before bar 1 yet), and what plays from bar 1 on, a held note's tail included, is what the source
+bar 1: the zone's part is in the printed file, hidden before the new clip's start (prints do not
+start before bar 1 yet; drag the start edge back to reveal it), and what plays from bar 1 on, a held note's tail included, is what the source
 played. With **Mute** (the default), **Mute and deactivate** or **Hide**, what the source played
 before bar 1 is no longer heard after the print, including unselected clips outside the printed
 span. The status line says so unless that content was already muted; choose **Leave** to keep it
