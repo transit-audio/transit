@@ -19,9 +19,10 @@
 //! `claim` and the run's `origin`. Any slot it copied that the writer had already overwritten was
 //! written after that writer's release fence, so the reader's fence makes the newer `claim` visible:
 //! a frame `f` is overwritten exactly when `f < claim - capacity`, and only frames at or after that
-//! bound (and the run's origin) are returned. A frame is therefore returned whole, as written, or
-//! not at all; a reader learns from [`Span::from`] how much of what it asked for was no longer
-//! retained.
+//! bound (and the run's origin as the reader finds it after its fence) are returned. A frame is
+//! therefore returned whole and as written, or not at all; a reader learns from [`Span::from`] how
+//! much of what it asked for was no longer retained. A read that began before a new run's first
+//! block may still return frames of the run before it: they are the frames their indices name.
 //!
 //! **Size.** Four seconds of every channel, but never more samples than [`MAX_SAMPLES`] (the
 //! capture FIFO's own limit): a very wide or fast input keeps less than four seconds. The storage is
@@ -255,6 +256,11 @@ impl InputHistory {
     /// Copy the retained frames from `from` up to the committed end into `out` (cleared first;
     /// any thread but the audio thread). Returns the frames copied; `Err` when `generation` is
     /// not this history's.
+    ///
+    /// These are the input's real samples, as delivered: non-finite values included, and including
+    /// frames the capture FIFO refused when it was full (the take holds silence there). A take that
+    /// splices history and live capture must take each frame from one source, and pass history
+    /// frames through the take's `finite` filter and loss counting as live ones are.
     pub fn read(&self, generation: u64, from: u64, out: &mut Vec<f32>) -> Result<Span, Stale> {
         if generation != self.generation {
             return Err(Stale { asked: generation, current: self.generation });
