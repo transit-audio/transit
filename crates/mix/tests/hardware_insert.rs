@@ -85,9 +85,6 @@ struct Rendered {
     changes: Vec<bool>,
     /// Each block's `S`.
     bounds: Vec<usize>,
-    /// What each block's render allocated (asserted empty by [`render_full`]).
-    #[allow(dead_code)]
-    allocs: Vec<AllocStats>,
 }
 
 /// Renders `s` on the fake device. `duplex` feeds the input from the device output `delay` frames
@@ -151,7 +148,7 @@ fn render_for(
     // The device's output stream, per device channel, from sample 0.
     let mut device: Vec<Vec<f32>> = vec![Vec::new(); outs];
     let (mut main, mut pos, mut latency, mut latencies) = (Vec::new(), 0usize, 0usize, Vec::new());
-    let (mut changes, mut bounds, mut allocs) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut changes, mut bounds) = (Vec::new(), Vec::new());
     while main.len() < (LEN + latency + 2 * D).max(min_frames) {
         mix.input_aligned = aligned(pos / BLOCK);
         mix.input = if duplex {
@@ -161,11 +158,13 @@ fn render_for(
         } else {
             Vec::new()
         };
+        // Rendered as the device callback renders: on a thread marked as the audio thread, so a run
+        // of four or more strips stays on the serial audio-thread path instead of the shared pool
+        // offline renders use (which builds its registry once and grows its queue).
+        transit_mix::mark_audio_thread();
         let (_, allocations) = measure(|| mix.render_active(pos as i64, BLOCK, &mut out));
-        if min_frames == 0 {
-            assert_eq!(allocations, AllocStats::default(), "hardware rendering allocates and frees nothing");
-        }
-        allocs.push(allocations);
+        transit_mix::unmark_audio_thread();
+        assert_eq!(allocations, AllocStats::default(), "hardware rendering allocates and frees nothing (block at {pos})");
         latency = mix.latency;
         latencies.push(latency);
         changes.push(mix.heard_block().changed);
@@ -182,7 +181,7 @@ fn render_for(
         pos += BLOCK;
     }
     assert_eq!(mix.status().capacity_exceeded, 0, "the plan's delay lines hold the round trip");
-    Rendered { main, latency, latencies, sent: device.swap_remove(sent), changes, bounds, allocs }
+    Rendered { main, latency, latencies, sent: device.swap_remove(sent), changes, bounds }
 }
 
 fn hits(x: &[f32]) -> Vec<usize> {
@@ -573,7 +572,5 @@ fn a_representative_session_settles_and_stays_exact() {
     let quiet = last * BLOCK + w;
     let blocks = r.changes.len();
     assert!(blocks * BLOCK > quiet + 20 * BLOCK, "rendered past the interval ({quiet}) with a margin: {} frames", blocks * BLOCK);
-    // Allocation is not this test's subject: this session's render allocates (274 allocations in
-    // its first block, and 1,520 bytes every 63 blocks with the External Instrument in it), which no
-    // element alone shows in its first block; reported apart from ADR 0072 (see the result note).
+    // Every block of it allocates nothing (asserted by the rig, rendering on the audio thread).
 }
