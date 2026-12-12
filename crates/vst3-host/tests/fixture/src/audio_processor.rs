@@ -23,7 +23,7 @@ impl IAudioProcessorTrait for GainProcessor {
         if size == SymbolicSampleSizes_::kSample32 as i32 { kResultOk } else { kNotImplemented }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        if blocks() { u32::try_from(2 * self.told.load(Ordering::Relaxed)).unwrap_or(u32::MAX) } else { 3 }
+        if blocks() || self.blocks_mode.load(Ordering::Relaxed) { u32::try_from(2 * self.told.load(Ordering::Relaxed)).unwrap_or(u32::MAX) } else { 3 }
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         let s = unsafe { &*setup };

@@ -38,6 +38,7 @@ impl IPluginFactoryTrait for Factory {
                 host: AtomicPtr::new(std::ptr::null_mut()),
                 told: AtomicU64::new(0),
                 largest: AtomicU64::new(0),
+                blocks_mode: AtomicBool::new(false),
                 _live: Live::new(&OBJECTS),
             })
             .to_com_ptr::<FUnknown>()

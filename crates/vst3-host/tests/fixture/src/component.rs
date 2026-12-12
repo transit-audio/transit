@@ -48,6 +48,11 @@ impl IComponentTrait for GainProcessor {
             return kResultFalse;
         }
         let g = f64::from_le_bytes(bytes);
+        // -4.0: block mode for this instance (see `GainProcessor::blocks_mode`); the gain stays.
+        if g == -4.0 {
+            self.blocks_mode.store(true, Ordering::Relaxed);
+            return kResultOk;
+        }
         // Negative sentinels exercise host error paths without a third-party plug-in.
         if !(0.0..=1.0).contains(&g) && g != -1.0 && g != -3.0 {
             return kResultFalse;

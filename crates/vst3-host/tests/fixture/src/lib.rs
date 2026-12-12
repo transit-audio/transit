@@ -197,6 +197,10 @@ struct GainProcessor {
     /// carried since (see [`blocks`]).
     told: AtomicU64,
     largest: AtomicU64,
+    /// Block mode for this instance alone, from a component state of -4.0 (see [`blocks`]): the
+    /// latency follows the maximum without `VST3_FIXTURE_BLOCKS`, so a host's own state restore
+    /// turns it on (a whole engine's tests share one process).
+    blocks_mode: AtomicBool,
     _live: Live,
 }
 
