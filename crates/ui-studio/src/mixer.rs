@@ -347,6 +347,9 @@ pub struct DeviceCard {
     pub drag_handle: R4,
     /// The instrument card's name (or "Choose…" when there is none): opens the instrument menu.
     pub pick_button: R4,
+    /// The instrument card's outputs chip (zero unless the plug-in declares extra outputs) and its text.
+    pub outputs_chip: R4,
+    pub outputs_text: String,
     /// The sidechain key dropdown of an insert that takes a key (zero when it has none).
     pub key_button: R4,
     /// What the key dropdown reads, e.g. "Key: Kick (post)" or "Key: None".

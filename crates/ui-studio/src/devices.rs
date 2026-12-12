@@ -139,7 +139,7 @@ pub(crate) fn add_device_menu(app: &mut StudioApp, resp: &egui::Response, tid: T
     }
 }
 
-/// The rows of the instrument card's New Track from Output submenu (ADR 0068 decision 7): "2 · Snare
+/// The rows of the instrument card's New Track from Output list (ADR 0068 decision 7): "2 · Snare
 /// (stereo)" per output; an output already taken shows the track it feeds and is disabled. The output
 /// number picked, if any.
 fn output_rows(app: &StudioApp, ui: &mut Ui, t: TrackId, outputs: &[transit_dsp::OutputDesc], menu: &mut Vec<MenuItem>) -> Option<u32> {
@@ -168,6 +168,83 @@ fn output_rows(app: &StudioApp, ui: &mut Ui, t: TrackId, outputs: &[transit_dsp:
         }
     }
     picked
+}
+
+/// The chip text: "+9 outputs" while none is routed, "3 of 9 outputs" once some are taken.
+pub(crate) fn outputs_chip_text(total: usize, taken: usize) -> String {
+    let noun = if total == 1 { "output" } else { "outputs" };
+    if taken == 0 { format!("+{total} {noun}") } else { format!("{taken} of {total} {noun}") }
+}
+
+/// The instrument card's outputs chip (ADR 0068 decision 7): drawn only when the plug-in declares
+/// extra outputs, right-aligned beside the format line (under it when the words do not fit there). A click opens the New Track from Output list.
+#[allow(clippy::too_many_arguments)]
+fn outputs_chip(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    pc: &egui::Painter,
+    lane: Rect,
+    t: TrackId,
+    plugin: &str,
+    r: Rect,
+    kind_r: Rect,
+    menu: &mut Vec<MenuItem>,
+    c: &mut DeviceCard,
+) {
+    // A CLAP (M1) or VST3 (M3) instrument's extra outputs; the AU host declares none until M4.
+    if !(plugin.starts_with("clap:") || plugin.starts_with("vst3:")) {
+        return;
+    }
+    let outputs = app.engine.plugin_outputs(t);
+    if outputs.is_empty() {
+        return;
+    }
+    let taken = {
+        let s = app.engine.session();
+        outputs
+            .iter()
+            .filter(|o| {
+                let key = transit_model::OutputKey { index: o.index, id: o.id, name: o.name.clone(), channels: o.channels };
+                s.output_taker(t, transit_model::SourceSlot::Instrument, &key).is_some()
+            })
+            .count()
+    };
+    let font = FontId::proportional(10.0);
+    let (height, pad) = (16.0, 6.0);
+    let right = r.max.x - 8.0;
+    let room = right - (kind_r.max.x + 6.0);
+    let width_of = |text: &str| pc.layout_no_wrap(text.to_string(), font.clone(), TOKENS.text).size().x + 2.0 * pad;
+    let text = outputs_chip_text(outputs.len(), taken);
+    let w = width_of(&text);
+    // Beside the format line when the words fit there, else on the free line under it, left-aligned
+    // with it; the card's height does not change.
+    let b = if w <= room {
+        Rect::from_min_size(pos2(right - w, kind_r.center().y - height / 2.0), vec2(w, height))
+    } else {
+        Rect::from_min_size(pos2(r.min.x + 8.0, kind_r.center().y + 12.0 - height / 2.0), vec2(w, height))
+    };
+    let resp = ui.interact(b.intersect(lane), ui.id().with(("outputs_chip", t.0)), Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let fill = if open {
+        TOKENS.surface_selected
+    } else if resp.hovered() {
+        TOKENS.button_hover
+    } else {
+        TOKENS.surface_raised
+    };
+    pc.rect_filled(b, b.height() / 2.0, fill);
+    pc.rect_stroke(b, b.height() / 2.0, Stroke::new(1.0, TOKENS.line_strong), egui::StrokeKind::Inside);
+    pc.text(b.center(), Align2::CENTER_CENTER, &text, font, TOKENS.text);
+    c.outputs_chip = r4(b);
+    c.outputs_text = text;
+    let resp = resp.on_hover_text("This instrument has more outputs. Give one its own track.");
+    let mut from_output = None;
+    crate::chrome::popup_menu(&resp, true).width(260.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        from_output = output_rows(app, ui, t, &outputs, menu);
+    });
+    if let Some(number) = from_output {
+        let _ = app.new_track_from_output(t, number);
+    }
 }
 
 /// One device card: bypass (power), name, remove; kind; "Open editor". The instrument card has
@@ -360,6 +437,9 @@ fn card_body(
             behind.as_deref(),
         ));
     }
+    if slot.is_none() && ins.is_some() && ext.is_none() && load.is_none() && !stuck {
+        outputs_chip(app, ui, &pc, lane, t, &plugin, r, kind_r, menu, &mut c);
+    }
     c.status = kind;
     if c.bypass {
         pc.text(pos2(r.min.x + 8.0, title.max.y + 28.0), Align2::LEFT_CENTER, "Bypassed", FontId::proportional(10.0), TOKENS.text_faint);
@@ -392,17 +472,7 @@ fn card_body(
         let mut filter_rect = app.mixer.filter_rect;
         let mut picked = None;
         let mut external = false;
-        // A CLAP (M1) or VST3 (M3) instrument's extra outputs (ADR 0068): one new receiving track per
-        // output. The AU host declares none until M4.
-        let outputs = if plugin.starts_with("clap:") || plugin.starts_with("vst3:") { app.engine.plugin_outputs(t) } else { Vec::new() };
-        let mut from_output = None;
         crate::chrome::popup_menu(&resp, true).width(260.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            if !outputs.is_empty() {
-                crate::chrome::submenu(ui, "New Track from Output", false, |ui| {
-                    from_output = output_rows(app, ui, t, &outputs, menu);
-                });
-                ui.separator();
-            }
             // A hardware synth (ADR 0020): MIDI out to its port, its audio back on an input path.
             let label = crate::external_instrument::MENU_LABEL;
             let b = ui
@@ -420,9 +490,6 @@ fn card_body(
         });
         app.mixer.instrument_filter = filter;
         app.mixer.filter_rect = filter_rect;
-        if let Some(number) = from_output {
-            let _ = app.new_track_from_output(t, number);
-        }
         if external {
             let _ = app.set_external_instrument(t);
         }
