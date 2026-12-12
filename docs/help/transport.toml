@@ -126,4 +126,4 @@ text = "Lights when MIDI arrives on an input port. Click to open the MIDI Monito
 [[entry]]
 id = "transport.low_latency"
 name = "Low Latency"
-text = "Temporarily bypasses selected audio inserts on live routes and the master. The tooltip shows shared/Main path latency; pending means the prepared plan has not applied."
+text = "Temporarily bypasses selected audio inserts on live routes and the master. The tooltip shows shared/Main path latency; pending means the prepared plan has not applied. It can't change during a take."
