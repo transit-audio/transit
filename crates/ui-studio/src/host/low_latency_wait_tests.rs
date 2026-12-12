@@ -175,21 +175,52 @@ fn a_low_latency_change_waits_for_a_real_time_render() {
     assert_eq!(player(&t.app).requested_low_latency(), Some(0.0));
 }
 
-/// A capture for a save while a start is pending and the option is waiting: refused as still
-/// updating, so the capture's own session sync does not publish the option under the start; once
-/// the start retires the capture succeeds and the option applies.
+/// A capture for a save while a start is pending and the option is waiting: the document is the
+/// one the Player has, so the capture goes ahead without a publication (the option is a preference,
+/// not document state; review r1, B-N1), and the option still waits. (At 0fd76e9b the capture was
+/// refused as still updating; on the base it published the option.)
 #[test]
-fn a_capture_does_not_publish_a_waiting_low_latency_change() {
+fn a_capture_saves_without_publishing_a_waiting_low_latency_change() {
     let mut app = app();
     app.run("track.new", json!({"kind": "audio"})).unwrap();
     assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
     turn_on_while_waiting(&mut app);
-    assert_eq!(app.capture_plugin_states(), Err(super::plugin_state::STILL_UPDATING.to_string()));
-    assert_eq!(player(&app).requested_low_latency(), None, "the capture published nothing");
-    until(&mut app, 20, |a| a.lifecycle.phase == TransportPhase::Playing);
-    assert_ne!(app.status, SUPERSEDED);
-    applied_once_allowed(&mut app);
     assert_eq!(app.capture_plugin_states(), Ok(()));
+    assert_eq!(player(&app).requested_low_latency(), None, "the capture published nothing");
+    until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    applied_once_allowed(&mut app);
+}
+
+/// An edit made during the pending start still refuses the capture (the save would need it
+/// published, which would supersede the start).
+#[test]
+fn a_capture_after_an_edit_during_a_pending_start_is_refused() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.capture_plugin_states(), Err(super::plugin_state::STILL_UPDATING.to_string()));
+    until(&mut app, 20, |a| a.lifecycle.phase == TransportPhase::Playing);
+}
+
+/// An explicit `session.save` (Ctrl+S) during a pending Play right after a Low Latency toggle
+/// saves the file, publishes nothing, and the Play plays.
+#[test]
+fn an_explicit_save_during_a_pending_play_after_a_low_latency_toggle_saves() {
+    let dir = transit_test_support::TestDir::new("low-latency-waits-save");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("saved.transit");
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    turn_on_while_waiting(&mut app);
+    app.run("session.save", json!({"path": path.to_string_lossy()})).unwrap();
+    assert!(path.exists(), "saved");
+    assert_eq!(player(&app).requested_low_latency(), None, "the save published nothing");
+    until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    applied_once_allowed(&mut app);
 }
 
 /// The route around the wait through Monitor Armed Tracks (review r1, B-N2): Low Latency toggled
