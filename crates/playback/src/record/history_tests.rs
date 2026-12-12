@@ -189,3 +189,28 @@ fn its_storage_is_four_seconds_of_every_channel_and_writing_allocates_nothing() 
         assert_frames(span, &out, ch);
     }
 }
+
+/// The size is capped at the capture FIFO's limit: unchanged at ordinary widths, under four
+/// seconds for a very wide fast input (2.73 s at 64 channels and 192 kHz), never an allocation the
+/// open could abort on.
+#[test]
+fn the_history_is_capped_at_the_capture_fifos_limit() {
+    assert_eq!(frames_for(48_000, 2), 192_000, "four seconds");
+    assert_eq!(frames_for(48_000, 12), 192_000, "four seconds at 12 channels");
+    assert_eq!(frames_for(192_000, 64), MAX_SAMPLES / 64);
+    assert_eq!(frames_for(192_000, 64), 524_288);
+    assert_eq!(format!("{:.2}", 524_288.0 / 192_000.0), "2.73");
+    assert!(frames_for(192_000, 64) * 64 <= MAX_SAMPLES);
+    assert_eq!(frames_for(48_000, 0), 0);
+}
+
+/// Storage that cannot be had is an error, not an abort, and the input then has a history that
+/// holds nothing: writes keep nothing and reads find nothing.
+#[test]
+fn storage_that_cannot_be_had_leaves_an_empty_history_not_an_abort() {
+    assert!(InputHistory::try_with_frames(48_000, 64, usize::MAX / 256).is_err(), "too large to allocate");
+    let h = InputHistory::with_frames(48_000, 64, usize::MAX / 256);
+    assert_eq!((h.capacity(), h.storage_bytes()), (0, 0));
+    assert_eq!(h.write(0, &block(0, 64, 64)), 0);
+    assert_eq!(h.committed(), None);
+}

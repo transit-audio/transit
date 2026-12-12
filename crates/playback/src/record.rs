@@ -502,7 +502,7 @@ impl Recorder {
             (crate::system_audio::SystemAudio::Off, None)
         };
         let channels = tap.as_ref().map_or(device_channels, crate::system_audio::Tap::channels);
-        let ring = CaptureRing::new((format.rate as usize).saturating_mul(channels * RING_SECONDS).min(1 << 25));
+        let ring = CaptureRing::new((format.rate as usize).saturating_mul(channels * RING_SECONDS).min(history::MAX_SAMPLES));
         // A new history for every open: a reopen, a new rate or a new channel count never reads
         // the last open's frames.
         let shared = Arc::new(Shared::with_history(ring, history::InputHistory::new(format.rate, channels)));

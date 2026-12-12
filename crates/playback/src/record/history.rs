@@ -23,6 +23,11 @@
 //! not at all; a reader learns from [`Span::from`] how much of what it asked for was no longer
 //! retained.
 //!
+//! **Size.** Four seconds of every channel, but never more samples than [`MAX_SAMPLES`] (the
+//! capture FIFO's own limit): a very wide or fast input keeps less than four seconds. The storage is
+//! reserved fallibly: when it cannot be had, the input opens with no history (said in the log) and
+//! records as it always has.
+//!
 //! **The committed-frame read** ([`InputHistory::committed`]) names the first frame not yet
 //! committed (the exclusive end), and is published after the block's samples: every frame before it
 //! is readable (until overwritten). It generalizes `start::Shared::input_next`, which only paired
@@ -37,6 +42,18 @@ pub const HISTORY_SECONDS: usize = 4;
 
 /// No frame written yet (`origin`).
 const NONE: u64 = u64::MAX;
+
+/// The most samples a history holds, all channels together: the capture FIFO's limit.
+pub const MAX_SAMPLES: usize = 1 << 25;
+
+/// The frames the history of an input at `rate` with `channels` channels holds: four seconds, or
+/// fewer when that would pass [`MAX_SAMPLES`] (2.73 s at 64 channels and 192 kHz).
+pub fn frames_for(rate: u32, channels: usize) -> usize {
+    if channels == 0 {
+        return 0;
+    }
+    (rate as usize).saturating_mul(HISTORY_SECONDS).min(MAX_SAMPLES / channels)
+}
 
 /// Every history gets the next number: no two opens in a process share a generation.
 static GENERATIONS: AtomicU64 = AtomicU64::new(1);
@@ -84,21 +101,39 @@ pub struct Stale {
 }
 
 impl InputHistory {
-    /// The history of an input that runs at `rate` with `channels` channels: [`HISTORY_SECONDS`] of
-    /// it, allocated here, on the thread that opens the input, never on the audio thread.
+    /// The history of an input that runs at `rate` with `channels` channels ([`frames_for`]),
+    /// allocated here, on the thread that opens the input, never on the audio thread. When the
+    /// storage cannot be had, a history that holds nothing, said in the log: the input still opens.
     pub fn new(rate: u32, channels: usize) -> InputHistory {
-        InputHistory::with_frames(rate, channels, (rate as usize).saturating_mul(HISTORY_SECONDS))
+        InputHistory::with_frames(rate, channels, frames_for(rate, channels))
     }
 
-    /// A history of `frames` frames (tests use short ones to overwrite often).
+    /// A history of `frames` frames (tests use short ones to overwrite often), or one that holds
+    /// nothing when they cannot be allocated (said in the log).
     pub fn with_frames(rate: u32, channels: usize, frames: usize) -> InputHistory {
-        let samples = frames.saturating_mul(channels);
+        InputHistory::try_with_frames(rate, channels, frames).unwrap_or_else(|why| {
+            log::warn!("input history: none for this input ({why}); takes start at the latch as before");
+            InputHistory::build(rate, channels, 0, Box::default())
+        })
+    }
+
+    /// A history of `frames` frames, `Err` when its storage cannot be allocated (no abort).
+    pub fn try_with_frames(rate: u32, channels: usize, frames: usize) -> Result<InputHistory, String> {
+        let frames = if channels == 0 { 0 } else { frames };
+        let samples = frames.checked_mul(channels).ok_or("its size overflows")?;
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(samples).map_err(|e| format!("{samples} samples could not be allocated: {e}"))?;
+        slots.extend((0..samples).map(|_| AtomicU32::new(0)));
+        Ok(InputHistory::build(rate, channels, frames, slots.into_boxed_slice()))
+    }
+
+    fn build(rate: u32, channels: usize, frames: usize, slots: Box<[AtomicU32]>) -> InputHistory {
         InputHistory {
             generation: GENERATIONS.fetch_add(1, Ordering::Relaxed),
             rate,
             channels,
-            capacity: if channels == 0 { 0 } else { frames as u64 },
-            slots: (0..samples).map(|_| AtomicU32::new(0)).collect(),
+            capacity: frames as u64,
+            slots,
             claim: AtomicU64::new(0),
             origin: AtomicU64::new(NONE),
             committed: AtomicU64::new(0),
