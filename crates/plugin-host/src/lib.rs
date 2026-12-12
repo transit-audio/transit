@@ -1006,6 +1006,12 @@ pub fn shared() -> &'static Host {
     shared_cell().get_or_init(|| Host::start(Config { hooks: Hooks::formats(), ..Config::default() }))
 }
 
+/// The process's plug-in host if something has started it ([`shared`]), without starting it.
+#[must_use]
+pub fn shared_if_started() -> Option<&'static Host> {
+    shared_cell().get()
+}
+
 fn shared_cell() -> &'static OnceLock<Host> {
     static HOST: OnceLock<Host> = OnceLock::new();
     &HOST
