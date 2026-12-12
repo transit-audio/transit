@@ -115,6 +115,10 @@ struct Shared {
     fault: AtomicU8,
     /// The first failure writing a take, until it's reported.
     failed: Mutex<Option<String>>,
+    /// Tests: the take writer ends as a killed process would, its files as they are on disk,
+    /// without the header and the cleanup a finished take gets ([`Recorder::kill_writer_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    killed: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -131,6 +135,8 @@ impl Shared {
             block_frames: AtomicU64::new(0),
             fault,
             failed,
+            #[cfg(feature = "test-hooks")]
+            killed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -744,6 +750,25 @@ impl Recorder {
         // Never one in place of the other: a failed write must not hide lost input (#184).
         (takes, loss::join(problem, self.shared.losses.report(lost, self.sample_rate)))
     }
+
+    /// Tests: a crash of the process, made deterministic. Capture stops, the writer drains
+    /// everything the input delivered before this call and writes it to the take files, then ends
+    /// without the final header or the empty-file cleanup, as if killed there; the call returns
+    /// once the writer has ended (a join, no timing). What a crash recovery then finds is exactly
+    /// what was captured, on any machine.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn kill_writer_for_test(&mut self) {
+        if let Some(start) = &self.record_start {
+            start.cancel();
+        }
+        self.shared.killed.store(true, Ordering::Release);
+        self.shared.stop_capture();
+        self.shared.wait_for_capture();
+        if let Some((w, _)) = self.writer.take() {
+            let _ = w.join();
+        }
+    }
 }
 
 impl Drop for Recorder {
@@ -884,6 +909,11 @@ fn write_takes_started(shared: &Shared, mut takes: Vec<TakeWriter>, channels: us
             takes.iter_mut().for_each(TakeWriter::write_header);
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+    // A killed writer (tests) leaves its files as they are, header and all.
+    #[cfg(feature = "test-hooks")]
+    if shared.killed.load(Ordering::Acquire) {
+        return (Vec::new(), None);
     }
     let (mut done, mut problem) = (Vec::new(), None);
     for mut t in takes {
