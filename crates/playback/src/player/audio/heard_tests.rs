@@ -28,7 +28,7 @@ fn callback(audio: &mut Audio, frames: usize, chunk: usize) {
 #[test]
 fn the_heard_record_is_published_once_per_callback_without_allocating() {
     let (mut control, mut audio, _shared) = fixture(48_000);
-    let (input, mut output) = triple_buffer::triple_buffer(&crate::heard::HeardRecord::NONE);
+    let (input, mut output) = triple_buffer::triple_buffer(&crate::heard::HeardPublication::none());
     audio.set_heard(input);
     callback(&mut audio, 64, 64);
     control.service(&mut make);
@@ -42,8 +42,10 @@ fn the_heard_record_is_published_once_per_callback_without_allocating() {
     });
     assert!(heap.is_zero(), "{heap:?}");
     assert_eq!(audio.transport.heard.computed - before, 8, "one record per callback, whatever its chunks and blocks");
-    let record = *output.read();
+    let published = *output.read();
+    let record = published.record;
     assert!(record.playing);
+    assert_eq!(published.ring.entries(), audio.transport.heard.entries(), "the ring goes with the record");
     assert_eq!(record.generation, 1);
     assert_eq!(record, audio.transport.heard.record(), "the record published is the record computed");
     control.retire(audio.plans, audio.actions);

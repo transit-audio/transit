@@ -9,7 +9,9 @@
 //! at most 16 entries. Nothing reads a tempo map here; the record names its plan (rule 2.10).
 
 use super::*;
-use crate::heard::{Boundary, Compensation, CompensationRing, Decision, HeardRecord, Interval, PlanRing, Shown, position_at, walk_back};
+use crate::heard::{
+    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, PlanRing, Shown, position_at, walk_back,
+};
 
 /// The heard position's state of one stream generation (a new `Audio` starts a new one, rule 2.11).
 pub(super) struct AudioHeard {
@@ -20,7 +22,7 @@ pub(super) struct AudioHeard {
     record: HeardRecord,
     /// The newest valid stamp's claimed output delay in this stream generation (rule 2.4).
     delay_ns: Option<u64>,
-    publish: Option<triple_buffer::Input<HeardRecord>>,
+    publish: Option<triple_buffer::Input<HeardPublication>>,
     /// Records computed: one per callback (tests count it).
     pub(super) computed: u64,
     /// The key of the block rendered last (tests).
@@ -49,7 +51,7 @@ impl AudioHeard {
     }
 
     /// Main, before the callback starts: where the records go.
-    pub(super) fn set_output(&mut self, input: triple_buffer::Input<HeardRecord>) {
+    pub(super) fn set_output(&mut self, input: triple_buffer::Input<HeardPublication>) {
         self.publish = Some(input);
     }
 
@@ -61,8 +63,14 @@ impl AudioHeard {
         {
             self.last_key = key;
         }
-        let approximate = self.interval.block(frames, report.changed, report.s) || !report.compensated;
-        self.ring.append(Compensation { key, latency: report.latency as u64, approximate });
+        let mut approximate = self.interval.report(frames, report.changed, report.gap, report.s);
+        // With delay compensation off no single heard position exists (rule 2.16): approximate,
+        // with no bound in terms of `S` either.
+        if !report.compensated {
+            approximate.approximate = true;
+            approximate.unknown = true;
+        }
+        self.ring.append(Compensation::new(key, report.latency as u64, approximate));
     }
 
     /// A Start or a running Locate was applied at output frame `frame` with `position` (rule 2.6).
@@ -144,7 +152,7 @@ impl Transport {
         h.record.generation = key.generation;
         h.record.output_delay_ns = h.delay_ns;
         if let Some(out) = &mut h.publish {
-            out.write(h.record);
+            out.write(HeardPublication { record: h.record, ring: h.ring });
         }
     }
 }

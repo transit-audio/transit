@@ -9,7 +9,7 @@ use crate::timeline_map::{Rate, Timeline};
 const KEY: ClockKey = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
 
 fn comp(key: u64, latency: u64) -> Compensation {
-    Compensation { key, latency, approximate: false }
+    Compensation::new(key, latency, Approximate::default())
 }
 
 /// A history built by advancing `timeline` by `frames` in callbacks of `chunk`.
@@ -70,18 +70,21 @@ fn a_discarded_block_removes_its_compensation_entry() {
     assert_eq!(r.lookup(600), Some((200, false)), "the fresh block's value from the restart frame");
 }
 
-/// `more_compensation_entries_than_the_ring_holds_use_the_oldest_and_mark_approximate`: 17
-/// entries inside one output delay: a frame before the oldest retained key finds the oldest,
-/// approximate. Negative control: dropping entries by the presented frame instead of by count
+/// `more_compensation_entries_than_the_ring_holds_use_the_oldest_and_mark_approximate`: one entry
+/// more than the ring holds (rule 2.2's 17 with 16, now `RING + 1`, as amended 2026-12-12) inside
+/// one output delay: the oldest is dropped and counted, the newest kept, and a frame before the
+/// oldest retained key finds the oldest, approximate. Negative control: dropping entries by the presented frame instead of by count
 /// loses the entry a refit needs (`a_backward_refit_still_finds_its_compensation_entry`).
 #[test]
 fn more_compensation_entries_than_the_ring_holds_use_the_oldest_and_mark_approximate() {
     let mut r = CompensationRing::default();
-    for k in 0..17u64 {
+    for k in 0..=RING as u64 {
         r.append(comp(k * 10, k + 1));
     }
     assert_eq!(r.entries().len(), RING);
-    assert_eq!(r.entries()[0].key, 10, "the oldest of 17 left when the 17th came");
+    assert_eq!(r.entries()[0].key, 10, "the oldest left when one more came");
+    assert_eq!(r.entries()[RING - 1].latency, RING as u64 + 1, "the newest is never lost");
+    assert_eq!(r.dropped(), 1);
     assert_eq!(r.lookup(5), Some((2, true)), "before the oldest: the oldest, approximate");
     assert_eq!(r.lookup(10), Some((2, false)));
 }
@@ -257,4 +260,107 @@ fn each_re_anchor_names_its_plan_from_its_applied_frame() {
     assert_eq!(p.plan_at(4_990), Some((1, true)), "inside the lead [s, B): the old plan, approximate");
     assert_eq!(p.plan_at(5_000), Some((6, false)), "raised in place");
     assert_eq!(p.plan_at(50), Some((1, true)), "before the oldest: approximate");
+}
+
+/// ADR 0073 rule 3.6 (as built for ADR 0072 rule 2.2): a consumer finds the entry containing an
+/// output frame. A latch inside a block finds the run of blocks it lies in, the newest runs on, and
+/// two frames presenting the same loop position in two laps find their own entries: lookup is by
+/// output frame, never by position. Negative control: a lookup by key only (`key ≤ f`, ignoring
+/// `end`) gives the wrong entry once a discard has shortened a run.
+#[test]
+fn the_entry_containing_an_output_frame_is_found_by_frame_not_by_position() {
+    let mut r = CompensationRing::default();
+    r.append(comp(0, 100));
+    r.append(comp(256, 100));
+    r.append(comp(512, 300));
+    let (e, before) = r.entry_at(300).unwrap();
+    assert_eq!((e.key, e.end, e.latency, before), (0, 512, 100, false), "a latch inside the second block: the run [0, 512)");
+    assert_eq!(r.entry_at(10_000).unwrap().0.end, u64::MAX, "the newest runs on");
+    // A loop of 1,000 samples at equal rates: frames 1,500 and 2,500 present the same position.
+    let mut t = playing(0, 48_000, 48_000, Some((0, 1_000)));
+    let h = history_of(&mut t, 3_000, 512);
+    assert_eq!(position_at(&h, 1_500).unwrap(), position_at(&h, 2_500).unwrap());
+    let mut laps = CompensationRing::default();
+    laps.append(comp(0, 100));
+    laps.append(comp(2_000, 400));
+    assert_eq!(laps.entry_at(1_500).unwrap().0.latency, 100);
+    assert_eq!(laps.entry_at(2_500).unwrap().0.latency, 400, "the same position in the next lap: its own entry");
+    // A discard shortens the run before it: the entry a restart removed no longer ends it.
+    laps.append(comp(1_800, 100));
+    assert_eq!(laps.entries().len(), 1, "back to one run");
+    assert_eq!(laps.entry_at(2_500).unwrap().0.latency, 100);
+}
+
+/// Rule 2.3's error bound, accumulated: one change opens the interval at `S_old + S_new`; a change
+/// inside it adds its new `S` (overlapping changes: the sum of `S` over every table reported since
+/// the record was last exact); the entry carries it, and it is 0 again once exact. Negative
+/// control: the latest change's bound alone (`bound = s_prev + s_new` at every change) reports
+/// 3,000 where 4,000 is owed.
+#[test]
+fn an_interval_open_across_a_frame_reports_its_accumulated_bound() {
+    const N: usize = 256;
+    let mut i = Interval::new(256, N);
+    assert_eq!(i.report(N, false, false, 1_000), Approximate::default());
+    let first = i.report(N, true, false, 2_000);
+    assert_eq!((first.approximate, first.bound, first.unknown), (true, 3_000, false), "S_old + S_new");
+    let steady = i.report(N, false, false, 2_000);
+    assert_eq!(steady.bound, 3_000, "unchanged while the interval runs");
+    let second = i.report(N, true, false, 1_000);
+    assert_eq!(second.bound, 4_000, "plus the new table's S");
+    assert_eq!((first.first, first.latest, second.first, second.latest), (1, 1, 1, 2), "one interval, extended by a second change");
+    let mut r = CompensationRing::default();
+    r.append(Compensation::new(0, 100, first));
+    r.append(Compensation::new(512, 100, steady));
+    r.append(Compensation::new(768, 100, second));
+    assert_eq!(r.entries().len(), 2, "A and the approximate state unchanged: the second change still appends");
+    assert_eq!(r.entry_at(600).unwrap().0.bound, 3_000, "the entry containing the frame carries the bound in force");
+    assert_eq!(r.entry_at(800).unwrap().0.bound, 4_000);
+    let (_, quiet) = i.counts();
+    while i.counts().0 < quiet {
+        assert_eq!(i.report(N, false, false, 1_000).bound, 4_000);
+    }
+    assert_eq!(i.report(N, false, false, 1_000), Approximate::default(), "exact again: no bound");
+}
+
+/// L4: a strip resumed from a gap inside the interval makes its error unknown (not bounded by `S`)
+/// until the record is exact again, also when a later change without a gap overlaps it. Negative
+/// control: dropping `gap` in `Interval::report` reports a bound.
+#[test]
+fn a_strip_gap_reports_an_unknown_bound() {
+    const N: usize = 256;
+    let mut i = Interval::new(256, N);
+    i.report(N, false, false, 500);
+    let gap = i.report(N, true, true, 500);
+    assert!(gap.approximate && gap.unknown);
+    assert!(i.report(N, true, false, 700).unknown, "a later change keeps it unknown");
+    let (_, quiet) = i.counts();
+    while i.counts().0 < quiet {
+        i.report(N, false, false, 700);
+    }
+    assert!(!i.report(N, false, false, 700).unknown, "known again once exact");
+}
+
+/// As amended 2026-12-12: a resumed gap with `A` and the approximate state unchanged appends an
+/// entry with `unknown` set, and an entry dropped by overflow is reported to a consumer (the frame
+/// it covered is before the oldest kept, read as unknown), never as a stale bound. Negative
+/// control: appending only when `A` or `approximate` moves loses the gap's entry.
+#[test]
+fn a_resumed_gap_appends_unknown_and_an_overflow_reports_unknown() {
+    const N: usize = 256;
+    let mut i = Interval::new(256, N);
+    i.report(N, false, false, 500);
+    let mut r = CompensationRing::default();
+    r.append(Compensation::new(0, 100, i.report(N, true, false, 500)));
+    r.append(Compensation::new(256, 100, i.report(N, true, true, 500)));
+    assert_eq!(r.entries().len(), 2);
+    let (e, before) = r.entry_at(300).unwrap();
+    assert!(e.unknown && e.approximate && !before);
+    // A burst of changes overflows the ring: the frames of the dropped entries are reported as
+    // before the oldest kept.
+    for k in 0..RING as u64 {
+        r.append(Compensation::new(512 + k * 256, 100, i.report(N, true, false, 500)));
+    }
+    assert_eq!(r.dropped(), 2);
+    let (_, before) = r.entry_at(300).unwrap();
+    assert!(before, "a consumer learns the latch's entry was dropped: unknown, not a stale bound");
 }

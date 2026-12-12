@@ -94,7 +94,7 @@ pub struct Player {
     applied: RefCell<Option<super::applied::Consumer>>,
     /// The heard records of the open output (ADR 0072 rule 2.12): the reader of the triple buffer
     /// the callback writes once per callback.
-    heard: RefCell<Option<triple_buffer::Output<crate::heard::HeardRecord>>>,
+    heard: RefCell<Option<triple_buffer::Output<crate::heard::HeardPublication>>>,
     /// The External Instrument tracks the last plan was told have no MIDI port (ADR 0020).
     external_off: RefCell<Vec<TrackId>>,
     record_start: RefCell<Option<record::start::Control>>,
@@ -450,7 +450,14 @@ impl Player {
     /// output stream. Control side, once per step: never blocks the callback. Nothing reads it yet
     /// (installment H2 moves the readers).
     pub fn heard(&self) -> Option<crate::heard::HeardRecord> {
-        self.heard.borrow_mut().as_mut().map(|out| *out.read())
+        self.heard.borrow_mut().as_mut().map(|out| out.read().record)
+    }
+    /// The compensation entries the newest heard record was computed from, each with its output
+    /// frames, accumulated bound and unknown flag (ADR 0072 rule 2.2 as built; read by ADR 0073's
+    /// take placement): look up the entry containing an output frame with
+    /// [`crate::heard::CompensationRing::entry_at`]. Control side; `None` without an open output.
+    pub fn heard_ring(&self) -> Option<crate::heard::CompensationRing> {
+        self.heard.borrow_mut().as_mut().map(|out| out.read().ring)
     }
     /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
     /// the transport has consumed to: how far a pass has run, laps included, read from the clock
