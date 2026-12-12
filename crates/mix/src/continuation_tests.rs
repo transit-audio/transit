@@ -926,7 +926,7 @@ fn a_punch_in_during_an_owed_drain_releases_the_tracks_clip_notes() {
     let notes = vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 3_600, length: 400 }];
     let id = s.new_clip_id();
     let tr = s.track_mut(t).unwrap();
-    tr.playlist_mut().unwrap().clips.push(Clip::midi(id, "m", 0, sec(30.0), Sequence { notes, ctrls }));
+    tr.playlist_mut().unwrap().clips.push(Clip::midi(id, "m", 0, sec(30.0), Sequence { notes: notes.into(), ctrls }));
     tr.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
     s.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let mut live = Live::new(&s, sec(1.5));
@@ -1006,7 +1006,7 @@ fn a_punch_in_cuts_no_pad_on_a_track_whose_cursors_were_in_force() {
     let mut locked = Clip::midi(locked_id, "locked", sec(9.0), sec(20.0), Sequence::default());
     locked.time_locked = true;
     let clips = &mut s.track_mut(t).unwrap().playlist_mut().unwrap().clips;
-    clips.push(Clip::midi(pad_id, "pad", 0, sec(30.0), Sequence { notes: pad, ..Default::default() }));
+    clips.push(Clip::midi(pad_id, "pad", 0, sec(30.0), Sequence { notes: pad.into(), ..Default::default() }));
     clips.push(locked);
     let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hears = Hears { inner: transit_dsp::create("gain").unwrap(), heard: Arc::clone(&heard) };

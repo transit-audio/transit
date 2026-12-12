@@ -86,7 +86,7 @@ fn session(bpm: f64) -> Session {
     let mut s = Session { tempo: TempoMap::new(bpm, 4, 4).unwrap(), ..Session::default() };
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     let seq = Sequence {
-        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 2 * Q, length: 2 * Q }],
+        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 2 * Q, length: 2 * Q }].into(),
         ..Default::default()
     };
     let end = s.tempo.tick_to_samples(16 * Q, SR);
@@ -205,7 +205,7 @@ fn a_note_on_the_boundary_sample_sounds_once_at_a_five_fold_step() {
             .expect("a tick on a callback boundary");
         let mut s = base.clone();
         if let transit_model::ClipContent::Midi { sequence } = &mut s.track_mut(s.tracks[0].id).unwrap().playlist_mut().unwrap().clips[0].content {
-            sequence.notes = vec![Note { pitch: 62, velocity: 100, release_velocity: 64, channel: 0, start: tick, length: Q / 4 }];
+            sequence.notes = vec![Note { pitch: 62, velocity: 100, release_velocity: 64, channel: 0, start: tick, length: Q / 4 }].into();
         }
         let clip_end = s.tempo.tick_to_samples(tick + 4 * Q, SR);
         s.track_mut(s.tracks[0].id).unwrap().playlist_mut().unwrap().clips[0].length = clip_end;

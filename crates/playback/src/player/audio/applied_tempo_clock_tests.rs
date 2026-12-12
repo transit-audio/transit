@@ -270,10 +270,11 @@ fn a_tempo_edit_with_delay_compensation_keeps_audio_and_clock_on_the_same_beat()
         session.tempo.set_tempo(0, 120.0).unwrap();
         let sr = session.sample_rate;
         let t = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
-        let notes = (0..256).map(|b| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: b * Q, length: Q / 4 }).collect();
+        let notes =
+            (0..256).map(|b| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: b * Q, length: Q / 4 }).collect::<Vec<_>>();
         let end = session.tempo.tick_to_samples(256 * Q, sr);
         let tr = session.track_mut(t).unwrap();
-        tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "beats", 0, end, Sequence { notes, ..Default::default() }));
+        tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "beats", 0, end, Sequence { notes: notes.into(), ..Default::default() }));
         tr.instrument = Some(Insert::new("clap:test.impulse"));
         let held = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         session.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));

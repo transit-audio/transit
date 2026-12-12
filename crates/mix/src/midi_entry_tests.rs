@@ -151,8 +151,8 @@ impl Consumer {
 /// returns false at once.
 #[test]
 fn a_time_locked_midi_clip_sounding_at_a_slowdown_continues_from_its_own_tick() {
-    let notes = (0..10).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect();
-    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes, ..Default::default() })]);
+    let notes = (0..10).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect::<Vec<_>>();
+    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes: notes.into(), ..Default::default() })]);
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));
     assert_eq!(at, 960_000);
@@ -183,7 +183,7 @@ fn a_time_locked_midi_clip_sounding_at_a_slowdown_continues_from_its_own_tick() 
 /// the timing, `rebase` and `make` place by the old base.
 #[test]
 fn a_continued_clips_note_sounding_across_the_edit_ends_at_its_own_tick() {
-    let (old, t, _) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes: vec![note(60, 960, 2_880)], ..Default::default() })]);
+    let (old, t, _) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes: vec![note(60, 960, 2_880)].into(), ..Default::default() })]);
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));
     for block in BLOCKS {
@@ -258,8 +258,8 @@ fn a_controller_ramp_continues_in_time_with_the_clips_ticks() {
 /// under the newer map).
 #[test]
 fn two_tempo_edits_in_a_row_keep_the_continued_clips_read_point() {
-    let notes = (0..12).map(|k| note(40 + k as u8, 1_920 + 480 * k, 240)).collect();
-    let (old, t, _) = session(120.0, vec![(432_000, 48_000 * 30, true, Sequence { notes, ..Default::default() })]);
+    let notes = (0..12).map(|k| note(40 + k as u8, 1_920 + 480 * k, 240)).collect::<Vec<_>>();
+    let (old, t, _) = session(120.0, vec![(432_000, 48_000 * 30, true, Sequence { notes: notes.into(), ..Default::default() })]);
     let mid = retimed(&old, 60.0);
     let last = retimed(&mid, 90.0);
     let (r, at) = (480_000, converted(&old, &mid, 480_000));
@@ -294,8 +294,8 @@ fn two_tempo_edits_in_a_row_keep_the_continued_clips_read_point() {
 /// it guards the clearing). Control: `MidiOwnership::clear` keeps the entries.
 #[test]
 fn a_locate_after_a_tempo_edit_returns_the_time_locked_clip_to_the_document() {
-    let notes = (0..20).map(|k| note(40 + k as u8, 960 * k, 240)).collect();
-    let (old, t, _) = session(120.0, vec![(432_000, 48_000 * 30, true, Sequence { notes, ..Default::default() })]);
+    let notes = (0..20).map(|k| note(40 + k as u8, 960 * k, 240)).collect::<Vec<_>>();
+    let (old, t, _) = session(120.0, vec![(432_000, 48_000 * 30, true, Sequence { notes: notes.into(), ..Default::default() })]);
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));
     for block in BLOCKS {
@@ -324,8 +324,8 @@ fn a_locate_after_a_tempo_edit_returns_the_time_locked_clip_to_the_document() {
 #[test]
 fn a_continued_midi_clip_ending_at_the_next_clip_releases_its_notes_and_pedals() {
     let notes = vec![note(60, 0, 7_000), note(61, 2_400, 240), note(63, 3_840, 240)];
-    let a = Sequence { notes, ctrls: vec![cc(0, CC_SUSTAIN, 127)] };
-    let b = Sequence { notes: vec![note(62, 0, 480)], ..Default::default() };
+    let a = Sequence { notes: notes.into(), ctrls: vec![cc(0, CC_SUSTAIN, 127)] };
+    let b = Sequence { notes: vec![note(62, 0, 480)].into(), ..Default::default() };
     let (old, t, _) = session(120.0, vec![(48_000, 192_000, true, a), (240_000, 240_000, true, b)]);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -353,8 +353,8 @@ fn a_continued_midi_clip_ending_at_the_next_clip_releases_its_notes_and_pedals()
 #[test]
 fn a_continued_midi_clip_cut_on_a_block_boundary_ends_once_in_order_at_every_block_size() {
     let notes = vec![note(60, 0, 7_000), note(61, 2_400, 240), note(63, 3_840, 240)];
-    let a = Sequence { notes, ctrls: vec![cc(0, CC_SUSTAIN, 127)] };
-    let b = Sequence { notes: vec![note(62, 0, 480)], ..Default::default() };
+    let a = Sequence { notes: notes.into(), ctrls: vec![cc(0, CC_SUSTAIN, 127)] };
+    let b = Sequence { notes: vec![note(62, 0, 480)].into(), ..Default::default() };
     let (old, t, _) = session(120.0, vec![(48_000, 192_000, true, a), (240_000, 240_000, true, b)]);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -377,8 +377,8 @@ fn a_continued_midi_clip_cut_on_a_block_boundary_ends_once_in_order_at_every_blo
 /// Base failure: the first notes lost. Control: as the finding's case.
 #[test]
 fn the_external_output_continues_a_time_locked_clip() {
-    let notes = (0..3).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect();
-    let (mut old, t, _) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes, ..Default::default() })]);
+    let notes = (0..3).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect::<Vec<_>>();
+    let (mut old, t, _) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes: notes.into(), ..Default::default() })]);
     old.track_mut(t).unwrap().midi_output = transit_model::MidiOutput::External {
         port: transit_model::MidiOutPort::default(),
         channel: transit_model::MidiOutChannel::AsRecorded,
@@ -419,13 +419,13 @@ fn the_external_output_continues_a_time_locked_clip() {
 /// `layers_of` returns no layers.
 #[test]
 fn a_midi_clip_layered_over_a_continued_time_locked_clip_does_not_end_its_entry() {
-    let locked = (0..4).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect();
-    let layer = (0..4).map(|k| note(80 + k as u8, 19_680 + 960 * k, 240)).collect();
+    let locked = (0..4).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect::<Vec<_>>();
+    let layer = (0..4).map(|k| note(80 + k as u8, 19_680 + 960 * k, 240)).collect::<Vec<_>>();
     let (old, t, ids) = session(
         120.0,
         vec![
-            (0, 48_000 * 30, false, Sequence { notes: layer, ..Default::default() }),
-            (432_000, 48_000 * 20, true, Sequence { notes: locked, ..Default::default() }),
+            (0, 48_000 * 30, false, Sequence { notes: layer.into(), ..Default::default() }),
+            (432_000, 48_000 * 20, true, Sequence { notes: locked.into(), ..Default::default() }),
         ],
     );
     let new = retimed(&old, 60.0);
@@ -461,7 +461,7 @@ fn a_midi_clip_layered_over_a_continued_time_locked_clip_does_not_end_its_entry(
 #[test]
 fn a_looped_time_locked_midi_clip_continues_through_its_repeats_with_a_note_across_the_seam_and_a_pedal() {
     let notes = vec![note(60, 0, 240), note(61, 1_800, 240)];
-    let seq = Sequence { notes, ctrls: vec![cc(960, CC_SUSTAIN, 127), cc(1_440, CC_SUSTAIN, 0)] };
+    let seq = Sequence { notes: notes.into(), ctrls: vec![cc(960, CC_SUSTAIN, 127), cc(1_440, CC_SUSTAIN, 0)] };
     let (mut old, t, _) = session(120.0, vec![(432_000, 48_000 * 20, true, seq)]);
     old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].looping = Some(transit_model::ClipLoop { start: 0, end: 48_000 });
     let new = retimed(&old, 60.0);
@@ -504,8 +504,8 @@ fn a_looped_time_locked_midi_clip_continues_through_its_repeats_with_a_note_acro
 /// timebase.
 #[test]
 fn a_timebase_change_while_an_entry_plays_ends_it_and_releases_its_pedal_once() {
-    let notes = (0..10).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect();
-    let seq = Sequence { notes, ctrls: vec![cc(960, CC_SUSTAIN, 127), cc(9_600, CC_SUSTAIN, 0)] };
+    let notes = (0..10).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect::<Vec<_>>();
+    let seq = Sequence { notes: notes.into(), ctrls: vec![cc(960, CC_SUSTAIN, 127), cc(9_600, CC_SUSTAIN, 0)] };
     let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, seq)]);
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));
@@ -549,7 +549,7 @@ fn a_continued_clips_events_at_one_sample_keep_the_same_time_order() {
         cc(k, 0, 1),
     ];
     let notes = vec![note(60, 2_400, 480), note(70, k, 480)];
-    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes, ctrls })]);
+    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes: notes.into(), ctrls })]);
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));
     let when = continued_at(&old, &new, 432_000, r, at, k);
@@ -577,8 +577,8 @@ fn a_continued_clips_events_at_one_sample_keep_the_same_time_order() {
 /// `revalidate_layers` keeps every layer.
 #[test]
 fn a_layer_an_edit_moves_after_the_playhead_ends_the_continued_clip_at_its_start() {
-    let a = Sequence { notes: vec![note(60, 2_880, 2_880)], ..Default::default() };
-    let b = Sequence { notes: vec![note(67, 0, 480)], ..Default::default() };
+    let a = Sequence { notes: vec![note(60, 2_880, 2_880)].into(), ..Default::default() };
+    let b = Sequence { notes: vec![note(67, 0, 480)].into(), ..Default::default() };
     let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, a), (384_000, 48_000 * 10, false, b)]);
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));

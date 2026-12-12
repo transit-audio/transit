@@ -25,7 +25,7 @@ fn session() -> Session {
         .flat_map(|&p| [960, 4_800].map(|tick| CtrlEvent { tick, channel: 0, kind: CtrlKind::Cc(p), value: if tick == 960 { 127 } else { 0 } }))
         .collect();
     let notes = vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 480, length: 5_280 }];
-    let mut clip = Clip::midi(ClipId(1), "locked", 432_000, 48_000 * 20, Sequence { notes, ctrls });
+    let mut clip = Clip::midi(ClipId(1), "locked", 432_000, 48_000 * 20, Sequence { notes: notes.into(), ctrls });
     clip.time_locked = true;
     let track = s.track_mut(t).unwrap();
     track.playlist_mut().unwrap().clips.push(clip);
