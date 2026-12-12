@@ -23,12 +23,13 @@ impl IAudioProcessorTrait for GainProcessor {
         if size == SymbolicSampleSizes_::kSample32 as i32 { kResultOk } else { kNotImplemented }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        3
+        if blocks() { u32::try_from(2 * self.told.load(Ordering::Relaxed)).unwrap_or(u32::MAX) } else { 3 }
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         let s = unsafe { &*setup };
         assert_eq!(s.symbolicSampleSize, SymbolicSampleSizes_::kSample32 as i32);
         assert!(s.maxSamplesPerBlock > 0 && s.sampleRate > 0.0);
+        self.told.store(s.maxSamplesPerBlock as u64, Ordering::Relaxed);
         kResultOk
     }
     unsafe fn setProcessing(&self, _state: TBool) -> tresult {
@@ -71,9 +72,18 @@ impl IAudioProcessorTrait for GainProcessor {
             return kResultOk;
         }
         let frames = d.numSamples.max(0) as usize;
+        self.largest.fetch_max(frames as u64, Ordering::Relaxed);
         let g = 2.0 * f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
         let (ins, outs) = unsafe { (channels(&*d.inputs, frames), channels(&*d.outputs, frames)) };
         for (c, (i, o)) in ins.iter().zip(outs).enumerate() {
+            if blocks() && c == 1 {
+                o.fill(0.0);
+                if let [a, b, ..] = o {
+                    *a = self.told.load(Ordering::Relaxed) as f32;
+                    *b = self.largest.load(Ordering::Relaxed) as f32;
+                }
+                continue;
+            }
             if probes && c == 1 {
                 if many() > 0 {
                     // See `many`: controller calls so far, then the last Fine point.

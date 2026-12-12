@@ -40,6 +40,10 @@ name = "module_exit"
 harness = false
 
 [[test]]
+name = "max_block"
+harness = false
+
+[[test]]
 name = "module_exit_live_instance"
 harness = false
 

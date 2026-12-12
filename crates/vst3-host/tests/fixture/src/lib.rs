@@ -193,6 +193,10 @@ struct GainProcessor {
     arrangement: AtomicU64,
     /// The host context from `initialize` (alive while the component is initialized).
     host: AtomicPtr<FUnknown>,
+    /// The last `setupProcessing`'s `maxSamplesPerBlock`, and the most frames one `process` call
+    /// carried since (see [`blocks`]).
+    told: AtomicU64,
+    largest: AtomicU64,
     _live: Live,
 }
 
@@ -674,6 +678,22 @@ static ATTACH_GAIN: AtomicU64 = AtomicU64::new(u64::MAX);
 static ATTACH_FREQ: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Issue #153: that `attached` fails after its reports (a controller state's sixth f64).
 static ATTACH_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `VST3_FIXTURE_BLOCKS` set: Gain reports a latency of twice the `maxSamplesPerBlock` it was set
+/// up with (a plug-in whose internal buffering follows the host's maximum), and its second output
+/// channel carries, at frames 0 and 1, that maximum and the most frames one `process` call carried
+/// since (the block-size tests read both).
+fn blocks() -> bool {
+    static BLOCKS: AtomicU32 = AtomicU32::new(0);
+    match BLOCKS.load(Ordering::Relaxed) {
+        0 => {
+            let on = std::env::var_os("VST3_FIXTURE_BLOCKS").is_some();
+            BLOCKS.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+        n => n == 2,
+    }
+}
 
 fn probes() -> bool {
     match PROBES.load(Ordering::Relaxed) {
