@@ -153,6 +153,11 @@ impl State {
         had
     }
 
+    /// Whether a lane drag (a point or a ramp) is in progress: the view must not page under it.
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(super) fn cancel(&mut self) {
         self.drag = None;
     }
