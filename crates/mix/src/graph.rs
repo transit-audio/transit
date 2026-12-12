@@ -208,7 +208,43 @@ fn apply_graph_setting(value: Option<&str>, switch: &AtomicBool) {
     }
 }
 
+/// The process-global render switches (serial, graph, tail and why) as they were when the guard
+/// was taken, put back when it drops. A test or helper that sets a switch holds one, so no later
+/// test in the process inherits what it set (a helper that turned the graph off and left it off
+/// made a keyed test render on its own thread, #788). Tests only.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+#[must_use = "the switches are put back when the guard drops"]
+pub struct SwitchGuard {
+    serial: bool,
+    graph: bool,
+    tail: bool,
+    why: u8,
+}
+
+#[cfg(feature = "testing")]
+impl Drop for SwitchGuard {
+    fn drop(&mut self) {
+        crate::render_pool::FORCE_SERIAL.store(self.serial, Ordering::Relaxed);
+        GRAPH.store(self.graph, Ordering::Relaxed);
+        TAIL.store(self.tail, Ordering::Relaxed);
+        TAIL_WHY.store(self.why, Ordering::Relaxed);
+    }
+}
+
 impl MixEngine {
+    /// Takes a [`SwitchGuard`]: the switches as they are now, put back when it drops.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn switch_guard() -> SwitchGuard {
+        SwitchGuard {
+            serial: crate::render_pool::FORCE_SERIAL.load(Ordering::Relaxed),
+            graph: GRAPH.load(Ordering::Relaxed),
+            tail: TAIL.load(Ordering::Relaxed),
+            why: TAIL_WHY.load(Ordering::Relaxed),
+        }
+    }
+
     /// Test and measurement switch; the graph opt-out still wins.
     #[doc(hidden)]
     pub fn force_tail(on: bool) {
