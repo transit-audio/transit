@@ -208,6 +208,10 @@ One environment, **`release-signing`** (Settings, Environments):
 - Deployment branches and tags: "Selected branches and tags", with the tag rule `v*` and the
   branch `main`. Only a release tag, or a manual run from `main`, can then reach the signing
   identity; a pull request or a feature branch cannot.
+- Required reviewers: on. Every job that signs waits for an approval before it starts: the Windows
+  build of each tag release, a manual run with **sign** on, and the smoke test. Approve it under
+  the run's "Review deployments". Waiting does not count against the job's time limit; a rejected
+  or expired request (30 days) fails the Windows build, so nothing is published.
 - Environment variables (variables, not secrets: none of these is a credential):
 
 | Variable | Value |
