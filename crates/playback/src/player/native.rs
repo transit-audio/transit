@@ -255,6 +255,11 @@ struct Input {
     /// A button cutoff was taken while the open was in flight (its reply not yet consumed): the
     /// reply takes the cutoff when it attaches the input ([`Native::cancel_buttons`]).
     cut_on_attach: bool,
+    /// Carried across an audio device reopen (#760) while the replacement's instrument bindings are
+    /// pending: not closed for want of a route until a track that wants it is routed or nothing
+    /// that wants it is pending (its plan adopted, its instrument loaded or failed). Closing it
+    /// would open it again under a new identity, losing its held controller state.
+    awaits_bindings: bool,
 }
 
 /// A port the storm detector muted (#99). Kept by key, so closing and reopening the port (an
@@ -724,6 +729,19 @@ impl Native {
         self.out.configure(midi_out::Destination::of_session(owner.requested_session()));
         Self::follow_session(&mut self.muted, &mut self.status, owner.requested_session());
         let mut echo_revoked = Vec::new();
+        // The selections of the tracks that want live input but whose instrument binding is still
+        // pending in this runtime (#760): its plan not yet adopted, or the instrument still loading.
+        // An input carried across a device reopen is kept open for them ([`Input::awaits_bindings`]).
+        let pending_plan = !owner.faulted() && !owner.plays(owner.requested_session());
+        let waiting: Vec<MidiInput> = owner
+            .requested_session()
+            .tracks
+            .iter()
+            .filter(|track| track.kind.is_midi() && !track.is_rack() && !track.inactive && (track.mixer.record_arm || track.mixer.input_monitor))
+            .filter(|track| !track.midi_output.is_external() && owner.binding(track.id, INSTRUMENT_SLOT).is_none())
+            .filter(|track| pending_plan || owner.loading(track.id, INSTRUMENT_SLOT))
+            .map(|track| track.midi_input.clone())
+            .collect();
         let routes: Vec<_> = owner
             .requested_session()
             .tracks
@@ -773,6 +791,13 @@ impl Native {
         for input in &mut self.inputs {
             let present = self.status.inputs.iter().any(|port| same_port(&port.key, &input.key));
             let routes = port_routes(&routes, &input.key, &self.status.inputs, &self.muted);
+            // A carried input waits while a track that wants it waits for its binding; once it has
+            // a route, or nothing that wants it is pending any more, it is an input like any other.
+            if input.awaits_bindings
+                && (!routes.is_empty() || !waiting.iter().any(|selection| accepts_port(selection, &input.key, &self.status.inputs)))
+            {
+                input.awaits_bindings = false;
+            }
             input.routes.retain(|binding| {
                 if present && !input.failed && !input.lost && binding.port.admitted() && routes.contains(&binding.route) {
                     return true;
@@ -794,6 +819,7 @@ impl Native {
                 || input.failed
                 || input.lost
                 || (routes.is_empty()
+                    && !input.awaits_bindings
                     && !self.monitor.enabled()
                     && !self.wanted.wants_port(&input.key.to_string())
                     && !self.buttons.enabled(&input.key)))
@@ -844,6 +870,7 @@ impl Native {
                         storm: Arc::default(),
                         carried: false,
                         cut_on_attach: false,
+                        awaits_bindings: false,
                     }),
                     Err(error) => {
                         self.status.error = Some(error.into());
