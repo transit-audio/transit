@@ -357,8 +357,14 @@ fn a_plugin_that_is_not_installed_completes_the_render_with_a_not_installed_entr
 /// H.4 at render level: the offline servicing entry held past its budget (the host's request
 /// timeout, a seam) stops the render with the class-2 message; once the entry returns, a new
 /// render on the same host completes (the session stays usable).
+/// "Once the entry returns" is a handshake: releasing the hold only lets the host thread leave the
+/// entry, and until it has, the one plug-in main thread still reads wedged and a render started then
+/// stops at once by design (ADR 0018 E.4, second class). So the second render starts after the host
+/// reports no wedged thread (it failed on a macOS runner without this wait).
 /// Negative control: mapping `Status::Stuck` of the service to `Ok(false)` (keep waiting): the
-/// render never stops and the test's stall guard fails it.
+/// render never stops and the test's stall guard fails it. Race control: the fake's service
+/// sleeping 200 ms after its release, with the wait removed: the second render stops with
+/// "... is not responding, so ... could not finish loading."; with the wait it completes.
 #[test]
 fn a_stuck_service_stops_the_render_and_a_later_render_completes() {
     let host = host(Config { timeout: Duration::from_millis(100), ..Config::default() });
@@ -373,6 +379,13 @@ fn a_stuck_service_stops_the_render_and_a_later_render_completes() {
     assert!(err.ends_with("did not finish restarting (the plug-in host is not responding)"), "{err}");
     release.send(()).unwrap();
     drop(render);
+    // timing: stall-bound the host thread leaving the released entry; STALL guard
+    let deadline = std::time::Instant::now() + STALL;
+    while host.wedged() > 0 {
+        assert!(std::time::Instant::now() < deadline, "the host thread never returned from the released entry");
+        host.check();
+        std::thread::yield_now();
+    }
     let again = Arc::new(Log::default());
     let mut render = start(&host, &again, &s, Range::new(0, 4096));
     assert_eq!(run(&mut render).unwrap().len(), 4096, "the host answers again: a new render completes");
