@@ -21,32 +21,55 @@ pub const CENTER_SNAP: f32 = 3.0;
 /// at 12 is 683, at 24 it is 341).
 pub const DRAW_SNAP: f32 = 0.5;
 
-/// A drag that moves a point less than this many points up or down keeps its value exactly, and
-/// one that moves it less than this sideways keeps its tick. Past it, the dominant axis decides
-/// ([`AXIS_RATIO`]).
-pub const VERTICAL_HOLD: f32 = 1.0;
+/// How far a point drag travels, in points, before anything moves (3 physical pixels at 150%
+/// scaling): the travel so far then chooses the gesture's axis, and with Ctrl each axis keeps this
+/// dead zone ([`point_drag`]).
+pub const AXIS_LOCK: f32 = 2.0;
 
-/// A drag whose travel on one axis is more than this many times its travel on the other is a move
-/// along that axis alone: a drag in time keeps the value to the bit whatever the hand's wobble (at
-/// 150% display scaling one pixel is 0.67 point), and a value nudge keeps the tick to the bit.
-pub const AXIS_RATIO: f32 = 3.0;
-
-/// What a point drag keeps exactly, by [`drag_axis_rule`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DragKeeps {
-    /// The point's stored value (a drag in time).
-    pub value: bool,
-    /// The point's stored tick (a value drag).
-    pub tick: bool,
+/// The axis a point drag moves along, chosen once per gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum DragAxis {
+    /// In time only: the stored value is kept to the bit (no value conversion, no center snap).
+    Time,
+    /// The value only: the stored tick is kept to the bit.
+    Value,
+    /// Both (Ctrl, Command on macOS, held at pointer-down).
+    Both,
 }
 
-/// The lane's drag-axis rule, for every lane kind (#676), in one place: a drag `press` → `pos` that
-/// moves less than [`VERTICAL_HOLD`] up or down, or more than [`AXIS_RATIO`] times as far sideways,
-/// keeps the value to the bit; one that moves less than `VERTICAL_HOLD` sideways, or more than
-/// `AXIS_RATIO` times as far up or down, keeps the tick to the bit; between the two both move.
-pub fn drag_axis_rule(press: Pos2, pos: Pos2) -> DragKeeps {
-    let (dx, dy) = ((pos.x - press.x).abs(), (pos.y - press.y).abs());
-    DragKeeps { value: dy < VERTICAL_HOLD || dy * AXIS_RATIO < dx, tick: dx < VERTICAL_HOLD || dx * AXIS_RATIO < dy }
+impl DragAxis {
+    /// The axis as the readout names it.
+    pub fn word(self) -> &'static str {
+        match self {
+            DragAxis::Time => "time",
+            DragAxis::Value => "value",
+            DragAxis::Both => "time and value",
+        }
+    }
+}
+
+/// The lane's point-drag rule, for every lane kind with points (#676; decided by the maintainer
+/// 2026-12-12: "Axis locks by how the drag starts"). Without `free` nothing moves until the pointer
+/// has traveled [`AXIS_LOCK`] from the press; at that moment the larger component of the travel
+/// chooses the axis (a tie goes to time, the safe axis), and `chosen` keeps it for the rest of the
+/// gesture. With `free` (Ctrl held at pointer-down) both axes move. Either way an axis moves by the
+/// travel beyond its `AXIS_LOCK` dead zone, so nothing jumps at the lock. Returns the axis (once
+/// chosen) and the movement to apply, relative to the point as it was at the press.
+pub fn point_drag(free: bool, chosen: Option<DragAxis>, press: Pos2, pos: Pos2) -> (Option<DragAxis>, egui::Vec2) {
+    let d = pos - press;
+    // The travel past the dead zone, so nothing jumps when the axis locks.
+    let beyond = |v: f32| v.signum() * (v.abs() - AXIS_LOCK).max(0.0);
+    if free {
+        return (Some(DragAxis::Both), vec2(beyond(d.x), beyond(d.y)));
+    }
+    let axis = chosen.or_else(|| (d.length() >= AXIS_LOCK).then_some(if d.y.abs() > d.x.abs() { DragAxis::Value } else { DragAxis::Time }));
+    let moved = match axis {
+        None => egui::Vec2::ZERO,
+        Some(DragAxis::Time) => vec2(beyond(d.x), 0.0),
+        Some(DragAxis::Value) => vec2(0.0, beyond(d.y)),
+        Some(DragAxis::Both) => vec2(beyond(d.x), beyond(d.y)),
+    };
+    (axis, moved)
 }
 
 /// What the lane under the piano roll shows (#676): note velocities, or one kind of controller
@@ -101,8 +124,11 @@ pub fn kind_label(kind: CtrlKind) -> &'static str {
 
 #[derive(Debug, Clone, Copy)]
 enum Drag {
-    /// Moving point `index` of `clip`, pressed at `press`.
-    Point { clip: ClipId, index: usize, old: CtrlEvent, press: Pos2 },
+    /// Moving point `index` of `clip`, pressed at `press` (from the press itself, so the first
+    /// [`AXIS_LOCK`] of travel chooses the axis). `free`: Ctrl was held at pointer-down. `geom`: the
+    /// lane's rect and the roll's zoom and scroll at the press; a drag whose geometry changes is
+    /// cancelled.
+    Point { clip: ClipId, index: usize, old: CtrlEvent, press: Pos2, free: bool, axis: Option<DragAxis>, geom: (Rect, f64, f64) },
     /// Shift-drawing a straight ramp from `press`.
     Ramp { clip: ClipId, press: Pos2 },
 }
@@ -119,6 +145,14 @@ pub struct State {
 }
 
 impl State {
+    /// Cancels a drag in progress without committing (Escape); the press stays spent until every
+    /// button is up. Returns whether there was one.
+    pub(super) fn cancel_drag(&mut self) -> bool {
+        let had = self.drag.take().is_some();
+        self.swallow |= had;
+        had
+    }
+
     pub(super) fn cancel(&mut self) {
         self.drag = None;
     }
@@ -149,6 +183,8 @@ pub struct Layout {
     pub readout: Option<String>,
     /// Whether the value being dragged or drawn snapped to no bend.
     pub snapped: bool,
+    /// The axis the point drag in progress took, once chosen.
+    pub axis: Option<DragAxis>,
     /// Points whose grab reaches past the lane's plot (the key column at tick 0) or under the
     /// "also in this clip" chip: each takes its own presses, above both (sequence indices).
     pub over: Vec<usize>,
@@ -299,15 +335,14 @@ fn drawn(rect: Rect, kind: CtrlKind, y: f32, free: bool) -> Placed {
     if !free && value != 0 && within(rect, kind, value, DRAW_SNAP) { Placed { value: 0, snapped: true } } else { Placed::kept(value) }
 }
 
-/// The value point `old` gets from a drag `press` → `pos`: it moves by the distance dragged, and a
-/// drag that keeps the value by [`drag_axis_rule`] keeps every bit. A bend snaps to no bend only when the drag
+/// The value point `old` gets from a value drag of `dy` points (up is positive), counted from the
+/// stored integer `old` (no accumulation). A bend snaps to no bend only when the drag
 /// crosses the center line or comes into [`CENTER_SNAP`] from outside it, never for being small,
 /// and never when `free` (Alt).
-fn dragged(rect: Rect, kind: CtrlKind, old: i32, press: Pos2, pos: Pos2, free: bool) -> Placed {
-    if drag_axis_rule(press, pos).value {
+fn dragged(rect: Rect, kind: CtrlKind, old: i32, dy: f32, free: bool) -> Placed {
+    if dy == 0.0 {
         return Placed::kept(old);
     }
-    let dy = press.y - pos.y;
     let (lo, hi) = bounds(kind);
     let new = (old as f32 + dy / (rect.height() - 8.0).max(1.0) * (hi - lo) as f32).round().clamp(lo as f32, hi as f32) as i32;
     let crossed = (old > 0 && new < 0) || (old < 0 && new > 0);
@@ -439,8 +474,10 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         }
     }
     let with = |p: Value| kind_params(kind, p);
-    // Alt draws, drags and ramps without the center snap (Alt frees the snap in the piano roll).
+    // Alt draws, drags and ramps without the center snap (Alt frees the snap in the piano roll); it
+    // does nothing else here.
     let free = ui.input(|i| i.modifiers.alt);
+    let geom = (rect, map.ppt, map.scroll);
     // The value field commits before the lane acts on this frame's press (and is drawn above the
     // lane): a press away from it only commits it.
     if super::cc_entry::field(app, ui, map, rect, kind, range, &mut layout.entry) {
@@ -466,26 +503,57 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     {
         app.keys.cc.entry = Some(super::cc_entry::Entry::open(clip, index, old));
     }
+    // A point drag starts at the press on the point (an existing point keeps priority over Shift's
+    // ramp), with Ctrl read at pointer-down only; its axis is chosen by the first AXIS_LOCK of travel.
+    if ui.input(|i| i.pointer.primary_pressed())
+        && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        && resp.contains_pointer()
+        && let Some((index, old)) = near(press)
+    {
+        let held = ui.input(|i| i.modifiers.command);
+        app.keys.cc.drag = Some(Drag::Point { clip, index, old, press, free: held, axis: None, geom });
+    }
     if resp.drag_started()
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        && near(press).is_none()
     {
-        app.keys.cc.drag = match near(press) {
-            Some((index, old)) => Some(Drag::Point { clip, index, old, press }),
-            None if rect.contains(press) && ui.input(|i| i.modifiers.shift) => Some(Drag::Ramp { clip, press }),
-            None => None,
-        };
+        app.keys.cc.drag = (rect.contains(press) && ui.input(|i| i.modifiers.shift)).then_some(Drag::Ramp { clip, press });
+    }
+    // The point being dragged, as it would land now: its event and how its value was placed.
+    let mut landing: Option<(CtrlEvent, Placed)> = None;
+    let mut moved_under = false;
+    if let Some(Drag::Point { old, press, free: held, axis, geom: at_press, .. }) = &mut app.keys.cc.drag {
+        if *at_press != geom {
+            moved_under = true;
+        } else if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+            let (chosen, moved) = point_drag(*held, *axis, *press, pos);
+            *axis = chosen;
+            let placed = match chosen {
+                Some(DragAxis::Value | DragAxis::Both) => dragged(rect, kind, old.value, -moved.y, free),
+                _ => Placed::kept(old.value),
+            };
+            let tick = match chosen {
+                Some(DragAxis::Time | DragAxis::Both) => tick_at(map, cv, map.x(old.tick) + moved.x),
+                _ => old.tick,
+            };
+            layout.axis = chosen;
+            landing = Some((CtrlEvent { tick, value: placed.value, ..*old }, placed));
+        }
+    }
+    if moved_under {
+        // The lane moved or zoomed under the drag: cancel, commit nothing.
+        app.keys.cc.cancel_drag();
     }
     let mut shown: Option<Placed> = None;
     if resp.dragged()
         && let Some(pos) = resp.interact_pointer_pos()
     {
         match app.keys.cc.drag {
-            Some(Drag::Point { old, press, .. }) => {
-                let placed = dragged(rect, kind, old.value, press, pos, free);
-                let tick = if drag_axis_rule(press, pos).tick { old.tick } else { tick_at(map, cv, pos.x) };
-                let preview = CtrlEvent { tick, channel, kind, value: placed.value };
-                painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
-                shown = Some(placed);
+            Some(Drag::Point { .. }) => {
+                if let Some((preview, placed)) = landing {
+                    painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
+                    shown = Some(placed);
+                }
             }
             Some(Drag::Ramp { press, .. }) => {
                 let a = pos2(map.x(tick_at(map, cv, press.x)), y_of(rect, kind, drawn(rect, kind, press.y, free).value));
@@ -508,9 +576,8 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         let tick = tick_at(map, cv, pos.x);
         match app.keys.cc.drag.take() {
             // A clip switch or external edit during a drag must never edit a different point.
-            Some(Drag::Point { clip: drag_clip, index, old, press }) => {
-                let value = dragged(rect, kind, old.value, press, pos, free).value;
-                let tick = if drag_axis_rule(press, pos).tick { old.tick } else { tick };
+            Some(Drag::Point { clip: drag_clip, index, old, .. }) => {
+                let (tick, value) = landing.map_or((old.tick, old.value), |(e, _)| (e.tick, e.value));
                 if drag_clip == clip && cv.ctrl_at(index) == Some(&old) && (tick != old.tick || value != old.value) {
                     let _ = app.run("midi.cc_edit", with(json!({"clip": clip.0, "index": index, "tick": tick, "value": value})));
                 }
@@ -537,11 +604,26 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
             None => {}
         }
     }
-    if resp.drag_stopped() {
+    if resp.drag_stopped() || (matches!(app.keys.cc.drag, Some(Drag::Point { .. })) && !ui.input(|i| i.pointer.any_down())) {
+        // A point drag ends with its button, wherever the release landed.
         app.keys.cc.cancel();
+    }
+    let dragging = landing.is_some();
+    if !bend
+        && dragging
+        && let Some(placed) = shown
+    {
+        // A control change's readout shows only while a point is dragged: its value and the axis.
+        let text = format!("{} · {}", placed.value, layout.axis.map_or("", DragAxis::word));
+        painter.text(pos2(rect.min.x + 6.0, rect.min.y + 3.0), Align2::LEFT_TOP, &text, FontId::monospace(10.0), TOKENS.text_dim);
+        layout.readout = Some(text);
     }
     if bend && let Some(placed) = shown {
         let mut text = bend_text(placed.value, range);
+        if dragging && let Some(axis) = layout.axis {
+            text.push_str(" · ");
+            text.push_str(axis.word());
+        }
         if placed.snapped {
             text.push_str(" · snapped to center");
         }
@@ -550,9 +632,9 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         layout.snapped = placed.snapped;
     }
     resp.on_hover_text(if bend {
-        "Click or drag empty space to draw a bend; Shift-drag draws a ramp; Alt draws or drags without the center snap. Drag a point to move it (dragged across or onto the center line it snaps to no bend); double-click a point to type its value (raw, semitones or percent); right-click a point to delete."
+        "Click or drag empty space to draw a bend; Shift-drag draws a ramp; Alt draws or drags without the center snap. Drag a point to move it: the first moment of the drag picks time or value and the drag keeps to it (the readout says which); Ctrl-drag (Cmd on macOS) moves it in time and value at once (here Ctrl does not copy). Dragged across or onto the center line a bend snaps to no bend. Double-click a point to type its value (raw, semitones or percent); right-click a point to delete."
     } else {
-        "Click or drag empty space to draw a CC point; Shift-drag draws a ramp. Drag a point to move it; double-click a point to type its value; right-click a point to delete. Values 64–127 hold sustain."
+        "Click or drag empty space to draw a CC point; Shift-drag draws a ramp. Drag a point to move it: the first moment of the drag picks time or value and the drag keeps to it (the readout says which); Ctrl-drag (Cmd on macOS) moves it in time and value at once (here Ctrl does not copy). Double-click a point to type its value; right-click a point to delete. Values 64–127 hold sustain."
     });
 }
 

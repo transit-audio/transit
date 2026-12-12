@@ -749,7 +749,8 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
         app.keys_focus_edge(down, ctx.input(|i| i.time));
     }
     if pressed(ctx, A::NotesClose) {
-        if app.keys.gesture.take().is_none() {
+        // Escape first cancels a gesture: a note gesture, or a controller-lane drag (nothing commits).
+        if app.keys.gesture.take().is_none() && !app.keys.cc.cancel_drag() {
             app.close_keys();
         }
         return;

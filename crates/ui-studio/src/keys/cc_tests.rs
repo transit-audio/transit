@@ -68,7 +68,7 @@ fn cc_lane_pointer_draw_move_delete_and_undo_with_sustain_regions() {
     assert!((h.points()[0].value - 100).abs() <= 1);
     assert_eq!(h.app.engine.undo_pushes(), before + 1);
     assert!(!h.app.keys.layout.cc.sustain.is_empty());
-    // A drag's dominant axis decides what it moves (`drag_axis_rule`): sideways moves the point in time
+    // A drag's axis is chosen by its first `AXIS_LOCK` of travel (`point_drag`): sideways moves the point in time
     // and keeps its value, up or down changes the value and keeps its tick.
     let value = h.points()[0].value;
     let from = h.pos(480, value);
@@ -77,7 +77,7 @@ fn cc_lane_pointer_draw_move_delete_and_undo_with_sustain_regions() {
     assert_eq!((h.points()[0].tick, h.points()[0].value), (960, value), "mostly sideways: in time only");
     let from = h.pos(960, value);
     let to = h.pos(960, 75);
-    h.input("ui.drag", json!({"x":from.x + 1.0,"y":from.y,"to_x":to.x,"to_y":to.y}));
+    h.input("ui.drag", json!({"x":from.x + 1.0,"y":from.y,"to_x":to.x,"to_y":to.y + AXIS_LOCK}));
     assert_eq!(h.points()[0].tick, 960);
     assert!((h.points()[0].value - 75).abs() <= 1);
     assert_eq!(h.app.engine.undo_pushes(), before + 3);
@@ -228,8 +228,7 @@ fn a_recorded_bend_gesture_shows_around_the_center_line_at_each_scale() {
 }
 
 /// Fails on the base: no Pitch bend choice, and the bend commands are refused.
-/// Negative control: in `dragged`, read the pointer (`value_at(rect, kind, pos.y)`) for a drag under
-/// `VERTICAL_HOLD`: the time-only move loses the 14-bit value.
+/// Negative control: in `point_drag`, never lock: the time-only move then picks up the hand's wobble.
 #[test]
 fn bend_lane_pointer_add_move_delete_ramp_and_undo_keep_14_bit_values() {
     let mut h = Harness::new();
@@ -254,7 +253,7 @@ fn bend_lane_pointer_add_move_delete_ramp_and_undo_keep_14_bit_values() {
     assert_eq!(h.bends(), [bend(960, 4097)]);
     // A vertical drag moves it by the distance dragged, not by a 7-bit re-reading.
     let from = h.bend_pos(960, 4097);
-    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 10.0}));
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 10.0 - AXIS_LOCK}));
     let want = (4097.0 + 10.0 / (lane.height() - 8.0) * 16383.0).round() as i32;
     assert_eq!(h.bends(), [bend(960, want)]);
     // Shift-drag on empty space draws a ramp from the floor to the top: exact ends, one step.
@@ -309,23 +308,23 @@ fn a_bend_snaps_to_center_when_drawn_on_the_line_or_dragged_across_or_into_the_b
     assert!((h.bends()[3].value - per_point(lane).round() as i32).abs() <= 1, "{:?}", h.bends()[3]);
     // Into the band from outside, held: the readout says it snapped; released: no bend.
     let from = h.bend_pos(240, 2000);
-    let into = pos2(from.x, from.y + 2000.0 / per_point(lane) - 1.0);
+    let into = pos2(from.x, from.y + 2000.0 / per_point(lane) - 1.0 + AXIS_LOCK);
     h.hold(from);
     h.app.synthetic.push(egui::Event::PointerMoved(into));
     h.frames();
     assert!(h.app.keys.layout.cc.snapped);
     let readout = h.app.keys.layout.cc.readout.clone().unwrap();
-    assert!(readout.ends_with(" · 0 · snapped to center"), "{readout}");
+    assert!(readout.ends_with(" · 0 · value · snapped to center"), "{readout}");
     h.release(into);
     assert_eq!(h.bends()[0], bend(240, 0), "dragged into the band from outside");
     // Across the center into the band: no bend. Across and well past the band: kept as dragged.
     let from = h.bend_pos(1200, -2000);
-    let up = 2000.0 / per_point(lane) + 1.0;
+    let up = 2000.0 / per_point(lane) + 1.0 + AXIS_LOCK;
     h.slow_drag(from, pos2(from.x, from.y - up));
     assert_eq!(h.bends()[1], bend(1200, 0), "dragged across the center");
     h.store(&[bend(1200, -2000)]);
     let from = h.bend_pos(1200, -2000);
-    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 12.0}));
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 12.0 - AXIS_LOCK}));
     assert_eq!(h.bends(), [bend(1200, (-2000.0 + 12.0 * per_point(lane)).round() as i32)], "past the band the drag is kept");
 }
 
@@ -343,10 +342,10 @@ fn a_small_recorded_bend_survives_a_one_point_nudge_down_and_up() {
     let down = (500.0 - per).round() as i32;
     assert_eq!(down, 128, "500 - 16383/44 = 127.66");
     let from = h.bend_pos(240, 500);
-    h.slow_drag(from, pos2(from.x, from.y + 1.0));
+    h.slow_drag(from, pos2(from.x, from.y + 1.0 + AXIS_LOCK));
     assert_eq!(h.bends(), [bend(240, down)], "one point down");
     let from = h.bend_pos(240, down);
-    h.slow_drag(from, pos2(from.x, from.y - 1.0));
+    h.slow_drag(from, pos2(from.x, from.y - 1.0 - AXIS_LOCK));
     assert_eq!((down as f32 + per).round() as i32, 500);
     assert_eq!(h.bends(), [bend(240, 500)], "and back up: the exact value");
 }
@@ -368,9 +367,9 @@ fn alt_draws_drags_and_ramps_bends_without_the_center_snap() {
     h.input("ui.click", json!({"x": p.x, "y": p.y, "alt": true}));
     assert!(h.bends().contains(&bend(1440, small)), "Alt-drawn on the line keeps its value");
     let from = h.bend_pos(240, 4000);
-    let to_y = from.y + 4000.0 / per_point(lane) - 1.0;
+    let to_y = from.y + 4000.0 / per_point(lane) - 1.0 + AXIS_LOCK;
     h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": to_y, "alt": true}));
-    let want = (4000.0 - (to_y - from.y) * per_point(lane)).round() as i32;
+    let want = (4000.0 - (to_y - from.y - AXIS_LOCK) * per_point(lane)).round() as i32;
     assert!(want != 0 && h.bends()[0] == bend(240, want), "Alt-dragged into the band: {:?} want {want}", h.bends());
     let (a, b) = (pos2(h.bend_pos(1920, 0).x, y), pos2(h.bend_pos(2880, 0).x, y));
     h.input("ui.drag", json!({"x": a.x, "y": a.y, "to_x": b.x, "to_y": b.y, "shift": true, "alt": true}));
@@ -552,8 +551,7 @@ impl Harness {
 /// "Existing pitch bend values must retain their full 14-bit precision unless explicitly edited":
 /// pressing a point, hovering it, moving it in time (grid snap on and off, with a hand's wobble),
 /// switching the lane away and back and duplicating the clip keep every value to the bit.
-/// Negative control: in `dragged`, return `value_at(rect, kind, pos.y)` for a drag under
-/// `VERTICAL_HOLD` (the time move then re-reads the value from the pointer).
+/// Negative control: in `point_drag`, never lock (the time move then takes the wobble's value).
 #[test]
 fn pressing_hovering_moving_in_time_and_copying_a_bend_keep_its_14_bits() {
     let mut h = Harness::new();
@@ -566,14 +564,14 @@ fn pressing_hovering_moving_in_time_and_copying_a_bend_keep_its_14_bits() {
     h.click(p);
     assert_eq!((h.bends(), h.app.engine.undo_pushes()), (held.to_vec(), pushes), "a hover and a press change nothing");
     // In time with the grid's snap: the tick lands on the grid, the value is kept.
-    let to = pos2(h.bend_pos(487, 0).x, p.y + 0.6);
+    let to = pos2(h.bend_pos(487, 0).x + AXIS_LOCK, p.y + 0.6);
     h.input("ui.drag", json!({"x": p.x, "y": p.y, "to_x": to.x, "to_y": to.y}));
     assert_eq!(h.bends()[0], bend(480, 4097), "snapped in time, wobble ignored");
     // Without it: any tick, the same value.
     h.app.ui.keys.grid.snap_enabled = false;
     h.frames();
     let from = h.bend_pos(1200, -1);
-    let to = pos2(h.bend_pos(1333, 0).x, from.y - 0.6);
+    let to = pos2(h.bend_pos(1333, 0).x + AXIS_LOCK, from.y - 0.6);
     h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
     let moved = h.bends()[1];
     assert_eq!(moved.value, -1);
@@ -724,7 +722,7 @@ fn a_point_at_tick_0_and_a_point_under_the_chip_can_be_dragged() {
     let p = h.bend_pos(tick, 8191);
     assert!(Rect::from_min_max(pos2(chip[0], chip[1]), pos2(chip[2], chip[3])).expand(GRAB).contains(p));
     h.input("ui.move", json!({"x": p.x, "y": p.y}));
-    h.input("ui.drag", json!({"x": p.x, "y": p.y, "to_x": p.x, "to_y": p.y + 10.0}));
+    h.input("ui.drag", json!({"x": p.x, "y": p.y, "to_x": p.x, "to_y": p.y + 10.0 + AXIS_LOCK}));
     let want = (8191.0 - 10.0 * per_point(lane)).round() as i32;
     // A drag straight down keeps the point's tick (here past the clip's end) to the bit.
     assert_eq!(h.bends(), [bend(tick, want)], "taken from under the chip");
@@ -789,22 +787,41 @@ fn shift_drag_draws_a_velocity_ramp_over_the_notes_it_spans() {
 
 // ---- the drag axis, the field's commit, the press areas (#676) -------------------------------------
 
-/// A drag that is mostly in time keeps the value to the bit at every display scale and with a
-/// wobble of up to two points, and a recorded 1200 (outside the center band) is never snapped to
-/// no bend by it (before the axis rule, 1200 dragged in time ending one pixel low at 100% became 0).
-/// Fails before the fix: at a 1.0 point wobble the value moved by 372. Negative control: in
-/// `drag_axis_rule`, drop `|| dy * AXIS_RATIO < dx` from `value`.
+impl Harness {
+    /// Presses at `at` with `mods`, then moves the pointer to each of `moves` (relative to `at`) in
+    /// turn, one frame each, without letting go. Returns where the pointer ended.
+    fn press_and_move(&mut self, at: Pos2, mods: egui::Modifiers, moves: &[egui::Vec2]) -> Pos2 {
+        self.app.synthetic.push(egui::Event::PointerMoved(at));
+        self.app.synthetic.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+        let mut end = at;
+        for d in moves {
+            end = at + *d;
+            self.app.synthetic.push(egui::Event::PointerMoved(end));
+        }
+        self.frames();
+        end
+    }
+}
+
+/// The point-drag rule (#676; decided by the maintainer 2026-12-12): the first `AXIS_LOCK` of
+/// travel picks the axis and it stays locked. A long drag in time keeps the value to the bit at
+/// every scale whatever the vertical wobble after the lock (1200, outside the center band, is the
+/// case a looser rule snapped to no bend). Negative control: in `point_drag`, never lock (move
+/// both axes freely past the dead zone).
 #[test]
-fn a_drag_in_time_keeps_a_bends_value_at_every_scale_and_wobble() {
+fn a_drag_locked_to_time_keeps_a_bends_value_whatever_the_wobble_after_the_lock() {
     for ppp in [1.0f32, 1.5, 2.0] {
         for value in [4097, 1200, -1489] {
-            for wobble in [0.6f32, 1.0, 1.333, 2.0, -1.0, -2.0] {
+            for wobble in [0.6f32, 1.0, 1.333, 2.0, 5.0, -5.0] {
                 let mut h = Harness::new();
                 h.ctx.set_pixels_per_point(ppp);
                 h.store(&[bend(240, value)]);
                 h.bend_lane();
                 let from = h.bend_pos(240, value);
-                h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x + 60.0, "to_y": from.y + wobble}));
+                let end = h.press_and_move(from, Default::default(), &[vec2(4.0, 0.0), vec2(30.0, wobble), vec2(60.0, wobble)]);
+                assert_eq!(h.app.keys.layout.cc.axis, Some(DragAxis::Time), "ppp {ppp} wobble {wobble}");
+                assert!(h.app.keys.layout.cc.readout.clone().unwrap_or_default().contains("· time"), "the readout names the axis");
+                h.release(end);
                 let got = h.bends();
                 assert_eq!(got.len(), 1, "ppp {ppp} value {value} wobble {wobble}");
                 assert_eq!(got[0].value, value, "ppp {ppp} wobble {wobble}: the value is kept to the bit");
@@ -814,25 +831,119 @@ fn a_drag_in_time_keeps_a_bends_value_at_every_scale_and_wobble() {
     }
 }
 
-/// A drag that is mostly up or down keeps the point's tick to the bit, even off the grid and with
-/// a sideways wobble (before the axis rule, a value nudge re-read the tick and snapped it to the grid).
-/// Fails before: the off-grid tick 1333 was snapped to the grid. Negative control: in
-/// `drag_axis_rule`, make `tick` always `false`.
+/// A drag locked to the value keeps the point's tick to the bit, even off the grid and with a
+/// sideways wobble. Negative control: in `point_drag`, never lock (the tick then follows the wobble).
 #[test]
-fn a_value_drag_keeps_an_off_grid_tick_at_every_scale_and_wobble() {
+fn a_drag_locked_to_the_value_keeps_an_off_grid_tick_at_every_scale_and_wobble() {
     for ppp in [1.0f32, 1.5, 2.0] {
-        for wobble in [0.6f32, 1.0, 1.333, 2.0, -2.0] {
+        for wobble in [0.6f32, 1.0, 1.333, 2.0, 5.0, -5.0] {
             let mut h = Harness::new();
             h.ctx.set_pixels_per_point(ppp);
             h.store(&[bend(1333, 2000)]);
             h.bend_lane();
             let per = per_point(h.lane());
             let from = h.bend_pos(1333, 2000);
-            h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x + wobble, "to_y": from.y - 12.0}));
+            let end = h.press_and_move(from, Default::default(), &[vec2(0.0, -4.0), vec2(wobble, -8.0), vec2(wobble, -12.0 - AXIS_LOCK)]);
+            h.release(end);
             let want = (2000.0 + 12.0 * per).round() as i32;
             assert_eq!(h.bends(), [bend(1333, want)], "ppp {ppp} wobble {wobble}");
         }
     }
+}
+
+/// The stated cost: a wobble in the first `AXIS_LOCK` that makes the vertical travel the larger
+/// picks the VALUE axis, and the readout says so; Escape before the release, or undo after it,
+/// restores the point exactly. A tie picks time.
+#[test]
+fn an_early_vertical_wobble_picks_the_value_axis_and_escape_or_undo_restores_it() {
+    let mut h = Harness::new();
+    h.store(&[bend(1333, 2000)]);
+    h.bend_lane();
+    let per = per_point(h.lane());
+    let from = h.bend_pos(1333, 2000);
+    let end = h.press_and_move(from, Default::default(), &[vec2(1.0, 3.0), vec2(60.0, 3.0)]);
+    assert_eq!(h.app.keys.layout.cc.axis, Some(DragAxis::Value));
+    assert!(h.app.keys.layout.cc.readout.clone().unwrap_or_default().contains("· value"));
+    h.input("ui.key", json!({"key": "escape"}));
+    h.release(end);
+    assert_eq!(h.bends(), [bend(1333, 2000)], "Escape cancels the drag: nothing committed");
+    assert!(h.app.keys.clip.is_some(), "Escape cancelled the drag, it did not close the piano roll");
+    let pushes = h.app.engine.undo_pushes();
+    let end = h.press_and_move(from, Default::default(), &[vec2(1.0, 3.0), vec2(60.0, 3.0)]);
+    h.release(end);
+    assert_eq!(h.bends(), [bend(1333, (2000.0 - per).round() as i32)], "the value moved by the travel past the dead zone, the tick held");
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 1);
+    assert!(h.app.engine.undo());
+    h.frames();
+    assert_eq!(h.bends(), [bend(1333, 2000)], "undo restores it exactly");
+    // A tie goes to time, the safe axis: a later vertical move changes nothing.
+    let end = h.press_and_move(from, Default::default(), &[vec2(1.5, -1.5), vec2(1.5, -20.0)]);
+    assert_eq!(h.app.keys.layout.cc.axis, Some(DragAxis::Time));
+    h.release(end);
+    assert_eq!(h.bends()[0].value, 2000);
+}
+
+/// Ctrl (Command on macOS) held at pointer-down frees both axes, each with its own dead zone;
+/// pressing it mid-drag changes nothing. Negative control: read the modifier on every frame of the
+/// drag instead of at the press (the mid-drag case then frees the value).
+#[test]
+fn ctrl_at_the_press_moves_time_and_value_together_and_mid_drag_changes_nothing() {
+    let mut h = Harness::new();
+    h.app.ui.keys.grid.snap_enabled = false;
+    h.store(&[bend(1333, 2000)]);
+    h.bend_lane();
+    let per = per_point(h.lane());
+    let ctrl = egui::Modifiers::COMMAND;
+    let from = h.bend_pos(1333, 2000);
+    // Inside both dead zones: nothing moves.
+    let end = h.press_and_move(from, ctrl, &[vec2(1.5, -1.5)]);
+    assert_eq!(h.app.keys.layout.cc.axis, Some(DragAxis::Both));
+    h.release(end);
+    assert_eq!(h.bends(), [bend(1333, 2000)]);
+    // A diagonal: both move, each by its travel past the dead zone.
+    let end = h.press_and_move(from, ctrl, &[vec2(20.0, -5.0), vec2(40.0, -10.0)]);
+    h.release(end);
+    let got = h.bends()[0];
+    assert_eq!(got.value, (2000.0 + 8.0 * per).round() as i32);
+    let want_x = h.bend_pos(1333, 0).x + 38.0;
+    assert!((h.bend_pos(got.tick, 0).x - want_x).abs() < 0.5, "{got:?}");
+    // Ctrl only in the value's dead zone: the tick moves, the value holds.
+    h.store(&[bend(1333, 2000)]);
+    let end = h.press_and_move(from, ctrl, &[vec2(40.0, -1.5)]);
+    h.release(end);
+    assert_eq!(h.bends()[0].value, 2000);
+    // Ctrl pressed mid-drag: the gesture stays locked to time.
+    h.store(&[bend(1333, 2000)]);
+    h.app.synthetic.push(egui::Event::PointerMoved(from));
+    h.app.synthetic.push(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.app.synthetic.push(egui::Event::PointerMoved(from + vec2(6.0, 0.0)));
+    h.app.synthetic.push(egui::Event::ModifiersChanged(ctrl));
+    h.app.synthetic.push(egui::Event::PointerMoved(from + vec2(40.0, -10.0)));
+    h.frames();
+    assert_eq!(h.app.keys.layout.cc.axis, Some(DragAxis::Time));
+    h.release(from + vec2(40.0, -10.0));
+    assert_eq!(h.bends()[0].value, 2000, "Ctrl pressed after the press frees nothing");
+}
+
+/// A drag whose lane moves under it (here the roll scrolls) is cancelled without committing.
+/// Negative control: drop the geometry check (the drag then commits at the release).
+#[test]
+fn a_point_drag_is_cancelled_when_the_lane_moves_under_it() {
+    let mut h = Harness::new();
+    h.store(&[bend(1333, 2000)]);
+    h.bend_lane();
+    let pushes = h.app.engine.undo_pushes();
+    let from = h.bend_pos(1333, 2000);
+    let end = h.press_and_move(from, Default::default(), &[vec2(10.0, 0.0), vec2(30.0, 0.0)]);
+    h.app.keys.scroll += 240.0;
+    h.frames();
+    h.release(end);
+    assert_eq!((h.bends(), h.app.engine.undo_pushes()), (vec![bend(1333, 2000)], pushes));
 }
 
 /// The value field commits before the lane acts on the press that ends it, against the point it
