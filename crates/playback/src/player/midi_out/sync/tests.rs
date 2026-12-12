@@ -415,6 +415,7 @@ mod clock_restart;
 mod clock_review;
 mod clock_seam;
 mod clock_tempo;
+mod clock_transition;
 mod clock_wait;
 mod faults;
 mod pattern;

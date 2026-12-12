@@ -1019,7 +1019,8 @@ impl Sender {
         // catching up after a late start is always held.
         let hold = p.clock.sent_at.zip(p.clock.last).map_or(0, |(at, (last, per))| {
             let half = per.min(tick.period) / 2.0;
-            if tick.catch_up || tick.jump || tick.deadline as f64 >= last as f64 + half { at.saturating_add(half.ceil() as u64) } else { 0 }
+            // Held half this tick's own period after the last send (the clamp's spacing).
+            if tick.catch_up || tick.jump || tick.deadline as f64 >= last as f64 + half { at.saturating_add((tick.period / 2.0).ceil() as u64) } else { 0 }
         });
         // The first running tick after a Start or Continue goes at least the minimum preparation
         // lead after that message's actual send (review round 3, must-fix 1); a catching-up run
@@ -1038,8 +1039,8 @@ impl Sender {
     /// crossing of a run that began at a discontinuity, which keeps ADR 0043's rules). Every crossing
     /// of a run that continues the run before it (a Tempo, Basis, speed or loop run, or a bridge),
     /// and every later crossing of a run that began at a discontinuity, is due at its clamped
-    /// deadline: never earlier than half the smaller of the two
-    /// local periods after the last tick sent, and, while the last tick sent was ahead of its grid,
+    /// deadline: never earlier than half its own local period after the last tick sent (across a
+    /// slowdown the new, longer one), and, while the last tick sent was ahead of its grid,
     /// never later than twice the larger. A crossing that cannot be sent by its grid deadline (its
     /// clamped deadline, or the time its record was read, is later) begins a recovery; during it each
     /// crossing has a mandated deadline, the later of its clamped deadline and its recovery deadline
@@ -1049,7 +1050,10 @@ impl Sender {
     fn clamped(p: &super::Port, tick: Tick, g_prev: Option<f64>, read_ns: u64, first_of_jump: bool) -> Tick {
         let Some((d_prev, p_prev)) = p.clock.last.filter(|_| !tick.catch_up && !first_of_jump && !tick.jump) else { return tick };
         let grid = tick.deadline as f64;
-        let low = d_prev as f64 + p_prev.min(tick.period) / 2.0;
+        // Half this crossing's own local period: across a slowdown the new, longer one (ADR 0066 limit
+        // (b) as ruled 2026-12-12: recovery clocks at most twice the NEW rate), never half the old
+        // shorter period. The send spacing below and the hold ([`Self::next_tick`]) take the same.
+        let low = d_prev as f64 + tick.period / 2.0;
         // The lag of the last tick sent against its grid under this tick's progression.
         let g_prev = g_prev.unwrap_or(d_prev as f64);
         let ahead = (d_prev as f64) < g_prev;
@@ -1064,7 +1068,7 @@ impl Sender {
         if !(p.clock.recovering || behind) {
             return Tick { deadline, ..tick };
         }
-        let spacing = p.clock.sent_at.map_or(0, |at| at.saturating_add((p_prev.min(tick.period) / 2.0).ceil() as u64));
+        let spacing = p.clock.sent_at.map_or(0, |at| at.saturating_add((tick.period / 2.0).ceil() as u64));
         let recovery = spacing.max(read_ns);
         let mandated = recovery.max(deadline.saturating_add(tick.offset));
         Tick { deadline, mandated: Some(mandated), ends_recovery: recovery <= grid_send && deadline == tick.deadline, ..tick }
