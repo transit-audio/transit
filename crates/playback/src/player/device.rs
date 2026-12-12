@@ -786,6 +786,8 @@ fn external_unavailable(session: &Session, status: Option<&super::midi_out::Outp
 }
 
 #[cfg(test)]
+mod external_alloc_tests;
+#[cfg(test)]
 mod external_measure_tests;
 #[cfg(test)]
 mod external_tests;
