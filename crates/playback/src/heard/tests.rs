@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::device_clock::{ClockKey, Direction};
-use crate::timeline_map::{Rate, Timeline};
+use crate::timeline_map::{Rate, SEGMENTS, Timeline};
 
 const KEY: ClockKey = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
 
@@ -252,9 +252,9 @@ fn a_running_locate_is_released_by_counted_samples_not_its_position() {
 #[test]
 fn each_re_anchor_names_its_plan_from_its_applied_frame() {
     let mut p = PlanRing::default();
-    p.re_anchor(100, 100, 1);
+    p.re_anchor(100, 100, 1, None);
     // A re-anchor applied at 4,985 whose converter lead presents the new plan from 5,000.
-    p.re_anchor(4_985, 5_000, 4);
+    p.re_anchor(4_985, 5_000, 4, None);
     p.raise(6);
     assert_eq!(p.plan_at(4_984), Some((1, false)));
     assert_eq!(p.plan_at(4_990), Some((1, true)), "inside the lead [s, B): the old plan, approximate");
@@ -363,4 +363,66 @@ fn a_resumed_gap_appends_unknown_and_an_overflow_reports_unknown() {
     assert_eq!(r.dropped(), 2);
     let (_, before) = r.entry_at(300).unwrap();
     assert!(before, "a consumer learns the latch's entry was dropped: unknown, not a stale bound");
+}
+
+/// `a_tempo_re_anchor_is_heard_through_the_old_map_until_its_applied_frame`, the converted-rate
+/// example (48 kHz session on a 44.1 kHz device, a lead of 15 frames): T2 re-anchors at `s` to
+/// 192,000 under a newer identity and leads in, so its history holds new-map positions before the
+/// target for `[s, B)`. The walk reads those frames from the old timeline's copy instead: a record
+/// whose heard frame lies there names the old plan at the old timeline's position, exactly (not
+/// approximate), and `g = B` names the new plan at 192,000. With `A` = 4,800 render samples (4,410
+/// output frames at this rate) the heard frame lands in the lead. Negative control: `merge`
+/// pushing the history segment whole (no lead replacement) reads 191,983.67 + 5 frames there, the
+/// new identity's lead-in.
+#[test]
+fn a_tempo_re_anchor_is_heard_through_the_old_map_until_its_applied_frame() {
+    const S: u64 = 5_000;
+    const AHEAD: u64 = 15;
+    let rate = Rate::new(48_000, 44_100).unwrap();
+    let mut t = Timeline::new(KEY, 1, 0, 0, rate).unwrap();
+    t.change(2, Some(90_000), rate, true, None).unwrap();
+    let mut h = History::default();
+    t.advance(S as u32, |s| h.push(s).unwrap()).unwrap();
+    let before = t;
+    t.re_anchor(3, 192_000, None, false).unwrap();
+    t.lead_in(AHEAD).unwrap();
+    t.advance(10_000, |s| h.push(s).unwrap()).unwrap();
+    let mut plans = PlanRing::default();
+    plans.re_anchor(0, 0, 1, None);
+    plans.re_anchor(S, S + AHEAD, 2, lead_of(before, AHEAD));
+    let mut merged = [None; 2 * SEGMENTS];
+    let n = plans.merge(&h, &mut merged);
+    let segs = || merged[..n].iter().flatten();
+    // The old timeline's own position five frames after s.
+    let mut old = before;
+    old.advance(5, |_| {}).unwrap();
+    let want = old.position().unwrap();
+    let w = walk_back(segs(), S + 5 + 4_410, 4_800);
+    let at = Frames::whole(S + 5);
+    assert!(!w.g.after(at) && !at.after(w.g), "4,800 render samples are 4,410 output frames here: {:?}", w.g);
+    assert_eq!(position_among(segs(), S + 5).unwrap(), want, "the lead is heard at the old timeline's position");
+    assert_eq!(plans.plan_at(S + 5), Some((1, false)), "the old plan, exact");
+    assert_eq!(position_among(segs(), S + AHEAD).unwrap().sample, 192_000, "B presents the target");
+    assert_eq!(plans.plan_at(S + AHEAD), Some((2, false)));
+    assert_ne!(position_at(&h, S + 5).unwrap(), want, "T2's history holds the new identity's lead-in there");
+}
+
+/// `sync_deadline_maps_back_to_its_position` (section 4.1): with `A` constant and no boundary in
+/// the window, the frame presented at the sender's deadline `P(R(S)) + A / Fs` lies `A` render
+/// samples after the frame presenting `R(S)`, so the heard position there is `S`, at equal and at
+/// converted rates (within one output frame). Negative control: walking back by 0.
+#[test]
+fn sync_deadline_maps_back_to_its_position() {
+    for device in [48_000u64, 44_100] {
+        let mut t = playing(0, 48_000, device, None);
+        let h = history_of(&mut t, 40_000, 512);
+        const A: u64 = 4_800;
+        for s in [10_000i64, 17_123, 30_000] {
+            // The frame presenting render sample S, and the deadline A render samples later.
+            let r = (0..40_000u64).find(|&f| position_at(&h, f).unwrap().sample >= s).unwrap();
+            let deadline = r + (A * device).div_ceil(48_000);
+            let (p, _) = heard(&h, deadline, A);
+            assert!((p.sample - s).abs() <= 2, "device {device}: S {s} heard as {}", p.sample);
+        }
+    }
 }

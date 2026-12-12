@@ -15,7 +15,7 @@
 //! ([`HeardRecord`], rule 2.12). Nothing here reads a tempo map: a record names its plan, and the
 //! host converts it (installment H2).
 
-use crate::timeline_map::{History, MapError, Position, SEGMENTS, Segment};
+use crate::timeline_map::{History, MapError, Position, SEGMENTS, Segment, Timeline};
 
 /// Compensation entries the ring keeps. Rule 2.2 said 16; the ring definition as amended
 /// 2026-12-12 (ADR 0073 rule 3.6) appends an entry whenever the bound or the unknown state moves,
@@ -391,19 +391,7 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 /// The session position at output frame `frame` in `history`, from the segment holding it (or
 /// the nearest segment's edge when none holds it).
 pub fn position_at(history: &History, frame: u64) -> Result<Position, MapError> {
-    let segment = history.segments().find(|s| s.first_output <= frame && frame < s.end_output);
-    match segment {
-        Some(s) => s.session_at(frame),
-        None => {
-            let last = history.segments().last().ok_or(MapError::MissingHistory)?;
-            if frame >= last.end_output {
-                last.session_at(last.end_output - 1)
-            } else {
-                let first = history.segments().next().ok_or(MapError::MissingHistory)?;
-                first.session_at(first.first_output)
-            }
-        }
-    }
+    position_among(history.segments(), frame)
 }
 
 /// A Start's or a running Locate's applied record (rule 2.6): its frame `B` and its position.
@@ -466,30 +454,60 @@ impl Shown {
     }
 }
 
+/// The segments presenting a re-anchor's lead `[s, B)` under the OLD plan (rule 2.10): at most two
+/// (a wrap may fall inside the lead), copied from the old timeline advanced through the lead.
+pub type Lead = [Option<Segment>; 2];
+
+/// The old timeline's segments over the `ahead` frames of a lead (ADR 0072 rule 2.10): at most two
+/// (one wrap inside the lead); more, or a timeline error, gives none (the records there are then
+/// approximate). A copy: the transport's own timeline and history are as T2 writes them.
+pub fn lead_of(mut old: Timeline, ahead: u64) -> Option<Lead> {
+    let mut lead = [None; 2];
+    let mut n = 0usize;
+    old.advance(u32::try_from(ahead).ok()?, |seg| {
+        if let Some(slot) = lead.get_mut(n) {
+            *slot = Some(seg);
+        }
+        n += 1;
+    })
+    .ok()?;
+    (n <= 2).then_some(lead)
+}
+
+/// One plan entry: from output frame `b` the plan `plan` is heard; the re-anchor was applied at
+/// `s`, and `lead` holds the old plan's segments for `[s, b)` (`None`: no lead, or one the walk
+/// cannot read; a record there is approximate).
+#[derive(Debug, Clone, Copy)]
+struct PlanEntry {
+    s: u64,
+    b: u64,
+    plan: u64,
+    lead: Option<Lead>,
+}
+
 /// The plans a heard record can name (rule 2.10): from each tempo re-anchor's applied frame `B`,
-/// the plan adopted there. An adoption with an equal map raises the newest entry's plan in place.
-/// Each entry also keeps the frame `s` the re-anchor was applied at: the frames `[s, B)` present
-/// audio rendered under the old plan, which the history (the new identity's lead-in) does not
-/// describe; a record whose heard frame lies there is approximate (rule 2.10's lead segments are
-/// not built in this installment, see the result note).
+/// the plan adopted there, with the old plan's segments for the lead `[s, B)` the history does not
+/// describe (T2's history holds the new identity's lead-in there). An adoption with an equal map
+/// raises the newest entry's plan in place.
 #[derive(Debug, Clone, Copy)]
 pub struct PlanRing {
-    /// `(s, B, plan)`, oldest first, strictly increasing by `B`.
-    entries: [(u64, u64, u64); SEGMENTS],
+    /// Oldest first, strictly increasing by `b`.
+    entries: [PlanEntry; SEGMENTS],
     len: usize,
 }
 
 impl Default for PlanRing {
     fn default() -> Self {
-        PlanRing { entries: [(0, 0, 0); SEGMENTS], len: 0 }
+        PlanRing { entries: [PlanEntry { s: 0, b: 0, plan: 0, lead: None }; SEGMENTS], len: 0 }
     }
 }
 
 impl PlanRing {
     /// The plan in force from output frame `b`, applied at `s` (`s == b`: no lead; the generation's
-    /// first frame). Entries at or after `b` are replaced; the ring keeps the newest [`SEGMENTS`].
-    pub fn re_anchor(&mut self, s: u64, b: u64, plan: u64) {
-        while self.len > 0 && self.entries.get(self.len - 1).is_some_and(|e| e.1 >= b) {
+    /// first frame), with the old plan's `lead` segments for `[s, b)`. Entries at or after `b` are
+    /// replaced; the ring keeps the newest [`SEGMENTS`].
+    pub fn re_anchor(&mut self, s: u64, b: u64, plan: u64, lead: Option<Lead>) {
+        while self.len > 0 && self.entries.get(self.len - 1).is_some_and(|e| e.b >= b) {
             self.len -= 1;
         }
         if self.len == SEGMENTS {
@@ -497,7 +515,7 @@ impl PlanRing {
             self.len -= 1;
         }
         if let Some(slot) = self.entries.get_mut(self.len) {
-            *slot = (s.min(b), b, plan);
+            *slot = PlanEntry { s: s.min(b), b, plan, lead };
             self.len += 1;
         }
     }
@@ -505,26 +523,86 @@ impl PlanRing {
     /// An adoption whose map equals the one played: the newest entry names the newer plan.
     pub fn raise(&mut self, plan: u64) {
         match self.len.checked_sub(1).and_then(|i| self.entries.get_mut(i)) {
-            Some(e) => e.2 = e.2.max(plan),
-            None => self.re_anchor(0, 0, plan),
+            Some(e) => e.plan = e.plan.max(plan),
+            None => self.re_anchor(0, 0, plan, None),
         }
     }
 
     /// The plan of the newest entry with `B ≤ g`, and whether the record is approximate: `g` before
-    /// the oldest entry (the oldest's plan) or inside a re-anchor's lead `[s, B)`.
+    /// the oldest entry (the oldest's plan), or inside a lead `[s, B)` whose old segments are not
+    /// kept.
     #[must_use]
     pub fn plan_at(&self, g: u64) -> Option<(u64, bool)> {
         let kept = self.entries.get(..self.len)?;
-        let lead = kept.iter().any(|e| e.0 <= g && g < e.1);
-        match kept.iter().rev().find(|e| e.1 <= g) {
-            Some(e) => Some((e.2, lead)),
-            None => kept.first().map(|e| (e.2, true)),
+        let unread = kept.iter().any(|e| e.s <= g && g < e.b && e.lead.is_none());
+        match kept.iter().rev().find(|e| e.b <= g) {
+            Some(e) => Some((e.plan, unread)),
+            None => kept.first().map(|e| (e.plan, true)),
         }
     }
 
     pub fn clear(&mut self) {
         self.len = 0;
     }
+
+    /// Writes the history's segments into `out` (oldest first, contiguous) with each kept lead
+    /// `[s, B)` replaced by the old plan's segments (rule 2.10): what the walk-back reads. Returns
+    /// how many were written; bounded by `out`'s length (a longer list is cut at its oldest end,
+    /// which the walk then reads as beyond the history).
+    pub fn merge(&self, history: &History, out: &mut [Option<Segment>]) -> usize {
+        let mut n = 0;
+        let leads = self.entries.get(..self.len).unwrap_or(&[]);
+        let mut push = |seg: Option<Segment>| {
+            if let Some(seg) = seg {
+                if n == out.len() {
+                    out.rotate_left(1);
+                    n -= 1;
+                }
+                if let Some(slot) = out.get_mut(n) {
+                    *slot = Some(seg);
+                    n += 1;
+                }
+            }
+        };
+        for h in history.segments() {
+            let mut cursor = h.first_output;
+            for e in leads.iter().filter(|e| e.s < e.b) {
+                let Some(lead) = e.lead else { continue };
+                if e.b <= cursor || e.s >= h.end_output {
+                    continue;
+                }
+                push(clip(h, cursor, e.s));
+                let (from, to) = (e.s.max(cursor), e.b.min(h.end_output));
+                for l in lead.iter().flatten() {
+                    push(clip(l, from.max(l.first_output), to.min(l.end_output)));
+                }
+                cursor = to;
+            }
+            push(clip(h, cursor, h.end_output));
+        }
+        n
+    }
+}
+
+/// `seg` restricted to the output frames `[from, to)` (`None` when empty or outside it).
+fn clip(seg: &Segment, from: u64, to: u64) -> Option<Segment> {
+    let (from, to) = (from.max(seg.first_output), to.min(seg.end_output));
+    if from >= to {
+        return None;
+    }
+    let session = seg.session_at(from).ok()?;
+    Some(Segment { first_output: from, end_output: to, session, ..*seg })
+}
+
+/// The session position at output frame `frame` among `segments` (oldest first), from the segment
+/// holding it, or the nearest segment's edge when none holds it.
+pub fn position_among<'a>(segments: impl Iterator<Item = &'a Segment> + Clone, frame: u64) -> Result<Position, MapError> {
+    if let Some(s) = segments.clone().find(|s| s.first_output <= frame && frame < s.end_output) {
+        return s.session_at(frame);
+    }
+    let first = segments.clone().next().ok_or(MapError::MissingHistory)?;
+    let last = segments.last().ok_or(MapError::MissingHistory)?;
+    if frame >= last.end_output { last.session_at(last.end_output - 1) } else { first.session_at(first.first_output) }
 }
 
 #[cfg(test)]

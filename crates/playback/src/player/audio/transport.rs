@@ -37,12 +37,15 @@ impl Transport {
         // A Start or a running Locate: the heard record shows its position until its frame is heard
         // (ADR 0072 rule 2.6).
         if matches!(kind, applied::AppliedKind::Start) || (matches!(kind, applied::AppliedKind::Locate) && self.playing) {
-            let at = match position {
-                Some(sample) => Ok(timeline_map::Position { sample, fraction: 0, denominator: 1 }),
-                None => self.timeline.position(),
+            // A start leading in (#725) is presented at `hold.until`, showing `hold.sample`.
+            let start = matches!(kind, applied::AppliedKind::Start);
+            let at = match (self.hold.filter(|_| start), position) {
+                (Some(hold), _) => Ok((hold.until, timeline_map::Position { sample: hold.sample, fraction: 0, denominator: 1 })),
+                (None, Some(sample)) => Ok((output_frame, timeline_map::Position { sample, fraction: 0, denominator: 1 })),
+                (None, None) => self.timeline.position().map(|p| (output_frame, p)),
             };
-            if let Ok(at) = at {
-                self.heard.boundary(output_frame, at);
+            if let Ok((frame, at)) = at {
+                self.heard.boundary(frame, at);
             }
         }
         if self.applied.is_none() {

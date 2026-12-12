@@ -374,7 +374,7 @@ impl History {
         Ok(())
     }
     /// The kept segments, oldest first (contiguous in output frames).
-    pub fn segments(&self) -> impl DoubleEndedIterator<Item = &Segment> + '_ {
+    pub fn segments(&self) -> impl DoubleEndedIterator<Item = &Segment> + Clone + '_ {
         self.segments.iter().take(self.len).flatten()
     }
     pub fn locate(&self, key: ClockKey, transport: u64, output: u64) -> Result<(Position, u64), MapError> {
