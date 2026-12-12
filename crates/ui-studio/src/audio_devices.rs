@@ -597,7 +597,7 @@ impl StudioApp {
             said.push_str(" Audio recovered from the document state; live plug-in state was unavailable after the audio fault.");
         }
         self.status.set(said);
-        self.audio_devices.notes = notes;
+        self.audio_devices.notes = notes; // pitch: kept device notes (text), not a note list
         Ok(())
     }
 
@@ -963,7 +963,7 @@ pub(crate) fn startup_notes(app: &mut StudioApp) {
     notes.extend(app.not_opened_note());
     if !notes.is_empty() {
         app.status.set(jack_calibration::notes_status(&notes, calibration.as_ref()));
-        app.audio_devices.notes = notes;
+        app.audio_devices.notes = notes; // pitch: kept device notes (text), not a note list
     }
 }
 

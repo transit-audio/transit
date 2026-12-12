@@ -202,8 +202,8 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad("midi.note_edit", "index out of range"));
     }
     let edited = transit_midi::ops::edit_notes(seq, |notes| {
-        let n = &mut notes[idx]; // pitch: edit_notes
-        n.pitch = pitch.unwrap_or(n.pitch); // pitch: edit_notes
+        let n = &mut notes[idx];
+        n.pitch = pitch.unwrap_or(n.pitch);
         n.start = start;
         n.length = length;
         n.velocity = velocity.unwrap_or(n.velocity);
@@ -261,7 +261,7 @@ fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {
         for (i, n) in notes.iter_mut().enumerate() {
             if idx.contains(&i) {
                 n.start = (n.start + dt).max(0);
-                n.pitch = (i64::from(n.pitch) + ds).clamp(0, 127) as u8; // pitch: edit_notes
+                n.pitch = (i64::from(n.pitch) + ds).clamp(0, 127) as u8;
             }
         }
     });
@@ -300,13 +300,13 @@ fn notes_move_to(e: &mut Engine, p: &Value) -> Result<Value> {
         let pitch = pitch.as_u64().filter(|n| *n < 128).ok_or_else(|| bad(cmd, "pitch must be 0..127"))? as u8;
         let start = original.start.checked_add(ticks).filter(|s| *s >= 0).ok_or_else(|| bad(cmd, "start out of range"))?;
         start.checked_add(original.length).ok_or_else(|| bad(cmd, "end out of range"))?;
-        edits.push((index, Note { pitch, start, ..*original })); // pitch: edit_notes (applied below)
+        edits.push((index, Note { pitch, start, ..*original }));
     }
     if edits.iter().any(|(i, n)| sequence.notes[*i] != *n) {
         let sequence = seq_mut(e, id, cmd)?;
         transit_midi::ops::edit_notes(sequence, |notes| {
             for (i, n) in &edits {
-                notes[*i] = *n; // pitch: edit_notes
+                notes[*i] = *n;
             }
         });
     }
@@ -336,8 +336,8 @@ fn pitch_edit(e: &mut Engine, p: &Value, command: &str, pitch: impl Fn(u8) -> u8
         selected
             .iter()
             .map(|&i| {
-                let note = &mut notes[i]; // pitch: edit_notes
-                note.pitch = pitch(note.pitch); // pitch: edit_notes
+                let note = &mut notes[i];
+                note.pitch = pitch(note.pitch);
                 *note
             })
             .collect()

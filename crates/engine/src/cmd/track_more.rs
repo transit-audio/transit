@@ -448,7 +448,7 @@ fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
                 let mut baked = 0;
                 for n in all.iter_mut().filter(|n| !(hides && n.start < 0)) {
                     n.velocity = (i64::from(n.velocity) + r.velocity).clamp(1, 127) as u8;
-                    n.pitch = (i64::from(n.pitch) + r.transpose).clamp(0, 127) as u8; // pitch: edit_notes
+                    n.pitch = (i64::from(n.pitch) + r.transpose).clamp(0, 127) as u8;
                     n.length = ((n.length as f64 * r.duration_pct / 100.0).round() as i64).max(1);
                     n.start = n.start.saturating_add(r.delay_ticks);
                     if hides {

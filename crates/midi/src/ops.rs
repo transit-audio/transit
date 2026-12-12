@@ -127,7 +127,7 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
 /// dropped, so the slice length is unchanged); notes pushed past either end pile up on 0 or 127.
 pub fn transpose(notes: &mut [Note], semitones: i32) {
     for n in notes.iter_mut() {
-        n.pitch = i32::from(n.pitch).saturating_add(semitones).clamp(0, 127) as u8; // pitch: edit_notes (callers pass notes inside it)
+        n.pitch = i32::from(n.pitch).saturating_add(semitones).clamp(0, 127) as u8;
     }
 }
 
@@ -260,16 +260,17 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 /// The one editing operation through which a stored sequence's notes change (#676): runs `edit`
 /// on the notes, then moves the polyphonic aftertouch of every note whose pitch or start changed
 /// with it, to its new key and by the same distance in time ([`follow_note_changes`]), and sorts
-/// the sequence. `edit` gets the notes as a slice, so it can
-/// change any field of any note but not add or drop one, and the notes before and after line up.
+/// the sequence. `edit` gets the notes as a slice, so it can change any field of any note but not
+/// add or drop one, and the notes before and after line up.
 ///
-/// Every command that can change a stored note's pitch goes through here (transpose, constrain,
-/// a move up or down, a note edit, a bake of the track's Transpose), so a new editor inherits the
-/// aftertouch handling instead of repeating it; `crates/engine/tests/pitch_writes.rs` catches a
-/// mutable note access that does not say it is inside this operation or keeps every pitch.
+/// It is the only way to change a stored note: `Sequence::notes` is a [`crate::Notes`], read-only
+/// apart from adding, removing and reordering, so every command that changes a note (transpose,
+/// constrain, a move, a note edit, quantize, a bake of the track's real-time properties, a step tie)
+/// and every future editor inherits the aftertouch handling. `crates/engine/tests/pitch_writes.rs`
+/// catches what the type cannot: a note list replaced whole.
 pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) -> R {
     let before = seq.notes.clone();
-    let out = edit(&mut seq.notes); // pitch: edit_notes
+    let out = edit(&mut seq.notes.0);
     follow_note_changes(&mut seq.ctrls, &before, &seq.notes);
     seq.sort();
     out

@@ -222,7 +222,7 @@ impl InstrumentEvents {
         let mut copy = InstrumentEvents::new();
         copy.queue.clone_from(&self.queue);
         copy.non_release = self.non_release;
-        copy.notes = self.notes;
+        copy.notes = self.notes; // pitch: kept playback's open-note table, not a note list
         copy.pedals = self.pedals;
         copy.holders = self.holders;
         copy.sent = self.sent;

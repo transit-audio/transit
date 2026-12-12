@@ -104,6 +104,7 @@ impl ClapPlugin {
     /// The input dialect the current activation published (ADR 0064, 4.1).
     pub(super) fn take_dialect(&mut self) {
         let d = self.shared.life_out.dialect.load(Ordering::Acquire);
+        // pitch: kept a note-port mode, not a note list
         self.notes = match d & 3 {
             MODE_CLAP => NoteMode::Clap,
             MODE_MIDI => NoteMode::Midi,

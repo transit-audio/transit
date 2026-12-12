@@ -1,31 +1,30 @@
-//! Every change to a stored note's pitch goes through `transit_midi::ops::edit_notes` (#676: "Centralize
-//! note pitch changes and associated polyphonic aftertouch handling in a shared editing operation.
-//! Future editors must inherit the same correctness."), which moves the note's poly aftertouch with it.
+//! Every change to a stored note goes through `transit_midi::ops::edit_notes` (#676: "Centralize note
+//! pitch changes and associated polyphonic aftertouch handling in a shared editing operation. Future
+//! editors must inherit the same correctness."), which moves the note's poly aftertouch with it.
 //!
-//! A source check, line-based and deliberately simple, over the non-test code of `crates/engine/src`
-//! and `crates/midi/src`. It flags each line that can change a stored note:
-//! (a) a pitch assignment: `.pitch =`, `.pitch +=`, `.pitch -=`;
-//! (b) a mutable borrow of a note list: `&mut <expr>.notes`, `.notes.iter_mut(` (and `get_mut`,
-//!     `last_mut`, `first_mut`, `as_mut_slice`, `split_at_mut`, `swap(`);
-//! (c) an assignment into or over a note list: `.notes[..] =`, `.notes =`;
-//! (d) a note built from another with a new pitch: `Note { pitch.. ..base }`.
-//! Each flagged line carries a marker on the line or the line above: `// pitch: edit_notes` (the code
-//! runs inside the closure `edit_notes` is given, or is a slice operation only called there) or
-//! `// pitch: kept <reason>` (no stored note's pitch can change there; the reason is mandatory).
-//! A new editor that writes notes directly fails here until it goes through `edit_notes` or says why
-//! no pitch changes.
+//! The compiler holds most of the rule: `Sequence::notes` is a `transit_midi::Notes`, readable as a
+//! slice, with no `DerefMut` and no mutable iterator, so the only `&mut [Note]` of a stored sequence
+//! is the one `edit_notes` lends. What the type cannot see is a note list replaced WHOLE: a new list
+//! built from edited copies and assigned over the stored one, or the stored one taken out, edited as
+//! a plain `Vec` and put back. This source check, line-based and deliberately simple, flags those two
+//! shapes in the non-test code of every crate and app:
+//! (a) an assignment over a `notes` field: `x.notes = ...`;
+//! (b) a `notes` field taken out or swapped: `std::mem::take(&mut x.notes)`, `mem::replace`, `mem::swap`.
+//! A line that rustfmt splits (`x` / `.notes` / ` = ...`) is joined to the line before it first. Each
+//! flagged line carries `// pitch: kept <reason>` on the line or the line above (the reason is
+//! mandatory): the list it writes is not a sequence's notes, or no stored note's pitch or time changes
+//! (a split moving notes out whole). A new editor that rewrites notes as a whole list fails here until
+//! it goes through `edit_notes` or says why nothing it writes changes a stored note.
 
 use std::path::{Path, PathBuf};
 
-const BORROWS: &[&str] =
-    &[".notes.iter_mut(", ".notes.get_mut(", ".notes.last_mut(", ".notes.first_mut(", ".notes.as_mut_slice(", ".notes.split_at_mut(", ".notes.swap("];
-
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         if path.is_dir() {
-            if name != "tests" {
+            if name != "tests" && name != "target" {
                 sources(&path, out);
             }
         } else if name.ends_with(".rs") && !name.contains("test") {
@@ -34,62 +33,41 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether `rest` (the text after a match) starts an assignment: `=` but not `==`, or `+=`, `-=`.
+/// Whether `rest` (the text after a match) starts an assignment: `=` but not `==`.
 fn assigns(rest: &str) -> bool {
     let r = rest.trim_start();
-    (r.starts_with('=') && !r.starts_with("==")) || r.starts_with("+=") || r.starts_with("-=")
+    r.starts_with('=') && !r.starts_with("==")
 }
 
-/// The reason a line can change a stored note, if it can.
+/// The reason a line can replace a note list whole, if it can.
 fn flagged(line: &str) -> Option<&'static str> {
     let code = line.split("//").next().unwrap_or("");
-    if code.match_indices(".pitch").any(|(at, _)| assigns(&code[at + ".pitch".len()..])) {
-        return Some("assigns a pitch");
-    }
-    if BORROWS.iter().any(|b| code.contains(b)) {
-        return Some("borrows a note list mutably");
-    }
-    for (at, _) in code.match_indices("&mut ") {
-        let expr: String = code[at + 5..].chars().take_while(|c| c.is_alphanumeric() || "_.()*".contains(*c)).collect();
-        if expr.ends_with(".notes") {
-            return Some("borrows a note list mutably");
-        }
-    }
-    for (at, _) in code.match_indices(".notes[") {
-        let rest = &code[at..];
-        if let Some(close) = rest.find(']')
-            && assigns(&rest[close + 1..])
-        {
-            return Some("assigns into a note list");
-        }
-    }
     if code.match_indices(".notes").any(|(at, _)| {
         let rest = &code[at + ".notes".len()..];
         !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') && assigns(rest)
     }) {
-        return Some("replaces a note list");
+        return Some("replaces a note list whole");
     }
-    if let Some(at) = code.find("Note {")
-        && let tail = &code[at..]
-        && tail.contains("pitch")
-        && tail.match_indices("..").any(|(i, _)| !tail[i + 2..].starts_with('='))
-    {
-        return Some("builds a note with a new pitch from another");
+    for call in ["mem::take(&mut ", "mem::replace(&mut ", "mem::swap(&mut "] {
+        for (at, _) in code.match_indices(call) {
+            let expr: String = code[at + call.len()..].chars().take_while(|c| c.is_alphanumeric() || "_.()*".contains(*c)).collect();
+            if expr.trim_end_matches(')').ends_with(".notes") {
+                return Some("takes a note list out");
+            }
+        }
     }
     None
 }
 
 fn marked(line: &str) -> bool {
-    line.find("// pitch:").is_some_and(|at| {
-        let rest = line[at + "// pitch:".len()..].trim();
-        rest.starts_with("edit_notes") || rest.strip_prefix("kept").is_some_and(|why| !why.trim().is_empty())
-    })
+    line.find("// pitch:").is_some_and(|at| line[at + "// pitch:".len()..].trim().strip_prefix("kept").is_some_and(|why| !why.trim().is_empty()))
 }
 
-/// The lines of `text` the check reads: an inline `#[cfg(test)] mod name {` block ends the file's code.
-fn code_lines(text: &str) -> Vec<(usize, &str)> {
+/// The code lines of `text`, a line that starts with `.` joined to the one before it; an inline
+/// `#[cfg(test)] mod name {` block ends the file's code. Each keeps the number of its first line.
+fn code_lines(text: &str) -> Vec<(usize, String)> {
     let lines: Vec<&str> = text.lines().collect();
-    let mut out = Vec::new();
+    let mut out: Vec<(usize, String)> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if line.trim() == "#[cfg(test)]"
             && let Some(next) = lines[i + 1..].iter().find(|l| !l.trim().starts_with("#["))
@@ -98,15 +76,21 @@ fn code_lines(text: &str) -> Vec<(usize, &str)> {
         {
             break;
         }
-        out.push((i, *line));
+        match out.last_mut() {
+            Some((_, prev)) if line.trim_start().starts_with('.') => prev.push_str(line.trim()),
+            _ => out.push((i, (*line).to_string())),
+        }
     }
     out
 }
 
 fn unmarked(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
-    for dir in ["crates/engine/src", "crates/midi/src"] {
-        sources(&root.join(dir), &mut files);
+    for group in ["crates", "apps"] {
+        let Ok(entries) = std::fs::read_dir(root.join(group)) else { continue };
+        for entry in entries {
+            sources(&entry.unwrap().path().join("src"), &mut files);
+        }
     }
     files.sort();
     let mut bad = Vec::new();
@@ -115,7 +99,7 @@ fn unmarked(root: &Path) -> Vec<String> {
         let lines = code_lines(&text);
         for (k, (i, line)) in lines.iter().enumerate() {
             let Some(why) = flagged(line) else { continue };
-            let above = k.checked_sub(1).map(|j| lines[j].1);
+            let above = k.checked_sub(1).map(|j| lines[j].1.as_str());
             if !marked(line) && !above.is_some_and(marked) {
                 bad.push(format!("{}:{}: {why}: {}", file.strip_prefix(root).unwrap().display(), i + 1, line.trim()));
             }
@@ -125,43 +109,28 @@ fn unmarked(root: &Path) -> Vec<String> {
 }
 
 #[test]
-fn every_change_to_a_stored_notes_pitch_goes_through_edit_notes() {
+fn no_code_replaces_a_stored_note_list_whole_without_saying_why() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let bad = unmarked(&root);
     assert!(
         bad.is_empty(),
-        "note writes outside `transit_midi::ops::edit_notes`: route them through it, or mark a line that changes no \
-         pitch with `// pitch: kept <reason>`:\n{}",
+        "a note list replaced whole outside `transit_midi::ops::edit_notes`: edit the notes through it, or mark a line \
+         that changes no stored note with `// pitch: kept <reason>`:\n{}",
         bad.join("\n")
     );
 }
 
-/// The rule's own cases: what it flags and what a marker clears.
+/// The rule's own cases: what it flags, what a marker clears, and a chain rustfmt splits.
 #[test]
-fn the_pitch_write_rule_flags_direct_note_writes_and_honors_its_markers() {
-    for line in [
-        "n.pitch = 61;",
-        "note.pitch += 2;",
-        "for n in seq.notes.iter_mut() {",
-        "let n = seq.notes.get_mut(i)?;",
-        "transit_midi::ops::transpose(&mut seq.notes, 2);",
-        "sequence.notes[i] = moved;",
-        "sequence.notes = rest;",
-        "edits.push(Note { pitch, ..*old });",
-    ] {
+fn the_note_list_rule_flags_whole_replacements_and_honors_its_markers() {
+    for line in ["sequence.notes = moved.into();", "let old = std::mem::take(&mut seq.notes);", "std::mem::swap(&mut a.notes, &mut b);"] {
         assert!(flagged(line).is_some(), "{line}");
-        assert!(marked(&format!("{line} // pitch: edit_notes")));
+        assert!(marked(&format!("{line} // pitch: kept a split moves notes out whole")));
     }
-    for line in [
-        "if n.pitch == 60 {",
-        "let notes = &seq.notes;",
-        "seq.notes.push(n);",
-        "Note { pitch: 60, velocity: 1, start: 0 }",
-        "x.notes == y.notes",
-        "let r = 0..=9;",
-    ] {
+    for line in ["if a.notes == b.notes {", "let notes = &seq.notes;", "seq.notes.push(n);", "let n = seq.notes.len();"] {
         assert!(flagged(line).is_none(), "{line}");
     }
-    assert!(!marked("n.pitch = 1; // pitch: kept"), "a kept marker needs its reason");
-    assert!(marked("n.pitch = 1; // pitch: kept an import builds new notes"));
+    assert!(!marked("seq.notes = v.into(); // pitch: kept"), "a kept marker needs its reason");
+    let split = code_lines("fn f() {\n    sequence\n        .notes = moved.into();\n}\n");
+    assert!(split.iter().any(|(_, l)| flagged(l).is_some()), "{split:?}");
 }

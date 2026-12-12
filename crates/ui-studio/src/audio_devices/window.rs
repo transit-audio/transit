@@ -724,7 +724,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     lay.io = Some(io);
     lay.hardware = hw_layout;
     lay.draft = draft.clone();
-    lay.notes = app.audio_devices.notes.clone();
+    lay.notes = app.audio_devices.notes.clone(); // pitch: kept device notes (text), not a note list
     // Show virtual devices filters the list only: kept at once, never a pending change or a reopen.
     if let Some(on) = virtual_toggled {
         app.ui.audio.jack_show_virtual = on;
