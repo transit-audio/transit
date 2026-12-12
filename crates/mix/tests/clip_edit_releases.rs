@@ -438,3 +438,58 @@ fn every_note_on_gets_exactly_one_note_off_through_random_edits_mid_note() {
     assert!(failures.is_empty(), "{} cases failed:\n{}", failures.len(), failures.join("\n"));
     assert!(edits_seen.iter().all(|&n| n > 0), "every edit kind ran: {edits_seen:?}");
 }
+
+// ---- judge D (ADR 0066 limit (d)): the release while cursors are in force ----
+
+/// A clip note sounding across a tempo re-anchor that left the track's cursors in force, whose clip
+/// an edit then removes: its off goes at the first frame of the next block, once, on the voice its
+/// on started (ADR 0066 limit (d), judge D: the earlier tests pinned only pedals and backlog events,
+/// and without the frame). A MIDI Track Offset of 4 800 samples makes a note change side at the
+/// re-anchor (120 to 60 BPM at R, the playhead doubling): note 61 at tick 3 700 lay after R under the
+/// old map and lies before R' under the new one, so the track takes cursors and the owed note is sent
+/// at the boundary (proof that the cursors are in force). Note 60 (ticks 3 000 to 6 000) sounds
+/// across R. One block after the re-anchor the clip is removed. For both instruments, at block sizes
+/// 1, 7, 64 and 512. Base: holds (the product already releases it; the test pins the frame). The
+/// removal retires the clip's cursor, so the strip's edit release (`release_edited_clip_notes`)
+/// sends the off. Control: that release skipped: no off at all (a hanging note).
+#[test]
+fn a_sounding_note_of_a_clip_removed_while_cursors_are_held_ends_at_the_next_blocks_first_frame() {
+    for id in INSTRUMENTS {
+        for block in [1usize, 7, 64, 512] {
+            let what = format!("{id}, block {block}");
+            let (mut old, t) = session(id, &[(0, 48_000 * 30, vec![note(60, 3_000, 3_000), note(61, 3_700, 30)])]);
+            old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+            // 60 BPM: the clip keeps its ticks, so its length in samples doubles.
+            let mut new = old.clone();
+            new.tempo = transit_time::TempoMap::new(60.0, 4, 4).unwrap();
+            new.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].length = 48_000 * 60;
+            let r = 96_000 / block as i64 * block as i64;
+            let at = 2 * r;
+            let mut rig = Rig::new(block);
+            rig.publish(&old);
+            let mut pos = 0;
+            while pos < r {
+                rig.render(pos);
+                pos += block as i64;
+            }
+            rig.publish(&new);
+            rig.mix.re_anchor(&old, r, at);
+            rig.render(at);
+            let mut gone = new.clone();
+            gone.track_mut(t).unwrap().playlist_mut().unwrap().clips.clear();
+            rig.publish(&gone);
+            let mut pos = at + block as i64;
+            while pos < at + 48_000 {
+                rig.render(pos);
+                pos += block as i64;
+            }
+            let got = rig.notes();
+            let owed: Vec<_> = got.iter().filter(|n| n.2 == 61 && n.1).map(|n| n.0).collect();
+            assert_eq!(owed, [r as u64], "{what}: the note that changed side sent once at the boundary (cursors in force)");
+            let sixty: Vec<_> = got.iter().filter(|n| n.2 == 60).map(|&(f, on, _, v)| (f, on, v)).collect();
+            assert_eq!(sixty.len(), 2, "{what}: one on and one off for note 60: {sixty:?}");
+            assert!(sixty[0].1 && !sixty[1].1 && sixty[0].2 == sixty[1].2, "{what}: on then off on the same voice: {sixty:?}");
+            assert_eq!(sixty[1].0, r as u64 + block as u64, "{what}: the off at the first frame of the block after the removal");
+        }
+    }
+}
