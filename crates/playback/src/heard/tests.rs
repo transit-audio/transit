@@ -426,3 +426,25 @@ fn sync_deadline_maps_back_to_its_position() {
         }
     }
 }
+
+/// Gap identity per strip (ADR 0073 rule 3.6): two strips resuming in one block count two, one
+/// strip in one block counts one, and the count accumulates while the interval is open and
+/// returns to 0 when exact; an entry carries it and is appended when it moves. Negative control:
+/// the per-block flag alone (`gaps = u32::from(gaps > 0)`) reports 1 for the two strips.
+#[test]
+fn two_strips_resuming_in_one_block_are_told_from_one() {
+    const N: usize = 256;
+    let mut one = Interval::new(256, N);
+    one.report_gaps(N, false, 0, 500);
+    assert_eq!(one.report_gaps(N, true, 1, 500).gaps, 1);
+    let mut two = Interval::new(256, N);
+    two.report_gaps(N, false, 0, 500);
+    let a = two.report_gaps(N, true, 2, 500);
+    assert_eq!((a.gaps, a.unknown), (2, true), "two strips in one block");
+    let b = two.report_gaps(N, true, 1, 500);
+    assert_eq!(b.gaps, 3, "a later resume inside the same interval adds");
+    let mut r = CompensationRing::default();
+    r.append(Compensation::new(0, 100, a));
+    r.append(Compensation::new(256, 100, b));
+    assert_eq!(r.entries().len(), 2, "the count moved: a new entry");
+}
