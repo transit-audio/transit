@@ -194,12 +194,17 @@ jobs:
           https://github.com/transit-audio/transit/issues/new/choose
           "@
           $bench | Set-Content -Encoding utf8 "$d/BENCH-README.txt"
+          $signing = if ($env:SIGN_WINDOWS -eq 'true') {
+            '- The program and the installer are signed. A new publisher has little reputation with SmartScreen yet: if it still warns, click "More info", then "Run anyway".'
+          } else {
+            '- The program and the installer in this build are unsigned. If SmartScreen blocks them, click "More info", then "Run anyway".'
+          }
           @"
           transit for Windows (alpha)
 
           - Audio: native WASAPI and native ASIO are included, plus the standard WASAPI host.
           - Install: run the .msi (the installer, with the Start Menu shortcut and .transit/.transitz file associations). This zip is the portable form: unzip and run transit.exe.
-          - The program and the installer are unsigned. If SmartScreen blocks them, click "More info", then "Run anyway".
+          $signing
           - Settings and logs: %APPDATA%\transit (set TRANSIT_CONFIG_DIR to change).
           - audio-bench.exe and BENCH-README.txt measure your interface; see that file.
 
@@ -395,7 +400,8 @@ jobs:
 
   publish:
     needs: [build, macos-dmg]
-    if: github.ref_type == 'tag'
+    # Only a pushed tag publishes. A manual run never does, even when it is started on a tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     # contents: the release and its files. id-token and attestations: the build provenance
     # attestation below (a short-lived signing identity for this run; no stored key).
@@ -454,7 +460,7 @@ jobs:
             cat > "$out" <<'EOF'
           macOS: the `.dmg` holds `transit.app`; open it and drag transit to Applications. The app is unsigned (ad-hoc signed only) unless these notes say notarized. If macOS blocks it, run `xattr -dr com.apple.quarantine /Applications/transit.app` (or right-click the app and choose Open). The `.tar.gz` holds the bare binary and `audio-bench`; the same command applies to the binary.
 
-          Windows: the `.msi` installs transit and `audio-bench.exe` to Program Files (per-machine, needs administrator approval), with a Start Menu shortcut and the `.transit` and `.transitz` file associations; the `.zip` is the portable form. Both are unsigned unless these notes say signed: SmartScreen will warn, so click "More info", then "Run anyway".
+          Windows: the `.msi` installs transit and `audio-bench.exe` to Program Files (per-machine, needs administrator approval), with a Start Menu shortcut and the `.transit` and `.transitz` file associations; the `.zip` is the portable form. Both are signed. A new publisher has little reputation with SmartScreen yet: if it still warns, click "More info", then "Run anyway".
 
           Each archive also carries `audio-bench` and `BENCH-README.txt`: cable an output to an input and measure your interface without building anything.
           - windows-x86_64: transit with native WASAPI and native ASIO; `audio-bench.exe` with native WASAPI, native ASIO and cpal WASAPI.
