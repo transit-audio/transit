@@ -263,12 +263,13 @@ impl Run {
         self.bridge.left() <= 0 && (self.bridge_only() || self.exhausted_at(self.k))
     }
 
-    /// It ran out at its loop end, with nothing ending it (no Stop or jump capped it, and no bridge
-    /// clock is left), having sent a tick or continuing a run that did (a continuation whose first
+    /// It ran out at its loop end (its end is still its loop end: no record trimmed it), with nothing
+    /// ending it (no Stop or jump capped it, and no bridge clock is left), having sent a tick or continuing a run that did (a continuation whose first
     /// crossing was already the loop end's, such as a tempo record read after the lap's last Clock):
     /// the clock runs on and waits for the record that takes over.
     fn waits_for_wrap(&self) -> bool {
-        (self.started || self.continuous) && self.cap.is_none() && self.end.is_finite() && !self.bridge_only() && self.bridge.left() <= 0
+        let at_loop_end = self.anchor.looped.is_some_and(|r| self.end == r.end as f64 - HALF_SAMPLE);
+        (self.started || self.continuous) && self.cap.is_none() && at_loop_end && self.bridge.left() <= 0
     }
 
     /// A continuing record (a Loop, Basis, speed or Tempo record) read while this run waits at its
@@ -280,7 +281,9 @@ impl Run {
     fn wrapped_into(&self, event: &AppliedEvent, map: &TempoMap) -> bool {
         let (Some(before), Some(after)) = (self.prog(0), Progression::new(event, map, 0)) else { return false };
         let ticks = |m: &TempoMap, s: f64| m.samples_to_ticks_f(s.floor() as Samples, before.rate());
-        self.waits_for_wrap() && ticks(map, after.origin()) + CLOCK_TICKS as f64 <= ticks(&self.map, before.position_at_frame(event.output_frame))
+        self.waits_for_wrap()
+            && self.exhausted()
+            && ticks(map, after.origin()) + CLOCK_TICKS as f64 <= ticks(&self.map, before.position_at_frame(event.output_frame))
     }
 
     /// What is left of a canceled run: the clocks of its bridge, nothing else ([`Self::into_bridge`]).
