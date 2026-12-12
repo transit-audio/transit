@@ -152,6 +152,19 @@ fn host(config: Config) -> Host {
     Host::new(Config { inline: false, hooks: Hooks::default(), ..config })
 }
 
+/// Waits (stall-bounded) until no host thread reads wedged: after a held call is released, its
+/// thread still has to leave the call, and until it has, a render started then stops by design
+/// (ADR 0018 E.4, second class) and a shutdown skips the thread (decision 6).
+fn returned(host: &Host) {
+    // timing: stall-bound the host thread leaving the released call; STALL guard
+    let deadline = std::time::Instant::now() + STALL;
+    while host.wedged() > 0 {
+        assert!(std::time::Instant::now() < deadline, "the host thread never returned from the released call");
+        host.check();
+        std::thread::yield_now();
+    }
+}
+
 fn host_thread(host: &Host) -> ThreadId {
     host.submit(|_| std::thread::current().id()).wait(STALL).unwrap()
 }
@@ -379,13 +392,7 @@ fn a_stuck_service_stops_the_render_and_a_later_render_completes() {
     assert!(err.ends_with("did not finish restarting (the plug-in host is not responding)"), "{err}");
     release.send(()).unwrap();
     drop(render);
-    // timing: stall-bound the host thread leaving the released entry; STALL guard
-    let deadline = std::time::Instant::now() + STALL;
-    while host.wedged() > 0 {
-        assert!(std::time::Instant::now() < deadline, "the host thread never returned from the released entry");
-        host.check();
-        std::thread::yield_now();
-    }
+    returned(&host);
     let again = Arc::new(Log::default());
     let mut render = start(&host, &again, &s, Range::new(0, 4096));
     assert_eq!(run(&mut render).unwrap().len(), 4096, "the host answers again: a new render completes");
@@ -415,6 +422,7 @@ fn a_creation_held_past_its_budget_stops_the_render() {
     assert_eq!(err, format!("Export stopped: {ID} on Keys did not finish loading (the plug-in host is not responding)"));
     release.send(()).unwrap();
     drop(render);
+    returned(&host);
     assert!(host.shutdown(STALL));
 }
 
@@ -464,6 +472,7 @@ fn a_render_started_while_the_main_thread_is_stuck_in_another_plug_in_stops_and_
     assert_eq!(blocks, 0, "nothing rendered");
     drop(render);
     release.send(()).unwrap();
+    returned(&host);
     assert!(host.shutdown(STALL));
     assert!(log.created.lock().unwrap().is_empty(), "the queued creation was withdrawn, never made");
 }
@@ -667,6 +676,7 @@ fn a_stopped_export_leaves_no_file() {
     assert!(err.starts_with("Export stopped: "), "{err}");
     assert!(!path.exists());
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no part file");
+    returned(&host);
     assert!(host.shutdown(STALL));
 }
 
@@ -707,6 +717,7 @@ fn export_stems_keeps_the_finished_stems_when_a_later_one_stops() {
     assert!(keys_file.exists(), "the finished stem stays: {err}");
     assert!(err.contains("did not finish restarting"), "{err}");
     assert!(err.contains("completed files: ") && err.contains("not written: ") && err.contains("Pads"), "{err}");
+    returned(&host);
     assert!(host.shutdown(STALL));
 }
 

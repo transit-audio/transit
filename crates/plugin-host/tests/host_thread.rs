@@ -279,6 +279,7 @@ fn a_state_read_from_a_wedged_thread_answers_at_once() {
     assert!(editor.open().unwrap_err().contains("not responding"));
     assert!(hold.inside() && !hold.ran_out());
     hold.release();
+    common::returned(&host);
     drop((editor, plugin));
     assert!(host.shutdown(stall::bound()));
 }
@@ -438,6 +439,7 @@ fn opening_for_stops_when_the_host_thread_wedges() {
     }
     assert_eq!(editor.opening_for(), None, "the wedged thread's open is not counted");
     release.send(()).unwrap();
+    common::returned(&host);
     drop(blocker);
     drop((editor, plugin));
     assert!(host.shutdown(stall::bound()));
