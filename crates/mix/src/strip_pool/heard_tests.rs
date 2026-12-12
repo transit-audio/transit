@@ -139,11 +139,14 @@ fn an_aux_whose_preparation_is_blocked_returns_inside_an_interval() {
 mod stall;
 
 /// A keyed insert whose `process` holds its render worker while `hold` is set (released only by
-/// the test; `stall::wait_for_release` is the last-resort hang bound, not a timing).
+/// the test; `stall::wait_for_release` is the last-resort hang bound, not a timing). It never holds
+/// on the owner's own thread: a block that renders the strip on the callback (a cell conflict, a
+/// recovery path) would otherwise hold the thread that must release it, a deadlock of the rig.
 struct HoldKey {
     hold: Arc<AtomicBool>,
     entered: Arc<AtomicBool>,
     progress: Arc<AtomicUsize>,
+    owner: std::thread::ThreadId,
 }
 
 impl Plugin for HoldKey {
@@ -160,7 +163,7 @@ impl Plugin for HoldKey {
     }
     fn process(&mut self, _: &mut [Vec<f32>], _: usize) {
         self.progress.fetch_add(1, Ordering::Release);
-        if self.hold.load(Ordering::Acquire) {
+        if self.hold.load(Ordering::Acquire) && std::thread::current().id() != self.owner {
             self.entered.store(true, Ordering::Release);
             stall::wait_for_release(&self.hold, &self.progress, std::thread::yield_now);
         }
@@ -195,7 +198,8 @@ fn a_keyed_strip_held_on_a_stalled_worker_returns_inside_an_interval() {
     ins.key = Some(KeySource { from: KeyFrom::Track(source), tap: Tap::Post });
     s.track_mut(keyed).unwrap().mixer.inserts[0] = Some(ins);
     let (hold, entered, progress) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
-    rig.fakes.push((keyed, 0, Box::new(HoldKey { hold: Arc::clone(&hold), entered: Arc::clone(&entered), progress: Arc::clone(&progress) })));
+    let owner = std::thread::current().id();
+    rig.fakes.push((keyed, 0, Box::new(HoldKey { hold: Arc::clone(&hold), entered: Arc::clone(&entered), progress: Arc::clone(&progress), owner })));
     for _ in 0..3 {
         add_dc_track(&mut s, 0.25, 48_000);
     }
@@ -205,24 +209,38 @@ fn a_keyed_strip_held_on_a_stalled_worker_returns_inside_an_interval() {
     rig.eng.seed_strip_costs(Duration::from_nanos(1));
     rig.eng.set_strip_cost(at, Duration::from_secs(3_600));
     rig.eng.hold_until_alone(&[at]);
+    // Both switches set here, under `SWITCH`: another test may have left the task graph off (the
+    // keyed plan would then render serially on this thread), and the test assumed the default.
     MixEngine::force_serial(false);
+    MixEngine::force_graph(true);
     mark_audio_thread();
     let mut pos = 0;
     settle(&mut rig, &mut pos);
     let taken = path(&rig);
     hold.store(true, Ordering::Release);
-    block(&mut rig, &mut pos);
+    // Render until a worker, not this thread, has entered the hold: a block that rendered the strip
+    // here (a cell conflict; it never holds on this thread) is followed by another, at most 16. Each
+    // block is the owner's progress, which renews the hold's hang bound.
+    let mut tries = 0;
     let mut watchdog = stall::Watchdog::new(progress.load(Ordering::Acquire));
     let start = std::time::Instant::now();
-    // timing: stall-bound; waits for the worker to enter its hold, a deadlock watchdog only.
+    // timing: stall-bound; waits for a worker to enter its hold, a deadlock watchdog only.
     while !entered.load(Ordering::Acquire) {
-        assert!(!watchdog.stalled(|| progress.load(Ordering::Acquire), || start.elapsed()), "the worker never entered its hold");
+        if !rig.eng.strip_claimed(at) {
+            assert!(tries < 16, "no worker took the keyed strip in 16 blocks (path {})", path(&rig));
+            tries += 1;
+            block(&mut rig, &mut pos);
+            progress.fetch_add(1, Ordering::Release);
+        }
+        assert!(!watchdog.stalled(|| progress.load(Ordering::Acquire), || start.elapsed()), "the claiming worker never entered the hold");
         std::thread::yield_now();
     }
     source_figure.store(600, Ordering::Relaxed);
     let mut away = Vec::new();
     for _ in 0..6 {
         away.push(block(&mut rig, &mut pos).changed);
+        // The owner's progress, which renews the held worker's hang bound (`wait_for_release`).
+        progress.fetch_add(1, Ordering::Release);
     }
     let held = rig.eng.strip_claimed(at);
     hold.store(false, Ordering::Release);
