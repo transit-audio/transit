@@ -1,0 +1,323 @@
+//! The audio thread allocates nothing while it renders a representative session, from its very
+//! first block: a hardware insert with live input, an External Instrument, lookahead compressors,
+//! a keyed compressor (key from another track), a send into a bus read by an aux with a latent
+//! insert, and a frozen track. Every block is measured, block 0 included, at several host block
+//! sizes, through a Stop and Play, a Locate, loop wraps (a block split at the loop end) and the
+//! adoption of a structural plan during playback. Compile and reclaim run unmeasured, as on the
+//! control thread.
+//!
+//! The rendering thread is marked as the audio thread, as the device callback marks its own:
+//! an unmarked thread renders a run of four or more strips on Rayon's global pool (the offline
+//! path, `run_strips`), and that pool allocates: its registry on first use, then a new block of
+//! its job queue every 63 jobs.
+//!
+//! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::Arc;
+use transit_audio_io::AudioBuffer;
+use transit_mix::{
+    Adoption, DeviceGeneration, InstanceSpec, MixEngine, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, RenderTarget, TransportEpoch,
+    mark_audio_thread, plan_sinks, unmark_audio_thread,
+};
+use transit_model::{
+    ChannelFormat, Clip, Frozen, HardwareLatency, Insert, IoMap, KeyFrom, KeySource, MidiOutChannel, MidiOutPort, MidiOutput, Route, SendSlot,
+    Session, SourceAudio, SourceId, Tap, TrackId, TrackKind,
+};
+use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
+
+const SR: u32 = 48_000;
+const AT: usize = 2400;
+const LEN: usize = 8_192;
+/// The fake device's round trip: not a multiple of any block size below.
+const D: usize = 700;
+const SEND: &str = "Out 3-4";
+const RET: &str = "In 3-4";
+/// The loop of the wrap phase: its end falls inside a block for every block size but 1.
+const LOOP: (usize, usize) = (2_000, 5_001);
+
+/// A stereo audio track playing a 0.5 impulse at `AT` on both channels.
+fn impulse_track(s: &mut Session, name: &str) -> TrackId {
+    let mut sig = vec![0.0f32; LEN];
+    sig[AT] = 0.5;
+    let src = SourceId(s.next_id + 10_000);
+    s.pool.insert(src, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: SR, channels: vec![sig.clone(), sig] })));
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+    let cid = s.new_clip_id();
+    let tr = s.track_mut(t).unwrap();
+    tr.playlist_mut().unwrap().clips.push(Clip::audio(cid, "imp", src, 0, 0, LEN as i64));
+    tr.mixer.pan = vec![-1.0, 1.0];
+    t
+}
+
+fn lookahead() -> Insert {
+    let mut c = Insert::new("compressor");
+    c.params.insert("lookahead".into(), 5.0);
+    c
+}
+
+/// The session, and its Dry track (the plan adoption edits it).
+fn representative() -> (Session, TrackId) {
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    s.edit.click = false;
+    let dry = impulse_track(&mut s, "Dry");
+    let outboard = impulse_track(&mut s, "Outboard");
+    s.track_mut(outboard).unwrap().mixer.inserts[0] = Some(Insert::hardware(SEND, RET));
+    let latent = impulse_track(&mut s, "Latent");
+    let bus = s.add_bus("Verb", ChannelFormat::Stereo);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Verb"));
+    {
+        let tr = s.track_mut(latent).unwrap();
+        tr.mixer.inserts[0] = Some(lookahead());
+        let mut keyed = Insert::new("compressor");
+        keyed.key = Some(KeySource { from: KeyFrom::Track(dry), tap: Tap::Post });
+        tr.mixer.inserts[1] = Some(keyed);
+        tr.mixer.sends[0] = Some(SendSlot { level_db: -6.0, ..SendSlot::new(Route::Bus(bus)) });
+    }
+    {
+        let tr = s.track_mut(aux).unwrap();
+        tr.mixer.input = Route::Bus(bus);
+        tr.mixer.inserts[0] = Some(lookahead());
+    }
+    let synth = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Synth"));
+    {
+        let tr = s.track_mut(synth).unwrap();
+        let mut ins = Insert::external("In 1-2");
+        ins.external.as_mut().unwrap().manual_ms = Some(500.0 * 1000.0 / SR as f32);
+        tr.instrument = Some(ins);
+        tr.midi_output = MidiOutput::External {
+            port: MidiOutPort { backend: "fake".into(), name: "SYNTH".into(), ordinal: 0, id: String::new() },
+            channel: MidiOutChannel::Channel(0),
+            offset_ms: 0.0,
+        };
+    }
+    let frozen = impulse_track(&mut s, "Frozen");
+    let render = SourceId(s.next_id + 20_000);
+    s.pool.insert(render, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: SR, channels: vec![vec![0.0; LEN]; 2] })));
+    s.track_mut(frozen).unwrap().freeze = Some(Frozen { source: render, start: 0, length: LEN as i64, hash: 0, revision: 0, latency: 300 });
+    (s, dry)
+}
+
+fn io() -> IoMap {
+    let mut io = IoMap::for_device("test", "fake duplex", 4, 4);
+    io.set_hardware_latency(HardwareLatency {
+        send: SEND.into(),
+        ret: RET.into(),
+        round_trip_frames: D as u32,
+        rate: SR,
+        measured_at: 1,
+        input_device: String::new(),
+        input_ports: Vec::new(),
+        device_rate: 0,
+        normalized_frames: None,
+    });
+    io
+}
+
+/// The engine on the fake duplex device: every output channel comes back on the same input
+/// channel `D` device frames later.
+struct Rig {
+    mix: MixEngine,
+    compiler: PlanCompiler,
+    block: usize,
+    generation: u64,
+    out: Vec<Vec<f32>>,
+    /// Where each sink channel goes on the device.
+    dest: Vec<u16>,
+    main_w: usize,
+    /// The device's output per channel, indexed by device frame (preallocated).
+    device: Vec<Vec<f32>>,
+    /// Device frames played so far.
+    t: usize,
+    /// Callbacks rendered so far, for the failure message.
+    blocks: usize,
+}
+
+impl Rig {
+    fn new(s: &Session, block: usize, frames: usize) -> Self {
+        let io = io();
+        let target =
+            RenderTarget { device: DeviceGeneration(1), sample_rate: SR, max_block: block as u32, out_channels: io.outputs, in_channels: io.inputs };
+        let mut compiler = PlanCompiler::new(target, PlanLimits::default());
+        compiler.set_io(Arc::new(io.clone()));
+        let sinks = plan_sinks(s, &io, io.outputs);
+        let main_w = transit_mix::main_channels(s);
+        let mut mix = MixEngine::realtime(target);
+        mix.input = vec![vec![0.0; block]; usize::from(io.inputs)];
+        Rig {
+            mix,
+            compiler,
+            block,
+            generation: 0,
+            out: vec![vec![0.0f32; block]; main_w + sinks.channels()],
+            dest: sinks.destinations(),
+            main_w,
+            device: vec![vec![0.0; frames + 2 * block]; usize::from(io.outputs)],
+            t: 0,
+            blocks: 0,
+        }
+    }
+
+    /// Control thread: compiles `s` as the next plan.
+    fn compile(&mut self, s: &Session) -> PlanEnvelope {
+        unmark_audio_thread();
+        self.generation += 1;
+        let block = self.block;
+        let mut maker = |spec: &InstanceSpec, _: transit_mix::SlotGen| {
+            transit_mix::create_instance(&spec.id, spec.state.as_deref(), SR as f32, block, spec.ch)
+                .map(|n| transit_mix::NewInstance { plugin: n.plugin, refused_state: false })
+        };
+        let env = self.compiler.compile(Arc::new(s.clone()), self.compiler.active(), PlanGeneration::from_raw(self.generation), &mut maker).unwrap();
+        mark_audio_thread();
+        env
+    }
+
+    /// Control thread: takes back what an adoption displaced.
+    fn reclaim(&mut self, env: PlanEnvelope) {
+        unmark_audio_thread();
+        self.compiler.reclaim(env);
+        mark_audio_thread();
+    }
+
+    /// One device callback of `self.block` frames: `before` (the transport's work on the audio
+    /// thread, such as a reset or a plan adoption), then the session from `pos`, split where
+    /// `wrap` says (`(frames before the loop end, the loop start)`). Asserts it allocated and
+    /// freed nothing, naming the callback.
+    fn callback(&mut self, phase: &str, pos: usize, wrap: Option<(usize, usize)>, before: impl FnOnce(&mut MixEngine)) {
+        let (block, t) = (self.block, self.t);
+        for (c, input) in self.mix.input.iter_mut().enumerate() {
+            for (i, x) in input.iter_mut().enumerate() {
+                *x = (t + i).checked_sub(D).map_or(0.0, |k| self.device[c][k]);
+            }
+        }
+        let (mix, out) = (&mut self.mix, &mut self.out);
+        let ((), stats) = measure(|| {
+            before(mix);
+            match wrap {
+                // Two renders in one callback, as the transport issues them at a loop end (what
+                // the device hears of the head is not this test's subject).
+                Some((head, start)) => {
+                    mix.render_active(pos as i64, head, out);
+                    mix.set_transport_epoch(TransportEpoch(1_000 + t as u64));
+                    mix.render_active(start as i64, block - head, out);
+                }
+                None => mix.render_active(pos as i64, block, out),
+            }
+        });
+        if stats != AllocStats::default() {
+            unmark_audio_thread();
+            panic!("callback {} ({phase}, block size {block}, position {pos}) allocated or freed on the audio thread: {stats:?}", self.blocks);
+        }
+        for (k, &d) in self.dest.iter().enumerate() {
+            for i in 0..block {
+                self.device[usize::from(d)][t + i] += self.out[self.main_w + k][i];
+            }
+        }
+        self.t += block;
+        self.blocks += 1;
+    }
+}
+
+fn play_representative_session(block: usize) {
+    // At least 60 callbacks and 4,096 frames per phase: more than 200 callbacks in all.
+    let per_phase = 60.max(4_096usize.div_ceil(block));
+    let frames = 5 * per_phase * block + block;
+    let (mut s, dry) = representative();
+    let mut rig = Rig::new(&s, block, frames);
+    mark_audio_thread();
+    // The first plan is adopted in the first callback, as the device's first callback does.
+    let mut env = rig.compile(&s);
+    let mut pos = 0;
+    rig.callback("first block, adopting the first plan", pos, None, |mix| assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted));
+    rig.reclaim(env);
+    pos += block;
+    for _ in 1..per_phase {
+        rig.callback("play", pos, None, |_| {});
+        pos += block;
+    }
+    assert!(rig.mix.latency >= D, "the hardware insert's round trip is counted: the session's elements are live ({})", rig.mix.latency);
+
+    // Stop and Play from where it stopped: a reset and a new transport epoch on the audio thread.
+    rig.callback("stop and play", pos, None, |mix| {
+        mix.reset();
+        mix.set_transport_epoch(TransportEpoch(2));
+    });
+    pos += block;
+    for _ in 1..per_phase {
+        rig.callback("play after stop", pos, None, |_| {});
+        pos += block;
+    }
+
+    // Locate while playing.
+    pos = 1_234;
+    rig.callback("locate", pos, None, |mix| mix.set_transport_epoch(TransportEpoch(3)));
+    pos += block;
+    for _ in 1..per_phase {
+        rig.callback("play after locate", pos, None, |_| {});
+        pos += block;
+    }
+
+    // Loop wraps: each callback that reaches the loop end continues from the loop start.
+    pos = LOOP.0;
+    let mut wraps = 0;
+    for _ in 0..per_phase {
+        if pos + block > LOOP.1 {
+            let head = LOOP.1 - pos;
+            if head == 0 {
+                rig.callback("loop wrap", LOOP.0, None, |mix| mix.set_transport_epoch(TransportEpoch(4 + wraps as u64)));
+            } else {
+                rig.callback("loop wrap", pos, Some((head, LOOP.0)), |_| {});
+            }
+            pos = LOOP.0 + block - head;
+            wraps += 1;
+        } else {
+            rig.callback("loop", pos, None, |_| {});
+            pos += block;
+        }
+    }
+    assert!(wraps > 0, "the loop phase wrapped");
+
+    // A structural edit during playback: a lookahead compressor on the dry track changes the
+    // plan's latency; the plan is adopted in a callback.
+    s.track_mut(dry).unwrap().mixer.inserts[0] = Some(lookahead());
+    let mut env = rig.compile(&s);
+    rig.callback("plan adoption", pos, None, |mix| assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted));
+    rig.reclaim(env);
+    pos += block;
+    for _ in 1..per_phase {
+        rig.callback("play after adoption", pos, None, |_| {});
+        pos += block;
+    }
+    unmark_audio_thread();
+    assert!(rig.blocks > 200, "{} callbacks", rig.blocks);
+    assert_eq!(rig.mix.status().capacity_exceeded, 0, "the plan's delay lines hold the round trip");
+}
+
+#[test]
+fn the_representative_session_allocates_nothing_at_one_frame_blocks() {
+    play_representative_session(1);
+}
+
+#[test]
+fn the_representative_session_allocates_nothing_at_32_frame_blocks() {
+    play_representative_session(32);
+}
+
+#[test]
+fn the_representative_session_allocates_nothing_at_97_frame_blocks() {
+    play_representative_session(97);
+}
+
+#[test]
+fn the_representative_session_allocates_nothing_at_512_frame_blocks() {
+    play_representative_session(512);
+}
+
+#[test]
+fn the_representative_session_allocates_nothing_at_1024_frame_blocks() {
+    play_representative_session(1_024);
+}
