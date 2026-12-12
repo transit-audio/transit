@@ -424,4 +424,5 @@ mod pattern_late;
 mod pattern_replan;
 mod recovery;
 mod slots;
+mod song_late;
 mod stopped;
