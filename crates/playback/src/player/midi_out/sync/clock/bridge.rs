@@ -1,12 +1,12 @@
 //! The clocks of a span whose run was dropped at the run limit ([`super`], ADR 0066 section 6).
 
-/// ADR 0066 section 6, the run limit: the clocks of a span whose run was dropped at the [`RUNS`]
+/// ADR 0066 section 6, the run limit: the clocks of a span whose run was dropped at the [`RUNS`](super::RUNS)
 /// limit, sent before the crossings of the run that carries them (the one whose record dropped
 /// it), so the receiver's count is kept. Their deadlines are evenly spaced from `from` (the
 /// dropped run's first unsent crossing, or the next clock of a bridge it carried) to `to` (the
 /// carrier's record boundary), each then clamped as any running crossing. They belong to the span
 /// before the carrier: no unsent start of the carrier holds them, and a transport byte waits behind
-/// them ([`PortClock::current_ended`]).
+/// them ([`PortClock::current_ended`](super::PortClock::current_ended)).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Bridge {
     pub(super) count: i64,
@@ -16,7 +16,7 @@ pub(super) struct Bridge {
     /// The local period the spacing clamps take for each clock: the dropped run's own local period
     /// at its first unsent crossing (or the period of the bridge it carried), kept between the
     /// spacing (the dropped span's mean period) and, for two or more clocks, twice the spacing; the
-    /// deadlines keep the spacing ([`Run::bridge_into`]). Spacing only: never the lateness
+    /// deadlines keep the spacing ([`Run::bridge_into`](super::Run::bridge_into)). Spacing only: never the lateness
     /// tolerance, which is the represented crossing's own period ([`Self::tolerance`]).
     pub(super) period: f64,
     /// The local periods of the first and the last crossing the bridge represents (ruled
