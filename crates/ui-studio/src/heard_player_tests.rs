@@ -106,26 +106,33 @@ fn with_nothing_latent_the_heard_position_trails_render_by_the_callback_being_pr
 }
 
 /// Without a presentation map (no frame presentation: most device-free tests) rule 2.4 takes the
-/// next output frame less the claimed delay (none: the device-free blocks carry no stamp). That
-/// frame is the history's end, which no block has presented yet: `walk_back` marks it beyond and
-/// `position_among` reads a frame at or past the end as the last presented one (`end − 1`). So
-/// with `A` = 0 the heard position is B9's render position less one sample, and approximate.
-/// Observed on the first run of this test (heard 1,023, render 1,024), then explained from
-/// `heard.rs` `walk_back` and `position_among` (H1's code, unchanged here): a device-free test
-/// that reads a heard site while playing sees the render position less one sample. Base: no heard
-/// position. Negative control: `convert` adding one sample to the record's position: heard then
-/// equals render and the assertion fails.
+/// callback's first output frame less the claimed delay (none: the device-free blocks carry no
+/// stamp), the frame the mapped form counts back from (review N1). So with `A` = 0 the heard
+/// position is the previous step's render position: B9's render position less the callback being
+/// presented, as with a map, and approximate. Before the N1 fix the fallback read the callback's
+/// end, and this test pinned the render position less one sample (heard 1,023, render 1,024); the
+/// fix moved it to one callback behind (heard 512, render 1,024: the first run after the fix).
+/// Base: no heard position. Negative control (run 2026-12-12): the fallback from the callback's
+/// end again (`next_output` in place of the callback's first frame) gives render less one sample,
+/// and the equality with the previous step's render position fails.
 #[test]
-fn without_a_presentation_map_the_heard_position_is_the_last_presented_frame() {
+fn without_a_presentation_map_the_heard_position_is_the_callback_being_presented() {
     let mut r = Rig::new(transit_engine::Engine::default());
     transit_playback::Player::present_device_free_by_frame(None);
     r.app.run("transport.play", json!({})).unwrap();
     r.steps_until(40, |app| app.is_playing() && app.engine.transport.heard.is_some());
+    let mut checked = 0;
     for _ in 0..20 {
+        let before = r.app.engine.transport.position;
         r.step();
-        assert_eq!(r.app.engine.transport.heard, Some(r.app.engine.transport.position - 1), "the last presented frame: render less one sample");
+        let (render, heard) = (r.app.engine.transport.position, r.app.engine.transport.heard);
+        if render > before && before > 0 {
+            assert_eq!(heard, Some(before), "the callback being presented: the previous step's render position ({} frames behind)", render - before);
+            checked += 1;
+        }
         assert_eq!(r.app.heard.shown.map(|h| h.approximate), Some(true), "and is approximate (rule 2.4)");
     }
+    assert!(checked > 10, "steady steps checked: {checked}");
 }
 
 /// `a_stop_and_a_natural_end_show_the_cursor_at_once`, the natural-end half (rule 2.14): Play Edit

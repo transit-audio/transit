@@ -100,8 +100,14 @@ fn cycle_on_defaults_its_region_from_the_published_playhead() {
 }
 
 /// Step entry turned on with no selection inside the clip and no grid click starts at the
-/// playhead inside the clip: the published playhead (B9), not the Player's position since.
-/// Before S2g it started at the Player's position.
+/// playhead inside the clip: the published playhead, not the Player's position since. Before S2g
+/// it started at the Player's position. Since ADR 0072 the drawn playhead is the heard position
+/// published in the same step (`Transport::playhead`), which trails B9's render position by the
+/// callback being presented; this test read the render position, which matched only while the
+/// device-free heard position was the render position less one sample (same tick), until the
+/// rule 2.4 fallback was made to agree with the mapped form (review N1: tick 61 against 82).
+/// Negative control (run 2026-12-12): Step entry reading the render position
+/// (`engine.transport.position`) starts at tick 82, not the drawn playhead's 61.
 #[test]
 fn step_entry_starts_at_the_published_playhead() {
     use transit_model::{ChannelFormat, Clip, Session, TrackKind};
@@ -111,7 +117,8 @@ fn step_entry_starts_at_the_published_playhead() {
     transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 4 * BAR, transit_midi::Sequence::default()));
     let mut app = app_with(transit_engine::Engine::new(s));
     play(&mut app);
-    let published = app.engine.transport.position;
+    let published = app.engine.transport.playhead();
+    assert!(app.engine.transport.heard.is_some(), "the heard position is published while playing");
     audio_only(&app);
     let moved = player_position(&app);
     let s = app.engine.session();
