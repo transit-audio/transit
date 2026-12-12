@@ -214,6 +214,39 @@ fn deactivating_bounce_options_are_refused_for_a_source() {
     assert_eq!(e.session().to_json().unwrap(), before);
 }
 
+/// Decision 5.5 with a selection: a plain track ahead of the source in the same Commit or Bounce in
+/// Place with a deactivating option. The whole command is refused, the plain track is not printed
+/// or deactivated, and the receiving track keeps its input and its route. The plain track alone
+/// prints, so the source is the only reason for the refusal.
+#[test]
+fn a_selection_holding_a_source_is_refused_whole_and_the_receiver_keeps_its_input() {
+    let (mut e, drums, ret, _) = engine();
+    take(&mut e, ret, drums, 2);
+    let bass = e.session_mut().add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Bass"));
+    // Bass first in the track order, so every form reaches it before Drums.
+    let at = e.session().track_index(bass).unwrap();
+    let tr = e.session_mut().tracks.remove(at);
+    e.session_mut().tracks.insert(0, tr);
+    let mut clips = Vec::new();
+    for t in [bass, drums] {
+        let cid = e.session_mut().new_clip_id();
+        let clip = transit_model::Clip::midi(cid, "beat", 0, 48_000, transit_midi::Sequence::default());
+        e.session_mut().track_mut(t).unwrap().playlist_mut().unwrap().clips.push(clip);
+        clips.push(cid.0);
+    }
+    let msg = "Deactivating Drums would silence Return, which takes its outputs: choose Mute instead";
+    for source in ["mute_deactivate", "hide"] {
+        refused(&mut e, "track.commit", json!({"tracks": [bass.0, drums.0], "source": source}), msg);
+        refused(&mut e, "track.bounce", json!({"tracks": [bass.0, drums.0], "source": source}), msg);
+        refused(&mut e, "clip.bounce", json!({"clips": clips, "source": source}), msg);
+        assert!(matches!(state(&e, ret), AudioRouteState::Connected { .. }), "{source}: the receiver keeps its input");
+        assert!(!e.session().track(bass).unwrap().inactive, "{source}: Bass untouched");
+    }
+    let r = e.execute("track.commit", &json!({"tracks": [bass.0], "source": "mute_deactivate"})).unwrap();
+    assert_eq!(r["tracks"].as_array().map(Vec::len), Some(1), "Bass alone prints");
+    assert!(e.session().track(bass).unwrap().inactive);
+}
+
 /// Decision 5.5: Bounce in Place's note for a source whose outputs are taken follows the zone notice
 /// in the reply (ADR 0052 decision 10), one note per printed source; a parked route counts for none.
 #[test]
