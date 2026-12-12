@@ -30,6 +30,11 @@ pub(crate) struct DelayLine {
     pub(crate) gap: bool,
 }
 
+/// A stored sub-block number meaning "seeded by a reset": the line was cleared and idled, so it holds
+/// no samples to be the wrong age, and its next advance (and its taps' next step) stores without
+/// reporting a change (ADR 0072 rule 2.3: a Start opens no interval).
+pub(crate) const SEED: u64 = u64::MAX;
+
 /// Samples over which an edge crossfades from its old delay to a new one.
 pub(crate) const XFADE: usize = 256;
 
@@ -92,7 +97,8 @@ impl DelayLine {
         if size == 0 || frames > size {
             return false;
         }
-        let resumed = self.sub.wrapping_add(1) != sub;
+        let seeded = self.sub == SEED;
+        let resumed = !seeded && self.sub.wrapping_add(1) != sub;
         self.gap = resumed && self.live && self.sub != 0;
         self.sub = sub;
         self.fresh = !self.live;
@@ -118,6 +124,11 @@ impl DelayLine {
         self.idx = (start + frames) % size;
         self.written = self.written.saturating_add(frames).min(size);
         resumed
+    }
+
+    /// A reset cleared and idled the line: its next advance is a seed, not a change.
+    pub(crate) fn seed(&mut self) {
+        self.sub = SEED;
     }
 
     /// Nothing reads this block delayed: the line is not written, and is zeroed before it is next.
@@ -179,6 +190,7 @@ impl EdgeTap {
     pub(crate) fn step(&mut self, d: usize, pre: bool, line: &DelayLine, frames: usize, sub: u64, changed: &mut bool) -> (usize, usize, usize) {
         let clamped = d > line.len;
         let d = d.min(line.len);
+        let seeded = self.sub == SEED;
         let (was, was_pre, resumed) = (self.eff, self.pre, !self.init || self.sub.wrapping_add(1) != sub);
         if !self.init || self.pre != pre || line.fresh || !line.live {
             *self = EdgeTap { eff: d, from: d, left: 0, pre, init: true, sub };
@@ -189,7 +201,9 @@ impl EdgeTap {
             self.eff = d;
             self.left = XFADE;
         }
-        *changed |= clamped || resumed || was_pre != pre || was != self.eff;
+        // A tap seeded by a reset (its line cleared) stores its first step without a change; a clamp
+        // still is one.
+        *changed |= clamped || (!seeded && (resumed || was_pre != pre || was != self.eff));
         let r = (self.from, self.eff, XFADE - self.left.min(XFADE));
         self.left = self.left.saturating_sub(frames);
         if self.left == 0 {

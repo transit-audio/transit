@@ -106,6 +106,11 @@ impl HeardSum {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct EngineHeard {
     sub: u64,
+    /// No sub-block has rendered with a plan since the engine was made: every element is new
+    /// and holds no samples (lines zeroed, instances fresh, nothing sent to outboard gear), so
+    /// the first sub-block's first observations are seeds (ADR 0072 rule 2.3: a stream
+    /// generation's first block opens no interval).
+    fresh: bool,
     structural: bool,
     last: Option<usize>,
     block: HeardBlock,
@@ -113,7 +118,7 @@ pub(crate) struct EngineHeard {
 
 impl Default for EngineHeard {
     fn default() -> Self {
-        EngineHeard { sub: FIRST_SUB - 1, structural: false, last: None, block: HeardBlock::default() }
+        EngineHeard { sub: FIRST_SUB - 1, fresh: true, structural: false, last: None, block: HeardBlock::default() }
     }
 }
 
@@ -139,9 +144,13 @@ impl EngineHeard {
     pub(crate) fn end_sub(&mut self, sum: HeardSum, latency: usize, compensated: bool) {
         let a_moved = self.last != Some(latency);
         self.last = Some(latency);
+        let structural = std::mem::take(&mut self.structural);
         let b = &mut self.block;
-        b.changed |= sum.changed || a_moved || std::mem::take(&mut self.structural);
-        b.gap |= sum.gap;
+        // The engine's first sub-block seeds every element it observes.
+        if !std::mem::take(&mut self.fresh) {
+            b.changed |= sum.changed || a_moved || structural;
+            b.gap |= sum.gap;
+        }
         b.s = b.s.max(sum.s);
         b.latency = latency;
         b.compensated = compensated;
@@ -175,18 +184,21 @@ mod tests {
         let mut e = EngineHeard::default();
         assert_eq!(e.next_sub(), FIRST_SUB);
         e.begin_block();
-        e.end_sub(HeardSum::default(), 0, true);
-        assert!(e.block().changed, "the first A is a change");
+        e.end_sub(HeardSum { changed: true, gap: false, s: 0 }, 0, true);
+        assert!(!e.block().changed, "the engine's first sub-block seeds (a stream's first block opens no interval)");
         e.begin_block();
-        e.end_sub(HeardSum::default(), 0, true);
+        e.end_sub(HeardSum::default(), 3, true);
+        assert!(e.block().changed, "A moved");
+        e.begin_block();
+        e.end_sub(HeardSum::default(), 3, true);
         assert!(!e.block().changed);
         e.structural();
         e.begin_block();
-        e.end_sub(HeardSum::default(), 0, true);
-        e.end_sub(HeardSum::default(), 0, true);
+        e.end_sub(HeardSum::default(), 3, true);
+        e.end_sub(HeardSum::default(), 3, true);
         assert!(e.block().changed, "the structural plan's first sub-block");
         e.begin_block();
-        e.end_sub(HeardSum::default(), 0, true);
+        e.end_sub(HeardSum::default(), 3, true);
         assert!(!e.block().changed, "only its first sub-block");
         e.begin_block();
         e.end_sub(HeardSum { changed: false, gap: false, s: 7 }, 5, true);
