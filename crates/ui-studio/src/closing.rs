@@ -157,6 +157,10 @@ pub struct State {
     /// A close asked for while a take recorded, refused while its Stop was pending: asked again
     /// once the take has stopped, so one click is enough.
     retry_after_stop: bool,
+    /// A quitting answer to the quit question given while a take's Stop had not landed: applied
+    /// once it has (`retry_close_after_stop`), so the render is not cancelled before the Quit can go
+    /// ahead. The answer and the question it answered.
+    answer_after_stop: Option<(crate::chrome::Choice, crate::Dialog)>,
 }
 
 fn yes(b: bool) -> &'static str {
@@ -181,7 +185,7 @@ impl StudioApp {
     /// ([`quit_question`]) and nothing is cancelled until a quitting answer. A close asked for while
     /// closing, or while that question is up, does nothing more.
     pub fn request_close(&mut self) {
-        if self.close.active.is_some() || matches!(self.dialog, Some(crate::Dialog::QuitRendering { .. })) {
+        if self.close.active.is_some() || self.close.answer_after_stop.is_some() || matches!(self.dialog, Some(crate::Dialog::QuitRendering { .. })) {
             return;
         }
         let now = self.close_now();
@@ -220,6 +224,15 @@ impl StudioApp {
         if self.close.retry_after_stop && !self.record_engaged_flag() && !self.closing() {
             self.close.retry_after_stop = false;
             self.request_close();
+        }
+        if self.close.answer_after_stop.is_some()
+            && !self.record_engaged_flag()
+            && !self.closing()
+            && let Some((choice, question)) = self.close.answer_after_stop.take()
+        {
+            log::info!("close: the take stopped; applying the quit answer");
+            self.dialog = Some(question);
+            self.answer_quit_question(choice);
         }
     }
 
@@ -612,8 +625,8 @@ pub fn quit_question(app: &mut StudioApp, ctx: &egui::Context) {
 
 impl StudioApp {
     /// The quit question's answer. Cancel puts the covered dialog back and cancels nothing. A
-    /// quitting answer cancels the render if it still runs (a stepped render refuses every command,
-    /// the Save included) and saves when asked: a Save that
+    /// quitting answer waits for a take's Stop to land, then cancels the render if it still runs (a
+    /// stepped render refuses every command, the Save included) and saves when asked: a Save that
     /// fails leaves transit open with the render gone, and its status line says so. Quit on a
     /// session with no recorded changes runs the full check once the render is gone; changes only
     /// it finds ask to save, saying the render was cancelled.
@@ -623,6 +636,14 @@ impl StudioApp {
         if choice == Choice::Cancel {
             self.note_close_answered(if phase == QuitPhase::Cancelled { "Stay Open" } else { "Cancel" });
             self.dialog = back.map(|b| *b);
+            return;
+        }
+        // Quit cannot go ahead while a take's Stop has not landed (`app.quit` is refused then): the
+        // render is left running and the answer applied once it has.
+        if self.record_engaged_flag() {
+            log::info!("close: the quit answer waits for the take to stop");
+            self.status.set("Waiting for the take to stop");
+            self.close.answer_after_stop = Some((choice, crate::Dialog::QuitRendering { dirty, back, noun, phase }));
             return;
         }
         self.note_close_answered(match (choice, dirty) {
