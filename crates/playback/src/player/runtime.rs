@@ -508,6 +508,9 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn take_plugin_outputs_changed(&mut self) -> bool {
         self.handles.take_outputs_changed()
     }
+    pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
+        self.handles.could_not_start(track, slot)
+    }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         self.handles.open_editor(track, slot)
     }

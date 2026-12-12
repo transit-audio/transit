@@ -170,6 +170,11 @@ impl Player {
     pub fn take_plugin_outputs_changed(&self) -> bool {
         self.owner().is_ok_and(|mut owner| owner.take_plugin_outputs_changed())
     }
+    /// Whether this slot's live plug-in refused to activate when it was made: silent, and the slot
+    /// reads "Could not start".
+    pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
+        self.owner().is_ok_and(|owner| owner.could_not_start(track, slot))
+    }
     pub fn open_editor(&self, track: TrackId, slot: usize) -> Result<(), String> {
         self.owner().map_err(|e| e.to_string())?.open_editor(track, slot)?;
         self.shared.editors_open.store(true, Ordering::Relaxed);

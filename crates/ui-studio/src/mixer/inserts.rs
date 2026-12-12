@@ -92,6 +92,11 @@ fn insert_slot(
     if hang.is_some() {
         status = crate::devices::UNRESPONSIVE.to_string();
     }
+    // A live plug-in that refused to activate when it was made (ADR 0018 E.4): silent, and said.
+    let refused = load.is_none() && hang.is_none() && app.player.as_ref().is_some_and(|pl| pl.could_not_start(id, slot));
+    if refused {
+        status = crate::devices::COULD_NOT_START.to_string();
+    }
     // A plug-in that does not answer reads by its glyph (the circle-alert in the power glyph's
     // place, Strip details 13) and its tooltip; a load in progress still says so after the name.
     let shown = if status.is_empty() || hang.is_some() { name.clone() } else { format!("{name} ({status})") };
@@ -136,7 +141,11 @@ fn insert_slot(
         resp.clone().on_hover_text(tip);
     }
     let state = if ins.bypass { " (bypassed)" } else { "" };
-    let why = hang.map_or(String::new(), |h| format!(" {}", app.hang_tip(h, &name)));
+    let why = match hang {
+        Some(h) => format!(" {}", app.hang_tip(h, &name)),
+        None if refused => format!(" {}", crate::devices::could_not_start_tip(&name)),
+        None => String::new(),
+    };
     let resp = resp.on_hover_text(format!("{name}{state}. Click for its window, right-click for more.{why}"));
     let bypass = ins.bypass;
     let editor_open = app.ui.plugin_windows.contains(&(id, slot));
