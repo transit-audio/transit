@@ -440,8 +440,11 @@ a little darker, Return to Zero (Home) goes to its start, Play from there plays 
 audio or MIDI file export starts there. The zone lasts as long as a clip is in it: delete the clip
 or move it to bar 1 or later and the session starts at bar 1 again (undo brings it back). You can
 also record from the cursor in the zone, with a pre-roll that reaches into it, or with a cycle range
-that starts in it. Only MIDI clips sit before bar 1: an audio take that starts in the zone starts
-its clip at bar 1, the audio before bar 1 stays in the take file, and the status line says so.
+that starts in it. An audio take that starts in the zone still starts its clip at bar 1: the audio
+before bar 1 stays in the take file, and the status line says so. Drag that clip's start edge back
+to reveal it: an audio clip's start drags back as far as the start of its file, into the zone too,
+and the zone grows to it. Moving, pasting or copying an audio clip stops at the zone's start, as it
+does for MIDI clips; it never makes the zone longer.
 
 Because the clip now covers the whole count-in, a take recorded right after an earlier clip on the
 same track overlaps it more often, and so merges into it (or starts a take stack) where it used to
@@ -457,6 +460,9 @@ recovery message says the same about the interrupted take.
 
 A session with clips before bar 1 lists the `pre_count` need: transit builds from before this
 feature warn when they open it, and moving its zone clips in one of those builds puts them on bar 1.
+A session with an audio clip before bar 1 also lists the `audio_pre_count` need: builds that know
+the zone only for MIDI warn when they open it, and moving that clip in one of them puts it on bar 1
+with its audio starting later than it should.
 
 ## Punching in while playing
 
