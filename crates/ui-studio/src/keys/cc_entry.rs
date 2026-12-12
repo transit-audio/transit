@@ -52,7 +52,8 @@ pub fn parse(text: &str, kind: CtrlKind, range: Option<f32>) -> Result<i32, Stri
     let t = text.trim().replace('\u{2212}', "-");
     let (lo, hi) = (*kind.values().start(), *kind.values().end());
     let bend = kind == CtrlKind::PitchBend;
-    let number = |s: &str| s.trim().trim_start_matches('+').parse::<f64>().ok().filter(|v| v.is_finite());
+    // A decimal comma reads as a decimal point (`1,5 st`).
+    let number = |s: &str| s.trim().trim_start_matches('+').replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite());
     if let Some(p) = t.strip_suffix('%') {
         if !bend {
             return Err(format!("type a whole value, {lo}..{hi}"));
@@ -219,6 +220,8 @@ mod tests {
         assert!(parse("8192", bend, None).unwrap_err().contains("-8192..8191"));
         assert_eq!(parse("1 st", bend, Some(12.0)), Ok(683), "8192 / 12 = 682.67: the nearest is 683");
         assert_eq!(parse("1.5st", bend, Some(2.0)), Ok(6144));
+        assert_eq!(parse("1,5 st", bend, Some(2.0)), Ok(6144), "a decimal comma");
+        assert_eq!(parse("-12,5%", bend, None), Ok(-1024));
         assert_eq!(parse("-2 st", bend, Some(2.0)), Ok(-8192));
         assert_eq!(parse("+2 ST", bend, Some(2.0)), Ok(8191), "the top of the range is 8191");
         assert_eq!(parse("0.01 st", bend, Some(24.0)), Ok(3), "8192 * 0.01 / 24 = 3.41");
