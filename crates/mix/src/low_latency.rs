@@ -4,9 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use transit_model::{EdgeKind, RouteNode};
 
 /// `tracks`: the adopted plan's session's tracks (the strips' `track` indices point into them).
-pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, tracks: &[Track], status: &mut PlanStatus) {
+/// The same loop gathers each strip's observation for the heard position into `heard` (ADR 0072
+/// rule 2.2: one OR and one addition per strip).
+pub(crate) fn observe_raw<'a>(
+    strips: impl Iterator<Item = &'a mut Strip>,
+    tracks: &[Track],
+    status: &mut PlanStatus,
+    heard: &mut crate::heard::HeardSum,
+) {
     use std::sync::atomic::Ordering;
     for st in strips {
+        heard.add(st.heard.take());
         guarded(st, |st| {
             // A hosted MIDI effect stage's instance too: a restart that changes its latency asks for
             // a plan that requests the new figure (ADR 0064, 10.1).

@@ -13,6 +13,8 @@ pub(crate) struct MixOut<'a> {
     /// The plan's resolved mixer lanes and their group indexes (ADR 0058), from the same plan as the
     /// session the strip renders with.
     pub(crate) gains: &'a crate::compile::GainIndexes,
+    /// The sub-block's number, for the lines' and taps' observation (ADR 0072 definition 4).
+    pub(crate) sub: u64,
 }
 
 pub(crate) struct PdcWalk<'a> {
@@ -81,9 +83,10 @@ pub(crate) fn pdc_visit(t: &Track, st: &mut Strip, at: usize, live: bool, walk: 
 /// Each edge (the output, each send) is delayed by the latency of its summing point minus the
 /// strip's own ([`pdc_visit`]), read from the strip's delay lines. An edge into a bus already read
 /// this block is a routing loop's feedback and is dropped. Returns the longest delay a plan-mode
-/// line had to clamp (0: none).
+/// line had to clamp (0: none). The lines and taps observe themselves (ADR 0072 definition 4 (a),
+/// (b)) into the strip's `heard`, with the longest delay each line's taps hold.
 pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usize, out: MixOut<'_>) -> usize {
-    let MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains } = out;
+    let MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains, sub } = out;
     // Hardware inserts: what the strip sent goes into its send path's sink, where the device plays it.
     for h in &strip.hw {
         h.flush(sinks, frames);
@@ -101,7 +104,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
             }
         }
     }
-    let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, ramps, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, .. } = strip;
+    let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, ramps, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, heard, .. } = strip;
     let touch = *touch;
     // The hand ramps of the sends and the output matrix (ADR 0058, decision 7).
     let ramps = &mut **ramps;
@@ -141,13 +144,16 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         post = post.max(d);
     }
     let clamped = tap.fit(post).max(tap_pre.fit(pre_max));
+    // What the lines and taps observe this sub-block: a change, and the longest delay any tap of
+    // the post-fader and of the pre-fader line holds.
+    let (mut seen, mut holds_post, mut holds_pre) = (false, 0usize, 0usize);
     if post.max(held_post) > 0 {
-        tap.write(buf, frames);
+        seen |= tap.write(buf, frames, sub);
     } else {
         tap.idle();
     }
     if pre_max.max(held_pre) > 0 {
-        tap_pre.write(pre, frames);
+        seen |= tap_pre.write(pre, frames, sub);
     } else {
         tap_pre.idle();
     }
@@ -156,7 +162,9 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         let line: &DelayLine = if pre_fader { tap_pre } else { tap };
         let mut spare = EdgeTap::default();
         let e = edges.get_mut(k).unwrap_or(&mut spare);
-        let (from, to, done) = e.step(d, pre_fader, line, frames);
+        let (from, to, done) = e.step(d, pre_fader, line, frames, sub, &mut seen);
+        let held = if pre_fader { &mut holds_pre } else { &mut holds_post };
+        *held = (*held).max(e.holds());
         (from != 0 || to != 0).then_some((from, to, done))
     };
     let src_fmt = strip_format(t, buf.len());
@@ -253,11 +261,14 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
             state.level.rendered(snapshot, frames, last, t_end, exact, level_touch);
         }
     }
-    let Some(d) = delay_of(busses, sinks, 0, &t.mixer.output) else {
+    let out_read = delay_of(busses, sinks, 0, &t.mixer.output).map(|d| plan(0, d, false));
+    heard.changed |= seen;
+    heard.lines = holds_post.saturating_add(holds_pre);
+    let Some(out_read) = out_read else {
         crate::summing::forget(&mut ramps.out);
         return clamped;
     };
-    let src: &[Vec<f32>] = match plan(0, d, false) {
+    let src: &[Vec<f32>] = match out_read {
         None => buf,
         Some((from, to, done)) => {
             tap.read_x(from, to, done, outbuf, frames);

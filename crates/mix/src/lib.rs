@@ -109,6 +109,7 @@ mod graph;
 mod grid_end_tests;
 mod hand;
 mod hardware;
+mod heard;
 mod input_meter;
 #[cfg(test)]
 mod input_meter_tests;
@@ -227,6 +228,7 @@ pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
 pub use graph::TailWhy;
 pub use hardware::{HardwareReport, HardwareState, hardware_report};
+pub use heard::HeardBlock;
 pub use instance::{
     InstanceSpec, NewInstance, create_instance, create_instance_for, create_instance_with, creating_instance, creation_line, hosted_instance_keys,
     instance_specs, realtime_instance_specs,
@@ -587,6 +589,9 @@ struct PluginSlot {
     parameter_pass: bool,
     /// The slot's identity across plans.
     generation: SlotGen,
+    /// The figure the strip's latency sum last counted for this slot (ADR 0072 definition 4 (c)),
+    /// apart from `raw_latency`.
+    counted: heard::Term,
     /// Plan mode: channel-format code of the strip it was prepared for.
     layout: u16,
     /// Plan mode, instruments: the event queue and the open notes and pedals (F10), prepared by
@@ -629,6 +634,7 @@ impl PluginSlot {
             woken: false,
             parameter_pass: false,
             generation: SlotGen::VACANT,
+            counted: heard::Term::default(),
             layout: 0,
             events: None,
             note_delay,
@@ -709,6 +715,14 @@ struct Strip {
     pdc_pos: usize,
     /// Each edge's read of the delay lines: 0 the output, 1 + i send i.
     edges: [EdgeTap; SEND_SLOTS + 1],
+    /// What the strip's lines, taps and latency terms observed (ADR 0072 definition 4), gathered
+    /// on the audio thread after each sub-block.
+    heard: heard::StripHeard,
+    /// The last counted figures of the strip's own latency terms: a frozen track's chain and the
+    /// MIDI effect chain's provisioned latency (the slots, hardware inserts and the External
+    /// Instrument keep their own).
+    frozen_term: heard::Term,
+    midi_term: heard::Term,
     /// Compiled sink indices for output and send edges.
     sink_routes: Vec<Option<usize>>,
     /// Plan mode: the device input channel each strip channel monitors for a named input route
@@ -829,6 +843,9 @@ impl Strip {
             pdc_out: 0,
             pdc_pos: 0,
             edges: [EdgeTap::default(); SEND_SLOTS + 1],
+            heard: heard::StripHeard::default(),
+            frozen_term: heard::Term::default(),
+            midi_term: heard::Term::default(),
             sink_routes: Vec::new(),
             input_route: None,
             failures: PluginFailures::default(),
@@ -915,6 +932,9 @@ pub struct MixEngine {
     /// The next block's strip deadline from the callback's entry ([`MixEngine::set_block_deadline`]);
     /// taken by the next `render_active`.
     block_deadline: Option<std::time::Instant>,
+    /// The heard position's observation (ADR 0072): the sub-block counter and the host block's
+    /// report ([`MixEngine::heard_block`]).
+    heard: heard::EngineHeard,
     /// Test seam (issue #210): the next serial block's muted strips ([`MixEngine::mute_next_block`]).
     #[cfg(feature = "testing")]
     mutes: sched_seam::Mutes,
@@ -968,6 +988,7 @@ impl MixEngine {
             pool: None,
             strip_deadline: None,
             block_deadline: None,
+            heard: heard::EngineHeard::default(),
             #[cfg(feature = "testing")]
             mutes: sched_seam::Mutes::default(),
         }

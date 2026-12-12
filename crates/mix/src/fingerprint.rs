@@ -90,7 +90,8 @@ impl StripPrint {
 /// line, `read_x` reads nothing from one, and `take_history` hands a line that was not live on
 /// as not live (the gate's poison control of an idle line witnesses it).
 pub(crate) fn line_record(l: &DelayLine, w: &mut Writer<'_>) {
-    let DelayLine { bufs, idx, len, placeholder, live, written, fresh } = l;
+    // `sub` is the heard position's observation (ADR 0072): it changes no audio.
+    let DelayLine { bufs, idx, len, placeholder, live, written, fresh, sub: _ } = l;
     w.bool(*live);
     w.bool(*fresh);
     w.bool(*placeholder);
@@ -112,7 +113,8 @@ pub(crate) fn line_summary(l: &DelayLine) -> String {
 
 /// An edge's read of a delay line (the delay it plays, its crossfade).
 pub(crate) fn edge_record(e: &EdgeTap, w: &mut Writer<'_>) {
-    let EdgeTap { eff, from, left, pre, init } = e;
+    // `sub` is the heard position's observation (ADR 0072): it changes no audio.
+    let EdgeTap { eff, from, left, pre, init, sub: _ } = e;
     w.usize(*eff);
     w.usize(*from);
     w.usize(*left);
@@ -226,6 +228,8 @@ fn slot_state(s: &PluginSlot, w: &mut Writer<'_>) {
         suspendable: _,
         generation: _,
         layout: _,
+        // The heard position's observation (ADR 0072): it changes no audio.
+        counted: _,
         // The plugins part.
         plugin: _,
         applied,
@@ -324,6 +328,10 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         gr: _,
         meter: _,
         failures: _,
+        // The heard position's observation (ADR 0072): it changes no audio.
+        heard: _,
+        frozen_term: _,
+        midi_term: _,
         clip_fx,
         clipbuf: _,
         latency,

@@ -42,6 +42,8 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) no_suspend: bool,
     /// The block's first render frame (plan mode: instrument events are due against it).
     pub(crate) frame: u64,
+    /// The sub-block's number, for the delay elements' observation (ADR 0072 definition 4).
+    pub(crate) sub: u64,
     /// [`MixEngine::input_aligned`]: the block's live input was aligned with the #709 converter
     /// term in force, so hardware inserts and External Instruments report their term figures.
     pub(crate) aligned: bool,
@@ -361,6 +363,10 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     // A frozen track reports the latency of the chain its render replaces.
     // The MIDI effect chain's latency is not in it: the note readers' view is after the chain, so
     // their alignment never counts it; the strip's compensation does, below (ADR 0057, decision 7).
+    // Each latency term observes the figure this sum counts for it (ADR 0072 definition 4 (c)),
+    // and each key line its read; the strip's sums start again here.
+    strip.heard.terms = 0;
+    strip.heard.key_lines = 0;
     let mut latency = head_latency(t, strip, !live.input.is_empty(), live.aligned);
     // Every taken output arrives at the instrument slot's latency (ADR 0068 decision 2.5).
     strip.head = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
@@ -372,7 +378,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     let note_source = strip.instrument.as_ref().map(|x| x.generation);
     let mut notes_lost = 0u64;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
-        if let Some(round_trip) = hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames) {
+        if let Some(round_trip) = hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, Some(&mut strip.heard)) {
             latency = latency.saturating_add(round_trip);
             continue;
         }
@@ -391,6 +397,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             if let Some(delay) = &mut slot.note_delay {
                 delay.skip(&mut *slot.plugin);
             }
+            slot.counted.see(0, &mut strip.heard);
             continue;
         }
         if let Some(delay) = &mut slot.note_delay {
@@ -404,7 +411,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             && let Some(k) = strip.key_in.iter_mut().find(|k| usize::from(k.slot) == i)
         {
             k.ran = true;
-            k.line.apply(k.want, &mut strip.buf, &mut k.scratch, frames);
+            k.line.apply(k.want, &mut strip.buf, &mut k.scratch, frames, live.sub, &mut strip.heard);
             latency = latency.saturating_add(k.want.min(k.line.cap()));
         }
         if let Some(delay) = &mut slot.note_delay {
@@ -414,9 +421,10 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         strip.failures.note_errors(slot, i);
         if ran && contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
+            slot.counted.see(0, &mut strip.heard);
             continue;
         }
-        latency = latency.saturating_add(slot.plugin.latency());
+        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
         let slot_gr = slot.plugin.gain_reduction_db();
         if gr == 0.0 {
             gr = slot_gr;
@@ -532,7 +540,7 @@ pub(crate) fn process_master(
     }
     strip.hw.iter_mut().for_each(hardware::HwSlot::rest);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
-        if hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames).is_some() {
+        if hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, None).is_some() {
             continue;
         }
         if let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i))
@@ -689,19 +697,30 @@ fn silence(buf: &mut [Vec<f32>], frames: usize) {
 /// Record insert latency without processing audio, so this block can compensate for it.
 /// The latency at the head of a strip, before its inserts: a frozen track's chain, a latent
 /// instrument's, and an External Instrument's when it plays (`duplex`: live input is open; `aligned`:
-/// with the #709 term in force).
-pub(crate) fn head_latency(t: &Track, strip: &Strip, duplex: bool, aligned: bool) -> usize {
-    frozen_latency(t)
-        .saturating_add(strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency()))
-        .saturating_add(strip.ext.as_ref().map_or(0, |x| x.latency(duplex, aligned)))
+/// with the #709 term in force). Each term observes its figure (ADR 0072 definition 4 (c)).
+pub(crate) fn head_latency(t: &Track, strip: &mut Strip, duplex: bool, aligned: bool) -> usize {
+    let Strip { instrument, ext, frozen_term, heard, .. } = strip;
+    let frozen = frozen_term.see(frozen_latency(t), heard);
+    let instrument = instrument.as_mut().map_or(0, |i| {
+        let fig = if i.failed { 0 } else { i.plugin.latency() };
+        i.counted.see(fig, heard)
+    });
+    let ext = ext.as_mut().map_or(0, |x| {
+        let fig = x.latency(duplex, aligned);
+        x.counted.see(fig, heard)
+    });
+    frozen.saturating_add(instrument).saturating_add(ext)
 }
 
 /// The latency the adopted plan provisions for the track's MIDI effect chain, `L_midi` (ADR 0057,
 /// decision 7): the chain delays what reaches the instrument by it, so the strip's compensation and
 /// key alignment count it ahead of the instrument's own; the note readers' alignment never does.
-/// Nothing while the instrument does not run (no chain runs then), as for its own latency.
-pub(crate) fn midi_latency(strip: &Strip) -> usize {
-    strip.instrument.as_ref().filter(|i| !i.failed && i.events.is_some()).map_or(0, |_| crate::midi_fx::latency::sum(&strip.midi_provision))
+/// Nothing while the instrument does not run (no chain runs then), as for its own latency. The
+/// chain's term observes its figure (ADR 0072 definition 4 (c)).
+pub(crate) fn midi_latency(strip: &mut Strip) -> usize {
+    let fig =
+        strip.instrument.as_ref().filter(|i| !i.failed && i.events.is_some()).map_or(0, |_| crate::midi_fx::latency::sum(&strip.midi_provision));
+    strip.midi_term.see(fig, &mut strip.heard)
 }
 
 /// The latency in samples a frozen track reports (0 for any other).
@@ -710,16 +729,19 @@ pub(crate) fn frozen_latency(t: &Track) -> usize {
 }
 
 pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, duplex: bool, aligned: bool) {
-    let mut latency = frozen_latency(t);
+    // Each term observes the figure counted here (ADR 0072 definition 4 (c)).
+    strip.heard.terms = 0;
+    let mut latency = strip.frozen_term.see(frozen_latency(t), &mut strip.heard);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         // As `process_strip`: a hardware insert that runs (live input, resolved paths) adds its round trip.
-        if let Some(l) = hardware::slot_latency(ins, &strip.hw, i, duplex, aligned) {
+        if let Some(l) = hardware::slot_latency(ins, &mut strip.hw, i, duplex, aligned, &mut strip.heard) {
             latency = latency.saturating_add(l);
             continue;
         }
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         // As `process_strip`: a failed insert is skipped, so its latency no longer counts.
         if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            slot.counted.see(0, &mut strip.heard);
             continue;
         }
         // Block-start values only: processing sends the breakpoints inside the block.
@@ -730,7 +752,7 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, du
         {
             latency = latency.saturating_add(k.want.min(k.line.cap()));
         }
-        latency = latency.saturating_add(slot.plugin.latency());
+        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
     }
     strip.latency = latency.min(MAX_LATENCY);
 }
