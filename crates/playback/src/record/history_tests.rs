@@ -118,6 +118,7 @@ fn concurrent_reads_never_return_a_torn_or_overwritten_frame() {
         frames += span.to - span.from;
     }
     writer.join().unwrap();
+    println!("input history stress: {reads} reads checked {frames} frames");
     assert!(frames > 0, "the reads returned frames: {reads} reads");
 }
 
@@ -177,6 +178,53 @@ fn the_committed_read_is_none_until_a_frame_of_the_current_run_is_committed() {
     assert_eq!(h.committed(), None, "an end after a cut");
 }
 
+/// A block larger than the whole ring keeps its last ring's worth of frames, each where it
+/// belongs; a partial trailing frame is not kept; a block that goes backward changes nothing.
+#[test]
+fn an_oversized_block_a_partial_frame_and_a_backward_block() {
+    let h = InputHistory::with_frames(48_000, 3, 100);
+    assert_eq!(h.write(0, &block(0, 250, 3)), 300, "the last 100 frames of 250");
+    let mut out = Vec::new();
+    let span = h.read(h.generation(), 0, &mut out).unwrap();
+    assert_eq!(span, Span { from: 150, to: 250 });
+    assert_frames(span, &out, 3);
+    // Ten frames and two samples of an eleventh: whole frames only.
+    let mut partial = block(250, 11, 3);
+    partial.truncate(32);
+    assert_eq!(h.write(250, &partial), 30);
+    assert_eq!(h.committed().map(|c| c.end), Some(260));
+    // Backward, wholly behind what is held: nothing.
+    assert_eq!(h.write(200, &block(200, 40, 3)), 0);
+    let span = h.read(h.generation(), 0, &mut out).unwrap();
+    assert_eq!(span, Span { from: 160, to: 260 });
+    assert_frames(span, &out, 3);
+}
+
+/// The size is capped at the capture FIFO's limit: unchanged at ordinary widths, under four
+/// seconds for a very wide fast input (2.73 s at 64 channels and 192 kHz), never an allocation the
+/// open could abort on.
+#[test]
+fn the_history_is_capped_at_the_capture_fifos_limit() {
+    assert_eq!(frames_for(48_000, 2), 192_000, "four seconds");
+    assert_eq!(frames_for(48_000, 12), 192_000, "four seconds at 12 channels");
+    assert_eq!(frames_for(192_000, 64), MAX_SAMPLES / 64);
+    assert_eq!(frames_for(192_000, 64), 524_288);
+    assert_eq!(format!("{:.2}", 524_288.0 / 192_000.0), "2.73");
+    assert!(frames_for(192_000, 64) * 64 <= MAX_SAMPLES);
+    assert_eq!(frames_for(48_000, 0), 0);
+}
+
+/// Storage that cannot be had is an error, not an abort, and the input then has a history that
+/// holds nothing: writes keep nothing and reads find nothing.
+#[test]
+fn storage_that_cannot_be_had_leaves_an_empty_history_not_an_abort() {
+    assert!(InputHistory::try_with_frames(48_000, 64, usize::MAX / 256).is_err(), "too large to allocate");
+    let h = InputHistory::with_frames(48_000, 64, usize::MAX / 256);
+    assert_eq!((h.capacity(), h.storage_bytes()), (0, 0));
+    assert_eq!(h.write(0, &block(0, 64, 64)), 0);
+    assert_eq!(h.committed(), None);
+}
+
 #[test]
 fn the_handoff_takes_every_frame_once_in_order_and_says_where_a_gap_is() {
     let mut taken = Vec::new();
@@ -210,29 +258,4 @@ fn its_storage_is_four_seconds_of_every_channel_and_writing_allocates_nothing() 
         assert!(read.is_zero(), "{read:?}");
         assert_frames(span, &out, ch);
     }
-}
-
-/// The size is capped at the capture FIFO's limit: unchanged at ordinary widths, under four
-/// seconds for a very wide fast input (2.73 s at 64 channels and 192 kHz), never an allocation the
-/// open could abort on.
-#[test]
-fn the_history_is_capped_at_the_capture_fifos_limit() {
-    assert_eq!(frames_for(48_000, 2), 192_000, "four seconds");
-    assert_eq!(frames_for(48_000, 12), 192_000, "four seconds at 12 channels");
-    assert_eq!(frames_for(192_000, 64), MAX_SAMPLES / 64);
-    assert_eq!(frames_for(192_000, 64), 524_288);
-    assert_eq!(format!("{:.2}", 524_288.0 / 192_000.0), "2.73");
-    assert!(frames_for(192_000, 64) * 64 <= MAX_SAMPLES);
-    assert_eq!(frames_for(48_000, 0), 0);
-}
-
-/// Storage that cannot be had is an error, not an abort, and the input then has a history that
-/// holds nothing: writes keep nothing and reads find nothing.
-#[test]
-fn storage_that_cannot_be_had_leaves_an_empty_history_not_an_abort() {
-    assert!(InputHistory::try_with_frames(48_000, 64, usize::MAX / 256).is_err(), "too large to allocate");
-    let h = InputHistory::with_frames(48_000, 64, usize::MAX / 256);
-    assert_eq!((h.capacity(), h.storage_bytes()), (0, 0));
-    assert_eq!(h.write(0, &block(0, 64, 64)), 0);
-    assert_eq!(h.committed(), None);
 }
