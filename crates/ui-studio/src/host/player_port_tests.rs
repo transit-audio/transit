@@ -267,8 +267,9 @@ const BASE_PUBLICATION_REFUSAL: &str =
     "session request results must be collected before another update; session request results must be collected before another update";
 
 /// A session publication refused without a fault inside the Start preconditions: the start the
-/// command runs and the port called directly both answer the base's text for the same failure, not
-/// the still-updating sentence the status line shows last.
+/// command runs and the port called directly both answer the base's text for the same failure, and
+/// since the D8 amendment (2026-12-12: the user is told why the Play did not start) the status line
+/// ends on that cause too, no longer on the still-updating sentence.
 #[test]
 fn a_refused_publication_answers_the_bases_first_diagnostic() {
     // Session changes published without collecting their results until the Player's bounded
@@ -288,14 +289,14 @@ fn a_refused_publication_answers_the_bases_first_diagnostic() {
         app
     };
     // The command's start (through the lifecycle), run at the same point (no drain in between, as
-    // the port is called): its result answers the first refusal noted, while the status line ends
-    // on the still-updating sentence.
+    // the port is called): its result answers the first refusal noted, and the status line ends on
+    // that same cause.
     let mut command = setup();
     command.admission.clear_accounting_for_test();
     let (from, end, looped) = command.cursor_start();
     command.start_play(from, end, looped);
     let command_text = command.admission.refusal_for_test().expect("the command's start was refused").to_owned();
-    assert_eq!(command.status, super::super::plugin_state::STILL_UPDATING, "the status line's last sentence");
+    assert_eq!(command.status.last_text(), command_text, "the status line's last sentence is the cause");
     assert_eq!(command_text, BASE_PUBLICATION_REFUSAL, "the command answers the base's text");
     let mut app = setup();
     let mut port = PlayerPort::new(&mut app);
