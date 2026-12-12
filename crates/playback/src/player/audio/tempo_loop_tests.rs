@@ -27,7 +27,7 @@ fn session(bpm: f64) -> Session {
     let mut s = Session { tempo: TempoMap::new(bpm, 4, 4).unwrap(), ..Session::default() };
     let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     let note = |pitch: u8, start: i64| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: Q / 4 };
-    let seq = Sequence { notes: vec![note(DOWNBEAT, 4 * Q), note(LOOP_END, 8 * Q)], ..Default::default() };
+    let seq = Sequence { notes: vec![note(DOWNBEAT, 4 * Q), note(LOOP_END, 8 * Q)].into(), ..Default::default() };
     let end = s.tempo.tick_to_samples(16 * Q, SR);
     let tr = s.track_mut(t).unwrap();
     tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "m", 0, end, seq));
