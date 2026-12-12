@@ -1,5 +1,5 @@
 //! A refused pass leaves no trace of the placement it abandoned (#25): no lap outcome said
-//! (a short last lap, audio before bar 1), no short lap counted, and no command of it (a playlist
+//! (a short last lap), no short lap counted, and no command of it (a playlist
 //! copy, a punch trim) left in the command journal; the refusal itself is said. Take files are
 //! written to temporary folders; nothing opens a device.
 
@@ -11,8 +11,8 @@ fn said(e: &Engine, mark: u64) -> Vec<String> {
     e.messages_since(mark).to_vec()
 }
 
-/// A's take over its earlier clip in two laps, the last one short and recorded from before bar 1
-/// (so its placement copies A's playlist, says a short lap and the audio before bar 1), then B's
+/// A's take over its earlier clip in two laps, the last one short, recorded from before bar 1 (so
+/// its placement copies A's playlist and says a short lap), then B's
 /// take, whose clip does not land (B's active playlist names no playlist): the whole pass is
 /// refused, and nothing A's placement said or logged remains.
 #[test]
@@ -32,7 +32,6 @@ fn a_pass_refused_after_a_take_was_placed_says_and_logs_nothing_of_it() {
     let said = said(&e, mark);
     assert!(said.iter().any(|m| *m == format!("Recording kept but not placed: {why}.")), "the refusal is said: {said:?}");
     assert!(!said.iter().any(|m| m.starts_with(SHORT_LAP_NOTE)), "no short lap said: {said:?}");
-    assert!(!said.iter().any(|m| m.starts_with(crate::io::BEFORE_BAR_ONE_NOTE)), "no audio before bar 1 said: {said:?}");
     assert_eq!(e.short_laps(), laps, "no short lap counted");
     assert_eq!(e.journal.len(), logged, "no playlist copy left in the journal: {:?}", &e.journal[logged.min(e.journal.len())..]);
 }
@@ -52,7 +51,6 @@ fn a_placed_pass_still_says_counts_and_logs_its_outcome() {
     assert_eq!(placed.refused, None);
     let said = said(&e, mark);
     assert!(said.iter().any(|m| m.starts_with(SHORT_LAP_NOTE)), "{said:?}");
-    assert!(said.iter().any(|m| m.starts_with(crate::io::BEFORE_BAR_ONE_NOTE)), "{said:?}");
     assert_eq!(e.short_laps(), laps + 1);
     assert!(e.journal[logged..].iter().any(|(id, _)| id == "track.playlist_duplicate"), "{:?}", &e.journal[logged..]);
 }

@@ -261,11 +261,12 @@ fn armed_tracks_get_new_take_files_used_in_place() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ADR 0052 decision 11: a take latched before bar 1 (a cursor, pre-roll or cycle in the
-/// pre-count zone) becomes a clip from bar 1, further into its file; the audio before bar 1
-/// stays in the file and a note names it. A take wholly before bar 1 is no clip, said too.
+/// ADR 0052 decision 18.2 (slice 11): a take latched before bar 1 (a cursor, pre-roll or cycle in
+/// the pre-count zone) is one clip where it was recorded, the whole file, in the zone, and nothing
+/// is said of audio before bar 1. Before slice 11 the clip started at bar 1, a quarter second into
+/// its file, with a note.
 #[test]
-fn an_audio_take_latched_before_bar_1_starts_its_clip_at_bar_1_and_says_so() {
+fn an_audio_take_latched_before_bar_1_is_one_clip_where_it_was_recorded() {
     let dir = transit_test_support::TestDir::new("zone-take");
     let path = dir.join("Audio Files/Vox_01.wav");
     write_take(&path, 24_000);
@@ -275,24 +276,20 @@ fn an_audio_take_latched_before_bar_1_starts_its_clip_at_bar_1_and_says_so() {
     let ids = add_recording(&mut e, -12_000, vec![(vox, path.clone())], None);
     assert_eq!(ids.len(), 1);
     let c = e.session().find_clip(ids[0]).unwrap().1.clone();
-    assert_eq!((c.source_offset(), c.start, c.length), (12_000, 0, 12_000), "from bar 1, a quarter second into the file");
-    assert_eq!(e.session().start(), 0, "no audio clip before bar 1");
-    let said = e.messages_since(mark).to_vec();
-    assert_eq!(
-        said,
-        [format!("Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): its first 0.25 s stay in {}.", path.display())]
-    );
-    let early = dir.join("Audio Files/Vox_02.wav");
-    write_take(&early, 6_000);
-    let mark = e.message_pushes();
-    assert!(add_recording(&mut e, -12_000, vec![(vox, early)], None).is_empty(), "wholly before bar 1: no clip");
-    assert!(e.messages_since(mark).iter().any(|m| m.starts_with(BEFORE_BAR_ONE_NOTE) && m.contains("Vox_02.wav")));
+    assert_eq!((c.source_offset(), c.start, c.length), (0, -12_000, 24_000), "from where it was latched, the whole file");
+    assert_eq!(e.session().start(), -12_000, "the take makes the zone");
+    assert!(e.session().needs().contains(&"audio_pre_count"));
+    assert!(e.session().unplaced_takes.is_empty());
+    assert!(e.messages_since(mark).is_empty(), "no note: {:?}", e.messages_since(mark));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ADR 0052 decision 18.2 (slice 11): a take wholly before bar 1 is a clip in the zone, not an
+/// unplaced take; one undo removes it with its source (the file stays whole), redo brings it back,
+/// and it survives a save and a reopen (the #705 history, now for a placed take).
 #[test]
-fn a_take_wholly_before_bar_1_is_unplaced_and_undoes_with_its_source_issue_705() {
-    let dir = transit_test_support::TestDir::new("zone-unplaced");
+fn a_take_wholly_before_bar_1_is_a_clip_in_the_zone_and_undoes_with_its_source() {
+    let dir = transit_test_support::TestDir::new("zone-wholly-before");
     let path = dir.join("Audio Files/Vox_01.wav");
     write_take(&path, 6_000);
     let file = std::fs::read(&path).unwrap();
@@ -302,38 +299,37 @@ fn a_take_wholly_before_bar_1_is_unplaced_and_undoes_with_its_source_issue_705()
     let steps = e.undo_history().len();
     let mark = e.message_pushes();
 
-    assert!(place_recording_take(&mut e, &Recording::new(-12_000), vec![(vox, path.clone())], true).is_empty());
-    let listed = e.session().unplaced_takes.clone();
-    assert_eq!(listed[0].to_string(), format!("{} (recorded before bar 1)", path.display()));
+    let ids = place_recording_take(&mut e, &Recording::new(-12_000), vec![(vox, path.clone())], true);
+    assert_eq!(ids.len(), 1, "a clip, not an unplaced take");
+    let placed = e.session().find_clip(ids[0]).unwrap().1.clone();
+    assert_eq!((placed.source_offset(), placed.start, placed.end()), (0, -12_000, -6_000), "wholly before bar 1, where it was recorded");
+    assert!(e.session().unplaced_takes.is_empty());
+    assert_eq!(e.session().start(), -12_000);
     let source = e.session().sources.last().unwrap().clone();
     assert_eq!(source.path, path.to_string_lossy());
-    assert_eq!(e.session().sources.len(), before.sources.len() + 1);
     assert!(e.session().pool.get(source.id).is_some());
-    assert!(e.session().track(vox).unwrap().clips().is_empty());
     assert_eq!(e.undo_history().len(), steps + 1);
     assert_eq!(e.undo_label(), Some("Record"));
-    assert!(e.messages_since(mark).iter().any(|m| m.starts_with(BEFORE_BAR_ONE_NOTE) && m.contains(path.to_string_lossy().as_ref())));
+    assert!(e.messages_since(mark).is_empty(), "no note: {:?}", e.messages_since(mark));
+    let recorded = e.session_arc();
 
     assert!(e.undo());
-    assert_eq!(e.session().unplaced_takes, before.unplaced_takes);
-    assert_eq!(e.session().sources, before.sources);
+    assert_eq!(e.session(), before.as_ref());
+    assert_eq!(e.session().start(), 0, "the zone goes with the take");
     assert!(e.session().pool.get(source.id).is_none());
     assert_eq!(std::fs::read(&path).unwrap(), file, "Undo keeps every recorded byte");
     assert!(e.redo());
-    assert_eq!(e.session().unplaced_takes, listed);
-    assert_eq!(e.session().sources.last(), Some(&source));
+    assert_eq!(e.session(), recorded.as_ref());
     assert!(e.session().pool.get(source.id).is_some());
-    assert!(e.session().track(vox).unwrap().clips().is_empty());
-    assert_eq!(std::fs::read(&path).unwrap(), file);
 
     let saved = dir.join("Early.transit").to_string_lossy().into_owned();
     save_session(&mut e, &saved).unwrap();
     let mut reopened = Engine::default();
     open_session(&mut reopened, &saved).unwrap();
-    assert_eq!(reopened.session().unplaced_takes, e.session().unplaced_takes);
-    assert_eq!(reopened.session().sources.len(), 1);
-    assert_eq!(reopened.session().tracks.len(), e.session().tracks.len());
-    assert!(reopened.session().track(vox).unwrap().clips().is_empty());
+    let back = reopened.session().track(vox).unwrap().clips()[0].clone();
+    assert_eq!((back.source_offset(), back.start, back.length), (0, -12_000, 6_000));
+    assert_eq!(reopened.session().start(), -12_000);
+    assert!(reopened.session().unplaced_takes.is_empty());
     assert_eq!(std::fs::read(&path).unwrap(), file);
 }
 
@@ -355,16 +351,22 @@ fn a_refused_take_stays_listed_across_an_existing_redo_issue_705() {
     assert!(path.is_file());
 }
 
+/// ADR 0052 decision 18.2 (slice 11): a cycle take in the zone keeps every lap where it was
+/// recorded, before bar 1 too, the whole file in its laps, with no note. The cases of #706: equal
+/// loop passes, an earlier loop start after the first wrap, a first lap wholly after bar 1, and a
+/// first lap that starts before bar 1 and runs into the loop. Each lap is (start, offset into the
+/// file, length).
 #[test]
-fn cycle_audio_before_bar_1_note_counts_affected_laps_and_total_issue_706() {
-    // Equal loop passes, an earlier loop start after the first wrap, then a first lap
-    // entirely after bar 1: only the laps that contribute hidden audio are counted.
-    for (start, pass, cycle, frames, total, laps) in [
-        (-12_000, Some(24_000), None, 48_000, "0.50", "2 laps"),
-        (-12_000, None, Some(Range::new(-24_000, 12_000)), 60_000, "0.75", "2 laps"),
-        (6_000, None, Some(Range::new(-12_000, 12_000)), 30_000, "0.25", "1 lap"),
-    ] {
-        let dir = transit_test_support::TestDir::new("zone-cycle-note");
+fn a_cycle_take_in_the_zone_keeps_its_laps_where_they_were_recorded() {
+    type Lap = (Samples, Samples, Samples);
+    let cases: [(Samples, Option<Samples>, Option<Range>, usize, [Lap; 2]); 4] = [
+        (-12_000, Some(24_000), None, 48_000, [(-12_000, 0, 24_000), (-12_000, 24_000, 24_000)]),
+        (-12_000, None, Some(Range::new(-24_000, 12_000)), 60_000, [(-12_000, 0, 24_000), (-24_000, 24_000, 36_000)]),
+        (6_000, None, Some(Range::new(-12_000, 12_000)), 30_000, [(6_000, 0, 6_000), (-12_000, 6_000, 24_000)]),
+        (-12_000, None, Some(Range::new(0, 12_000)), 36_000, [(-12_000, 0, 24_000), (0, 24_000, 12_000)]),
+    ];
+    for (start, pass, cycle, frames, laps) in cases {
+        let dir = transit_test_support::TestDir::new("zone-cycle-laps");
         let path = dir.join("Audio Files/Vox_01.wav");
         write_take(&path, frames);
         let mut e = Engine::default();
@@ -372,23 +374,22 @@ fn cycle_audio_before_bar_1_note_counts_affected_laps_and_total_issue_706() {
         let mark = e.message_pushes();
         let plan = Recording { pass, cycle, ..Recording::new(start) };
         let clips = place_recording_take(&mut e, &plan, vec![(vox, path.clone())], true);
-        assert_eq!(clips.len(), 2);
-        assert_eq!(e.session().all_clips().count(), 2);
-        assert!(e.session().all_clips().all(|c| c.start >= 0));
-        assert_eq!(
-            e.messages_since(mark),
-            [if laps == "1 lap" {
-                format!(
-                    "Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): {total} s from 1 lap stay in {}.",
-                    path.display()
-                )
-            } else {
-                format!(
-                    "Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): a total of {total} s from {laps} stays in {}.",
-                    path.display()
-                )
-            }]
-        );
+        assert_eq!(clips.len(), 2, "start {start}");
+        // Every lap's audio is held where it was recorded. The active playlist plays the newest lap
+        // on top, so the part of an older lap it covers is cut off and kept on the newer lap's
+        // playlist (ADR 0039): a lap is covered by the take's clips with its mapping, not one clip.
+        let src = e.session().all_clips().find(|c| c.id == clips[0]).unwrap().source();
+        let held: Vec<Lap> = e.session().all_clips().filter(|c| c.source() == src).map(|c| (c.start, c.source_offset(), c.length)).collect();
+        for (at, off, len) in laps {
+            let mut spans: Vec<(Samples, Samples)> =
+                held.iter().filter(|c| c.0 - c.1 == at - off).map(|c| (c.0, c.0 + c.2)).filter(|c| c.0 < at + len && c.1 > at).collect();
+            spans.sort_unstable();
+            let reach = spans.iter().fold(at, |reach, &(a, b)| if a <= reach { reach.max(b) } else { reach });
+            assert!(reach >= at + len, "start {start}: lap {:?} where it was recorded, in {held:?}", (at, off, len));
+        }
+        assert_eq!(e.session().start(), laps.iter().map(|l| l.0).min().unwrap().min(0));
+        assert!(e.session().unplaced_takes.is_empty());
+        assert!(e.messages_since(mark).is_empty(), "start {start}: no note: {:?}", e.messages_since(mark));
     }
 }
 

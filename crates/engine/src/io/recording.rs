@@ -678,8 +678,6 @@ struct Cut {
     pieces: Vec<Piece>,
     merged: i64,
     short: Samples,
-    hidden: Samples,
-    early_laps: Option<usize>,
     /// Its track has clips under it.
     covers: bool,
     /// ... so its playlist is duplicated first (with `new_take`).
@@ -796,8 +794,9 @@ impl StagedAudio {
 }
 
 /// Read and cut the take files of a pass without placing anything (B.2): each file read or
-/// refused (said), converted to the session rate, and cut into its pieces as [`take_pieces`] and
-/// [`from_bar_one`] cut it, through the pass's end. A file the session already holds as the source
+/// refused (said), converted to the session rate, and cut into its pieces as [`take_pieces`] cuts
+/// it, through the pass's end; a piece before bar 1 stays where it was recorded, in the pre-count
+/// zone (ADR 0052 decision 18.2). A file the session already holds as the source
 /// of a recording kept but not placed is that source, not read again ([`kept_source`]: by the
 /// identity `identity` and the take's index for an entry tagged with it, by path for an untagged
 /// one); a kept pass's member is its validated source, and no file is read for it.
@@ -860,8 +859,6 @@ fn prepare_audio(
         let frames = i64::try_from(got.frames()).unwrap_or(0);
         let frames = end.map_or(frames, |end| frames.min(end.max(1)));
         let (pieces, merged, short) = take_pieces(start, pass, cycle, frames, end.unwrap_or(frames));
-        let early_laps = (pieces.len() > 1).then(|| pieces.iter().filter(|p| p.at < 0).count());
-        let (pieces, hidden) = from_bar_one(pieces);
         // A loop's laps all lie over the loop.
         let span = pieces.iter().map(|p| Range::new(p.at, p.at + p.len)).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
         let span = span.unwrap_or(Range::point(start));
@@ -880,7 +877,7 @@ fn prepare_audio(
                 }
             })
             .collect();
-        let cut = Cut { not_placed, pieces, merged, short, hidden, early_laps, covers, over, coverage };
+        let cut = Cut { not_placed, pieces, merged, short, covers, over, coverage };
         out.takes.push(AudioTake { track: tid, member, path, name, got, resampled, cut });
     }
     out
@@ -951,7 +948,7 @@ fn place_audio(
     let mut said = Vec::new();
     for StagedTake { track: tid, path, name, src, cut, .. } in &staged.takes {
         let (tid, src) = (*tid, *src);
-        let Cut { pieces, merged, short, hidden, early_laps, over, coverage, .. } = cut.clone();
+        let Cut { pieces, merged, short, over, coverage, .. } = cut.clone();
         let track_name = e.session().track(tid).map(|t| t.name.clone()).ok_or_else(|| AUDIO_TRACK_GONE.to_string())?;
         // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
         crate::takes::materialize_over(e.session_mut(), tid, &coverage);
@@ -965,12 +962,6 @@ fn place_audio(
         let first = out.len();
         let s = e.session_mut();
         unlist_source(s, src);
-        if pieces.is_empty() && hidden > 0 {
-            let entry = transit_model::UnplacedTake::new(path.display().to_string(), "recorded before bar 1".into(), Some(src), false);
-            if !s.unplaced_takes.contains(&entry) {
-                s.unplaced_takes.push(entry);
-            }
-        }
         for (k, piece) in pieces.iter().enumerate() {
             if k > 0
                 && let Some(t) = s.track_mut(tid)
@@ -996,13 +987,6 @@ fn place_audio(
         if short > 0 {
             let seconds = e.session().sample_rate.seconds(short);
             said.push(Said::ShortLap(crate::take_laps::short_lap_note(short, seconds, &path.display().to_string())));
-        }
-        if hidden > 0 {
-            let seconds = e.session().sample_rate.seconds(hidden);
-            let file = path.display().to_string();
-            said.push(Said::Warn(
-                early_laps.map_or_else(|| before_bar_one_note(seconds, &file), |laps| before_bar_one_laps_note(laps, seconds, &file)),
-            ));
         }
     }
     Ok((out, laps, said))
@@ -1052,45 +1036,6 @@ fn add_take_source(s: &mut transit_model::Session, path: &Path, got: Got, resamp
         Got::Disk(audio) => super::disk::add_disk_source(s, name, audio, &path.to_string_lossy()),
         Got::Kept(src, _) => src,
     }
-}
-
-/// How every note about audio recorded before bar 1 begins: audio clips start at bar 1 until
-/// audio pickups (#442) decide otherwise (ADR 0052 decision 11).
-pub const BEFORE_BAR_ONE_NOTE: &str = "Audio recorded before bar 1 is not in the clip";
-
-/// The note for `seconds` of a take recorded before bar 1, which stay in the take file `file`.
-pub fn before_bar_one_note(seconds: f64, file: &str) -> String {
-    format!("{BEFORE_BAR_ONE_NOTE} (audio clips start at bar 1): its first {seconds:.2} s stay in {file}.")
-}
-
-/// Unlike a single take's leading audio, these stretches can occur throughout a cycle file.
-fn before_bar_one_laps_note(laps: usize, seconds: f64, file: &str) -> String {
-    if laps == 1 {
-        format!("{BEFORE_BAR_ONE_NOTE} (audio clips start at bar 1): {seconds:.2} s from 1 lap stay in {file}.")
-    } else {
-        format!("{BEFORE_BAR_ONE_NOTE} (audio clips start at bar 1): a total of {seconds:.2} s from {laps} laps stays in {file}.")
-    }
-}
-
-/// The pieces of a take as audio clips can hold them: from bar 1 on (ADR 0052 decision 11). A
-/// piece that starts before bar 1, recorded from a cursor, a pre-roll or a cycle in the pre-count
-/// zone, starts at bar 1 further into its file, so the audio before bar 1 stays in the file before
-/// the clip's start, as a start trim keeps it; a piece wholly before bar 1 is no clip. Also
-/// returns how many frames are left before bar 1, for the note that says so.
-fn from_bar_one(pieces: Vec<Piece>) -> (Vec<Piece>, Samples) {
-    let mut hidden: Samples = 0;
-    let kept = pieces
-        .into_iter()
-        .filter_map(|p| {
-            if p.at >= 0 {
-                return Some(p);
-            }
-            let cut = p.at.saturating_neg().min(p.len);
-            hidden = hidden.saturating_add(cut);
-            (p.len > cut).then_some(Piece { offset: p.offset.saturating_add(cut), at: 0, len: p.len - cut, lap: p.lap })
-        })
-        .collect();
-    (kept, hidden)
 }
 
 /// One clip of a take: from `offset` in its file, `len` frames at `at` on the timeline.

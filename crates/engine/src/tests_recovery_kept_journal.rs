@@ -29,11 +29,10 @@ fn freeze(e: &mut Engine, t: TrackId) {
     e.session_mut().track_mut(t).unwrap().freeze = Some(frozen);
 }
 
-/// Nothing of a placement said (a short last lap, audio before bar 1) or counted since `mark`.
+/// Nothing of a placement said (a short last lap) or counted since `mark`.
 fn no_lap_outcome(e: &Engine, mark: u64, context: &str) {
     let said = e.messages_since(mark);
     assert!(!said.iter().any(|m| m.starts_with(SHORT_LAP_NOTE)), "{context}: no short lap said: {said:?}");
-    assert!(!said.iter().any(|m| m.starts_with(crate::io::BEFORE_BAR_ONE_NOTE)), "{context}: no audio before bar 1 said: {said:?}");
     assert_eq!(e.short_laps(), 0, "{context}: no short lap counted");
 }
 

@@ -90,8 +90,11 @@ fn recovering_keeps_the_unsaved_work_it_replaces() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ADR 0052 decision 18.2 (slice 11): a take recorded wholly before bar 1 is a clip in the
+/// pre-count zone, and crash recovery brings it back there with its audio, also after Save As.
+/// Before slice 11 it was an unplaced take.
 #[test]
-fn recovering_an_early_take_keeps_its_listing_and_audio_after_saving() {
+fn recovering_an_early_take_keeps_its_clip_in_the_zone_and_its_audio_after_saving() {
     let dir = folder("recovery-early-take");
     let root = dir.join("Autosave");
     let mut first = launch(&root);
@@ -103,24 +106,23 @@ fn recovering_an_early_take_keeps_its_listing_and_audio_after_saving() {
     bytes.extend((0..480).flat_map(|_| 0.25_f32.to_le_bytes()));
     std::fs::write(&path, bytes).unwrap();
     let plan = transit_engine::io::Recording::new(-960);
-    assert!(first.place_takes(&plan, vec![(track, path)], -480, 1).is_empty());
+    assert_eq!(first.place_takes(&plan, vec![(track, path)], -480, 1).len(), 1);
     first.close_autosave();
     drop(first);
     let left = leftovers(&root);
     assert_eq!(left.len(), 1);
     let mut next = launch(&root);
     next.recover(&left[0]);
-    assert_eq!(next.engine.session().unplaced_takes.len(), 1);
+    assert!(next.engine.session().unplaced_takes.is_empty());
     assert_eq!(next.engine.session().sources.len(), 1);
-    assert!(next.engine.session().track(track).unwrap().clips().is_empty());
+    let clip = |app: &StudioApp| app.engine.session().track(track).unwrap().clips().iter().map(|c| (c.start, c.length)).collect::<Vec<_>>();
+    assert_eq!(clip(&next), [(-960, 480)], "where it was recorded");
     let saved = dir.join("Saved/Song.transit");
     next.run("session.save_as", json!({"path": saved})).unwrap();
     next.close_autosave();
     let s = next.engine.session();
-    let transit_model::UnplacedTake::File { path, source, .. } = &s.unplaced_takes[0] else { panic!("structured entry required") };
-    assert_eq!(*source, Some(s.sources[0].id));
-    assert_eq!(path, &s.sources[0].path);
-    assert!(saved.parent().unwrap().join(path).is_file());
+    assert_eq!(clip(&next), [(-960, 480)]);
+    assert!(saved.parent().unwrap().join(&s.sources[0].path).is_file());
     assert_eq!(s.pool.get(s.sources[0].id).unwrap().frames(), 480);
 }
 
