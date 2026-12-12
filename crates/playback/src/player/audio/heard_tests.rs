@@ -2,8 +2,10 @@
 //! chunk, without allocating, and each block's compensation is keyed before it renders.
 #![allow(clippy::unwrap_used)]
 
-use super::super::tests::{fixture, make};
+use super::super::tests::{fakes::LATENT, fixture, fixture_generation, fixture_session, make};
 use super::*;
+use crate::device_clock::ClockMap;
+use transit_model::Session;
 use transit_rt::testing::measure;
 
 /// One device callback of `frames` frames delivered in chunks of `chunk` frames, as the adapter
@@ -100,5 +102,218 @@ fn heard_position_without_a_presentation_map_is_approximate() {
     let record = audio.transport.heard.record();
     assert!(record.approximate);
     assert_eq!(record.output_delay_ns, Some(5_333_334));
+    control.retire(audio.plans, audio.actions);
+}
+
+/// The stamps' claimed output delay of the scripted clock: 256 frames at 48 kHz.
+const DELAY_FRAMES: u64 = 256;
+
+/// A session at 120 BPM: an instrument track playing one unit click (the fake `clap:test.impulse`)
+/// at beat 3 (48,000 samples) and, when `latent`, a track holding the fake `clap:test.latent`
+/// (`LATENT` samples), so the plan's compensation `A` is `LATENT`. With `master` the latent insert
+/// sits on a master track instead, and delay compensation is off.
+fn click_session(latent: bool, master: bool) -> (Arc<Session>, i64) {
+    use transit_midi::{Note, Sequence};
+    use transit_model::{ChannelFormat, Clip, ClipId, Insert, TrackKind};
+    use transit_time::TICKS_PER_QUARTER as Q;
+    let mut s = Session::default();
+    s.tempo.set_tempo(0, 120.0).unwrap();
+    s.edit.click = false;
+    let sr = s.sample_rate;
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let note = Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 2 * Q, length: Q / 4 };
+    let end = s.tempo.tick_to_samples(64 * Q, sr);
+    let tr = s.track_mut(t).unwrap();
+    tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "click", 0, end, Sequence { notes: vec![note], ..Default::default() }));
+    tr.instrument = Some(Insert::new("clap:test.impulse"));
+    if latent {
+        let held = s.add_track(if master { TrackKind::Master } else { TrackKind::Audio }, ChannelFormat::Stereo, None);
+        s.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+    }
+    if master {
+        s.edit.delay_compensation = false;
+    }
+    let at = s.tempo.tick_to_samples(2 * Q, sr);
+    (Arc::new(s), at)
+}
+
+/// Scripts the output clock for the next callback: frame `F` is presented `DELAY_FRAMES` after the
+/// host time `F / 48 kHz` at which the backend renders it, and the callback runs at the host time
+/// of its first frame. So the frame presented at the callback's host time is its first frame less
+/// `DELAY_FRAMES` (definition 2). `shift` moves the whole line later by that many frames (a refit).
+fn script_clock(audio: &mut Audio, shift: u64) {
+    let ns = 1e9 / 48_000.0;
+    let key = audio.transport.clock_key;
+    let next = audio.transport.timeline.next_output();
+    audio.transport.clock_map = Some(ClockMap::linear_for_test(key, ((DELAY_FRAMES + shift) as f64 * ns).round() as u64, 48_000));
+    audio.transport.clock_now = Some((next as f64 * ns).round() as u64);
+}
+
+/// One 256-frame callback with the clock scripted: the frame presented at its host time and the
+/// output frame of the click's first sample in it, if any.
+fn scripted(audio: &mut Audio, shift: u64) -> (u64, Option<u64>) {
+    script_clock(audio, shift);
+    let next = audio.transport.timeline.next_output();
+    let mut buffer = [0.0f32; 2 * 256];
+    audio.fill(&mut buffer, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
+    let click = buffer.chunks_exact(2).position(|f| f[0] > 0.5).map(|i| next + i as u64);
+    (next.saturating_sub(DELAY_FRAMES + shift), click)
+}
+
+/// `heard_position_subtracts_compensation_and_the_stamped_output_delay` (#788's reproduction): a
+/// click through a path compensated by `A` = 960 samples, on a stream whose stamps claim 256 frames
+/// of output delay. At every callback after the click was presented, the heard position is the
+/// click's session position plus the frames since it was presented, to the frame and exact; so
+/// at the host time the click's first sample is presented, the heard position is the click.
+/// Negative control: the walk-back by 0 (`A(f)` ignored) puts the heard position 960 later.
+#[test]
+fn heard_position_subtracts_compensation_and_the_stamped_output_delay() {
+    let (session, at) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(48_000, session);
+    scripted(&mut audio, 0);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    let mut presented = None;
+    let mut checked = 0;
+    for _ in 0..600 {
+        let (f, click) = scripted(&mut audio, 0);
+        presented = presented.or(click);
+        let Some(p) = presented.filter(|p| f >= *p) else { continue };
+        let r = audio.transport.heard.record();
+        assert!(!r.approximate, "f {f}: exact");
+        assert_eq!(r.position.sample, at + (f - p) as i64, "f {f}: the click ({at}) presented at {p}");
+        checked += 1;
+    }
+    assert!(presented.is_some() && checked > 10, "the click sounded and was heard ({checked} records)");
+    assert_eq!(audio.plans.engine().heard_block().latency, LATENT, "A is the latent path's");
+    control.retire(audio.plans, audio.actions);
+}
+
+/// `with_compensation_off_the_heard_position_follows_the_master_chain`, the Player's half: a master
+/// insert of latency M = 960 with compensation off; the heard position is the session position at
+/// the presented frame less M (the render position less M less the stamped delay), and every
+/// record is approximate. Negative control: `engine.latency` (0) in place of M in the ring.
+#[test]
+fn with_compensation_off_the_heard_position_follows_the_master_chain_through_the_callback() {
+    let (session, _) = click_session(true, true);
+    let (mut control, mut audio, _shared) = fixture_session(48_000, session);
+    scripted(&mut audio, 0);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 10_000, end: None, looped: None }, true).unwrap();
+    for k in 0..40 {
+        let (f, _) = scripted(&mut audio, 0);
+        if k < 20 {
+            continue;
+        }
+        let r = audio.transport.heard.record();
+        let presented = crate::heard::position_at(&audio.transport.history, f).unwrap().sample;
+        assert!(r.approximate, "compensation off: approximate");
+        assert_eq!(r.position.sample, presented - LATENT as i64, "M behind the presented position");
+    }
+    control.retire(audio.plans, audio.actions);
+}
+
+/// `a_backward_refit_still_finds_its_compensation_entry` and
+/// `the_shown_heard_frame_never_decreases_under_a_refit` through the callback: the map is refitted
+/// 100 frames later mid-play, so the presented frame steps back; the record keeps its heard frame
+/// (never backward), its compensation entry is still found (the record stays exact), and it moves
+/// on once the computed frame passes the shown one. Negative control: showing every computed
+/// record (dropping `Decision::Keep`) moves the heard frame back.
+#[test]
+fn a_backward_refit_through_the_callback_keeps_the_heard_frame_and_its_entry() {
+    let (session, _) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(48_000, session);
+    scripted(&mut audio, 0);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    let mut last = 0;
+    for k in 0..60u64 {
+        scripted(&mut audio, if k < 30 { 0 } else { 100 });
+        let r = audio.transport.heard.record();
+        assert!(r.frame >= last, "callback {k}: the heard frame never decreases ({} after {last})", r.frame);
+        if k > 10 {
+            assert!(!r.approximate, "callback {k}: the entry is found after the refit");
+        }
+        last = r.frame;
+    }
+    assert!(last > 30 * 256, "the record moved on after the refit");
+    control.retire(audio.plans, audio.actions);
+}
+
+/// `a_start_shows_its_position_until_its_frame_is_heard`, through the callback (equal rates, the
+/// scripted clock's 256 frames of output delay): after Play the record shows the start's own
+/// position until the frame presenting it is heard, never the parked position before it, and the
+/// shown position never decreases. Negative control: no boundary at the Start record (the
+/// walk-back then reads the parked position, 0).
+#[test]
+fn a_start_shows_its_position_until_its_frame_is_heard() {
+    let (mut control, mut audio, _shared) = fixture(48_000);
+    scripted(&mut audio, 0);
+    control.service(&mut make);
+    for _ in 0..4 {
+        scripted(&mut audio, 0);
+    }
+    control.send_action(Command::Play { from: 7_000, end: None, looped: None }, true).unwrap();
+    scripted(&mut audio, 0);
+    let first = audio.transport.heard.record();
+    assert_eq!(first.position.sample, 7_000, "the start's own position first, not the parked 0");
+    let mut last = first.position.sample;
+    for _ in 0..20 {
+        scripted(&mut audio, 0);
+        let p = audio.transport.heard.record().position.sample;
+        assert!(p >= last, "{p} after {last}");
+        last = p;
+    }
+    assert!(last > 7_000);
+    control.retire(audio.plans, audio.actions);
+}
+
+/// `a_new_stream_generation_restarts_the_heard_record`: a device change or a buffer-size change is
+/// a new `Audio` on a new clock key; its records name its own generation and its shown frame
+/// starts again (a frame of the old generation is never compared with one of the new). Negative
+/// control: carrying the shown frame across (the new generation's records then hold at the old
+/// generation's frame).
+#[test]
+fn a_new_stream_generation_restarts_the_heard_record() {
+    let mut frames = Vec::new();
+    for generation in [1u64, 2] {
+        let (mut control, mut audio, _shared) = fixture_generation(48_000, Arc::new(Session::default()), generation);
+        callback(&mut audio, 64, 64);
+        control.service(&mut make);
+        control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+        for _ in 0..(if generation == 1 { 40 } else { 2 }) {
+            callback(&mut audio, 256, 256);
+        }
+        let r = audio.transport.heard.record();
+        assert_eq!(r.generation, generation);
+        frames.push(r.frame);
+        control.retire(audio.plans, audio.actions);
+    }
+    assert!(frames[1] < frames[0], "the new generation's heard frame starts again: {frames:?}");
+}
+
+/// Rule 2.3 with definition 4, through the callback: a Start from stopped opens no interval, and
+/// neither does a quick Stop then Play; every compensation entry stays exact. Negative control:
+/// `reset` not seeding the lines (the Play after the Stop appends an approximate entry).
+#[test]
+fn a_start_from_stopped_and_a_quick_stop_then_play_open_no_interval() {
+    let (session, _) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(48_000, session);
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    for _ in 0..4 {
+        callback(&mut audio, 256, 256);
+    }
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    for _ in 0..8 {
+        callback(&mut audio, 256, 256);
+    }
+    control.stop().unwrap();
+    callback(&mut audio, 256, 256);
+    control.send_action(Command::Play { from: 20_000, end: None, looped: None }, true).unwrap();
+    for _ in 0..8 {
+        callback(&mut audio, 256, 256);
+    }
+    assert!(audio.transport.heard.entries().iter().all(|e| !e.approximate), "{:?}", audio.transport.heard.entries());
     control.retire(audio.plans, audio.actions);
 }
