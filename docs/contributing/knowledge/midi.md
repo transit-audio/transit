@@ -67,12 +67,21 @@ later ADR slices.
 - **Notes change only through `transit_midi::ops::edit_notes` (#676).** `Sequence::notes` is a
   `transit_midi::Notes`: readable as a slice, with `push`, `extend`, `retain`, `remove`, `clear` and
   sorting, but no `DerefMut` and no mutable iterator, so the compiler refuses an in-place note write
-  outside `edit_notes`. `edit_notes` runs the edit and then moves each changed note's poly aftertouch
-  with it: to its new key, and in time by as much as the note's start moved (a diagonal drag, a move
-  in time and quantize carry it; aftertouch at a note's end tick belongs to that note). A whole-sequence
+  outside `edit_notes`. Adding and removing are not edits: a note removed and an edited copy added
+  takes no aftertouch along, so a pitch or time change always goes through `edit_notes`. Today a
+  deleted note's poly aftertouch stays on its key at its ticks (nothing recorded is lost, and undo is
+  exact); it sounds nothing while no note holds that key, and a note later drawn over those ticks
+  takes it as its own (an open question on #676). `edit_notes` runs the edit and then moves each
+  changed note's poly aftertouch with it: to its new key, and, when the note MOVED (both edges the
+  same way: a drag, a diagonal, quantize keeping lengths, a move with a resize), in time by as much
+  as its start. A trim or an extension keeps the pressure's time: a start trim (end unchanged) keeps
+  it where it is, and events the new span no longer covers stay where they were. Aftertouch at a
+  note's end tick belongs to that note. A whole-sequence
   time shift (split, trim, import, take) is `Sequence::retime`, which retimes notes and controller data
-  once each. `crates/engine/tests/pitch_writes.rs` flags a note list replaced whole (`x.notes = ...`,
-  `mem::take(&mut x.notes)`) unless the line says `// pitch: kept <reason>`.
+  once each; the track's Delay bake (`track.write_midi_rtp`) moves notes and every controller kind
+  together, as playback delays them. `crates/engine/tests/pitch_writes.rs` flags a note list replaced
+  whole (`x.notes = ...`, `mem::take(&mut x.notes)`, `x.notes.clone_from(..)`, `*notes = ...`) unless
+  the line says `// pitch: kept <reason>`.
 
 Stuck notes and dropped note-offs are merge-blocking defects. Timing may be flagged approximate
 (`clocks.md`) but must never be silently wrong. The device callback may allocate or lock inside the
