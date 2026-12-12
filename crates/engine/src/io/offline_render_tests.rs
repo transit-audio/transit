@@ -1,6 +1,6 @@
 //! ADR 0018, amendment 2026-12-09, installment G.2: an offline render makes, services and destroys
 //! its hosted instances through the plug-in host (tests H.1 engine part, H.2 at render level, H.3,
-//! H.4, H.5, H.7, the two-thread render, the inline host with its wake hook, live instances left
+//! H.4, H.5, H.7, the inline host with its wake hook, live instances left
 //! alone, and output unchanged for plug-ins that ask for nothing).
 //!
 //! A fake hosted insert (a gain built-in wrapped to record threads and to ask for main-thread work)
@@ -322,10 +322,8 @@ fn a_stuck_service_stops_the_render_and_a_later_render_completes() {
     assert!(host.shutdown(STALL));
 }
 
-/// H.3 as installment G.2 can build it: the render's own creation held past the creation budget
-/// (a seam) stops the render naming the plug-in and the track. Before G.3, a creation queued
-/// behind ANOTHER wedged section moves to the thread that takes over and completes, so that half of
-/// H.3 waits for G.3 (see the result note).
+/// H.3, second case: the render's own creation held past the creation budget (a seam) stops the
+/// render naming the plug-in and the track.
 /// Negative control: mapping a creation's `Status::Stuck` to waiting: the render never stops.
 #[test]
 fn a_creation_held_past_its_budget_stops_the_render() {
@@ -347,6 +345,55 @@ fn a_creation_held_past_its_budget_stops_the_render() {
     release.send(()).unwrap();
     drop(render);
     assert!(host.shutdown(STALL));
+}
+
+/// H.3, first case (installment G.3): the plug-in main thread is held in another plug-in's section
+/// past its budget when a render starts. Nothing takes over (section F.1), so the render's creation
+/// stays queued behind it: the render stops at once with the message naming its plug-in and track,
+/// renders nothing, and its queued creation is withdrawn (never made).
+/// Base failure (before G.3): `Host::submit_for` ran `Host::check` first, which handed the queue to a
+/// fresh thread, so the render's creation completed there and the render rendered. Negative
+/// control: `OfflineRender::prepare` treating `Waiting` as waiting whatever
+/// `creation_thread_answers` says: the render never stops and the stall guard fails it.
+#[test]
+fn a_render_started_while_the_main_thread_is_stuck_in_another_plug_in_stops_and_makes_nothing() {
+    let host = host(Config { creation_timeout: Duration::from_millis(100), timeout: Duration::from_millis(100), ..Config::default() });
+    let (release, hold) = mpsc::channel::<()>();
+    let (inside_tx, inside) = mpsc::channel::<()>();
+    let _other = host.submit(move |ctx| {
+        ctx.name_job("Tape Hiss Pro");
+        let _ = inside_tx.send(());
+        let _ = hold.recv_timeout(STALL);
+    });
+    inside.recv_timeout(STALL).unwrap();
+    // timing: stall-bound the watchdog marks the held section past its 100 ms budget; STALL guard
+    let deadline = std::time::Instant::now() + STALL;
+    while host.stuck().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the held section never read stuck");
+        host.check();
+        std::thread::yield_now();
+    }
+    assert_eq!(&*host.stuck()[0].plugin, "Tape Hiss Pro");
+    let log = Arc::new(Log::default());
+    let mut render = start(&host, &log, &session(48_000), Range::new(0, 4096));
+    let mut blocks = 0;
+    let err = run_blocking(
+        &mut render,
+        &|| false,
+        |_, _| {
+            blocks += 1;
+            Ok(())
+        },
+        "",
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(err, format!("Export stopped: {ID} on Keys did not finish loading (the plug-in host is not responding)"));
+    assert_eq!(blocks, 0, "nothing rendered");
+    drop(render);
+    release.send(()).unwrap();
+    assert!(host.shutdown(STALL));
+    assert!(log.created.lock().unwrap().is_empty(), "the queued creation was withdrawn, never made");
 }
 
 /// H.7: Cancel while preparing ends the wait at once; the instance made afterwards is destroyed on
@@ -484,66 +531,6 @@ fn a_live_instance_is_left_alone_while_a_render_services_its_own() {
     assert!(live_log.serviced.lock().unwrap().is_empty(), "no offline service for a live instance");
     assert!(live_log.pending.load(Ordering::Acquire), "its request is the live servicing's");
     drop((render, live));
-    assert!(host.shutdown(STALL));
-}
-
-/// Instances on two host threads in one render (before G.3): one service splits into one entry per
-/// thread, each run on the thread that made its instance. The second thread comes from the
-/// slow-load handover, forced by the `hand_queued_creations_over` seam while the first creation is
-/// held by a channel: no budget and no clock decides it. The first creation is always the one
-/// running (jobs run oldest first, and the builder lists slot 0 first), so the second is queued
-/// when the handover moves it.
-/// Negative control: `Host::service_offline` sending every entry to the first instance's thread:
-/// the second instance is serviced on the wrong thread (and its key is unknown there: Failed).
-#[test]
-fn a_render_with_instances_on_two_host_threads_services_each_on_its_own() {
-    let host = host(Config::default());
-    let mut s = session(48_000);
-    let t = s.tracks[0].id;
-    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.second-module"));
-    let (first_log, second_log) = (Arc::new(Log::default()), Arc::new(Log::default()));
-    for l in [&first_log, &second_log] {
-        l.ask_at.store(run_in_blocks() + 1, Ordering::Release);
-    }
-    // The first creation says it started, then waits until the second was made elsewhere.
-    let (started_tx, started_rx) = mpsc::channel::<()>();
-    let (made_tx, made_rx) = mpsc::channel::<()>();
-    let first = Mutex::new(Some((started_tx, made_rx)));
-    let made_tx = Mutex::new(made_tx);
-    let (a, b) = (Arc::clone(&first_log), Arc::clone(&second_log));
-    let factory: OfflineFactory = Arc::new(move |spec: &InstanceSpec, _, _| {
-        if spec.id == ID {
-            if let Some((started, made)) = first.lock().unwrap().take() {
-                started.send(()).unwrap();
-                let _ = made.recv_timeout(STALL);
-            }
-            Some(fake(&a, spec.ch))
-        } else {
-            let made = fake(&b, spec.ch);
-            let _ = made_tx.lock().unwrap().send(());
-            Some(made)
-        }
-    });
-    let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
-    started_rx.recv_timeout(STALL).unwrap();
-    host.hand_queued_creations_over();
-    let mut out = Vec::new();
-    run_blocking(
-        &mut render,
-        &|| false,
-        |c, n| {
-            out.extend_from_slice(&c[0][..n]);
-            Ok(())
-        },
-        "",
-    )
-    .unwrap();
-    assert_eq!(out.len(), 4096);
-    let (t1, t2) = (first_log.created.lock().unwrap()[0], second_log.created.lock().unwrap()[0]);
-    assert_ne!(t1, t2, "the two instances live on two host threads");
-    assert_eq!(first_log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![t1]);
-    assert_eq!(second_log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![t2]);
-    drop(render);
     assert!(host.shutdown(STALL));
 }
 

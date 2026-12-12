@@ -17,7 +17,7 @@ fn host() -> Host {
 fn held_creation(host: &Host, name: &'static str) -> (mpsc::Sender<()>, transit_plugin_host::Pending<()>) {
     let (release, hang) = mpsc::channel::<()>();
     let (started_tx, started) = mpsc::channel::<()>();
-    let creating = host.submit_for(name, move |ctx| {
+    let creating = host.submit(move |ctx| {
         ctx.name_job(name);
         let _ = started_tx.send(());
         let _ = hang.recv();

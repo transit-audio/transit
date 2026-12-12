@@ -68,11 +68,12 @@ fn a_hung_creation_is_named_with_the_plug_in_it_was_making() {
     let stuck = watch(&host, |s| !s.is_empty());
     let [s] = stuck.as_slice() else { panic!("one stuck call: {stuck:?}") };
     assert_eq!((&*s.plugin, s.call), ("clap:com.example.never-returns", call::CREATING), "{s:?}");
-    // The fresh thread that took over is not stuck: only the wedged one is listed.
-    let fresh = host.submit(|_| ()).wait(transit_rt::testing::stall::bound());
-    assert!(fresh.is_some(), "new creations run on the fresh thread");
+    // One thread, one stuck call: a job submitted now waits behind it.
+    let queued = host.submit(|_| ());
+    assert!(matches!(queued.poll(), transit_plugin_host::Status::Waiting { running: false }), "it waits");
     assert_eq!(host.stuck().len(), 1);
     drop(release);
+    assert_eq!(queued.wait(transit_rt::testing::stall::bound()), Some(()), "and runs once the call returns");
     drop(creating);
     let after = watch(&host, <[StuckCall]>::is_empty);
     assert!(after.is_empty(), "{after:?}");

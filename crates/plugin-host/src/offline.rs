@@ -8,8 +8,8 @@
 //! instances have main-thread requests pending ([`transit_dsp::Plugin::main_thread_requests_pending`])
 //! asks for one offline service of them ([`Host::service_offline`]):
 //!
-//! - The request is split by the thread that made each instance (until the single main thread of
-//!   section F, a render's instances can live on two host threads), one entry per thread, and the
+//! - The request is split by the thread that made each instance (one thread per host since
+//!   section F.1; a test's instances can come from two hosts), one entry per thread, and the
 //!   results come back in the order the instances were given.
 //! - A host thread runs the entries waiting at the top of its loop, at most one per render per
 //!   turn, before its next job, outside any host-call scope, so the formats' services are not
@@ -286,12 +286,12 @@ impl OfflineServicing {
 }
 
 impl Host {
-    /// Whether the thread new creations go to answers (ADR 0018 E.4): false while it is wedged
-    /// (a section past its budget that has not returned), parked or closed, or when there is no
-    /// such thread. Always true for an inline host. A render whose creation still waits on a thread
-    /// that does not answer stops; one that waits behind sections within their budgets keeps
-    /// waiting (E.2). Until the single main thread (installment G.3), a creation queued on a
-    /// thread that wedges moves to the thread that takes over, which answers.
+    /// Whether the plug-in main thread answers (ADR 0018 E.4): false while it is wedged (a section
+    /// past its budget that has not returned) or closed, or when there is no such thread. Always
+    /// true for an inline host. A render whose creation still waits on a thread that does not
+    /// answer stops, also one queued behind another plug-in's section that ran past its budget (no
+    /// thread takes over since installment G.3, section F.1); one that waits behind sections within
+    /// their budgets keeps waiting (E.2).
     #[must_use]
     pub fn creation_thread_answers(&self) -> bool {
         if self.is_inline() {

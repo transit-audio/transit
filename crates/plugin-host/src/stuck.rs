@@ -100,19 +100,7 @@ impl StuckCall {
 #[must_use]
 pub fn first_line(busy: &Busy, thread: &str, budget: Duration) -> String {
     format!(
-        "plug-in host: {} has not returned from {} for {} s ({thread}); a new host thread takes over new plug-ins, and the old one's plug-ins are unreachable until it returns",
-        busy.plugin,
-        busy.call,
-        budget.as_secs()
-    )
-}
-
-/// The watchdog's line when a thread that already handed new plug-ins over (it wedged once and
-/// came back) runs past its budget again.
-#[must_use]
-pub fn older_line(busy: &Busy, thread: &str, budget: Duration) -> String {
-    format!(
-        "plug-in host: {} has not returned from {} for {} s ({thread}, an older host thread); its plug-ins are unreachable until it returns",
+        "plug-in host: {} has not returned from {} for {} s ({thread}); every plug-in waits until it returns",
         busy.plugin,
         busy.call,
         budget.as_secs()
@@ -158,7 +146,7 @@ mod tests {
         let busy = Busy::new(&Arc::from("Guitar Rig 7"), call::WINDOW_MESSAGE);
         assert_eq!(
             first_line(&busy, "plugin-host-0", Duration::from_secs(120)),
-            "plug-in host: Guitar Rig 7 has not returned from a window message (its editor or a dialog it opened) for 120 s (plugin-host-0); a new host thread takes over new plug-ins, and the old one's plug-ins are unreachable until it returns"
+            "plug-in host: Guitar Rig 7 has not returned from a window message (its editor or a dialog it opened) for 120 s (plugin-host-0); every plug-in waits until it returns"
         );
         assert_eq!(
             again_line(&busy, "plugin-host-0", Duration::from_secs(181)),

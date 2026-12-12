@@ -84,16 +84,11 @@ fn take_arrived(rx: &mpsc::Receiver<Msg>, jobs: &mut VecDeque<Arc<JobCell>>, ent
     }
 }
 
-/// Runs the oldest queued job that is still this thread's to run (a creation moved to another
-/// thread meanwhile, or handed on to its module's thread, is skipped), at most one.
+/// Runs the oldest queued job that is still to run (one cancelled before it started is skipped), at
+/// most one.
 fn run_one_job(worker: &Arc<Worker>, ctx: &mut Ctx, jobs: &mut VecDeque<Arc<JobCell>>) {
     while let Some(cell) = jobs.pop_front() {
-        // A creation runs on its module's thread; one for a module bound elsewhere is handed on.
-        let job = match ctx.host.upgrade() {
-            Some(inner) => module_thread::take(&inner, worker, &cell),
-            None => cell.take(),
-        };
-        let Some(job) = job else { continue };
+        let Some(job) = cell.take() else { continue };
         worker.busy_as(if cell.creation { Section::Creation } else { Section::Job }, cell.busy.clone(), || {
             let _call = transit_dsp::host_call::enter();
             // A job with no instance to name (the editor-windows apply) runs plug-in code
