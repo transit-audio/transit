@@ -92,6 +92,10 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     // (ADR 0066 section 2: the render position plus its offset, 0 but after a tempo re-anchor).
     let transport = transport_at(block.s, block.pos, !block.live.monitor_only, block.live.recording);
     let block = &StripRender { pos: strip.cont.material(block.pos), ..*block };
+    // The strip's source positions take this block's offset at its ordinal (#614, P.4).
+    if !block.live.monitor_only {
+        strip.cont.src.note(block.live.ordinal, strip.cont.offset);
+    }
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
     process_strip_fader(t, strip, block);
@@ -509,7 +513,7 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // `Δ_f` samples of render ordinal behind (#614, P.4 to P.6); the hand gate is live state and
     // is not offset (P.10).
     let delta = fader_offset(t, strip, busses, s, live.monitor_only);
-    let reads = crate::read_pos::Reads::new(live.history, live.ordinal, pos, delta, live.monitor_only).shifted(strip.cont.offset);
+    let reads = crate::read_pos::Reads::new(live.history, live.ordinal, pos, delta, live.monitor_only).of(strip.cont.src);
     #[cfg(test)]
     let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
     let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);

@@ -216,6 +216,10 @@ pub(crate) struct Continuation {
     /// A ticks-timebase track's continued clips (two sound inside a crossfade; at most [`ENTRIES`]).
     pub(crate) entries: [Option<Entry>; ENTRIES],
     pub(crate) suppressed: Suppression,
+    /// The strip's source positions' own part (ADR 0058 #614, P.4 and P.7): its offsets by ordinal
+    /// and its re-anchor floor. Kept by [`Continuation::clear`] (a jump is a change of offset it
+    /// records); cleared at Stop and panic.
+    pub(crate) src: crate::read_pos::Source,
 }
 
 impl Continuation {
@@ -248,6 +252,8 @@ impl Continuation {
         if was == at {
             return;
         }
+        // A re-anchor is a jump of this strip's lanes (ADR 0058 #614, P.7).
+        self.src.re_anchored();
         let delta = at.saturating_sub(was);
         for e in self.entries.iter_mut().flatten() {
             e.start = e.start.saturating_add(delta);

@@ -257,6 +257,7 @@ pub(crate) fn reset_render_state(st: &mut Strip) {
     // A Stop clears the boundary ownership and the audio continuation (ADR 0066 section 7).
     st.own.clear();
     st.cont.clear();
+    st.cont.src.clear();
     for p in st.plugins.iter_mut().flatten() {
         if let Some(delay) = &mut p.note_delay {
             delay.clear();
