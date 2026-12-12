@@ -229,6 +229,9 @@ impl OfflineRender {
     /// Polls the creation jobs; builds the render once all are in. False while one is waiting.
     fn prepare(&mut self) -> std::result::Result<bool, RenderError> {
         let answers = self.host.as_ref().is_none_or(Host::creation_thread_answers);
+        // The plug-in the main thread is stuck in, when it does not answer.
+        let stuck: Option<std::sync::Arc<str>> =
+            if answers { None } else { self.host.as_ref().and_then(|h| h.stuck().into_iter().next()).map(|s| s.plugin) };
         let Phase::Preparing { builder, jobs } = &mut self.phase else { return Ok(true) };
         let mut waiting = None;
         for (i, job) in jobs.iter_mut().enumerate() {
@@ -263,8 +266,14 @@ impl OfflineRender {
                     });
                 }
                 Status::Waiting { .. } if answers => waiting = waiting.or(Some(i)),
-                // Waiting on a thread that does not answer, running past its budget, or its thread
-                // is gone or shut down: the host does not answer (E.4, second class).
+                // Queued behind another plug-in's call that ran past its budget (E.4, second
+                // class): the message names the plug-in the thread is stuck in (ruling D2).
+                Status::Waiting { running: false } if stuck.is_some() => {
+                    let spec = job.spec.clone();
+                    return Err(RenderError::Stopped(self.behind_line(&spec, stuck.as_deref().unwrap_or_default())));
+                }
+                // Its own creation running past its budget, or its thread gone or shut down: the
+                // host does not answer (E.4, second class).
                 Status::Waiting { .. } | Status::Stuck | Status::Failed => {
                     let spec = job.spec.clone();
                     return Err(RenderError::Stopped(self.stop_line(&spec, "did not finish loading")));
@@ -382,11 +391,21 @@ impl OfflineRender {
         out
     }
 
+    /// "<What> stopped: <stuck plug-in> is not responding, so <plug-in> on <track> could not finish
+    /// loading." (ADR 0018 E.4, second class, for a creation queued behind another plug-in's call.)
+    fn behind_line(&self, spec: &InstanceSpec, stuck: &str) -> String {
+        let name = transit_plugin_host::plugin_name(&spec.id);
+        format!("{} stopped: {stuck} is not responding, so {name} on {} could not finish loading.", self.what, self.track_name(spec))
+    }
+
+    fn track_name(&self, spec: &InstanceSpec) -> &str {
+        self.tracks.iter().find(|(id, _)| *id == spec.track).map_or("a track", |(_, n)| n.as_str())
+    }
+
     /// "<What> stopped: <plug-in> on <track> <happened> (the plug-in host is not responding)".
     fn stop_line(&self, spec: &InstanceSpec, happened: &str) -> String {
         let name = transit_plugin_host::plugin_name(&spec.id);
-        let track = self.tracks.iter().find(|(id, _)| *id == spec.track).map_or("a track", |(_, n)| n.as_str());
-        format!("{} stopped: {name} on {track} {happened} (the plug-in host is not responding)", self.what)
+        format!("{} stopped: {name} on {} {happened} (the plug-in host is not responding)", self.what, self.track_name(spec))
     }
 }
 

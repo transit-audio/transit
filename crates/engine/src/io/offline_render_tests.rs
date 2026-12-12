@@ -407,8 +407,9 @@ fn a_creation_held_past_its_budget_stops_the_render() {
 
 /// H.3, first case (installment G.3): the plug-in main thread is held in another plug-in's section
 /// past its budget when a render starts. Nothing takes over (section F.1), so the render's creation
-/// stays queued behind it: the render stops at once with the message naming its plug-in and track,
-/// renders nothing, and its queued creation is withdrawn (never made).
+/// stays queued behind it: the render stops at once with a message that names the stuck plug-in
+/// first and then its own plug-in and track (ruling D2, 2026-12-12), renders nothing, and its queued
+/// creation is withdrawn (never made).
 /// Base failure (before G.3): `Host::submit_for` ran `Host::check` first, which handed the queue to a
 /// fresh thread, so the render's creation completed there and the render rendered. Negative
 /// control: `OfflineRender::prepare` treating `Waiting` as waiting whatever
@@ -446,7 +447,7 @@ fn a_render_started_while_the_main_thread_is_stuck_in_another_plug_in_stops_and_
     )
     .unwrap_err()
     .to_string();
-    assert_eq!(err, format!("Export stopped: {ID} on Keys did not finish loading (the plug-in host is not responding)"));
+    assert_eq!(err, format!("Export stopped: Tape Hiss Pro is not responding, so {ID} on Keys could not finish loading."));
     assert_eq!(blocks, 0, "nothing rendered");
     drop(render);
     release.send(()).unwrap();
