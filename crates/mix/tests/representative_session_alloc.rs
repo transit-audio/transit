@@ -193,6 +193,11 @@ impl Rig {
         self.compiler.compile(Arc::new(s.clone()), self.compiler.active(), PlanGeneration::from_raw(self.generation), &mut maker).unwrap()
     }
 
+    /// Strip renders the render workers have done so far (0 without workers).
+    fn worker_renders(&self) -> u64 {
+        self.workers.as_ref().map_or(0, |w| w.worker_heap().iter().map(|f| f.renders).sum())
+    }
+
     /// Control thread: takes back what an adoption displaced.
     fn reclaim(&mut self, env: PlanEnvelope) {
         self.compiler.reclaim(env);
@@ -243,8 +248,23 @@ fn play_representative_session(block: usize, workers: bool) {
     // The first plan is adopted in the first callback, as the device's first callback does.
     let mut env = rig.compile(&s);
     let mut pos = 0;
+    // With workers, callback 0 waits for every strip (the deterministic deadline): no strip has a
+    // cost history yet, so the admission rule refuses every unpinned one inline and a worker must
+    // render it. That makes the worker check below check something, whatever the host's load.
+    rig.mix.hold_until_alone(&[]);
     rig.callback("first block, adopting the first plan", pos, None, |mix| assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted));
+    rig.mix.clock_deadline();
     rig.reclaim(env);
+    if workers {
+        let (phase1, _) = rig.mix.strip_phases();
+        let unpinned = (0..phase1).filter(|&i| !rig.mix.strip_pinned(i)).count();
+        assert!(unpinned > 0, "the session has strips a worker can take");
+        assert!(
+            rig.worker_renders() >= unpinned as u64,
+            "callback 0: every unpinned strip ({unpinned}) rendered on a worker: {}",
+            rig.worker_renders()
+        );
+    }
     pos += block;
     for _ in 1..per_phase {
         rig.callback("play", pos, None, |_| {});
@@ -298,6 +318,10 @@ fn play_representative_session(block: usize, workers: bool) {
     // As playback does, the plan is adopted only once every strip is home from the render workers.
     let mut env = rig.compile(&s);
     let mut waited = 0;
+    // The edited Dry strip starts again with no history: its first render is a worker's (waited
+    // for, as at callback 0).
+    rig.mix.hold_until_alone(&[]);
+    let before = rig.worker_renders();
     loop {
         let mut adopted = false;
         rig.callback("plan adoption", pos, None, |mix| {
@@ -308,6 +332,10 @@ fn play_representative_session(block: usize, workers: bool) {
         pos += block;
         waited += 1;
         if adopted {
+            rig.mix.clock_deadline();
+            if workers {
+                assert!(rig.worker_renders() > before, "the plan adoption: the edited strip rendered on a worker");
+            }
             break;
         }
         assert!(waited < per_phase, "the plan was adopted within a phase");
