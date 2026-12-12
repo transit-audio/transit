@@ -31,16 +31,22 @@ pub const VERTICAL_HOLD: f32 = 1.0;
 /// 150% display scaling one pixel is 0.67 point), and a value nudge keeps the tick to the bit.
 pub const AXIS_RATIO: f32 = 3.0;
 
-/// Whether a drag `press` → `pos` keeps the point's value: it moved mostly in time.
-fn holds_value(press: Pos2, pos: Pos2) -> bool {
-    let (dx, dy) = ((pos.x - press.x).abs(), (pos.y - press.y).abs());
-    dy < VERTICAL_HOLD || dy * AXIS_RATIO < dx
+/// What a point drag keeps exactly, by [`drag_axis_rule`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragKeeps {
+    /// The point's stored value (a drag in time).
+    pub value: bool,
+    /// The point's stored tick (a value drag).
+    pub tick: bool,
 }
 
-/// Whether a drag `press` → `pos` keeps the point's tick: it moved mostly up or down.
-fn holds_tick(press: Pos2, pos: Pos2) -> bool {
+/// The lane's drag-axis rule, for every lane kind (#676), in one place: a drag `press` → `pos` that
+/// moves less than [`VERTICAL_HOLD`] up or down, or more than [`AXIS_RATIO`] times as far sideways,
+/// keeps the value to the bit; one that moves less than `VERTICAL_HOLD` sideways, or more than
+/// `AXIS_RATIO` times as far up or down, keeps the tick to the bit; between the two both move.
+pub fn drag_axis_rule(press: Pos2, pos: Pos2) -> DragKeeps {
     let (dx, dy) = ((pos.x - press.x).abs(), (pos.y - press.y).abs());
-    dx < VERTICAL_HOLD || dx * AXIS_RATIO < dy
+    DragKeeps { value: dy < VERTICAL_HOLD || dy * AXIS_RATIO < dx, tick: dx < VERTICAL_HOLD || dx * AXIS_RATIO < dy }
 }
 
 /// What the lane under the piano roll shows (#676): note velocities, or one kind of controller
@@ -294,11 +300,11 @@ fn drawn(rect: Rect, kind: CtrlKind, y: f32, free: bool) -> Placed {
 }
 
 /// The value point `old` gets from a drag `press` → `pos`: it moves by the distance dragged, and a
-/// drag that is mostly in time ([`holds_value`]) keeps every bit. A bend snaps to no bend only when the drag
+/// drag that keeps the value by [`drag_axis_rule`] keeps every bit. A bend snaps to no bend only when the drag
 /// crosses the center line or comes into [`CENTER_SNAP`] from outside it, never for being small,
 /// and never when `free` (Alt).
 fn dragged(rect: Rect, kind: CtrlKind, old: i32, press: Pos2, pos: Pos2, free: bool) -> Placed {
-    if holds_value(press, pos) {
+    if drag_axis_rule(press, pos).value {
         return Placed::kept(old);
     }
     let dy = press.y - pos.y;
@@ -476,7 +482,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         match app.keys.cc.drag {
             Some(Drag::Point { old, press, .. }) => {
                 let placed = dragged(rect, kind, old.value, press, pos, free);
-                let tick = if holds_tick(press, pos) { old.tick } else { tick_at(map, cv, pos.x) };
+                let tick = if drag_axis_rule(press, pos).tick { old.tick } else { tick_at(map, cv, pos.x) };
                 let preview = CtrlEvent { tick, channel, kind, value: placed.value };
                 painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
                 shown = Some(placed);
@@ -504,7 +510,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
             // A clip switch or external edit during a drag must never edit a different point.
             Some(Drag::Point { clip: drag_clip, index, old, press }) => {
                 let value = dragged(rect, kind, old.value, press, pos, free).value;
-                let tick = if holds_tick(press, pos) { old.tick } else { tick };
+                let tick = if drag_axis_rule(press, pos).tick { old.tick } else { tick };
                 if drag_clip == clip && cv.ctrl_at(index) == Some(&old) && (tick != old.tick || value != old.value) {
                     let _ = app.run("midi.cc_edit", with(json!({"clip": clip.0, "index": index, "tick": tick, "value": value})));
                 }
