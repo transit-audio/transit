@@ -15,7 +15,7 @@ fn note(frame: u64, track: TrackId, key: u8, on: bool) -> transit_playback::midi
 }
 
 /// The pitches of every note on `t`, over all its MIDI clips, sorted.
-fn pitches(app: &StudioApp, t: TrackId) -> Vec<u8> {
+pub(super) fn pitches(app: &StudioApp, t: TrackId) -> Vec<u8> {
     let mut out: Vec<u8> = app
         .engine
         .session()
@@ -36,7 +36,7 @@ fn pitches(app: &StudioApp, t: TrackId) -> Vec<u8> {
 }
 
 /// Inject one note `key` 100 frames after the current MIDI latch, released 2,000 frames after it.
-fn play_note(app: &mut StudioApp, t: TrackId, key: u8) {
+pub(super) fn play_note(app: &mut StudioApp, t: TrackId, key: u8) {
     let latch = player(app).midi_recording_latch().unwrap().output_frame;
     player(app).inject_midi_capture(note(latch + 100, t, key, true));
     player(app).inject_midi_capture(note(latch + 2_000, t, key, false));
