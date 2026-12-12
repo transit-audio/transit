@@ -37,8 +37,8 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
 
 6. `release.yml` builds the archives and attaches them to the GitHub release for the tag. A tag with a suffix (for example `v0.8.0-rc.1`) is published as a GitHub pre-release; a plain tag is a normal release, so GitHub shows the newest one as "Latest". While transit is alpha the workflow puts a fixed "Alpha software" block at the top of the body:
    - Windows x86_64 (one download, a `.msi` installer and a portable `.zip`): `windows-x86_64`
-     (native WASAPI and native ASIO; see below). Unsigned unless the
-     Windows signing secrets below are set. SmartScreen may ask for "More info", then "Run anyway".
+     (native WASAPI and native ASIO; see below). Signed with Azure
+     Artifact Signing (see below). SmartScreen may still ask for "More info", then "Run anyway".
    - macOS arm64: `transit-v<version>-macos-arm64.dmg` (`transit.app` with a drag-to-Applications
      window, built by `packaging/macos/package.sh` in the `macos-dmg` job, with the app icon compiled
      on macOS 26 by the `app-icon` job; a failed icon job skips the DMG and the publish job) and a
@@ -151,7 +151,7 @@ The owner provides:
 
 When the build was notarized, say so in the release notes; they say the app is unsigned otherwise.
 
-## Windows MSI and signing (optional)
+## Windows MSI and signing
 
 Each Windows build also produces `transit-<tag>-<name>.msi`, built from `packaging/windows/transit.wxs`
 with WiX v5 (`dotnet tool install --global wix --version 5.0.2` in the job; the source uses the WiX
@@ -167,20 +167,96 @@ features) and in `HKLM\Software\transit\Version`. Same-version upgrades are allo
 pre-releases of one `X.Y.Z` replace each other. Successive Windows MSIs share one product,
 so installing a newer one replaces the older.
 
-With both repository secrets set, `packaging/windows/sign.ps1` signs `transit.exe`, `audio-bench.exe`
-and the MSI with `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256` (the files in
-the zip are the signed ones). With either missing it logs that the files are unsigned and the build
-continues. The owner provides:
+### Signing
 
-- `WINDOWS_CERTIFICATE_PFX`: a code-signing certificate with its private key exported as a `.pfx`,
-  base64-encoded (`[Convert]::ToBase64String([IO.File]::ReadAllBytes("cert.pfx"))`).
-- `WINDOWS_CERTIFICATE_PASSWORD`: the password chosen when exporting the `.pfx`.
+Windows releases are signed with Azure Artifact Signing (a Public Trust certificate profile).
+GitHub Actions authenticates to Azure with OIDC: the job presents a short-lived token that Azure
+exchanges for a signing session. No client secret, certificate file or password is stored in
+GitHub.
 
-(`sign.ps1` also supports Azure Trusted Signing through `AZURE_*` secrets.) An EV or OV
-code-signing certificate costs money (roughly a few hundred dollars a year; EV needs a hardware
-token or a cloud signing service). Until the releases are signed, and until a signed publisher
-builds reputation with SmartScreen, Windows warns on download and install: "More info", then "Run anyway".
-Say in the release notes when the build was signed; the notes say unsigned otherwise.
+What is signed, in this order, in the `windows-x86_64` build job of `release.yml`:
+
+1. `transit.exe` and `audio-bench.exe`, before they go into the MSI and the zip (so both carry the
+   signed files). transit ships no DLLs today; the last check below fails the release if an
+   unsigned `.exe` or `.dll` is ever added to the package.
+2. The MSI.
+
+Every signature is SHA-256 with an RFC 3161 timestamp from `http://timestamp.acs.microsoft.com`
+(the certificates are short-lived; the timestamp keeps a signature valid after its certificate
+expires). After each signing, and once more over everything that ships (every `.exe`, `.dll` and
+`.msi` in the package folder, found by scan), `.github/actions/windows-sign/verify.ps1` requires
+`signtool verify /pa /tw` to pass and a timestamp to be present.
+
+When signing happens:
+
+| Run | Windows files |
+|---|---|
+| A tag (`v*`): a release | Signed. Signing is required: a missing setting, a failed login, a failed signature or a failed verification fails the build job, and `publish` needs that job, so nothing is published. |
+| `release.yml` run by hand with **sign** on | Signed, and nothing is published (publishing needs a tag). The full-size rehearsal. |
+| `release.yml` run by hand with **sign** off | Unsigned; the job says so in a notice. |
+| CI on pull requests and `main` (`ci.yml`), local builds | Unsigned. They never request a token and never enter the signing environment. |
+
+`publish` writes `transit-<tag>-SHA256SUMS.txt` after every build job has finished, so the
+checksums are of the signed files; the file is attested and uploaded with the rest.
+
+#### GitHub configuration
+
+One environment, **`release-signing`** (Settings, Environments):
+
+- Deployment branches and tags: "Selected branches and tags", with the tag rule `v*` and the
+  branch `main`. Only a release tag, or a manual run from `main`, can then reach the signing
+  identity; a pull request or a feature branch cannot.
+- Environment variables (variables, not secrets: none of these is a credential):
+
+| Variable | Value |
+|---|---|
+| `AZURE_CLIENT_ID` | Application (client) ID of the app registration or user-assigned managed identity that signs |
+| `AZURE_TENANT_ID` | Directory (tenant) ID |
+| `AZURE_SUBSCRIPTION_ID` | Subscription of the signing account (optional; login runs without one if it is empty) |
+| `ARTIFACT_SIGNING_ENDPOINT` | `https://eus.codesigning.azure.net/` |
+| `ARTIFACT_SIGNING_ACCOUNT` | `transit-audio` |
+| `ARTIFACT_SIGNING_PROFILE` | `release-signing` |
+
+The old `WINDOWS_CERTIFICATE_PFX` and `WINDOWS_CERTIFICATE_PASSWORD` repository secrets are no
+longer read by any workflow; delete them if they exist.
+
+#### Azure configuration
+
+On the identity named by `AZURE_CLIENT_ID`:
+
+- A **federated credential** with issuer `https://token.actions.githubusercontent.com`, audience
+  `api://AzureADTokenExchange`, and this subject, exactly:
+
+  ```
+  repo:transit-audio@347020133/transit@1428935247:environment:release-signing
+  ```
+
+  The repository uses GitHub's immutable subject format (owner and repository IDs after `@`), so
+  the plain `repo:transit-audio/transit:environment:release-signing` does not match. The smoke
+  test's first step prints the subject its token carries; compare against that if login fails
+  with `AADSTS70021` (no matching federated identity).
+- The role **Artifact Signing Certificate Profile Signer**, assigned at the certificate profile
+  `release-signing` (narrowest) or at the signing account `transit-audio`.
+
+The endpoint must be the one for the account's region: a mismatch fails with 403.
+
+#### Smoke test
+
+**Actions, Signing smoke test, Run workflow** (`signing-smoke.yml`, from `main`). It builds a tiny
+executable and DLL, signs them through the same action the release uses, wraps the executable in
+a minimal MSI (`packaging/windows/signing-smoke.wxs`), signs that, verifies all three, checks that
+an unsigned file is rejected, and uploads the three files as a workflow artifact kept for three
+days. It builds no transit code and publishes nothing. Download the artifact and open a file's
+Properties, Digital Signatures to see the publisher name Windows will show.
+
+Run it after any change to the Azure or GitHub configuration, and before the first signed tag.
+
+`packaging/windows/sign.ps1` remains as a local tool for signing with a certificate file; the
+release workflow does not use it.
+
+A new publisher has no reputation with SmartScreen: until it builds, Windows may still warn on
+download ("More info", then "Run anyway"), now naming the publisher instead of "Unknown
+publisher". Say in the release notes that the build is signed.
 
 ## ASIO
 
