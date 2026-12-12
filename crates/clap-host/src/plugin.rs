@@ -220,11 +220,9 @@ pub(crate) struct Shared {
     /// What the plug-in reported for each parameter, and the value the session got for it (#651;
     /// written on the main thread, read by the audio side's [`Echoes`]).
     reported: Reported,
-    /// Calls handed more frames than the plug-in was activated for, each split to its maximum
-    /// (never expected: the host renders no longer block, `transit_dsp::Plugin::prepared_max_block`),
-    /// and how many of them the main thread has logged.
-    oversize: AtomicU64,
-    oversize_logged: AtomicU64,
+    /// Calls handed more frames than the plug-in was prepared for, each split to its maximum (never
+    /// expected: the host renders no longer block); reported by the main thread's service.
+    oversize: transit_host_common::oversize::Oversize,
 }
 
 /// A `params.rescan` of the values being serviced: the next parameter to re-read.
@@ -277,8 +275,7 @@ impl Shared {
         if self.rescan() {
             out.rescans += 1;
         }
-        let oversize = self.oversize.load(Ordering::Relaxed);
-        if oversize != self.oversize_logged.swap(oversize, Ordering::Relaxed) {
+        if let Some(oversize) = self.oversize.due() {
             log::warn!("{}: {oversize} process calls carried more frames than the plug-in was activated for; each was split", self.info.id);
         }
         if self.host.restart.load(Ordering::Acquire) {
@@ -551,8 +548,7 @@ impl ClapPlugin {
             loads: AtomicU64::new(0),
             life_out: note_out::LifeOut::default(),
             reported: Reported::new(ids.len()),
-            oversize: AtomicU64::new(0),
-            oversize_logged: AtomicU64::new(0),
+            oversize: transit_host_common::oversize::Oversize::default(),
         });
         live::register(&shared);
         // #651: the plug-in's own values, held like echoes (see `Echoes::hold`).
@@ -904,7 +900,7 @@ impl ClapPlugin {
         self.delivery.prepare(u32::try_from(frames).unwrap_or(u32::MAX));
         if frames > core.max_block {
             // The safeguard: split below; counted here, logged by the main thread's service.
-            shared.oversize.fetch_add(1, Ordering::Relaxed);
+            shared.oversize.count();
         }
         let mut start = 0usize;
         while start < frames {

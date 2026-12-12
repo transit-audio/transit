@@ -81,7 +81,8 @@ fn a_new_maximum_prepares_again_and_the_latency_is_read_again() {
 }
 
 /// The safeguard: a call longer than the maximum is split (the plug-in never sees more), counted
-/// on the audio side and logged once per new count by the main thread's service.
+/// on the audio side and logged by the main thread's service: at once, then not again within the
+/// quiet interval (`transit_host_common::oversize`).
 fn a_longer_call_is_split_counted_and_logged() {
     let (id, mut p) = gain();
     p.prepare(48_000.0, 128, 2);
@@ -93,6 +94,9 @@ fn a_longer_call_is_split_counted_and_logged() {
     assert!(lines.contains(&want), "the count is logged: {lines:#?}");
     transit_vst3_host::service_requests();
     assert!(!take().iter().any(|l| l.contains("carried more frames")), "once per new count");
+    told_and_largest(&mut p, 300, 128);
+    transit_vst3_host::service_requests();
+    assert!(!take().iter().any(|l| l.contains("carried more frames")), "not again within the quiet interval");
 }
 
 fn main() {
