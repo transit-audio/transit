@@ -202,6 +202,10 @@ pub enum Dialog {
     HiddenTracks,
     /// Delete a take (#25): the take lane menu's Delete Take asks first.
     DeleteTake { track: TrackId, take: u32 },
+    /// Quit while a render runs (#781, `closing::quit_question`): one question that says Quit
+    /// cancels it, with the save choice when there are unsaved changes (`dirty`). Nothing is
+    /// cancelled until a quitting choice; Cancel puts `back`, the dialog it covered, back.
+    QuitRendering { dirty: bool, back: Option<Box<Dialog>> },
 }
 
 /// An editor asked for (by `ui.set` or a menu) and not open yet: retried until the plug-in is
@@ -783,6 +787,7 @@ impl StudioApp {
                 Dialog::BounceInPlace => "bounce_in_place",
                 Dialog::HiddenTracks => "hidden_tracks",
                 Dialog::DeleteTake { .. } => "delete_take",
+                Dialog::QuitRendering { .. } => "quit_rendering",
             }),
             "frame_ms": self.frame_ms,
             "audio_device": self.player.as_ref().map(|p| p.device_name.clone()),

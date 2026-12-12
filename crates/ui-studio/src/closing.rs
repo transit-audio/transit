@@ -4,7 +4,9 @@
 //!
 //! Closing starts once it is certain: a close on a session with no unsaved changes, Don't Save, or
 //! a Save that succeeded (all set `quit_requested`), or the control channel's `app.quit`. Cancel or a
-//! failed Save never start it. From then on every frame runs one step of the sequence and paints:
+//! failed Save never start it. A close asked for while a render runs asks first ([`quit_question`]):
+//! the render is cancelled only on a quitting answer, and Cancel leaves it running. From then on
+//! every frame runs one step of the sequence and paints:
 //!
 //! 1. [`Step::Autosave`]: the session's autosave folder is closed (kept with the unsaved changes
 //!    unless the user chose to quit without saving), handed to the writer and polled.
@@ -174,19 +176,32 @@ impl StudioApp {
         }
     }
 
-    /// The window's close button or File > Quit: the renders under way are ended, then one check for
-    /// unsaved changes (the save question when there are some), then Quit. A close asked for while
-    /// closing does nothing more.
+    /// The window's close button or File > Quit: one check for unsaved changes (the save question
+    /// when there are some), then Quit. While a render runs, one question says Quit cancels it
+    /// ([`quit_question`]) and nothing is cancelled until a quitting answer. A close asked for while
+    /// closing, or while that question is up, does nothing more.
     pub fn request_close(&mut self) {
-        if self.close.active.is_some() {
+        if self.close.active.is_some() || matches!(self.dialog, Some(crate::Dialog::QuitRendering { .. })) {
             return;
         }
         let now = self.close_now();
         self.close.requested_at = Some(now);
         log::info!("close: requested");
-        // Quit ends the renders before the save question goes up: a stepped render refuses every
-        // command meanwhile, the Save the question runs included.
-        crate::finish::cancel_renders_for_close(self);
+        if running_render(self).is_some() {
+            // A take is stopped before the question, as the save question does (`run_or_ask`).
+            if self.record_engaged_flag() {
+                let _ = self.admit(crate::host::Cause::Stop);
+            }
+            // The session's own answer: reading the hosted plug-ins' states would change the
+            // document a print renders. A clean answer asks again once the render is gone, with
+            // the full check (`answer_quit_question`).
+            let dirty = self.engine.is_dirty();
+            let back = self.dialog.take().map(Box::new);
+            self.dialog = Some(crate::Dialog::QuitRendering { dirty, back });
+            self.close.asked_at = Some(self.close_now());
+            log::info!("close: a render is running; asking before it is cancelled (unsaved changes: {})", yes(dirty));
+            return;
+        }
         let recording = self.record_engaged_flag();
         self.run_or_ask("app.quit", serde_json::json!({}));
         // While a take records, the check stops it first and Quit waits for that Stop: the close is
@@ -498,6 +513,117 @@ pub fn dialog(app: &mut StudioApp, ctx: &egui::Context) {
             c.painted = Some((c.step, c.hold.is_some()));
             c.shown.push((frame, c.step));
         }
+    }
+}
+
+/// The render under way, if any, for the quit question: what it says is running ("An export is
+/// running.") and the render's short name for the failed-Save line ("export").
+pub(crate) fn running_render(app: &StudioApp) -> Option<(String, &'static str)> {
+    use crate::finish::render_jobs::{Job, Then};
+    let f = &app.finish;
+    if let Some(run) = &f.render {
+        return Some(match (&run.job, &run.then) {
+            (Job::Dawproject(_), _) | (_, Then::Dawproject) => ("A DAWproject export is running.".into(), "DAWproject export"),
+            (_, Then::Freeze { .. }) => (format!("{} is running.", run.title), "freeze"),
+            (_, Then::Flatten { .. }) => (format!("{} is running.", run.title), "flatten"),
+            (_, Then::BounceInPlace { .. }) => (format!("{} is running.", run.title), "bounce"),
+        });
+    }
+    let exporting = f.job.is_some() || f.path_job.is_some() || f.consolidated_job.is_some() || f.realtime.running.is_some();
+    exporting.then(|| ("An export is running.".into(), "export"))
+}
+
+/// What the quit question asks while `running` runs: the save question's title and choices with
+/// the render named in its detail when the session has unsaved changes, else "Quit transit?".
+pub fn quit_question_text(session: &str, running: &str, dirty: bool) -> crate::chrome::Ask<'static> {
+    if dirty {
+        crate::chrome::Ask {
+            question: format!("Save changes to “{session}”?"),
+            detail: Some(format!("{running} Quitting cancels it. Your changes are lost if you don't save them.")),
+            default: "Save and Quit",
+            cancel: "Cancel",
+            third: Some("Don't Save"),
+        }
+    } else {
+        crate::chrome::Ask {
+            question: "Quit transit?".into(),
+            detail: Some(format!("{running} Quitting cancels it.")),
+            default: "Quit",
+            cancel: "Cancel",
+            third: None,
+        }
+    }
+}
+
+/// The quit question's id (its egui modal).
+pub fn quit_question_id() -> egui::Id {
+    egui::Id::new("quit_rendering")
+}
+
+/// The quit question while a render runs (the chrome's modal: Enter is the default, Escape is
+/// Cancel). The render ending before an answer withdraws it and asks again, as after a take stops:
+/// the save question when there are unsaved changes, else Quit goes ahead.
+pub fn quit_question(app: &mut StudioApp, ctx: &egui::Context) {
+    let Some(crate::Dialog::QuitRendering { dirty, .. }) = &app.dialog else { return };
+    let dirty = *dirty;
+    let Some((running, _)) = running_render(app) else {
+        log::info!("close: the render ended before the quit question was answered; asking again");
+        app.dialog = None;
+        app.request_close();
+        return;
+    };
+    let ask = quit_question_text(&app.engine.session().name, &running, dirty);
+    if let Some(choice) = crate::chrome::modal(ctx, quit_question_id(), &ask) {
+        app.answer_quit_question(choice);
+    }
+}
+
+impl StudioApp {
+    /// The quit question's answer. Cancel puts the covered dialog back and cancels nothing. A
+    /// quitting answer cancels the render first (a stepped render refuses every command, the Save
+    /// included), then saves when asked: a Save that fails leaves transit open with the render
+    /// gone, and its status line says so.
+    pub(crate) fn answer_quit_question(&mut self, choice: crate::chrome::Choice) {
+        use crate::chrome::Choice;
+        let Some(crate::Dialog::QuitRendering { dirty, back }) = self.dialog.take() else { return };
+        self.note_close_answered(match (choice, dirty) {
+            (Choice::Cancel, _) => "Cancel",
+            (Choice::Default, true) => "Save and Quit",
+            (Choice::Default, false) => "Quit",
+            (Choice::Third, _) => "Don't Save",
+        });
+        if choice == Choice::Cancel {
+            self.dialog = back.map(|b| *b);
+            return;
+        }
+        let noun = running_render(self).map_or("render", |(_, noun)| noun);
+        crate::finish::cancel_renders_for_close(self);
+        match (choice, dirty) {
+            // The full check now the render is gone (hosted plug-ins' states included): a change
+            // only they hold still asks to save.
+            (Choice::Default, false) => self.request_close(),
+            (Choice::Default, true) => {
+                let said = self.status.message_rev();
+                if self.save() {
+                    let _ = self.run("app.quit", serde_json::json!({}));
+                } else {
+                    let why = (self.status.message_rev() != said).then(|| self.status.last_text());
+                    self.status.set(save_failed_text(why.as_deref(), noun));
+                }
+            }
+            _ => {
+                let _ = self.run("app.quit", serde_json::json!({}));
+            }
+        }
+    }
+}
+
+/// The status line when Save and Quit could not save: transit stays open, and the render it
+/// cancelled cannot be brought back.
+pub fn save_failed_text(why: Option<&str>, noun: &str) -> String {
+    match why {
+        Some(why) => format!("Not saved: {}. The {noun} was cancelled; transit stays open.", why.trim_end_matches('.')),
+        None => format!("Not saved. The {noun} was cancelled; transit stays open."),
     }
 }
 

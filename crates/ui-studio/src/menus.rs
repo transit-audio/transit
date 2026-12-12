@@ -752,6 +752,9 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
     if let Some(Dialog::DeleteTake { track, take }) = app.dialog.clone() {
         return delete_take_dialog(app, ctx, track, take);
     }
+    if matches!(app.dialog, Some(Dialog::QuitRendering { .. })) {
+        return crate::closing::quit_question(app, ctx);
+    }
     let Some(Dialog::SaveChanges { then }) = app.dialog.clone() else { return };
     // The chrome's modal (#326): the question is the title; Save is the default (Enter), Cancel
     // left of it (Escape), Don't Save alone at the far left.

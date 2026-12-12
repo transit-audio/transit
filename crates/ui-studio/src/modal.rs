@@ -191,6 +191,7 @@ impl crate::StudioApp {
             Some(D::BounceInPlace) => 1 << 4,
             Some(D::HiddenTracks) => 1 << 5,
             Some(D::DeleteTake { .. }) => 1 << 6,
+            Some(D::QuitRendering { .. }) => 1 << 7,
         };
         let mut bit = |on: bool, n: u32| {
             if on {

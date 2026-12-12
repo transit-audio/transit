@@ -203,14 +203,17 @@ fn closing_ends_a_stepped_render_before_plug_in_hosting_shuts_down() {
     assert!(host.shutdown(STALL));
 }
 
-/// Quit with unsaved changes while a print renders (File > Quit or the window's close button):
-/// the render ends before the save question goes up, so the Save that answers it writes the
-/// session instead of being refused with "Finish or cancel the render first" (review N4).
-/// Base failure: `request_close` left the print running; `save()` was refused and returned false.
-/// Negative control: drop the `cancel_renders_for_close` call from `request_close`.
+/// Quit with unsaved changes while a print renders (File > Quit or the window's close button): one
+/// question says the render is running and Quit cancels it, with the save choice; nothing is
+/// cancelled while it is up. Save and Quit cancels the render first, so the Save writes the session
+/// instead of being refused with "Finish or cancel the render first" (review N4), then quits.
+/// Base failure: `request_close` cancelled the print before any question (review D9), and the
+/// question was the plain save question.
+/// Negative control: answering Save and Quit without the `cancel_renders_for_close` call: the Save
+/// is refused and transit stays open.
 // timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
 #[test]
-fn quit_ends_a_render_before_the_save_question_and_save_writes() {
+fn quit_asks_before_cancelling_a_render_and_save_and_quit_cancels_saves_and_quits() {
     let (mut app, t, host, release, started) = rig();
     let dir = transit_test_support::TestDir::new("ui-render-quit-save");
     let path = dir.join("Quit.transit");
@@ -218,15 +221,210 @@ fn quit_ends_a_render_before_the_save_question_and_save_writes() {
     app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
     app.toggle_freeze(t).unwrap();
     started.recv_timeout(STALL).unwrap();
-    assert!(app.finish.render.is_some());
     app.request_close();
-    assert!(app.finish.render.is_none(), "Quit ended the render first");
-    assert!(matches!(app.dialog, Some(crate::Dialog::SaveChanges { .. })), "the save question is up");
-    assert!(app.save(), "Save in the quit flow writes: {}", app.status);
-    assert!(path.exists());
+    assert!(app.finish.render.is_some(), "nothing is cancelled before the answer");
+    assert!(matches!(app.dialog, Some(crate::Dialog::QuitRendering { dirty: true, .. })), "the one quit question is up");
+    app.answer_quit_question(crate::chrome::Choice::Default);
+    assert!(app.finish.render.is_none(), "Save and Quit cancelled the render");
+    assert!(path.exists(), "Save and Quit wrote the session: {}", app.status);
+    assert!(!app.engine.is_dirty());
+    assert!(app.quit_requested, "then quit");
     release.send(()).unwrap();
     transit_engine::io::offline_render::hooks::clear();
     assert!(host.shutdown(STALL));
+}
+
+/// The quit question's Cancel, with and without unsaved changes: the render keeps running, the
+/// document is the same one, its unsaved state is as it was, no file is written and transit stays
+/// open; the dialog it covered comes back. Base failure: `request_close` had already cancelled the
+/// render (review D9). Negative control: `cancel_renders_for_close` before the Cancel return in
+/// `answer_quit_question`: the render is gone.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn cancel_on_the_quit_question_leaves_the_render_running_and_the_session_untouched() {
+    for dirty in [false, true] {
+        let (mut app, t, host, release, started) = rig();
+        let dir = transit_test_support::TestDir::new(if dirty { "ui-render-quit-cancel-dirty" } else { "ui-render-quit-cancel-clean" });
+        let path = dir.join("Quit.transit");
+        app.engine.path = Some(path.to_string_lossy().into_owned());
+        if dirty {
+            app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+        } else {
+            app.engine.mark_clean();
+        }
+        app.toggle_freeze(t).unwrap();
+        started.recv_timeout(STALL).unwrap();
+        app.dialog = Some(crate::Dialog::Bounce);
+        let before = app.engine.session_arc();
+        app.request_close();
+        assert!(matches!(app.dialog, Some(crate::Dialog::QuitRendering { dirty: d, .. }) if d == dirty), "dirty {dirty}");
+        app.answer_quit_question(crate::chrome::Choice::Cancel);
+        assert!(app.finish.render.is_some(), "the render keeps running (dirty {dirty})");
+        assert!(matches!(app.dialog, Some(crate::Dialog::Bounce)), "the covered dialog is back");
+        assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()), "the document is untouched");
+        assert_eq!(app.engine.is_dirty(), dirty);
+        assert!(!path.exists(), "nothing saved");
+        assert!(!app.quit_requested && !app.closing(), "transit stays open");
+        // The render goes on to apply its freeze, as it would have without the question.
+        release.send(()).unwrap();
+        app.finish_render_now();
+        assert!(app.engine.session().track(t).unwrap().freeze.is_some(), "{}", app.status);
+        transit_engine::io::offline_render::hooks::clear();
+        assert!(host.shutdown(STALL));
+    }
+}
+
+/// Don't Save cancels the render and quits without writing; Quit on a clean session cancels it and
+/// quits. Base failure: there was no such choice; the render was gone before the save question.
+/// Negative control: the quitting branch of `answer_quit_question` without `cancel_renders_for_close`:
+/// the render is still there.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn dont_save_and_quit_cancel_the_render_and_quit() {
+    for dirty in [true, false] {
+        let (mut app, t, host, release, started) = rig();
+        let dir = transit_test_support::TestDir::new(if dirty { "ui-render-quit-dont-save" } else { "ui-render-quit-clean" });
+        let path = dir.join("Quit.transit");
+        app.engine.path = Some(path.to_string_lossy().into_owned());
+        if dirty {
+            app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+        } else {
+            app.engine.mark_clean();
+        }
+        app.toggle_freeze(t).unwrap();
+        started.recv_timeout(STALL).unwrap();
+        app.request_close();
+        let choice = if dirty { crate::chrome::Choice::Third } else { crate::chrome::Choice::Default };
+        app.answer_quit_question(choice);
+        assert!(app.finish.render.is_none(), "the render is cancelled (dirty {dirty})");
+        assert!(app.status.ends_with("cancelled"), "the status line says so: {}", app.status);
+        assert!(!path.exists(), "nothing saved");
+        assert!(app.quit_requested, "quit (dirty {dirty})");
+        release.send(()).unwrap();
+        transit_engine::io::offline_render::hooks::clear();
+        assert!(host.shutdown(STALL));
+    }
+}
+
+/// Save and Quit whose Save fails: the render was cancelled first (the Save needs it gone) and
+/// cannot be brought back, so the status line says so with the reason, and transit stays open with
+/// the changes unsaved. Base failure: the failed Save's line named only the write error.
+/// Negative control: drop the `save_failed_text` line: the status is the bare save error.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn a_failed_save_after_the_render_was_cancelled_says_so_and_stays_open() {
+    let (mut app, t, host, release, started) = rig();
+    let dir = transit_test_support::TestDir::new("ui-render-quit-save-fails");
+    // A folder where the file should be: the write fails.
+    let path = dir.join("Quit.transit");
+    std::fs::create_dir_all(&path).unwrap();
+    app.engine.path = Some(path.to_string_lossy().into_owned());
+    app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    app.request_close();
+    app.answer_quit_question(crate::chrome::Choice::Default);
+    assert!(app.finish.render.is_none());
+    assert!(!app.quit_requested && app.dialog.is_none(), "transit stays open");
+    assert!(app.engine.is_dirty(), "the changes are still unsaved");
+    assert!(app.status.starts_with("Not saved: "), "{}", app.status);
+    assert!(app.status.ends_with("The freeze was cancelled; transit stays open."), "{}", app.status);
+    assert_eq!(crate::closing::save_failed_text(None, "export"), "Not saved. The export was cancelled; transit stays open.");
+    release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// Frames of the whole app at `zoom` pixels per point, `keys` pressed on the last one.
+fn frames(app: &mut StudioApp, ctx: &egui::Context, time: &mut f64, n: usize, keys: &[egui::Key]) {
+    for i in 0..n {
+        *time += 1.0 / 60.0;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            time: Some(*time),
+            ..Default::default()
+        };
+        if i + 1 == n {
+            for key in keys {
+                raw.events.push(egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+        }
+        app.raw_input_hook(&mut raw);
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+}
+
+/// The quit question as drawn, at 1, 1.5 and 2 pixels per point, dirty and clean: its texts and
+/// buttons (the save question's order: Don't Save alone left, Cancel, the default rightmost; Quit
+/// and Cancel when clean), everything inside the modal's padding, no button over text or another
+/// button; Escape is Cancel: the render runs on and transit stays open. The progress window is not
+/// drawn under it. Base failure: there was no quit question.
+/// Negative control: the question drawn with `chrome::modal_with(.., Primary::Plain)`: Enter and
+/// the default style are gone (the `default` assertion fails).
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn the_quit_question_lays_out_inside_its_padding_and_escape_cancels() {
+    use crate::layout_gate;
+    for zoom in [1.0, 1.5, 2.0] {
+        for dirty in [true, false] {
+            let (mut app, t, host, release, started) = rig();
+            app.engine.session_mut().name = "A session name long enough to wrap the question onto a second line".into();
+            if dirty {
+                app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+            } else {
+                app.engine.mark_clean();
+            }
+            app.ui.ui_zoom = zoom;
+            let ctx = egui::Context::default();
+            let layer = layout_gate::modal_layer(crate::closing::quit_question_id());
+            layout_gate::watch(&ctx, layer);
+            let mut time = 0.0;
+            frames(&mut app, &ctx, &mut time, 3, &[]);
+            app.toggle_freeze(t).unwrap();
+            started.recv_timeout(STALL).unwrap();
+            let progress = crate::modal::layer_of(egui::Id::new("bounce_progress"));
+            frames(&mut app, &ctx, &mut time, 3, &[]);
+            assert!(ctx.memory(|m| m.areas().visible_last_frame(&progress)), "the progress window is up while it renders");
+            app.request_close();
+            frames(&mut app, &ctx, &mut time, 3, &[]);
+            assert!(!ctx.memory(|m| m.areas().visible_last_frame(&progress)), "the question stands alone over the render");
+            assert_eq!(ctx.pixels_per_point(), zoom);
+            layout_gate::assert_clean(&ctx, layer);
+            let l = crate::chrome::modal_layout(&ctx, crate::closing::quit_question_id()).expect("the quit question was drawn");
+            let texts: Vec<&str> = l.buttons.iter().map(|b| b.text.as_str()).collect();
+            if dirty {
+                assert_eq!(texts, ["Don't Save", "Cancel", "Save and Quit"]);
+                assert_eq!(
+                    l.detail_text.as_deref(),
+                    Some("Freezing Keys is running. Quitting cancels it. Your changes are lost if you don't save them.")
+                );
+            } else {
+                assert_eq!(texts, ["Cancel", "Quit"]);
+                assert_eq!(l.detail_text.as_deref(), Some("Freezing Keys is running. Quitting cancels it."));
+            }
+            assert!(l.buttons.last().unwrap().default, "the rightmost is the default (Enter)");
+            let [top, side, bottom] = crate::tokens::chrome::MODAL_PADDING;
+            let inner = [l.rect[0] + side, l.rect[1] + top, l.rect[2] - side, l.rect[3] - bottom];
+            let mut parts = vec![l.question, l.detail.expect("the detail line")];
+            parts.extend(l.buttons.iter().map(|b| b.rect));
+            for r in parts {
+                let inside = r[0] >= inner[0] - 1.5 && r[1] >= inner[1] - 1.5 && r[2] <= inner[2] + 1.5 && r[3] <= inner[3] + 1.5;
+                assert!(inside, "{r:?} inside the padding {inner:?} at {zoom} ppp (dirty {dirty})");
+            }
+            frames(&mut app, &ctx, &mut time, 1, &[egui::Key::Escape]);
+            assert!(app.dialog.is_none(), "Escape answered the question");
+            assert!(app.finish.render.is_some(), "Escape cancelled nothing");
+            assert!(!app.quit_requested && !app.closing(), "transit stays open");
+            release.send(()).unwrap();
+            app.finish_render_now();
+            transit_engine::io::offline_render::hooks::clear();
+            assert!(host.shutdown(STALL));
+        }
+    }
 }
 
 /// A print is not started while a real-time bounce runs: the frame loop steps the real-time render
