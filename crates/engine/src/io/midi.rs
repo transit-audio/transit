@@ -188,13 +188,7 @@ pub(super) fn export_consolidated_midi_track(s: &Session, track: TrackId) -> Res
     };
     if origin < 0 {
         let shift = origin.saturating_neg();
-        // pitch: kept the import shifts time only
-        for n in &mut sequence.notes {
-            n.start = n.start.saturating_add(shift).max(0);
-        }
-        for ev in &mut sequence.ctrls {
-            ev.tick = ev.tick.saturating_add(shift).max(0);
-        }
+        sequence.retime(|start, length| (start.saturating_add(shift).max(0), length), |tick| tick.saturating_add(shift).max(0));
     }
     let mut smf = conductor_from(s, origin);
     smf.tracks.push(transit_midi::SmfTrack { name: t.name.clone(), sequence });
