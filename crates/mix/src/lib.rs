@@ -108,6 +108,8 @@ mod grid_end_tests;
 mod hand;
 mod hardware;
 mod heard;
+#[cfg(test)]
+mod heard_tests;
 mod input_meter;
 #[cfg(test)]
 mod input_meter_tests;
