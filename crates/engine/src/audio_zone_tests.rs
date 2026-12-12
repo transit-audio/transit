@@ -115,8 +115,9 @@ fn with_a_zone_the_floor_is_the_earlier_of_the_session_start_and_the_file_start(
     assert_eq!((c.start, c.source_offset()), (-6_000, 0), "the file start bounds the trim");
 }
 
-/// An ordinary clip after bar 1 with nothing to do with a zone trims exactly as before: its file
-/// start bounds it, wherever that is after bar 1, and bar 1 when that is earlier than its file.
+/// An ordinary clip whose file starts after bar 1, in a session without a zone, trims exactly as
+/// before: its file start bounds it. (A clip whose file starts before bar 1 now reaches the file
+/// start, into the zone: the first test.)
 #[test]
 fn a_trim_of_a_clip_after_bar_1_is_bounded_by_its_file_as_before() {
     let (mut s, t) = session();
