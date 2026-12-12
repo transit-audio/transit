@@ -173,7 +173,11 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
             crate::midi_journal::Reading::Complete(j) | crate::midi_journal::Reading::CutOff(j) => Some(j),
             crate::midi_journal::Reading::Malformed(_) | crate::midi_journal::Reading::ReadError(_) => None,
         })
-        .and_then(|j| j.events().iter().map(|ev| ev.offset.saturating_add(1)).max());
+        .and_then(|j| {
+            // Each event where it is placed (rule 3.5): its offset less its track's shift.
+            let shifts = crate::take_placement::Shifts(&j.header.shifts);
+            j.events().iter().map(|ev| ev.offset.saturating_sub(shifts.of(ev.track).samples).saturating_add(1)).max()
+        });
     audio.into_iter().chain(midi).max()
 }
 
@@ -279,6 +283,9 @@ pub struct MidiPass<'a> {
     /// The live controller snapshot taken when the pass's capture started (ADR 0069 section 4.3,
     /// S1), read only at a punch edge.
     pub held: &'a [crate::midi_take::Held],
+    /// Each track's placement shift (ADR 0073 rule 3.5): the journal header's for a recovered
+    /// pass; empty (every track at 0, as before) until activation latches them for Stop.
+    pub shifts: crate::take_placement::Shifts<'a>,
 }
 
 /// How the MIDI side of a pass came out (ADR 0039 amendment, A.4).
@@ -506,7 +513,7 @@ fn place_core(
     // The command journal as it is before the pass: a refusal leaves nothing of it there (#25).
     let journal_len = e.journal.len();
     let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten());
-    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap)).filter(|m| !m.is_empty());
+    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts)).filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
     // The take files become sources first: a placed pass and a refused one keep them alike. The
     // whole pass is one "Record" step against the history as it is now.

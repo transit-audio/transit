@@ -50,7 +50,7 @@ fn modulation(tick: i64, value: i32) -> CtrlEvent {
 }
 /// Place a pass on the engine as the host does (`io::place_pass`), with a live snapshot `held`.
 fn place(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[Held], stop: Samples) -> Vec<ClipId> {
-    let midi = crate::io::MidiPass { plan, events, stop, wrap: None, held };
+    let midi = crate::io::MidiPass { shifts: Default::default(), plan, events, stop, wrap: None, held };
     match crate::io::place_pass(e, plan, Vec::new(), false, Some(midi)).midi {
         crate::io::MidiOutcome::Placed(ids) => ids,
         _ => Vec::new(),

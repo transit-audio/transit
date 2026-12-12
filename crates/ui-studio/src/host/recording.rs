@@ -630,6 +630,7 @@ impl StudioApp {
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
         let midi_pass = midi.as_ref().map(|_| transit_engine::io::MidiPass {
+            shifts: Default::default(),
             plan: &plan,
             events: &events,
             stop: midi_end - plan.start,
