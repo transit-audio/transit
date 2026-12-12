@@ -81,6 +81,7 @@ mod clip_loop_tests;
 mod clips;
 mod compile;
 mod continuation;
+pub use continuation::continuation_overflow_total;
 #[cfg(test)]
 mod disk_tests;
 mod events;

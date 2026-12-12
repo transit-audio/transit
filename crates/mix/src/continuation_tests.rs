@@ -163,8 +163,15 @@ impl Live {
         self.rig.eng.continuation_offset(t).unwrap()
     }
 
+    /// The first two entry slots (the tests written when a track continued two clips).
     fn continued(&self, t: TrackId) -> [Option<ClipId>; 2] {
-        self.rig.eng.continued_clips(t)
+        let all = self.rig.eng.continued_clips(t);
+        [all[0], all[1]]
+    }
+
+    /// Every clip the track continues, in slot order.
+    fn continued_all(&self, t: TrackId) -> Vec<ClipId> {
+        self.rig.eng.continued_clips(t).into_iter().flatten().collect()
     }
 }
 
@@ -513,8 +520,8 @@ fn a_crossfade_sounding_at_a_tempo_edit_continues_both_clips() {
 /// Section 7, layered clips (review r2): a clip the old plan sounded at the boundary with the
 /// continued clips is a layer, not their next clip, so it never ends them. Three clips overlap at
 /// the edit, A at 0 (10 s), B at 2 s and C at 4 s (10 s each), 120 to 240 BPM at 8 s: A and B are
-/// continued (two entries), C sounds on as the adopted plan places it (no slot is left for it), and
-/// A and B play on through the edit and after it. Base failure: C, under the playhead at R', was
+/// continued (C too, since the capacity was lifted: `three_clips_sounding_at_a_tempo_edit_are_all_continued`),
+/// and A and B play on through the edit and after it. Base failure: C, under the playhead at R', was
 /// taken as their next clip, so both entries ended at the boundary and A and B fell silent
 /// (suppressed). Control: `layers_of` returns no layers.
 #[test]
@@ -532,19 +539,64 @@ fn a_clip_layered_with_the_continued_clips_at_a_tempo_edit_does_not_end_them() {
     }
 }
 
-/// Section 7, a layer an edit moves (the judge's case on review of the layers): A and B are
-/// continued at a 120 to 240 BPM edit at 8 s (R' = 4 s) and C, sounding with them, is their layer;
-/// half a second later an edit moves C, same clip, to start at 5 s, after the playhead. C is now
-/// their next clip: from 5 s only C sounds, from its own start. Base failure: the copied layer
-/// still exempts C, so A and B sound on top of it. Control: `revalidate_layers` keeps every layer.
+/// ADR 0066 section 7, the entry capacity (judge G, ruled required 2026-12-12): three clips
+/// sounding together at a tempo edit (A at 0, B at 2 s, C at 4 s, 10 s each; 120 to 240 BPM at
+/// 8 s) are all continued, and the track sounds straight on through the edit, as if no edit had
+/// been made. Base failure (two slots): C is not continued and is read at its retimed place (its
+/// content jumps by the playhead's move). Control: `ENTRIES` back to 2.
 #[test]
-fn a_layer_an_edit_moves_after_the_playhead_ends_the_continued_clips_at_its_start() {
+fn three_clips_sounding_at_a_tempo_edit_are_all_continued() {
     let (s, t) = session(120.0, true, &[(0.0, 0.0, 10.0), (2.0, 12.0, 10.0), (4.0, 24.0, 10.0)]);
     let new = retimed(&s, 240.0);
+    let ids: Vec<ClipId> = (0..3).map(|i| clip_id(&s, t, i)).collect();
+    for block in BLOCKS {
+        let mut live = Live::new(&s, sec(7.5));
+        live.play_to(sec(8.0), block);
+        live.tempo(&new);
+        assert_eq!(live.continued_all(t), ids, "block {block}: A, B and C continued");
+        live.play(sec(1.5), block);
+        let n = live.out.len() as Samples;
+        same(&live.out, &heard(&s, sec(7.5), n, block), &format!("block {block}"));
+    }
+}
+
+/// Beyond the capacity: nine clips sounding together at a tempo edit (one every half second from
+/// 0, 10 s each; 120 to 240 BPM at 6 s): the first eight in playlist order are continued, the ninth
+/// plays on at its retimed place and is counted ([`crate::continuation_overflow_total`]), never
+/// silent. Base: holds the count rule (guard). Control: the overflow not counted.
+#[test]
+fn a_clip_beyond_the_entry_capacity_is_counted_and_plays_on() {
+    let clips: Vec<(f64, f64, f64)> = (0..9).map(|i| (0.5 * f64::from(i), 3.0 * f64::from(i), 10.0)).collect();
+    let (s, t) = session(120.0, true, &clips);
+    let new = retimed(&s, 240.0);
+    let ids: Vec<ClipId> = (0..8).map(|i| clip_id(&s, t, i)).collect();
+    let mut live = Live::new(&s, sec(5.5));
+    live.play_to(sec(6.0), 512);
+    let before = crate::continuation_overflow_total();
+    live.tempo(&new);
+    assert_eq!(live.continued_all(t), ids, "the first eight continued");
+    assert!(crate::continuation_overflow_total() > before, "the ninth is counted");
+    // The ninth is their layer, not their next clip: they play on with it.
+    live.play(sec(1.0), 512);
+    assert_eq!(live.continued_all(t), ids, "still continued a second later");
+}
+
+/// Section 7, a layer an edit moves (the judge's case on review of the layers). Every sounding
+/// clip within the entry capacity is continued, so an audio layer is a clip beyond it: nine clips
+/// sound at a 120 to 240 BPM edit at 8 s (R' = 4 s), the first eight are continued and the ninth,
+/// I, sounding with them, is their layer; half a second later an edit moves I, same clip, to start
+/// at 5 s, after the playhead. I is now their next clip: from 5 s only I sounds, from its own
+/// start. Base failure: the copied layer still exempts I, so the others sound on top of it.
+/// Control: `revalidate_layers` keeps every layer.
+#[test]
+fn a_layer_an_edit_moves_after_the_playhead_ends_the_continued_clips_at_its_start() {
+    let clips: Vec<(f64, f64, f64)> = (0..9).map(|i| (0.25 * f64::from(i), 3.0 * f64::from(i), 10.0)).collect();
+    let (s, t) = session(120.0, true, &clips);
+    let new = retimed(&s, 240.0);
     let mut moved = new.clone();
-    clip_mut(&mut moved, t, 2).start = sec(5.0);
+    clip_mut(&mut moved, t, 8).start = sec(5.0);
     let mut only_c = moved.clone();
-    only_c.track_mut(t).unwrap().playlist_mut().unwrap().clips.drain(..2);
+    only_c.track_mut(t).unwrap().playlist_mut().unwrap().clips.drain(..8);
     for block in BLOCKS {
         let mut live = Live::new(&s, sec(7.5));
         live.play_to(sec(8.0), block);

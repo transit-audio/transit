@@ -449,6 +449,46 @@ fn a_midi_clip_layered_over_a_continued_time_locked_clip_does_not_end_its_entry(
     }
 }
 
+/// ADR 0066 section 7, the entry capacity (judge G, ruled required 2026-12-12): three time-locked
+/// MIDI clips sounding together at a slowdown (120 to 60 BPM at 10 s, R' = 20 s; the clips from 9,
+/// 9.25 and 9.5 s, 20 s each, notes every beat from their tick 1 920) are all continued, and every
+/// note of each sounds once at its continued place, on the instrument path and the external output.
+/// Base failure (two slots): the third clip is not continued, its notes jump with the playhead.
+/// Control: `ENTRIES` back to 2.
+#[test]
+fn three_time_locked_midi_clips_sounding_at_a_tempo_edit_are_all_continued() {
+    let starts = [432_000i64, 444_000, 456_000];
+    let clips = starts
+        .iter()
+        .enumerate()
+        .map(|(j, &start)| {
+            let notes = (0..4).map(|k| note(40 + 10 * j as u8 + k as u8, 1_920 + 960 * k, 240)).collect();
+            (start, 48_000 * 20, true, Sequence { notes, ..Default::default() })
+        })
+        .collect();
+    let (old, t, ids) = session(120.0, clips);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (480_000, converted(&old, &new, 480_000));
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let label = format!("block {block}, rack {rack}");
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            c.re_anchor(&old, &new, r, at);
+            for id in &ids {
+                assert!(c.own.entry_ids().contains(&Some(*id)), "{label}: clip {id:?} continued");
+            }
+            c.play(&new, at, at + 48_000 * 5, block);
+            for (j, &start) in starts.iter().enumerate() {
+                for k in 0..4u8 {
+                    let on = continued_at(&old, &new, start, r, at, 1_920 + 960 * i64::from(k));
+                    assert_eq!(c.when(Ev::On(40 + 10 * j as u8 + k)), vec![on], "{label}: clip {j}'s note {k} once at its place");
+                }
+            }
+        }
+    }
+}
+
 /// A looped time-locked clip continued (review r2: `spans`, `cycles` and `pedals_held` were not
 /// exercised): a two-beat loop (1920 ticks, from the clip's start) holding a note at its start (60),
 /// a note from tick 1800 across the seam (61), and the sustain pedal down at 960 and up at 1440.
@@ -524,7 +564,7 @@ fn a_timebase_change_while_an_entry_plays_ends_it_and_releases_its_pedal_once() 
         let mut shell = MidiOwnership::prepare(&samples, samples.track(t).unwrap(), true);
         c.own.carry_into(&mut shell, &new, &samples, t, switch);
         c.own = shell;
-        assert_eq!(c.own.entry_ids(), [None, None], "{label}: the entry ends with the track's cursors");
+        assert!(c.own.entry_ids().iter().all(Option::is_none), "{label}: the entry ends with the track's cursors");
         c.play(&samples, switch, switch + 1_024, block);
         let after = &c.got[before..];
         let ups: Vec<Samples> = after.iter().filter(|g| g.1 == Ev::Cc(CC_SUSTAIN, 0)).map(|g| g.0).collect();

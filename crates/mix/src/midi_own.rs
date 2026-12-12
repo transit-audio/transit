@@ -162,10 +162,10 @@ pub struct MidiOwnership {
     /// recording latch cleared had sent holds down: each goes up at the next block unless the
     /// track's clips hold it down where they play on ([`owned_events`]).
     latch_pedals: u64,
-    /// The continued time-locked MIDI clips (ADR 0066 sections 3 and 7; at most two, as a
-    /// crossfade's): each placed by its own fractional base ([`crate::midi_entry`]), its clip's
-    /// cursor quiet for the ordinary walk.
-    entries: [Option<MidiEntry>; 2],
+    /// The continued time-locked MIDI clips (ADR 0066 sections 3 and 7; at most
+    /// [`ENTRIES`](crate::continuation::ENTRIES)): each placed by its own fractional base
+    /// ([`crate::midi_entry`]), its clip's cursor quiet for the ordinary walk.
+    entries: [Option<MidiEntry>; crate::continuation::ENTRIES],
 }
 
 /// How the owned walk reads one clip slot.
@@ -394,7 +394,7 @@ impl MidiOwnership {
         self.jumped = false;
         self.latched = false;
         self.latch_pedals = 0;
-        self.entries = [None; 2];
+        self.entries = [None; crate::continuation::ENTRIES];
     }
 
     /// The entry continuing the clip of `slot`, if any.
@@ -419,7 +419,7 @@ impl MidiOwnership {
 
     /// The clips this consumer continues (ADR 0066 section 7), for tests.
     #[cfg(test)]
-    pub(crate) fn entry_ids(&self) -> [Option<ClipId>; 2] {
+    pub(crate) fn entry_ids(&self) -> [Option<ClipId>; crate::continuation::ENTRIES] {
         self.entries.map(|e| e.map(|e| e.id))
     }
 
@@ -532,7 +532,7 @@ impl MidiOwnership {
         for slot in 0..self.slots.len() {
             if let Some(Some(cursor)) = self.slots.get_mut(slot) {
                 // A time-locked clip that is not continued (it did not sound at the boundary, or
-                // both entry slots were taken) has its cursor follow the newest playhead: under this
+                // every entry slot was taken) has its cursor follow the newest playhead: under this
                 // plan its start tick moved again, and nothing of it the new playhead has passed is
                 // sent late (revision 6). Never moved back, so nothing is sent twice; a note whose off
                 // it passes is released by the #556 edit release (the off is no longer owed).
@@ -553,8 +553,8 @@ impl MidiOwnership {
 
     /// Inside a re-anchor (`old` played to `was`, `new` plays on from `at`): each time-locked MIDI
     /// clip of `t` (and of its rack, for a consumer that plays it) sounding at `was` under `old` that
-    /// has no entry and is not suppressed gets one while a slot is free (the first two in playlist
-    /// order), and its cursor is set quiet: a cursor it had is kept (what it sent stays sent); a clip
+    /// has no entry and is not suppressed gets one while a slot is free (the first
+    /// [`ENTRIES`](crate::continuation::ENTRIES) in playlist order; one beyond them is counted), and its cursor is set quiet: a cursor it had is kept (what it sent stays sent); a clip
     /// without one gets one at its last event the old plan placed before `was` (section 3: those
     /// were sent). Whether an entry was made.
     fn make_entries(&mut self, old: &Session, new: &Session, t: &Track, was: Samples, at: Samples) -> bool {
@@ -562,22 +562,25 @@ impl MidiOwnership {
         let (own, lists, olists) = (self.own, Lists::of(new, t), Lists::of(old, ot));
         let mut finders = [ClipFinder::default(); 2];
         let mut made = false;
+        // Each new entry's old-plan MIDI Track Offset and playlist (own or rack), for its layers.
+        let mut fresh: [Option<(Samples, bool)>; crate::continuation::ENTRIES] = [None; crate::continuation::ENTRIES];
         for slot in 0..self.slots.len() {
             let Some((track, clip, rack)) = lists.slot(own, slot) else { continue };
             if !clip.time_locked || self.entry(slot).is_some() || matches!(self.slots.get(slot), Some(Some(c)) if c.quiet) {
                 continue;
             }
-            let Some(free) = self.entries.iter().position(Option::is_none) else { break };
             let Some(otrack) = (if rack { olists.rack } else { Some(olists.own) }) else { continue };
             let i = if rack { slot - own } else { slot };
             let Some((_, oc)) = finders.get_mut(usize::from(rack)).and_then(|f| f.find(otrack.clips(), i, clip.id)) else { continue };
             let o_old = midi_offset(old, otrack);
-            let Some(mut entry) = MidiEntry::make(old, oc, o_old, was, new, midi_offset(new, track), at, slot) else { continue };
-            // A clip of the playlist sounding with it at the boundary is a layer, not its next clip.
-            let c = was.saturating_sub(o_old);
-            entry.layers = layers_of(old, otrack.clips(), oc.id, |x| x.start <= c && c < x.end());
-            if let Some(e) = self.entries.get_mut(free) {
+            let Some(entry) = MidiEntry::make(old, oc, o_old, was, new, midi_offset(new, track), at, slot) else { continue };
+            let Some(free) = self.entries.iter().position(Option::is_none) else {
+                crate::continuation::count_overflow(1);
+                continue;
+            };
+            if let (Some(e), Some(m)) = (self.entries.get_mut(free), fresh.get_mut(free)) {
                 *e = Some(entry);
+                *m = Some((o_old, rack));
             }
             match self.slots.get_mut(slot) {
                 Some(Some(c)) => c.quiet = true,
@@ -588,6 +591,16 @@ impl MidiOwnership {
                 None => continue,
             }
             made = true;
+        }
+        // A clip of the playlist sounding with a new entry at the boundary is a layer, not its next
+        // clip. The clips continued are `held` by the next-clip rule already, so the few layer slots
+        // go to the others (ordinary clips, and time-locked ones beyond the entry capacity).
+        let held = self.entries.map(|e| e.map(|e| e.id));
+        for (e, f) in self.entries.iter_mut().zip(fresh) {
+            let (Some(e), Some((o_old, rack))) = (e.as_mut(), f) else { continue };
+            let Some(otrack) = (if rack { olists.rack } else { Some(olists.own) }) else { continue };
+            let c = was.saturating_sub(o_old);
+            e.layers = layers_of(old, otrack.clips(), e.id, |x| x.start <= c && c < x.end() && !held.contains(&Some(x.id)));
         }
         made
     }

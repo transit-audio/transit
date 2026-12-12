@@ -842,7 +842,7 @@ fn a_time_locked_midi_clip_not_sounding_at_a_second_re_anchor_with_cursors_held_
         c.play(&mid, at, r2, block);
         assert!(c.own.holding(), "block {block}: the backlog keeps the cursors");
         c.re_anchor(&mid, &last, r2, at2);
-        assert_eq!(c.own.entry_ids(), [None, None], "block {block}: not sounding at either boundary, so not continued");
+        assert!(c.own.entry_ids().iter().all(Option::is_none), "block {block}: not sounding at either boundary, so not continued");
         c.play(&last, at2, at2 + 300_000, block);
         let got = c.events();
         assert!(!got.iter().any(|e| matches!(e, Ev::On(40 | 41) | Ev::Off(40 | 41))), "block {block}: nothing passed sent late: {got:?}");
