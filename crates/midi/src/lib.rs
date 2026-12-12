@@ -19,7 +19,7 @@ mod smf;
 
 pub use names::{MiddleC, gm_drum_name, gm_program_name, note_name, octave, parse_note, parse_note_or_number};
 pub use rng::XorShift;
-pub use sequence::{CtrlEvent, CtrlKind, Note, Sequence};
+pub use sequence::{CtrlEvent, CtrlKind, Note, Notes, Sequence};
 pub use smf::{MAX_EVENTS, MAX_TRACKS, Smf, SmfTrack, read_smf, write_smf};
 
 /// Ticks per quarter note used throughout the model.

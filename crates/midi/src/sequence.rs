@@ -48,6 +48,128 @@ pub struct CtrlEvent {
     pub value: i32,
 }
 
+/// A sequence's notes (#676). Anyone can read them (`Deref` to `[Note]`), add, remove or reorder
+/// them, but a stored note can change only inside [`crate::ops::edit_notes`], which moves each
+/// note's polyphonic aftertouch with it: there is no `DerefMut` and no mutable iterator. A new
+/// editor therefore cannot change a pitch or a start without the aftertouch following; the
+/// compiler holds the rule. Serializes as the plain list it wraps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Notes(pub(crate) Vec<Note>);
+
+impl Notes {
+    pub fn new() -> Self {
+        Self(Vec::new())
+    }
+    pub fn with_capacity(n: usize) -> Self {
+        Self(Vec::with_capacity(n))
+    }
+    pub fn push(&mut self, note: Note) {
+        self.0.push(note);
+    }
+    pub fn extend_from_slice(&mut self, notes: &[Note]) {
+        self.0.extend_from_slice(notes);
+    }
+    pub fn insert(&mut self, index: usize, note: Note) {
+        self.0.insert(index, note);
+    }
+    /// Keeps the notes `keep` accepts (it sees each note read-only).
+    pub fn retain(&mut self, keep: impl FnMut(&Note) -> bool) {
+        self.0.retain(keep);
+    }
+    pub fn remove(&mut self, index: usize) -> Note {
+        self.0.remove(index)
+    }
+    pub fn pop(&mut self) -> Option<Note> {
+        self.0.pop()
+    }
+    pub fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    /// Reorders the notes (no note changes).
+    pub fn sort_by_key<K: Ord>(&mut self, key: impl FnMut(&Note) -> K) {
+        self.0.sort_by_key(key);
+    }
+    /// Takes the notes out as a plain list (a copy to work on is a new list, not the stored one).
+    pub fn into_vec(self) -> Vec<Note> {
+        self.0
+    }
+}
+
+impl std::ops::Deref for Notes {
+    type Target = [Note];
+    fn deref(&self) -> &[Note] {
+        &self.0
+    }
+}
+
+impl From<Vec<Note>> for Notes {
+    fn from(notes: Vec<Note>) -> Self {
+        Self(notes)
+    }
+}
+
+impl From<Notes> for Vec<Note> {
+    fn from(notes: Notes) -> Self {
+        notes.0
+    }
+}
+
+impl FromIterator<Note> for Notes {
+    fn from_iter<I: IntoIterator<Item = Note>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+impl IntoIterator for Notes {
+    type Item = Note;
+    type IntoIter = std::vec::IntoIter<Note>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Notes {
+    type Item = &'a Note;
+    type IntoIter = std::slice::Iter<'a, Note>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Extend<Note> for Notes {
+    fn extend<I: IntoIterator<Item = Note>>(&mut self, iter: I) {
+        self.0.extend(iter);
+    }
+}
+
+impl PartialEq<Vec<Note>> for Notes {
+    fn eq(&self, other: &Vec<Note>) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<[Note]> for Notes {
+    fn eq(&self, other: &[Note]) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<Notes> for Vec<Note> {
+    fn eq(&self, other: &Notes) -> bool {
+        *self == other.0
+    }
+}
+
+impl<const N: usize> PartialEq<[Note; N]> for Notes {
+    fn eq(&self, other: &[Note; N]) -> bool {
+        self.0 == other
+    }
+}
+
 /// The MIDI content of a region or track.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
@@ -73,6 +195,21 @@ impl Sequence {
     pub fn sort(&mut self) {
         self.notes.sort_by_key(|a| (a.start, a.pitch, a.channel, a.length, a.velocity));
         self.ctrls.sort_by_key(|c| c.tick);
+    }
+
+    /// Moves the whole sequence in time: `note` maps each note's `(start, length)` and `tick` each
+    /// controller event's tick. Pitches, velocities and channels are untouched, and controller data
+    /// is retimed by `tick` alone (not again through its note), so a split, a trim, an import or a
+    /// take can shift or bound everything at once. Does not sort.
+    pub fn retime(&mut self, mut note: impl FnMut(i64, i64) -> (i64, i64), tick: impl FnMut(i64) -> i64) {
+        let mut tick = tick;
+        // pitch: kept retime moves time only
+        for n in self.notes.iter_mut() {
+            (n.start, n.length) = note(n.start, n.length);
+        }
+        for c in &mut self.ctrls {
+            c.tick = tick(c.tick);
+        }
     }
 
     /// The last tick covered by any note end or controller event (0 when empty).
