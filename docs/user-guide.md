@@ -225,8 +225,15 @@ background. While it is on the button stays lit and shows the file's size as it 
 
 - **Where.** Each run makes a new file named `midi-monitor-<UTC date>-<UTC time>.log` in the
   `logs` folder of transit's settings folder, beside `transit.log`. Turning it on again makes
-  another file; an old file is never appended to. **Show in folder** opens the file in your file
-  manager (before the first run it opens the logs folder).
+  another file; an old file is never appended to. **Logs are kept until you delete them**: transit
+  never removes or shortens one by itself, however many pile up.
+- **Show in folder** opens the file being written (or the last one) in your file manager, and
+  the logs folder when there is no log yet; it is there whether or not a log is running.
+- **Clear old logs…** deletes the MIDI Monitor's own logs, `midi-monitor-*.log`, in that
+  folder, and nothing else: not `transit.log`, not other files, and never the log being written.
+  The button shows how many files there are and their total size. Clicking it asks first, stating
+  the count and the size and that this cannot be undone; Cancel (or Escape) deletes nothing. When
+  the dialog is confirmed the window says what was deleted, and names any file it could not delete.
 - **Size limit.** A file stops at 64 MB. The window says so and the file's last lines say so.
   Turn the toggle on again for a new file.
 - **Lines.** The same lines the window shows, each with its bytes in brackets and its host time

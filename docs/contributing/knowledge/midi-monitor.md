@@ -127,6 +127,15 @@ a write error (`Status::failed`). `Logger` also finishes on drop. The header is 
 and passes `Redaction`; it never prints the log's own path (test
 `the_header_lists_what_a_troubleshooter_asks_for_and_nothing_that_names_the_person_or_machine`).
 
+**Retention (maintainer, 2026-12-12).** Logs are deliberate, individually capped captures: nothing
+prunes, ever (test `starting_a_log_never_deletes_or_truncates_an_existing_file`). The only deletion
+is the user's "Clear old logs…" (`midi_monitor/log_clear.rs`): regular files directly in the logs
+folder named `midi-monitor-*.log` (`is_monitor_log`), never the running log, behind the chrome's modal
+that states the count, the size and that it cannot be undone. `delete_with` re-checks every path, so a
+caller cannot widen it; a failure is listed in the result. The count on the button comes from a worker
+thread (`poll_old_logs`); the modal's list is read fresh when the button is clicked. Show in folder is
+enabled whenever there is a settings folder and makes the logs folder when absent.
+
 ## Extending
 
 A new message kind: add its decode to `describe` and a row to the table test
