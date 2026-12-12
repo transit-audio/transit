@@ -9,7 +9,8 @@
 //! Each callback goes through the shared `rt_callback`, which marks the thread as the audio
 //! thread, as the device callback marks its own: an unmarked thread renders a run of four or more
 //! strips on Rayon's global pool (the offline path, `run_strips`), and that pool allocates: its
-//! registry on first use, then a new block of its job queue every 63 jobs.
+//! registry on first use, then a new block of its job queue every 63 jobs. The engine's test guard
+//! refuses a count taken there (the last test).
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -28,7 +29,7 @@ use transit_model::{
     ChannelFormat, Clip, Frozen, HardwareLatency, Insert, IoMap, KeyFrom, KeySource, MidiOutChannel, MidiOutPort, MidiOutput, Route, SendSlot,
     Session, SourceAudio, SourceId, Tap, TrackId, TrackKind,
 };
-use transit_rt::testing::CountingAlloc;
+use transit_rt::testing::{CountingAlloc, measure};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -316,3 +317,16 @@ fn the_representative_session_allocates_nothing_at_1024_frame_blocks() {
     play_representative_session(1_024);
 }
 
+/// The engine's test guard: a count taken while this session's strips render on an unmarked thread
+/// measures the offline path, and is refused with a message that says so.
+#[test]
+#[should_panic(expected = "measuring the offline path")]
+fn counting_an_unmarked_render_of_four_strips_is_refused_as_the_offline_path() {
+    let (s, _) = representative();
+    let mut rig = Rig::new(&s, 256, 4 * 256);
+    let mut env = rig.compile(&s);
+    assert_eq!(rig.mix.adopt_plan(&mut env), Adoption::Adopted);
+    rig.reclaim(env);
+    assert!(!transit_mix::on_audio_thread());
+    let _ = measure(|| rig.mix.render_active(0, 256, &mut rig.out));
+}

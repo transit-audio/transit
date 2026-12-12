@@ -246,6 +246,14 @@ pub(crate) fn run_strips<T: Send>(work: &mut [T], parallel: bool, f: impl Fn(&mu
     if !parallel || work.len() < PARALLEL_STRIPS || on_audio_thread() {
         work.iter_mut().for_each(f);
     } else {
+        // Test guard: a test counting this thread's allocations is checking the audio thread's
+        // rule, but an unmarked thread takes the offline path, whose shared pool allocates.
+        #[cfg(feature = "testing")]
+        assert!(
+            !transit_rt::testing::counting(),
+            "a test counts allocations while {} strips render on an unmarked thread: it is measuring the offline path (the shared pool), not the audio thread's; mark the thread with `mark_audio_thread` as the device callback does",
+            work.len()
+        );
         // A global worker renders for an offline caller here: it is not the audio thread.
         work.par_iter_mut().for_each(|w| as_audio_thread(false, || f(w)));
     }
