@@ -53,8 +53,18 @@ fn a_loop_record_and_a_wrap_record_for_the_same_wrap_carry_the_clock_once() {
     let mut rig = played(pattern);
     rig.feed(looped(record(1, AppliedKind::Loop, 0, true, 144_000), bar()), at(144_000) - LATENCY);
     rig.feed(looped(record(2, AppliedKind::Wrap, 0, true, 144_000), bar()), at(144_000) - LATENCY);
-    let after = clocks(&rig.run_all(at(143_500), at(150_500)));
-    let expected: Vec<u64> = (0..7).map(|j| at(144_000 + 1_000 * j)).collect();
-    assert_eq!(after, expected);
+    // The whole new lap, with the spans that keep its progression timed (one every 4800 frames),
+    // and on past its end: a run carried twice would send the lap's crossings again behind it.
+    let mut after = clocks(&rig.run_all(at(143_500), at(144_000)));
+    for (n, frame) in (148_800..244_000).step_by(4_800).enumerate() {
+        let mut span = looped(record(3 + n as u64, AppliedKind::Span, frame as i64 - 144_000, true, frame), bar());
+        span.span_frames = 4_800;
+        span.epoch = 2;
+        rig.feed(span, at(frame) - LATENCY);
+        after.extend(clocks(&rig.run_all(at(frame - 4_800), at(frame))));
+    }
+    after.extend(clocks(&rig.run_all(at(244_000), at(260_000))));
+    let expected: Vec<u64> = (0..96).map(|j| at(144_000 + 1_000 * j)).collect();
+    assert_eq!(after, expected, "each crossing of the new lap once, nothing after its end");
     assert_eq!(rig.sender.counts(0).faults, 0);
 }
