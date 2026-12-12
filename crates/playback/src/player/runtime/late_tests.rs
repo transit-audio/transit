@@ -468,6 +468,33 @@ fn a_load_publishes_its_phases_in_order_and_reports_the_time_in_each() {
     rig.retire();
 }
 
+/// Review N3 of G.3: a slot whose creation is queued behind another plug-in's creation that is not
+/// responding reads "Waiting" (`SlotLoad::Behind`), not "Loading… (slow)": the plug-in it waits for
+/// is the one stuck, and the stuck one reads "Not responding". When the call returns both load.
+/// Base failure: `SlotLoad::Behind` does not exist; the queued slot read `Slow`. Negative control:
+/// drop the `queued && self.host.wedged() > 0` branch of `Handles::slot_load`: it reads `Slow`.
+#[test]
+fn a_slot_queued_behind_a_stuck_creation_reads_waiting_not_slow() {
+    let mut rig = rig_of(
+        &[HOSTED, OTHER],
+        Some(&[3]),
+        config(Duration::from_millis(100), Duration::from_millis(400)),
+        Arc::new(Instant::now),
+        Duration::from_millis(150),
+        1,
+    );
+    let (stuck, queued) = (rig.tracks[0], rig.tracks[1]);
+    assert!(rig.frames_until(|r| r.stuck(stuck, SLOT)), "the held creation reads Not responding");
+    assert!(rig.frames_until(|r| matches!(r.slot_load(queued, SLOT), Some(SlotLoad::Behind { .. }))), "the one behind it reads Waiting");
+    assert_eq!(rig.gate.calls(), 1, "the one behind it never started");
+    rig.gate.open();
+    assert!(
+        rig.frames_until(|r| r.binding(stuck, SLOT).is_some() && r.binding(queued, SLOT).is_some() && !r.any_loading()),
+        "both load when the call returns"
+    );
+    rig.retire();
+}
+
 /// ADR 0018 F.1 (H.9 at the player): two instances of one hosted plug-in, the first slow to load (a
 /// heavy instrument restoring a large state), and another plug-in queued behind them. There is one
 /// plug-in main thread and no slow-load handover: the other plug-in waits behind the slow one too

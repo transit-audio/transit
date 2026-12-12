@@ -532,6 +532,13 @@ pub struct Pending<T> {
 }
 
 impl<T> Pending<T> {
+    /// Whether the job is still queued: its thread has not started it (it waits behind what runs
+    /// there). Reads nothing out; for a display that must not take a ready result.
+    #[must_use]
+    pub fn is_queued(&self) -> bool {
+        self.slot.state.load(Ordering::Acquire) == QUEUED
+    }
+
     /// Non-blocking. [`Status::Ready`] once (later polls report [`Status::Failed`]).
     pub fn poll(&self) -> Status<T> {
         match self.slot.state.load(Ordering::Acquire) {

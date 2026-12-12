@@ -80,6 +80,10 @@ pub enum SlotLoad {
     /// Its creation ran past the plug-in host's creation budget and its thread is wedged (ADR
     /// 0018): "Not responding". When the creation returns, it is adopted.
     NotResponding { elapsed: Duration },
+    /// Queued on the plug-in main thread behind another plug-in's call that is not responding
+    /// (ADR 0018 F.1: one thread): "Waiting: <that plug-in> is not responding". It loads when that
+    /// call returns.
+    Behind { elapsed: Duration },
 }
 
 impl SlotLoad {
@@ -87,7 +91,9 @@ impl SlotLoad {
     #[must_use]
     pub fn elapsed(self) -> Duration {
         match self {
-            SlotLoad::Loading { elapsed } | SlotLoad::Slow { elapsed } | SlotLoad::NotResponding { elapsed } => elapsed,
+            SlotLoad::Loading { elapsed } | SlotLoad::Slow { elapsed } | SlotLoad::NotResponding { elapsed } | SlotLoad::Behind { elapsed } => {
+                elapsed
+            }
         }
     }
 }
@@ -607,13 +613,17 @@ impl Handles {
 
     /// What this slot shows while its plug-in is on its way (`None`: nothing pending for it):
     /// "Loading…", "Loading… (slow)" past the display budget, "Not responding" once the host's
-    /// creation budget ran out (issue #82).
+    /// creation budget ran out (issue #82), and "Waiting" while its creation is queued behind
+    /// another plug-in's call that is not responding (review N3 of G.3).
     pub fn slot_load(&self, track: TrackId, slot: usize) -> Option<SlotLoad> {
         let now = self.now();
         let st = self.staged.iter().filter(|st| st.waiting()).chain(&self.retrying).find(|st| st.at(track, slot))?;
         let elapsed = now.saturating_duration_since(st.since);
+        let queued = matches!(&st.stage, Stage::Requested(pending) if pending.is_queued());
         Some(if st.stuck {
             SlotLoad::NotResponding { elapsed }
+        } else if queued && self.host.wedged() > 0 {
+            SlotLoad::Behind { elapsed }
         } else if elapsed >= self.slow_after {
             SlotLoad::Slow { elapsed }
         } else {

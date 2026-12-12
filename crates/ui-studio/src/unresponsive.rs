@@ -71,6 +71,12 @@ impl StudioApp {
         player.track_held(track).then_some(Hang::Worker)
     }
 
+    /// The plug-in the plug-in main thread is stuck in now, if it is (a slot queued behind it says
+    /// so, review N3 of G.3).
+    pub(crate) fn stuck_plugin(&self) -> Option<String> {
+        self.player.as_ref()?.plugin_host_stuck().first().map(|s| s.plugin.to_string())
+    }
+
     /// The hover text of the marker for `name`.
     pub(crate) fn hang_tip(&self, hang: Hang, name: &str) -> String {
         let calls = self.player.as_ref().map(|p| p.plugin_host_stuck()).unwrap_or_default();

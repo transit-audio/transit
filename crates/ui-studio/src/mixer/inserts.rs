@@ -86,7 +86,8 @@ fn insert_slot(
     // (issue #82; no Retry, ADR 0018 amendment D.2).
     let load = app.player.as_ref().and_then(|pl| pl.slot_load(id, slot));
     let last = app.last_load_time(&ins.plugin);
-    let mut status = load.map(|l| crate::devices::load_text(l, last)).unwrap_or_default();
+    let behind = app.stuck_plugin();
+    let mut status = load.map(|l| crate::devices::load_text(l, last, behind.as_deref())).unwrap_or_default();
     // A loaded plug-in that does not answer (#213): the same marker as the device card.
     let hang = if load.is_none() { app.slot_hang(id, slot, &ins.plugin) } else { None };
     if hang.is_some() {

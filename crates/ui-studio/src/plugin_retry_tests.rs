@@ -472,9 +472,17 @@ fn the_loading_readout_shows_the_last_load_time_and_the_tooltip_the_phase() {
     // The tooltip: elapsed, phase and the last time.
     let tip = crate::devices::load_tip(
         SlotLoad::Loading { elapsed: Duration::from_millis(12_300) },
-        "Jup-8 V",
+        "Poly Eight",
         Some(LoadPhase::Creating),
         Some(Duration::from_secs(14)),
+        None,
     );
-    assert_eq!(tip, "Loading Jup-8 V… 12.3 s (creating instance); last time 14 s");
+    assert_eq!(tip, "Loading Poly Eight… 12.3 s (creating instance); last time 14 s");
+    // Review N3 of G.3: a slot queued behind a call that is not responding names the stuck plug-in.
+    let behind = SlotLoad::Behind { elapsed: Duration::from_secs(42) };
+    assert_eq!(crate::devices::load_text(behind, None, Some("Tape Hiss Pro")), "Waiting: Tape Hiss Pro is not responding");
+    assert_eq!(
+        crate::devices::load_tip(behind, "Poly Eight", None, None, Some("Tape Hiss Pro")),
+        "Poly Eight waits behind Tape Hiss Pro, which is not responding (42 s so far); it loads when that call returns"
+    );
 }

@@ -291,7 +291,8 @@ fn card_body(
         _ => app.builtin_plugins().iter().find(|p| p.id == plugin).map_or("Built-in".into(), |p| format!("Built-in · {}", p.category)),
     };
     let last = app.last_load_time(&plugin);
-    let kind = load.map_or(kind, |l| load_text(l, last));
+    let behind = app.stuck_plugin();
+    let kind = load.map_or(kind, |l| load_text(l, last, behind.as_deref()));
     // A loaded plug-in that does not answer (#213): the same marker and hover as the insert row.
     let hang = if load.is_none() { app.slot_hang(t, key_slot, &plugin) } else { None };
     // A live plug-in that refused to activate when it was made (ADR 0018 E.4): silent, and said.
@@ -320,8 +321,13 @@ fn card_body(
     if let Some(load) = load {
         // How long so far, the phase and how long it took last time (#67), on the status text itself.
         let phase = app.player.as_ref().and_then(|pl| pl.slot_phase(t, key_slot));
-        ui.interact(kind_r.intersect(lane), ui.id().with(("load_status", t.0, salt)), Sense::hover())
-            .on_hover_text(load_tip(load, &name, phase, last));
+        ui.interact(kind_r.intersect(lane), ui.id().with(("load_status", t.0, salt)), Sense::hover()).on_hover_text(load_tip(
+            load,
+            &name,
+            phase,
+            last,
+            behind.as_deref(),
+        ));
     }
     c.status = kind;
     if c.bypass {
@@ -536,17 +542,19 @@ pub(crate) const UNRESPONSIVE: &str = "Unresponsive";
 /// The slot's text while its plug-in is on its way: "Loading…", "Loading… (slow) 12 s",
 /// "Not responding".
 /// With `last`, how long this plug-in took the last time follows ("Loading… · last time 12 s").
-pub(crate) fn load_text(load: SlotLoad, last: Option<Duration>) -> String {
+/// `stuck`: the plug-in the plug-in main thread is stuck in, for [`SlotLoad::Behind`].
+pub(crate) fn load_text(load: SlotLoad, last: Option<Duration>, stuck: Option<&str>) -> String {
     let last = last.map_or(String::new(), |d| format!(" · {}", crate::plugin_header::last_time_text(d)));
     match load {
         SlotLoad::Loading { .. } => format!("{LOADING}{last}"),
         SlotLoad::Slow { elapsed } => format!("{SLOW} {} s{last}", elapsed.as_secs()),
         SlotLoad::NotResponding { .. } => NOT_RESPONDING.to_string(),
+        SlotLoad::Behind { .. } => format!("Waiting: {} is not responding", stuck.unwrap_or("a plug-in")),
     }
 }
 
 /// The tooltip of that text: how long so far and what happens next (#67).
-pub(crate) fn load_tip(load: SlotLoad, name: &str, phase: Option<LoadPhase>, last: Option<Duration>) -> String {
+pub(crate) fn load_tip(load: SlotLoad, name: &str, phase: Option<LoadPhase>, last: Option<Duration>, stuck: Option<&str>) -> String {
     let in_phase = phase.map_or(String::new(), |p| format!(", {}", p.label()));
     let last = last.map_or(String::new(), |d| format!("; {}", crate::plugin_header::last_time_text(d)));
     match load {
@@ -565,6 +573,11 @@ pub(crate) fn load_tip(load: SlotLoad, name: &str, phase: Option<LoadPhase>, las
         }
         SlotLoad::NotResponding { elapsed } => format!(
             "{name} has not finished loading after {} s and the plug-in host is not responding. It loads by itself when the call returns; every plug-in waits meanwhile",
+            elapsed.as_secs()
+        ),
+        SlotLoad::Behind { elapsed } => format!(
+            "{name} waits behind {}, which is not responding ({} s so far); it loads when that call returns",
+            stuck.unwrap_or("a plug-in"),
             elapsed.as_secs()
         ),
     }
