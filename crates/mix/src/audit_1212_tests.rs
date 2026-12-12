@@ -98,9 +98,7 @@ impl Plugin for Delay64 {
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         for i in 0..frames {
             for (c, ch) in io.iter_mut().enumerate().take(2) {
-                let out = self.ring[c][self.at];
-                self.ring[c][self.at] = ch[i];
-                ch[i] = out;
+                std::mem::swap(&mut self.ring[c][self.at], &mut ch[i]);
             }
             self.at = (self.at + 1) % 64;
         }
