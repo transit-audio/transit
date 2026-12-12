@@ -81,8 +81,10 @@ impl Player {
             }
         };
         let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
-        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.clear();
+        // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1).
         let routes = self.snapshot_routes(&tracks);
+        let streams: Vec<u64> = routes.iter().map(|route| route.stream).collect();
+        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass(&streams);
         *self.midi_pass.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())? = Some(MidiPass { reader, tracks, routes });
         Ok(())
     }

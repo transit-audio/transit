@@ -13,7 +13,7 @@
 //! The queue holds the whole table, so the snapshot is never cut short.
 use crate::live_controllers::{LiveControllers, Route, SnapshotEntry, Stream, StreamEntry};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use transit_mix::Message;
 use transit_model::TrackId;
 
@@ -64,6 +64,10 @@ struct Counters {
     /// and taken by the first capture start after it, so each pass's snapshot is written once and
     /// its queue never holds two.
     snapshot_armed: AtomicBool,
+    /// The streams the armed snapshot copies: those the prepared pass's tracks take
+    /// ([`Capture::begin_pass`]), written before `snapshot_armed` is set and read after it is taken.
+    wanted: [AtomicU64; crate::live_controllers::STREAMS],
+    wanted_len: AtomicUsize,
     /// Snapshot entries the queue refused. Never expected: the queue holds the whole table, and
     /// the debug build asserts it. Counted and told apart from lost events.
     held_lost: AtomicU64,
@@ -80,6 +84,8 @@ impl Default for Counters {
         Counters {
             dropped: AtomicU64::new(0),
             snapshot_armed: AtomicBool::new(true),
+            wanted: std::array::from_fn(|_| AtomicU64::new(0)),
+            wanted_len: AtomicUsize::new(0),
             held_lost: AtomicU64::new(0),
             committed: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
@@ -110,6 +116,9 @@ pub struct Capture {
     snapshot_rx: rtrb::Consumer<StreamEntry>,
     /// The pass's live controller snapshot, per stream, in the order its values were sent.
     snapshot: Vec<StreamEntry>,
+    /// Snapshot queue entries written and read once when the pair was made, so its memory is
+    /// touched off the audio thread, before any capture start.
+    pretouched: usize,
     /// Tests: snapshot entries given to tracks directly, standing in for the audio thread.
     #[cfg(feature = "test-hooks")]
     injected_held: Vec<SnapshotEntry>,
@@ -124,7 +133,15 @@ pub struct Capture {
 pub fn pair(capacity: usize) -> (Capture, Sink) {
     let (producer, consumer) = rtrb::RingBuffer::new(capacity.max(1));
     let (marks, marks_rx) = rtrb::RingBuffer::new(MARK_CAPACITY);
-    let (snapshot, snapshot_rx) = rtrb::RingBuffer::new(SNAPSHOT_CAPACITY);
+    let (mut snapshot, mut snapshot_rx) = rtrb::RingBuffer::new(SNAPSHOT_CAPACITY);
+    // Touch the whole snapshot queue here, on the thread that makes the pair: the audio thread's
+    // copy at a capture start then writes memory already in place, never a first-touch page fault.
+    let blank = StreamEntry { stream: 0, channel: 0, message: Message::Program { program: 0 }, order: 0 };
+    let mut pretouched = 0;
+    while snapshot.push(blank).is_ok() {
+        pretouched += 1;
+    }
+    while snapshot_rx.pop().is_ok() {}
     let counters = Arc::new(Counters::default());
     (
         Capture {
@@ -135,6 +152,7 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
             marks: Vec::new(),
             snapshot_rx,
             snapshot: Vec::new(),
+            pretouched,
             #[cfg(feature = "test-hooks")]
             injected_held: Vec::new(),
             held_lost_seen: 0,
@@ -175,12 +193,18 @@ impl Sink {
     }
 
     /// Whether the capture runs now (a record count-in, or recording while playing). At the first
-    /// capture start after a pass was prepared, the whole table goes into the snapshot queue,
-    /// before any event of the pass; the queue holds the whole table. Bounded and allocation free.
+    /// capture start after a pass was prepared, the written entries of the streams that pass's
+    /// tracks take go into the snapshot queue, before any event of the pass; the queue holds the
+    /// whole table. Bounded by what is in use, allocation free.
     pub fn follow_capture(&mut self, capturing: bool) {
         if capturing && !self.capturing && self.counters.snapshot_armed.swap(false, Ordering::AcqRel) {
+            let mut wanted = [0u64; crate::live_controllers::STREAMS];
+            let n = self.counters.wanted_len.load(Ordering::Acquire).min(wanted.len());
+            for (w, slot) in wanted.iter_mut().zip(&self.counters.wanted).take(n) {
+                *w = slot.load(Ordering::Relaxed);
+            }
             let (snapshot, counters) = (&mut self.snapshot, &self.counters);
-            self.table.snapshot(|entry| {
+            self.table.snapshot(&wanted[..n], |entry| {
                 if snapshot.push(entry).is_err() {
                     debug_assert!(false, "the snapshot queue holds the whole table");
                     counters.held_lost.fetch_add(1, Ordering::Relaxed);
@@ -269,10 +293,16 @@ impl Capture {
         self.counters.committed.load(Ordering::Acquire)
     }
 
-    /// Start a new pass: forget the take list, the snapshot and the drop counts. Leftovers still
-    /// in the queues from before the pass are discarded; the next capture start writes the
-    /// snapshot again (once).
+    /// Start a new pass with no stream's controller state wanted ([`Capture::begin_pass`]).
     pub fn clear(&mut self) {
+        self.begin_pass(&[]);
+    }
+
+    /// Start a new pass whose tracks take `streams` (input identities): forget the take list, the
+    /// snapshot and the drop counts. Leftovers still in the queues from before the pass are
+    /// discarded; the next capture start writes the snapshot of those streams (once).
+    pub fn begin_pass(&mut self, streams: &[u64]) {
+        self.counters.snapshot_armed.store(false, Ordering::Release);
         while self.queue.pop().is_ok() {}
         while self.marks_rx.pop().is_ok() {}
         while self.snapshot_rx.pop().is_ok() {}
@@ -287,7 +317,20 @@ impl Capture {
             self.injected.clear();
             self.injected_held.clear();
         }
+        let mut n = 0;
+        for &stream in streams {
+            if n < self.counters.wanted.len() && !self.counters.wanted[..n].iter().any(|w| w.load(Ordering::Relaxed) == stream) {
+                self.counters.wanted[n].store(stream, Ordering::Relaxed);
+                n += 1;
+            }
+        }
+        self.counters.wanted_len.store(n, Ordering::Release);
         self.counters.snapshot_armed.store(true, Ordering::Release);
+    }
+
+    /// Snapshot queue entries touched when the pair was made: the whole queue.
+    pub fn pretouched(&self) -> usize {
+        self.pretouched
     }
 
     /// Take the list and the drop count, ending the pass (the overrun marks stay readable through
@@ -412,6 +455,7 @@ mod tests {
     fn the_snapshot_is_written_once_when_the_capture_starts() {
         let (mut capture, mut sink) = pair(64);
         let keys = Stream { slot: 0, id: 7 };
+        capture.begin_pass(&[7]);
         let pedal = |value| Message::Control { cc: 64, value };
         let ((), heap) = measure(|| {
             sink.observe(keys, 0, &pedal(100));
@@ -429,7 +473,7 @@ mod tests {
         assert_eq!(got, vec![pedal(100), Message::Control { cc: 1, value: 30 }], "once, in sending order");
         sink.follow_capture(false);
         sink.follow_capture(true);
-        capture.clear();
+        capture.begin_pass(&[7]);
         capture.poll();
         assert!(capture.snapshot().is_empty(), "a new pass forgets a snapshot pushed before it");
         sink.follow_capture(false);
@@ -439,25 +483,34 @@ mod tests {
         assert_eq!(got, vec![Message::Control { cc: 1, value: 30 }, pedal(0)], "the next pass's own snapshot");
     }
 
-    /// The snapshot at the queue's bound (the maintainer's invariant): every stream slot with every
-    /// entry written, the capture starts: every entry reaches the control side and none is lost,
-    /// and the take's track reads its stream's whole state. Control: [`SNAPSHOT_CAPACITY`] back to
-    /// two rows (the push fails and the debug assertion fires).
-    #[test]
-    fn the_snapshot_at_the_queues_bound_keeps_every_entry() {
-        use crate::live_controllers::{ENTRIES, STREAMS, cc_slot};
-        let (mut capture, mut sink) = pair(64);
-        let stream = |slot: usize| Stream { slot: u16::try_from(slot).unwrap(), id: 100 + slot as u64 };
+    /// Every stream slot with every entry written: the sink of the reviewed worst case.
+    fn full_sink() -> (Capture, Sink) {
+        use crate::live_controllers::{STREAMS, cc_slot};
+        let (capture, mut sink) = pair(64);
         for slot in 0..STREAMS {
+            let stream = Stream { slot: u16::try_from(slot).unwrap(), id: 100 + slot as u64 };
             for channel in 0..16u8 {
                 for c in (0..=127u8).filter(|c| cc_slot(*c).is_some()) {
-                    sink.observe(stream(slot), channel, &Message::Control { cc: c, value: 127 });
+                    sink.observe(stream, channel, &Message::Control { cc: c, value: 127 });
                 }
-                sink.observe(stream(slot), channel, &Message::PitchBend { value: 9_000 });
-                sink.observe(stream(slot), channel, &Message::ChannelPressure { value: 3 });
-                sink.observe(stream(slot), channel, &Message::Program { program: 4 });
+                sink.observe(stream, channel, &Message::PitchBend { value: 9_000 });
+                sink.observe(stream, channel, &Message::ChannelPressure { value: 3 });
+                sink.observe(stream, channel, &Message::Program { program: 4 });
             }
         }
+        (capture, sink)
+    }
+
+    /// The snapshot at the queue's bound (the maintainer's invariant): every stream slot with every
+    /// entry written and every stream wanted, the capture starts: every entry reaches the control
+    /// side and none is lost, and the take's track reads its stream's whole state. Control:
+    /// [`SNAPSHOT_CAPACITY`] back to two rows (the push fails and the debug assertion fires).
+    #[test]
+    fn the_snapshot_at_the_queues_bound_keeps_every_entry() {
+        use crate::live_controllers::{ENTRIES, STREAMS};
+        let (mut capture, mut sink) = full_sink();
+        let all: Vec<u64> = (0..STREAMS as u64).map(|slot| 100 + slot).collect();
+        capture.begin_pass(&all);
         let ((), heap) = measure(|| sink.follow_capture(true));
         assert!(heap.is_zero(), "{heap:?}");
         capture.poll();
@@ -466,6 +519,43 @@ mod tests {
         let held = capture.take_snapshot(&[armed]);
         assert_eq!(held.len(), ENTRIES, "the armed track's stream, whole");
         assert!(held.iter().any(|e| e.channel == 15 && e.message == Message::Control { cc: 64, value: 127 }));
+    }
+
+    /// The copy at a capture start is bounded by what is in use: with every stream full, a pass
+    /// whose tracks take 1, 4 or 64 streams pushes exactly those streams' written entries; a
+    /// stream with three written values pushes three. Control: the wanted list ignored in
+    /// `follow_capture` (every row copied).
+    #[test]
+    fn the_snapshot_copies_only_the_streams_the_pass_takes_and_their_written_values() {
+        use crate::live_controllers::ENTRIES;
+        for routed in [1u64, 4, 64] {
+            let (mut capture, mut sink) = full_sink();
+            let wanted: Vec<u64> = (0..routed).map(|slot| 100 + slot).collect();
+            capture.begin_pass(&wanted);
+            sink.follow_capture(true);
+            capture.poll();
+            assert_eq!(capture.snapshot().len(), usize::try_from(routed).unwrap() * ENTRIES, "{routed} routed streams");
+        }
+        let (mut capture, mut sink) = pair(64);
+        let keys = Stream { slot: 5, id: 3 };
+        for (cc, value) in [(64, 127), (1, 20), (7, 90)] {
+            sink.observe(keys, 0, &Message::Control { cc, value });
+        }
+        sink.observe(Stream { slot: 6, id: 4 }, 0, &Message::Control { cc: 64, value: 127 });
+        capture.begin_pass(&[3]);
+        sink.follow_capture(true);
+        capture.poll();
+        assert_eq!(capture.snapshot().len(), 3, "the kinds that hold a value, of the routed stream only");
+    }
+
+    /// The snapshot queue's memory is touched when the pair is made, before any capture start
+    /// (the latch): the whole queue was written and read once there. Control: the touch loop
+    /// removed from `pair`.
+    #[test]
+    fn the_snapshot_queue_is_touched_before_any_capture_start() {
+        let (capture, _sink) = pair(64);
+        assert_eq!(capture.pretouched(), SNAPSHOT_CAPACITY);
+        assert!(capture.snapshot().is_empty(), "the touch leaves nothing in the queue");
     }
 
     #[test]
