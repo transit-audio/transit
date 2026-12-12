@@ -223,8 +223,8 @@ impl StudioApp {
     /// restored afterwards so the gesture doesn't replace what the user copied.
     pub fn copy_clip_to(&mut self, clip: ClipId, at: Samples, to_track: TrackId) -> Result<Value, String> {
         let s = self.engine.session();
-        // A MIDI copy may land in the pre-count zone, an audio copy at bar 1 or later (ADR 0052
-        // decisions 7 and 11), as `edit.paste` floors it.
+        // A copy may land in the pre-count zone, audio or MIDI, at or after the session start (ADR
+        // 0052 decisions 7 and 18.1), as `edit.paste` floors it.
         let Some((from, range, floor)) =
             s.find_clip(clip).map(|(t, c)| (t, Range::new(c.start, c.end()), transit_engine::edit::start_floor(c, s.start())))
         else {

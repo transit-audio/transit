@@ -164,7 +164,7 @@ fn the_session_length_without_a_zone_is_unchanged() {
 // ---- Bounce in Place -----------------------------------------------------------------------
 
 /// A track with one constant-level audio clip at each of `spans`, pushed straight onto the
-/// playlist (no command places audio before bar 1).
+/// playlist (directly, so a test can put audio anywhere before bar 1).
 fn audio_track(e: &mut Engine, level: f32, spans: &[(i64, i64)]) -> (TrackId, Vec<ClipId>) {
     let s = e.session_mut();
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Keys"));

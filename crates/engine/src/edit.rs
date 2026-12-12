@@ -296,7 +296,7 @@ fn spans(clips: &[Clip], zone: Samples) -> Vec<Span> {
 
 /// Shuffle mode's ripple: the spans from `from` on move by `by`, up to the first locked one, which
 /// stays put with everything after it. A move left stops where the first of them reaches its
-/// floor (ADR 0052 decision 7: the session start for MIDI, bar 1 for audio), keeping their
+/// floor (ADR 0052 decisions 7 and 18.1: the session start, for audio and MIDI alike), keeping their
 /// spacing. Returns how far they moved and where the lock is (`Samples::MAX` when none).
 fn ripple_spans(spans: &mut [Span], from: Samples, by: Samples) -> (Samples, Samples) {
     let lock = spans.iter().filter(|c| c.locked && c.start >= from).map(|c| c.start).min().unwrap_or(Samples::MAX);
