@@ -131,6 +131,12 @@ impl Player {
             owner.set_plugin_test_hooks(hooks);
         }
     }
+    /// The most frames one hosted plug-in `process` call carries on the open device, which hosted
+    /// instances are prepared for; `None` before the device's buffer is known (the engine's 512
+    /// then).
+    pub fn hosted_block(&self) -> Option<usize> {
+        self.owner().ok().and_then(|owner| owner.hosted_block())
+    }
     /// How many plug-in host threads are not responding now (a plug-in call past its timeout
     /// that has not returned yet); 0 normally, and back to 0 when the call returns.
     pub fn plugin_host_wedged(&self) -> usize {

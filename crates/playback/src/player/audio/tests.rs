@@ -1438,6 +1438,7 @@ mod converter;
 mod count_in;
 pub(super) mod fakes;
 mod hosted_block;
+mod hosted_prepare;
 mod loop_wrap;
 mod monitor_path;
 mod plain_start;

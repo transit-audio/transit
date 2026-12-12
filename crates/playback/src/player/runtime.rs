@@ -91,6 +91,22 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
         self.low_latency_limit = limit_ms;
         self.control.sessions.bridge.set_low_latency(if self.full_chain { None } else { limit_ms });
     }
+    /// The device's hosted block (`player::hosted_block`), once its buffer is known: hosted
+    /// instances made from now on are prepared for it and no render is longer.
+    pub fn set_hosted_block(&mut self, frames: usize) {
+        self.control.sessions.bridge.set_hosted_block(frames);
+    }
+    /// The device opened with `buffer` frames per callback at `device_rate`: its hosted block
+    /// (`player::hosted_block::bound` for this runtime's target) is set and returned.
+    pub fn follow_device(&mut self, buffer: u32, device_rate: u32) -> usize {
+        let frames = super::hosted_block::for_target(&self.control.sessions.target, buffer, device_rate);
+        self.set_hosted_block(frames);
+        frames
+    }
+    /// [`Self::set_hosted_block`]'s figure, `None` before it is set.
+    pub fn hosted_block(&self) -> Option<usize> {
+        self.control.sessions.bridge.hosted_block()
+    }
     pub fn full_chain(&mut self, full: bool) -> Result<SessionRequestId, PlayerError> {
         let request = self.update_session(Arc::clone(&self.requested));
         // A refused start must not suppress the machine preference. On exit, restore it

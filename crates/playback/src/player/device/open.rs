@@ -796,6 +796,13 @@ impl Player {
                     transit_mix::strip_deadline_text(u64::from(percent), u64::from(frames), u64::from(rate), overridden.is_some())
                 );
             }
+            // Hosted plug-ins are told the most frames one call carries on this device, before the
+            // first of them is made: the first service queued their creations, a later one submits
+            // them (`Handles::stage`). Until the buffer is known they are told the engine's 512.
+            if let (Some(frames), Some(owner)) = (player.device_buffer, player.owner.get_mut().as_mut()) {
+                let hosted = owner.follow_device(frames, achieved.format.rate);
+                log::info!("{}", crate::player::hosted_block::open_line(hosted, frames, achieved.format.rate, session.sample_rate.hz()));
+            }
             player.output_latency = achieved.latency;
             player.output_sample = Some(achieved.format.sample);
             player.output_channel_names = backend.channel_names(endpoint, ab::Direction::Output);

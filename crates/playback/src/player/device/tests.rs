@@ -1335,6 +1335,7 @@ mod duplex_clock;
 mod duplex_input;
 mod external_converted;
 mod fake_only;
+mod hosted_block;
 mod jack_calibration;
 mod jack_settled;
 mod no_fallback;

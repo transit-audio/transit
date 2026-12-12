@@ -114,6 +114,19 @@ fn same_instance(a: &InstanceSpec, b: &InstanceSpec) -> bool {
     a.track == b.track && a.slot == b.slot && a.id == b.id && a.uid == b.uid && a.ch == b.ch
 }
 
+/// The most frames per call an instance of plug-in `id` is prepared for: a hosted (third-party)
+/// plug-in the device's hosted block once it is known (`hosted`, `player::hosted_block`: what one
+/// call can carry, so the plug-in is told the size it is actually given), every other instance,
+/// and a hosted one before the device's buffer is known, the engine's buffers (`target`), which no
+/// render exceeds.
+pub(super) fn prepared_block(id: &str, target: RenderTarget, hosted: Option<usize>) -> usize {
+    let engine = (target.max_block as usize).max(1);
+    match hosted {
+        Some(frames) if transit_mix::is_third_party(id) => frames.clamp(1, engine),
+        _ => engine,
+    }
+}
+
 /// What a creation job on the host thread returns: `Err` when the factory unwound.
 type Made = Result<Option<NewInstance>, ()>;
 
@@ -301,9 +314,10 @@ impl Handles {
     /// built-ins (cheap) on this, the owner thread, during the compile.
     pub fn service<T: Copy, R: Copy>(&mut self, control: &mut Control<T, R>) {
         let target = control.sessions.target;
+        let hosted = control.sessions.bridge.hosted_block();
         let factory: Factory = Arc::new(move |spec: &InstanceSpec| {
             let restoring = || transit_plugin_host::report_phase(LoadPhase::Restoring);
-            transit_mix::create_instance_for(spec, target.sample_rate as f32, target.max_block as usize, restoring)
+            transit_mix::create_instance_for(spec, target.sample_rate as f32, prepared_block(&spec.id, target, hosted), restoring)
         });
         // The test seam makes only the ids it sends to the host thread; the rest as always.
         #[cfg(any(test, feature = "test-hooks"))]
