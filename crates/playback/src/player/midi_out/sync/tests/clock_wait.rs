@@ -190,9 +190,11 @@ fn a_transport_byte_behind_owed_clocks_waits_at_most_their_count_times_the_minim
 /// Clocks' count times the minimum spacing plus the lateness, per Clock and once more for the byte.
 /// No Clock ever falls between a Stop and its restart. Faults counted per lateness, not asserted
 /// above 2 ms (printed: the measurement the record states). Measured: 1 ms late, no fault, worst
-/// wait 124.33 ms behind 41 clocks; 2 ms, no fault, 165.33 ms; 3 and 4 ms, every Pattern playing
-/// Locate faults the port (162 of 648 cases, a finding: a held carried tick's hold adds to the
-/// worker's lateness), the others wait up to 206.33 and 247.33 ms.
+/// wait 124.33 ms behind 41 clocks; 2 ms, no fault, 165.33 ms. At 3 and 4 ms (more than half the
+/// 4.167 ms period) the worker cannot keep the 600 BPM grid: each held tick goes half a period
+/// plus the lateness after the last, so an ordinary run (the carried run of a Pattern playing
+/// Locate) faults on lateness within a few ticks, and a recovery faults once its lag has grown at
+/// six crossings in a row (`clock_held.rs`).
 #[test]
 fn a_transport_byte_behind_owed_clocks_with_a_late_worker_waits_count_times_spacing_plus_lateness() {
     for late_ms in [1u64, 2, 3, 4] {
