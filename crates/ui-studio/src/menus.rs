@@ -290,8 +290,10 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "View".into(), String::new(), view_menu.response.rect));
                 app.arrange.bar_menu.extend(view_items);
                 let options = crate::chrome::bar_menu(ui, "Options", true, |ui| {
-                    let b = ui.add(crate::chrome::MenuRow::new("Low Latency").checked(app.ui.low_latency));
+                    // Refused while a take records (ADR 0073 rule 3.7): the row is disabled and says why.
+                    let b = ui.add_enabled(!app.record_engaged(), crate::chrome::MenuRow::new("Low Latency").checked(app.ui.low_latency));
                     crate::help::hover(ui, &b, crate::help::Id::OptionsLowLatency);
+                    let b = b.on_disabled_hover_text(crate::low_latency::REFUSED_RECORDING);
                     app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Low Latency".into(), "options.low_latency".into(), b.rect));
                     if b.clicked() {
                         let _ = app.run("options.low_latency", json!({}));
