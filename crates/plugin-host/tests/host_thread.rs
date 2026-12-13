@@ -81,11 +81,12 @@ fn a_creation_that_returns_after_reading_stuck_is_still_delivered() {
     let (release, gate) = mpsc::channel::<()>();
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
+    // Before the submit: the creation's budget counts from its start, which is never earlier.
+    let started = Instant::now();
     let late = host.submit(move |ctx| {
         let _ = gate.recv();
         ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))
     });
-    let started = Instant::now();
     let status = frames(&late);
     assert!(matches!(status, Status::Stuck), "past the creation budget it reads stuck");
     assert!(started.elapsed() >= Duration::from_millis(250), "not before the creation budget ({:?})", started.elapsed());
