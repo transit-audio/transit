@@ -337,5 +337,7 @@ fn the_history_holds_the_system_audio_pair_beside_the_device_channels() {
         assert_eq!(frame[..2], [sample(f, 0, CH, 0), sample(f, 1, CH, 0)], "frame {f}: the device's channels");
         assert!(frame[2..].iter().all(|x| x.is_finite()), "frame {f}: the pair");
     }
-    assert!(out.chunks(4).any(|frame| frame[2..] == [0.5, -0.5]), "the loopback reached the history");
+    // A threshold, not the exact 0.5: the pair comes through the band-limited reader, whose first
+    // frames depend on its fill trim (review r2 N6).
+    assert!(out.chunks(4).any(|frame| frame[2] > 0.25 && frame[3] < -0.25), "the loopback reached the history");
 }
