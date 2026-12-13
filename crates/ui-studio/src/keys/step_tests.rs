@@ -1038,3 +1038,40 @@ fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
     t.frames(2);
     assert_ne!(t.app.keys.step.cursor, cursor, "the hold ran on the pinned clock, not the real one");
 }
+
+/// #817 (review): MIDI step entry keeps working while the window is unfocused (a plug-in editor in
+/// front, a score on another monitor): only the computer keyboard loses its key-ups to the other
+/// window, so only its hold is let go.
+#[test]
+fn midi_step_entry_keeps_working_with_the_window_unfocused() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    let mut t = T::open();
+    t.step_on();
+    t.app.ui.keys.step_hold.enabled = true;
+    t.app.keys.active = true;
+    // A note and then a chord, each held across several unfocused frames, enter at their release.
+    t.app.step_message_at(StepBinding::Note(60), 90, 0);
+    for _ in 0..4 {
+        t.frame_with(Some(false));
+    }
+    t.app.step_message_at(StepBinding::Note(60), 0, 0);
+    t.frame_with(Some(false));
+    assert_eq!(t.notes().len(), 1, "a note held across unfocused frames is entered at its release");
+    t.app.step_message_at(StepBinding::Note(62), 90, 0);
+    t.app.step_message_at(StepBinding::Note(65), 90, 0);
+    for _ in 0..4 {
+        t.frame_with(Some(false));
+    }
+    t.app.step_message_at(StepBinding::Note(62), 0, 0);
+    t.app.step_message_at(StepBinding::Note(65), 0, 0);
+    t.frame_with(Some(false));
+    assert_eq!(t.notes().len(), 3, "a chord held across unfocused frames is entered at its release");
+    // A bound control held across unfocused frames still repeats.
+    t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+    let cursor = t.app.keys.step.cursor;
+    t.app.step_message_at(StepBinding::Cc(20), 127, 0);
+    t.app.keys.step_pin = Some(700);
+    t.frame_with(Some(false));
+    t.frame_with(Some(false));
+    assert_ne!(t.app.keys.step.cursor, cursor, "a bound Rest held across unfocused frames repeats");
+}

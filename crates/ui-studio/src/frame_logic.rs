@@ -391,10 +391,12 @@ impl StudioApp {
             ctx.request_repaint();
         }
         self.step_host_clock();
-        // A window that lost focus never sees its key-ups: the held step controls are let go
-        // before this frame's poll advances them (#817).
+        // A window that lost focus never sees the computer keyboard's key-ups: that hold is let
+        // go before this frame's poll advances it (#817). MIDI keeps its ups whatever has the
+        // focus (a plug-in editor in front, a score on another monitor), so MIDI step entry
+        // is left alone.
         if ctx.input(|i| i.viewport().focused == Some(false)) {
-            self.step_let_go();
+            self.step_keyboard_cancel();
         }
         self.step_poll(crate::modal::up(ctx));
         editor_group::drive(self, ctx);
