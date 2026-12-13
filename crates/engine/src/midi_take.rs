@@ -606,6 +606,10 @@ pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, t
 mod boundary_tests;
 
 #[cfg(test)]
+#[path = "midi_take_playback_tests.rs"]
+mod playback_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
