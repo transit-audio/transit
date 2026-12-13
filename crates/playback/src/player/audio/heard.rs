@@ -37,6 +37,15 @@ pub(super) struct AudioHeard {
     /// The key of the block rendered last (tests).
     #[cfg(test)]
     pub(super) last_key: u64,
+    /// Every block rendered (tests): `(key, frames, ordinal, position, playing, epoch)` in a fixed
+    /// ring of 256 indexed by `blocks_seen` (no allocation on the audio thread); `epoch` is the
+    /// transport epoch the renderer set in `log_epoch` before the block.
+    #[cfg(test)]
+    pub(super) blocks_log: [(u64, usize, i64, i64, bool, u64); 256],
+    #[cfg(test)]
+    pub(super) blocks_seen: usize,
+    #[cfg(test)]
+    pub(super) log_epoch: u64,
 }
 
 impl AudioHeard {
@@ -58,6 +67,12 @@ impl AudioHeard {
             computed: 0,
             #[cfg(test)]
             last_key: 0,
+            #[cfg(test)]
+            blocks_log: [(0, 0, 0, 0, false, 0); 256],
+            #[cfg(test)]
+            blocks_seen: 0,
+            #[cfg(test)]
+            log_epoch: 0,
         }
     }
 
@@ -73,6 +88,10 @@ impl AudioHeard {
         #[cfg(test)]
         {
             self.last_key = key;
+            if let Some(slot) = self.blocks_log.get_mut(self.blocks_seen % 256) {
+                *slot = (key, frames, report.ordinal, report.position, report.playing, self.log_epoch);
+            }
+            self.blocks_seen += 1;
         }
         let mut approximate = self.interval.report_gaps(frames, report.changed, report.gaps, report.s);
         // With delay compensation off no single heard position exists (rule 2.16): approximate,

@@ -103,8 +103,206 @@ fn equal_to_segments(rate: u32, latent: bool) {
             Err(why) => panic!("callback {k}: {why}"),
         }
     }
+    if latent {
+        // The latent path is in effect: a compensation entry carries `A > 0` (review round 2).
+        assert!(audio.transport.heard.entries().iter().any(|c| c.latency > 0), "the latent path's compensation is in effect");
+    }
     assert!(checked > 400, "records compared: {checked}");
     assert!(wraps >= 3, "the loop wrapped and the Locate jumped ({wraps})");
     assert!(plans.iter().any(|p| *p != plan0), "the tempo edit was adopted (a re-anchor): {plans:?}");
     control.retire(audio.plans, audio.actions);
+}
+
+/// A rendered block as the hook in `AudioHeard::rendered` logs it: key, frames, render ordinal,
+/// render position, playing, transport epoch.
+type Logged = (u64, usize, i64, i64, bool, u64);
+
+/// The per-frame check at any rate (review of the integration, round 2, R2-1): every output frame
+/// of the kept segment history (merged with the re-anchors' leads, as the record reads it), once
+/// its segment is closed, against the ordinal paired from the
+/// segments by render ordinal. For a playing frame `g` at `p = floor(session_at(g))`, the block is
+/// the one whose `[position, position + frames)` holds `p`, the nearest by key to `g` (blocks of
+/// other laps hold `p` a lap away); the ordinal is that block's
+/// plus `p - position`. No such block: the frame presents what was rendered before the play (a
+/// Start's lead-in), and the answer is None.
+#[derive(Default)]
+struct PerFrame {
+    /// Every block rendered and presented (a block keyed at or before an earlier one's key
+    /// discarded that one: a restart).
+    log: Vec<Logged>,
+    seen: usize,
+    /// Blocks discarded: their render-ordinal ranges.
+    discarded: Vec<(i64, i64)>,
+    /// The next output frame to check.
+    next: u64,
+    checked: u64,
+    lead: u64,
+    /// Frames within two of a boundary (a segment's first or last frame) checked.
+    near: u64,
+    /// Boundaries met, and those whose first block's key lies before the segment's first frame.
+    boundaries: u64,
+    early: u64,
+    /// The loop iterations of the segments that began at such an early-keyed boundary.
+    early_laps: std::collections::BTreeSet<u64>,
+}
+
+impl PerFrame {
+    /// The block holding render position `p`, nearest by key to `g` (of any epoch: the render's
+    /// wrap opens the new epoch at the timeline's next frame, so a segment of it can begin with
+    /// the old lap's last positions, run 2026-12-13: frame 27,626 at 29,983 in epoch 2).
+    fn block(&self, g: u64, p: i64, _epoch: u64) -> Option<Logged> {
+        let from = self.log.partition_point(|b| b.0 + 65_536 < g);
+        self.log
+            .get(from..)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(|b| b.0 <= g + 65_536)
+            .filter(|b| b.4 && b.3 <= p && p < b.3 + i64::try_from(b.1).unwrap())
+            .min_by_key(|b| b.0.abs_diff(g))
+            .copied()
+    }
+
+    /// After a callback: take the blocks it rendered, then check every frame of the newly closed
+    /// segments.
+    fn step(&mut self, audio: &Audio, case: &str) {
+        let h = &audio.transport.heard;
+        while self.seen < h.blocks_seen {
+            let b = h.blocks_log[self.seen % 256];
+            self.seen += 1;
+            while let Some(gone) = self.log.last().copied().filter(|g| g.0 >= b.0) {
+                self.log.pop();
+                if gone.4 {
+                    self.discarded.push((gone.2, gone.2 + i64::try_from(gone.1).unwrap()));
+                }
+            }
+            self.log.push(b);
+        }
+        // The segment history as the record reads it: each re-anchor's lead from the old
+        // timeline's copy (rule 2.10; run 2026-12-13: the raw history's lead-in positions at the
+        // re-anchor are the new plan's, which no presented block holds).
+        let mut merged = [None; 2 * crate::timeline_map::SEGMENTS];
+        let n = h.plans.merge(&audio.transport.history, &mut merged);
+        let segments: Vec<Segment> = merged.get(..n).unwrap_or(&[]).iter().flatten().copied().collect();
+        let produced = audio.transport.timeline.next_output();
+        for (i, seg) in segments.iter().enumerate() {
+            let end = seg.end_output.min(produced);
+            if end <= self.next {
+                continue;
+            }
+            let first = seg.first_output.max(self.next);
+            self.next = end;
+            if !seg.playing {
+                continue;
+            }
+            // A boundary: a playing segment after another playing segment (a wrap, a Locate, a
+            // re-anchor), or after a stop.
+            if first == seg.first_output && i > 0 {
+                self.boundaries += 1;
+                let p0 = seg.session_at(seg.first_output).unwrap().sample;
+                // Its block begins there (a run's first block, not a segment split inside a block)
+                // and was keyed before the segment's first frame: the frame before it is the one
+                // the ring's key claims early.
+                if self.block(seg.first_output, p0, seg.transport).is_some_and(|b| b.0 < seg.first_output && p0 - b.3 <= 2) {
+                    self.early += 1;
+                    self.early_laps.insert(seg.loop_iteration);
+                }
+            }
+            for g in first..end {
+                let p = seg.session_at(g).unwrap().sample;
+                let want = self.block(g, p, seg.transport).map(|b| b.2 + (p - b.3));
+                let got = h.ordinals.ordinal_at(g, p);
+                assert_eq!(
+                    got, want,
+                    "{case}: output frame {g} at position {p} (segment {}..{} from {:?}, epoch {}, lap {})",
+                    seg.first_output, seg.end_output, seg.session, seg.transport, seg.loop_iteration
+                );
+                if want.is_none() {
+                    self.lead += 1;
+                }
+                if g < seg.first_output + 3 || g + 3 > seg.end_output {
+                    self.near += 1;
+                }
+                self.checked += 1;
+            }
+        }
+    }
+}
+
+/// The loop's end: a length whose output frames at a converted rate carry a fraction that varies
+/// lap to lap (30,001 render samples are 27,563.42 frames at 44.1 kHz under 48 kHz), so the
+/// crossing's fraction rounds down on several laps, not on every other one or none.
+const LOOP_END: i64 = 30_001;
+
+/// Plays a session at `device` under a `render` session rate, looped over `[0, LOOP_END)` with a
+/// tempo change inside a block, in `frames`-frame callbacks (about 16 laps); a Locate to 5,000 a
+/// third of the way through and a tempo re-anchor two thirds through; checks every frame.
+fn per_frame(device: u32, render: u32, frames: usize, latent: bool) -> PerFrame {
+    use transit_model::{ChannelFormat, Insert, TrackKind};
+    let case = format!("device {device} under {render}, {frames}-frame callbacks, latent {latent}");
+    let mut session =
+        Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), sample_rate: transit_time::SampleRate::new(render).unwrap(), ..Session::default() };
+    session.edit.click = false;
+    session.tempo.set_tempo(4 * Q, 150.0).unwrap();
+    if latent {
+        let held = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        session.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+    }
+    let (mut control, mut audio, _shared) = super::super::tests::fixture_rates(device, render, Arc::new(session.clone()), 1);
+    callback(&mut audio, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: Some(Range { start: 0, end: LOOP_END }) }, true).unwrap();
+    let n = 460_800 / frames;
+    let mut check = PerFrame::default();
+    for k in 0..n {
+        if k == n / 3 {
+            control.send_action(Command::Locate(5_000), true).unwrap();
+        }
+        if k == 2 * n / 3 {
+            session.tempo.set_tempo(0, 90.0).unwrap();
+            control.request(Arc::new(session.clone()), None).unwrap();
+        }
+        callback(&mut audio, frames);
+        control.service(&mut make);
+        check.step(&audio, &case);
+    }
+    if latent {
+        assert!(audio.transport.heard.entries().iter().any(|c| c.latency > 0), "{case}: the latent path's compensation is in effect");
+    }
+    assert!(check.checked > 400_000, "{case}: frames checked {}", check.checked);
+    assert!(check.boundaries >= 4, "{case}: boundaries met {}", check.boundaries);
+    assert!(check.near >= 4 * check.boundaries, "{case}: frames near a boundary checked {}", check.near);
+    control.retire(audio.plans, audio.actions);
+    check
+}
+
+/// R2-1: the heard ordinal at every output frame, at a 44.1 kHz device under a 48 kHz session and
+/// the reverse, in 32-, 128- and 512-frame callbacks, behind a latent path and without one, equals
+/// the ordinal paired from the segment history by render ordinal; at least one wrap or Locate had
+/// its block keyed before the segment's first frame (the case the ring's keying met).
+#[test]
+fn the_heard_ordinal_at_every_frame_at_a_converted_rate_equals_the_segment_history() {
+    for (device, render) in [(44_100, 48_000), (48_000, 44_100)] {
+        let mut laps = std::collections::BTreeSet::new();
+        for frames in [32, 128, 512] {
+            for latent in [false, true] {
+                let c = per_frame(device, render, frames, latent);
+                eprintln!(
+                    "{device} under {render}, {frames}, latent {latent}: {} frames, {} lead, {} boundaries ({} early, laps {:?}), {} near",
+                    c.checked, c.lead, c.boundaries, c.early, c.early_laps, c.near
+                );
+                laps.extend(c.early_laps);
+            }
+        }
+        // Each direction met a run boundary keyed before the segment's first frame at the first
+        // wrap (lap 1) and on later laps: the frame is right on both.
+        assert!(laps.contains(&1) && laps.iter().any(|l| *l >= 2), "{device} under {render}: early-keyed boundaries on laps {laps:?}");
+    }
+}
+
+/// The same check at equal rates (the pairing agrees with the 48 kHz form above).
+#[test]
+fn the_heard_ordinal_at_every_frame_at_the_session_rate_equals_the_segment_history() {
+    for frames in [32, 256, 512] {
+        per_frame(48_000, 48_000, frames, true);
+    }
 }

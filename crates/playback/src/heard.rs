@@ -319,6 +319,27 @@ impl OrdinalRing {
     pub fn ordinal_at(&self, frame: u64, position: i64) -> Option<i64> {
         let kept = self.runs.get(..self.len)?;
         let at = kept.iter().rposition(|r| r.key <= frame);
+        // A run is keyed at the frame nearest its first sample's presentation; the segment history
+        // starts it at the ceiling of the timeline's crossing, so at a converted rate the key can
+        // lie a frame before the frame where the segments place the run, and that frame presents
+        // the end of the previous run (review of the integration, round 2, R2-1). The segments are
+        // the one source of where a run begins: on a frame at most one after a key, the position
+        // they give names the run, the one whose first sample it is nearer to (past the key's run's
+        // first sample, or before the previous run's end, which is where the key's run took over).
+        if let Some(i) = at
+            && let Some((prev, r)) = i.checked_sub(1).and_then(|p| kept.get(p)).zip(kept.get(i))
+            && frame <= r.key.saturating_add(1)
+            && prev.playing
+        {
+            let end = prev.position.saturating_add(r.ordinal.saturating_sub(prev.ordinal));
+            let into = (r.playing && position >= r.position).then(|| position - r.position);
+            let left = (position >= prev.position && position < end).then(|| end - position);
+            if let Some(left) = left
+                && into.is_none_or(|into| left < into)
+            {
+                return Some(prev.ordinal.saturating_add(position - prev.position));
+            }
+        }
         if let Some(r) = at.and_then(|i| kept.get(i)).filter(|r| r.playing && position >= r.position) {
             return Some(r.ordinal.saturating_add(position - r.position));
         }

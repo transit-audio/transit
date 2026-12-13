@@ -116,6 +116,10 @@ impl Audio {
         // The mixer owns each processor's suspension rules. A completed note
         // release does not prove that its envelope or any downstream tail ended.
         self.plans.render(state.render_position, frames);
+        #[cfg(test)]
+        {
+            state.heard.log_epoch = state.epoch;
+        }
         state.heard.rendered(heard_key, frames, self.plans.engine().heard_block());
         if let Some(publisher) = &mut state.applied {
             // The compensation the engine measured in this block belongs to this plan.
