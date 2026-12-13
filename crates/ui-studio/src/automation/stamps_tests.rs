@@ -966,7 +966,8 @@ fn a_release_heard_in_the_lead_in_ends_the_run() {
 fn heard_pass(t: &mut T, a: TrackId, from: i64, heard: i64, ordinal: i64) {
     t.app.auto.stamps.seam = true;
     t.app.ui.thin_after_write = false;
-    t.app.heard.seam = Some(crate::host::heard::Heard { position: heard, time: heard, approximate: false, playing: true, generation: 1, ordinal: Some(ordinal) });
+    t.app.heard.seam =
+        Some(crate::host::heard::Heard { position: heard, time: heard, approximate: false, playing: true, generation: 1, ordinal: Some(ordinal) });
     t.click(mid(t.row(a).mode_chip));
     t.menu("Write");
     t.app.run("transport.locate", json!({"at": from})).unwrap();

@@ -228,6 +228,10 @@ mod tests {
         two.add((false, true, 2));
         e.end_sub(HeardSum { changed: false, gap: false, gaps: 0, s: 7 }, 5, true);
         e.end_sub(two, 5, true);
-        assert_eq!(e.block(), HeardBlock { changed: true, gap: true, gaps: 2, s: 7, latency: 5, compensated: true, ..HeardBlock::default() }, "two strips resumed: two gaps");
+        assert_eq!(
+            e.block(),
+            HeardBlock { changed: true, gap: true, gaps: 2, s: 7, latency: 5, compensated: true, ..HeardBlock::default() },
+            "two strips resumed: two gaps"
+        );
     }
 }

@@ -591,7 +591,12 @@ fn a_grab_takes_its_origin_where_the_stage_takes_the_control_over() {
             let took: Vec<&WriteStamp> = reports.iter().filter(|x| x.kind == StampKind::Took).collect();
             assert_eq!(took.len(), 1, "{ctx}: one takeover reported: {reports:?}");
             assert_eq!((took[0].grab, took[0].at), (1, x0), "{ctx}: at the stage's read where the snapshot took effect");
-            assert!((f64::from(took[0].origin_db) - lane_at(x0)).abs() < 1e-4, "{ctx}: origin {} is the lane there {}", took[0].origin_db, lane_at(x0));
+            assert!(
+                (f64::from(took[0].origin_db) - lane_at(x0)).abs() < 1e-4,
+                "{ctx}: origin {} is the lane there {}",
+                took[0].origin_db,
+                lane_at(x0)
+            );
             let ratio_db = |n: i64| {
                 let i = usize::try_from(n - PLAY).unwrap();
                 20.0 * (f64::from(grabbed[i]) / f64::from(reading[i])).abs().log10()

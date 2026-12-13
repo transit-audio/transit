@@ -30,8 +30,8 @@ pub(crate) mod lane_height;
 pub use lane::{Lane, device_info};
 pub use lane_height::{LANE_H, LANE_MAX, LANE_MIN};
 
-mod pass;
 pub(crate) mod grab;
+mod pass;
 pub(crate) mod stamps;
 use pass::thin_after_pass;
 pub(crate) use pass::{note_pass_edit, passing, write_pass};
