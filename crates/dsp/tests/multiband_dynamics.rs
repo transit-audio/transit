@@ -42,13 +42,19 @@ fn run(p: &mut dyn Plugin, io: &mut [Vec<f32>], block: usize) {
     }
 }
 
-/// The factory preset "Over the top" as shipped (`assets/presets/multiband_dynamics/Over the top.json`):
-/// its parameter values by id.
-fn over_the_top_values() -> BTreeMap<String, f32> {
-    let text = include_str!("../../../assets/presets/multiband_dynamics/Over the top.json");
+/// A factory preset file's parameter values by id, as the file lists them (before any default filling).
+fn preset_file(text: &str) -> BTreeMap<String, f32> {
     let v: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(v["plugin"], "multiband_dynamics");
     v["params"].as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.as_f64().unwrap() as f32)).collect()
+}
+
+const OVER_THE_TOP: &str = include_str!("../../../assets/presets/multiband_dynamics/Over the top.json");
+const NEUTRAL: &str = include_str!("../../../assets/presets/multiband_dynamics/Neutral.json");
+
+/// The factory preset "Over the top" as shipped: its parameter values by id.
+fn over_the_top_values() -> BTreeMap<String, f32> {
+    preset_file(OVER_THE_TOP)
 }
 
 /// Selects "Over the top" deliberately (every parameter set, as a preset recall does), then resets. The
@@ -287,4 +293,65 @@ fn the_printed_limit_is_always_accepted_when_typed_back() {
     // A whole limit prints without a decimal.
     let stored = BTreeMap::from([("xover_low".to_string(), 1_000.0f32)]);
     assert!(builtin_check_param(id, &stored, "xover_high", 1_500.0).unwrap_err().contains(" 2000 Hz"));
+}
+
+/// Both factory preset files list every one of the 35 parameters (before any default filling), and
+/// Neutral's values are the defaults (#816).
+#[test]
+fn both_factory_preset_files_are_complete_and_neutral_is_the_defaults() {
+    let ids: Vec<&str> = MULTIBAND_PARAMS.iter().map(|p| p.id).collect();
+    for (name, text) in [("Neutral", NEUTRAL), ("Over the top", OVER_THE_TOP)] {
+        let v = preset_file(text);
+        assert_eq!(v.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ids.iter().copied().collect(), "{name}");
+    }
+    let neutral = preset_file(NEUTRAL);
+    for p in &MULTIBAND_PARAMS {
+        assert_eq!(neutral[p.id], p.default, "{}", p.id);
+    }
+}
+
+fn bits(x: &[Vec<f32>]) -> Vec<u32> {
+    x.iter().flatten().map(|v| v.to_bits()).collect()
+}
+
+/// Through the `Plugin` interface (#816): a new instance passes its input bit for bit at zero latency;
+/// recalling Over the top on the running instance (every value set, no reset, as a live recall does)
+/// enters processing through the transition; recalling Neutral returns to the input bit for bit.
+#[test]
+fn a_new_instance_is_bit_transparent_and_a_live_recall_moves_through_the_transition() {
+    let mut p = MultibandDynamics::new();
+    let input = stereo(48_000);
+    let mut io = input.clone();
+    run(&mut p, &mut io, 256);
+    assert_eq!(bits(&io), bits(&input), "a new instance is the input");
+    assert_eq!(p.latency(), 0);
+    // Live recall of Over the top.
+    for (id, v) in &over_the_top_values() {
+        assert!(p.set_param(id, *v));
+    }
+    let mut io = stereo(4_096);
+    run(&mut p, &mut io[..], 64);
+    let w = p.core().processed_weight();
+    assert_eq!(w, 1.0, "processing after the transition");
+    let mut first = vec![input[0][..64].to_vec(), input[1][..64].to_vec()];
+    let mut q = MultibandDynamics::new();
+    run(&mut q, &mut first, 64);
+    for (id, v) in &over_the_top_values() {
+        q.set_param(id, *v);
+    }
+    let mut block = vec![vec![0.25f32; 64], vec![0.25f32; 64]];
+    q.process(&mut block, 64);
+    let w = q.core().processed_weight();
+    assert!(w > 0.0 && w < 1.0, "64 samples into the 144-sample transition: {w}");
+    assert_eq!(q.latency(), 0);
+    // Live recall of Neutral: Depth glides to 0 (its 20 ms smoothing snaps), then the 3 ms return.
+    for (id, v) in &preset_file(NEUTRAL) {
+        assert!(p.set_param(id, *v));
+    }
+    let input = stereo(24_000);
+    let mut io = input.clone();
+    run(&mut p, &mut io, 256);
+    assert_eq!(p.core().processed_weight(), 0.0);
+    let tail = 24_000 - 4_800;
+    assert!((0..2).all(|c| io[c][tail..].iter().zip(&input[c][tail..]).all(|(a, b)| a.to_bits() == b.to_bits())), "back to the input");
 }
