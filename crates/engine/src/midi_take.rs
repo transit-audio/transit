@@ -456,6 +456,9 @@ struct TrackPlan {
 /// A finished MIDI pass, built and planned but not placed (ADR 0039 amendment, B.2).
 pub struct PreparedMidi {
     built: Vec<Built>,
+    /// Where each piece of `built` ends as recorded (before the extent that plays its last event):
+    /// the end ADR 0069 S3 restores a merged piece's old state at.
+    ends: Vec<Samples>,
     tracks: Vec<TrackPlan>,
     journal: Option<std::path::PathBuf>,
     /// What to say of its laps once it is placed (a final take past the lap limit), never for a
@@ -575,9 +578,10 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[He
     let (mut built, merged) = {
         let s = e.session();
         let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s));
-        (takes.into_iter().map(|(b, _)| b).collect::<Vec<_>>(), (merged, unplayable))
+        let (built, ends): (Vec<Built>, Vec<Samples>) = takes.into_iter().unzip();
+        (built, (merged, unplayable, ends))
     };
-    let (merged, unplayable) = merged;
+    let (merged, unplayable, ends) = merged;
     // S2 after the builder: the entry events it generates are never moved one tick early
     // (ADR 0026 amendment 2026-12-13: the move is for recorded events, never generated ones).
     crate::punch_edges::entry(&mut built, plan, events, held);
@@ -617,7 +621,7 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[He
         };
         tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
     }
-    PreparedMidi { built, tracks, journal: plan.midi_journal.clone(), said }
+    PreparedMidi { built, ends, tracks, journal: plan.midi_journal.clone(), said }
 }
 
 /// Where an unlooped take on `track`, recorded over `from..recorded`, ends when the extent that
@@ -673,7 +677,7 @@ fn overdub_end(s: &transit_model::Session, track: TrackId, own: Range) -> Option
 /// reason when a playlist could not be copied or a clip did not land: the session is then left part
 /// way, and the caller rolls the whole pass back ([`crate::io::place_pass`]).
 pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pass::Numbers) -> Result<(Vec<ClipId>, Vec<i64>), String> {
-    let PreparedMidi { built, tracks, .. } = prepared;
+    let PreparedMidi { built, ends, tracks, .. } = prepared;
     if built.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -683,8 +687,8 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
         let name = e.session().track(track).map(|t| t.name.clone()).ok_or_else(|| TRACK_GONE.to_string())?;
         // The track as it stood before the pass placed anything: the old state at each end (S3).
         let before = e.session().track(track).cloned();
-        let mine: Vec<&Built> = built.iter().filter(|b| b.track == track).collect();
-        let coverage: Vec<Range> = mine.iter().map(|b| b.range).collect();
+        let mine: Vec<(&Built, Samples)> = built.iter().zip(ends.iter().copied()).filter(|(b, _)| b.track == track).collect();
+        let coverage: Vec<Range> = mine.iter().map(|(b, _)| b.range).collect();
         if merge_into.is_none() {
             // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
             crate::takes::materialize_over(e.session_mut(), track, &coverage);
@@ -698,7 +702,7 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
         let mut new = Vec::new();
         // Each take after the track's first goes on a new playlist, as audio's do: the first one
         // goes where the track plays, so a pass whose first lap held nothing is still heard.
-        for (k, b) in mine.into_iter().enumerate() {
+        for (k, (b, recorded)) in mine.into_iter().enumerate() {
             if k > 0
                 && let Some(t) = e.session_mut().track_mut(track)
             {
@@ -712,8 +716,10 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
                     return Err(overdub_gone(&name));
                 }
                 merge(s, id, b, &tempo, sr);
+                // S3's `e` for a merged piece is where it ends as recorded, "min(p1, the pass's
+                // end)" (ADR 0069 4.3), never the extent added to play its last event (#808).
                 if let Some(before) = &before {
-                    crate::punch_edges::exit(s, before, track, b.range.end, Some(id), None);
+                    crate::punch_edges::exit(s, before, track, recorded, Some(id), None);
                 }
                 ids.push(id);
             } else {
