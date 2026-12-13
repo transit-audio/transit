@@ -9,8 +9,9 @@
 //!
 //! With compensation OFF the deadline carries no `A` (the plan's device latency is 0) while the
 //! click follows the master chain's `M` (ADR 0073 rule 3.9): the gap `M` is pinned by
-//! `compensation_off_the_clock_does_not_follow_the_master_chain`, an open point for the judge
-//! (moving the sender would amend ADR 0043); nothing in the sender changes here.
+//! `compensation_off_the_clock_does_not_follow_the_master_chain`, as the record rules it (ADR 0073
+//! section 5, the ADR 0043 bullet: "At zero port delay the clock precedes the click by `M`. No
+//! universal coincidence is promised in that mode."); nothing in the sender changes.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::loop_trace_tests::{Action, Timing, host_of, run_timed};
 use crate::player::midi_out::sync::{Message, PortConfig};
@@ -87,8 +88,9 @@ fn the_clock_deadline_of_a_beat_is_its_click() {
 /// Compensation off with a latent master insert (`M` = 960): the plan's device latency is 0, so
 /// the Clock's deadline is the beat's render presentation, while the click follows the master
 /// chain and is presented `M` later (ADR 0073 rule 3.9; the master insert delays all of Main). The
-/// gap is pinned as the open point it is (the judge's 2.1: no four-way coincidence with
-/// compensation off; moving the sender would amend ADR 0043). Fails before rule 3.9: the click
+/// gap is the record's ruling (ADR 0073 section 5, the ADR 0043 bullet: "At zero port delay the
+/// clock precedes the click by `M`. No universal coincidence is promised in that mode."). Fails
+/// before rule 3.9: the click
 /// then sits on the clock, `M` before the music it counts.
 #[test]
 fn compensation_off_the_clock_does_not_follow_the_master_chain() {
