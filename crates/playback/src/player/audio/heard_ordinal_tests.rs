@@ -43,8 +43,8 @@ fn from_segments(audio: &Audio, blocks: &[(u64, HeardBlock)], r: &crate::heard::
 /// `[0, 30,000)` in 256-frame callbacks; a Locate to 5,000 inside the loop; then the session's tempo
 /// is edited while playing (a re-anchor). For every record whose heard sample was played, the
 /// ordinal the record names equals the one computed from the segment history.
-/// Negative control: the ring's continuity test ignoring the position (a Locate or a wrap read as
-/// the run continuing): the ring names the wrong ordinal after the first wrap.
+/// Negative control (run 2026-12-13): the ring's continuity test ignoring the position (a wrap
+/// read as the run continuing): at the first wrap the record names 208, the segments 30,208.
 #[test]
 fn the_heard_ordinal_equals_the_ordinal_from_segment_history() {
     let mut session = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };

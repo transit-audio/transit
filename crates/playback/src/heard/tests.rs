@@ -458,9 +458,9 @@ fn two_strips_resuming_in_one_block_are_told_from_one() {
 /// discards that run. Removed with its block, the ring holds exactly one run per real start (the
 /// first play and each restart: 41, within its 64), and the first restart's run is still there for
 /// a frame a reader may still ask about; every restart's frames, also those keyed at or after the
-/// discarded block's, name the restart's ordinals. Negative control: not removing the discarded
-/// runs (`rendered` without its removal loop): 81 runs are appended, the ring evicts the oldest,
-/// and the first restart's frame names nothing.
+/// discarded block's, name the restart's ordinals. Negative control (run 2026-12-13): not removing
+/// the discarded runs (`rendered` without its removal loop): 81 runs are appended and the ring,
+/// full, holds 64 (17 evicted, the first restarts among them) instead of 41.
 #[test]
 fn discarded_runs_leave_the_ordinals_ring_with_its_starts() {
     const N: i64 = 512;
