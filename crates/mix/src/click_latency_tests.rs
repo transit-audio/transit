@@ -467,3 +467,39 @@ fn a_click_in_flight_is_silenced_when_the_trim_goes_to_zero() {
         assert!(leaked.is_empty(), "block {block}: click energy after the trim went to 0, first at {:?}", leaked.first());
     }
 }
+
+/// The click line's overflow path: a compensation beyond the line's capacity (a plug-in reporting
+/// 12,000 after the plan was sized for 0: the minimum line of 8,192) clamps the click early, says so
+/// in the plan status (`capacity_exceeded`, `required_latency` at least the delay), and the next
+/// plan, compiled after the compiler observed that status, sizes the line for it: the click then
+/// lands at `B + 12,000` and nothing is exceeded. Control: a compiler that ignores the click's need
+/// (no `click_hint`) leaves the next plan's click early.
+#[test]
+fn a_delay_beyond_the_click_line_is_clamped_reported_and_sized_by_the_next_plan() {
+    let block = 512;
+    let (s, latent) = impulse_session(3, true);
+    let shared = Arc::new(AtomicUsize::new(0));
+    let mut r = rig(&s, latent, &shared, block, true);
+    shared.store(12_000, Ordering::Relaxed);
+    let len = 2 * BEAT + 12_000 + 2_000;
+    let first = play(&mut r, 0, len, block);
+    let status = r.eng.status();
+    assert!(status.capacity_exceeded > 0, "the overflow is reported: {status:?}");
+    assert!(status.required_latency as usize >= 12_000, "with the delay it needs: {status:?}");
+    r.comp.observe(&status);
+    r.fakes.push((latent, 0, Box::new(Delay::new(Arc::clone(&shared)))));
+    let mut s2 = s.clone();
+    s2.edit.click = true;
+    r.publish(&s2);
+    r.eng.reset();
+    let second = play(&mut r, 0, len, block);
+    let exceeded = r.eng.status().capacity_exceeded;
+    r.eng.reset();
+    r.eng.metronome = false;
+    r.eng.metronome_gain = 0.0;
+    let reference = play(&mut r, 0, len, block);
+    let diff: Vec<f32> = second[1].iter().zip(&reference[1]).map(|(a, b)| a - b).collect();
+    assert_eq!(onsets(&diff), [12_000, BEAT + 12_000, 2 * BEAT + 12_000], "the next plan's line holds the delay");
+    assert_eq!(exceeded, 0, "and nothing is exceeded any more");
+    drop(first);
+}
