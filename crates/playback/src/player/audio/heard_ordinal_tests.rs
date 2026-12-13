@@ -144,6 +144,11 @@ struct PerFrame {
     early: u64,
     /// The loop iterations of the segments that began at such an early-keyed boundary.
     early_laps: std::collections::BTreeSet<u64>,
+    /// The last frame checked with an ordinal, and that ordinal.
+    last: Option<(u64, i64)>,
+    /// Render ordinals rendered but never presented: between two consecutive presented frames
+    /// whose ordinals jump by more than a frame's worth (a restart dropped the converter's input).
+    skipped: Vec<(i64, i64)>,
 }
 
 impl PerFrame {
@@ -218,6 +223,15 @@ impl PerFrame {
                 );
                 if want.is_none() {
                     self.lead += 1;
+                }
+                if let Some(o) = want {
+                    if let Some((f, prev)) = self.last
+                        && f + 1 == g
+                        && o > prev + 3
+                    {
+                        self.skipped.push((prev + 1, o));
+                    }
+                    self.last = Some((g, o));
                 }
                 if g < seg.first_output + 3 || g + 3 > seg.end_output {
                     self.near += 1;
@@ -305,4 +319,106 @@ fn the_heard_ordinal_at_every_frame_at_the_session_rate_equals_the_segment_histo
     for frames in [32, 256, 512] {
         per_frame(48_000, 48_000, frames, true);
     }
+}
+
+/// What one discard measured (review of the integration, N7 and clearance item (d)): the blocks a
+/// restart discarded (rendered, never presented) as render-ordinal ranges, the write reports the
+/// mix made in them, the converter restarts at the event, the render advance at the event, and
+/// the frames checked per frame around it.
+#[derive(Debug)]
+struct Discards {
+    ranges: Vec<(i64, i64)>,
+    reports: Vec<transit_mix::WriteStamp>,
+    restarts: u64,
+    advanced: i64,
+    checked: u64,
+}
+
+/// A 48 kHz session played at a 44.1 kHz device from `from` in 128-frame callbacks with a track
+/// writing Volume in Touch; after eight callbacks either a Locate to `locate` or the tempo edited
+/// from 120 to 60 BPM (a re-anchor doubling the render position); eight more callbacks. Every
+/// frame is checked with [`PerFrame`].
+fn discards(from: i64, locate: Option<i64>) -> Discards {
+    use transit_model::{AutoParam, AutomationMode, ChannelFormat, TrackKind};
+    let mut session = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+    session.edit.click = false;
+    let t = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    {
+        let m = &mut session.track_mut(t).unwrap().mixer;
+        m.automation_mode = AutomationMode::Touch;
+        m.writing = vec![AutoParam::Volume];
+    }
+    session.write_serial = 1;
+    let (mut control, mut audio, _shared) = super::super::tests::fixture_rates(44_100, 48_000, Arc::new(session.clone()), 1);
+    callback(&mut audio, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from, end: None, looped: None }, true).unwrap();
+    let mut check = PerFrame::default();
+    let mut stamps = Vec::new();
+    let (mut restarts, mut advanced) = (0, 0);
+    for k in 0..16 {
+        if k == 8 {
+            advanced = audio.transport.render_position - from;
+            restarts = audio.restarts;
+            if let Some(x) = locate {
+                control.send_action(Command::Locate(x), true).unwrap();
+            } else {
+                session.tempo = TempoMap::new(60.0, 4, 4).unwrap();
+                control.request(Arc::new(session.clone()), None).unwrap();
+            }
+            // Adopted at the next callback, as the host's edit is.
+            control.service(&mut make);
+        }
+        callback(&mut audio, 128);
+        control.service(&mut make);
+        check.step(&audio, "discard");
+        control.sessions.bridge.take_write_stamps(&mut stamps);
+    }
+    let mut ranges = check.discarded.clone();
+    ranges.extend_from_slice(&check.skipped);
+    let reports = stamps
+        .into_iter()
+        .filter(|s| s.kind != transit_mix::StampKind::Stopped && ranges.iter().any(|(a, b)| (*a..*b).contains(&s.ordinal)))
+        .collect();
+    let out = Discards { ranges, reports, restarts: audio.restarts - restarts, advanced, checked: check.checked };
+    control.retire(audio.plans, audio.actions);
+    out
+}
+
+/// Measured (N7, clearance item (d)): a Locate at a converted rate with a block pending. Every
+/// frame after it names the segment history's ordinal. Measured 2026-12-13 and pinned: the restart
+/// drops 17 render samples (ordinals 1,098 to 1,114) rendered but never presented, and the mix's
+/// End report for the writing lane lies in them (ordinal 1,114): the known limit N6 (task line on
+/// #614), a point placed 17 samples past the last sample heard. No block is discarded whole.
+#[test]
+fn a_locate_at_a_converted_rate_with_a_block_pending_measured() {
+    let m = discards(96_000, Some(5_000));
+    eprintln!("Locate at 44.1 kHz under 48 kHz: {m:?}");
+    assert!(m.checked > 1_000, "frames checked: {m:?}");
+    assert_eq!(m.restarts, 1, "the Locate restarts the converter: {m:?}");
+    assert_eq!(m.ranges, vec![(1_098, 1_115)], "the samples rendered and never presented: {m:?}");
+    let kinds: Vec<_> = m.reports.iter().map(|r| (r.kind, r.ordinal)).collect();
+    assert_eq!(kinds, vec![(transit_mix::StampKind::End, 1_114)], "the reports made in them (N6): {m:?}");
+}
+
+/// Measured (N7, clearance item (d)): the converter restart at a re-anchor whose lead the timeline
+/// cannot represent (the target within the converter's lead of -2^40 samples, as
+/// `tempo_tests::a_re_anchor_whose_lead_the_timeline_cannot_represent_restarts_the_converter`
+/// sets it up), the samples it discards and the write reports made in them. Every frame names the
+/// segment history's ordinal. Measured 2026-12-13 and pinned: the restart drops 17 render samples
+/// (ordinals 1,098 to 1,114) rendered but never presented; no report lies in them (a re-anchor is
+/// not a jump: the lane reports no End).
+#[test]
+fn a_re_anchor_whose_lead_cannot_be_represented_measured() {
+    let near = discards(96_000, None);
+    let from = (-transit_time::MAX_POSITION + 2) / 2 - near.advanced;
+    let edge = discards(from, None);
+    eprintln!("re-anchor near zero: {near:?}");
+    eprintln!("re-anchor at the edge: {edge:?}");
+    assert_eq!(near.restarts, 0, "a representable lead: the converter runs on");
+    assert_eq!(edge.restarts, 1, "the edge case restarts the converter");
+    assert!(edge.checked > 1_000, "frames checked: {edge:?}");
+    assert!(near.ranges.is_empty(), "nothing dropped near zero: {near:?}");
+    assert_eq!(edge.ranges, vec![(1_098, 1_115)], "the samples rendered and never presented: {edge:?}");
+    assert!(edge.reports.is_empty(), "no report made in them: {edge:?}");
 }
