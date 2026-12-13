@@ -851,6 +851,47 @@ fn losing_window_focus_lets_go_of_a_held_step_control() {
     assert!(!held_rests(true), "no rest is written on or after the blur frame");
 }
 
+/// #817: the frame a dialog closes on. The control is still down on the device, but nothing resumes
+/// and no burst of due repeats is written; a fresh press is needed, and it works.
+#[test]
+fn nothing_resumes_when_the_dialog_closes_and_a_fresh_press_is_needed() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    type Press = fn(&mut T, u64);
+    let rows: [(&str, Press); 2] = [
+        ("keyboard Enter", |t, at| {
+            t.app.keys.step_pin = Some(at);
+            t.app.step_keyboard_control(true);
+        }),
+        ("MIDI CC bound to rest", |t, at| {
+            t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+            t.app.keys.step_pin = Some(at);
+            // A fresh press is a release (the control let go) and then a press.
+            t.app.step_message_at(StepBinding::Cc(20), 0, at);
+            t.app.step_message_at(StepBinding::Cc(20), 127, at);
+        }),
+    ];
+    for (name, press) in rows {
+        let mut t = T::open();
+        t.step_on();
+        t.app.ui.keys.step_hold.enabled = true;
+        t.app.keys.active = true;
+        let cursor = t.app.keys.step.cursor;
+        press(&mut t, 0);
+        t.app.about.open = true;
+        t.app.keys.step_pin = Some(700);
+        t.frames(3);
+        t.app.about.open = false;
+        t.app.keys.step_pin = Some(1500);
+        t.frames(4);
+        assert_eq!(t.app.keys.step.cursor, cursor, "{name}: the close frame and the frames after it write nothing");
+        // A fresh press holds and repeats again.
+        press(&mut t, 1500);
+        t.app.keys.step_pin = Some(2300);
+        t.frames(2);
+        assert_ne!(t.app.keys.step.cursor, cursor, "{name}: a fresh press after the dialog repeats");
+    }
+}
+
 /// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
 #[test]
 fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
