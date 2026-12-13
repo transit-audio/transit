@@ -753,19 +753,48 @@ fn repair_take(path: &Path, folders: &[PathBuf], channels: usize, rate: u32) -> 
     if !folder.is_some_and(|d| folders.contains(&d)) {
         return Err(refuse("not in a folder transit records into"));
     }
-    let header = |frames| transit_audio_io::wav_float_header(channels, rate, frames).map_err(std::io::Error::other);
-    let expected = header(0)?;
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let mut head = vec![0u8; expected.len()];
-    if std::io::Read::read_exact(&mut f, &mut head).is_err() || !is_take_header(&head, &expected) {
+    let plain = transit_audio_io::wav_float_header(channels, rate, 0).map_err(std::io::Error::other)?;
+    let mut head = Vec::with_capacity(plain.len() + transit_audio_io::take_origin::CHUNK_LEN);
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, (plain.len() + transit_audio_io::take_origin::CHUNK_LEN) as u64), &mut head)?;
+    // The layout the recorder wrote (ADR 0073 amendment 2026-12-13, part 3): plain, or carrying
+    // the take-origin chunk before `data`, its descriptor rewritten as read, never added.
+    let Some(payload) = take_layout(&head, &plain, channels, rate) else {
         return Err(refuse("not a take transit recorded"));
-    }
-    let audio = f.metadata()?.len().saturating_sub(expected.len() as u64);
+    };
+    let header = |frames| {
+        match &payload {
+            None => transit_audio_io::wav_float_header(channels, rate, frames),
+            Some(p) => transit_audio_io::take_origin::wav_float_header(channels, rate, frames, p),
+        }
+        .map_err(std::io::Error::other)
+    };
+    let start = header(0)?.len() as u64;
+    let audio = f.metadata()?.len().saturating_sub(start);
     let frames = audio / (channels.max(1) as u64 * 4);
     std::io::Seek::rewind(&mut f)?;
     f.write_all(&header(frames)?)?;
     f.sync_all()?;
     Ok(frames)
+}
+
+/// Which of the recorder's two header layouts `head` (a take file's first bytes) has, given the
+/// plain one, `plain`: `Some(None)` plain, `Some(Some(descriptor))` with a `tlpl` chunk of version
+/// 1's length just before `data` (its bytes as read, whatever they say), `None` neither.
+fn take_layout(head: &[u8], plain: &[u8], channels: usize, rate: u32) -> Option<Option<[u8; transit_audio_io::take_origin::PAYLOAD_LEN]>> {
+    use transit_audio_io::take_origin::{CHUNK_LEN, ID, PAYLOAD_LEN};
+    if head.get(..plain.len()).is_some_and(|h| is_take_header(h, plain)) {
+        return Some(None);
+    }
+    let at = plain.len().checked_sub(8)?;
+    let chunk = head.get(at..at + CHUNK_LEN)?;
+    if chunk[..4] != ID || chunk[4..8] != (PAYLOAD_LEN as u32).to_le_bytes() {
+        return None;
+    }
+    let mut payload = [0u8; PAYLOAD_LEN];
+    payload.copy_from_slice(&chunk[8..]);
+    let expected = transit_audio_io::take_origin::wav_float_header(channels, rate, 0, &payload).ok()?;
+    head.get(..expected.len()).is_some_and(|h| is_take_header(h, &expected)).then_some(Some(payload))
 }
 
 /// `head` is a take header like `expected` (the recorder's header for no frames yet): RIFF or
@@ -1063,6 +1092,9 @@ mod tests_press_journal;
 #[cfg(test)]
 #[path = "tests_press_lead_crash.rs"]
 mod tests_press_lead_crash;
+#[cfg(test)]
+#[path = "tests_take_repair.rs"]
+mod tests_take_repair;
 
 #[cfg(test)]
 #[path = "tests_autosave_unloaded.rs"]
