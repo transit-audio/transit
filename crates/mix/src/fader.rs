@@ -335,9 +335,19 @@ pub(crate) fn grabbed(
         return None;
     };
     if st.id != g.id {
+        // What the stage applied before this snapshot: the lane at the read position (with any
+        // Touch return); with no lane, the static volume before the grab, which is what the
+        // control showed. This snapshot's own static volume already carries the first drag frame
+        // (review of the integration, B1), so it is never the origin.
         let term = volume_term_held(t, gains, entry, Some(ramps), false, None);
-        let mut c = term.seek(x0);
-        *st = GrabState { id: g.id, origin: term.value(&mut c, x0, 0), ordinal, at: x0 };
+        let origin = match term {
+            Term::Static(_) => f64::from(g.shown_db),
+            Term::Lane { .. } => {
+                let mut c = term.seek(x0);
+                term.value(&mut c, x0, 0)
+            }
+        };
+        *st = GrabState { id: g.id, origin, ordinal, at: x0 };
     }
     Some(st.origin + f64::from(t.mixer.volume_db - g.shown_db))
 }

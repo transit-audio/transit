@@ -652,3 +652,57 @@ fn continuous_moves_report_where_each_glide_starts() {
         );
     }
 }
+
+/// The grab rule on a track with no Volume lane (review of the A1/H2 integration, B1: the common
+/// first pass on a fresh track). The fader stands at 0 dB; the UI grabs it (showing 0 dB) and its
+/// first drag frame moves it by `d` = -3 dB, both in one snapshot. The origin is what the stage
+/// applied before that snapshot, 0 dB, not the snapshot's own static volume: in Touch the stage
+/// applies 0 + d = -3 dB (the output, after the glide, is 3 dB below the still render) and Took
+/// reports 0; in Latch (the stage reads the lane, none, so it applies the static -3) Took reports
+/// 0 as well, so the interface's rebase changes nothing.
+/// Negative control: the origin read from the snapshot's static volume (the code before the fix):
+/// Touch applies -6 dB and both report -3.
+#[test]
+fn a_grab_on_a_track_with_no_volume_lane_counts_its_first_frame_once() {
+    const BLOCK: usize = 256;
+    const PLAY: i64 = 2_000;
+    for touch in [true, false] {
+        let ctx = if touch { "Touch" } else { "Latch" };
+        let (s, t) = scene(0);
+        let render = |grab: bool| {
+            let mut s = s.clone();
+            s.track_mut(t).unwrap().mixer.automation_mode = if touch { AutomationMode::Touch } else { AutomationMode::Latch };
+            let shared = Arc::new(AtomicUsize::new(0));
+            let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), BLOCK, &shared);
+            let mut rx = mix.write_stamps();
+            run_in(&mut mix, PLAY, 2);
+            let mut out = vec![vec![0.0f32; BLOCK]; 2];
+            let mut left = Vec::new();
+            let mut pos = PLAY;
+            while pos < PLAY + 8_192 {
+                if grab && pos == PLAY + 2_048 {
+                    let mut step = naming(&s, 7, t, &[AutoParam::Volume]);
+                    let m = &mut step.track_mut(t).unwrap().mixer;
+                    if touch {
+                        m.touched = vec![AutoParam::Volume];
+                    }
+                    m.grab = Some(transit_model::Grab { id: 1, shown_db: 0.0 });
+                    m.volume_db = -3.0;
+                    republish(&mut mix, &mut compiler, &step, &shared, 2);
+                }
+                mix.render_active(pos, BLOCK, &mut out);
+                left.extend_from_slice(&out[0]);
+                pos += BLOCK as i64;
+            }
+            (left, drain(&mut rx))
+        };
+        let (still, _) = render(false);
+        let (grabbed, reports) = render(true);
+        let took: Vec<&WriteStamp> = reports.iter().filter(|x| x.kind == StampKind::Took).collect();
+        assert_eq!(took.len(), 1, "{ctx}: {reports:?}");
+        assert!(took[0].origin_db.abs() < 1e-6, "{ctx}: the origin is what the stage applied before the grab, 0 dB: {}", took[0].origin_db);
+        let i = 6_000;
+        let db = 20.0 * (f64::from(grabbed[i]) / f64::from(still[i])).abs().log10();
+        assert!((db + 3.0).abs() < 1e-3, "{ctx}: the stage applies the drag once, -3 dB: {db}");
+    }
+}
