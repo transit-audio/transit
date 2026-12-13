@@ -141,7 +141,7 @@ pub(crate) fn scene() -> (Session, TrackId, [TrackId; 3]) {
 
 /// `n` samples of Main's left channel, played live in blocks of `block` with the fake as S's
 /// instrument.
-fn play(s: &Session, src: TrackId, block: usize, n: usize, seen: &Seen) -> Vec<f32> {
+pub(crate) fn play(s: &Session, src: TrackId, block: usize, n: usize, seen: &Seen) -> Vec<f32> {
     let mut rig = PlanRig::new(block).fake(src, INSTRUMENT_SLOT, MultiOut::new(0, None, seen.clone()));
     rig.publish(s);
     let mut out = Vec::with_capacity(n + block);
@@ -168,7 +168,7 @@ fn bounce(s: &Session, block: usize, n: usize) -> Vec<f32> {
 }
 
 /// The shape output `k` (0-based) plays, `n` samples.
-fn expected(k: usize, n: usize) -> Vec<f32> {
+pub(crate) fn expected(k: usize, n: usize) -> Vec<f32> {
     (0..n as u64).map(|i| LEVELS[k] * (1 + i % 5) as f32).collect()
 }
 

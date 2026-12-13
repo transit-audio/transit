@@ -52,8 +52,9 @@ pub(crate) struct TrackGain {
     pub(crate) mute: Option<LaneIx>,
     pub(crate) pan: [Option<LaneIx>; 2],
     pub(crate) sends: [SendLanes; SEND_SLOTS],
-    /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658): the track lies on the
-    /// downstream audio path of an active soloed track, so solo does not close its gate. The fader's
+    /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658 and 2026-12-13 for #818): the
+    /// track sits inside an active soloed routing folder or lies on the downstream audio path of an
+    /// active soloed track or of such a folder's member, so solo does not close its gate. The fader's
     /// gate reads it; see [`implied_solo`] for the rule.
     pub(crate) implied_solo: bool,
 }
@@ -217,13 +218,17 @@ pub(super) fn build(s: &Session) -> GainIndexes {
 }
 
 /// Per track of `s`: whether implied solo hears it. The solo rule (ADR 0058 decision 6, as amended
-/// 2026-12-10 for #658): while any active track is soloed, a strip is heard when it is soloed, is
-/// solo-safe, or lies on the downstream audio path of an active soloed track: every aux and routing
-/// folder that track's audio reaches by its output and its sends (pre- and post-fader), through bus
-/// inputs, at any depth, as the render plays it (`RouteGraph::downstream`: keys and MIDI routes carry
-/// no audio, loop edges the render drops are skipped, the walk ends at an inactive track). Every other
-/// strip is soloed out. Implied solo runs downstream only: a soloed aux does not open its sources.
-/// Solo-safe implies nothing. A mute beats solo (the gate closes on a mute whatever this says).
+/// 2026-12-10 for #658 and 2026-12-13 for #818): while any active track is soloed, a strip is heard
+/// when it is soloed, is solo-safe, sits inside an active soloed routing folder (a group or a rack,
+/// at any depth: `Session::inside_soloed_folder`), or lies on the downstream audio path of an
+/// active track that is soloed or inside such a folder: every aux and routing folder that track's
+/// audio reaches by its output and its sends (pre- and post-fader), through bus inputs, at any
+/// depth, as the render plays it (`RouteGraph::downstream`: keys and MIDI routes carry no audio,
+/// loop edges the render drops are skipped, the walk ends at an inactive track). Every other strip
+/// is soloed out. A folder's solo opens the tracks inside it because they are its members; an aux
+/// has sources, not members, so implied solo runs downstream only from an aux: a soloed aux does
+/// not open its sources. Solo-safe implies nothing. A mute beats solo (the gate closes on a mute
+/// whatever this says). No member's own solo is read or written for this.
 ///
 /// Computed once per plan on the control thread, from the plan's own session, and read per block
 /// from [`TrackGain`]; the audio thread never walks the graph.
@@ -232,7 +237,13 @@ pub(crate) fn implied_solo(s: &Session) -> Vec<bool> {
     if !s.tracks.iter().enumerate().any(|(i, _)| active_solo(i)) {
         return vec![false; s.tracks.len()];
     }
-    s.route_graph().downstream(active_solo, |i| s.tracks.get(i).is_some_and(|t| !t.inactive))
+    let inside: Vec<bool> = s.tracks.iter().map(|t| !t.inactive && s.inside_soloed_folder(t)).collect();
+    let from = |i: usize| active_solo(i) || inside.get(i).copied().unwrap_or(false);
+    let mut heard = s.route_graph().downstream(from, |i| s.tracks.get(i).is_some_and(|t| !t.inactive));
+    for (h, i) in heard.iter_mut().zip(&inside) {
+        *h |= *i;
+    }
+    heard
 }
 
 #[cfg(test)]

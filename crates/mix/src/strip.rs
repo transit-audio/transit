@@ -453,9 +453,10 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let StripRender { s, pos, frames, any_solo, live, .. } = *block;
     let gains: &crate::compile::GainIndexes = live.gains;
     let track = usize::from(strip.track);
-    // Solo (ADR 0058 decision 6, amended for #658): heard when soloed, solo-safe, or on the downstream
-    // path of an active soloed track, resolved once per plan (`compile::gain_index::implied_solo`). A
-    // strip past the plan's table (none in a compiled plan) has no implied solo.
+    // Solo (ADR 0058 decision 6, amended for #658 and #818): heard when soloed, solo-safe, inside an
+    // active soloed routing folder, or on the downstream path of an active soloed track or such a
+    // folder's member, resolved once per plan (`compile::gain_index::implied_solo`). A strip past
+    // the plan's table (none in a compiled plan) has no implied solo.
     let implied = gains.track(track).is_some_and(|e| e.implied_solo);
     let soloed_out = any_solo && !t.mixer.solo && !t.mixer.solo_safe && !implied;
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {

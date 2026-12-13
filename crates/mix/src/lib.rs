@@ -122,6 +122,8 @@ mod render_path;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod solo_group_tests;
+#[cfg(test)]
 mod solo_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
