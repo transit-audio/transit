@@ -57,7 +57,7 @@ enum Signal {
 }
 
 fn delay(n: usize) -> Option<Insert> {
-    (n > 0).then(|| Insert::new(&format!("clap:test.delay.{n}")))
+    (n > 0).then(|| Insert::new(format!("clap:test.delay.{n}")))
 }
 
 /// The case's session: a dry track (impulses on beats 0..3 when `Dry`), an instrument track
