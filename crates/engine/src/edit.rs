@@ -1207,4 +1207,65 @@ mod tests {
         s.find_clip_mut(id).unwrap().time_locked = true;
         assert_eq!(move_clips(&mut s, &[id], 500, &[]), 0);
     }
+    /// A locked clip is protected material: placing, moving or copying another clip over it must
+    /// leave its range and content as they were. Each case runs on a fresh session and records
+    /// what the command returned; every violation is collected so one run shows them all.
+    #[test]
+    #[ignore = "#819: fails until a placement refuses a locked destination"]
+    fn placement_over_a_locked_destination_leaves_it_untouched() {
+        // A locked clip [1000, 5000) reading the source from offset 1000, and a free clip [6000, 7000).
+        fn setup(edit_lock: bool) -> (Session, TrackId, ClipId, ClipId, ClipId) {
+            let (mut s, t) = session_with_clip();
+            let locked_id = s.track(t).unwrap().clips()[0].id;
+            let (a, b) = (s.new_clip_id(), s.new_clip_id());
+            if let Some(pl) = s.track_mut(t).and_then(|t| t.playlist_mut()) {
+                pl.clips.push(Clip::audio(a, "m", SourceId(500), 0, 6000, 1000));
+                pl.clips.push(Clip::audio(b, "n", SourceId(500), 0, 8000, 1000));
+                pl.sort();
+            }
+            let c = s.find_clip_mut(locked_id).unwrap();
+            if edit_lock {
+                c.edit_locked = true;
+            } else {
+                c.time_locked = true;
+            }
+            (s, t, locked_id, a, b)
+        }
+        let intact = |s: &Session, t: TrackId| s.track(t).unwrap().clips().iter().any(|c| (c.start, c.length, c.source_offset()) == (1000, 4000, 1000));
+        let mut report = Vec::new();
+        for edit_lock in [false, true] {
+            let kind = if edit_lock { "edit-locked" } else { "time-locked" };
+            // Move: the free clip lands over the tail of the locked one ([4000, 5000)).
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let r = move_clips(&mut s, &[a], -2000, &[]);
+            report.push(format!("{kind} move: returned {r}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Move over the head of the locked clip, from the left ([0, 2000) onto [1000, ...)).
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let r = move_clips(&mut s, &[a], -5500, &[]);
+            report.push(format!("{kind} move over head: returned {r}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Copy: a clone of the free clip placed (as edit.copy_clips does) over the middle.
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let mut copy = s.find_clip(a).unwrap().1.clone();
+            copy.id = s.new_clip_id();
+            copy.start = 2000;
+            place_clip(&mut s, t, copy);
+            report.push(format!("{kind} copy (place_clip): clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Paste over it.
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let src = s.find_clip(a).unwrap().1.clone();
+            let r = paste(&mut s, t, 4500, &[Clip { start: 0, ..src }], 1000, false);
+            report.push(format!("{kind} paste: returned {r:?}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Multi-clip move: both free clips shift left together, the first over the locked tail.
+            let (mut s, t, _, a, b) = setup(edit_lock);
+            let r = move_clips(&mut s, &[a, b], -2500, &[]);
+            report.push(format!("{kind} multi move: returned {r}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+        }
+        let violated = report.iter().any(|l| l.ends_with("locked intact false"));
+        for l in &report {
+            eprintln!("{l}");
+        }
+        assert!(!violated, "a locked destination clip was cut or removed:
+{}", report.join("
+"));
+    }
 }
