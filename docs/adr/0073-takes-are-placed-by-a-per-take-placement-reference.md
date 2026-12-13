@@ -257,7 +257,7 @@ The sixth round settled the record. Its notes are taken into the text: boundary 
 
 The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookahead bias from recorded MIDI placement." "Ensure that removing the placement bias does not compromise any lookahead required for reliable realtime scheduling." "Land the metronome compensation and recording placement changes together, as specified." "The acceptance tests should verify alignment between the metronome, compensated audio, hosted instruments and hardware MIDI clock across different buffer sizes and plugin latencies. Recorded placement must also be correct under all three cases defined in the ADR." "Leave the plugin transport unchanged. Defer manual offsets until hardware measurements demonstrate a need for them."
 
-### A1. The MIDI ingress lookahead (replaces known limit L5)
+### Part 1. The MIDI ingress lookahead (replaces known limit L5)
 
 1. **Two timestamps per live MIDI event.** The **delivery stamp** is today's: the output frame presented at the event's arrival plus the ingress lookahead `λ` (128 device frames, `player/native.rs:16`). It alone schedules live delivery, to an instrument and to an external output. The **arrival stamp** is the same mapped arrival without `λ`. Both are recorded for every captured event (the journal keeps `λ` per event, converted to session samples exactly as the stamp is, so the arrival stamp is the delivery stamp less `λ`).
 2. **Scheduling is unchanged (the invariant).** No event is delivered to an instrument or an external output with less lead than today: delivery, the chase, note ownership and the output thread's deadlines read the delivery stamp only. Test: a recorded pass's live delivery frames, with and without the amendment, are identical (control: delivery from the arrival stamp, 128 frames less lead).
@@ -270,7 +270,7 @@ The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookah
 6. **Required test correction:** the existing count-in pickup test's fixture stamps its packet with `lookahead: 0` (`playback/src/player/audio/midi/tests.rs:63`) while production uses 128, so it cannot establish native MIDI placement; it is rewritten with production's lookahead, and `a_midi_note_played_to_the_presented_beat_lands_on_it` expects 48,000 under HEARD (control: placement from the delivery stamp gives 48,128).
 7. **Steps:** S1 records `λ` per event in the journal and recovery fields with no change to placement; S6 applies it to HEARD placement.
 
-### A2. Acceptance required by the maintainer (2026-12-12)
+### Part 2. Acceptance required by the maintainer (2026-12-12)
 
 "The acceptance tests should verify alignment between the metronome, compensated audio, hosted instruments and hardware MIDI clock across different buffer sizes and plugin latencies. Recorded placement must also be correct under all three cases defined in the ADR."
 
@@ -289,28 +289,28 @@ Device-free (scripted backends and clocks, injected capture stamps, fake plug-in
 4. **The click stays out of results:** no click energy in bounces and stems, in any recording (device capture and ADR 0074's internal taps when built), or in loudness measurement. Controls: the click mixed before the bounce tap.
 5. **Compensation disabled:** the click and placement follow `M` and the takes are marked approximate, as rules 3.6 and 3.9 say.
 
-### A3. Decided by the maintainer (2026-12-12)
+### Part 3. Decided by the maintainer (2026-12-12)
 
 1. **The plug-in transport is unchanged:** the transport handed to hosted plug-ins stays at the render position, with no added latency ("Leave the plugin transport unchanged."). A test keeps it: starting at session position 48,000 delivers 48,000 to a latent instrument regardless of `L`, in VST3 and CLAP, across wraps and locates.
 2. **Manual timing offsets are deferred** "until hardware measurements demonstrate a need for them": no per-instance latency correction, track delay or per-input recording offset is added by this record.
 
-### A4. The one landing (the maintainer: "Land the metronome compensation and recording placement changes together, as specified.")
+### Part 4. The one landing (the maintainer: "Land the metronome compensation and recording placement changes together, as specified.")
 
 **The landing** is one landing chain and one push containing exactly:
 
 1. **#801's click compensation** (`fix/801-click-delay-compensation`, at 60c47908 when this was written), rebased, with rule 3.9's change (the click delayed by `D(f)`: `device` with compensation on, H1's `M` with it off), first;
-2. **S6, activation**, after it: the placement setting's menu, badge and notice; the resolved shifts applied to placement (HEARD, MONITORED and SENT, and A1's MIDI arrival-stamp placement under HEARD); the punch gates' shifts; the automation moves; the punch-out condition; the approximate mark and message; the tests of the Tests section and of A2.
+2. **S6, activation**, after it: the placement setting's menu, badge and notice; the resolved shifts applied to placement (HEARD, MONITORED and SENT, and part 1's MIDI arrival-stamp placement under HEARD); the punch gates' shifts; the automation moves; the punch-out condition; the approximate mark and message; the tests of the Tests section and of part 2.
 
 **S6 is the only step that activates HEARD, MONITORED or SENT placement.** The other steps change no placement and are **prerequisites already on `main` before the landing, not part of it**:
 
 | Step | Contains | In the landing? |
 |---|---|---|
 | S0 | Low Latency refused while recording | no; lands earlier |
-| S1 | `Mixer.placement`, the take and journal placement fields (now with each MIDI event's `λ`, A1.7), `audio_lead`, recovery order, all with zero shifts | no; lands earlier |
+| S1 | `Mixer.placement`, the take and journal placement fields (now with each MIDI event's `λ`, part 1.7), `audio_lead`, recovery order, all with zero shifts | no; lands earlier |
 | S2 | the latch's `D_L` and each take's reference and SENT shift, observed and logged, not applied | no; lands earlier |
 | S3 | the dual monitoring gates with zero shift | no; lands earlier |
 | S4 | source-aware automation by ordinal with zero shift | no; lands earlier |
 | S5 | press-to-latch retention (its press lead is the one intended change before S6) | no; lands earlier |
 | S6 | activation (above) | **yes**, with #801 |
 
-S6 also requires, already landed: ADR 0052 slices 8 and 11; ADR 0072 H1 and H2 (after ADR 0066 T2); ADR 0069 U1 and U2 (for S3); A1 with its source ordinal (for S4). **Not required for this landing:** ADR 0074's slices (TAP placement of internal recordings), ADR 0075, any manual timing offset (A3.2), any change to the plug-in transport (A3.1), and VST3 presentation-latency reporting.
+S6 also requires, already landed: ADR 0052 slices 8 and 11; ADR 0072 H1 and H2 (after ADR 0066 T2); ADR 0069 U1 and U2 (for S3); A1 with its source ordinal (for S4). **Not required for this landing:** ADR 0074's slices (TAP placement of internal recordings), ADR 0075, any manual timing offset (part 3.2), any change to the plug-in transport (part 3.1), and VST3 presentation-latency reporting.
