@@ -87,6 +87,8 @@ struct Pending {
     after_hold: bool,
     /// The tempo map of the snapshot that carries the step.
     tempo: Arc<TempoMap>,
+    /// The grab the step was taken under (the grab rule, [`super::grab`]).
+    grab: Option<(u64, f32)>,
 }
 
 /// A lane the pass names.
@@ -395,7 +397,9 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
         }
         changed = true;
         let after_hold = st.still.remove(&key);
-        st.pending.push(Pending { serial: next, key: key.clone(), value: w.value, held: w.held, after_hold, tempo });
+        let grab = super::grab::of(app, w.track, w.stamp);
+        let st = &mut app.auto.stamps;
+        st.pending.push(Pending { serial: next, key: key.clone(), value: w.value, held: w.held, after_hold, tempo, grab });
         st.named.insert(key, Named { stamp: w.stamp, value: w.value, held: w.held });
     }
     let st = &mut app.auto.stamps;
@@ -490,6 +494,11 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
         }
         return;
     }
+    if x.kind == StampKind::Took {
+        // A grab's origin: the gesture is rebased on it (the grab rule).
+        super::grab::took(app, &x);
+        return;
+    }
     let Some((key, lane)) = app.auto.stamps.lanes.get(&(x.track, x.lane)).cloned() else { return };
     if x.kind == StampKind::Applied {
         applied(app, x, key, lane);
@@ -523,7 +532,7 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
                 super::pass::write_point(app, &s, key.0, &lane, at, v, true);
             }
         }
-        StampKind::Applied | StampKind::Stopped => {}
+        StampKind::Applied | StampKind::Stopped | StampKind::Took => {}
     }
 }
 
@@ -558,7 +567,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     }
     let moved = newest.is_some();
     let (value, held, after_hold, tempo) = match newest {
-        Some(p) => (p.value, p.held, after_hold, Some(p.tempo)),
+        Some(p) => (super::grab::value(&app.auto.grabs, p.grab, p.value), p.held, after_hold, Some(p.tempo)),
         None => match st.in_force.get(&key).copied().filter(|_| st.trusted.contains(&key)) {
             Some(v) => (v, st.named.get(&key).is_some_and(|n| n.held), false, None),
             None => return,

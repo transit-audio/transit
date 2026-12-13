@@ -31,6 +31,7 @@ pub use lane::{Lane, device_info};
 pub use lane_height::{LANE_H, LANE_MAX, LANE_MIN};
 
 mod pass;
+pub(crate) mod grab;
 pub(crate) mod stamps;
 use pass::thin_after_pass;
 pub(crate) use pass::{note_pass_edit, passing, write_pass};
@@ -374,6 +375,8 @@ pub struct AutoState {
     pub thinned: usize,
     /// The points waiting for the mix's report of where their values took effect (ADR 0058 P.8).
     pub(crate) stamps: stamps::Stamps,
+    /// Relative grabs of stamped controls and their origins (the grab rule, [`grab`]).
+    pub(crate) grabs: grab::Grabs,
 }
 
 impl StudioApp {

@@ -523,7 +523,9 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let gate = if reads.straight(frames) { gate } else { gate.across_pieces() };
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
     // change of its target glides over 20 ms before the gate (decision 7).
-    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
+    // A relative grab takes its origin from the Volume in force here (ADR 0058 P.8 and P.11).
+    let grabbed = crate::fader::grabbed(t, gains, gains.track(track), &strip.touch, reads.at(0), live.ordinal, &mut strip.grab);
+    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate, grabbed);
     render_level(level, strip, reads, frames, live, s.sample_rate.hz(), |g, buf| g.apply_in_place(buf, frames));
 }
 

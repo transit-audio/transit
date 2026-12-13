@@ -87,6 +87,9 @@ pub enum StampKind {
     /// The mix stopped playing under the snapshot of step `serial` (`track`, `lane` and `at` carry
     /// nothing). Every report of the play is in the ring before it.
     Stopped,
+    /// A relative grab of the Volume control (`grab`) took effect at `at` (ADR 0058 P.8 and P.11,
+    /// the grab rule): its origin, the Volume in force at the stage there, is `origin_db`.
+    Took,
 }
 
 /// One report of the lane `lane` of `track`, named by the snapshot of step `serial`.
@@ -113,13 +116,16 @@ pub struct WriteStamp {
     /// that map for every report kind (`stamps::report_position`). 0 for a report made without a
     /// block (tests, the Stopped report).
     pub map: u64,
+    /// A [`StampKind::Took`] report's grab and origin (dB); 0 otherwise.
+    pub grab: u64,
+    pub origin_db: f32,
 }
 
 impl WriteStamp {
     /// A report of `kind` with no glide, `lead_in` from `ordinal`.
     #[must_use]
     pub fn new(kind: StampKind, serial: u64, track: TrackId, lane: StampLane, at: Samples, ordinal: i64) -> WriteStamp {
-        WriteStamp { serial, track, lane, at, kind, lead_in: ordinal < 0, ordinal, glide_db: 0.0, map: 0 }
+        WriteStamp { serial, track, lane, at, kind, lead_in: ordinal < 0, ordinal, glide_db: 0.0, map: 0, grab: 0, origin_db: 0.0 }
     }
 
     /// An [`StampKind::Applied`] report outside the lead-in.
@@ -237,11 +243,19 @@ impl StampWriter {
         self.ends.clear();
         let s = at.session;
         for st in strips {
-            let Some(t) =
-                s.tracks.get(usize::from(st.track)).filter(|t| !t.mixer.writing.is_empty() && !matches!(t.kind, TrackKind::Master | TrackKind::Vca))
-            else {
+            let Some(t) = s.tracks.get(usize::from(st.track)).filter(|t| !matches!(t.kind, TrackKind::Master | TrackKind::Vca)) else {
                 continue;
             };
+            // A relative grab took its origin in this block: the interface rebases the gesture on it.
+            if st.grab.id != 0 && st.grab.ordinal == at.ordinal {
+                let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
+                let k = at.ordinal.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
+                let x = WriteStamp::new(StampKind::Took, self.serial, t.id, StampLane::Volume, st.grab.at, k).floored(s.write_floor);
+                self.push(WriteStamp { grab: st.grab.id, origin_db: st.grab.origin as f32, ..x });
+            }
+            if t.mixer.writing.is_empty() {
+                continue;
+            }
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
             self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), (st.cont.src.history(), st.cont.offset), due, glide);
         }

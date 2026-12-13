@@ -23,7 +23,7 @@ use fixture::*;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use transit_mix::{Adoption, InstanceSpec, MixEngine, PlanCompiler, PlanGeneration, SlotGen, StampKind, StampLane, WriteStamp, WriteStamps};
-use transit_model::{AutoParam, ChannelFormat, Session, TrackId, TrackKind};
+use transit_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackId, TrackKind};
 use transit_time::Range;
 
 /// The maintainer's block sizes (P.17).
@@ -527,6 +527,79 @@ fn a_still_lane_reports_its_first_read_at_the_pass_floor() {
                 want.push((StampKind::End, pos - 1 - l, false));
                 want.push((StampKind::Stopped, 0, false));
                 assert_eq!(got, want, "{ctx}");
+            }
+        }
+    }
+}
+
+/// The grab rule (ADR 0058 P.8 and P.11 as amended 2026-12-13; review N2 of #788): a lane ramping
+/// -48 dB over two bars at 120 BPM (12 dB/s) on a track behind 1,536 samples, in Touch. The UI
+/// grabs the fader with the value it showed at the heard playhead, 5,568 samples (116 ms) before
+/// the stage's read when the UI sampled it, and the snapshot is adopted three blocks after that
+/// (delayed adoption). The mix takes the grab's origin from the Volume in force at the stage where
+/// the snapshot takes effect and reports it (Took, at the stage's read there), and applies the
+/// displacement from it. With zero displacement the gain does not step at the takeover: the output
+/// against the same render reading the lane is 0 dB there and then falls behind the lane by its
+/// slope only (the hold keeps the value taken over); with a displacement of -0.5 dB the hold lands
+/// 0.5 dB below that. At blocks 64, 256 and 1024.
+///
+/// Negative control: in `fader::grabbed`, return `None` (the held static volume is the value shown
+/// at the heard playhead): the output steps by about 1.4 dB plus three blocks of slope.
+#[test]
+fn a_grab_takes_its_origin_where_the_stage_takes_the_control_over() {
+    const LATENCY: usize = 1_536;
+    const PLAY: i64 = 2_000;
+    let lane_at = |x: i64| -48.0 * x as f64 / 192_000.0;
+    for block in [64usize, 256, 1024] {
+        for d in [0.0f32, -0.5] {
+            let ctx = format!("block {block}, displacement {d}");
+            let (mut s, t) = scene(LATENCY);
+            s.track_mut(t).unwrap().automation.push(lane(AutoParam::Volume, &[(0, 0.0), (192_000, -48.0)]));
+            let render = |touch: bool| {
+                let mut s = s.clone();
+                s.track_mut(t).unwrap().mixer.automation_mode = if touch { AutomationMode::Touch } else { AutomationMode::Read };
+                let shared = Arc::new(AtomicUsize::new(0));
+                let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), block, &shared);
+                let mut rx = mix.write_stamps();
+                run_in(&mut mix, PLAY, 2);
+                let mut out = vec![vec![0.0f32; block]; 2];
+                let mut left = Vec::new();
+                let b = block as i64;
+                let mut pos = PLAY;
+                // The UI samples the heard playhead here; the snapshot is adopted three blocks later.
+                let sampled = PLAY + 12_000 / b * b;
+                let adopt = sampled + 3 * b;
+                while pos < PLAY + 20_000 {
+                    if touch && pos == adopt {
+                        let shown = lane_at(sampled - LATENCY as i64 - 5_568) as f32;
+                        let mut step = naming(&s, 7, t, &[AutoParam::Volume]);
+                        let m = &mut step.track_mut(t).unwrap().mixer;
+                        m.touched = vec![AutoParam::Volume];
+                        m.grab = Some(transit_model::Grab { id: 1, shown_db: shown });
+                        m.volume_db = shown + d;
+                        republish(&mut mix, &mut compiler, &step, &shared, 2);
+                    }
+                    mix.render_active(pos, block, &mut out);
+                    left.extend_from_slice(&out[0]);
+                    pos += b;
+                }
+                (left, drain(&mut rx), adopt)
+            };
+            let (reading, _, _) = render(false);
+            let (grabbed, reports, adopt) = render(true);
+            let x0 = adopt - LATENCY as i64;
+            let took: Vec<&WriteStamp> = reports.iter().filter(|x| x.kind == StampKind::Took).collect();
+            assert_eq!(took.len(), 1, "{ctx}: one takeover reported: {reports:?}");
+            assert_eq!((took[0].grab, took[0].at), (1, x0), "{ctx}: at the stage's read where the snapshot took effect");
+            assert!((f64::from(took[0].origin_db) - lane_at(x0)).abs() < 1e-4, "{ctx}: origin {} is the lane there {}", took[0].origin_db, lane_at(x0));
+            let ratio_db = |n: i64| {
+                let i = usize::try_from(n - PLAY).unwrap();
+                20.0 * (f64::from(grabbed[i]) / f64::from(reading[i])).abs().log10()
+            };
+            assert!(ratio_db(adopt).abs() < 0.01, "{ctx}: no step where the stage takes over ({} dB)", ratio_db(adopt));
+            for n in [adopt + 1_000, adopt + 2_000, adopt + 4_000] {
+                let want = f64::from(d) + 12.0 * (n - adopt) as f64 / 48_000.0;
+                assert!((ratio_db(n) - want).abs() < 1e-3, "{ctx}: at {n} the hold is {} dB from the lane, want {want}", ratio_db(n));
             }
         }
     }

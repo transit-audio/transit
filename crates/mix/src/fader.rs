@@ -268,18 +268,78 @@ fn lane_of<'a>(
 /// gives the static value; `ramps` (its own strip's, `None` for a VCA read from a member) adds the
 /// return.
 fn volume_term<'a>(t: &'a Track, gains: &'a GainIndexes, entry: Option<&'a TrackGain>, ramps: Option<&TouchRamps>) -> Term<'a> {
+    volume_term_held(t, gains, entry, ramps, touch::held(t, |p| *p == AutoParam::Volume), None)
+}
+
+/// [`volume_term`] with its hold given (`held`), and the held value a relative grab applies
+/// (`grabbed`, [`grabbed`]) in place of the static volume.
+fn volume_term_held<'a>(
+    t: &'a Track,
+    gains: &'a GainIndexes,
+    entry: Option<&'a TrackGain>,
+    ramps: Option<&TouchRamps>,
+    held: bool,
+    grabbed: Option<f64>,
+) -> Term<'a> {
     let base = f64::from(t.mixer.volume_db);
     if !t.mixer.automation_mode.reads() || t.mixer.automation_mode == AutomationMode::Write {
         return Term::Static(base);
     }
     let Some((lane, index)) = lane_of(t, gains, entry.map(|e| e.volume.as_ref()), |p| *p == AutoParam::Volume) else {
-        return Term::Static(base);
+        return Term::Static(grabbed.filter(|_| held).unwrap_or(base));
     };
-    if touch::held(t, |p| *p == AutoParam::Volume) {
-        return Term::Static(base);
+    if held {
+        return Term::Static(grabbed.unwrap_or(base));
     }
     let ret = ramps.and_then(|r| r.returning(touch::param_key(&lane.param)));
     Term::Lane { points: &lane.points, index, ret, base }
+}
+
+/// A relative grab's state on a strip (ADR 0058 P.8 and P.11, the grab rule): the gesture it took
+/// its origin for, that origin (the Volume in force at the fader stage where the grab took effect,
+/// in dB), and where: the block's first render ordinal and the stage's read position there.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct GrabState {
+    pub(crate) id: u64,
+    pub(crate) origin: f64,
+    pub(crate) ordinal: i64,
+    pub(crate) at: Samples,
+}
+
+/// The Volume `t`'s fader stage applies while a relative grab holds it (ADR 0058 P.8 and P.11):
+/// `None` without a grab (Touch holds the static volume, as before). A grab not seen before takes
+/// its origin at this block's first sample, from the Volume in force there (the lane at the
+/// stage's read position `x0`, with any Touch return, never the held value), and the grab applies
+/// the user's displacement from it: origin plus `volume_db` less the value the control showed
+/// when the gesture began. A displacement of 0 changes nothing at the stage. Only Touch holds the
+/// value at the stage; in Latch the origin is taken and reported for the written points.
+pub(crate) fn grabbed(
+    t: &Track,
+    gains: &GainIndexes,
+    entry: Option<&TrackGain>,
+    ramps: &TouchRamps,
+    x0: Samples,
+    ordinal: i64,
+    st: &mut GrabState,
+) -> Option<f64> {
+    use AutomationMode as M;
+    // The grab takes effect where the stage takes the control over: in Touch where it holds it, in
+    // Latch where the pass first writes it.
+    let takes = match t.mixer.automation_mode {
+        M::Touch => touch::held(t, |p| *p == AutoParam::Volume),
+        M::Latch | M::TouchLatch => t.mixer.writing.contains(&AutoParam::Volume),
+        _ => false,
+    };
+    let Some(g) = t.mixer.grab.filter(|_| takes) else {
+        st.id = 0;
+        return None;
+    };
+    if st.id != g.id {
+        let term = volume_term_held(t, gains, entry, Some(ramps), false, None);
+        let mut c = term.seek(x0);
+        *st = GrabState { id: g.id, origin: term.value(&mut c, x0, 0), ordinal, at: x0 };
+    }
+    Some(st.origin + f64::from(t.mixer.volume_db - g.shown_db))
 }
 
 /// The trim lane's term of `t` (an offset on top of the volume, read whatever the automation mode,
@@ -358,6 +418,7 @@ impl<'a> Level<'a> {
         track: usize,
         ramps: &TouchRamps,
         gate: crate::gate::GateRun<'a>,
+        grabbed: Option<f64>,
     ) -> Self {
         let entry = gains.track(track);
         let vca = match entry {
@@ -369,7 +430,7 @@ impl<'a> Level<'a> {
             volume_term(v, gains, ve, None)
         });
         let held = [touch::held(t, |p| *p == AutoParam::Volume), touch::held(t, AutoParam::is_trim_lane)];
-        Level { terms: [volume_term(t, gains, entry, Some(ramps)), trim_term(t, gains, entry, ramps), vca_term], held, gate }
+        Level { terms: [volume_term_held(t, gains, entry, Some(ramps), held[0], grabbed), trim_term(t, gains, entry, ramps), vca_term], held, gate }
     }
 
     /// The master's level stage (decision 12): its Volume term with its own return, no gate.

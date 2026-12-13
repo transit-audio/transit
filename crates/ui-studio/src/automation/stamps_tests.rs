@@ -1087,3 +1087,61 @@ fn a_held_control_in_write_mode_begins_at_its_first_engine_report() {
     t.held(STOP_WAIT_FRAMES as usize + 1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(99_000, -1.0), (102_500, -6.0), (150_000, -6.0)], "the hold from the first report to Stop");
 }
+
+// ---- The grab rule (ADR 0058 P.8 and P.11 as amended 2026-12-13) ----
+
+/// A Touch track `a` over a lane ramping -48 dB over two bars, playing from 40,000, with its Volume
+/// held by the seam each frame.
+fn grab_scene(t: &mut T) -> TrackId {
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    set_point(t, a, 0, 0.0);
+    set_point(t, a, 192_000, -48.0);
+    t.click(mid(t.row(a).mode_chip));
+    t.menu("Touch");
+    t.app.run("transport.locate", json!({"at": 40_000})).unwrap();
+    t.frames(2);
+    t.key("Space");
+    assert!(t.app.is_playing());
+    a
+}
+
+/// The grab rule, the interface's half: a relative grab of a Touch fader names its identity and the
+/// value the control showed (-10 dB, at the heard playhead); the user's displacement (0, then -0.5
+/// dB) is applied to the volume; the snapshot is adopted late and the mix reports the origin it took
+/// where the stage took over (-11.392 dB, the lane 116 ms further on). The gesture is rebased on
+/// it: the volume becomes the origin plus the displacement, the grab names the origin as shown, and
+/// the point the pass writes for the step taken before the report is moved by the same rebase, so
+/// the written ride starts from the value in force at the stage (no 1.4 dB step), with the
+/// displacement kept. The grab ends with the drag.
+///
+/// Negative control: in `grab::value`, return the step's value as taken: the written point is the
+/// value shown at the heard playhead plus the displacement (-10.5 instead of -11.892).
+#[test]
+fn a_grab_writes_from_the_origin_the_stage_took_over_at() {
+    for d in [0.0f32, -0.5] {
+        let mut t = T::new();
+        let a = grab_scene(&mut t);
+        crate::automation::grab::begin(&mut t.app, a, -10.0);
+        t.app.run("mix.volume", json!({"tracks": [a.0], "db": -10.0 + d})).unwrap();
+        t.steps(2, false, Some(a));
+        let grab = t.app.engine.session().track(a).unwrap().mixer.grab.expect("the grab is named");
+        assert_eq!(grab.shown_db, -10.0, "the value the control showed");
+        let serial = *t.app.auto.stamps.pending_for(a).last().expect("the step's point waits for its report");
+        let origin = -11.392f32;
+        let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, 10_000);
+        t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
+        t.app.auto.stamps.deliver(WriteStamp { grab: grab.id, origin_db: origin, ..took });
+        t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, 10_000));
+        t.held(1);
+        let m = &t.app.engine.session().track(a).unwrap().mixer;
+        assert!((m.volume_db - (origin + d)).abs() < 1e-6, "d {d}: the control follows the acquired value: {}", m.volume_db);
+        assert_eq!(m.grab.map(|g| g.shown_db), Some(origin), "d {d}: the grab names the origin");
+        let pts = t.points(a, &AutoParam::Volume);
+        let written = pts.iter().find(|p| p.0 == 50_000).map(|p| p.1);
+        assert!(written.is_some_and(|v| (v - (origin + d)).abs() < 1e-6), "d {d}: the ride starts at the origin plus the displacement: {pts:?}");
+        crate::automation::grab::end(&mut t.app, a);
+        assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "the grab ends with the drag");
+    }
+}

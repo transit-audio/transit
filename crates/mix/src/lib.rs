@@ -773,6 +773,8 @@ struct Strip {
     touch: TouchRamps,
     /// An audio track's ramp between its live input and its clips (#730, [`monitor_gate`]).
     monitor: MonitorGate,
+    /// A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11, the grab rule).
+    grab: crate::fader::GrabState,
 }
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
@@ -865,6 +867,7 @@ impl Strip {
             rendered: strip_pool::Stamp::default(),
             touch: TouchRamps::default(),
             monitor: MonitorGate::default(),
+            grab: crate::fader::GrabState::default(),
         }
     }
 }
