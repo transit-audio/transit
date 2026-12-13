@@ -164,9 +164,12 @@ struct Entry {
     refused: bool,
     /// The plug-in has a sidechain input (read once, at creation).
     key_input: bool,
-    /// The outputs it declares beyond its main one (ADR 0068), read once, at creation: after its
-    /// stored state is restored and it is prepared, so they are the layout it plays (decision 4.5).
+    /// The outputs it declares beyond its main one (ADR 0068), read at creation: after its stored
+    /// state is restored and it is prepared, so they are the layout it plays (decision 4.5); then
+    /// following the format's live list when it has one (`declared`, a re-preparation or a layout
+    /// change the plug-in asks for), with the list's version this copy was read at.
     outputs: Vec<transit_dsp::OutputDesc>,
+    declared: Option<(Arc<transit_dsp::DeclaredOutputs>, u64)>,
     /// The plug-in's name, for the status line.
     name: &'static str,
     /// The session holds a state for it: restored at creation, or captured since. Until then a
@@ -265,8 +268,9 @@ pub struct Handles {
     /// A plug-in in the plan said its own state changed since the UI last asked (issue #574,
     /// [`Self::take_state_changed`]).
     state_changed: bool,
-    /// An instance that declares extra outputs was taken in or released since the UI last asked
-    /// ([`Self::take_outputs_changed`], ADR 0068).
+    /// What [`Self::plugin_outputs`] answers changed since the UI last asked
+    /// ([`Self::take_outputs_changed`], ADR 0068): an instance that declares extra outputs came into
+    /// the playing plan or left it, or a bound instance's live list changed.
     outputs_changed: bool,
     /// Where the next timed read ([`Self::capture_states_timed`]) starts in the plan's slots.
     timed_cursor: usize,
@@ -747,8 +751,12 @@ impl Handles {
         let editor = made.plugin.editor();
         let state = made.plugin.state_reader();
         let key_input = made.plugin.has_key_input();
+        // Raised when the binding plays (`refresh`): before then `plugin_outputs` cannot answer.
         let outputs = made.plugin.outputs();
-        self.outputs_changed |= !outputs.is_empty();
+        let declared = made.plugin.declared_outputs().map(|d| {
+            let seen = d.version();
+            (d, seen)
+        });
         let name = made.plugin.info().name;
         // Frozen state the audio callback answers (the Texture insert, the Texture Synth, #241).
         let needs_callback = matches!(made.plugin.info().id, "texture" | "texture_synth");
@@ -756,7 +764,8 @@ impl Handles {
             log::warn!("{name}: could not start (it refused to activate); its slot is silent");
         }
         let refusal = made.plugin.activation_refusal().map_or_else(|| Refusal::AtCreation(made.plugin.refused_activation()), Refusal::Live);
-        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, outputs, name, stored, needs_callback, refusal });
+        self.entries
+            .insert(key, Entry { editor, state, refused: made.refused_state, key_input, outputs, declared, name, stored, needs_callback, refusal });
         Some(made)
     }
 
@@ -764,11 +773,37 @@ impl Handles {
         self.release(sessions.take_released());
         let generation = sessions.bridge.active();
         if generation != self.generation {
-            self.active.clear();
+            let before = std::mem::take(&mut self.active);
             for (track, slot, generation) in sessions.active_bindings() {
                 self.active.insert((track, slot), generation);
             }
             self.generation = generation;
+            // ADR 0068: `plugin_outputs` answers through the playing bindings, so a binding whose
+            // instance declares outputs that came or went changes its answer (#365: the capture
+            // alone came before the audio side played the plan, and the answer was lost).
+            let moved = |a: &BTreeMap<(TrackId, usize), SlotGen>, b: &BTreeMap<(TrackId, usize), SlotGen>| {
+                a.iter().filter(move |&(k, g)| b.get(k) != Some(g)).map(|(&(track, _), &g)| (track, g)).collect::<Vec<_>>()
+            };
+            let changed = moved(&self.active, &before).into_iter().chain(moved(&before, &self.active));
+            if changed.into_iter().any(|key| self.entries.get(&key).is_some_and(|e| !e.outputs.is_empty())) {
+                self.outputs_changed = true;
+            }
+        }
+        self.follow_outputs();
+    }
+
+    /// Each instance's outputs follow its format's live list (ADR 0068 decision 3's layout row and
+    /// 4.2: a re-preparation or a layout change the plug-in asks for), read only when it moved.
+    fn follow_outputs(&mut self) {
+        for entry in self.entries.values_mut() {
+            if let Some((list, seen)) = &mut entry.declared {
+                let now = list.version();
+                if now != *seen {
+                    *seen = now;
+                    entry.outputs = list.get();
+                    self.outputs_changed = true;
+                }
+            }
         }
     }
 

@@ -690,4 +690,6 @@ mod delivery_tests;
 #[cfg(test)]
 mod late_tests;
 #[cfg(test)]
+mod outputs_tests;
+#[cfg(test)]
 mod tests;
