@@ -160,6 +160,8 @@ struct Shared {
     lead_slots: Box<[AtomicU64]>,
     lead_len: AtomicU64,
     lead_overflowed: AtomicBool,
+    /// The output frame presented at the press's host time (`NO_FRAME`: no valid output map then).
+    lead_press_output: AtomicU64,
     /// The press's MIDI replay ring was full and may have lost an event of the press.
     press_lost: AtomicBool,
 }
@@ -174,6 +176,9 @@ pub struct LeadHistory {
     pub segments: Vec<crate::timeline_map::press::LeadSegment>,
     /// The press copy filled before the latch: its newest stretch is only in the live history.
     pub overflowed: bool,
+    /// The output frame that presented the press, by the output clock at the latch; `None` without
+    /// a valid output map (the MIDI side then places its press lead linearly, marked).
+    pub press_output: Option<u64>,
 }
 
 const NO_FRAME: u64 = u64::MAX;
@@ -238,6 +243,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         lead_slots: (0..LEAD_SEGMENTS * LEAD_WORDS).map(|_| AtomicU64::new(0)).collect(),
         lead_len: AtomicU64::new(0),
         lead_overflowed: AtomicBool::new(false),
+        lead_press_output: AtomicU64::new(NO_FRAME),
         press_lost: AtomicBool::new(false),
     });
     (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
@@ -387,7 +393,13 @@ impl Publisher {
     /// Audio thread, just before `ticket`'s latch is published: the transport history its press
     /// lead is placed through, the press copy's segments then the live history's (at most
     /// [`LEAD_SEGMENTS`]). Bounded atomic stores; no allocation. Nothing for another ticket.
-    pub fn stage_press_lead(&mut self, ticket: Ticket, copy: &crate::timeline_map::press::PressCopy, live: &crate::timeline_map::History) {
+    pub fn stage_press_lead(
+        &mut self,
+        ticket: Ticket,
+        copy: &crate::timeline_map::press::PressCopy,
+        live: &crate::timeline_map::History,
+        press_output: Option<u64>,
+    ) {
         if self.live(ticket).is_none() {
             return;
         }
@@ -412,6 +424,7 @@ impl Publisher {
         }
         self.shared.lead_len.store(n as u64, Ordering::Relaxed);
         self.shared.lead_overflowed.store(copy.overflowed(), Ordering::Relaxed);
+        self.shared.lead_press_output.store(press_output.unwrap_or(NO_FRAME), Ordering::Relaxed);
     }
 
     /// Audio thread: the MIDI events of `ticket`'s press may not all have been kept (the take is
@@ -501,7 +514,13 @@ impl Reader {
             })
             .collect();
         let overflowed = self.shared.lead_overflowed.load(Ordering::Relaxed);
-        (self.shared.state.load(Ordering::Acquire) == before).then_some(LeadHistory { segments, overflowed })
+        let press_output = Some(self.shared.lead_press_output.load(Ordering::Relaxed)).filter(|f| *f != NO_FRAME);
+        (self.shared.state.load(Ordering::Acquire) == before).then_some(LeadHistory { segments, overflowed, press_output })
+    }
+
+    /// Main: this ticket's press lead could be placed only approximately (ADR 0073 rule 3.13).
+    pub fn mark_press_approximate(&self) {
+        self.mark_approximate();
     }
 
     /// The audio thread may have lost MIDI events of this ticket's press.

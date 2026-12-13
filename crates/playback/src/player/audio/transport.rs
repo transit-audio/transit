@@ -252,7 +252,13 @@ impl Transport {
         // assignments are infallible and precede rendering this output frame.
         // The transport history a press lead is placed through goes with the latch (ADR 0073 rule
         // 3.13); a ticket with no pending press stages nothing.
-        self.press.stage(&mut self.record_start, ticket, &self.history);
+        // The press's output frame by the output clock now (its host time, mapped), for the MIDI side.
+        let press_output = self
+            .record_start
+            .pending_press()
+            .filter(|(pending, _)| *pending == ticket)
+            .and_then(|(_, ns)| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
+        self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
         if !self.record_start.start_placed(ticket, point, basis.input_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }

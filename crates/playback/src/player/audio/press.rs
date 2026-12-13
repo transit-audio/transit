@@ -38,12 +38,12 @@ impl PressState {
 
     /// Just before `ticket`'s latch is published: hand over the copy and the live history. A press
     /// latched before any block saw it pending gets the live history alone.
-    pub(super) fn stage(&mut self, publisher: &mut start::Publisher, ticket: start::Ticket, history: &History) {
+    pub(super) fn stage(&mut self, publisher: &mut start::Publisher, ticket: start::Ticket, history: &History, press_output: Option<u64>) {
         if publisher.pending_press().is_some_and(|(pending, _)| pending == ticket) {
             if self.ticket != Some(ticket) {
                 self.copy.clear();
             }
-            publisher.stage_press_lead(ticket, &self.copy, history);
+            publisher.stage_press_lead(ticket, &self.copy, history, press_output);
         }
         self.ticket = None;
     }
