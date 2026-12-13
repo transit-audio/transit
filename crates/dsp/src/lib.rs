@@ -14,6 +14,7 @@
 //! Audio is planar `f32`: `io[channel][frame]`.
 
 pub mod biquad;
+mod declared_outputs;
 pub mod editor_header;
 pub mod editor_scale;
 pub mod event;
@@ -45,6 +46,7 @@ mod pages_tests;
 #[path = "transport_tests.rs"]
 mod transport_tests;
 
+pub use declared_outputs::DeclaredOutputs;
 pub use editor_header::{EditorHeader, HeaderAction, JobPoll, LoadedValues, StateJob};
 pub use editor_scale::{EditorScale, ScaleMode, ScaleStep};
 pub use offline::FadeShape;
@@ -711,6 +713,13 @@ pub trait Plugin: Send {
     /// none.
     fn outputs(&self) -> Vec<OutputDesc> {
         Vec::new()
+    }
+    /// The live list behind [`Plugin::outputs`] when the format's list can change after creation (a
+    /// re-preparation, a layout change the plug-in asks for): the host side that shows the outputs
+    /// follows it instead of the list read once at creation. `None` (the default, every built-in):
+    /// the list read at creation stays true.
+    fn declared_outputs(&self) -> Option<std::sync::Arc<DeclaredOutputs>> {
+        None
     }
     /// [`Plugin::process`] that also writes the taken outputs (ADR 0068 decision 2.3): each tap's
     /// buffers receive the declared output `tap.index`, `frames` samples per channel, in the same
