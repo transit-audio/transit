@@ -571,18 +571,21 @@ The acceptance amendment's Part 1.5 continues to govern S1. S5 adds the press le
 
 ### 5. What the musician sees
 
-The existing approximate-timing indication, with one clear reason per affected pass and the take named. Wording (adapted from the judging round's to the record's voice, which does not say "we", and its placeholders):
+Use the existing approximate-timing indication and one combined report per affected pass, identifying the affected takes. Include every applicable independent reason without repeating the same outcome. Where the take cannot be identified, name the file.
 
 | Situation | Message |
 |---|---|
 | Audio kept, mapping missing | "Your recording was kept from the Record press. Its timing was estimated. Check the start and any loop crossings." |
 | Some history unavailable | "The beginning of this recording was unavailable. Everything from the earliest available audio was kept." |
 | No press lead survived | "Recording starts slightly after you pressed Record. The earlier audio was unavailable." |
-| Partial recording recovered | "Recovered <length> from the beginning of this recording. The recording ended before the punch point." |
+| Recovered nonempty audio ending before the punch point | "Recovered <length> from the beginning of this recording. The recording ended before the punch point." |
+| Recovered nonempty audio ending exactly at the punch point | "Recovered <length> from the beginning of this recording. The recording ended at the punch point." |
 | Missing or stripped origin | "The recording was kept, but its original start could not be verified. Check its position." |
-| No trustworthy destination | "A recording could not be placed automatically. Its audio is available in Unplaced recordings." |
+| No trustworthy destination | "A recording could not be placed automatically. Its file was kept at <path>." |
 
-The missing-plug-in-delay message of rule 3.12 is kept where it applies. A missing map never produces a message saying audio was lost; a confirmed missing beginning is never described merely as uncertain timing. "Unplaced recordings" names the list of kept recordings without a destination (4.6, decision 10.3); its surface is part of S5's build.
+On completion, rule 3.3's lead-only notice applies. On crash recovery of a verified partial or entire press lead ending before or at the latch, the corresponding recovery message above replaces that notice. Do not issue both. Other lead-only outcomes retain rule 3.3's notice. The recovered length is the material actually recovered, with its unit.
+
+Retain the missing-plug-in-delay message of rule 3.12 where applicable. A missing map alone never implies lost audio. Use "kept from the Record press" only when that beginning is established. Where history was shortened and timing was also estimated, give the shortened-beginning message followed by "Its timing was estimated. Check the start and any loop crossings." A genuine zero-length lead alone warrants no loss message. An unplaced recording receives the file-location message in place of any instruction to check its position. Include any necessary repair warning.
 
 ### 6. What removing the hold changes
 
