@@ -8,6 +8,8 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
     let preview = drag_preview(app, ui, map, rows, tl, geo);
     // Every clip the drag carries (#218): the whole selection when the dragged clip is in it.
     let carried = preview.map(|(id, dest, a, b, _)| drag_ghosts::members(app, (id, dest, a, b))).unwrap_or_default();
+    // A drop that would land on a locked clip is refused whole (#819): every ghost is hatched.
+    let refused = preview.and_then(|(id, dest, a, _, copy)| drag_ghosts::refusal(app, id, dest, a, copy, &carried));
     let looping = loop_drag(app, ui, map);
     let fading = crate::fades::drag(app, ui, map);
     // The loop corner shows on the clip whose loop zone the pointer is over, and while it is being loop-dragged.
@@ -164,8 +166,10 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
         let rh = row_height(t.id);
         let rect = Rect::from_min_max(pos2(map.x(g.start), y0 + 1.0), pos2(map.x(g.end).max(map.x(g.start) + 2.0), y0 + rh - 1.0));
         draw_clip(&p, s, map, tl, t, c, &app.takes_of(t).stacks, rect, true, 0.85, false);
-        layout.drag_ghosts.push(drag_ghosts::DragGhost { rect: r4(rect), ..g });
+        let hatch = refused.as_ref().and_then(|_| crate::widgets::hatch::paint(&p, rect));
+        layout.drag_ghosts.push(drag_ghosts::DragGhost { rect: r4(rect), hatch, ..g });
     }
+    layout.drag_refused = refused;
 }
 
 #[allow(clippy::too_many_arguments)]

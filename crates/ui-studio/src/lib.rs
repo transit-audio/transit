@@ -948,6 +948,8 @@ mod arrange_edit_tests;
 #[cfg(test)]
 mod arrange_ghost_tests;
 #[cfg(test)]
+mod arrange_locked_drop_tests;
+#[cfg(test)]
 mod arrange_loop_tests;
 #[cfg(test)]
 mod arrange_marquee_tests;

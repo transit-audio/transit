@@ -289,6 +289,9 @@ pub struct Layout {
     pub drop: Option<R4>,
     /// The clips a move/copy drag in progress would land, as painted (#218).
     pub drag_ghosts: Vec<drag_ghosts::DragGhost>,
+    /// Why the move or copy drag in progress would be refused on release (#819), its ghosts
+    /// hatched: the engine's notice, which the status line shows if the drop is made anyway.
+    pub drag_refused: Option<String>,
     /// The open mark on the clip the audio editor shows (ADR 0067 decision 8), as drawn.
     pub open_mark: Option<R4>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
