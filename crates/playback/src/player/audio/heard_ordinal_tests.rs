@@ -422,3 +422,14 @@ fn a_re_anchor_whose_lead_cannot_be_represented_measured() {
     assert_eq!(edge.ranges, vec![(1_098, 1_115)], "the samples rendered and never presented: {edge:?}");
     assert!(edge.reports.is_empty(), "no report made in them: {edge:?}");
 }
+
+/// R2-1 at further ratios (review round 3, N3-1): 88.2, 96 and 192 kHz under 48 kHz and the
+/// reverse, in 128-frame callbacks; every frame names the segment history's ordinal. Varispeed is
+/// not exercised here (rule 2.12's note states it unmeasured).
+#[test]
+fn the_heard_ordinal_at_every_frame_at_higher_ratios_equals_the_segment_history() {
+    for (device, render) in [(88_200, 48_000), (96_000, 48_000), (192_000, 48_000), (48_000, 88_200), (48_000, 96_000), (48_000, 192_000)] {
+        let c = per_frame(device, render, 128, false);
+        eprintln!("{device} under {render}: {} frames, {} boundaries ({} early, laps {:?})", c.checked, c.boundaries, c.early, c.early_laps);
+    }
+}
