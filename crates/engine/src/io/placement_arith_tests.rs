@@ -139,3 +139,42 @@ fn a_take_cut_to_its_lead_by_its_end_is_placed_and_said() {
     assert_eq!(said, 1, "{:?}", e.messages_since(mark));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pinned for the first Autopunch landing (the S1 review, N-B4; ADR 0073 Part 4: Autopunch is not
+/// on main): a lead-only take whose piece lies wholly before an Autopunch range's start is today
+/// clamped by the punch intersection to a one-sample clip at its last frame (46,599), while the line
+/// says it was kept at 45,600: what was played is effectively lost. Recorded takes are precious and
+/// nothing ends silently, so the Autopunch landing must change this; the test states today's outcome
+/// so that change is seen. Task line on #801: "an Autopunch range clamps a lead-only take to one
+/// sample while the status line says it was kept (punch intersection before the lead-only rule)".
+#[test]
+fn an_autopunch_range_after_a_lead_only_take_clamps_it_to_one_sample_today() {
+    let dir = transit_test_support::TestDir::new("placement-lead-punch");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Take_01.wav");
+    let frames = 1_000usize;
+    let mut bytes = transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap();
+    bytes.extend((0..frames).flat_map(|i| (i as f32 / 16_384.0 + 0.001).to_le_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut e = Engine::default();
+    let t = TrackId(e.execute("track.new", &serde_json::json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mut take = Take::new(t, path.clone(), 1);
+    take.placement = Some(crate::take_placement::ResolvedPlacement { reference: None, shift: Some(2_400) });
+    let punch = transit_time::Range::new(48_000, 96_000);
+    let plan = Recording { takes: vec![take], rate: 48_000, punch: Some(punch), ..Recording::new(48_000) };
+    let mark = e.message_pushes();
+    let placed = place_pass(&mut e, &plan, vec![(t, path)], false, None);
+    let clips: Vec<(i64, i64)> = placed
+        .audio
+        .iter()
+        .map(|id| {
+            let c = e.session().find_clip(*id).unwrap().1.clone();
+            (c.start, c.length)
+        })
+        .collect();
+    assert_eq!(clips, [(46_599, 1)], "today: one sample left of the take");
+    let said = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).count();
+    assert_eq!(said, 1, "today: the line says it was kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
