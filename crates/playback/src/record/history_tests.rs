@@ -318,55 +318,58 @@ fn pair_schedule(total: u64, cap: u64) -> (Vec<(u64, usize)>, std::collections::
 fn committed_pairs_under_new_runs_oversized_and_empty_blocks() {
     const CH: usize = 3;
     const CAP: u64 = 61;
-    let (blocks, pairs) = pair_schedule(1_000_000, CAP);
-    let pairs = Arc::new(pairs);
-    let h = Arc::new(InputHistory::with_frames(48_000, CH, CAP as usize));
-    let done = Arc::new(AtomicBool::new(false));
-    let writer = {
-        let (h, done) = (Arc::clone(&h), Arc::clone(&done));
-        std::thread::spawn(move || {
-            let mut data = Vec::new();
-            for (first, size) in blocks {
-                data.clear();
-                data.extend(block(first, size, CH));
-                h.write(first, &data);
-            }
-            done.store(true, Ordering::Release);
-        })
-    };
-    let readers: Vec<_> = (0..3)
-        .map(|_| {
-            let (h, done, pairs) = (Arc::clone(&h), Arc::clone(&done), Arc::clone(&pairs));
+    let (blocks, pairs) = pair_schedule(4_000_000, CAP);
+    let (blocks, pairs) = (Arc::new(blocks), Arc::new(pairs));
+    let (mut some, mut bad) = (0u64, Vec::new());
+    // Four rounds of the same schedule, each on a fresh history: more chances to meet the race.
+    for _ in 0..4 {
+        let h = Arc::new(InputHistory::with_frames(48_000, CH, CAP as usize));
+        let done = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (h, done, blocks) = (Arc::clone(&h), Arc::clone(&done), Arc::clone(&blocks));
             std::thread::spawn(move || {
-                let (mut some, mut bad, mut out) = (0u64, Vec::new(), Vec::new());
-                while !done.load(Ordering::Acquire) {
-                    let Some(c) = h.committed() else {
-                        std::hint::spin_loop();
-                        continue;
-                    };
-                    some += 1;
-                    if pairs.get(&c.end) != Some(&c.from) || c.from >= c.end {
-                        bad.push(format!("pair {c:?}, the writer held {:?}", pairs.get(&c.end)));
-                    }
-                    let span = h.read(c.generation, c.from, &mut out).unwrap();
-                    for (k, frame) in out.chunks(CH).enumerate() {
-                        let f = span.from + k as u64;
-                        if (0..CH).any(|ch| frame[ch] != sample(f, ch, CH)) {
-                            bad.push(format!("frame {f} of {span:?}"));
-                            break;
+                let mut data = Vec::new();
+                for &(first, size) in blocks.iter() {
+                    data.clear();
+                    data.extend(block(first, size, CH));
+                    h.write(first, &data);
+                }
+                done.store(true, Ordering::Release);
+            })
+        };
+        let readers: Vec<_> = (0..3)
+            .map(|_| {
+                let (h, done, pairs) = (Arc::clone(&h), Arc::clone(&done), Arc::clone(&pairs));
+                std::thread::spawn(move || {
+                    let (mut some, mut bad, mut out) = (0u64, Vec::new(), Vec::new());
+                    while !done.load(Ordering::Acquire) {
+                        let Some(c) = h.committed() else {
+                            std::hint::spin_loop();
+                            continue;
+                        };
+                        some += 1;
+                        if pairs.get(&c.end) != Some(&c.from) || c.from >= c.end {
+                            bad.push(format!("pair {c:?}, the writer held {:?}", pairs.get(&c.end)));
+                        }
+                        let span = h.read(c.generation, c.from, &mut out).unwrap();
+                        for (k, frame) in out.chunks(CH).enumerate() {
+                            let f = span.from + k as u64;
+                            if (0..CH).any(|ch| frame[ch] != sample(f, ch, CH)) {
+                                bad.push(format!("frame {f} of {span:?}"));
+                                break;
+                            }
                         }
                     }
-                }
-                (some, bad)
+                    (some, bad)
+                })
             })
-        })
-        .collect();
-    writer.join().unwrap();
-    let (mut some, mut bad) = (0u64, Vec::new());
-    for reader in readers {
-        let (s, b) = reader.join().unwrap();
-        some += s;
-        bad.extend(b);
+            .collect();
+        writer.join().unwrap();
+        for reader in readers {
+            let (s, b) = reader.join().unwrap();
+            some += s;
+            bad.extend(b);
+        }
     }
     println!("input history pairs: {some} committed pairs checked, {} bad", bad.len());
     assert!(bad.is_empty(), "{} bad, first: {:?}", bad.len(), bad.first());
