@@ -145,3 +145,31 @@ fn an_insert_of_an_unknown_built_in_id_round_trips_with_its_parameters() {
     assert_eq!(kept.plugin, ins.plugin);
     assert_eq!(kept.params, ins.params, "the stored values are written back unchanged, even a pair the spacing would refuse");
 }
+
+/// A fresh insert through a save and a load (#816; ADR 0053 amendment 2026-12-13, M5's neutral table:
+/// "session round trip"): the Neutral name and all 35 new-instance values come back unchanged, through
+/// the session file's text and the engine's loader.
+#[test]
+fn a_fresh_insert_keeps_its_neutral_name_and_values_through_save_and_load() {
+    let (e, t) = rig();
+    let ins = e.session().track(transit_model::TrackId(t)).unwrap().mixer.inserts[0].clone().unwrap();
+    assert_eq!(ins.preset, "Neutral");
+    let info = &transit_dsp::plugins::multiband::MULTIBAND_INFO;
+    assert_eq!(ins.params.len(), info.params.len(), "all 35 values stored");
+    for p in info.params {
+        assert_eq!(ins.params.get(p.id), Some(&p.default), "{}: the new-instance value", p.id);
+    }
+    let text = session_text(&e);
+    let mut back = Engine::default();
+    crate::io::open_session_bytes(&mut back, "neutral.transit", text.as_bytes()).unwrap();
+    let loaded = back.session().track(transit_model::TrackId(t)).unwrap().mixer.inserts[0].clone().expect("the slot keeps the insert");
+    assert_eq!((loaded.plugin.as_str(), loaded.preset.as_str()), (MB, "Neutral"));
+    assert_eq!(loaded.params, ins.params, "every value back unchanged");
+    // Control: a value changed before saving comes back changed, so the comparison reads the file.
+    let mut s = Session::from_json(&text).unwrap();
+    s.track_mut(transit_model::TrackId(t)).unwrap().mixer.inserts[0].as_mut().unwrap().params.insert("depth".into(), 12.0);
+    let mut e2 = Engine::default();
+    crate::io::open_session_bytes(&mut e2, "neutral.transit", s.to_json().unwrap().as_bytes()).unwrap();
+    let edited = e2.session().track(transit_model::TrackId(t)).unwrap().mixer.inserts[0].clone().unwrap();
+    assert_eq!(edited.params.get("depth"), Some(&12.0), "the control's edit reached the loaded session");
+}
