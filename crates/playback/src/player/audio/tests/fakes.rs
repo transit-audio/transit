@@ -197,6 +197,9 @@ pub(in crate::player::audio) fn make(spec: &InstanceSpec) -> Option<NewInstance>
         "clap:test.delay" => Box::new(Delaying::new(Some(LATENT), &VARLAT2)),
         "clap:test.varlat3" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT3 }),
         "clap:test.impulse" => Box::new(Impulse { inner: transit_dsp::create("gain")?, pending: [0; HELD], count: 0 }),
+        // `clap:test.delay.<n>`: a delay of exactly `n` samples that reports `n` (the click
+        // alignment matrix's paths).
+        id if id.starts_with("clap:test.delay.") => Box::new(Delaying::new(Some(id["clap:test.delay.".len()..].parse().ok()?), &VARLAT2)),
         _ => return None,
     };
     Some(NewInstance { plugin, refused_state: false })
