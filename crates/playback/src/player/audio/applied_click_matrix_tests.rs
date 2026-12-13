@@ -10,14 +10,22 @@
 //! than the instrument's `L` because a slower track sets it); latencies off the block grid (37 and
 //! 1,501); a latent master insert (`A` = `L` + `M`); devices at 48, 44.1 and 96 kHz under a 48 kHz
 //! session; a hardware output (`Out 5-6` of a ten-output device) slower than Main, which then sets
-//! `A`, with dry beats on that output read on its own channel. At 48 kHz every signal's frame equals
-//! the dry track's to the sample and the clock is within one device frame of it; at a converted rate an impulse is read at its peak and
-//! the click at 2 % of full scale (the converter rings a few frames ahead of a blip), each to one
-//! device frame of the clock, the click to two (the one-frame click tie against an independent
-//! presentation crossing is its own test).
+//! `A`, with dry beats on that output read on its own channel.
+//!
+//! At 48 kHz every signal's frame equals the dry track's to the sample and the clock is within one
+//! device frame of it. At a converted rate no threshold is read: each signal's render frame is
+//! recovered from the converted output itself. The 48 kHz run of the same signal gives its
+//! session-rate waveform (device frames are render frames there); the converter is linear phase,
+//! output frame `n` standing for render position `n·q` (`q` = 48 kHz / device rate), so the render
+//! frame `o` at which that waveform, read through the same band-limited reader, reproduces the
+//! converted output is found by search, with the largest difference reported. The presentation
+//! crossing is then calculated, not measured: render frame `o` is presented at device frame `o / q`,
+//! on the line's host time. Every signal's `o` equals the dry track's to the sample, and the clock is
+//! within one device frame of that crossing.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::loop_trace_tests::{Action, Line, Timing, Wide, run_timed};
 use crate::player::midi_out::sync::{Message, PortConfig};
+use std::collections::HashMap;
 use std::sync::Arc;
 use transit_model::{ChannelFormat, Clip, ClipId, Insert, Route, Session, SourceAudio, SourceId, TrackKind};
 
@@ -47,7 +55,7 @@ const fn case(l: usize, slower: usize, m: usize, hw: usize) -> Case {
 }
 
 /// What sounds in a run.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Signal {
     Click,
     Dry,
@@ -159,27 +167,92 @@ fn events(heard: &[(u64, f32)], rate: u32, signal: Signal) -> Vec<u64> {
         .collect()
 }
 
-/// (events, clock deadlines, the device line) for `signal` in case `c` at `block` and `line`.
-fn run(c: Case, signal: Signal, block: usize, line: Line) -> (Vec<u64>, Vec<u64>) {
+/// (the heard frames, clock deadlines) for `signal` in case `c` at `block` and `line`.
+fn run(c: Case, signal: Signal, block: usize, line: Line) -> (Vec<(u64, f32)>, Vec<u64>) {
     let config = PortConfig { transport: true, clock: true, ..PortConfig::default() };
     let script = [(0, Action::Play { from: 0, looped: None })];
     let frames = ((BEATS - 1) * BEAT + c.a() + 8_192) as u64 * u64::from(line.rate) / 48_000;
     let wide = (c.hw > 0).then_some(Wide { channels: 10, read: if signal == Signal::Output { 4 } else { 0 } });
     let trace = run_timed(session(c, signal), config, &script, frames, c.a() as u64, Timing { block, line, wide, ..Timing::default() });
-    (events(&trace.heard, line.rate, signal), clocks(&trace.sent))
+    (trace.heard, clocks(&trace.sent))
+}
+
+/// Frames of a signal's waveform the search reads: 50 ms (a blip lasts 30 ms; beats are 500 ms
+/// apart).
+const SPAN: u64 = 2_400;
+
+/// Each event's session-rate waveform: the 48 kHz output from the event's frame for [`SPAN`] frames.
+pub(super) fn waveforms(heard: &[(u64, f32)], at: &[u64]) -> Vec<Vec<f32>> {
+    let dense: HashMap<u64, f32> = heard.iter().copied().collect();
+    at.iter().map(|&e| (e..e + SPAN).map(|f| dense.get(&f).copied().unwrap_or(0.0)).collect()).collect()
+}
+
+/// The render frame `o` within 64 of `near` at which `w`, read through the band-limited reader at
+/// the converter's positions (output frame `n` at render position `n·q`), reproduces the converted
+/// output `heard`, and the largest difference there.
+pub(super) fn crossing(heard: &HashMap<u64, f32>, w: &[f32], rate: u32, near: i64) -> (i64, f32) {
+    let table = crate::band_limited::table();
+    // Positions in units of 1 / (rate · 1000) render frames: q is 48,000,000 units per output frame.
+    let (den, step) = (i64::from(rate) * 1000, 48_000_000i64);
+    let q = step as f64 / den as f64;
+    let mut best = (near, f32::INFINITY);
+    for o in near - 64..=near + 64 {
+        let first = ((o - 64) * i64::from(rate)).div_euclid(48_000).max(0);
+        let last = (o + w.len() as i64 + 64) * i64::from(rate) / 48_000;
+        let mut worst = 0.0f32;
+        for n in first..=last {
+            let x = crate::band_limited::position(n * step - o * den, den);
+            let mut out = [0.0f32];
+            crate::band_limited::frame(table, &transit_resample::Mono(w), x, q, &mut out);
+            worst = worst.max((heard.get(&(n as u64)).copied().unwrap_or(0.0) - out[0]).abs());
+            if worst >= best.1 {
+                break;
+            }
+        }
+        if worst < best.1 {
+            best = (o, worst);
+        }
+    }
+    best
+}
+
+/// The largest difference [`crossing`] accepts as the same waveform.
+pub(super) const SAME: f32 = 1e-4;
+
+/// The 48 kHz (render-frame) events of `signal` and, at a converted `line`, each event's render
+/// frame recovered by [`crossing`] (a difference above [`SAME`] is reported in `wrong`).
+fn located(c: Case, signal: Signal, block: usize, line: Line, heard: &[(u64, f32)], wrong: &mut Vec<String>) -> Vec<u64> {
+    if line.rate == 48_000 {
+        return events(heard, 48_000, signal);
+    }
+    let (reference, _) = run(c, signal, block, Line::default());
+    let at48 = events(&reference, 48_000, signal);
+    let rough = events(heard, line.rate, signal);
+    let dense: HashMap<u64, f32> = heard.iter().copied().collect();
+    let mut out = Vec::new();
+    for (w, &r) in waveforms(&reference, &at48).iter().zip(&rough) {
+        let (o, diff) = crossing(&dense, w, line.rate, (r as i64 * 48_000).div_euclid(i64::from(line.rate)));
+        if diff > SAME {
+            wrong.push(format!("{c:?} block {block} {line:?} {signal:?}: no render frame reproduces the output (best {o}, {diff})"));
+        }
+        out.push(o.max(0) as u64);
+    }
+    out
 }
 
 fn check(c: Case, block: usize, line: Line, wrong: &mut Vec<String>) {
     let frame_ns = 1_000_000_000u64.div_ceil(u64::from(line.rate));
     let converted = line.rate != 48_000;
-    // At the session's rate every signal's frame is the dry track's, to the sample (the clock's
-    // one-frame tolerance would pass a signal one sample off).
+    // Every signal's render frame is the dry track's, to the sample (the clock's one-frame tolerance
+    // would pass a signal one sample off).
     let mut dry: Option<Vec<u64>> = None;
     let signals: &[Signal] =
         if c.hw > 0 { &[Signal::Click, Signal::Dry, Signal::Instrument, Signal::Output] } else { &[Signal::Click, Signal::Dry, Signal::Instrument] };
     // The dry track first: the others are compared with it.
     for &signal in signals.iter().filter(|s| **s == Signal::Dry).chain(signals.iter().filter(|s| **s != Signal::Dry)) {
-        let (at, clocks) = run(c, signal, block, line);
+        let (heard, clocks) = run(c, signal, block, line);
+        // Render frames (equal to device frames at 48 kHz).
+        let at = located(c, signal, block, line, &heard, wrong);
         let name = match signal {
             Signal::Click => "click",
             Signal::Dry => "dry",
@@ -190,17 +263,16 @@ fn check(c: Case, block: usize, line: Line, wrong: &mut Vec<String>) {
             wrong.push(format!("{c:?} block {block} {line:?} {name}: {} events {at:?}, {} clocks", at.len(), clocks.len()));
             continue;
         }
-        if !converted {
-            match &dry {
-                None => dry = Some(at.clone()),
-                Some(d) if *d != at => wrong.push(format!("{c:?} block {block} {name}: frames {at:?}, the dry track's {d:?}")),
-                Some(_) => {}
-            }
+        match &dry {
+            None => dry = Some(at.clone()),
+            Some(d) if *d != at => wrong.push(format!("{c:?} block {block} {line:?} {name}: render frames {at:?}, the dry track's {d:?}")),
+            Some(_) => {}
         }
-        let tolerance = if converted && signal == Signal::Click { 2 * frame_ns } else { frame_ns };
         for (b, &frame) in at.iter().enumerate() {
-            let (deadline, presented) = (clocks[24 * b], line.host_of(frame));
-            if deadline.abs_diff(presented) > tolerance {
+            // The crossing: render frame `frame` presented at device frame `frame / q`.
+            let presented = if converted { line.host_at(frame as f64 * f64::from(line.rate) / 48_000.0).round() as u64 } else { line.host_of(frame) };
+            let deadline = clocks[24 * b];
+            if deadline.abs_diff(presented) > frame_ns {
                 wrong.push(format!(
                     "{c:?} block {block} {line:?} {name} beat {b}: frame {frame}, clock {deadline} ns, presented {presented} ns, {} ns apart",
                     deadline.abs_diff(presented)

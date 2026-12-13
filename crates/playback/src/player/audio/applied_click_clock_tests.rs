@@ -146,16 +146,33 @@ fn the_clock_deadline_of_a_beat_is_its_click_at_converted_rates_and_with_output_
         let script = [(0, Action::Play { from: 0, looped: None })];
         let frames = (4 * 24_000 + 8_192) * u64::from(line.rate) / 48_000;
         let trace = run_timed(session(true), config, &script, frames, A, Timing { block: 128, line, ..Timing::default() });
-        // At a converted rate the band-limited converter rings a few frames ahead of the blip
-        // (tiny values before its onset), so the onset is the frame before the first sample of at
-        // least 2 % of full scale; resolution two device frames (the converter's interpolation).
+        // At a converted rate no threshold is read: each click's render frame is recovered from the
+        // converted output (the 48 kHz run's waveform read through the same band-limited reader,
+        // `click_matrix_tests::crossing`), and its presentation crossing calculated from it.
         let converted = line.rate != 48_000;
-        let clicks = if converted { onsets_above(&trace.heard, 0.02, line.rate) } else { onsets(&trace.heard) };
+        let clicks: Vec<f64> = if converted {
+            let reference = run_timed(session(true), config, &script, 4 * 24_000 + 8_192, A, Timing { block: 128, ..Timing::default() });
+            let at48 = onsets(&reference.heard);
+            let dense: std::collections::HashMap<u64, f32> = trace.heard.iter().copied().collect();
+            let rough = onsets_above(&trace.heard, 0.02, line.rate);
+            let waves = super::click_matrix_tests::waveforms(&reference.heard, &at48);
+            waves
+                .iter()
+                .zip(&rough)
+                .map(|(w, &r)| {
+                    let (o, diff) = super::click_matrix_tests::crossing(&dense, w, line.rate, (r as i64 * 48_000).div_euclid(i64::from(line.rate)));
+                    assert!(diff <= super::click_matrix_tests::SAME, "{line:?}: no render frame reproduces the click (best {o}, {diff})");
+                    o as f64 * f64::from(line.rate) / 48_000.0
+                })
+                .collect()
+        } else {
+            onsets(&trace.heard).into_iter().map(|f| f as f64).collect()
+        };
         let clocks = clocks(&trace.sent);
-        let frame_ns = 1_000_000_000u64.div_ceil(u64::from(line.rate)) * if converted { 2 } else { 1 };
+        let frame_ns = 1_000_000_000u64.div_ceil(u64::from(line.rate));
         assert!(clicks.len() >= 4 && clocks.len() > 3 * 24, "{line:?}: clicks {clicks:?}, {} clocks", clocks.len());
         for (b, &click) in clicks.iter().take(4).enumerate() {
-            let (deadline, presented) = (clocks[24 * b], line.host_of(click));
+            let (deadline, presented) = (clocks[24 * b], line.host_at(click).round() as u64);
             assert!(
                 deadline.abs_diff(presented) <= frame_ns,
                 "{line:?} beat {b}: clock {deadline} ns, click {presented} ns, {} ns apart",

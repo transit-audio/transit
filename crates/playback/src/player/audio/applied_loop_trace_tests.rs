@@ -104,6 +104,11 @@ impl Line {
         1_000_000_000 + self.offset_ns + u64::try_from((num + den - 1).div_euclid(den)).unwrap()
     }
 
+    /// The host time presenting the fractional output frame `frame`, unrounded.
+    pub(super) fn host_at(self, frame: f64) -> f64 {
+        1e9 + self.offset_ns as f64 + frame * 1e9 * (1.0 + self.drift_ppm as f64 * 1e-6) / f64::from(self.rate)
+    }
+
     /// `ns` of nominal time as the drifting device clock's host time.
     fn drifted(self, ns: u64) -> u64 {
         u64::try_from(i128::from(ns) * (1_000_000 + i128::from(self.drift_ppm)) / 1_000_000).unwrap()
