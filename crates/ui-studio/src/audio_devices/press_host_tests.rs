@@ -6,8 +6,8 @@
 //! No outcome depends on a thread's timing. The hold's bound is input (`HOLD_SECONDS` of it, 375
 //! blocks), and the waits here deliver one block per [`FRAMES_PER_BLOCK`] host frames, so the
 //! bound lies some 37,000 frames away; the watchdogs run on the rig's stepped clock, which a block
-//! every 100 frames keeps quiet; the autosaver writes when flushed, never on its wall-clock
-//! interval.
+//! every 100 frames keeps quiet; the autosaver writes only when flushed, never on its wall-clock
+//! interval (both tests end with its writes held).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -97,6 +97,7 @@ fn the_press_lead_is_written_only_once_the_plan_naming_it_has_landed() {
     let autosaver = r.t.app.autosaver.as_ref().unwrap();
     autosaver.set_test_gate(TestGate::Open);
     autosaver.flush().expect("the held plan write lands");
+    autosaver.set_test_gate(TestGate::Held);
     wait(&mut r, "the host confirms and the writer writes the lead", |r| !matches!(press_lead(r), PressLead::Holding { .. }));
     assert_eq!(press_lead(&r), PressLead::Written { frames }, "written once the plan landed");
 }
@@ -109,6 +110,10 @@ fn a_plan_write_that_fails_refuses_the_press_lead_and_says_so() {
     // The held write is tried now and fails; the failure stays for the host to read (a flush
     // answer read here would take it).
     drop(autosaver.begin_flush());
+    // Every later write waits for a flush that never comes: none fails on the writer's one-second
+    // wall-clock interval, so no "Autosave failed" can replace the status asserted below however
+    // slowly this runs (review N8). The gate is queued after the flush, which still fails.
+    autosaver.set_test_gate(TestGate::Held);
     wait(&mut r, "the host refuses and the writer drops the lead", |r| matches!(press_lead(r), PressLead::Dropped(_)));
     assert_eq!(press_lead(&r), PressLead::Dropped(DropReason::Refused));
     r.t.frames(1);
