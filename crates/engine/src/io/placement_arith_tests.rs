@@ -45,3 +45,30 @@ fn a_zero_lead_cuts_as_before() {
     assert_eq!(pieces, vec![Piece { offset: 0, at: 48_000, len: 48_000, lap: 0 }, Piece { offset: 48_000, at: 48_000, len: 48_000, lap: 1 }]);
     assert_eq!(short, 4_000);
 }
+
+/// A punched-out shifted take ends at its end from the origin: a file of end + lead + 1,000
+/// frames with the plan's end 4,800 and a lead of 2,400 places 4,800 samples from file frame
+/// 2,400. The pass end counts from the origin (ADR 0073 rule 3.3) and the file is cut where a
+/// punch out while playing ended it (ADR 0069 section 1.5), so the cap is `end + lead`, never
+/// `end`. Negative control: capping at `end` places 2,400.
+#[test]
+fn a_punched_out_shifted_take_ends_at_its_end_from_the_origin() {
+    let dir = transit_test_support::TestDir::new("placement-cap");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Take_01.wav");
+    let frames = 4_800 + 2_400 + 1_000;
+    let mut bytes = transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap();
+    bytes.extend((0..frames).flat_map(|i| (i as f32 / 16_384.0).to_le_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut e = Engine::default();
+    let t = TrackId(e.execute("track.new", &serde_json::json!({"name": "Take", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mut take = Take::new(t, path.clone(), 1);
+    take.placement = Some(crate::take_placement::ResolvedPlacement { reference: None, shift: Some(2_400) });
+    let plan = Recording { takes: vec![take], rate: 48_000, end: Some(4_800), ..Recording::new(48_000) };
+    let placed = place_pass(&mut e, &plan, vec![(t, path)], false, None);
+    let clip = e.session().find_clip(placed.audio[0]).unwrap().1.clone();
+    let transit_model::ClipContent::Audio { offset, .. } = clip.content else { panic!("audio") };
+    assert_eq!((clip.start, clip.length, offset), (48_000, 4_800, 2_400));
+    let _ = std::fs::remove_dir_all(&dir);
+}
