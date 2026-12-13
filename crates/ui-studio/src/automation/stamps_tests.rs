@@ -756,8 +756,16 @@ fn after_a_dropped_report_no_remembered_value_is_written() {
 
 /// With ADR 0066 T2 underneath, each report carries the identity of the map the mix rendered it
 /// under (`WriteStamp::map`, `TempoMap::fingerprint`), and `stamps::report_position` converts from
-/// that map for every report kind (enabled by the A1/H2 integration). Negative control:
-/// `report_position` ignoring `x.map`.
+/// that map for every report kind (enabled by the A1/H2 integration). What this test proves (runs
+/// of 2026-12-13): the ride across the edit keeps its beats through the edit's retime of the lane
+/// and the run's own move (`follow_tempo`): the move written before the edit is retimed with the
+/// lane, the hold covers exactly what the pass ran over, and the reports after the re-anchor are
+/// written where they fall. It does NOT exercise the report conversion: its only old-map report
+/// placed after the edit is a hold mark, whose position no point takes, so it passes with
+/// `report_position` ignoring `x.map` and even with it converting nothing.
+/// `a_jump_reported_under_the_old_map_after_a_tempo_edit_lands_on_its_beat` and
+/// `host::tempo_automation_tests` are the conversion's tests. Negative control (run 2026-12-13):
+/// `stamps::follow_tempo` not moving the runs: the retimed move at 48,000 is cleared.
 ///
 /// A Write ride with a hold across a tempo edit made by the engine's tempo command during play (the
 /// lane's points retimed by it): a move heard before the edit, a hold mark reported between the

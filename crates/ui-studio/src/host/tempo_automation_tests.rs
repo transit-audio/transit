@@ -35,13 +35,23 @@ fn quarters(map: &TempoMap, at: i64) -> f64 {
 }
 
 /// Play from bar 1 at `from` BPM on a MIDI track (ticks timebase: its automation follows the beat)
-/// in Write, the fader moving every block, so the pass writes a point every 20 ms of playback with
-/// its own value (the value identifies the block it was written in). After `edit` blocks the tempo
-/// becomes `to` from bar 1 while playing; `edit` blocks more, then Stop. For each point: the block
-/// it was written in, the audio position the Player played then (and the map it played under), and
-/// the error between the point's beat in the final document and the beat the audio was on, in
-/// quarter notes. Returns the worst errors before the edit, between the edit and the Player's
-/// re-anchor, and after, and how many points lie between.
+/// in Write, the fader moving every block. After `edit` blocks the tempo becomes `to` from bar 1
+/// while playing; `edit` blocks more, then Stop.
+///
+/// With installment A1 the Volume lane is stamped by the mix: "a written point's position is the
+/// read position the mix reports where the move was applied" (ADR 0058 P.8), and each report
+/// carries the identity of the tempo map its block was rendered under, from which the interface
+/// converts it (P.8's tempo-map generation, with ADR 0066 T2). A move made at a step takes effect
+/// when its snapshot is adopted, one block later here, and its written value is the hand glide as
+/// heard (decision 7: each move restarts the 20 ms glide from where it stood), so neither the
+/// Player's position at the step nor the step's value identifies a point any more (measured
+/// 2026-12-13: every report sat exactly where its move took effect; matching points by value
+/// against the glide's values had produced a false 0.1067-quarter error). So the reference is the
+/// mix's report: for each point, the report it was written at, and the error between the point's
+/// beat in the final document and that report's beat under the map the report names, in quarter
+/// notes. Returns the worst errors for reports rendered under the old map and placed before the
+/// edit, those rendered under the old map and placed after it (between the edit and the
+/// re-anchor), and those rendered under the new map, and how many points lie between.
 fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) {
     let engine = Engine::default();
     let player = Player::prepare_device_free(engine.session_arc()).unwrap();
@@ -69,10 +79,12 @@ fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) 
     let mut blocks: Vec<(f32, i64, bool)> = Vec::new();
     let (mut edited, mut reanchored) = (false, false);
     let mut last = app.player.as_ref().unwrap().position();
+    let mut placed_before_edit = 0;
     for b in 0..2 * edit {
         if b == edit {
             app.run("event.tempo", json!({"bpm": to, "at": 0})).unwrap();
             edited = true;
+            placed_before_edit = app.auto.stamps.placed.len();
         }
         let value = -40.0 + b as f32 * 0.05;
         app.set_value_merged(crate::fine::Target::Fader(t), value, None).unwrap();
@@ -92,24 +104,44 @@ fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) 
     let new = app.engine.session().tempo.clone();
     let pts = points(&app, t);
     assert!(pts.len() > edit / 2, "the pass wrote points: {}", pts.len());
+    // Every report of this track's Volume the interface placed, and where: its beat in the final
+    // document against the beat where the report says the move took effect, under the map it
+    // names (ADR 0058 P.8; ADR 0066 T2). The document's points are written at these positions.
+    let (old_fp, new_fp) = (old.fingerprint(), new.fingerprint());
+    let placed: Vec<(usize, transit_mix::WriteStamp, i64)> = app
+        .auto
+        .stamps
+        .placed
+        .iter()
+        .enumerate()
+        .filter(|(_, (x, _))| x.track == t && x.lane == transit_mix::StampLane::Volume)
+        .map(|(i, (x, at))| (i, *x, *at))
+        .collect();
+    // A report placed before the edit is in the old document map's positions (the edit's retime
+    // then moved the point with the lane); one placed after it, in the new map's.
+    let placed_beat = |i: usize, at: i64| quarters(if i < placed_before_edit { &old } else { &new }, at);
+    let sample = 1.0 / 48_000.0 * to / 60.0;
+    for (at, _) in &pts {
+        let q = quarters(&new, *at);
+        assert!(placed.iter().any(|(i, _, a)| (placed_beat(*i, *a) - q).abs() <= sample + 1e-9), "the point at {at} sits at a placed report's beat");
+    }
     let (mut worst, mut between) = ([0.0f64; 3], 0);
-    for (at, v) in &pts {
-        let Some(i) = blocks.iter().position(|b| (b.0 - v).abs() < 1e-3) else { continue };
-        let (_, played, under_new) = blocks[i];
-        // The audio's beat when the point was written: the Player's position read back in that
-        // step, under the map it played.
-        let audio = quarters(if under_new { &new } else { &old }, played);
-        let err = (quarters(&new, *at) - audio).abs();
-        let k = if i < edit {
-            0
-        } else if !under_new {
+    for (i, x, at) in &placed {
+        assert!(x.map == old_fp || x.map == new_fp, "report {i} names a map of this pass: {x:?}");
+        let under_new = x.map == new_fp;
+        let audio = quarters(if under_new { &new } else { &old }, x.at);
+        let err = (placed_beat(*i, *at) - audio).abs();
+        let k = if under_new {
+            2
+        } else if *i >= placed_before_edit {
             between += 1;
             1
         } else {
-            2
+            0
         };
         worst[k] = worst[k].max(err);
     }
+    let _ = blocks;
     (worst, between)
 }
 
@@ -117,13 +149,19 @@ fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) 
 /// made): automation written during play across a tempo edit lands on the beat the audio was on,
 /// before, between the edit and the Player's re-anchor, and after, within one interface frame's
 /// worth of audio (a block) at the final tempo: 120 to 60 BPM, 90 to 120 BPM and 120 to 240 BPM,
-/// edited early (after 40 blocks) and late in the song (after 400). The Player publishes its
-/// position with the fingerprint of the map it is a sample of, and the host puts a position read
-/// under an earlier map on its beat (`StudioApp::played_position`). Base failure (measured
+/// edited early (after 40 blocks) and late in the song (after 400). Base failure (measured
 /// 2026-12-11, printed then): 120 to 60 BPM after 40 blocks, the one point between was 0.459
 /// quarters (458.67 ms at 60 BPM) early, the distance the re-anchor moved the playhead, growing
-/// with how far into the song the edit is made. Control: `played_position` returns the position
-/// as read.
+/// with how far into the song the edit is made.
+///
+/// With installment A1 (see `written_across_an_edit`) the Volume points sit at the mix's reports,
+/// each converted from the map it names: every point lands on its report's beat to within one
+/// sample (the position's rounding), and some reports rendered under the old map are placed after
+/// the edit (the between interval is exercised). Control (run 2026-12-13): `report_position` not
+/// converting at all: 120 to 60 BPM after 40 blocks, a point between is 0.448 quarters off its
+/// report's beat. (Ignoring only `x.map` passes: these reports are Applied, and the step's
+/// snapshot map they fall back to is the map they were rendered under; the jump test in
+/// `stamps_tests` is the one where `x.map` alone decides.)
 #[test]
 fn automation_written_across_a_tempo_edit_during_play_stays_on_its_beat() {
     for (from, to) in [(120.0, 60.0), (90.0, 120.0), (120.0, 240.0)] {
@@ -135,12 +173,15 @@ fn automation_written_across_a_tempo_edit_during_play_stays_on_its_beat() {
                 "{from} to {to} BPM after {edit} blocks: worst error before {:.4}, between ({between} points) {:.4}, after {:.4} quarters (a block is {block:.4})",
                 worst[0], worst[1], worst[2]
             );
+            // One sample of audio, in quarter notes at the final tempo: the position's rounding.
+            let sample = 1.0 / 48_000.0 * to / 60.0;
             for (w, when) in worst.iter().zip(["before", "between the edit and the re-anchor", "after"]) {
                 assert!(
-                    *w <= block + 1e-9,
-                    "{from} to {to} BPM after {edit} blocks, {when}: a point {w:.4} quarters off its beat (a block is {block:.4})"
+                    *w <= sample + 1e-9 && *w <= block + 1e-9,
+                    "{from} to {to} BPM after {edit} blocks, {when}: a point {w:.6} quarters off its report's beat (a sample is {sample:.6})"
                 );
             }
+            assert!(between > 0, "{from} to {to} BPM after {edit} blocks: reports rendered under the old map were placed after the edit");
         }
     }
 }

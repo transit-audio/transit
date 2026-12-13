@@ -169,6 +169,10 @@ pub(crate) struct Stamps {
     /// among them).
     #[cfg(test)]
     pub(crate) seam_touch: Vec<(TrackId, Lane)>,
+    /// Test seam: every report given a document position, in order, with that position (a test
+    /// checks each against where the report says the move took effect, under its map).
+    #[cfg(test)]
+    pub(crate) placed: Vec<(WriteStamp, Samples)>,
 }
 
 impl Stamps {
@@ -514,6 +518,8 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     let s = app.engine.session_arc();
     let Some(t) = s.track(key.0) else { return };
     let at = report_position(&app.auto.stamps.maps, &x, None, &s, t);
+    #[cfg(test)]
+    app.auto.stamps.placed.push((x, at));
     match x.kind {
         StampKind::End => {
             if app.auto.last.contains_key(&key) {
@@ -595,6 +601,8 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
         return;
     }
     let at = report_position(&app.auto.stamps.maps, &x, tempo.as_deref(), &s, t);
+    #[cfg(test)]
+    app.auto.stamps.placed.push((x, at));
     if glides {
         // The glide starts here from where the stage stood: the hold (or the glide it interrupts)
         // ends at this report, and the new value lands at the GlideEnd report.
