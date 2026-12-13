@@ -920,6 +920,32 @@ fn a_chord_held_across_a_dialog_writes_nothing_and_leaves_the_history_alone() {
     assert_eq!(t.app.keys.step.cursor, 0);
 }
 
+/// #817: step entry's Space override (a held Space rests like Enter) is let go by a dialog too.
+#[test]
+fn a_held_space_override_is_let_go_by_a_dialog() {
+    let held_rests = |about: bool| {
+        let mut t = T::open();
+        t.step_on();
+        t.app.ui.keys.step_hold.enabled = true;
+        t.app.ui.keys.step_tie_rest_space = true;
+        t.app.keys.active = true;
+        let cursor = t.app.keys.step.cursor;
+        t.app.keys.step_pin = Some(0);
+        let space =
+            |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        t.app.synthetic.push(space(true));
+        t.frames(1);
+        t.app.about.open = about;
+        t.app.keys.step_pin = Some(700);
+        t.frames(3);
+        t.app.synthetic.push(space(false));
+        t.frames(2);
+        t.app.keys.step.cursor != cursor
+    };
+    assert!(held_rests(false), "control: a held Space repeats rests with no dialog up");
+    assert!(!held_rests(true), "no rest is written behind the dialog");
+}
+
 /// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
 #[test]
 fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
