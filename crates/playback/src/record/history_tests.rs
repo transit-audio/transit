@@ -375,3 +375,67 @@ fn committed_pairs_under_new_runs_oversized_and_empty_blocks() {
     println!("input history pairs: {some} committed pairs checked, {} bad", bad.len());
     assert!(bad.is_empty(), "{} bad, first: {:?}", bad.len(), bad.first());
 }
+
+/// The handoff from history to live at callback sizes 32, 128, 512, 480, 7 and 1, each callback
+/// whole or split into two chunks (at 1 frame and at half plus 3): the history written up to a chunk
+/// boundary `p`, the take starting `back` frames before it (0, 1, half a block plus 3, a block,
+/// three blocks less one, five blocks), the live chunks beginning anywhere from four chunks before
+/// `p` to two after. Every frame from the start is taken once, in order, or the exact gap between
+/// the history's end and the first live chunk is reported (review r2 N5, its probe ported).
+#[test]
+fn the_handoff_is_exact_at_every_callback_size_and_split() {
+    const CH: usize = 2;
+    let mut cases = 0;
+    for b in [32u64, 128, 512, 480, 7, 1] {
+        for c in [0u64, 1, b / 2 + 3] {
+            let mut chunks = Vec::new();
+            let mut at = 0;
+            while at < 40 * b {
+                if c > 0 && c < b {
+                    chunks.push((at, c));
+                    chunks.push((at + c, b - c));
+                } else {
+                    chunks.push((at, b));
+                }
+                at += b;
+            }
+            let stop = chunks[chunks.len() - 1].0;
+            for pi in 8..chunks.len() - 8 {
+                let p = chunks[pi].0;
+                for li in pi.saturating_sub(4)..=(pi + 2) {
+                    let l = chunks[li].0;
+                    for back in [0u64, 1, b / 2 + 3, b, 3 * b - 1, 5 * b] {
+                        if back > p || back > 1_900 {
+                            continue;
+                        }
+                        let f = p - back;
+                        let h = InputHistory::with_frames(48_000, CH, 2_000);
+                        for &(first, n) in &chunks[..pi] {
+                            h.write(first, &block(first, n as usize, CH));
+                        }
+                        let (mut handoff, mut got, mut out) = (Handoff::new(f, CH), Vec::new(), Vec::new());
+                        let span = h.read(h.generation(), f, &mut out).unwrap();
+                        assert_eq!(span.from, f, "retained");
+                        let mut gap = handoff.take(span.from, &out).map(|x| got.extend_from_slice(x)).err();
+                        for &(first, n) in chunks.iter().filter(|(s, _)| *s >= l && *s < stop) {
+                            if gap.is_some() {
+                                break;
+                            }
+                            gap = handoff.take(first, &block(first, n as usize, CH)).map(|x| got.extend_from_slice(x)).err();
+                        }
+                        let case = format!("block {b} split {c} history to {p} live from {l} start {f}");
+                        if l > p.max(f) {
+                            let g = gap.unwrap_or_else(|| panic!("{case}: a gap must be reported"));
+                            assert_eq!((g.from, g.to), (p.max(f), l), "{case}");
+                        } else {
+                            assert!(gap.is_none(), "{case}: {gap:?}");
+                            assert_eq!(got, block(f, (stop - f) as usize, CH), "{case}");
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("handoff sweep: {cases} cases");
+}
