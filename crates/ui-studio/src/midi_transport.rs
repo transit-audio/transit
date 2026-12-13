@@ -328,9 +328,14 @@ impl StudioApp {
                 _ => continue,
             };
             let refused = command == "transport.record" && !recording && !self.engine.session().tracks.iter().any(|t| t.mixer.record_arm);
+            // A mapped controller's Record presses at its arrival (ADR 0073 definition 1.6).
+            if command == "transport.record" {
+                self.press_pass.controller_arrival = Some(event.raw.host_arrival_ns);
+            }
             self.midi_transport.dispatching = true;
             let result = self.run(command, params);
             self.midi_transport.dispatching = false;
+            self.press_pass.controller_arrival = None;
             // An unarmed Record is refused; it keeps its own line below. Other refusals end here.
             if result.is_err() && !refused {
                 continue;
