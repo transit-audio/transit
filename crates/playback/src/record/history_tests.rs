@@ -275,3 +275,103 @@ fn its_storage_is_four_seconds_of_every_channel_and_writing_allocates_nothing() 
         assert_frames(span, &out, ch);
     }
 }
+
+/// A writer's schedule for [`committed_pairs_under_new_runs_oversized_and_empty_blocks`]: blocks of
+/// 1 to 40 frames, one in 20 larger than the ring (61 to 182 frames), one in 20 empty, and one in 23
+/// after a gap (a new run); with, for every committed end, the run's first frame the writer holds at
+/// that commit. Deterministic (xorshift).
+fn pair_schedule(total: u64, cap: u64) -> (Vec<(u64, usize)>, std::collections::HashMap<u64, u64>) {
+    let mut r = 0x9e37_79b9_7f4a_7c15u64;
+    let (mut first, mut blocks, mut pairs) = (0u64, Vec::new(), std::collections::HashMap::new());
+    let (mut held, mut origin): (u64, Option<u64>) = (0, None);
+    while first < total {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        let size = match r % 20 {
+            0 => cap as usize + (r as usize >> 8) % (2 * cap as usize),
+            1 => 0,
+            _ => 1 + (r as usize >> 8) % 40,
+        };
+        if r % 23 == 3 {
+            first += 1 + (r >> 20) % 200;
+        }
+        blocks.push((first, size));
+        let end = first + size as u64;
+        let running = origin.is_some();
+        if !(running && end <= held) {
+            let start = if running { first.max(held) } else { first }.max(end.saturating_sub(cap));
+            if !running || first > held {
+                origin = Some(start);
+            }
+            held = end;
+            if let Some(o) = origin.filter(|o| *o < end) {
+                pairs.insert(end, o);
+            }
+        }
+        first += size as u64;
+    }
+    (blocks, pairs)
+}
+
+/// The committed-frame read on real threads, with new runs, blocks larger than the ring and empty
+/// blocks (review r2's `pair_stress`): every `Some` pair three concurrent readers see is exactly the
+/// (run start, end) the writer held when it committed that end, and every frame a read of that run
+/// returns is the frame it names. The writer's schedule is fixed, so the readers stop when it does.
+#[test]
+fn committed_pairs_under_new_runs_oversized_and_empty_blocks() {
+    const CH: usize = 3;
+    const CAP: u64 = 61;
+    let (blocks, pairs) = pair_schedule(1_000_000, CAP);
+    let pairs = Arc::new(pairs);
+    let h = Arc::new(InputHistory::with_frames(48_000, CH, CAP as usize));
+    let done = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (h, done) = (Arc::clone(&h), Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut data = Vec::new();
+            for (first, size) in blocks {
+                data.clear();
+                data.extend(block(first, size, CH));
+                h.write(first, &data);
+            }
+            done.store(true, Ordering::Release);
+        })
+    };
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            let (h, done, pairs) = (Arc::clone(&h), Arc::clone(&done), Arc::clone(&pairs));
+            std::thread::spawn(move || {
+                let (mut some, mut bad, mut out) = (0u64, Vec::new(), Vec::new());
+                while !done.load(Ordering::Acquire) {
+                    let Some(c) = h.committed() else {
+                        std::hint::spin_loop();
+                        continue;
+                    };
+                    some += 1;
+                    if pairs.get(&c.end) != Some(&c.from) || c.from >= c.end {
+                        bad.push(format!("pair {c:?}, the writer held {:?}", pairs.get(&c.end)));
+                    }
+                    let span = h.read(c.generation, c.from, &mut out).unwrap();
+                    for (k, frame) in out.chunks(CH).enumerate() {
+                        let f = span.from + k as u64;
+                        if (0..CH).any(|ch| frame[ch] != sample(f, ch, CH)) {
+                            bad.push(format!("frame {f} of {span:?}"));
+                            break;
+                        }
+                    }
+                }
+                (some, bad)
+            })
+        })
+        .collect();
+    writer.join().unwrap();
+    let (mut some, mut bad) = (0u64, Vec::new());
+    for reader in readers {
+        let (s, b) = reader.join().unwrap();
+        some += s;
+        bad.extend(b);
+    }
+    println!("input history pairs: {some} committed pairs checked, {} bad", bad.len());
+    assert!(bad.is_empty(), "{} bad, first: {:?}", bad.len(), bad.first());
+}
