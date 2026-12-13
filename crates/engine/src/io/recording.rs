@@ -907,7 +907,6 @@ fn prepare_audio(
             e.message(format!("The take {} is empty; no audio was recorded.", path.display()));
             continue;
         }
-        let lead_only = frames <= lead;
         let not_placed = e.session().track(tid).is_none().then(|| "track was deleted".to_string());
         // The pass ends where its end says, also when the file holds more: a pass punched out while
         // playback continued ends at the record-off's applied frame, and its writer ran on until
@@ -915,6 +914,8 @@ fn prepare_audio(
         // hidden past the clip's edge. A pass ended by Stop has an end at or past its files. The end
         // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
         let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
+        // The line follows the piece placed: decided on the frames the pass keeps (review N-B2).
+        let lead_only = frames <= lead;
         let (pieces, merged, short) =
             take_pieces(start, pass, cycle, frames, end.unwrap_or_else(|| crate::take_placement::take_end(frames, lead)), lead);
         // A loop's laps all lie over the loop.
