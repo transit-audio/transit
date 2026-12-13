@@ -304,3 +304,11 @@ fn the_footer_names_why_the_log_ended_whatever_the_writer_was_doing() {
     let text = read(&path);
     assert!(text.contains("-- End of log (the reason). Lines written: 3."), "{text}");
 }
+
+/// The tests never depend on the machine's user or computer name: the default options redact nothing, and a test that
+/// wants redaction says so (a machine whose user is `test`, `build` or `transit` would otherwise rewrite the text the
+/// tests look for).
+#[test]
+fn the_default_options_in_tests_redact_nothing() {
+    assert_eq!(Options::default().redaction, Redaction::default());
+}

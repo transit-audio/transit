@@ -192,9 +192,16 @@ fn create_new(path: &Path) -> std::io::Result<File> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
+/// What a log redacts unless told otherwise: this process's user, home folder and computer names. Tests redact nothing
+/// unless a test names the set, so they do not depend on the machine they run on (a user or host called `test`, `build`
+/// or `transit` would rewrite the text they look for).
+fn default_redaction() -> Redaction {
+    if cfg!(test) { Redaction::default() } else { Redaction::from_env() }
+}
+
 impl Default for Options {
     fn default() -> Self {
-        Self { cap: MAX_BYTES, queue: QUEUE_LINES, hold: None, redaction: Redaction::from_env(), create: create_new, sink: None }
+        Self { cap: MAX_BYTES, queue: QUEUE_LINES, hold: None, redaction: default_redaction(), create: create_new, sink: None }
     }
 }
 
