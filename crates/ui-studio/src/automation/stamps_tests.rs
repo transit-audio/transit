@@ -1201,3 +1201,28 @@ fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
     let written = pts.iter().find(|p| p.0 == 50_000).map(|p| p.1);
     assert!(written.is_some_and(|v| (v - (origin + d)).abs() < 1e-6), "the earlier step's point is converted: {pts:?}");
 }
+
+/// Undo and redo keep the runtime grab and floor (review of the integration, B2), through the
+/// interface: a Touch drag (a grab, then its edits) is undone after the drag ended; the track has
+/// no grab afterwards, so a later absolute move (a MIDI-mapped or hosted Volume, a command) takes no
+/// displacement from a stale shown value, and a Latch pass would name no stale grab. Undo during a
+/// pass keeps that pass's floor, so the mix does not flag its reports against another pass's.
+/// Negative control: `Engine::keep_runtime_state` not carrying the grab and the floor.
+#[test]
+fn undo_keeps_no_stale_grab_and_the_pass_floor() {
+    let mut t = T::new();
+    let a = grab_scene(&mut t);
+    let floor = t.app.engine.session().write_floor;
+    crate::automation::grab::begin(&mut t.app, a, -10.0);
+    t.app.set_value_merged(crate::fine::Target::Fader(a), -12.0, None).unwrap();
+    t.held(1);
+    // The drag's grab ended (its Took came).
+    t.app.engine.set_grab(a, None);
+    assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None);
+    t.app.engine.end_merge();
+    t.app.engine.undo();
+    assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "no stale grab after undo");
+    assert_eq!(t.app.engine.session().write_floor, floor, "the running pass's floor is kept");
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -3.0})).unwrap();
+    assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "an absolute move takes no displacement");
+}
