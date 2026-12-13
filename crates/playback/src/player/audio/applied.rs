@@ -532,6 +532,10 @@ mod loop_trace_tests;
 mod click_matrix_tests;
 
 #[cfg(test)]
+#[path = "applied_transport_seen_tests.rs"]
+mod transport_seen_tests;
+
+#[cfg(test)]
 #[path = "applied_804_tests.rs"]
 mod tests_804;
 
