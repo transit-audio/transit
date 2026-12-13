@@ -35,7 +35,7 @@ A throwaway test, written in a scratch checkout of `main` 9dc69e96 and not commi
 | armed track | on (0 ms) | on | 0 (2,400 saved) | 48,000 | 48,000 | **0** |
 | unarmed track | on (0 ms) | on | 2,400 | 50,400 | 50,400 | **+2,400** |
 
-With the plug-in on another track and Monitor Armed on, the performer's monitored impulse left Main at 52,800, with the accompaniment of render position 50,400: today's position is where the monitored sound sat. The first judging round confirmed the arithmetic for audio and for MIDI (50,528 today, 48,128 heard).
+With the plug-in on another track and Monitor Armed on, the performer's monitored impulse left Main at 52,800, with the accompaniment of render position 50,400: today's position is where the monitored sound sat. The first judging round confirmed the arithmetic for audio and for MIDI (50,528 today, 48,128 heard; as amended 2026-12-12, HEARD places that note at 48,000, without the 128-frame lookahead).
 
 ### 3. What other records say
 
@@ -117,7 +117,7 @@ Each take of a pass has one reference, resolved on the host when the pass is pre
     - **MIDI:** while a punch start is pending (from the press to the latch), `service_midi` captures as it does while recording (`player/audio.rs:677-689` gains the pending state), stamped as today; such events are press lead, placed by the same history rule, visible.
     - **The resolution of the press** is the interface's admission of the Record command (or a mapped controller's `host_arrival_ns`); see L8.
 14. **Automatic punch-out** (settled): the pass clock's reach less the pass's largest shift, and every audio take's placed reach less its own `s`, must reach `p1`.
-15. **What does not change.** The latch, its output frame and host time; the input start mapping; capture; the recording clock and the live preview (ADR 0062 B9: a shifted take's preview edge runs `s` ahead, L6); the device round trip terms; the MIDI lookahead (L5); the External Instrument real-time render.
+15. **What does not change.** The latch, its output frame and host time; the input start mapping; capture; the recording clock and the live preview (ADR 0062 B9: a shifted take's preview edge runs `s` ahead, L6); the device round trip terms; the MIDI lookahead used to schedule live delivery (its removal from HEARD placement is the amendment of 2026-12-12); the External Instrument real-time render.
 
 ### 4. Existing sessions and takes
 
@@ -177,7 +177,7 @@ The #801 fix (with rule 3.9's change) and S6 land in **one landing chain and one
 | `the_setting_is_visible_and_decides`: each default; overrides; the badge equals the latched reference; undo; old files load as `Auto` | rule 3.1 |
 | `related_tracks_that_differ_are_announced` | rule 3.2 |
 | `a_take_near_the_session_start_is_kept_and_revealable`: bar 1, `s` = 2,400, with and without a zone; a 1,000-sample take a visible clip at −2,400 | rule 3.4 |
-| `no_midi_event_is_lost_to_the_shift`, `a_midi_note_played_to_the_presented_beat_lands_on_it` (48,128) | rule 3.5 |
+| `no_midi_event_is_lost_to_the_shift`, `a_midi_note_played_to_the_presented_beat_lands_on_it` (48,000 under HEARD with production's 128-frame lookahead, as amended 2026-12-12; was 48,128) | rule 3.5, amendment 2026-12-12 |
 | `a_take_in_an_approximate_interval_is_marked_with_its_accumulated_bound`: two overlapping changes whose bound is the sum; a gap before the latch whose interval covers the take ("unknown amount"); a bypass and a route move with the total unchanged. Negative control: the latest change's bound alone | rule 3.6 |
 | `low_latency_is_refused_while_recording` | rule 3.7 |
 | `the_click_and_placement_use_one_delay`: compensation on and off with `M` = 960; a count-in pickup on beat 3. Negative control: `device` (0) with compensation off | rule 3.9, section 6 |
@@ -194,7 +194,7 @@ The #801 fix (with rule 3.9's change) and S6 land in **one landing chain and one
 - **L2.** Placement is as good as the reported latencies (ADR 0072 L6) and the device's reported or calibrated delays (ADR 0072 L1 to L3).
 - **L3.** `Auto` cannot know how the performer listens; it is a visible default (rule 3.1), and two related tracks can resolve wrong alike (rule 3.2's guidance).
 - **L4.** A shifted take with compensation off is always approximate.
-- **L5.** MIDI keeps the 128-frame lookahead in placement.
+- **L5.** *Replaced 2026-12-12 by the amendment at the end ("the MIDI ingress lookahead").* It read: "MIDI keeps the 128-frame lookahead in placement." Recorded MIDI no longer carries that bias under HEARD; delivery keeps its lead.
 - **L6.** A shifted take appears `s` earlier than the live preview's edge when the pass ends.
 - **L7.** Automation where input and clips both sound moves with the input; the clips' share hears it `s` early for up to `s` plus 5 ms after `p1` (rule 3.10).
 - **L8.** The press is the interface's admission of the Record command, not the physical click: interface repaints are requested about 33 ms apart (`frame_logic.rs:638`), input can wake it sooner, and a stalled interface can delay admission much longer; no maximum has been measured. A mapped controller's press uses its arrival time.
@@ -252,3 +252,20 @@ Revision 2 introduced per-take references, the latch lookup by output frame, the
 
 The sixth round settled the record. Its notes are taken into the text: boundary reports emitted when each stage reaches the source ordinal, with history identity and tempo map kept; closely spaced boundaries as separate pending obligations; the Stop consequence; what an overflow leaves (rule 3.10); the marking's seeding, pass-end accounting and publication (rule 3.6); and the proof obligations in the S4 and S5 rows. No rule changed.
 
+
+## Amendment 2026-12-12, accepted by the maintainer
+
+The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookahead bias from recorded MIDI placement." "Ensure that removing the placement bias does not compromise any lookahead required for reliable realtime scheduling." "Land the metronome compensation and recording placement changes together, as specified." "The acceptance tests should verify alignment between the metronome, compensated audio, hosted instruments and hardware MIDI clock across different buffer sizes and plugin latencies. Recorded placement must also be correct under all three cases defined in the ADR." "Leave the plugin transport unchanged. Defer manual offsets until hardware measurements demonstrate a need for them."
+
+### A1. The MIDI ingress lookahead (replaces known limit L5)
+
+1. **Two timestamps per live MIDI event.** The **delivery stamp** is today's: the output frame presented at the event's arrival plus the ingress lookahead `λ` (128 device frames, `player/native.rs:16`). It alone schedules live delivery, to an instrument and to an external output. The **arrival stamp** is the same mapped arrival without `λ`. Both are recorded for every captured event (the journal keeps `λ` per event, converted to session samples exactly as the stamp is, so the arrival stamp is the delivery stamp less `λ`).
+2. **Scheduling is unchanged (the invariant).** No event is delivered to an instrument or an external output with less lead than today: delivery, the chase, note ownership and the output thread's deadlines read the delivery stamp only. Test: a recorded pass's live delivery frames, with and without the amendment, are identical (control: delivery from the arrival stamp, 128 frames less lead).
+3. **Placement by reference.** Under **HEARD**, a recorded MIDI event is placed from its arrival stamp: `s = D_L + λ` on the journal's offsets (which hold the delivery stamp), so a note played exactly on the heard beat lands on the grid. Under **MONITORED**, it is placed from its delivery stamp (`s` = 0, as written). **SENT** has no MIDI case: SENT follows from an audio input's return path (rule 2.3), and a MIDI track with an external destination resolves to HEARD or MONITORED (rule 3.1).
+4. **Why the lead belongs in MONITORED and not in HEARD**, by the definitions of rules 2.1 and 2.2, at 48 kHz, `A` = 2,112 frames, `λ` = 128, a beat at session position 48,000 (presented when today's position is 50,112):
+   - **HEARD** (the performer times the action to what Main presented: a directly heard hardware synth, drums to the click). The press on the heard beat arrives when today's position is 50,112. The delivery stamp is 50,240; the arrival stamp 50,112. Placement: 50,112 − 2,112 = **48,000** (it was 50,240 − 2,112 = 48,128, 2.67 ms late). On replay the note sounds with the beat, as it was played.
+   - **MONITORED** (the performer times the sound returned through transit). transit renders the note at its delivery stamp, so a press arriving at today's position `p` is heard with the accompaniment of session position `p + 128`. To hear the note on the beat, the performer presses at `p` = 47,872 (delivery stamp 48,000). Placement from the delivery stamp: **48,000**: on replay the note sits exactly where it was heard while monitoring. Placing from the arrival stamp instead would put it at 47,872, 128 frames (2.67 ms) earlier than heard; so the lead stays in MONITORED placement.
+   - A performance 17 ms (816 frames) behind the beat stays 816 frames behind it under either reference.
+5. **Rule 3.5 as amended:** offsets are classified and retained on the unshifted delivery offset `o`, as written; placed at `o − s` with HEARD's `s` = `D_L + λ`; nothing played after the latch is dropped. Rule 3.13's press lead (MIDI captured while a punch start is pending) uses the same two stamps.
+6. **Required test correction:** the existing count-in pickup test's fixture stamps its packet with `lookahead: 0` (`playback/src/player/audio/midi/tests.rs:63`) while production uses 128, so it cannot establish native MIDI placement; it is rewritten with production's lookahead, and `a_midi_note_played_to_the_presented_beat_lands_on_it` expects 48,000 under HEARD (control: placement from the delivery stamp gives 48,128).
+7. **Steps:** S1 records `λ` per event in the journal and recovery fields with no change to placement; S6 applies it to HEARD placement.
