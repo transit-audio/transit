@@ -12,6 +12,10 @@
 //!   Depth, Downward and Upward, the band Gains, the solo mutes and On ramps, the sum and the Output
 //!   gain, with smoothing on its own sample clock and coefficients recomputed every 16 samples of it,
 //!   so the output does not depend on the host block size. Per-block meter values ([`Meters`]).
+//! - **Neutral** (#816, ADR 0053 amendment 2026-12-13, M1): while the effective controls ask for no
+//!   band processing ([`selects_dry_path`]) the output is the input itself, bit for bit, at zero
+//!   latency, the split and detectors running on; a change of path is a 3 ms complementary raised
+//!   cosine on the sample clock ([`transition_samples`]).
 //! - **Pure functions** for the panel and the host: [`used_crossovers`], [`check_spacing`] and the
 //!   static curves in [`curves`].
 //!
@@ -34,11 +38,13 @@ mod processor;
 mod record;
 mod smooth;
 mod split;
+mod transition;
 
 #[cfg(test)]
 mod tests;
 
 pub use processor::{Meters, MultibandDynamics};
+pub use transition::{TRANSITION_MS, transition_samples};
 
 /// The number of bands.
 pub const BANDS: usize = 3;
@@ -233,6 +239,38 @@ impl Control {
             }
         }
     }
+}
+
+/// Whether the settings select the dry path once every smoother and ramp has settled (#816, ADR 0053
+/// amendment 2026-12-13, M1): `value` gives each control's stored value in its own unit (clamped here
+/// as [`MultibandDynamics::set`] clamps it). No solo excludes a band (none soloed, or all three), and
+/// every band is off, or has its Gain at 0 dB and no dynamic gain change: Depth 0 %, or both
+/// directions disabled (Downward 0 % or a 1:1 down ratio, and Upward 0 % or a 1:1 up ratio).
+/// Input, Output, thresholds, times and crossovers do not enter. The processor makes the same test on
+/// its smoothed values every sample.
+pub fn selects_dry_path(value: impl Fn(Control) -> f32) -> bool {
+    let v = |c: Control| c.range().clamp(value(c), c.default_value());
+    let soloed = (0..BANDS).filter(|&b| v(Control::Band(b, BandControl::Solo)) >= 0.5).count();
+    if soloed != 0 && soloed != BANDS {
+        return false;
+    }
+    (0..BANDS).all(|b| {
+        v(Control::Band(b, BandControl::On)) < 0.5 || (v(Control::Band(b, BandControl::Gain)) == 0.0 && !band_has_dynamics(&v, b, v(Control::Depth)))
+    })
+}
+
+/// Whether raising Depth from these settings would apply dynamics: some band is on with a direction
+/// that is not disabled (#816, M1: the panel's "Raise Depth to begin" only when it is true).
+pub fn depth_would_act(value: impl Fn(Control) -> f32) -> bool {
+    let v = |c: Control| c.range().clamp(value(c), c.default_value());
+    (0..BANDS).any(|b| v(Control::Band(b, BandControl::On)) >= 0.5 && band_has_dynamics(&v, b, AMOUNT.max))
+}
+
+/// Whether band `b` changes gain dynamically at Depth `depth` (percent).
+fn band_has_dynamics(v: &impl Fn(Control) -> f32, b: usize, depth: f32) -> bool {
+    let down = v(Control::Downward) != 0.0 && v(Control::Band(b, BandControl::DownRatio)) != 1.0;
+    let up = v(Control::Upward) != 0.0 && v(Control::Band(b, BandControl::UpRatio)) != 1.0;
+    depth != 0.0 && (down || up)
 }
 
 /// The highest used Mid · High crossover at `sample_rate`: 16 kHz, or 0.49 of the rate below it.

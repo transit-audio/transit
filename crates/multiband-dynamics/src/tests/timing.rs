@@ -20,7 +20,7 @@ fn feed(band: &mut Band, d: f32, n: usize, boost: bool) -> std::vec::Vec<f32> {
     let mut m = [0.0f32; 4];
     (0..n)
         .map(|_| {
-            band.tick(d, 1.0, 1.0, 1.0, &mut m);
+            band.tick(d, 1.0, 1.0, 1.0, &mut m, &mut [0.0; 2]);
             (if boost { band.b } else { band.r }) as f32
         })
         .collect()
@@ -104,17 +104,17 @@ fn the_detectors_fall_in_their_fixed_times() {
         for (b, fall_ms) in FALL_MS.iter().enumerate() {
             let band = &mut p.bands[b];
             let mut m = [0.0f32; 4];
-            band.tick(1.0, 1.0, 1.0, 1.0, &mut m);
+            band.tick(1.0, 1.0, 1.0, 1.0, &mut m, &mut [0.0; 2]);
             assert_eq!(band.env, 1.0);
             let tau = f64::from(*fall_ms) * f64::from(sr) / 1000.0;
             let mut n = 0usize;
             while band.env > (-1.0f64).exp() as f32 {
-                band.tick(0.0, 1.0, 1.0, 1.0, &mut m);
+                band.tick(0.0, 1.0, 1.0, 1.0, &mut m, &mut [0.0; 2]);
                 n += 1;
             }
             assert!((n as f64 - tau).abs() <= 1.0, "{sr} Hz band {b}: fell to 1/e after {n}, want {tau}");
             // A louder input rises at once.
-            band.tick(0.5, 1.0, 1.0, 1.0, &mut m);
+            band.tick(0.5, 1.0, 1.0, 1.0, &mut m, &mut [0.0; 2]);
             assert_eq!(band.env, 0.5);
         }
     }
@@ -134,7 +134,7 @@ fn the_gain_change_is_rounded_once_from_the_f64_states() {
     band.b = 20.000_000_9;
     band.r = 20.0;
     let mut m = [0.0f32; 4];
-    let (gain, _) = band.tick(lin(-30.0), 1.0, 1.0, 1.0, &mut m);
+    let (gain, _) = band.tick(lin(-30.0), 1.0, 1.0, 1.0, &mut m, &mut [0.0; 2]);
     assert_eq!((band.b, band.r), (20.000_000_9, 20.0));
     assert_eq!(gain, 1.000_000_1, "gain {gain}");
 }

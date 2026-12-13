@@ -1,8 +1,9 @@
 //! Flat sum at Depth 0 (decisions 2.2 and 14): the split's sum has unit magnitude within ±0.01 dB from
 //! 20 Hz to 0.45·fs and the phase of the digital `AP(f1)·AP(f2)` within 0.5 degree, at 44.1, 48, 96
 //! and 192 kHz and four crossover pairs. Negative control in process: without the low band's allpass
-//! the octave pairs dip by about 3.6 dB and fail the bound. And the device at Depth 0 equals the bare
-//! split sum sample for sample.
+//! the octave pairs dip by about 3.6 dB and fail the bound. And the device at Depth 0 with the
+//! processed path held (the active unity split; without the hold Depth 0 selects the dry path, #816)
+//! equals the bare split sum sample for sample.
 
 use super::{depth_zero, noise, prepared, run};
 use crate::Control;

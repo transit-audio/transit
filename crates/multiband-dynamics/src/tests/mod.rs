@@ -9,9 +9,11 @@ mod curves;
 mod flat_sum;
 mod hostile;
 mod meters;
+mod neutral;
 mod overshoot_816;
 mod params;
 mod timing;
+mod transition;
 
 use crate::{Control, MultibandDynamics};
 use alloc::vec::Vec;
@@ -113,8 +115,31 @@ pub(crate) fn over_the_top(p: &mut MultibandDynamics) {
     p.reset();
 }
 
-/// Sets Depth to 0: the device is the bare split (decision 2.2).
+/// Sets Depth to 0 with the processed path held (the `hold_split` seam): the device is the bare split
+/// (decision 2.2's active unity split; without the seam Depth 0 selects the dry path, #816).
 pub(crate) fn depth_zero(p: &mut MultibandDynamics) {
     p.set(Control::Depth, 0.0);
+    p.hold_split(true);
     p.reset();
+}
+
+/// The #816 probe's kick at `sr`: a 60 Hz sine with a 1 ms linear onset and an 80 ms exponential
+/// decay, plus a broadband click (seeded noise with a 0.7 ms decay over its first 3 ms) at `click`
+/// times the sine's amplitude, normalized to a peak of `peak_dbfs`; 400 ms long.
+pub(crate) fn kick(sr: f32, peak_dbfs: f32, click: f64) -> Vec<f32> {
+    let ms = |m: f64| (m * 0.001 * f64::from(sr)) as usize;
+    let c = noise(0x816, ms(3.0), 1.0);
+    let mut x: Vec<f32> = (0..ms(400.0))
+        .map(|i| {
+            let t = i as f64 / f64::from(sr);
+            let onset = (t / 0.001).min(1.0);
+            let body = onset * (-t / 0.080).exp() * (core::f64::consts::TAU * 60.0 * t).sin();
+            let k = c.get(i).map_or(0.0, |&v| f64::from(v) * click * (-t / 0.0007).exp());
+            (body + k) as f32
+        })
+        .collect();
+    let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let g = 10f32.powf(peak_dbfs / 20.0) / peak;
+    x.iter_mut().for_each(|v| *v *= g);
+    x
 }
