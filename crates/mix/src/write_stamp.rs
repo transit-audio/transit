@@ -243,8 +243,8 @@ impl StampWriter {
         self.ends.clear();
         let s = at.session;
         // The map the block was rendered under (ADR 0066 T2): every report carries its identity,
-        // hashed once per block, not per writing track.
-        let map = s.tempo.fingerprint();
+        // hashed at most once per block, at the first writing track (none when no track writes).
+        let mut map = None;
         for st in strips {
             let Some(t) = s.tracks.get(usize::from(st.track)).filter(|t| !matches!(t.kind, TrackKind::Master | TrackKind::Vca)) else {
                 continue;
@@ -260,11 +260,13 @@ impl StampWriter {
                 continue;
             }
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
+            let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
             self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), (st.cont.src.history(), st.cont.offset), due, glide, map);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
         // reported (A2).
         for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
+            let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
             self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map);
         }
     }
