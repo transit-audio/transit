@@ -71,6 +71,26 @@ pub(crate) fn sine(freq: f64, amp: f32, sr: f64, n: usize) -> Vec<f32> {
     (0..n).map(|i| (amp as f64 * (core::f64::consts::TAU * freq * i as f64 / sr).sin()) as f32).collect()
 }
 
+/// The factory preset "Over the top" (`assets/presets/multiband_dynamics/Over the top.json`), every
+/// parameter in [`Control::ALL`]'s order: Depth, Time, Downward, Upward, Input, Output, the two
+/// crossovers, then per band (Low, Mid, High) the Down and Up thresholds, the Down and Up ratios,
+/// Attack, Release, Gain, Solo and On. Not yet tuned or qualified (#816).
+pub(crate) const OVER_THE_TOP: [f32; Control::COUNT] = [
+    100.0, 1.0, 100.0, 100.0, 0.0, 0.0, 90.0, 2_500.0, //
+    -20.0, -40.0, 8.0, 3.0, 35.0, 120.0, 0.0, 0.0, 1.0, //
+    -16.0, -34.0, 8.0, 3.0, 15.0, 80.0, 0.0, 0.0, 1.0, //
+    -24.0, -46.0, 8.0, 3.0, 5.0, 40.0, 0.0, 0.0, 1.0,
+];
+
+/// Selects "Over the top" deliberately: sets [`OVER_THE_TOP`] and resets (the processor lands on the
+/// preset at once, as a host restoring it does).
+pub(crate) fn over_the_top(p: &mut MultibandDynamics) {
+    for (c, v) in Control::ALL.iter().zip(OVER_THE_TOP) {
+        p.set(*c, v);
+    }
+    p.reset();
+}
+
 /// Sets Depth to 0: the device is the bare split (decision 2.2).
 pub(crate) fn depth_zero(p: &mut MultibandDynamics) {
     p.set(Control::Depth, 0.0);

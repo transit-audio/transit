@@ -1,8 +1,14 @@
-//! #815 / #816 probe: what a default (Over the top) instance does to a percussive burst after silence.
-//! Measurement only: prints the numbers (`--nocapture`) and asserts only that the output is finite.
+//! #815 / #816 probe: what an instance at the factory preset "Over the top" does to a percussive burst
+//! after silence. Until #816 slice 1 the preset's values were the device's defaults, so this is what a
+//! freshly inserted instance did before the maintainer's decision (2026-12-13): "Approve neutral
+//! defaults for Multiband Dynamics. A freshly inserted instance should produce no audible change until
+//! the musician adjusts a control or deliberately selects a preset. Keep Over the top as a named
+//! preset, but tune and qualify it before release." Kept as the evidence of the former behavior: the
+//! two printing probes print the numbers (`--nocapture`), and
+//! `over_the_top_reproduces_the_former_overshoot` holds the former first-hit and later-hit peaks.
 //! Time is counted in samples.
 
-use super::{noise, run};
+use super::{noise, over_the_top, run};
 use crate::processor::Meters;
 use crate::{BANDS, MultibandDynamics};
 use alloc::vec;
@@ -84,9 +90,11 @@ fn render(p: &mut MultibandDynamics, x: &[f32], starts: &[usize], hit_len: usize
     (io.swap_remove(0), wins)
 }
 
+/// An instance with "Over the top" selected deliberately.
 fn fresh() -> MultibandDynamics {
     let mut p = MultibandDynamics::new();
     p.prepare(SR, 2);
+    over_the_top(&mut p);
     p
 }
 
@@ -221,5 +229,34 @@ fn default_instance_recovery_after_one_hit() {
             low(&w[0]),
             low(&w[1]) - low(&w[0])
         );
+    }
+}
+
+/// Eight -6 dBFS kicks 500 ms apart after 2 s of silence (`click` the click's amount): the output peak
+/// of the first hit and of the last, in dBFS.
+fn first_and_last_hit(p: &mut MultibandDynamics, click: f64) -> (f32, f32, Vec<f32>, Vec<f32>) {
+    let k = kick_with(-6.0, click);
+    let (lead, gap, hits) = (ms(2000.0), ms(500.0), 8);
+    let mut x = vec![0.0f32; lead + hits * gap];
+    let starts: Vec<usize> = (0..hits).map(|h| lead + h * gap).collect();
+    for &s in &starts {
+        for (i, v) in k.iter().enumerate() {
+            x[s + i] += v;
+        }
+    }
+    let (out, wins) = render(p, &x, &starts, gap);
+    (db(wins[0].out_peak), db(wins[hits - 1].out_peak), x, out)
+}
+
+/// "Over the top" selected deliberately reproduces the numbers measured on the former default
+/// instance (#816, 48 kHz, the probe above at main 45f4f777): a -6 dBFS kick after silence comes out
+/// at +20.82 dBFS on the first hit and +8.40 dBFS on later hits; with the click, +22.97 and +22.84.
+#[test]
+fn over_the_top_reproduces_the_former_overshoot() {
+    for (click, first_want, last_want) in [(0.0, 20.82f32, 8.40f32), (0.5, 22.97, 22.84)] {
+        let (first, last, _, _) = first_and_last_hit(&mut fresh(), click);
+        std::println!("Over the top, click {click}: first hit {first:.3} dBFS, last {last:.3} dBFS");
+        assert!((first - first_want).abs() <= 0.005, "click {click}: first hit {first} dBFS, former {first_want}");
+        assert!((last - last_want).abs() <= 0.005, "click {click}: last hit {last} dBFS, former {last_want}");
     }
 }
