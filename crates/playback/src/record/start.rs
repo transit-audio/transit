@@ -13,6 +13,8 @@ use transit_mix::EngineEpoch;
 
 pub(crate) mod mapping;
 #[cfg(test)]
+mod press_tests;
+#[cfg(test)]
 mod stage_tests;
 
 const FLAGS: u64 = 7;
@@ -87,6 +89,26 @@ pub struct Point {
     pub position: Position,
 }
 
+/// The press of a punch in on the fly (ADR 0073 definition 1.6, rule 3.13): the host time at which
+/// the interface admitted Record while playing (or a mapped controller's arrival time), and the
+/// degraded fallback taken then. It travels with its ticket from Main's preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    /// Host time H of the press, in nanoseconds.
+    pub host_ns: u64,
+    /// The input's newest committed frame when the press was admitted, with its history's
+    /// generation (`InputHistory::committed`'s end less one): where the press falls back to when
+    /// the latch falls back to its duplex ordinal (rule 3.13). None when nothing was committed.
+    pub fallback: Option<PressFallback>,
+}
+
+/// See [`Press::fallback`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressFallback {
+    pub generation: u64,
+    pub frame: u64,
+}
+
 /// The stage of one ticket's record start (ADR 0062 section 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -125,6 +147,12 @@ struct Shared {
     fallback_frame: AtomicU64,
     /// The take is placed by the degraded policy rather than a validated clock map.
     approximate: AtomicBool,
+    /// The ticket's press (ADR 0073 rule 3.13): its host time (`NO_FRAME`: none) and its degraded
+    /// fallback (`NO_FRAME`: none). Written by Main before the ticket's Pending state is published,
+    /// read after it and validated by reading the state again.
+    press_ns: AtomicU64,
+    press_generation: AtomicU64,
+    press_frame: AtomicU64,
 }
 
 const NO_FRAME: u64 = u64::MAX;
@@ -183,6 +211,9 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         input_block: AtomicU64::new(0),
         fallback_frame: AtomicU64::new(NO_FRAME),
         approximate: AtomicBool::new(false),
+        press_ns: AtomicU64::new(NO_FRAME),
+        press_generation: AtomicU64::new(0),
+        press_frame: AtomicU64::new(NO_FRAME),
     });
     (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
 }
@@ -190,8 +221,22 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
 impl Control {
     /// Supersede the previous ticket. Returns None instead of reusing an identity.
     pub fn prepare(&mut self) -> Option<Reader> {
+        self.prepare_with(None)
+    }
+
+    /// [`Control::prepare`] for a punch in on the fly: the ticket carries its press (ADR 0073 rule
+    /// 3.13).
+    pub fn prepare_pressed(&mut self, press: Press) -> Option<Reader> {
+        self.prepare_with(Some(press))
+    }
+
+    fn prepare_with(&mut self, press: Option<Press>) -> Option<Reader> {
         let next = self.next.checked_add(FLAGS + 1)?;
         self.next = next;
+        let fallback = press.and_then(|p| p.fallback);
+        self.shared.press_ns.store(press.map_or(NO_FRAME, |p| p.host_ns), Ordering::Relaxed);
+        self.shared.press_generation.store(fallback.map_or(0, |f| f.generation), Ordering::Relaxed);
+        self.shared.press_frame.store(fallback.map_or(NO_FRAME, |f| f.frame), Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
@@ -300,6 +345,17 @@ impl Publisher {
         self.publish(current, ticket, STARTED)
     }
 
+    /// The press of the ticket Main prepared, while its start is not yet latched (Pending,
+    /// CountingIn or Waiting), with that ticket; None without one. Three atomic loads, no
+    /// allocation: the audio thread reads it once per callback.
+    pub fn pending_press(&self) -> Option<(Ticket, u64)> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        rank(before & FLAGS)?;
+        let host_ns = self.shared.press_ns.load(Ordering::Relaxed);
+        (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) == before)
+            .then_some((Ticket { engine: self.shared.engine, sequence: before & !FLAGS }, host_ns))
+    }
+
     /// Does this pass record audio input (so the take needs the input aligned to the output)?
     pub fn audio_pass(&self) -> bool {
         self.shared.audio.load(Ordering::Relaxed)
@@ -355,6 +411,18 @@ fn cancel_with(shared: &Shared, ticket: Ticket, mut between: impl FnMut(usize)) 
 impl Reader {
     pub fn ticket(&self) -> Ticket {
         self.ticket
+    }
+    /// This ticket's press, when it was prepared with one; None once a later ticket superseded it.
+    pub fn press(&self) -> Option<Press> {
+        if self.shared.state.load(Ordering::Acquire) & !FLAGS != self.ticket.sequence {
+            return None;
+        }
+        let host_ns = self.shared.press_ns.load(Ordering::Relaxed);
+        let generation = self.shared.press_generation.load(Ordering::Relaxed);
+        let frame = self.shared.press_frame.load(Ordering::Relaxed);
+        let fallback = (frame != NO_FRAME).then_some(PressFallback { generation, frame });
+        (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence)
+            .then_some(Press { host_ns, fallback })
     }
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
