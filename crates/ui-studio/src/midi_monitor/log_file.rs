@@ -455,7 +455,12 @@ impl Writer {
 /// starts, stops or closes waiting on it. (On Linux and macOS the read is of a file; on Windows
 /// it asks `cmd /C ver`, which is why it must not be on the writer's or the UI's path.)
 #[derive(Clone, Debug, Default)]
-pub struct OsName(Arc<std::sync::OnceLock<String>>, Arc<Mutex<Option<std::thread::JoinHandle<()>>>>);
+pub struct OsName {
+    cell: Arc<std::sync::OnceLock<String>>,
+    /// Tests join the read to know it has answered.
+    #[cfg(test)]
+    join: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+}
 
 impl OsName {
     /// Starts reading with `probe` on its own thread.
@@ -472,13 +477,19 @@ impl OsName {
                 None
             }
         };
-        OsName(cell, Arc::new(Mutex::new(handle)))
+        #[cfg(not(test))]
+        drop(handle);
+        OsName {
+            cell,
+            #[cfg(test)]
+            join: Arc::new(Mutex::new(handle)),
+        }
     }
 
     /// Tests: returns once the read has answered.
     #[cfg(test)]
     pub fn wait(&self) {
-        let handle = self.1.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let handle = self.join.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }
@@ -486,12 +497,12 @@ impl OsName {
 
     /// The name, or what is known until the read answers.
     pub fn get(&self) -> String {
-        self.0.get().cloned().unwrap_or_else(|| format!("{} (version still being read)", std::env::consts::OS))
+        self.cell.get().cloned().unwrap_or_else(|| format!("{} (version still being read)", std::env::consts::OS))
     }
 
     /// Whether the read has answered.
     pub fn is_ready(&self) -> bool {
-        self.0.get().is_some()
+        self.cell.get().is_some()
     }
 }
 
