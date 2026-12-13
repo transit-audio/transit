@@ -1,7 +1,10 @@
 //! The pass's boundary in the MIDI take builder (#808): every event the capture admitted belongs to
-//! the take, the last sample of the pass included, in unlooped and looped passes alike.
+//! the take, the last sample of the pass included, in unlooped and looped passes alike; and an
+//! unlooped take PLAYS its last event: its free right edge runs through the event's next tick
+//! (ruling N-1 (a)), while the pass's end, which decides what is the pass's, stays one past it.
 #![allow(clippy::unwrap_used)]
 
+use super::playback_tests::{ccs, played, spans};
 use super::*;
 use transit_time::TICKS_PER_QUARTER;
 
@@ -45,9 +48,11 @@ fn a_note_on_at_the_last_sample_of_a_pass_gets_a_clip_and_a_positive_length() {
     for stop in [STOP, LAST] {
         let built = build(&tempo, sr, &[on(LAST, 60)], &cut(0, stop));
         assert_eq!(built.len(), 1, "stop {stop}");
-        assert_eq!(built[0].range, Range::new(0, LAST + 1), "the clip holds its last sample, stop {stop}");
+        assert_eq!(built[0].range, Range::new(0, 48_025), "the clip runs through the last attack's next tick, stop {stop}");
         // Held at the end of the pass, it ends there: one sample, a tick at least.
         assert_eq!(content(&built[0]).0, vec![(60, 2 * TICKS_PER_QUARTER, 1)], "stop {stop}");
+        // And it plays: on at its tick, off one tick later, exactly once each.
+        assert_eq!(spans(&played(&tempo, &built), 60), vec![(LAST, 48_025)], "stop {stop}");
     }
 }
 
@@ -56,20 +61,27 @@ fn a_note_on_and_its_release_both_at_the_last_sample_make_one_note() {
     let (tempo, sr) = tempo();
     let built = build(&tempo, sr, &[on(1_000, 50), off(2_000, 50), on(LAST, 60), off(LAST, 60)], &cut(0, STOP));
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, LAST + 1));
+    assert_eq!(built[0].range, Range::new(0, 48_025));
     assert_eq!(content(&built[0]).0, vec![(50, 40, 40), (60, 2 * TICKS_PER_QUARTER, 1)]);
     assert_eq!(built[0].sequence.notes[1].release_velocity, 64);
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 50), spans(&got, 60)), (vec![(1_000, 2_000)], vec![(LAST, 48_025)]), "{got:?}");
 }
 
 #[test]
 fn a_controller_or_pitch_bend_at_the_last_sample_is_kept() {
     let (tempo, sr) = tempo();
-    for msg in [Msg::Cc { cc: 1, value: 64 }, Msg::PitchBend { value: 8192 + 100 }, Msg::ChannelPressure { value: 9 }] {
+    for (msg, status) in
+        [(Msg::Cc { cc: 1, value: 64 }, 0xB0), (Msg::PitchBend { value: 8192 + 100 }, 0xE0), (Msg::ChannelPressure { value: 9 }, 0xD0)]
+    {
         let built = build(&tempo, sr, &[ev(LAST, msg)], &cut(0, STOP));
         assert_eq!(built.len(), 1, "{msg:?}");
-        assert_eq!(built[0].range, Range::new(0, LAST + 1), "{msg:?}");
+        assert_eq!(built[0].range, Range::new(0, 48_025), "{msg:?}");
         assert_eq!(built[0].sequence.ctrls.len(), 1, "{msg:?}");
         assert_eq!(built[0].sequence.ctrls[0].tick, 2 * TICKS_PER_QUARTER, "{msg:?}");
+        let got = played(&tempo, &built);
+        let sent: Vec<Samples> = got.iter().filter(|(_, m)| m[0] & 0xF0 == status).map(|g| g.0).collect();
+        assert_eq!(sent, vec![LAST], "{msg:?}: {got:?}");
     }
 }
 
@@ -85,11 +97,14 @@ fn the_last_sample_on_a_tempo_map_tick_boundary_is_kept_at_its_tick() {
     let events = [on(0, 48), off(100, 48), on(last, 60), cc(last, 7)];
     let built = build(&tempo, sr, &events, &cut(0, last - 64));
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, last + 1));
+    let next = tempo.tick_to_samples(tick + 1, sr);
+    assert_eq!(built[0].range, Range::new(0, next), "through the sample of the next tick");
     let (notes, ctrls) = content(&built[0]);
     assert_eq!(notes.iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(), vec![(48, 0), (60, tick)]);
     assert!(notes[1].2 >= 1, "{notes:?}");
     assert_eq!(ctrls, vec![(tick, 7)]);
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 60), ccs(&got, 7)), (vec![(last, next)], vec![last]), "{got:?}");
 }
 
 /// A record start in the pre-count zone (the latch at -24,000, a one-beat count-in with a pickup):
@@ -101,12 +116,14 @@ fn the_last_sample_of_a_pass_started_in_the_pre_count_zone_is_kept() {
     let events = [on(-12_000, 59), off(-6_000, 59), on(30_000, 60), cc(30_000, 5)];
     let built = build(&tempo, sr, &events, &c);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(-48_000, -24_000 + 30_001));
+    assert_eq!(built[0].range, Range::new(-48_000, 6_025), "the start unchanged, the end through the next tick");
     let base = tempo.samples_to_ticks(-48_000, sr);
     let at = tempo.samples_to_ticks(-24_000 + 30_000, sr) - base;
     let (notes, ctrls) = content(&built[0]);
     assert_eq!(notes, vec![(59, tempo.samples_to_ticks(-36_000, sr) - base, 240), (60, at, 1)]);
     assert_eq!(ctrls, vec![(at, 5)]);
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 59), spans(&got, 60), ccs(&got, 5)), (vec![(-36_000, -30_000)], vec![(6_000, 6_025)], vec![6_000]), "{got:?}");
 }
 
 /// Loop recording in two-beat laps from 96,000 and the same loop as transport wraps: an event on a
@@ -140,8 +157,12 @@ fn an_event_one_sample_past_the_pass_end_is_not_placed() {
     let events = [on(LAST, 60), cc(LAST, 1), on(LAST + 1, 62), cc(LAST + 1, 2)];
     let (built, _) = build_laps(&tempo, sr, &events, &cut(0, STOP), None, LAST + 1);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, LAST + 1));
+    // The clip runs through the next tick to play the last event; the pass's end, LAST + 1, still
+    // leaves out what is on it.
+    assert_eq!(built[0].range, Range::new(0, 48_025));
     assert_eq!(content(&built[0]), (vec![(60, 2 * TICKS_PER_QUARTER, 1)], vec![(2 * TICKS_PER_QUARTER, 1)]));
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 60), spans(&got, 62), ccs(&got, 1), ccs(&got, 2)), (vec![(LAST, 48_025)], vec![], vec![LAST], vec![]));
 }
 
 #[test]
@@ -155,7 +176,12 @@ fn one_sample_past_the_pass_end_on_a_tempo_map_tick_boundary_is_not_placed() {
     let events = [on(last, 60), cc(last, 7), on(last + 1, 62), cc(last + 1, 8), cc(past, 9)];
     let (built, _) = build_laps(&tempo, sr, &events, &cut(0, last - 64), None, last + 1);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, last + 1));
+    assert_eq!(built[0].range, Range::new(0, past), "through the next tick's sample; the pass's end still leaves out what is on it");
+    let got = played(&tempo, &built);
+    assert_eq!(
+        (spans(&got, 60), spans(&got, 62), ccs(&got, 7), ccs(&got, 8), ccs(&got, 9)),
+        (vec![(last, past)], vec![], vec![last], vec![], vec![])
+    );
     let (notes, ctrls) = content(&built[0]);
     assert_eq!(notes.iter().map(|n| (n.0, n.1)).collect::<Vec<_>>(), vec![(60, tick)]);
     assert_eq!(ctrls, vec![(tick, 7)]);
@@ -168,7 +194,9 @@ fn one_sample_past_the_end_of_a_pass_started_in_the_pre_count_zone_is_not_placed
     let events = [on(-12_000, 59), off(-6_000, 59), on(30_000, 60), cc(30_000, 5), on(30_001, 61), cc(30_001, 6)];
     let (built, _) = build_laps(&tempo, sr, &events, &c, None, 30_001);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(-48_000, -24_000 + 30_001));
+    assert_eq!(built[0].range, Range::new(-48_000, 6_025));
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 60), spans(&got, 61), ccs(&got, 5), ccs(&got, 6)), (vec![(6_000, 6_025)], vec![], vec![6_000], vec![]));
     let (notes, ctrls) = content(&built[0]);
     assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), vec![59, 60]);
     assert_eq!(ctrls.iter().map(|c| c.1).collect::<Vec<_>>(), vec![5]);
@@ -199,7 +227,8 @@ fn one_sample_past_the_end_of_a_looped_pass_is_not_placed() {
 /// position the host finalized from (Stop at 5,120 here). The host's pass end is the furthest of
 /// Stop and the last captured event plus one (ADR 0026 amendment, item 3): 5,761. A captured event
 /// is the pass's (the revoked note 62 of case (a) never reaches the capture), so 64 is placed, held
-/// to the clip's end: one sample, one tick.
+/// to where the recording ended: one sample, one tick; and the clip runs through its next tick,
+/// 5,775, so it plays (ruling N-1 (a)).
 const INGRESS: [(Samples, u8, bool); 3] = [(640, 60, true), (3_200, 60, false), (5_760, 64, true)];
 const INGRESS_STOP: Samples = 5_120;
 
@@ -215,8 +244,10 @@ fn a_note_captured_after_the_stop_position_and_before_the_stop_applied_is_placed
     let (tempo, sr) = tempo();
     let (built, _) = build_laps(&tempo, sr, &ingress(&[]), &cut(0, INGRESS_STOP), None, 5_761);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, 5_761), "the clip ends at the pass's end");
+    assert_eq!(built[0].range, Range::new(0, 5_775), "the clip runs through the last attack's next tick");
     assert_eq!(content(&built[0]).0, vec![(60, 26, 102), (64, 230, 1)]);
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 60), spans(&got, 64)), (vec![(650, 3_200)], vec![(5_750, 5_775)]), "{got:?}");
 }
 
 /// Stop does not cut what was captured after the Stop position: an attack after it and before the
@@ -226,8 +257,11 @@ fn an_attack_after_the_stop_position_and_before_the_last_event_is_placed() {
     let (tempo, sr) = tempo();
     let (built, _) = build_laps(&tempo, sr, &ingress(&[on(5_700, 63)]), &cut(0, INGRESS_STOP), None, 5_761);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, 5_761));
+    assert_eq!(built[0].range, Range::new(0, 5_775));
     assert_eq!(content(&built[0]).0, vec![(60, 26, 102), (63, 228, 2), (64, 230, 1)]);
+    // 63 is held to where the recording ended (5,761, tick 230), not to the extent.
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 63), spans(&got, 64)), (vec![(5_700, 5_750)], vec![(5_750, 5_775)]), "{got:?}");
 }
 
 /// The boundary at a Stop that left the position behind the capture: with the pass's end at
@@ -240,16 +274,22 @@ fn at_a_stop_behind_the_capture_the_last_sample_is_kept_and_the_end_and_past_it_
     let extra = [cc(5_759, 1), cc(5_760, 2), cc(5_761, 3), cc(5_762, 4), on(5_761, 70), on(5_762, 71)];
     let (built, _) = build_laps(&tempo, sr, &ingress(&extra), &cut(0, INGRESS_STOP), None, 5_761);
     assert_eq!(built.len(), 1);
-    assert_eq!(built[0].range, Range::new(0, 5_761));
+    // The clip covers 5,761 and 5,762 to play the last tick; they are still not the pass's.
+    assert_eq!(built[0].range, Range::new(0, 5_775));
     let (notes, ctrls) = content(&built[0]);
     assert_eq!(notes, vec![(60, 26, 102), (64, 230, 1)]);
     assert_eq!(ctrls, vec![(230, 1), (230, 2)]);
+    let got = played(&tempo, &built);
+    assert_eq!(
+        (spans(&got, 70), spans(&got, 71), ccs(&got, 1), ccs(&got, 2), ccs(&got, 3), ccs(&got, 4)),
+        (vec![], vec![], vec![5_750], vec![5_750], vec![], vec![])
+    );
 }
 
 /// The reference model: an event belongs to the pass exactly when its offset is before the pass's
 /// end. Each controller, each note played and released on one sample and each note still held is
 /// placed exactly once, in the lap (laps of 48,000 when looped) and at the tick its offset gives;
-/// nothing from the end on is placed.
+/// nothing from the end on is placed. Unlooped, each also plays, once, on its tick.
 mod reference {
     use super::*;
     use proptest::prelude::*;
@@ -326,6 +366,21 @@ mod reference {
                             prop_assert_eq!(found.len(), 1, "note {} at {}", i, offset);
                         }
                     }
+                }
+            }
+            // An unlooped take PLAYS every event that is the pass's (ruling N-1 (a)): each attack and
+            // controller is sent on its tick's sample, nothing from the end on is sent.
+            if !looped {
+                let got = played(&tempo, &built);
+                for (i, &(offset, k)) in offsets.iter().enumerate() {
+                    let id = u8::try_from(i).unwrap();
+                    let at = tempo.tick_to_samples(tempo.samples_to_ticks(start + offset, sr), sr);
+                    let sent: Vec<Samples> = match k {
+                        Kind::Controller => ccs(&got, id),
+                        Kind::Hit | Kind::Held => spans(&got, id).iter().map(|s| s.0).collect(),
+                    };
+                    let want = if offset < end { vec![at] } else { Vec::new() };
+                    prop_assert_eq!(sent, want, "{:?} {} at {} (end {}): played {:?}", k, i, offset, end, got);
                 }
             }
         }

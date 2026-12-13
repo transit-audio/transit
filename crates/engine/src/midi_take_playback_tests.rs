@@ -59,7 +59,7 @@ fn played_in(s: &Session, t: TrackId, from: Samples, to: Samples) -> Vec<(Sample
 }
 
 /// What the built takes play, over their whole extent and a bar after.
-fn played(tempo: &TempoMap, built: &[Built]) -> Vec<(Samples, Vec<u8>)> {
+pub(super) fn played(tempo: &TempoMap, built: &[Built]) -> Vec<(Samples, Vec<u8>)> {
     let mut s = Session::default();
     let cs = clips(&mut s, built);
     let (s, t) = session(tempo, cs);
@@ -69,7 +69,7 @@ fn played(tempo: &TempoMap, built: &[Built]) -> Vec<(Samples, Vec<u8>)> {
 }
 
 /// The samples `pitch` sounds on and off at (each must occur exactly once).
-fn spans(got: &[(Samples, Vec<u8>)], pitch: u8) -> Vec<(Samples, Samples)> {
+pub(super) fn spans(got: &[(Samples, Vec<u8>)], pitch: u8) -> Vec<(Samples, Samples)> {
     let ons: Vec<Samples> = got.iter().filter(|(_, m)| m[0] & 0xF0 == 0x90 && m[1] == pitch && m[2] > 0).map(|g| g.0).collect();
     let offs: Vec<Samples> =
         got.iter().filter(|(_, m)| (m[0] & 0xF0 == 0x80 || (m[0] & 0xF0 == 0x90 && m[2] == 0)) && m[1] == pitch).map(|g| g.0).collect();
@@ -77,7 +77,7 @@ fn spans(got: &[(Samples, Vec<u8>)], pitch: u8) -> Vec<(Samples, Samples)> {
 }
 
 /// The samples modulation `value` is sent at.
-fn ccs(got: &[(Samples, Vec<u8>)], value: u8) -> Vec<Samples> {
+pub(super) fn ccs(got: &[(Samples, Vec<u8>)], value: u8) -> Vec<Samples> {
     got.iter().filter(|(_, m)| m[0] & 0xF0 == 0xB0 && m[1] == 1 && m[2] == value).map(|g| g.0).collect()
 }
 
