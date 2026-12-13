@@ -532,9 +532,10 @@ pub const TRACK_GONE: &str = "a MIDI track it was recorded on was deleted";
 /// can sound them: a fixed edge (punch-out, loop end, following clip) leaves no playable tick inside
 /// the recording interval (ADR 0026 amendment 2026-12-13). They stay in the clip, never moved out.
 pub(crate) fn unplayable_note(n: usize) -> String {
-    let (what, them) = if n == 1 { ("1 recorded MIDI event".to_string(), "it") } else { (format!("{n} recorded MIDI events"), "them") };
+    let (what, them, they) =
+        if n == 1 { ("1 recorded MIDI event".to_string(), "it", "It is") } else { (format!("{n} recorded MIDI events"), "them", "They are") };
     format!(
-        "{what} at a punch, loop or clip edge cannot play: no tick inside the clip fits {them}. Kept in the clip; extend the clip to hear {them}."
+        "{what} at a punch, loop or clip edge cannot play: no tick inside the clip fits {them}. {they} kept in the clip; extend the clip to hear {them}."
     )
 }
 
