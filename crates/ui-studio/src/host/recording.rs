@@ -1064,7 +1064,15 @@ pub(crate) struct LapMark {
 /// [`rec_event`] cannot keep.
 fn journal_record(e: &transit_playback::midi_capture::CapturedEvent) -> Option<transit_engine::midi_journal::Record> {
     let kept = rec_event(0, e)?;
-    Some(transit_engine::midi_journal::Record { frame: e.frame, track: e.track, channel: e.channel, approximate: e.approximate, msg: kept.msg })
+    Some(transit_engine::midi_journal::Record {
+        frame: e.frame,
+        track: e.track,
+        channel: e.channel,
+        approximate: e.approximate,
+        msg: kept.msg,
+        lead: e.lead,
+        unmapped: e.unmapped,
+    })
 }
 
 /// The pass's live controller snapshot (ADR 0069 section 4.3, S1) as the engine takes it: the
@@ -1080,6 +1088,8 @@ fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::midi_take::
                 channel: h.channel,
                 message: h.message,
                 approximate: false,
+                lead: 0,
+                unmapped: false,
             };
             let kept = rec_event(0, &as_captured)?;
             Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: kept.msg, order: h.order })

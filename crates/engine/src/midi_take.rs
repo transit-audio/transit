@@ -1014,8 +1014,24 @@ mod tests {
             let path = transit_test_support::TestDir::file("midi-wrap", "midijournal");
             let mut writer = Writer::new(path.to_path_buf());
             let records = [
-                Record { frame: 46_000, track: t, channel: 2, approximate: false, msg: Msg::NoteOn { pitch: 67, velocity: 103 } },
-                Record { frame: 118_000, track: t, channel: 2, approximate: false, msg: Msg::NoteOff { pitch: 67, velocity: 75 } },
+                Record {
+                    frame: 46_000,
+                    track: t,
+                    channel: 2,
+                    approximate: false,
+                    msg: Msg::NoteOn { pitch: 67, velocity: 103 },
+                    lead: 0,
+                    unmapped: false,
+                },
+                Record {
+                    frame: 118_000,
+                    track: t,
+                    channel: 2,
+                    approximate: false,
+                    msg: Msg::NoteOff { pitch: 67, velocity: 75 },
+                    lead: 0,
+                    unmapped: false,
+                },
             ];
             writer.append(&header, &records, records.len()).unwrap();
             writer.flush().unwrap();
@@ -1397,7 +1413,15 @@ mod tests {
         let mut writer = Writer::new(path.to_path_buf());
         let records: Vec<Record> = count_in_at_the_session_start(t)
             .iter()
-            .map(|r| Record { frame: u64::try_from(100_000 + r.offset).unwrap(), track: t, channel: 0, approximate: false, msg: r.msg })
+            .map(|r| Record {
+                frame: u64::try_from(100_000 + r.offset).unwrap(),
+                track: t,
+                channel: 0,
+                approximate: false,
+                msg: r.msg,
+                lead: 0,
+                unmapped: false,
+            })
             .collect();
         writer.append(&header, &records, records.len()).unwrap();
         writer.flush().unwrap();

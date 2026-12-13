@@ -322,7 +322,15 @@ fn journal_with_a_note(path: &Path, track: transit_model::TrackId) {
     };
     let latch = Latch { output_frame: 0, position: 0, device_rate: 48_000, session_rate: 48_000 };
     let mut w = Writer::new(path.to_path_buf());
-    let on = Record { frame: 100, track, channel: 0, approximate: false, msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 } };
+    let on = Record {
+        frame: 100,
+        track,
+        channel: 0,
+        approximate: false,
+        msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 },
+        lead: 0,
+        unmapped: false,
+    };
     let off = Record { frame: 4_900, msg: crate::midi_take::Msg::NoteOff { pitch: 60, velocity: 0 }, ..on };
     w.append(&Header::new(latch, &plan, None, vec![track]), &[on, off], 2).unwrap();
     w.flush().unwrap();

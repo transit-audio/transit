@@ -764,6 +764,8 @@ impl Audio {
                     channel: packet.source.channel,
                     message: packet.message,
                     approximate: result == ActionResult::MidiBufferedApproximate,
+                    lead: packet.lookahead,
+                    unmapped: mapped.is_none(),
                 });
             }
             #[cfg(feature = "test-hooks")]

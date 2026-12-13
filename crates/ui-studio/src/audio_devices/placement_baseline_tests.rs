@@ -334,7 +334,15 @@ impl Rig {
             (3_013, on(64)),
         ];
         for (offset, message) in events {
-            let ev = transit_playback::midi_capture::CapturedEvent { frame: latch + offset, track: keys, channel: 0, message, approximate: false };
+            let ev = transit_playback::midi_capture::CapturedEvent {
+                frame: latch + offset,
+                track: keys,
+                channel: 0,
+                message,
+                approximate: false,
+                lead: 0,
+                unmapped: false,
+            };
             self.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
         }
         self.trace.push(format!("block {}: notes played", self.block));
@@ -498,7 +506,15 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
                 (now + 13, Message::NoteOn { key: 59, velocity: 90, id: NoteId::NONE }),
                 (now + 1_513, Message::NoteOff { key: 59, velocity: 0, id: NoteId::NONE }),
             ] {
-                let ev = transit_playback::midi_capture::CapturedEvent { frame: at, track: keys, channel: 0, message, approximate: false };
+                let ev = transit_playback::midi_capture::CapturedEvent {
+                    frame: at,
+                    track: keys,
+                    channel: 0,
+                    message,
+                    approximate: false,
+                    lead: 0,
+                    unmapped: false,
+                };
                 r.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
             }
         }

@@ -1143,7 +1143,15 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         punch_in: false,
     });
     crate::host::testing::set_guard_recording(&mut t.app, true);
-    let note = |frame, message| transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false };
+    let note = |frame, message| transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+    };
     let events = vec![
         note(1_000, transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE }),
         note(9_000, transit_mix::Message::NoteOff { key: 60, velocity: 0, id: transit_mix::NoteId::NONE }),

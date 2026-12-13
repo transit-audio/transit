@@ -11,18 +11,18 @@ use transit_mix::{EngineEpoch, Message, NoteId, SlotBinding, Source};
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};
 use transit_rt::testing::measure;
 
-struct Rig {
-    control: Control<Command, ActionResult>,
-    registry: sources::Control,
-    lane: action_lane::Control<Packet, ActionResult>,
-    audio: Audio,
-    token: sources::Token,
-    target: SlotBinding,
-    capture: crate::midi_capture::Capture,
+pub(super) struct Rig {
+    pub(super) control: Control<Command, ActionResult>,
+    pub(super) registry: sources::Control,
+    pub(super) lane: action_lane::Control<Packet, ActionResult>,
+    pub(super) audio: Audio,
+    pub(super) token: sources::Token,
+    pub(super) target: SlotBinding,
+    pub(super) capture: crate::midi_capture::Capture,
 }
 
 impl Rig {
-    fn new(device: u32) -> Self {
+    pub(super) fn new(device: u32) -> Self {
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
         session.track_mut(track).unwrap().instrument = Some(Insert::new("macro_oscillator"));
@@ -41,7 +41,7 @@ impl Rig {
         audio.set_midi_capture(sink);
         Self { control, registry, lane, audio, token, target, capture }
     }
-    fn packet(&self, output: u64, sequence: u64, release: bool) -> Packet {
+    pub(super) fn packet(&self, output: u64, sequence: u64, release: bool) -> Packet {
         let audio = &self.audio;
         let host = audio.transport.clock_map.unwrap().frame_to_host(audio.transport.clock_key, output, audio.transport.clock_now.unwrap()).unwrap();
         Packet {
@@ -65,12 +65,12 @@ impl Rig {
             deliver: true,
         }
     }
-    fn send(&mut self, output: u64, sequence: u64, release: bool) -> Packet {
+    pub(super) fn send(&mut self, output: u64, sequence: u64, release: bool) -> Packet {
         let packet = self.packet(output, sequence, release);
         self.lane.send_note(packet, if release { action_lane::NoteKind::Off } else { action_lane::NoteKind::On }).unwrap();
         packet
     }
-    fn render(&mut self, frames: usize) -> Vec<f32> {
+    pub(super) fn render(&mut self, frames: usize) -> Vec<f32> {
         let mut output = vec![0.0; frames * 2];
         let (_, heap) = measure(|| fill(&mut self.audio, &mut output));
         assert!(heap.is_zero(), "{heap:?}");
@@ -268,7 +268,7 @@ fn deferred_capacity_reserves_releases_and_unknown_releases_do_not_revoke_other_
     assert_eq!(rig.audio.plans.engine().event_tap()[0].outcome, transit_mix::EventOutcome::Unmatched);
 }
 
-fn recording(rig: &mut Rig) {
+pub(super) fn recording(rig: &mut Rig) {
     rig.audio.transport.playing = true;
     rig.audio.transport.recording = true;
 }

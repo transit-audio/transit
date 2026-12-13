@@ -246,7 +246,8 @@ fn recovered(name: &str, pass: &Pass, offsets: &[i64]) -> (String, usize) {
         for (i, off) in offsets.iter().enumerate() {
             let frame = u64::try_from(100_000 + off).unwrap();
             let pitch = 60 + u8::try_from(i + 10 * k).unwrap();
-            let on = Record { frame, track: *track, channel: 0, approximate: false, msg: Msg::NoteOn { pitch, velocity: 90 } };
+            let on =
+                Record { frame, track: *track, channel: 0, approximate: false, msg: Msg::NoteOn { pitch, velocity: 90 }, lead: 0, unmapped: false };
             records.push(on);
             records.push(Record { frame: frame + 4_000, msg: Msg::NoteOff { pitch, velocity: 0 }, ..on });
         }

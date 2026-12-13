@@ -41,10 +41,24 @@ fn scene(tag: &str, shift: Option<Samples>) -> Scene {
         use crate::midi_journal::{Header, Latch, Record, Writer};
         let latch = Latch { output_frame: 0, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         let mut w = Writer::new(journal.clone());
-        let on =
-            |frame, pitch| Record { frame, track: midi, channel: 0, approximate: false, msg: crate::midi_take::Msg::NoteOn { pitch, velocity: 90 } };
-        let off =
-            |frame, pitch| Record { frame, track: midi, channel: 0, approximate: false, msg: crate::midi_take::Msg::NoteOff { pitch, velocity: 0 } };
+        let on = |frame, pitch| Record {
+            frame,
+            track: midi,
+            channel: 0,
+            approximate: false,
+            msg: crate::midi_take::Msg::NoteOn { pitch, velocity: 90 },
+            lead: 0,
+            unmapped: false,
+        };
+        let off = |frame, pitch| Record {
+            frame,
+            track: midi,
+            channel: 0,
+            approximate: false,
+            msg: crate::midi_take::Msg::NoteOff { pitch, velocity: 0 },
+            lead: 0,
+            unmapped: false,
+        };
         let mut header = Header::new(latch, &Recording { count_in: Some(0), ..Recording::new(48_000) }, None, vec![midi]);
         if let Some(s) = shift {
             header = header.with_shifts(vec![TrackShift { track: midi, shift: s }]);

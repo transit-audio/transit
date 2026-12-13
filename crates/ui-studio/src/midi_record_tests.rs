@@ -87,7 +87,15 @@ fn app() -> (StudioApp, TrackId) {
 }
 
 fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
-    CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+    CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+    }
 }
 
 fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
@@ -708,6 +716,8 @@ fn controller_only_capture_reaches_the_clip_through_host_stop_and_is_undoable() 
         channel: 3,
         message: Message::Control { cc: 64, value },
         approximate: false,
+        lead: 0,
+        unmapped: false,
     });
     record(&mut app, 2 * BEAT, None, 6 * BEAT, pass(t, Some(2 * BEAT), events.to_vec()));
     let clips = app.engine.session().track(t).unwrap().clips();
