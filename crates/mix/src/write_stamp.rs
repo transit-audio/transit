@@ -242,6 +242,9 @@ impl StampWriter {
         let due = std::mem::replace(&mut self.due, false);
         self.ends.clear();
         let s = at.session;
+        // The map the block was rendered under (ADR 0066 T2): every report carries its identity,
+        // hashed once per block, not per writing track.
+        let map = s.tempo.fingerprint();
         for st in strips {
             let Some(t) = s.tracks.get(usize::from(st.track)).filter(|t| !matches!(t.kind, TrackKind::Master | TrackKind::Vca)) else {
                 continue;
@@ -257,12 +260,12 @@ impl StampWriter {
                 continue;
             }
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
-            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), (st.cont.src.history(), st.cont.offset), due, glide);
+            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), (st.cont.src.history(), st.cont.offset), due, glide, map);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
         // reported (A2).
         for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
-            self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE);
+            self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map);
         }
     }
 
@@ -270,7 +273,8 @@ impl StampWriter {
     /// `glide`. Reports go in sample order: at a jump End then Start; at the first sample the Applied
     /// report of a due step; where the reads cross from lead-in to ordinal 0, Start; where the glide
     /// lands, GlideEnd.
-    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, src: (&crate::read_pos::History, Samples), due: bool, glide: Glide) {
+    #[allow(clippy::too_many_arguments)]
+    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, src: (&crate::read_pos::History, Samples), due: bool, glide: Glide, map: u64) {
         use crate::read_pos::Reads;
         // The stage's reads of the source positions (`src`: a strip's own history and its
         // continuation offset; the mix's render positions for the master and a VCA), as the fader
@@ -287,8 +291,6 @@ impl StampWriter {
         // below it is flagged; the lane's first read at it is reported (P.8: "the lane's first read
         // of played audio (render ordinal 0; with H2, the floor's ordinal)").
         let floor = at.session.write_floor;
-        // The map the block was rendered under (ADR 0066 T2): every report carries its identity.
-        let map = at.session.tempo.fingerprint();
         // The read at the floor, when the block's reads reach it from below. (At the block's first
         // sample only when there were reads below it before: a stage behind latency.)
         let cross = ((k < floor && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && delta > 0))
