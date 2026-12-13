@@ -48,11 +48,32 @@ fn placed(e: &Engine, t: TrackId) -> (Vec<u8>, usize) {
     (notes, ctrls)
 }
 
+/// Where `t` sends a note-on or a controller (status, data 1) in the first two seconds, through the
+/// external-MIDI schedule playback uses (ADR 0052 decision 17's clip edges applied).
+fn sent(e: &Engine, t: TrackId) -> Vec<(Samples, u8, u8)> {
+    let mut s = e.session().clone();
+    s.track_mut(t).unwrap().midi_output = transit_model::MidiOutput::External {
+        port: transit_model::MidiOutPort::default(),
+        channel: transit_model::MidiOutChannel::AsRecorded,
+        offset_ms: 0.0,
+    };
+    let mut got = Vec::new();
+    for pos in (0..96_000).step_by(512) {
+        transit_mix::external_midi_events(&s, s.track(t).unwrap(), pos, 512, false, |m| {
+            let b = m.message();
+            if (b[0] & 0xF0 == 0x90 && b[2] > 0) || b[0] & 0xF0 == 0xB0 {
+                got.push((pos + i64::try_from(m.offset).unwrap(), b[0] & 0xF0, b[1]));
+            }
+        });
+    }
+    got
+}
+
 // Audit 2026-12-12 A2-F4. A non-looping MIDI pass whose only event is stamped at offset 48,000
 // (a live event 128 frames ahead of the consumed clock), finalized with the consumed endpoint
 // 47,936 and the pass end the host computes from the event (48,001). The captured attack, or a
-// controller in its place, is the user's and must be placed; the same with the consumed endpoint
-// exactly 48,000.
+// controller in its place, is the user's and must be placed, and must play (ruling N-1: the clip runs
+// through its next tick, 48,025); the same with the consumed endpoint exactly 48,000.
 #[test]
 fn a_last_event_stamped_at_the_pass_end_is_placed() {
     let mut lost = Vec::new();
@@ -64,15 +85,16 @@ fn a_last_event_stamped_at_the_pass_end_is_placed() {
             let (notes, ctrls) = placed(&e, t);
             eprintln!("A2-F4 observed: stop {stop}, {what}: clips {}, notes {notes:?}, controllers {ctrls}", ids.len());
             let kept = match msg {
-                Msg::NoteOn { .. } => notes == vec![60],
-                _ => ctrls == 1,
+                Msg::NoteOn { .. } => notes == vec![60] && sent(&e, t) == vec![(48_000, 0x90, 60)],
+                _ => ctrls == 1 && sent(&e, t) == vec![(48_000, 0xB0, 1)],
             };
-            if ids.len() != 1 || !kept {
+            let end = e.session().track(t).unwrap().clips().iter().map(transit_model::Clip::end).max();
+            if ids.len() != 1 || !kept || end != Some(48_025) {
                 lost.push(format!("stop {stop}, {what}"));
             }
         }
     }
-    assert!(lost.is_empty(), "the event at the pass end was not placed: {lost:?}");
+    assert!(lost.is_empty(), "the event at the pass end was not placed, or does not play: {lost:?}");
 }
 
 /// The control for the A2-F4 reproduction: the same lone note-on or controller one sample before
