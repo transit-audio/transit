@@ -468,29 +468,43 @@ fn a_click_in_flight_is_silenced_when_the_trim_goes_to_zero() {
     }
 }
 
-/// The click line's overflow path: a compensation beyond the line's capacity (a plug-in reporting
-/// 12,000 after the plan was sized for 0: the minimum line of 8,192) clamps the click early, says so
-/// in the plan status (`capacity_exceeded`, `required_latency` at least the delay), and the next
-/// plan, compiled after the compiler observed that status, sizes the line for it: the click then
-/// lands at `B + 12,000` and nothing is exceeded. Control: a compiler that ignores the click's need
-/// (no `click_hint`) leaves the next plan's click early.
+/// The click line's overflow path, for the one shortfall only the click line can have: a master
+/// insert's latency (`M` in the device latency the click is delayed by) growing at runtime from 0
+/// to 12,000. No strip line needs more (the master insert delays Main itself), but the click line,
+/// sized at compile for the minimum (8,192), cannot hold 12,000: the click is clamped early and the
+/// plan status says so (`capacity_exceeded`, `required_latency` at least 12,000). The next plan
+/// sizes the line for it: the click then lands at `B + 12,000` and nothing is exceeded. Measured:
+/// the next plan takes the need from the latency the running plan observed on the master strip
+/// (carried into the Update compile), so removing the compiler's `observe` or its click hint does
+/// not bite here; the click hint is a backstop. Controls that bite: the click's shortfall not
+/// reported (the first assertion fails); the click line not sized from its need (the next plan's
+/// click is early).
 #[test]
 fn a_delay_beyond_the_click_line_is_clamped_reported_and_sized_by_the_next_plan() {
     let block = 512;
-    let (s, latent) = impulse_session(3, true);
-    let shared = Arc::new(AtomicUsize::new(0));
-    let mut r = rig(&s, latent, &shared, block, true);
-    shared.store(12_000, Ordering::Relaxed);
+    let (mut s, latent) = impulse_session(3, true);
+    let existing = s.master().map(|t| t.id);
+    let master = existing.unwrap_or_else(|| s.add_track(TrackKind::Master, ChannelFormat::Stereo, None));
+    s.track_mut(master).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.delay"));
+    let none = Arc::new(AtomicUsize::new(0));
+    let m = Arc::new(AtomicUsize::new(0));
+    let mut r = PlanRig::new(block).fake(latent, 0, Delay::new(Arc::clone(&none))).fake(master, 0, Delay::new(Arc::clone(&m)));
+    r.publish(&s);
+    r.eng.metronome = true;
+    m.store(12_000, Ordering::Relaxed);
     let len = 2 * BEAT + 12_000 + 2_000;
-    let first = play(&mut r, 0, len, block);
+    let _ = play(&mut r, 0, len, block);
     let status = r.eng.status();
-    assert!(status.capacity_exceeded > 0, "the overflow is reported: {status:?}");
+    assert!(status.capacity_exceeded > 0, "the click's overflow is reported: {status:?}");
     assert!(status.required_latency as usize >= 12_000, "with the delay it needs: {status:?}");
     r.comp.observe(&status);
-    r.fakes.push((latent, 0, Box::new(Delay::new(Arc::clone(&shared)))));
+    m.store(0, Ordering::Relaxed);
+    r.fakes.push((latent, 0, Box::new(Delay::new(Arc::clone(&none)))));
+    r.fakes.push((master, 0, Box::new(Delay::new(Arc::clone(&m)))));
     let mut s2 = s.clone();
     s2.edit.click = true;
     r.publish(&s2);
+    m.store(12_000, Ordering::Relaxed);
     r.eng.reset();
     let second = play(&mut r, 0, len, block);
     let exceeded = r.eng.status().capacity_exceeded;
@@ -501,5 +515,4 @@ fn a_delay_beyond_the_click_line_is_clamped_reported_and_sized_by_the_next_plan(
     let diff: Vec<f32> = second[1].iter().zip(&reference[1]).map(|(a, b)| a - b).collect();
     assert_eq!(onsets(&diff), [12_000, BEAT + 12_000, 2 * BEAT + 12_000], "the next plan's line holds the delay");
     assert_eq!(exceeded, 0, "and nothing is exceeded any more");
-    drop(first);
 }
