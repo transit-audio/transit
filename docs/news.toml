@@ -427,3 +427,14 @@ bullets = [
   "Punching in and out (#745): a MIDI take merged into a clip ends with its sustain pedal released where the clip's own pedal resumes; over several clips or a looped clip the take is a clip of its own; pedal and wheel state at the punch edges follows the take, and controller state survives an audio device reopen.",
   "Low Latency (#073): switching to Low Latency is refused while a recording is running.",
 ]
+
+[[entries]]
+id = "landing-95fdb46a"
+kind = "landing"
+date = 2026-12-13T21:10:09Z
+url = "https://github.com/transit-audio/transit/compare/76de647ea4535d0767d4a21bc348bc05e4c5ffaa...95fdb46a67ac44a7da0a510f4e645a7d28f361fd"
+bullets = [
+  "Clock fit after a pause (#591, contributed by @jay23606 in #794): after a forward gap in the audio device's clock (a relink, a suspend, a recovered overrun), the clock fit restarts from the newest points as soon as four of them agree with the nominal rate, instead of rejecting every fit until the old points age out (up to 64 callbacks, 2.7 s at 2048 frames).",
+  "Audio takes before the session start (#442, ADR 0052 slices 8 and 11): an audio take recorded from the count-in is placed where it was recorded, in the pre-count zone before bar 1, every lap of it, instead of cut at bar 1; an audio clip's start trim reaches back to the start of its file, into the zone; moves, pastes and copies of audio stop at the session start, as MIDI's do. Older builds warn when they open such a session.",
+  "MIDI input without an instrument (#760): a MIDI or instrument track that is armed or input-monitored keeps its MIDI input open and records even when it has no instrument (loading, replaced, failed or none); ports still open when a track that selects them is armed or monitored and close at the last disarm.",
+]
