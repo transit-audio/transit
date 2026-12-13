@@ -655,8 +655,9 @@ fn step_entry_enter_and_space_wait_behind_a_dialog() {
     assert_eq!(t.notes()[0].length, 2 * SIXTEENTH, "Enter ties with no dialog up");
 }
 
-/// #770 round 3: a dialog coming up while step entry's Enter is held cancels the hold: no rest is
-/// written behind it, then or later.
+/// #770 round 3, #817: a dialog coming up while step entry's Enter is held cancels the hold: no
+/// rest is written behind it, then or later. The step clock is pinned past the hold threshold
+/// before the frames, so the frame's own step poll finds repeats due the moment the dialog is up.
 #[test]
 fn a_dialog_cancels_a_held_step_control() {
     let held_rests = |about: bool| {
@@ -665,11 +666,12 @@ fn a_dialog_cancels_a_held_step_control() {
         t.app.ui.keys.step_hold.enabled = true;
         t.app.keys.active = true;
         let cursor = t.app.keys.step.cursor;
-        t.app.step_keyboard_control_at(true, 0);
+        t.app.keys.step.test_now_ms = Some(0);
+        t.app.step_keyboard_control(true);
         t.app.about.open = about;
+        // 700 ms held against the 500 ms default threshold, with no real time involved.
+        t.app.keys.step.test_now_ms = Some(700);
         t.frames(3);
-        // Held 700 ms on the step clock (rests repeat from there, as the pedal test shows).
-        t.app.step_tick_at(700);
         t.app.keys.step.cursor != cursor
     };
     assert!(held_rests(false), "control: a held Enter repeats rests with no dialog up");

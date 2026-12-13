@@ -34,6 +34,9 @@ pub struct StepState {
     pub(super) learning: Option<StepControl>,
     learned_down: Option<StepBinding>,
     keyboard_down: bool,
+    /// Tests pin the step clock here (milliseconds); `None` reads the real clock.
+    #[cfg(test)]
+    pub(crate) test_now_ms: Option<u64>,
 }
 
 impl StepState {
@@ -186,6 +189,10 @@ impl StudioApp {
     }
 
     fn step_now_ms(&mut self) -> u64 {
+        #[cfg(test)]
+        if let Some(ms) = self.keys.step.test_now_ms {
+            return ms;
+        }
         self.keys.step.clock.get_or_insert_with(std::time::Instant::now).elapsed().as_millis().min(u128::from(u64::MAX)) as u64
     }
 
