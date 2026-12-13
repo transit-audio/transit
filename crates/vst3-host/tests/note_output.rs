@@ -285,8 +285,12 @@ fn negative_positions_reach_the_plug_in_as_signed_values() {
     let rec = log(&mut p);
     let calls: Vec<&String> = rec.iter().filter(|l| l.starts_with("process")).collect();
     assert_eq!(calls.len(), 4);
-    for c in calls {
-        assert!(c.ends_with("pts=-48000 ptm=-2.0"), "{c}");
+    // Each native call of the 64-frame block carries the transport at its own first frame, 16
+    // frames on (#820; until then every native call carried the block's start).
+    for (i, c) in calls.into_iter().enumerate() {
+        let frames = 16 * i as i64;
+        let ptm = -2.0 + frames as f64 / 24_000.0;
+        assert!(c.ends_with(&format!("pts={} ptm={ptm:?}", -48_000 + frames)), "{c}");
     }
 }
 

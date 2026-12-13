@@ -1023,16 +1023,10 @@ impl Vst3Plugin {
                 }
             }
             let reset = self.stage_reset(core);
-            let r = core.inst.process(
-                n,
-                &mut core.inputs,
-                &mut core.outputs,
-                &mut self.points,
-                &self.notes,
-                offset,
-                self.position,
-                self.transport.as_ref(),
-            );
+            // Each native call is handed the transport at its own first frame (#820).
+            let transport = self.transport.map(|t| t.advanced(start, core.sample_rate));
+            let r =
+                core.inst.process(n, &mut core.inputs, &mut core.outputs, &mut self.points, &self.notes, offset, self.position, transport.as_ref());
             self.points.clear();
             self.notes.clear();
             let r = self.note_call(core, r, reset, offset, n);
