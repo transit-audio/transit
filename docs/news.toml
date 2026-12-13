@@ -404,3 +404,12 @@ bullets = [
   "Quit while a render runs (#781, #789): Quit asks one question before anything is cancelled; Cancel leaves the render running; Save and Quit ends it first.",
   "Freeze, Flatten, Bounce in Place, Export Stems and the DAWproject export (#781): they render in the export progress window with a waiting line and Cancel, and the window stays usable.",
 ]
+
+[[entries]]
+id = "landing-a63f28bc"
+kind = "landing"
+date = 2026-12-12T23:06:56Z
+url = "https://github.com/transit-audio/transit/compare/45f2955fbe87ed8b6c082e6247c881745aab1460...a63f28bc5c1791b69f03eba3d5d309fb71bbbe91"
+bullets = [
+  "Hosted plug-ins are told the buffer the device really runs (#812): a plug-in that read a 512-sample host buffer whatever the device ran, and warned about it at a 128-sample buffer, is now prepared for the device's own block, so its warning and the latency it reports match the buffer you chose.",
+]
