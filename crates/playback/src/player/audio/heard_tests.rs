@@ -508,3 +508,56 @@ fn the_heard_record_names_the_render_ordinal_of_the_heard_sample() {
     assert!(moved > 10, "the heard position moved at the converted rate");
     control.retire(audio.plans, audio.actions);
 }
+
+/// Section 4.2's Locate after a discarded render, the Player's half: at a converted rate (48 kHz
+/// on 44.1 kHz), a Locate serviced with a block pending restarts the converter, so the pending
+/// block's samples were rendered (their ordinals counted) but are never presented. The records
+/// after the Locate name the ordinals of the run that begins at the restart: its block's own
+/// ordinal (the discarded samples counted) plus how far the heard position lies past 20,000.
+/// Negative control (run 2026-12-13): the restart block continuing its predecessor's run when only
+/// the ordinal continues (the position check dropped): the record after the Locate names 20,000,
+/// the pre-Locate run's count, instead of the restart's 3,920. (Removing a discarded block's run
+/// matters only when that block began a run; this fixture's pending block continues one, so
+/// dropping the removal passes it: that branch mirrors the compensation ring's.)
+#[test]
+fn after_a_locate_that_discards_a_block_the_heard_ordinal_counts_on() {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    use transit_model::{ChannelFormat, Insert, TrackKind};
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.varlat3")));
+    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(s));
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    for _ in 0..12 {
+        super::super::tests::fakes::VARLAT3.store(100, AtomicOrdering::Relaxed);
+        callback(&mut audio, 300, 300);
+    }
+    let mut found = false;
+    for _ in 0..4_000 {
+        callback(&mut audio, 1, 1);
+        if audio.pending > 0 && audio.transport.heard.last_key > audio.transport.timeline.next_output() {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a pending block not yet presenting");
+    let discarded = audio.plans.engine().heard_block();
+    control.send_action(Command::Locate(20_000), true).unwrap();
+    callback(&mut audio, 1, 1);
+    let restart = audio.plans.engine().heard_block();
+    assert_eq!(restart.position, 20_000, "the block rendered at the restart");
+    assert!(restart.ordinal > discarded.ordinal, "the discarded block's samples were counted");
+    let mut checked = 0;
+    for _ in 0..60 {
+        callback(&mut audio, 300, 300);
+        let r = audio.transport.heard.record();
+        if r.position.sample >= 20_000 {
+            assert_eq!(r.ordinal, Some(restart.ordinal + r.position.sample - 20_000), "at {:?}", r.position);
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "the heard position passed the Locate ({checked})");
+    control.retire(audio.plans, audio.actions);
+}
