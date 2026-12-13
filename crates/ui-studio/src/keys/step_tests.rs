@@ -1119,3 +1119,23 @@ fn a_control_released_behind_a_dialog_acts_on_its_next_single_press() {
         }
     }
 }
+
+/// #817 (review): starting MIDI Learn forgets what a dialog's let-go was waiting for, so a control
+/// still held from before the dialog can be learned by its first press.
+#[test]
+fn midi_learn_takes_a_control_that_a_dialog_let_go_of() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    let mut t = T::open();
+    t.step_on();
+    t.app.ui.keys.step_hold.enabled = true;
+    t.app.keys.active = true;
+    t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+    t.app.step_message_at(StepBinding::Cc(20), 127, 0);
+    t.app.about.open = true;
+    t.frames(3);
+    t.app.about.open = false;
+    t.frames(3);
+    t.app.keys.step.input_cancel_for_learn(StepControl::Back);
+    t.app.step_message_at(StepBinding::Cc(20), 127, 10);
+    assert_eq!(t.app.ui.keys.step_bindings.back, Some(StepBinding::Cc(20)), "the control still held from before the dialog is learned");
+}

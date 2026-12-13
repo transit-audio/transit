@@ -47,6 +47,9 @@ impl StepState {
         self.input.cancel();
         self.learning = Some(action);
         self.learned_down = None;
+        // Whatever a dialog's let-go was waiting for is forgotten: a control still held from
+        // before it can be learned by its first press.
+        self.wait_up.clear();
     }
 
     /// Something the display must animate every frame: a pending chord or rest (the hold ramp)
