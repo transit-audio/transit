@@ -309,7 +309,8 @@ pub(crate) struct GrabState {
 /// The Volume `t`'s fader stage applies while a relative grab holds it (ADR 0058 P.8 and P.11):
 /// `None` without a grab (Touch holds the static volume, as before). A grab not seen before takes
 /// its origin at this block's first sample, from the Volume in force there (the lane at the
-/// stage's read position `x0`, with any Touch return, never the held value), and the grab applies
+/// stage's read position `x0`, blended with a Touch return the grab caught, never the held
+/// value), and the grab applies
 /// the user's displacement from it: origin plus `volume_db` less the value the control showed
 /// when the gesture began. A displacement of 0 changes nothing at the stage. Only Touch holds the
 /// value at the stage; in Latch the origin is taken and reported for the written points.
@@ -335,14 +336,17 @@ pub(crate) fn grabbed(
         return None;
     };
     if st.id != g.id {
-        // What the stage applied before this snapshot: the lane at the read position (with any
-        // Touch return); with no lane, the static volume before the grab, which is what the
-        // control showed. This snapshot's own static volume already carries the first drag frame
-        // (review of the integration, B1), so it is never the origin.
+        // What the stage applied before this snapshot: the lane at the read position, blended
+        // with the value it returned from when a Touch re-grab caught the return (the value the
+        // control showed: review round 2, R2-2); with no lane, the static volume before the grab,
+        // which is what the control showed. This snapshot's own static volume already carries the
+        // first drag frame (review of the integration, B1), so it is never the origin.
         let term = volume_term_held(t, gains, entry, Some(ramps), false, None);
         let origin = match term {
             Term::Static(_) => f64::from(g.shown_db),
-            Term::Lane { .. } => {
+            Term::Lane { points, index, .. } => {
+                let ret = ramps.regrabbed(touch::param_key(&AutoParam::Volume));
+                let term = Term::Lane { points, index, ret, base: f64::from(g.shown_db) };
                 let mut c = term.seek(x0);
                 term.value(&mut c, x0, 0)
             }

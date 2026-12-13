@@ -86,7 +86,10 @@ impl TouchRamps {
         for p in &t.mixer.touched {
             let key = param_key(p);
             if let Some(s) = self.slots.iter_mut().find(|s| s.key == key) {
-                *s = Slot { key, held: true, left: 0, len: 0 };
+                // Held again while it returns: for this block the slot keeps where its return
+                // stood ([`Self::regrabbed`], the grab rule's origin); held since, nothing.
+                let (left, len) = if s.held { (0, 0) } else { (s.left, s.len) };
+                *s = Slot { key, held: true, left, len };
             } else if let Some(s) = self.slots.iter_mut().find(|s| s.key == 0) {
                 *s = Slot { key, held: true, left: 0, len: 0 };
             }
@@ -118,6 +121,15 @@ impl TouchRamps {
     /// sends and the pan, still see the block's own position).
     pub(crate) fn rendered(&mut self, frames: usize) {
         self.rendered = self.rendered.saturating_add(u32::try_from(frames).unwrap_or(u32::MAX));
+    }
+
+    /// `key` held again in this block while it was returning: where its return stood at the block's
+    /// first sample, `(left, len)` as [`Self::returning`] gave it before the hold (the Volume in
+    /// force there is the return's blend: a relative grab's origin, ADR 0058 P.11). `None` when it
+    /// was not returning, or was already held at the previous block.
+    pub(crate) fn regrabbed(&self, key: u64) -> Option<(u32, u32)> {
+        let s = self.slots.iter().find(|s| s.key == key && s.held)?;
+        (s.left > 0 && s.len > 0).then_some((s.left, s.len))
     }
 
     /// The return of `key` at the block's first sample: `(left, len)`, the samples it has left and

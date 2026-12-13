@@ -706,3 +706,98 @@ fn a_grab_on_a_track_with_no_volume_lane_counts_its_first_frame_once() {
         assert!((db + 3.0).abs() < 1e-3, "{ctx}: the stage applies the drag once, -3 dB: {db}");
     }
 }
+
+/// The grab rule (ADR 0058 P.11: the origin is the Volume in force at the stage), for a Touch
+/// re-grab inside the return ramp (review of the integration, round 2, R2-2): a Volume lane at
+/// -20 dB, the fader held at -6 dB and released, so the stage returns from -6 to the lane; about
+/// halfway through the return the fader is grabbed again with no displacement. The stage takes
+/// over at the ramp's blend there, with no step, and the Took's origin is that blend.
+/// First run on the code before the fix (also the control): "block 64: origin -20 is the blend
+/// -12.998541562399065": the origin read from the lane alone, the held parameter's return not
+/// seen, so the stage glides to the lane.
+#[test]
+fn a_touch_regrab_inside_the_return_ramp_starts_from_the_ramps_blend() {
+    const PLAY: i64 = 2_000;
+    for block in [64usize, 256, 1024] {
+        let ctx = format!("block {block}");
+        let (mut s, t) = scene(0);
+        s.track_mut(t).unwrap().automation.push(lane(AutoParam::Volume, &[(0, -20.0), (192_000, -20.0)]));
+        let b = block as i64;
+        let release = PLAY + 4_096 / b * b;
+        let regrab = release + 4_800 / b * b;
+        let render = |touch: bool| {
+            let mut s = s.clone();
+            s.track_mut(t).unwrap().mixer.automation_mode = if touch { AutomationMode::Touch } else { AutomationMode::Read };
+            let shared = Arc::new(AtomicUsize::new(0));
+            let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), block, &shared);
+            let mut rx = mix.write_stamps();
+            run_in(&mut mix, PLAY, 2);
+            let mut out = vec![vec![0.0f32; block]; 2];
+            let mut left = Vec::new();
+            let mut pos = PLAY;
+            while pos < PLAY + 16_384 {
+                if touch && (pos == PLAY || pos == release || pos == regrab) {
+                    let mut step = naming(
+                        &s,
+                        if pos == PLAY {
+                            1
+                        } else if pos == release {
+                            2
+                        } else {
+                            3
+                        },
+                        t,
+                        &[AutoParam::Volume],
+                    );
+                    let m = &mut step.track_mut(t).unwrap().mixer;
+                    m.volume_db = -6.0;
+                    if pos != release {
+                        m.touched = vec![AutoParam::Volume];
+                    }
+                    if pos == regrab {
+                        m.grab = Some(transit_model::Grab { id: 1, shown_db: -6.0 });
+                    }
+                    republish(
+                        &mut mix,
+                        &mut compiler,
+                        &step,
+                        &shared,
+                        if pos == PLAY {
+                            2
+                        } else if pos == release {
+                            3
+                        } else {
+                            4
+                        },
+                    );
+                }
+                mix.render_active(pos, block, &mut out);
+                left.extend_from_slice(&out[0]);
+                pos += b;
+            }
+            (left, drain(&mut rx))
+        };
+        let (reading, _) = render(false);
+        let (touched, reports) = render(true);
+        let above = |n: i64| {
+            let i = usize::try_from(n - PLAY).unwrap();
+            20.0 * (f64::from(touched[i]) / f64::from(reading[i])).abs().log10()
+        };
+        assert!((above(release - 1) - 14.0).abs() < 0.01, "{ctx}: held at -6 dB before the release ({} dB above the lane)", above(release - 1));
+        let before = above(regrab - 1);
+        assert!(before > 2.0 && before < 12.0, "{ctx}: returning at the re-grab ({before} dB above the lane)");
+        // The stage holds the blend from the takeover (past the 20 ms hand glide, decision 7): no
+        // jump to the lane.
+        for n in [regrab, regrab + 2_000, regrab + 6_000] {
+            assert!((above(n) - before).abs() < 0.05, "{ctx}: held at the blend from the takeover: {before} dB, at {n} {} dB", above(n));
+        }
+        let took: Vec<&WriteStamp> = reports.iter().filter(|x| x.kind == StampKind::Took).collect();
+        assert_eq!(took.len(), 1, "{ctx}: one takeover: {reports:?}");
+        assert!(
+            (f64::from(took[0].origin_db) - (-20.0 + before)).abs() < 0.05,
+            "{ctx}: origin {} is the blend {}",
+            took[0].origin_db,
+            -20.0 + before
+        );
+    }
+}
