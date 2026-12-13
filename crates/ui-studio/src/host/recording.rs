@@ -35,6 +35,9 @@ impl StudioApp {
     /// the take-safe locate's target; `playing`: fresh observed playback (punch or stopped start).
     pub(crate) fn prepare_record(&mut self, resume_at: Option<Samples>, playing: bool) -> (lifecycle::RecordPrep, Option<String>) {
         use lifecycle::{RecordPrep, RecordStart};
+        // Record while playing is a punch in on the fly: it keeps what was played from its press
+        // (ADR 0073 rule 3.13).
+        self.take_press(resume_at.is_none() && playing);
         let takes = match self.prepare_pass(resume_at.is_some()) {
             Ok(takes) => takes,
             Err((prep, text)) => return (prep, Some(text)),
@@ -397,7 +400,7 @@ impl StudioApp {
             })
             .collect();
         if let Some(player) = &self.player {
-            player.prepare_recording(r, plan)?;
+            player.prepare_recording_pressed(r, plan, self.press_pass.take_pending())?;
         } else {
             r.arm(plan)?;
         }
@@ -583,6 +586,10 @@ impl StudioApp {
             pass_id,
             punch_in: false,
         });
+        // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
+        if audio {
+            self.plan_press_lead(&mut plan);
+        }
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
             .is_some()

@@ -275,6 +275,8 @@ pub struct StudioApp {
     #[cfg(test)]
     checkpoints: Vec<(std::sync::Arc<transit_model::Session>, Option<transit_engine::io::Recording>)>,
     record_start: Samples,
+    /// The press of a punch in on the fly and its lead (ADR 0073 rule 3.13).
+    press_pass: host::press::PressPass,
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
     record_clock: Option<host::RecordClock>,
@@ -508,6 +510,7 @@ impl StudioApp {
             #[cfg(test)]
             checkpoints: Vec::new(),
             record_start: 0,
+            press_pass: Default::default(),
             record_clock: None,
             take_cycle: None,
             midi_live: None,
