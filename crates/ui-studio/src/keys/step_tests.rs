@@ -677,3 +677,80 @@ fn a_dialog_cancels_a_held_step_control() {
     assert!(held_rests(false), "control: a held Enter repeats rests with no dialog up");
     assert!(!held_rests(true), "no rest is written behind the dialog");
 }
+
+/// #817: nothing held or played on a step control reaches the clip behind ANY dialog. Each
+/// control is held (or played) against each dialog the app can draw, with the step clock pinned
+/// 700 ms past the press so every repeat is due the moment the dialog is up. The sampler's kit
+/// questions and the closing flag are not rows: this rig draws no sampler view, and a closing
+/// app with nothing to wait for ends at once, so neither is a dialog on screen here. The control rows
+/// run with no dialog and must write, so a case that cannot bite fails by itself.
+#[test]
+fn no_held_step_control_writes_behind_any_dialog() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    type Set = fn(&mut StudioApp);
+    let dialogs: [(&str, Set); 7] = [
+        ("about", |a| a.about.open = true),
+        ("save changes", |a| a.dialog = Some(crate::Dialog::SaveChanges { then: ("session.new".into(), json!({})) })),
+        ("delete tracks", |a| a.dialog = Some(crate::Dialog::DeleteTracks { tracks: Vec::new(), clips: false })),
+        ("quit while rendering", |a| {
+            a.dialog = Some(crate::Dialog::QuitRendering { dirty: true, back: None, noun: "export", phase: crate::closing::QuitPhase::Running })
+        }),
+        ("quantize", |a| a.keys.quantize_open = true),
+        ("keyboard shortcuts", |a| a.ui.show_shortcuts = true),
+        ("none", |_| {}),
+    ];
+    // How each control is pressed (before the dialog) and what is done once the dialog is up.
+    type Press = fn(&mut T);
+    type During = fn(&mut T);
+    let controls: [(&str, Press, During); 4] = [
+        ("keyboard Enter held", |t| t.app.step_keyboard_control(true), |_| {}),
+        (
+            "MIDI note bound to tie/rest held",
+            |t| {
+                t.app.ui.keys.step_bindings.learn(StepControl::TieRest, StepBinding::Note(21));
+                t.app.step_message_at(StepBinding::Note(21), 100, 0);
+            },
+            |_| {},
+        ),
+        (
+            "MIDI CC bound to rest held",
+            |t| {
+                t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+                t.app.step_message_at(StepBinding::Cc(20), 127, 0);
+            },
+            |_| {},
+        ),
+        (
+            "a note played while the dialog is up",
+            |_| {},
+            |t| {
+                t.app.step_midi_at(transit_playback::PlayedNote { pitch: 60, velocity: 90, on: true }, 700);
+                t.app.step_midi_at(transit_playback::PlayedNote { pitch: 60, velocity: 0, on: false }, 750);
+            },
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (control, press, during) in controls {
+        for (dialog, set) in dialogs {
+            let mut t = T::open();
+            t.step_on();
+            t.app.ui.keys.step_hold.enabled = true;
+            t.app.keys.active = true;
+            let cursor = t.app.keys.step.cursor;
+            let notes = t.notes().len();
+            t.app.keys.step.test_now_ms = Some(0);
+            press(&mut t);
+            set(&mut t.app);
+            t.app.keys.step.test_now_ms = Some(700);
+            t.frames(3);
+            during(&mut t);
+            t.app.keys.step.test_now_ms = Some(900);
+            t.frames(2);
+            let wrote = t.app.keys.step.cursor != cursor || t.notes().len() != notes;
+            if wrote != (dialog == "none") {
+                wrong.push(format!("{control} / {dialog}: wrote {wrote}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "a control wrote behind a dialog, or a no-dialog control did not write: {wrong:#?}");
+}

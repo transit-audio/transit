@@ -34,6 +34,9 @@ pub struct StepState {
     pub(super) learning: Option<StepControl>,
     learned_down: Option<StepBinding>,
     keyboard_down: bool,
+    /// A dialog held the app at this frame's step poll (#817): played controls and notes reach
+    /// nothing behind it.
+    dialog: bool,
     /// Tests pin the step clock here (milliseconds); `None` reads the real clock.
     #[cfg(test)]
     pub(crate) test_now_ms: Option<u64>,
@@ -125,6 +128,7 @@ impl StudioApp {
     /// before anything is advanced: the keyboard hold is cancelled here, ahead of the tick, so no
     /// repeat that came due since the dialog appeared is written behind it.
     pub(crate) fn step_poll(&mut self, modal: bool) {
+        self.keys.step.dialog = modal;
         if modal {
             self.step_keyboard_cancel();
         }
@@ -209,7 +213,7 @@ impl StudioApp {
     }
 
     pub(crate) fn step_message_at(&mut self, binding: StepBinding, value: u8, now_ms: u64) {
-        if !self.step_active() {
+        if !self.step_active() || self.keys.step.dialog {
             self.keys.step.input.cancel();
             return;
         }
@@ -236,6 +240,7 @@ impl StudioApp {
 
     pub(crate) fn step_tick_at(&mut self, now_ms: u64) {
         if self.step_active()
+            && !self.keys.step.dialog
             && let Some(action) = self.keys.step.input.poll(now_ms, self.ui.keys.step_hold)
         {
             self.step_action(action);
