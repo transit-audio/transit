@@ -990,6 +990,38 @@ fn a_learn_release_behind_a_dialog_does_not_swallow_the_next_press() {
     assert_ne!(t.app.keys.step.cursor, cursor, "the first press after the dialog is a press, not the learn's release");
 }
 
+/// #817 (review): a controller bound to Rest that keeps streaming values of 64 or more does not
+/// re-arm the hold after the dialog: a value below 64 first, then a fresh press.
+#[test]
+fn a_streamed_control_does_not_rearm_after_a_dialog() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    let mut t = T::open();
+    t.step_on();
+    t.app.ui.keys.step_hold.enabled = true;
+    t.app.keys.active = true;
+    t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+    let cursor = t.app.keys.step.cursor;
+    t.app.keys.step_pin = Some(0);
+    t.app.step_message_at(StepBinding::Cc(20), 127, 0);
+    t.app.about.open = true;
+    t.app.keys.step_pin = Some(700);
+    t.frames(3);
+    t.app.about.open = false;
+    t.frames(2);
+    // The wheel is still up at 127 and streams on.
+    t.app.keys.step_pin = Some(1000);
+    t.app.step_message_at(StepBinding::Cc(20), 126, 1000);
+    t.app.keys.step_pin = Some(1700);
+    t.frames(2);
+    assert_eq!(t.app.keys.step.cursor, cursor, "a streamed value is not a fresh press");
+    // Let it go and press again.
+    t.app.step_message_at(StepBinding::Cc(20), 0, 1800);
+    t.app.step_message_at(StepBinding::Cc(20), 127, 1900);
+    t.app.keys.step_pin = Some(2600);
+    t.frames(2);
+    assert_ne!(t.app.keys.step.cursor, cursor, "a real release and press holds again");
+}
+
 /// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
 #[test]
 fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {

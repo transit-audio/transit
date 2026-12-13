@@ -37,6 +37,9 @@ pub struct StepState {
     /// A dialog held the app at this frame's step poll (#817): played controls and notes reach
     /// nothing behind it.
     dialog: bool,
+    /// Bindings that were down when the holds were let go: their next "down" value is the same
+    /// gesture still going (a streaming controller), not a fresh press, until an up arrives.
+    wait_up: Vec<StepBinding>,
 }
 
 impl StepState {
@@ -162,6 +165,11 @@ impl StudioApp {
     /// afterwards.
     pub(crate) fn step_let_go(&mut self) {
         self.step_keyboard_cancel();
+        for held in self.keys.step.input.pressed() {
+            if !self.keys.step.wait_up.contains(held) {
+                self.keys.step.wait_up.push(*held);
+            }
+        }
         self.keys.step.input.cancel();
         self.keys.step.learned_down = None;
     }
@@ -257,6 +265,12 @@ impl StudioApp {
             StepBinding::Note(_) => value > 0,
             StepBinding::Cc(_) => value >= 64,
         };
+        if let Some(at) = self.keys.step.wait_up.iter().position(|b| *b == binding) {
+            if !down {
+                self.keys.step.wait_up.swap_remove(at);
+            }
+            return;
+        }
         if self.keys.step.learned_down == Some(binding) {
             if !down {
                 self.keys.step.learned_down = None;
