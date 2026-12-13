@@ -516,3 +516,51 @@ fn a_delay_beyond_the_click_line_is_clamped_reported_and_sized_by_the_next_plan(
     assert_eq!(onsets(&diff), [12_000, BEAT + 12_000, 2 * BEAT + 12_000], "the next plan's line holds the delay");
     assert_eq!(exceeded, 0, "and nothing is exceeded any more");
 }
+
+/// The click hint is what sizes the next plan's line when the running plan no longer shows the
+/// need: a master insert reports 12,000 (the click line overflows; the status says so), then 0 for
+/// a while (a lookahead switched off: the running plan's observed latency drops to 0), the plan is
+/// recompiled then (an edit), and the insert reports 12,000 again. The Update compile reads the
+/// running plan's latency (0), so only the hint the compiler kept from the overflow's status can
+/// size the new line: with it the click lands at `B + 12,000` and nothing is exceeded. Controls:
+/// the compiler without the click hint, or with `observe` a no-op, leaves the new plan's click line
+/// short (exceeded again, the click early).
+#[test]
+fn the_click_hint_sizes_the_next_line_when_the_running_plan_no_longer_shows_the_need() {
+    let block = 512;
+    let (mut s, latent) = impulse_session(3, true);
+    let existing = s.master().map(|t| t.id);
+    let master = existing.unwrap_or_else(|| s.add_track(TrackKind::Master, ChannelFormat::Stereo, None));
+    s.track_mut(master).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.delay"));
+    let none = Arc::new(AtomicUsize::new(0));
+    let m = Arc::new(AtomicUsize::new(0));
+    let mut r = PlanRig::new(block).fake(latent, 0, Delay::new(Arc::clone(&none))).fake(master, 0, Delay::new(Arc::clone(&m)));
+    r.publish(&s);
+    r.eng.metronome = true;
+    m.store(12_000, Ordering::Relaxed);
+    let len = 2 * BEAT + 12_000 + 2_000;
+    let _ = play(&mut r, 0, len, block);
+    let overflow = r.eng.status();
+    assert!(overflow.capacity_exceeded > 0 && overflow.required_latency as usize >= 12_000, "{overflow:?}");
+    // The lookahead switched off: the running plan sees 0 again.
+    m.store(0, Ordering::Relaxed);
+    let _ = play(&mut r, len as i64, 4 * block, block);
+    r.comp.observe(&overflow);
+    r.fakes.push((latent, 0, Box::new(Delay::new(Arc::clone(&none)))));
+    r.fakes.push((master, 0, Box::new(Delay::new(Arc::clone(&m)))));
+    let mut s2 = s.clone();
+    s2.edit.click = true;
+    r.publish(&s2);
+    // And on again.
+    m.store(12_000, Ordering::Relaxed);
+    r.eng.reset();
+    let second = play(&mut r, 0, len, block);
+    let exceeded = r.eng.status().capacity_exceeded;
+    r.eng.reset();
+    r.eng.metronome = false;
+    r.eng.metronome_gain = 0.0;
+    let reference = play(&mut r, 0, len, block);
+    let diff: Vec<f32> = second[1].iter().zip(&reference[1]).map(|(a, b)| a - b).collect();
+    assert_eq!(exceeded, 0, "the new plan's line holds the delay");
+    assert_eq!(onsets(&diff), [12_000, BEAT + 12_000, 2 * BEAT + 12_000], "the click on the music");
+}
