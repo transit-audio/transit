@@ -72,3 +72,26 @@ fn a_lead_piece_in_the_lap_before_is_a_take_of_its_own_before_lap_0() {
         assert!(lead_take < lap0, "the lead's take is numbered before lap 0's: {lead_take} {lap0}");
     }
 }
+
+/// Rule 3.12: the recovery plan carries the press lead, and a plan read back from its file places
+/// the take as completion does.
+#[test]
+fn a_recovered_plan_places_the_press_lead_as_completion_does() {
+    let dir = transit_test_support::TestDir::new("press-lead-recover");
+    let path = dir.join("Audio Files/Vox_01.wav");
+    write_take(&path, 6_000);
+    let placed = |plan: &Recording| {
+        let mut e = Engine::default();
+        let vox = armed(&mut e, "Vox");
+        let plan = Recording { takes: plan.takes.iter().map(|t| Take { track: vox, ..t.clone() }).collect(), ..plan.clone() };
+        let ids = add_recording_take(&mut e, &plan, vec![(vox, path.clone())], false);
+        ids.iter().map(|id| e.session().find_clip(*id).unwrap().1.clone()).map(|c| (c.source_offset(), c.start, c.length)).collect::<Vec<_>>()
+    };
+    let lead = vec![crate::take_placement::LeadPiece { at: 47_000, len: 1_000 }];
+    let completed = plan(48_000, TrackId(1), &path, lead);
+    let text = serde_json::to_string(&completed).unwrap();
+    assert!(text.contains("press_lead"), "{text}");
+    let recovered: Recording = serde_json::from_str(&text).unwrap();
+    assert_eq!(placed(&recovered), placed(&completed));
+    assert_eq!(placed(&recovered), vec![(0, 47_000, 6_000)]);
+}
