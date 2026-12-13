@@ -238,7 +238,7 @@ pub fn import(e: &mut Engine, path: &str, first: Option<TrackId>, at: Samples) -
             // A stretch outside what a clip can play is clamped and said (ADR 0056 decision 5.2).
             stretch_notes.extend(c.sanitize_noting());
             placed.push(c.id);
-            crate::edit::place_clip(s, target, c);
+            crate::edit::try_place_clip(s, target, c)?;
         }
     }
     for n in stretch_notes {

@@ -278,7 +278,7 @@ fn remove_pitch_shift(e: &mut Engine, p: &Value) -> Result<Value> {
         nc.content = ClipContent::Audio { source: src, offset: 0, anchor: 0 };
         nc.looping = None;
         nc.stretch = 1.0;
-        replace_clip(s, t, cid, nc);
+        replace_clip(s, t, cid, nc)?;
         n += 1;
     }
     Ok(json!({"clips": n}))

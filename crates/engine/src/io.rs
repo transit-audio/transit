@@ -329,7 +329,7 @@ pub fn place_prepared(e: &mut Engine, prepared: PreparedAudio, target: Option<Tr
         None => s.add_track(TrackKind::Audio, ChannelFormat::for_channels(channels), Some(if stem.is_empty() { "Audio" } else { &stem })),
     };
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
+    crate::edit::try_place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames))?;
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
 }
 
@@ -564,6 +564,9 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
         return Err(crate::cmd::bad(cmd, format!("selection is too long to consolidate on `{}` (at most {secs:.0} s)", tr.name)));
     }
     let r = Range::new(start, start + len);
+    if let Some(why) = crate::edit::locked_destination(s, [(t, r)]) {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, cmd, Some(&[t]), r)?;
     let _offline = offline();
     let audio = transit_mix::render_clips(s, t, r);
@@ -772,7 +775,7 @@ pub fn bounce_track_range(
     let (offset, at) = if range.start < 0 { (range.start.saturating_neg(), 0) } else { (0, range.start) };
     // The same overwrite operation as edit.paste in Slip mode: retain the material outside
     // the printed range. A bounce stays on the timeline regardless of the current edit mode.
-    crate::edit::place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)));
+    crate::edit::try_place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)))?;
     if let Some(old) = s.track_mut(t) {
         match source {
             BounceSource::Leave => {}

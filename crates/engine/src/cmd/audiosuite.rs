@@ -133,7 +133,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) {
             pl.clips.retain(|c| c.id != id);
         }
-        crate::edit::place_clip(s, track, nc);
+        crate::edit::try_place_clip(s, track, nc)?;
         done += 1;
     }
     Ok(json!({"processed": done, "process": name}))
@@ -159,7 +159,7 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
         let s = e.session_mut();
         let src = crate::io::add_source(s, &clip_name, AudioBuffer { sample_rate: sr.hz(), channels: audio }, None, FileFormat::Wav);
         let id = s.new_clip_id();
-        crate::edit::place_clip(s, track, Clip::audio(id, &clip_name, src, 0, r.start, i64::try_from(frames).unwrap_or(0)));
+        crate::edit::try_place_clip(s, track, Clip::audio(id, &clip_name, src, 0, r.start, i64::try_from(frames).unwrap_or(0)))?;
         clips.push(id.0);
     }
     if clips.is_empty() {

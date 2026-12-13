@@ -307,7 +307,7 @@ fn description(t: TrackId, plan: &Plan) -> crate::takes::pass::Description {
 /// numbered, the clip placed and settled). The settling makes the original playlist play again
 /// (ADR 0041: "keep the original playlist active"), so its clips keep their ids and the old clips
 /// stay whole on the duplicate, the alternate playlist.
-fn place(s: &mut Session, t: TrackId, plan: &Plan, numbers: &crate::takes::pass::Numbers) -> transit_model::ClipId {
+fn place(s: &mut Session, t: TrackId, plan: &Plan, numbers: &crate::takes::pass::Numbers) -> Result<transit_model::ClipId> {
     let previous = s.track(t).map_or(0, |tr| tr.active_playlist);
     crate::takes::materialize_over(s, t, &[plan.range]);
     if plan.overlap {
@@ -327,11 +327,11 @@ fn place(s: &mut Session, t: TrackId, plan: &Plan, numbers: &crate::takes::pass:
     let name = s.track(t).map(|tr| tr.name.clone()).unwrap_or_default();
     let mut sequence = Sequence { notes: plan.notes.clone().into(), ..Sequence::default() };
     sequence.sort();
-    crate::edit::place_clip(s, t, Clip::midi(id, name, plan.range.start, plan.range.len(), sequence));
+    crate::edit::try_place_clip(s, t, Clip::midi(id, name, plan.range.start, plan.range.len(), sequence))?;
     if plan.overlap || numbers.take(0).is_some() {
         crate::takes::settle_new_takes(s, t, previous, &[(id, numbers.take(0))]);
     }
-    id
+    Ok(id)
 }
 
 fn slice_to_midi(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -346,7 +346,7 @@ fn slice_to_midi(e: &mut Engine, p: &Value) -> Result<Value> {
         out["overlap"] = json!(plan.overlap);
         return Ok(out);
     }
-    let id = place(e.session_mut(), t, &plan, &numbers);
+    let id = place(e.session_mut(), t, &plan, &numbers)?;
     out["clip"] = json!(id);
     Ok(out)
 }

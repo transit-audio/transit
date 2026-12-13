@@ -190,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     crate::edit::make_room(s, t, at, len).map_err(|why| bad("clip.place_source", why))?;
                 }
                 let id = s.new_clip_id();
-                crate::edit::place_clip(s, t, transit_model::Clip::audio(id, name, src, 0, at, len));
+                crate::edit::try_place_clip(s, t, transit_model::Clip::audio(id, name, src, 0, at, len))?;
                 Ok(json!({"clip": id, "track": t}))
             }
         ),
@@ -266,7 +266,7 @@ fn elastic(e: &mut Engine, p: &Value) -> Result<Value> {
         nc.looping = None;
         nc.length = out_len;
         nc.stretch = 1.0;
-        super::more_util::replace_clip(s, t, *id, nc);
+        super::more_util::replace_clip(s, t, *id, nc)?;
         rendered += 1;
     }
     Ok(json!({"ratio": ratio, "rendered": rendered}))

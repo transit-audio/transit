@@ -413,7 +413,7 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
             }
             let cid = s.new_clip_id();
             let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-            crate::edit::place_clip(s, t, Clip::midi(cid, name, at, (end - at).max(1), transit_midi::Sequence::default()));
+            crate::edit::try_place_clip(s, t, Clip::midi(cid, name, at, (end - at).max(1), transit_midi::Sequence::default()))?;
             cid
         }
     };
@@ -798,7 +798,7 @@ fn retro_record(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let cid = s.new_clip_id();
     let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, t, Clip::midi(cid, name, start, (end - start).max(1), seq));
+    crate::edit::try_place_clip(s, t, Clip::midi(cid, name, start, (end - start).max(1), seq))?;
     s.midi_originals.insert(cid.0, performance);
     Ok(json!({"recorded": n, "clip": cid, "quantized": quantized}))
 }

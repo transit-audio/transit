@@ -180,6 +180,27 @@ fn every_placing_command_refuses_with_the_notice_and_changes_nothing() {
     }
 }
 
+/// Consolidating audio over a locked clip and a new MIDI clip over one are refused the same way.
+#[test]
+fn consolidate_and_a_new_midi_clip_refuse_over_a_locked_clip() {
+    use serde_json::json;
+    let (mut e, t, _) = engine(true);
+    let doc = spans(e.session(), t);
+    let err = e.execute("edit.consolidate", &json!({"tracks": [t.0], "start": 0, "end": 2000})).unwrap_err();
+    assert_eq!(err, crate::EngineError::Refused(NOTICE.into()));
+    assert_eq!(spans(e.session(), t), doc);
+    let mut s = Session::default();
+    let k = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+    let id = s.new_clip_id();
+    let mut m = Clip::midi(id, "m", 48_000, 48_000, transit_midi::Sequence::default());
+    m.time_locked = true;
+    s.track_mut(k).and_then(|t| t.playlist_mut()).unwrap().clips.push(m);
+    let mut e = crate::Engine::new(s);
+    let err = e.execute("midi.new_clip", &json!({"track": k.0, "start": 0, "end": 96_000})).unwrap_err();
+    assert_eq!(err, crate::EngineError::Refused("Keys has a locked clip where this would land".into()));
+    assert_eq!(e.session().track(k).unwrap().clips().len(), 1);
+}
+
 /// A refused move adds no undo step: undo takes back the last move that happened, and redo
 /// restores it.
 #[test]
