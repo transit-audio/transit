@@ -26,8 +26,10 @@
 //!
 //! **Size.** Four seconds of every channel, but never more samples than [`MAX_SAMPLES`] (the
 //! capture FIFO's own limit): a very wide or fast input keeps less than four seconds. The storage is
-//! reserved fallibly: when it cannot be had, the input opens with no history (said in the log) and
-//! records as it always has.
+//! reserved fallibly: when the allocation is refused, the input opens with no history (said in the
+//! log) and records as it always has. (Where the system overcommits memory, a reservation can succeed
+//! and the pages fail later, when they are first written at open: then it is the system's out-of-memory
+//! handling, not this refusal; the cap keeps the size at most 128 MiB.)
 //!
 //! **The committed-frame read** ([`InputHistory::committed`]) names the first frame not yet
 //! committed (the exclusive end) of the current run, with that run's first frame, as one consistent
@@ -83,6 +85,10 @@ pub struct InputHistory {
 /// The committed-frame read, one consistent pair: the current run of `generation` starts at frame
 /// `from` and its frames are committed up to `end`, exclusive, with `from < end`: so `end - 1` is a
 /// committed frame of this run and of this open.
+///
+/// `from` is where the run began, not where what is retained begins: in a run longer than the
+/// ring its first frames were overwritten long ago. The first frame still retained is the
+/// [`Span::from`] of a [`InputHistory::read`], never `from`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Committed {
     pub generation: u64,
@@ -108,13 +114,14 @@ pub struct Stale {
 impl InputHistory {
     /// The history of an input that runs at `rate` with `channels` channels ([`frames_for`]),
     /// allocated here, on the thread that opens the input, never on the audio thread. When the
-    /// storage cannot be had, a history that holds nothing, said in the log: the input still opens.
+    /// allocation of its storage is refused, a history that holds nothing, said in the log: the input
+    /// still opens.
     pub fn new(rate: u32, channels: usize) -> InputHistory {
         InputHistory::with_frames(rate, channels, frames_for(rate, channels))
     }
 
     /// A history of `frames` frames (tests use short ones to overwrite often), or one that holds
-    /// nothing when they cannot be allocated (said in the log).
+    /// nothing when their allocation is refused (said in the log).
     pub fn with_frames(rate: u32, channels: usize, frames: usize) -> InputHistory {
         InputHistory::try_with_frames(rate, channels, frames).unwrap_or_else(|why| {
             log::warn!("input history: none for this input ({why}); takes start at the latch as before");
@@ -122,7 +129,7 @@ impl InputHistory {
         })
     }
 
-    /// A history of `frames` frames, `Err` when its storage cannot be allocated (no abort).
+    /// A history of `frames` frames, `Err` when the allocation of its storage is refused (no abort).
     pub fn try_with_frames(rate: u32, channels: usize, frames: usize) -> Result<InputHistory, String> {
         let frames = if channels == 0 { 0 } else { frames };
         let samples = frames.checked_mul(channels).ok_or("its size overflows")?;
