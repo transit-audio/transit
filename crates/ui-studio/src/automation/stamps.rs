@@ -284,8 +284,14 @@ pub(super) fn waiting(app: &StudioApp) -> bool {
     app.auto.stamps.waiting.is_some()
 }
 
+/// A write pass is running (its start is set).
+pub(super) fn passing_start(app: &StudioApp) -> bool {
+    app.auto.stamps.start.is_some()
+}
+
 /// The pass ended: points still pending are not written, nothing stays named.
 pub(super) fn end(app: &mut StudioApp) {
+    super::grab::pass_ended(app);
     let st = &mut app.auto.stamps;
     st.pending.clear();
     st.named.clear();

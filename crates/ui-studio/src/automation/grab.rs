@@ -22,7 +22,12 @@ use transit_model::Grab;
 #[derive(Debug, Default)]
 pub(crate) struct Grabs {
     serial: u64,
+    /// Kept until the pass ends: a report of an earlier step of the gesture can arrive after the
+    /// drag ended, and is converted from its grab's origin.
     origins: HashMap<u64, f32>,
+    /// Grabs whose drag ended before the mix's Took arrived: still named, so the late Took rebases
+    /// the released value; ended at that Took or when the pass ends.
+    ending: Vec<(TrackId, u64)>,
 }
 
 /// A relative drag of `track`'s Volume control begins, the control showing `shown_db`. In Touch or
@@ -38,11 +43,26 @@ pub(crate) fn begin(app: &mut StudioApp, track: TrackId, shown_db: f32) {
     app.engine.set_grab(track, Some(Grab { id, shown_db }));
 }
 
-/// The drag of `track`'s Volume control ended.
+/// The drag of `track`'s Volume control ended. While a pass runs and the mix has not yet reported
+/// the grab's origin, the grab stays named until its Took (which rebases the released value) or
+/// the pass's end (review of the integration, N1).
 pub(crate) fn end(app: &mut StudioApp, track: TrackId) {
+    let Some(g) = app.engine.session().track(track).and_then(|t| t.mixer.grab) else { return };
+    if super::stamps::passing_start(app) && !app.auto.grabs.origins.contains_key(&g.id) {
+        app.auto.grabs.ending.push((track, g.id));
+        return;
+    }
     app.engine.set_grab(track, None);
-    let live: Vec<u64> = app.engine.session().tracks.iter().filter_map(|t| t.mixer.grab.map(|g| g.id)).collect();
-    app.auto.grabs.origins.retain(|id, _| live.contains(id));
+}
+
+/// The pass ended: every grab still waiting for its Took ends, and no origin is kept.
+pub(super) fn pass_ended(app: &mut StudioApp) {
+    for (track, id) in std::mem::take(&mut app.auto.grabs.ending) {
+        if app.engine.session().track(track).and_then(|t| t.mixer.grab).is_some_and(|g| g.id == id) {
+            app.engine.set_grab(track, None);
+        }
+    }
+    app.auto.grabs.origins.clear();
 }
 
 /// The grab a pending point of `track`'s `lane` belongs to: its identity and the value its control
@@ -70,6 +90,7 @@ pub(super) fn took(app: &mut StudioApp, x: &WriteStamp) {
     app.auto.grabs.origins.insert(x.grab, x.origin_db);
     let Some(g) = app.engine.session().track(x.track).and_then(|t| t.mixer.grab).filter(|g| g.id == x.grab) else { return };
     if g.shown_db.to_bits() == x.origin_db.to_bits() {
+        end_if_released(app, x);
         return;
     }
     let v = app.engine.session().track(x.track).map_or(0.0, |t| t.mixer.volume_db);
@@ -85,5 +106,14 @@ pub(super) fn took(app: &mut StudioApp, x: &WriteStamp) {
         && *track == x.track
     {
         *start_db += x.origin_db - g.shown_db;
+    }
+    end_if_released(app, x);
+}
+
+/// A grab whose drag ended before its Took: the Took has rebased the released value, so it ends.
+fn end_if_released(app: &mut StudioApp, x: &WriteStamp) {
+    if let Some(i) = app.auto.grabs.ending.iter().position(|e| *e == (x.track, x.grab)) {
+        app.auto.grabs.ending.remove(i);
+        app.engine.set_grab(x.track, None);
     }
 }

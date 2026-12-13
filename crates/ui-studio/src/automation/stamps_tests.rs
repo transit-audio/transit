@@ -1154,3 +1154,50 @@ fn a_grab_writes_from_the_origin_the_stage_took_over_at() {
         assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "the grab ends with the drag");
     }
 }
+
+/// The grab and its reports racing the drag's end (review of the integration, N1). A drag ended
+/// before the mix's Took arrived keeps its grab named until that Took, which rebases the released
+/// value (the document holds origin + d, as the stage applied) and then ends the grab. A drag ended
+/// after Took but before the Applied report of a step taken before the rebase: that step's point is
+/// still converted from the grab's origin (origins are kept until the pass ends).
+/// Negative controls: `grab::end` ending the grab at once (the released value stays shown + d);
+/// `grab::end` dropping the origin (the late step's point is written at shown + d).
+#[test]
+fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
+    let d = -0.5f32;
+    let origin = -11.392f32;
+    // Released before Took.
+    let mut t = T::new();
+    let a = grab_scene(&mut t);
+    crate::automation::grab::begin(&mut t.app, a, -10.0);
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -10.0 + d})).unwrap();
+    t.steps(2, false, Some(a));
+    let id = t.app.engine.session().track(a).unwrap().mixer.grab.unwrap().id;
+    let serial = *t.app.auto.stamps.pending_for(a).last().unwrap();
+    crate::automation::grab::end(&mut t.app, a);
+    assert!(t.app.engine.session().track(a).unwrap().mixer.grab.is_some(), "named until its Took");
+    let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, 10_000);
+    t.app.auto.stamps.deliver(WriteStamp { grab: id, origin_db: origin, ..took });
+    t.held(1);
+    let m = &t.app.engine.session().track(a).unwrap().mixer;
+    assert!((m.volume_db - (origin + d)).abs() < 1e-6, "the released value is rebased: {}", m.volume_db);
+    assert_eq!(m.grab, None, "and the grab ends at its Took");
+    // Released after Took, before an earlier step's Applied report.
+    let mut t = T::new();
+    let a = grab_scene(&mut t);
+    crate::automation::grab::begin(&mut t.app, a, -10.0);
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -10.0 + d})).unwrap();
+    t.steps(2, false, Some(a));
+    let id = t.app.engine.session().track(a).unwrap().mixer.grab.unwrap().id;
+    let serial = *t.app.auto.stamps.pending_for(a).last().unwrap();
+    let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, 10_000);
+    t.app.auto.stamps.deliver(WriteStamp { grab: id, origin_db: origin, ..took });
+    t.held(1);
+    crate::automation::grab::end(&mut t.app, a);
+    t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, 10_000));
+    t.held(1);
+    let pts = t.points(a, &AutoParam::Volume);
+    let written = pts.iter().find(|p| p.0 == 50_000).map(|p| p.1);
+    assert!(written.is_some_and(|v| (v - (origin + d)).abs() < 1e-6), "the earlier step's point is converted: {pts:?}");
+}
