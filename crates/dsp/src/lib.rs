@@ -41,6 +41,10 @@ mod smoother_tests;
 #[cfg(test)]
 mod pages_tests;
 
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod transport_tests;
+
 pub use editor_header::{EditorHeader, HeaderAction, JobPoll, LoadedValues, StateJob};
 pub use editor_scale::{EditorScale, ScaleMode, ScaleStep};
 pub use offline::FadeShape;
@@ -269,6 +273,34 @@ pub struct Transport {
     /// Start of the current bar, in quarter notes, and its number (0 for the first bar).
     pub bar_start: f64,
     pub bar: i64,
+}
+
+impl Transport {
+    /// The transport `frames` samples (at `sample_rate`) into the block it describes, for a host that
+    /// cuts one block into several native calls: a playing transport advances at its tempo (constant
+    /// within a block, as the block's transport says), crossing bar lines of its meter; a stopped one
+    /// stays where it is.
+    pub fn advanced(&self, frames: usize, sample_rate: f64) -> Transport {
+        if !self.playing || frames == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+            return *self;
+        }
+        let n = frames as f64;
+        let quarters = self.quarters + n * self.tempo / 60.0 / sample_rate;
+        let bar_len = f64::from(self.numerator.max(1)) * 4.0 / f64::from(self.denominator.max(1));
+        let (mut bar_start, mut bar) = (self.bar_start, self.bar);
+        while quarters >= bar_start + bar_len {
+            bar_start += bar_len;
+            bar += 1;
+        }
+        Transport {
+            samples: self.samples.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
+            seconds: self.seconds + n / sample_rate,
+            quarters,
+            bar_start,
+            bar,
+            ..*self
+        }
+    }
 }
 
 /// What a plug-in needs after a `process` call, as CLAP reports it (`clap_process_status`); hosts
