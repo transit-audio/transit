@@ -320,9 +320,13 @@ fn negative_positions_reach_the_plug_in_as_signed_fixed_point_values() {
     let rec = log(&mut p);
     let calls: Vec<&String> = rec.iter().filter(|l| l.starts_with("process")).collect();
     assert_eq!(calls.len(), 4);
-    // CLAP's fixed point: 2^31 per beat and per second.
-    let (beats, secs) = (-2 * (1i64 << 31), -(1i64 << 31));
-    for c in calls {
+    // CLAP's fixed point: 2^31 per beat and per second. Each native call of the 64-frame block
+    // carries the transport at its own first frame, 16 frames on (#820; until then every native
+    // call carried the block's start).
+    let fixed = |x: f64| (x * (1i64 << 31) as f64).round() as i64;
+    for (i, c) in calls.into_iter().enumerate() {
+        let frames = 16.0 * i as f64;
+        let (beats, secs) = (fixed(-2.0 + frames / 24_000.0), fixed(-1.0 + frames / 48_000.0));
         assert!(c.ends_with(&format!("beats={beats} secs={secs}")), "{c}");
     }
 }

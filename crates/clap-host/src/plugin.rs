@@ -949,7 +949,9 @@ impl ClapPlugin {
             let events = self.queue.get(..k).unwrap_or(&[]);
             let read = shared.life_out.read_port();
             let notes = if shared.life_out.collecting() { Some(&mut self.note_out) } else { None };
-            let r = core.inst.process(n, self.steady, &mut core.inputs, &mut core.outputs, events, offset, self.transport.as_ref(), notes, read);
+            // Each native call is handed the transport at its own first frame (#820).
+            let transport = self.transport.map(|t| t.advanced(start, core.sample_rate));
+            let r = core.inst.process(n, self.steady, &mut core.inputs, &mut core.outputs, events, offset, transport.as_ref(), notes, read);
             if r == Err(crate::ffi::ProcessError::BeforeCall) {
                 self.skip_calls(frames - start);
                 // A reset that ran before this call is reported by the first call that processes.
