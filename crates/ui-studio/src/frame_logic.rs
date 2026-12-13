@@ -391,7 +391,7 @@ impl StudioApp {
             ctx.request_repaint();
         }
         self.step_host_clock();
-        self.step_poll();
+        self.step_poll(crate::modal::up(ctx));
         editor_group::drive(self, ctx);
         // The Scale setting reaches an editor before its open (issue #153).
         self.send_headers_before_open();

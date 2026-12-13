@@ -120,8 +120,15 @@ impl StudioApp {
 
     /// Notes played on the armed MIDI inputs since the last frame. One drain feeds both the
     /// piano roll's held keys and Step entry (each event reaches each exactly once).
-    pub(crate) fn step_poll(&mut self) {
-        if !self.step_active() {
+    ///
+    /// While a dialog holds the app (`modal`, #817) every held step control counts as let go
+    /// before anything is advanced: the keyboard hold is cancelled here, ahead of the tick, so no
+    /// repeat that came due since the dialog appeared is written behind it.
+    pub(crate) fn step_poll(&mut self, modal: bool) {
+        if modal {
+            self.step_keyboard_cancel();
+        }
+        if modal || !self.step_active() {
             self.keys.step.input.cancel();
         }
         let inputs: Vec<_> = self.engine.session().tracks.iter().map(|t| t.midi_input.clone()).collect();
