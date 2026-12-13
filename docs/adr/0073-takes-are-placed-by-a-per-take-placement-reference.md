@@ -474,7 +474,7 @@ Also: an end-to-end test with a labeled input sample, nonzero device delays and 
 
 ## Amendment 2026-12-13: the take-origin chunk (press lead)
 
-From the judging of slice S5's crash-recovery proof, adopted by the coordinator: the hold is removed; the take file is authoritative about where its recorded audio begins, and the recovery plan about the transport history used to place it. It replaces rule 3.12 (the text replaced is quoted in 1) and the S5 row's build and proof endings, and clarifies section 7's take-file obligation. **The build of the chunk waits for the maintainer's word on decision 5.1.**
+From the judging of slice S5's crash-recovery proof, adopted by the coordinator: the hold is removed; the take file is authoritative about where its recorded audio begins, and the recovery plan about the transport history used to place it. It replaces rule 3.12 (the text replaced is quoted in 1) and the S5 row's build and proof endings, and clarifies section 7's take-file obligation. **The build of the chunk waits for the maintainer's word on decision 10.1.**
 
 ### 1. Why, and the replaced text
 
@@ -625,3 +625,11 @@ Required before the replacement is accepted; injected counters, timestamps and w
 Also: the confirmation/refusal handshake (f7edec1a) and its host use (75bef5bb, 619f6a5a) are removed; the press mapping (0d7fe4ec), the shared history, the FIFO split, the conversion work (bcb5ae68), controller admission and the MIDI capture (30354026) are kept; autosave tickets used for MIDI journal retirement are kept (a separate durability guarantee); the genuine warning path for a shortened or unavailable press is kept.
 
 **Order:** (1) integrate the corrected S1 lead-only behavior; (2) fix the crash oracle and keep the current counterexample; (3) add the recorder-specific chunk writer and bounded reader in `transit-audio-io`; (4) add origin reconciliation and dual-layout recovery repair in `transit-engine`; (5) add orphan discovery and preservation; (6) replace the writer hold with immediate descriptor publication and streaming; (7) remove the press landing protocol from Main; (8) complete the MIDI journal and placement path; (9) run the baseline, mutation controls, affected-crate gates and the full required gates, then a fresh refutation review. New logic goes into focused modules; `io/recording.rs` does not grow substantially. **Steps (3) and (6), the chunk itself, wait for the maintainer's word on decision 10.1**; steps that do not write the chunk may proceed.
+
+### 10. Decisions
+
+1. **Private recording metadata in the musician's WAV files: PROPOSED, awaiting the maintainer.** In plain terms: each punch recording carries 88 additional bytes so transit can remember where the performance began after a crash. The sound itself is unchanged. The build of the chunk waits for his word.
+2. **Recovery without the original timing map keeps the performance and flags its timing: ADOPTED.** The musician hears and can adjust an estimated beginning, with an explanation when a loop crossing could not be reconstructed. It follows from the maintainer's standing rules (recording preserves the musician's actual input; nothing ends or is deleted silently).
+3. **An unverified or orphaned recording is kept and offered, never deleted or attached to a possibly unrelated track: ADOPTED,** on the same standing rules.
+
+**Downgrade limitation:** older transit versions may play the recorded WAV yet cannot perform the new interrupted-recording recovery (rule 3.12, Downgrade).
