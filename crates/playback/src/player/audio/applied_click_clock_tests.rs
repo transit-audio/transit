@@ -13,7 +13,7 @@
 //! section 5, the ADR 0043 bullet: "At zero port delay the clock precedes the click by `M`. No
 //! universal coincidence is promised in that mode."); nothing in the sender changes.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use super::loop_trace_tests::{Action, Timing, host_of, run_timed};
+use super::loop_trace_tests::{Action, Line, Timing, host_of, run_timed};
 use crate::player::midi_out::sync::{Message, PortConfig};
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};
 
@@ -39,6 +39,25 @@ fn onsets(heard: &[(u64, f32)]) -> Vec<u64> {
     let mut last: Option<u64> = None;
     for &(frame, _) in heard {
         if last.is_none_or(|l| frame > l + 64) {
+            out.push(frame - 1);
+        }
+        last = Some(frame);
+    }
+    out
+}
+
+/// The click onsets on samples of at least `threshold`: the frame before the first such sample after
+/// at least 100 ms below it (a blip lasts 30 ms; its decaying tail dips under the threshold between
+/// its zero crossings, which must not start a new onset; beats are 500 ms apart).
+fn onsets_above(heard: &[(u64, f32)], threshold: f32, rate: u32) -> Vec<u64> {
+    let gap = u64::from(rate) / 10;
+    let mut out = Vec::new();
+    let mut last: Option<u64> = None;
+    for &(frame, v) in heard {
+        if v.abs() < threshold {
+            continue;
+        }
+        if last.is_none_or(|l| frame > l + gap) {
             out.push(frame - 1);
         }
         last = Some(frame);
@@ -106,5 +125,42 @@ fn compensation_off_the_clock_does_not_follow_the_master_chain() {
         let gap = host_of(click) as i64 - clocks[24 * b] as i64;
         let m = (A * 62_500).div_ceil(3) as i64;
         assert!((gap - m).abs() <= FRAME_NS as i64, "beat {b}: the click {gap} ns after the clock, M is {m} ns");
+    }
+}
+
+/// The same tie on a device at another rate than the session (44.1 and 96 kHz under 48 kHz) and
+/// with a reported output latency (a 7.2 ms presentation offset on the device's line): each beat's
+/// first Clock deadline is within one device frame of its click's presentation, A = 960 session
+/// samples. The offset moves the click and the deadline alike (both read the one presentation
+/// map); the converted rate checks that the sender's A (session samples) and the click line's A
+/// (session samples, rendered and converted) agree in host time. Controls: as the 48 kHz test.
+#[test]
+fn the_clock_deadline_of_a_beat_is_its_click_at_converted_rates_and_with_output_latency() {
+    for line in [
+        Line { rate: 44_100, offset_ns: 0 },
+        Line { rate: 96_000, offset_ns: 0 },
+        Line { rate: 48_000, offset_ns: 7_200_000 },
+        Line { rate: 44_100, offset_ns: 7_200_000 },
+    ] {
+        let config = PortConfig { transport: true, clock: true, ..PortConfig::default() };
+        let script = [(0, Action::Play { from: 0, looped: None })];
+        let frames = (4 * 24_000 + 8_192) * u64::from(line.rate) / 48_000;
+        let trace = run_timed(session(true), config, &script, frames, A, Timing { block: 128, line, ..Timing::default() });
+        // At a converted rate the band-limited converter rings a few frames ahead of the blip
+        // (tiny values before its onset), so the onset is the frame before the first sample of at
+        // least 2 % of full scale; resolution two device frames (the converter's interpolation).
+        let converted = line.rate != 48_000;
+        let clicks = if converted { onsets_above(&trace.heard, 0.02, line.rate) } else { onsets(&trace.heard) };
+        let clocks = clocks(&trace.sent);
+        let frame_ns = 1_000_000_000u64.div_ceil(u64::from(line.rate)) * if converted { 2 } else { 1 };
+        assert!(clicks.len() >= 4 && clocks.len() > 3 * 24, "{line:?}: clicks {clicks:?}, {} clocks", clocks.len());
+        for (b, &click) in clicks.iter().take(4).enumerate() {
+            let (deadline, presented) = (clocks[24 * b], line.host_of(click));
+            assert!(
+                deadline.abs_diff(presented) <= frame_ns,
+                "{line:?} beat {b}: clock {deadline} ns, click {presented} ns, {} ns apart",
+                deadline.abs_diff(presented)
+            );
+        }
     }
 }

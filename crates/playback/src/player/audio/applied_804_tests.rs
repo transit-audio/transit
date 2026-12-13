@@ -8,7 +8,7 @@
 //! and so moves it past the loop end), the clock used to stop for good with no fault, no Stop and
 //! no counted gap, at any Delay.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use super::loop_trace_tests::{Action, Timing, Trace, run_timed};
+use super::loop_trace_tests::{Action, Line, Timing, Trace, run_timed};
 use crate::player::applied::AppliedKind;
 use crate::player::midi_out::sync::{Message, PortConfig};
 use transit_model::Session;
@@ -111,7 +111,7 @@ fn assert_clock_runs_on(trace: &Trace, delay_ms: f64, what: &str) {
 /// interface), 128-frame callbacks.
 fn config(delay_ms: f64) -> (PortConfig, Timing) {
     let config = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: delay_ms };
-    (config, Timing { block: 128, latency: 700_000, hold: None, wake: None })
+    (config, Timing { block: 128, latency: 700_000, hold: None, wake: None, line: Line::default() })
 }
 
 /// Cycle turned off in the last Clock interval of a lap (about 20 ms at 120 BPM), and earlier (the
@@ -181,7 +181,7 @@ fn the_acceptance_rejects_a_missing_or_repeated_final_crossing() {
 fn cycle_off(config: PortConfig, back: u64, lead: u64) -> Trace {
     let looped = Some(Range { start: 0, end: 96_000 });
     let script = [(0, Action::Play { from: 0, looped }), (192_000 - back, Action::SetLoop(None))];
-    run_timed(Session::default(), config, &script, 400_000, 0, Timing { block: 128, latency: lead, hold: None, wake: None })
+    run_timed(Session::default(), config, &script, 400_000, 0, Timing { block: 128, latency: lead, hold: None, wake: None, line: Line::default() })
 }
 
 /// The presentation (host ns) of the trace's Loop record: where Cycle went off.

@@ -72,23 +72,57 @@ pub(super) struct Trace {
     pub(super) heard: Vec<(u64, f32)>,
 }
 
-/// A device clock fit through `frame`: observations every 4 ms (192 frames) on the exact nominal
-/// line `1 s + frame / 48 kHz`, the last at or after `frame`, the map read at that observation.
+/// The fixture device's presentation line: its rate and a constant presentation offset (an output
+/// latency the device reports, shifting every frame's presentation alike). The default is the
+/// historical line `1 s + frame / 48 kHz`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Line {
+    pub(super) rate: u32,
+    pub(super) offset_ns: u64,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self { rate: 48_000, offset_ns: 0 }
+    }
+}
+
+impl Line {
+    /// Frames per observation: 4 ms when a whole number of frames (192 at 48 kHz, as before),
+    /// else 10 ms (441 at 44.1 kHz).
+    fn period(self) -> (u64, u64) {
+        if self.rate % 250 == 0 { (u64::from(self.rate) / 250, 4_000_000) } else { (u64::from(self.rate) / 100, 10_000_000) }
+    }
+
+    /// The host time presenting output frame `frame`.
+    pub(super) fn host_of(self, frame: u64) -> u64 {
+        1_000_000_000 + self.offset_ns + (frame * 1_000_000_000).div_ceil(u64::from(self.rate))
+    }
+}
+
+/// A device clock fit through `frame`: observations every period on the exact nominal line, the
+/// last at or after `frame`, the map read at that observation.
 fn clock_through(audio: &mut Audio, frame: u64) {
+    clock_through_on(audio, frame, Line::default());
+}
+
+/// [`clock_through`] on `line`.
+fn clock_through_on(audio: &mut Audio, frame: u64, line: Line) {
     use crate::device_clock::{ClockFitter, Observation, Quality, Stamp};
     let key = audio.transport.clock_key;
     let mut fitter = ClockFitter::new(key);
+    let (frames, step) = line.period();
     // At least 31 observations (the fit needs a window), so near frame 0 the last one is later.
-    let last = (frame / 192 + 1).max(30);
+    let last = (frame / frames + 1).max(30);
     for i in last.saturating_sub(30)..=last {
-        let ns = i * 4_000_000;
+        let ns = i * step;
         let _ = fitter.observe(Observation {
             key,
-            first_frame: i * 192,
-            frames: 192,
-            nominal_rate: 48_000,
+            first_frame: i * frames,
+            frames: frames as u32,
+            nominal_rate: line.rate,
             stamp: Stamp {
-                host_callback_ns: 1_000_000_000 + ns,
+                host_callback_ns: 1_000_000_000 + line.offset_ns + ns,
                 backend_callback_ns: ns as i64,
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
@@ -97,12 +131,12 @@ fn clock_through(audio: &mut Audio, frame: u64) {
         });
     }
     audio.transport.clock_map = Some(fitter.map().unwrap());
-    audio.transport.clock_now = Some(1_000_000_000 + last * 4_000_000);
+    audio.transport.clock_now = Some(1_000_000_000 + line.offset_ns + last * step);
 }
 
-/// The host time presenting output frame `frame` (the fixture's exact line).
+/// The host time presenting output frame `frame` (the fixture's default line).
 pub(super) fn host_of(frame: u64) -> u64 {
-    1_000_000_000 + (frame * 62_500).div_ceil(3)
+    Line::default().host_of(frame)
 }
 
 /// Run `script` (each action at the output frame offset, relative to the frame where the trace
@@ -137,11 +171,13 @@ pub(super) struct Timing {
     /// a deadline between two wakes waits for the next one. `None`: it wakes exactly when a record
     /// arrives or a message is due.
     pub(super) wake: Option<u64>,
+    /// The device's rate and presentation offset.
+    pub(super) line: Line,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { block: 128, latency: LATENCY, hold: None, wake: None }
+        Self { block: 128, latency: LATENCY, hold: None, wake: None, line: Line::default() }
     }
 }
 
@@ -217,16 +253,16 @@ pub(super) struct Read {
 
 /// [`run_compensated`] with the callback and worker timed by `timing`.
 pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64, compensation: u64, timing: Timing) -> Trace {
-    let Timing { block, latency, hold, wake } = timing;
+    let Timing { block, latency, hold, wake, line } = timing;
     let expected = compensation;
     let mut session = session;
     let mut heard = Vec::new();
     let mut maps: std::collections::HashMap<transit_mix::PlanGeneration, std::sync::Arc<TempoMap>> = std::collections::HashMap::new();
     let mut records = Vec::new();
-    let (control, mut audio, _shared) = super::super::tests::fixture_session(48_000, std::sync::Arc::new(session.clone()));
+    let (control, mut audio, _shared) = super::super::tests::fixture_session(line.rate, std::sync::Arc::new(session.clone()));
     let (publisher, mut consumer) = channel(1);
     audio.set_applied(publisher);
-    clock_through(&mut audio, 0);
+    clock_through_on(&mut audio, 0, line);
     fill(&mut audio, block);
     let mut control = control;
     control.service(&mut super::super::tests::make);
@@ -240,11 +276,11 @@ pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Ac
     sender.bind(consumer.runtime(), consumer.watch());
 
     let base = audio.transport.timeline.next_output();
-    let now = host_of(base).saturating_sub(1_000_000_000);
+    let now = line.host_of(base).saturating_sub(1_000_000_000);
     sender.set_idle_tempo(session.tempo.tempo_at_tick(0), now);
     let mut origin = None;
     let mut script = script.iter().copied().peekable();
-    let held = hold.map(|(from, to)| (host_of(base + from), host_of(base + to)));
+    let held = hold.map(|(from, to)| (line.host_of(base + from), line.host_of(base + to)));
     let mut worker = Worker { sender, now, pending: std::collections::VecDeque::new(), held, wake, sent: Vec::new(), reads: Vec::new() };
     let mut done = 0;
     while done < frames {
@@ -256,7 +292,7 @@ pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Ac
             script.next();
             // The command is sent when the frame it is due at is about to be rendered: the worker is
             // then one latency before that frame's presentation.
-            worker.run_until(host_of(frame).saturating_sub(latency));
+            worker.run_until(line.host_of(frame).saturating_sub(latency));
             match action {
                 Action::Play { from, looped } => {
                     control.note_loop(looped);
@@ -284,7 +320,7 @@ pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Ac
                 }
             }
         }
-        clock_through(&mut audio, frame);
+        clock_through_on(&mut audio, frame, line);
         let mut out = vec![0.0f32; 2 * block];
         audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
         heard.extend((0..block).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
@@ -319,7 +355,7 @@ pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Ac
         }
         done += block as u64;
     }
-    worker.run_until(host_of(base + frames));
+    worker.run_until(line.host_of(base + frames));
     let (host, position, compensation) = origin.expect("a Start record");
     assert_eq!(compensation, expected, "the fixture plan's delay compensation");
     let (gaps, counts) = (worker.sender.counts(port).gaps, worker.sender.counts(port));
