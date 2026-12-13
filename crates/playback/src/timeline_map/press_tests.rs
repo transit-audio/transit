@@ -150,3 +150,33 @@ fn the_press_copy_allocates_nothing_and_says_when_it_is_full() {
     assert!(copy.overflowed(), "a two-sample loop for 200 frames is 100 segments past the 64 copied");
     assert_eq!(copy.segments().count(), COPY);
 }
+
+/// At a converted session rate (a 44.1 kHz device under a 48 kHz session, and a 48 kHz device under
+/// a 44.1 kHz session) the press lead of `n` device frames is `Q(n)` session samples in the file
+/// (`Q(x) = (x * S + floor(D/2)).div_euclid(D)`, the nearest sample, halves up: the rule the record
+/// gives stamps), and its pieces sum to exactly that, the last one ending where the take begins, so
+/// the take and its lead join without a sample gained or lost.
+#[test]
+fn at_a_converted_rate_the_pieces_sum_to_the_converted_lead_and_end_at_the_take() {
+    for (session, device) in [(48_000u64, 44_100u64), (44_100, 48_000)] {
+        for lead in [1u64, 147, 1_000, 1_919, 4_410] {
+            let rate = Rate::new(session, device).unwrap();
+            let mut t = Timeline::new(KEY, 1, 0, 0, rate).unwrap();
+            t.change(2, Some(10_000), rate, true, None).unwrap();
+            let mut history = History::default();
+            let mut copy = PressCopy::default();
+            run(&mut t, &mut history, None, 7_777, 256);
+            copy.begin(&history);
+            run(&mut t, &mut history, Some(&mut copy), 5_000, 256);
+            let latch = t.next_output();
+            let latch_sample = t.position().unwrap().sample;
+            let pieces = lead_pieces(&published(&copy, &history), latch, latch_sample, lead, 0);
+            let expected = ((lead * session + device / 2) / device) as i64;
+            let sum: i64 = pieces.pieces.iter().map(|p| p.1).sum();
+            assert_eq!(sum, expected, "{session} under {device}, lead {lead}: {pieces:?}");
+            let (at, len) = *pieces.pieces.last().unwrap();
+            assert_eq!(at + len, latch_sample, "{session} under {device}, lead {lead}: the last piece ends at the latch's sample");
+            assert!(!pieces.approximate);
+        }
+    }
+}

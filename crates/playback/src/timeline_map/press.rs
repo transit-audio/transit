@@ -164,6 +164,9 @@ pub fn lead_pieces(segments: &[LeadSegment], latch: u64, latch_sample: i64, lead
     // Frames before the first mapped one wait to be placed back from it.
     let mut cursor = from;
     let mut unmapped_before = 0u64;
+    // The rate of the segment that reaches the latch: what the lead's length in the file is
+    // converted by.
+    let mut latch_rate = None;
     for s in sorted {
         let a = s.first_output.max(cursor);
         let b = s.end_output.min(to);
@@ -186,6 +189,7 @@ pub fn lead_pieces(segments: &[LeadSegment], latch: u64, latch_sample: i64, lead
         }
         push(&mut out.pieces, pa.sample, pb.sample - pa.sample);
         cursor = b;
+        latch_rate = Some((s.rate_num, s.rate_den));
     }
     if cursor < to {
         out.approximate = true;
@@ -193,6 +197,21 @@ pub fn lead_pieces(segments: &[LeadSegment], latch: u64, latch_sample: i64, lead
             Some((at, len)) => push(&mut out.pieces, at + len, frames(to - cursor)),
             // Nothing of the range is mapped: the whole lead linearly before the latch.
             None => push(&mut out.pieces, latch_sample.saturating_sub(frames(shift)).saturating_sub(frames(lead)), frames(lead)),
+        }
+    }
+    // The lead's length in the file at the session rate is `Q(lead)`, the nearest session sample
+    // (halves up), the rule the record gives stamps; the pieces' floors can fall a sample short or
+    // over at a converted rate. The last piece, which ends where the take begins, takes the
+    // difference at its start, so the join with the take is exact and nothing is gained or lost.
+    if let Some((num, den)) = latch_rate.filter(|_| !out.approximate) {
+        let wanted = (i128::from(lead) * i128::from(num) + i128::from(den / 2)).div_euclid(i128::from(den.max(1)));
+        let have: i128 = out.pieces.iter().map(|p| i128::from(p.1)).sum();
+        let delta = i64::try_from(wanted - have).unwrap_or(0);
+        if let Some(last) = out.pieces.last_mut()
+            && last.1 + delta > 0
+        {
+            last.0 -= delta;
+            last.1 += delta;
         }
     }
     out
