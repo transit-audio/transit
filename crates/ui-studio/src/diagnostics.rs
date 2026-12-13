@@ -175,6 +175,8 @@ pub struct Redaction {
     pub host: Option<String>,
     /// The other names the computer goes by (macOS keeps three: the computer, host and local host names).
     pub aliases: Vec<String>,
+    /// Owner names taken from the computer's names ("Alice" from "Alice's MacBook Pro"): replaced like the user name.
+    pub owners: Vec<String>,
 }
 
 impl Redaction {
@@ -191,9 +193,15 @@ impl Redaction {
         // macOS gives an app no HOSTNAME and has no /etc/hostname: the names live in a system preferences file anyone can
         // read (a plain file read, no process).
         let names: Vec<String> = host.into_iter().chain(macos_computer_names()).collect();
+        let mut owners: Vec<String> = Vec::new();
+        for owner in names.iter().filter_map(|n| owner_from_computer_name(n)) {
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
         let mut names = names.into_iter();
         let host = names.next();
-        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host, aliases: names.collect() }
+        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host, aliases: names.collect(), owners }
     }
 
     /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
@@ -202,31 +210,54 @@ impl Redaction {
     pub fn apply(&self, text: &str) -> String {
         let mut out = text.to_owned();
         if let Some(home) = self.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() >= 2) {
-            out = replace_ci(&out, home, "~");
-            out = replace_ci(&out, &home.replace('\\', "/"), "~");
-            out = replace_ci(&out, &home.replace('/', "\\"), "~");
+            out = replace_ci(&out, home, "~", false);
+            out = replace_ci(&out, &home.replace('\\', "/"), "~", false);
+            out = replace_ci(&out, &home.replace('/', "\\"), "~", false);
         }
-        if let Some(user) = self.user.as_deref().map(str::trim).filter(|u| u.len() >= 3) {
-            out = replace_ci(&out, user, "<user>");
+        // A user name (and an owner's name read from a computer name) matches anywhere in a word: missing an identity is
+        // worse than damaging a gear name ("art" inside "Arturia" is the price).
+        for user in self.user.iter().chain(&self.owners).map(|u| u.trim()).filter(|u| u.len() >= 3) {
+            out = replace_ci(&out, user, "<user>", false);
         }
+        // A computer name matches whole words only, so "mac" does not rewrite "Macro Oscillator". The owner inside it is
+        // still hidden by the rule above.
         for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= 3) {
-            out = replace_ci(&out, host, "<computer>");
+            out = replace_ci(&out, host, "<computer>", true);
         }
         out
     }
 }
 
+/// The owner in a computer name of the form "<Owner>'s <device>" (a straight or curly apostrophe).
+pub fn owner_from_computer_name(name: &str) -> Option<String> {
+    let at = ["'s ", "\u{2019}s "].iter().filter_map(|m| name.find(m)).min()?;
+    let owner = name[..at].trim();
+    (owner.chars().count() >= 3).then(|| owner.to_owned())
+}
+
 /// The computer's names from the macOS system preferences file; none on another system.
 fn macos_computer_names() -> Vec<String> {
     #[cfg(target_os = "macos")]
-    if let Ok(plist) = std::fs::read_to_string("/Library/Preferences/SystemConfiguration/preferences.plist") {
-        return plist_computer_names(&plist);
+    {
+        use std::io::Read;
+        const PATH: &str = "/Library/Preferences/SystemConfiguration/preferences.plist";
+        // The file is tens of kilobytes; a megabyte bounds a surprise. A binary plist reads as lossy text and finds nothing.
+        let mut bytes = Vec::new();
+        match std::fs::File::open(PATH).and_then(|f| f.take(1 << 20).read_to_end(&mut bytes)) {
+            Ok(_) => {
+                let names = plist_computer_names(&String::from_utf8_lossy(&bytes));
+                if names.is_empty() {
+                    log::debug!("{PATH} was read but holds no computer name (a binary plist?): the computer name is not redacted in logs");
+                }
+                return names;
+            }
+            Err(e) => log::debug!("{PATH} could not be read ({e}): the computer name is not redacted in logs"),
+        }
     }
     Vec::new()
 }
 
-/// The computer's names in a macOS `preferences.plist` (`ComputerName`, `HostName`, `LocalHostName`, in the order the
-/// file lists them), with the five XML entities decoded. An empty or missing value is skipped.
+/// The computer's names in a macOS `preferences.plist` (`ComputerName`, then `HostName`, then `LocalHostName`), with the XML entities and numeric character references decoded. An empty or missing value is skipped.
 pub fn plist_computer_names(text: &str) -> Vec<String> {
     let mut names = Vec::new();
     for key in ["ComputerName", "HostName", "LocalHostName"] {
@@ -240,7 +271,7 @@ pub fn plist_computer_names(text: &str) -> Vec<String> {
                 continue;
             }
             let Some((value, _)) = tail.split_once("</string>") else { break };
-            let value = value.replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            let value = decode_xml_entities(value);
             let value = value.trim();
             if !value.is_empty() && !names.iter().any(|n: &String| n == value) {
                 names.push(value.to_owned());
@@ -250,21 +281,69 @@ pub fn plist_computer_names(text: &str) -> Vec<String> {
     names
 }
 
-/// ASCII case-insensitive replace of every `needle`.
-fn replace_ci(text: &str, needle: &str, with: &str) -> String {
+/// `text` with the five XML entities and numeric character references (`&#8217;`, `&#x2019;`) decoded in one pass; a
+/// reference it cannot read stays as written.
+fn decode_xml_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let body = &rest[1..end];
+            let c = match body {
+                "amp" => Some('&'),
+                "apos" => Some('\''),
+                "quot" => Some('"'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                _ => body
+                    .strip_prefix('#')
+                    .and_then(|n| match n.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                        None => n.parse().ok(),
+                    })
+                    .and_then(char::from_u32),
+            };
+            c.map(|c| (c, end + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// ASCII case-insensitive replace of every `needle` (exact for a non-ASCII needle). With `whole_word`, only where the
+/// characters on both sides are not letters or digits.
+fn replace_ci(text: &str, needle: &str, with: &str, whole_word: bool) -> String {
     if needle.is_empty() {
         return text.to_owned();
     }
-    if !needle.is_ascii() {
-        return text.replace(needle, with);
-    }
-    let (lower, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
+    let (haystack, needle) =
+        if needle.is_ascii() { (text.to_ascii_lowercase(), needle.to_ascii_lowercase()) } else { (text.to_owned(), needle.to_owned()) };
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    while let Some(i) = lower[at..].find(&needle) {
-        out.push_str(&text[at..at + i]);
+    for (i, _) in haystack.match_indices(needle.as_str()) {
+        if i < at {
+            continue;
+        }
+        let end = i + needle.len();
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        if whole_word && (word(text[..i].chars().next_back()) || word(text[end..].chars().next())) {
+            continue;
+        }
+        out.push_str(&text[at..i]);
         out.push_str(with);
-        at += i + needle.len();
+        at = end;
     }
     out.push_str(&text[at..]);
     out
@@ -1089,6 +1168,42 @@ mod tests {
         assert!(plist_computer_names("not a plist").is_empty());
         let r = Redaction { aliases: plist_computer_names(plist), ..Redaction::default() };
         assert_eq!(r.apply("Alices-MacBook-Pro and ALICE'S MACBOOK PRO"), "<computer> and <computer>");
+    }
+
+    #[test]
+    fn the_macos_plist_decodes_numeric_character_references() {
+        let plist = "<key>ComputerName</key><string>Alice&#8217;s Mac</string><key>LocalHostName</key><string>Alice&#x2019;s&#xZZ;</string>";
+        assert_eq!(plist_computer_names(plist), ["Alice\u{2019}s Mac", "Alice\u{2019}s&#xZZ;"]);
+    }
+
+    #[test]
+    fn the_owner_is_the_name_in_front_of_the_possessive() {
+        assert_eq!(owner_from_computer_name("Alice's MacBook Pro").as_deref(), Some("Alice"));
+        assert_eq!(owner_from_computer_name("Alice\u{2019}s iPad").as_deref(), Some("Alice"));
+        assert_eq!(owner_from_computer_name("Mary Ann's Mac").as_deref(), Some("Mary Ann"));
+        assert_eq!(owner_from_computer_name("MacBook Pro"), None);
+        assert_eq!(owner_from_computer_name("'s Mac"), None);
+        assert_eq!(owner_from_computer_name("Al's Mac"), None, "under three characters is not replaced anywhere");
+    }
+
+    #[test]
+    fn an_owner_hides_in_other_devices_named_after_the_person() {
+        let r = Redaction { owners: vec!["Alice".into()], ..Redaction::default() };
+        assert_eq!(r.apply("Alice's iPad, ALICE, malice"), "<user>'s iPad, <user>, m<user>");
+        // Control: without the owner the iPad's name goes through.
+        assert_eq!(Redaction::default().apply("Alice's iPad"), "Alice's iPad");
+    }
+
+    #[test]
+    fn a_computer_name_matches_whole_words_but_a_user_name_matches_anywhere() {
+        let host = Redaction { host: Some("mac".into()), aliases: vec!["Studio".into()], ..Redaction::default() };
+        assert_eq!(
+            host.apply("Macro Oscillator, mac, MAC-usb, Studio 68c, Studios"),
+            "Macro Oscillator, <computer>, <computer>-usb, <computer> 68c, Studios"
+        );
+        // A user name keeps the substring rule: missing an identity is worse than damaging a gear name.
+        let user = Redaction { user: Some("art".into()), ..Redaction::default() };
+        assert_eq!(user.apply("Arturia KeyStep"), "<user>uria KeyStep");
     }
 
     #[test]
