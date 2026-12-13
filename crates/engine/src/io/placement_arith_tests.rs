@@ -75,11 +75,11 @@ fn a_punched_out_shifted_take_ends_at_its_end_from_the_origin() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ADR 0073 rule 3.3 (the author's ruling N7, 2026-12-12): "a take whose file holds no more than its
-/// audio_lead is placed with what it holds: a visible clip of that material at the position where it
-/// was played (before the latch position ...), with the status line 'The take on <track> holds only
-/// <length> recorded before the record start; it was kept at <position>.' It is never reported empty
-/// or dropped." With a shift of 2,400, a 1,000-frame take latched at 48,000 is a clip at 45,600 of
+/// ADR 0073 rule 3.3 (as corrected, 86e62dc4): "a take whose file holds no more than its audio_lead
+/// is placed with what it holds: a visible clip of that material at the position where it was played
+/// (before the latch position ...), with the status line 'The take on <track> contains only <length>
+/// of material placed before the record start. It was kept at <position>.' It is never reported
+/// empty or dropped." With a shift of 2,400, a 1,000-frame take latched at 48,000 is a clip at 45,600 of
 /// 1,000 from file frame 0, said once. A file of no frames is still empty. Negative control: today's
 /// emptiness test (`take_end(frames, lead) == 0`) drops the take and says it is empty.
 #[test]
@@ -104,8 +104,8 @@ fn a_take_that_holds_only_its_lead_is_placed_where_it_was_played_and_said() {
     let transit_model::ClipContent::Audio { offset, .. } = clip.content else { panic!("audio") };
     assert_eq!((clip.start, clip.length, offset), (45_600, 1_000, 0));
     let at = e.session().format_position(45_600, e.session().edit.main_counter);
-    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("recorded before the record start")).collect();
-    assert_eq!(said, [&format!("The take on Vox holds only 0.02 s recorded before the record start; it was kept at {at}.")]);
+    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).collect();
+    assert_eq!(said, [&format!("The take on Vox contains only 0.02 s of material placed before the record start. It was kept at {at}.")]);
     assert!(!e.messages_since(mark).iter().any(|m| m.contains("is empty")), "{:?}", e.messages_since(mark));
     let _ = std::fs::remove_dir_all(&dir);
 }

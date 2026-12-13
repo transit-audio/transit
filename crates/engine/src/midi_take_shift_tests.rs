@@ -172,6 +172,6 @@ fn a_midi_pass_wholly_in_its_lead_is_placed_by_stop_and_said() {
     assert_eq!(clip.start, 94_000);
     assert_eq!(sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect::<Vec<_>>(), vec![(60, 0, 20)]);
     let where_ = e.session().format_position(94_000, e.session().edit.main_counter);
-    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("recorded before the record start")).collect();
-    assert_eq!(said, [&format!("The take on Keys holds only 0.01 s recorded before the record start; it was kept at {where_}.")]);
+    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).collect();
+    assert_eq!(said, [&format!("The take on Keys contains only 0.01 s of material placed before the record start. It was kept at {where_}.")]);
 }
