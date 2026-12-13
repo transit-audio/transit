@@ -296,3 +296,20 @@ fn the_neutral_hint_shows_while_raising_depth_would_begin_and_only_then() {
     }
     assert!(t.panel(tr).neutral_hint.is_none(), "every ratio 1:1: raising Depth would do nothing");
 }
+
+/// A bypassed device shows nothing that invites action on its dynamics (#816 review): the neutral hint
+/// is gone while the insert is bypassed and back when the bypass is released. Control: the same fresh
+/// insert shows it before the click.
+#[test]
+fn the_neutral_hint_is_hidden_while_the_insert_is_bypassed() {
+    let (mut t, tr) = T::open();
+    assert!(t.panel(tr).neutral_hint.is_some(), "control: a fresh, enabled insert shows the hint");
+    let b = t.panel(tr).title.bypass;
+    t.click(mid(b), 1);
+    assert!(t.app.builtin_at((tr, SLOT)).unwrap().bypass, "the click bypassed the device");
+    assert!(t.panel(tr).neutral_hint.is_none(), "no hint while bypassed");
+    let b = t.panel(tr).title.bypass;
+    t.click(mid(b), 1);
+    assert!(!t.app.builtin_at((tr, SLOT)).unwrap().bypass);
+    assert!(t.panel(tr).neutral_hint.is_some(), "back once the bypass is released");
+}

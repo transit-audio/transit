@@ -258,9 +258,10 @@ fn io(app: &mut StudioApp, ui: &mut Ui, dev: Dev, left: bool, col: Rect, knob_to
 /// raising Depth would ([`transit_dsp::plugins::multiband::raise_depth_applies`]), the label row says so
 /// `neutralHint.gap` after `BANDS` (`label.caption`, `text.faint`, left-aligned on the label row's
 /// center line; the row's right end stays the meters' `PEAK · AVG`), with Depth's help entry. Gone
-/// once processing is requested or raising Depth would do nothing.
+/// once processing is requested or raising Depth would do nothing, and while the insert is bypassed
+/// (a bypassed device shows nothing that invites action on its dynamics).
 fn neutral_hint(app: &StudioApp, ui: &Ui, dev: Dev, left: egui::Pos2, out: &mut MultibandLayout) {
-    if !transit_dsp::plugins::multiband::raise_depth_applies(|id| dev.value(app, id)) {
+    if dev.ins.bypass || !transit_dsp::plugins::multiband::raise_depth_applies(|id| dev.value(app, id)) {
         return;
     }
     let r = widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, mb::NEUTRAL_HINT, TOKENS.text_faint, Align2::LEFT_CENTER, left);
