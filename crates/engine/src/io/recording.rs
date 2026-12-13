@@ -143,6 +143,10 @@ pub struct Recording {
     /// older build wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub punch_in: bool,
+    /// A punch's press lead on the MIDI side (ADR 0073 rule 3.13): its pieces, and the lead's length
+    /// they were made for. `None` without a press.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<crate::take_placement::PassPress>,
 }
 
 impl Recording {
@@ -161,6 +165,7 @@ impl Recording {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
         }
     }
 }

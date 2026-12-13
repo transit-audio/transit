@@ -55,6 +55,29 @@ pub struct LeadPiece {
     pub len: Samples,
 }
 
+/// A pass's press lead as its MIDI side places it (rule 3.13), in the plan and the MIDI journal's
+/// header: the pieces in lead order and the lead's length in session samples they were made for,
+/// so a reader can check the pieces against what the journal's own events say (the records of the
+/// press lead are the events before the latch the capture flagged as pressed).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct PassPress {
+    pub pieces: Vec<LeadPiece>,
+    pub len: Samples,
+}
+
+impl PassPress {
+    /// From pieces in lead order: their total is the lead's length.
+    pub fn new(pieces: Vec<LeadPiece>) -> PassPress {
+        let len = press_lead(&pieces);
+        PassPress { pieces, len }
+    }
+
+    /// The pieces, when they describe the lead they claim to (their total is `len`).
+    pub fn pieces(&self) -> &[LeadPiece] {
+        if press_lead(&self.pieces) == self.len { &self.pieces } else { &[] }
+    }
+}
+
 /// One MIDI track's shift as the journal header carries it (rule 3.12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TrackShift {

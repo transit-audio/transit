@@ -1,0 +1,78 @@
+//! ADR 0073 rule 3.13 on the MIDI side: a punch's press-lead events before the latch are kept and
+//! visible, placed through the lead's pieces; a piece in the lap before a wrap is a take of its
+//! own numbered before lap 0's, the same numbering the audio take of the pass gets (ruling 5).
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::take_placement::LeadPiece;
+
+const T: TrackId = TrackId(1);
+
+fn on(offset: Samples, pitch: u8) -> RecEvent {
+    RecEvent { track: T, channel: 0, offset, msg: Msg::NoteOn { pitch, velocity: 90 } }
+}
+fn off(offset: Samples, pitch: u8) -> RecEvent {
+    RecEvent { track: T, channel: 0, offset, msg: Msg::NoteOff { pitch, velocity: 0 } }
+}
+
+/// Each built clip as (pass, range start, range end, note starts on the timeline).
+fn built(events: &[RecEvent], cut: &Cut, wrap: Option<Range>, press: &[LeadPiece]) -> Vec<(usize, Samples, Samples, Vec<Samples>)> {
+    let s = transit_model::Session::default();
+    let end = events_end(events, cut.stop);
+    let (out, _, _) = build_takes(&s.tempo, s.sample_rate, events, cut, wrap, end, None, Shifts::default(), press);
+    out.into_iter()
+        .map(|(b, _)| {
+            let base = s.tempo.samples_to_ticks(b.range.start, s.sample_rate);
+            let starts = b.sequence.notes.iter().map(|n| s.tempo.tick_to_samples(base + n.start, s.sample_rate)).collect();
+            (b.pass, b.range.start, b.range.end, starts)
+        })
+        .collect()
+}
+
+fn punch(start: Samples, stop: Samples) -> Cut {
+    Cut { start, pass: None, punch: None, stop, count_in: Some(0) }
+}
+
+/// Pressed 1,000 samples before the latch at 48,000: a note played 500 before the latch is kept, in
+/// a clip that starts at the press. Without the press lead it is dropped (a punch keeps nothing
+/// before its latch), the control.
+#[test]
+fn midi_played_from_the_press_is_kept_and_the_clip_starts_at_the_press() {
+    let events = [on(-500, 60), off(500, 60), on(1_000, 62), off(2_000, 62)];
+    let press = [LeadPiece { at: 47_000, len: 1_000 }];
+    let clips = built(&events, &punch(48_000, 4_800), None, &press);
+    assert_eq!(clips.len(), 1, "{clips:?}");
+    assert_eq!((clips[0].0, clips[0].1), (0, 47_000), "{clips:?}");
+    assert_eq!(clips[0].3, vec![47_500, 49_000], "{clips:?}");
+    let without = built(&events, &punch(48_000, 4_800), None, &[]);
+    assert_eq!(without[0].3, vec![49_000], "without the press lead the note before the latch is dropped");
+}
+
+/// Rule 3.13's wrap, cycle [48,000, 96,000), press at 95,000, latch at 48,100: a note played at
+/// 95,200 (lead offset -900) lands in a take of its own at 95,200, numbered before lap 0's; a note
+/// at 48,050 (offset -50) is in lap 0's clip, which starts at 48,000; the MIDI passes are numbered
+/// exactly as the audio take's laps with the same pieces (`press_lead::visible`).
+#[test]
+fn a_midi_lead_piece_in_the_lap_before_is_its_own_take_numbered_as_the_audio() {
+    let press = [LeadPiece { at: 95_000, len: 1_000 }, LeadPiece { at: 48_000, len: 100 }];
+    let events = [on(-900, 60), off(-850, 60), on(-50, 62), off(100, 62), on(48_000, 64), off(48_100, 64)];
+    let cut = punch(48_100, 96_000);
+    let wrap = Some(Range::new(48_000, 96_000));
+    let clips = built(&events, &cut, wrap, &press);
+    let lead = clips.iter().find(|c| c.1 == 95_000).expect("a clip for the lap before");
+    assert_eq!(lead.3, vec![95_200], "{clips:?}");
+    let lap0 = clips.iter().find(|c| c.1 == 48_000 && c.3.contains(&48_050)).expect("lap 0 from the lead's last piece");
+    assert!(lead.0 < lap0.0, "the lead's take before lap 0's: {clips:?}");
+    // The audio take of the same pass, with the same pieces: the same lap numbers.
+    let audio = crate::press_lead::visible(
+        vec![
+            crate::press_lead::Piece { offset: 1_100, at: 48_100, len: 47_900, lap: 0 },
+            crate::press_lead::Piece { offset: 49_000, at: 48_000, len: 48_000, lap: 1 },
+        ],
+        &press,
+        0,
+    );
+    let audio_lap_at = |at: Samples| audio.iter().find(|p| p.at == at).map(|p| p.lap as usize);
+    assert_eq!(audio_lap_at(95_000), Some(lead.0), "the lead's take: audio {audio:?}, MIDI {clips:?}");
+    assert_eq!(audio_lap_at(48_000), Some(lap0.0), "lap 0: audio {audio:?}, MIDI {clips:?}");
+}

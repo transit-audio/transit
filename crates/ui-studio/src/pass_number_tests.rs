@@ -92,6 +92,7 @@ fn journaled_loop_pass(app: &mut StudioApp, t: TrackId, journal: &Path) {
         count_in: Some(0),
         pass_id: None,
         punch_in: false,
+        press: None,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(7 * BEAT, None, None);

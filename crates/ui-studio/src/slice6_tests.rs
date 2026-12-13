@@ -178,6 +178,7 @@ impl T {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
         };
         self.app.place_takes(&plan, vec![(t, path)], start + i64::from(frames), 1);
         self.frames(3);

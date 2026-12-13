@@ -62,6 +62,11 @@ pub struct Header {
     /// activation every shift is 0. Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shifts: Vec<crate::take_placement::TrackShift>,
+    /// A punch's press lead (ADR 0073 rule 3.13): its pieces and the lead's length they were made
+    /// for, written with the header before anything is placed (rule 3.12), so recovery places the
+    /// press lead as Stop does. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<crate::take_placement::PassPress>,
 }
 
 /// The device and session side of a [`Header`].
@@ -90,6 +95,7 @@ impl Header {
             count_in: plan.count_in,
             punch_in: plan.punch_in,
             shifts: Vec::new(),
+            press: plan.press.clone(),
         }
     }
 
@@ -557,6 +563,7 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         count_in: h.count_in,
         pass_id: None,
         punch_in: h.punch_in,
+        press: h.press.clone(),
     };
     let held = journal.snapshot.clone();
     Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone() })
@@ -630,6 +637,7 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
         };
         let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         Header::new(latch, &plan, None, tracks)
@@ -869,6 +877,7 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
         };
         let latch = Latch { output_frame: 10_000, position: 96_000, device_rate: 48_000, session_rate: 48_000 };
         let header = Header::new(latch, &plan, loop_range, vec![t]);

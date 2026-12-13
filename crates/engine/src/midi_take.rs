@@ -227,8 +227,35 @@ fn events_end(events: &[RecEvent], stop: Samples) -> Samples {
 /// the end past the last captured event (ADR 0026 amendment, item 3) and recovery reads it the
 /// same way, so this leaves out nothing those passes captured.
 fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, wrap: Option<Range>, end: Samples) -> (Vec<Built>, i64) {
-    let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None, Shifts::default());
+    let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None, Shifts::default(), &[]);
     (built.into_iter().map(|(b, _)| b).collect(), merged)
+}
+
+/// A punch's press lead on one track (ADR 0073 rule 3.13): its events from the lead's start on (the
+/// host passes only press-lead events before the latch), visible; the lead's last piece runs on
+/// into the first clip when, through the shift, it ends where the take begins (the first stretch
+/// then starts that piece's length before the latch); every other piece is a segment of its own,
+/// a take of its own numbered before lap 0's in lead order, as the audio take's
+/// ([`crate::press_lead::visible`]), so the audio and MIDI takes of one pass carry one numbering.
+fn press_taken(mine: Vec<&RecEvent>, press: &[crate::take_placement::LeadPiece], cut: &Cut, shift: Samples) -> (Taken, Vec<Segment>) {
+    let total = crate::take_placement::press_lead(press);
+    let mut events: Vec<RecEvent> = mine.into_iter().copied().filter(|e| e.offset >= -total).collect();
+    events.sort_by_key(|e| e.offset);
+    let joined = press.last().filter(|last| last.at + last.len.max(0) + shift.max(0) == cut.start);
+    let apart = if joined.is_some() { press.len() - 1 } else { press.len() };
+    let mut segments = Vec::with_capacity(apart);
+    let mut at_lead = 0;
+    for (k, piece) in press.iter().enumerate() {
+        let len = piece.len.max(0);
+        if k < apart && len > 0 {
+            let window = Range::new(at_lead - total, at_lead + len - total);
+            let range = Range::new(piece.at, piece.at + len);
+            segments.push(Segment { window, range, origin: piece.at, hold: range.end, edge: range.end });
+        }
+        at_lead += len;
+    }
+    let lead = joined.map_or(0, |last| -last.len.max(0));
+    (Taken { lead, events, hidden: Vec::new() }, segments)
 }
 
 /// One track's take where it is placed (ADR 0073 rule 3.5): every event at `o - s`, after
@@ -300,6 +327,7 @@ fn build_takes(
     end: Samples,
     track_of: Option<&transit_model::Session>,
     shifts: Shifts<'_>,
+    press: &[crate::take_placement::LeadPiece],
 ) -> (Vec<(Built, Samples)>, i64, usize) {
     let mut tracks: Vec<TrackId> = Vec::new();
     for e in events {
@@ -312,17 +340,20 @@ fn build_takes(
     let mut unplayable = 0;
     for track in tracks {
         let shift = shifts.of(track).samples;
-        let taken = taken(events.iter().filter(|e| e.track == track).collect(), cut);
+        let mine: Vec<&RecEvent> = events.iter().filter(|e| e.track == track).collect();
+        // A punch's press lead (ADR 0073 rule 3.13): its pieces apart from the take come first.
+        let (taken_track, apart) =
+            if press.is_empty() || cut.punch.is_some() { (taken(mine, cut), Vec::new()) } else { press_taken(mine, press, cut, shift) };
         // An event at or past the pass's end is not the pass's (#808), decided on its offset
         // unshifted, as what is kept, dropped or a pickup is (ADR 0073 rule 3.5).
-        let taken = Taken { events: taken.events.into_iter().filter(|e| e.offset < end).collect(), ..taken };
-        let Taken { lead, events: mine, hidden } = shifted(taken, shift);
+        let taken_track = Taken { events: taken_track.events.into_iter().filter(|e| e.offset < end).collect(), ..taken_track };
+        let Taken { lead, events: mine, hidden } = shifted(taken_track, shift);
         // Stop and the end where they are placed (`end` counts as captured: `Recording::end`).
         let (cut, placed_end) = (&Cut { stop: cut.stop.saturating_sub(shift), ..*cut }, end.saturating_sub(shift));
         let mine: Vec<&RecEvent> = mine.iter().collect();
         let last = mine.last().map_or(0, |e| e.offset);
         // Laps as an audio take of the same pass is cut (#567), through the track's placed end.
-        let segments: Vec<Segment> = if let Some(cut_laps) = crate::take_laps::laps(cut.start, cut.pass, wrap, lead, last, placed_end) {
+        let laps: Vec<Segment> = if let Some(cut_laps) = crate::take_laps::laps(cut.start, cut.pass, wrap, lead, last, placed_end) {
             merged = merged.max(cut_laps.merged);
             cut_laps
                 .laps
@@ -350,6 +381,7 @@ fn build_takes(
             let edge = track_of.and_then(|s| overdub_end(s, track, Range::new(range.start, hold))).map_or(range.end, |d| d.max(range.end));
             vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold, edge }]
         };
+        let segments: Vec<Segment> = apart.into_iter().chain(laps).collect();
         // Held notes survive wraps: (channel, pitch, start offset, velocity, hidden before the
         // first clip's start: ADR 0073 rule 3.5's lead). The earliest matching note-on wins,
         // including notes carried from a previous lap.
@@ -614,7 +646,8 @@ pub fn prepare(
     let end = midi_pass_end(e, plan, events, stop);
     let (mut built, merged) = {
         let s = e.session();
-        let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s), shifts);
+        let press = plan.press.as_ref().map_or(&[][..], crate::take_placement::PassPress::pieces);
+        let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s), shifts, press);
         let (built, ends): (Vec<Built>, Vec<Samples>) = takes.into_iter().unzip();
         (built, (merged, unplayable, ends))
     };
@@ -1007,6 +1040,7 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
         }
     }
     fn two_notes(t: TrackId) -> Vec<RecEvent> {
@@ -1422,6 +1456,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "midi_press_tests.rs"]
+mod midi_press_tests;
 #[cfg(test)]
 #[path = "midi_take_shift_tests.rs"]
 mod shift_tests;

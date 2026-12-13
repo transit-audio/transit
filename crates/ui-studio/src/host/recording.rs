@@ -234,6 +234,7 @@ impl StudioApp {
             // A pass with nothing to play punches in while playing, at its latch: its take starts
             // with the player's controller state there (ADR 0069 section 4.3, S2).
             punch_in: play.is_none(),
+            press: None,
         });
     }
 
@@ -585,6 +586,7 @@ impl StudioApp {
             count_in: Some(count_in.or(self.sim_count_in_plan).map_or(0, |c| c.frames)),
             pass_id,
             punch_in: false,
+            press: None,
         });
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {

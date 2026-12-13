@@ -27,8 +27,9 @@ fn build_shifted(
     wrap: Option<Range>,
     end: Samples,
     shifts: Shifts<'_>,
+    press: &[crate::take_placement::LeadPiece],
 ) -> (Vec<Built>, i64) {
-    let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None, shifts);
+    let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None, shifts, press);
     (built.into_iter().map(|(b, _)| b).collect(), merged)
 }
 fn tempo() -> (TempoMap, SampleRate) {
@@ -41,7 +42,7 @@ fn cut(start: Samples, stop: Samples, count_in: Samples) -> Cut {
 fn build_with(events: &[RecEvent], cut: &Cut, wrap: Option<Range>, shift: Samples) -> Vec<Built> {
     let (tempo, sr) = tempo();
     let shifts = [TrackShift { track: T, shift }];
-    build_shifted(&tempo, sr, events, cut, wrap, events_end(events, cut.stop), Shifts(&shifts)).0
+    build_shifted(&tempo, sr, events, cut, wrap, events_end(events, cut.stop), Shifts(&shifts), &[]).0
 }
 fn notes(b: &Built) -> Vec<(u8, i64, i64)> {
     b.sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect()
@@ -142,8 +143,8 @@ fn a_written_zero_shift_builds_as_the_base() {
     for ((events, c, wrap), want) in passes.into_iter().zip(base) {
         let end = events_end(&events, c.stop);
         let written = [TrackShift { track: T, shift: 0 }];
-        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts(&written)).0), want, "written zero {c:?}");
-        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default()).0), want, "no shifts {c:?}");
+        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts(&written), &[]).0), want, "written zero {c:?}");
+        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default(), &[]).0), want, "no shifts {c:?}");
     }
 }
 
@@ -198,7 +199,7 @@ fn boundary_a_an_event_captured_at_the_end_is_left_out_though_placed_inside_it()
     let (tempo, sr) = tempo();
     let events = [on(3_000, 60), off(4_000, 60), on(5_000, 62), off(5_500, 62)];
     let shifts = [TrackShift { track: T, shift: 2_400 }];
-    let built = build_shifted(&tempo, sr, &events, &cut(96_000, 5_000, 0), None, 5_000, Shifts(&shifts)).0;
+    let built = build_shifted(&tempo, sr, &events, &cut(96_000, 5_000, 0), None, 5_000, Shifts(&shifts), &[]).0;
     assert_eq!(built.len(), 1);
     assert_eq!(notes(&built[0]), vec![(60, 24, 40)], "600 to 1,600 since the latch; nothing of pitch 62");
 }
