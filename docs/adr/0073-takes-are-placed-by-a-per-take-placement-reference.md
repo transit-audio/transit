@@ -269,3 +269,22 @@ The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookah
 5. **Rule 3.5 as amended:** offsets are classified and retained on the unshifted delivery offset `o`, as written; placed at `o − s` with HEARD's `s` = `D_L + λ`; nothing played after the latch is dropped. Rule 3.13's press lead (MIDI captured while a punch start is pending) uses the same two stamps.
 6. **Required test correction:** the existing count-in pickup test's fixture stamps its packet with `lookahead: 0` (`playback/src/player/audio/midi/tests.rs:63`) while production uses 128, so it cannot establish native MIDI placement; it is rewritten with production's lookahead, and `a_midi_note_played_to_the_presented_beat_lands_on_it` expects 48,000 under HEARD (control: placement from the delivery stamp gives 48,128).
 7. **Steps:** S1 records `λ` per event in the journal and recovery fields with no change to placement; S6 applies it to HEARD placement.
+
+### A2. Acceptance required by the maintainer (2026-12-12)
+
+"The acceptance tests should verify alignment between the metronome, compensated audio, hosted instruments and hardware MIDI clock across different buffer sizes and plugin latencies. Recorded placement must also be correct under all three cases defined in the ADR."
+
+Device-free (scripted backends and clocks, injected capture stamps, fake plug-ins that delay by exactly what they report, a fake MIDI port); each assertion with a negative control. Comparisons use the click's designated onset (its sine blip starts on a zero-valued sample) or a reference waveform.
+
+| Axis | Values |
+|---|---|
+| Device buffer size | 32, 128, 512 frames (at least) |
+| Session compensation `A` | 0, 128, 2,112, 4,096, including `A` greater than the hosted instrument's reported latency `L` |
+| Path shapes | master inserts; a slower output path |
+| Compensation | on; off (the master-only delay `M` of ADR 0072, takes marked approximate) |
+
+1. **Playback alignment.** At a beat at session position `B`: the metronome's onset, a dry on-grid audio track's impulse, a hosted instrument's note-driven impulse (latency `L`) and the hardware MIDI clock's deadline for that beat (ADR 0043 section 5: `H = P(R) + A/Fs` plus the port's output delay, here 0) all coincide, presented at render `B + A`. Controls: the click at its render frame (#801's defect); the clock with an extra `A`.
+2. **Recorded placement, all three references**, audio and MIDI: an on-beat performance lands on the grid and a performance ±17 ms (±816 frames at 48 kHz) off the beat keeps that deviation, under HEARD (audio and MIDI, with production's 128-frame lookahead), MONITORED (audio through a latent insert; a hosted instrument's MIDI take, replay equal to the monitored output) and SENT (an External Instrument return; a hardware insert return on an aux). Controls: shift 0; the lookahead kept in HEARD MIDI (48,128); HEARD forced on a SENT route.
+3. **Positions:** a count-in and its pickups; the pre-count zone (negative timeline positions, ADR 0052); a loop wrap; punch edges (Autopunch and punch in on the fly).
+4. **The click stays out of results:** no click energy in bounces and stems, in any recording (device capture and ADR 0074's internal taps when built), or in loudness measurement. Controls: the click mixed before the bounce tap.
+5. **Compensation disabled:** the click and placement follow `M` and the takes are marked approximate, as rules 3.6 and 3.9 say.
