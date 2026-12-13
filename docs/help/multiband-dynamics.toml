@@ -8,7 +8,7 @@ link = "design/language/README.md#multiband-dynamics"
 [[entry]]
 id = "multiband_dynamics.depth"
 name = "Depth"
-text = "How much of the compression every band applies, in both directions: at 100% each band's ratios are as set, at 0% none. Depth scales the gain change in dB; it never mixes in a dry signal. It leaves Input, Output and the band Gains alone. 0% by default: a new instance applies no dynamics and, while every band Gain is 0 dB and no solo leaves a band out, passes its input unchanged, sample for sample. Raising Depth starts the bands' processing with a 3 ms crossfade into the band split."
+text = "How much of the compression every band applies, in both directions: at 100% each band's ratios are as set, at 0% none. Depth scales the gain change in dB: it is not a wet/dry mix. It leaves Input, Output and the band Gains alone. 0% by default: a new instance applies no dynamics and, while every band Gain is 0 dB and no solo leaves a band out, passes its input unchanged, sample for sample. When you raise Depth (or change a band Gain or a solo), the device fades from your unchanged signal into its band-split sound over 3 ms, and fades back the same way when the settings return to neutral."
 
 [[entry]]
 id = "multiband_dynamics.time"
