@@ -293,3 +293,24 @@ Device-free (scripted backends and clocks, injected capture stamps, fake plug-in
 
 1. **The plug-in transport is unchanged:** the transport handed to hosted plug-ins stays at the render position, with no added latency ("Leave the plugin transport unchanged."). A test keeps it: starting at session position 48,000 delivers 48,000 to a latent instrument regardless of `L`, in VST3 and CLAP, across wraps and locates.
 2. **Manual timing offsets are deferred** "until hardware measurements demonstrate a need for them": no per-instance latency correction, track delay or per-input recording offset is added by this record.
+
+### A4. The one landing (the maintainer: "Land the metronome compensation and recording placement changes together, as specified.")
+
+**The landing** is one landing chain and one push containing exactly:
+
+1. **#801's click compensation** (`fix/801-click-delay-compensation`, at 60c47908 when this was written), rebased, with rule 3.9's change (the click delayed by `D(f)`: `device` with compensation on, H1's `M` with it off), first;
+2. **S6, activation**, after it: the placement setting's menu, badge and notice; the resolved shifts applied to placement (HEARD, MONITORED and SENT, and A1's MIDI arrival-stamp placement under HEARD); the punch gates' shifts; the automation moves; the punch-out condition; the approximate mark and message; the tests of the Tests section and of A2.
+
+**S6 is the only step that activates HEARD, MONITORED or SENT placement.** The other steps change no placement and are **prerequisites already on `main` before the landing, not part of it**:
+
+| Step | Contains | In the landing? |
+|---|---|---|
+| S0 | Low Latency refused while recording | no; lands earlier |
+| S1 | `Mixer.placement`, the take and journal placement fields (now with each MIDI event's `λ`, A1.7), `audio_lead`, recovery order, all with zero shifts | no; lands earlier |
+| S2 | the latch's `D_L` and each take's reference and SENT shift, observed and logged, not applied | no; lands earlier |
+| S3 | the dual monitoring gates with zero shift | no; lands earlier |
+| S4 | source-aware automation by ordinal with zero shift | no; lands earlier |
+| S5 | press-to-latch retention (its press lead is the one intended change before S6) | no; lands earlier |
+| S6 | activation (above) | **yes**, with #801 |
+
+S6 also requires, already landed: ADR 0052 slices 8 and 11; ADR 0072 H1 and H2 (after ADR 0066 T2); ADR 0069 U1 and U2 (for S3); A1 with its source ordinal (for S4). **Not required for this landing:** ADR 0074's slices (TAP placement of internal recordings), ADR 0075, any manual timing offset (A3.2), any change to the plug-in transport (A3.1), and VST3 presentation-latency reporting.
