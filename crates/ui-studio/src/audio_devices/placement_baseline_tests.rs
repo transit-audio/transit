@@ -15,8 +15,13 @@
 //! events sit off the 25-sample tick grid and two controllers share a tick, so a move of one
 //! sample or a reorder shows); every automation point; the monitored output of both channels,
 //! from the first block to the last; the status line; and the write-order trace (block by block:
-//! the recovery plans and what they name, the journal's lines, the take files present). Nothing
-//! depends on wall-clock time or the machine: frames are counted, the journal and autosave
+//! the recovery plans and what they name, the journal's event lines, the take files present).
+//! **What is compared and what is not:** the journal's render-overrun marks (`{"overrun":..}`
+//! lines, ADR 0029: a block in which a render worker's strip was silence while the pass recorded)
+//! are NOT counted in the trace: whether a worker overruns depends on the machine's load, not on
+//! placement, so a count of them is never an expectation. They are reported on standard error
+//! (`--nocapture` shows them) per fixture. Every other journal line (the header and every event
+//! record) is counted and compared. Nothing else depends on wall-clock time or the machine: frames are counted, the journal and autosave
 //! writers are flushed every block, a crash stops the take writer through a join
 //! (`Recorder::kill_writer_for_test`), names carrying times are not printed, and every number is
 //! an integer or an exact sample.
@@ -299,7 +304,10 @@ impl Rig {
         if let Some(a) = self.t.app.autosaver.as_ref() {
             let _ = a.flush();
         }
-        let now = written(&self.dir.join("Autosave"));
+        let (now, overruns) = written(&self.dir.join("Autosave"));
+        if overruns.iter().any(|&n| n > 0) {
+            eprintln!("placement harness: block {}: render-overrun marks {overruns:?} (reported, not compared)", self.block);
+        }
         let last = self.trace.iter().rev().find_map(|l| l.split_once(": w ").map(|(_, w)| w.to_string()));
         if last.as_deref() != Some(now.as_str()) {
             self.trace.push(format!("block {}: w {now}", self.block));
@@ -342,9 +350,11 @@ impl Rig {
 }
 
 /// The files of the autosave folder that a pass writes, in a form with no names or times.
-fn written(root: &Path) -> String {
+/// What the pass has written: the compared text (plans, each journal's lines without its overrun
+/// marks, take files) and each journal's overrun marks, which are reported but never compared.
+fn written(root: &Path) -> (String, Vec<usize>) {
     let mut plans = Vec::new();
-    let (mut journals, mut wavs) = (Vec::new(), 0);
+    let (mut journals, mut overruns, mut wavs) = (Vec::new(), Vec::new(), 0);
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -362,13 +372,16 @@ fn written(root: &Path) -> String {
                     v["midi_placed"].as_bool().unwrap_or(false)
                 ));
             } else if p.extension().is_some_and(|x| x == "midijournal") {
-                journals.push(std::fs::read_to_string(&p).map_or(0, |s| s.lines().count()));
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                let marks = text.lines().filter(|l| l.starts_with("{\"overrun\"")).count();
+                journals.push(text.lines().count() - marks);
+                overruns.push(marks);
             } else if p.extension().is_some_and(|x| x == "wav") {
                 wavs += 1;
             }
         }
     }
-    format!("{} journals {journals:?} wavs {wavs}", plans.join(" "))
+    (format!("{} journals {journals:?} wavs {wavs}", plans.join(" ")), overruns)
 }
 
 /// Samples as runs of (value in 256ths, count); a sample that is not an exact 256th is printed as
