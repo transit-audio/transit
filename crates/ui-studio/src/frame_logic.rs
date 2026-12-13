@@ -391,6 +391,11 @@ impl StudioApp {
             ctx.request_repaint();
         }
         self.step_host_clock();
+        // A window that lost focus never sees its key-ups: the held step controls are let go
+        // before this frame's poll advances them (#817).
+        if ctx.input(|i| i.viewport().focused == Some(false)) {
+            self.step_let_go();
+        }
         self.step_poll(crate::modal::up(ctx));
         editor_group::drive(self, ctx);
         // The Scale setting reaches an editor before its open (issue #153).

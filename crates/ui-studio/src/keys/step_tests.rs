@@ -826,3 +826,27 @@ fn an_os_dialog_holds_step_entry_like_a_modal() {
     }
     assert!(wrong.is_empty(), "behind an OS dialog nothing is written; with none, the same input writes: {wrong:#?}");
 }
+
+/// #817: a window that loses focus lets go of step entry's held controls: the key-up goes to
+/// another window and never arrives. Nothing is written on the blur frame, then or after.
+#[test]
+fn losing_window_focus_lets_go_of_a_held_step_control() {
+    let held_rests = |blur: bool| {
+        let mut t = T::open();
+        t.step_on();
+        t.app.ui.keys.step_hold.enabled = true;
+        t.app.keys.active = true;
+        let cursor = t.app.keys.step.cursor;
+        t.app.keys.step.test_now_ms = Some(0);
+        t.app.step_keyboard_control(true);
+        t.app.keys.step.test_now_ms = Some(700);
+        t.frame_with(if blur { Some(false) } else { None });
+        // Focus is back; the key is still down on the OS side, but a fresh press is needed.
+        t.app.keys.step.test_now_ms = Some(1500);
+        t.frame_with(Some(true));
+        t.frames(2);
+        t.app.keys.step.cursor != cursor
+    };
+    assert!(held_rests(false), "control: a held Enter repeats rests with the window focused");
+    assert!(!held_rests(true), "no rest is written on or after the blur frame");
+}
