@@ -136,14 +136,9 @@ fn a_removal_right_after_an_edit_waits_for_the_plan_and_goes_ahead() {
     r.app.run("mix.mute", json!({"track": t.0})).unwrap();
     r.app.remove_device(t, 0).unwrap();
     assert!(r.app.engine.session().track(t).unwrap().mixer.inserts[0].is_none(), "removed");
-    // Let the plan drop the instance, so Undo has to make it again.
-    for _ in 0..2000 {
-        if r.app.player.as_ref().unwrap().live_name(t, 0).is_none() {
-            break;
-        }
-        r.frame();
-    }
-    assert!(r.app.player.as_ref().unwrap().live_name(t, 0).is_none(), "the instance is gone");
+    // Let the plan drop the instance, so Undo has to make it again (the player's own audio thread
+    // takes that plan: the rig's wait ends on it).
+    r.until(|r| r.app.player.as_ref().unwrap().live_name(t, 0).is_none(), |_| "the instance is gone from the plan".to_owned());
     r.app.run("edit.undo", json!({})).unwrap();
     r.until_loaded(2);
     assert_eq!(r.made.last().0.as_deref(), Some(&b"edited"[..]), "made again with the state at the removal");
