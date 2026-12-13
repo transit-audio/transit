@@ -30,6 +30,7 @@ mod midi_undo;
 pub mod path_latency;
 mod plugin_hosts;
 pub mod presets;
+pub(crate) mod press_lead;
 mod punch_edges;
 pub mod retime;
 pub mod score;
