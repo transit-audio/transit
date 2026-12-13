@@ -413,3 +413,17 @@ url = "https://github.com/transit-audio/transit/compare/45f2955fbe87ed8b6c082e62
 bullets = [
   "Hosted plug-ins are told the buffer the device really runs (#812): a plug-in that read a 512-sample host buffer whatever the device ran, and warned about it at a 128-sample buffer, is now prepared for the device's own block, so its warning and the latency it reports match the buffer you chose.",
 ]
+
+[[entries]]
+id = "landing-7f526a02"
+kind = "landing"
+date = 2026-12-13T10:24:12Z
+url = "https://github.com/transit-audio/transit/compare/450182376118003fc264e24e132921922445533b...7f526a026fc84832018dcdc63c8d8976c3260748"
+bullets = [
+  "Pitch bend and controller data (#676): a pitch bend lane in the piano roll next to the other controller lanes; Select and Split Notes copies channel-wide controllers into the split-off clip and moves poly aftertouch with the notes; a MIDI file track that holds only controllers or program changes imports as a track; writing a track's Delay into its notes moves sustain, CC, bend, pressure and program changes with them; point drags in the lanes are relative to the stored value and lock to time or value by how the drag starts (Ctrl or Cmd at the press moves both), a quick click never moves a point, and Escape cancels a drag.",
+  "Tempo and hardware clock (#784, #804): turning Cycle off at the end of a lap, or a slower tempo just before a loop end, no longer leaves a Pattern or Clock-only device without clock while transit plays; turning Cycle off in the wrap's block with a positive Delay no longer sends the device a Stop; tempo edits during play stay inside the recorded limits.",
+  "Plug-ins (#781): a live plug-in that refused to activate reads \"Could not start\" on its device card and mixer row with a tip naming it, and a later successful activation clears it; while plug-ins wait behind a hung one, Play stays steady and its tooltip names the plug-in that is not responding.",
+  "Outputs chip (#365): an instrument with extra outputs shows an outputs chip on its card; clicking it lists the outputs, and picking one creates a receiving track.",
+  "Punching in and out (#745): a MIDI take merged into a clip ends with its sustain pedal released where the clip's own pedal resumes; over several clips or a looped clip the take is a clip of its own; pedal and wheel state at the punch edges follows the take, and controller state survives an audio device reopen.",
+  "Low Latency (#073): switching to Low Latency is refused while a recording is running.",
+]
