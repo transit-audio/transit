@@ -551,3 +551,18 @@ The S5 row's build column ended "the writer starting at the press frame; the pre
 4. **A partial lead.** Latch at 48,000, declared lead 1,000, 400 surviving frames, shift 0, linear mapping: the recovered clip starts at **47,000**, file offset 0, length 400; never at 47,600. The surviving frames are the beginning of the lead, not its last frames. With a mapped lead, the pieces are intersected in file order with the surviving prefix and the last surviving piece truncated at its end, never moved at its beginning or extended beyond the available audio. The intended origin decides placement; the surviving length decides the material. Rule 3.3's correction applies to any nonempty file that ends before or at its origin, a nonzero shift included, and the take says how much was recovered.
 5. **Header repair and edited files.** For a verified recorder-owned file, the surviving complete frames come from the validated data offset and the actual file extent, ignoring incomplete trailing frame bytes; stale size fields are repaired without overwriting the descriptor. The end-of-file-less-header technique is not generalized to arbitrary WAVs (an editor can append legitimate metadata after `data`, which must never be read as samples). An edited or stripped file gets a bounded RIFF chunk walk, its valid declared data boundaries respected, no destructive repair, the original kept, and a recovered copy or manual placement offered. An editor can keep the chunk while trimming or replacing audio; the checksum does not detect that, and verified recovery after arbitrary external editing is out of S5's scope.
 6. **Discovery when the plan is absent.** Recovery today finds takes only through the plan and substitutes an empty recording without one, so a self-describing WAV could stay invisible. Recovery discovers interrupted recorder-owned files under the trusted recording folders, deduplicated against placed and kept pass identities; orphan candidates are kept before any cleanup; where association is uncertain they are listed for manual recovery, never silently discarded or attached to a session by a coincidental file name. This is the prerequisite for covering "plan absent", not only "prepared plan present".
+
+### 5. What the musician sees
+
+The existing approximate-timing indication, with one clear reason per affected pass and the take named. Wording (adapted from the judging round's to the record's voice, which does not say "we", and its placeholders):
+
+| Situation | Message |
+|---|---|
+| Audio kept, mapping missing | "Your recording was kept from the Record press. Its timing was estimated. Check the start and any loop crossings." |
+| Some history unavailable | "The beginning of this recording was unavailable. Everything from the earliest available audio was kept." |
+| No press lead survived | "Recording starts slightly after you pressed Record. The earlier audio was unavailable." |
+| Partial recording recovered | "Recovered <length> from the beginning of this recording. The recording ended before the punch point." |
+| Missing or stripped origin | "The recording was kept, but its original start could not be verified. Check its position." |
+| No trustworthy destination | "A recording could not be placed automatically. Its audio is available in Unplaced recordings." |
+
+The missing-plug-in-delay message of rule 3.12 is kept where it applies. A missing map never produces a message saying audio was lost; a confirmed missing beginning is never described merely as uncertain timing. "Unplaced recordings" names the list of kept recordings without a destination (4.6, decision 10.3); its surface is part of S5's build.
