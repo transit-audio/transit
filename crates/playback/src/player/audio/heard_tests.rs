@@ -521,17 +521,14 @@ fn the_heard_record_names_the_render_ordinal_of_the_heard_sample() {
 /// dropping the removal passes it: that branch mirrors the compensation ring's.)
 #[test]
 fn after_a_locate_that_discards_a_block_the_heard_ordinal_counts_on() {
-    use std::sync::atomic::Ordering as AtomicOrdering;
-    use transit_model::{ChannelFormat, Insert, TrackKind};
-    let mut s = Session::default();
-    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
-    s.track_mut(t).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.varlat3")));
-    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(s));
+    // No latency-changing fake here: its figure is one global that another test varies per block
+    // (`a_discarded_block_removes_its_compensation_entry_through_the_callback`), and a pending
+    // block needs none.
+    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(Session::default()));
     callback(&mut audio, 64, 64);
     control.service(&mut make);
     control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
     for _ in 0..12 {
-        super::super::tests::fakes::VARLAT3.store(100, AtomicOrdering::Relaxed);
         callback(&mut audio, 300, 300);
     }
     let mut found = false;
