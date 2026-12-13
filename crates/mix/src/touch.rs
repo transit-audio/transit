@@ -53,6 +53,11 @@ struct Slot {
     left: u32,
     /// Capture the duration on release; later settings changes affect new releases.
     len: u32,
+    /// The value a returning Volume blends from at the block's first sample (the snapshot's static
+    /// volume, as the fader stage's return reads it, dB); kept through the block where the hold
+    /// resumes, so a re-grab's origin is the blend the stage applied ([`Self::regrabbed`]). 0 for
+    /// other parameters.
+    from: f64,
 }
 
 /// One strip's held and returning parameters (see the module docs).
@@ -72,9 +77,18 @@ impl TouchRamps {
         self.settle();
         let touch = t.mixer.automation_mode == AutomationMode::Touch;
         let holds = |key: u64| touch && t.mixer.touched.iter().any(|p| param_key(p) == key);
+        // What a return blends from this block (the fader stage's return of the Volume reads the
+        // snapshot's static volume, `fader::volume_term_held`).
+        let volume = param_key(&AutoParam::Volume);
+        let from = |key: u64| if key == volume { f64::from(t.mixer.volume_db) } else { 0.0 };
         for s in self.slots.iter_mut().filter(|s| s.key != 0) {
             if s.held && !holds(s.key) {
-                *s = Slot { key: s.key, held: false, left: len, len };
+                *s = Slot { key: s.key, held: false, left: len, len, from: from(s.key) };
+            } else if !s.held && !holds(s.key) {
+                // Still returning: from this block's snapshot. Held again now: the previous
+                // block's value stays, the one the stage applied (this snapshot already carries
+                // the new gesture's first frame).
+                s.from = from(s.key);
             }
             if !s.held && s.left == 0 {
                 *s = Slot::default();
@@ -88,10 +102,10 @@ impl TouchRamps {
             if let Some(s) = self.slots.iter_mut().find(|s| s.key == key) {
                 // Held again while it returns: for this block the slot keeps where its return
                 // stood ([`Self::regrabbed`], the grab rule's origin); held since, nothing.
-                let (left, len) = if s.held { (0, 0) } else { (s.left, s.len) };
-                *s = Slot { key, held: true, left, len };
+                let (left, len, from) = if s.held { (0, 0, 0.0) } else { (s.left, s.len, s.from) };
+                *s = Slot { key, held: true, left, len, from };
             } else if let Some(s) = self.slots.iter_mut().find(|s| s.key == 0) {
-                *s = Slot { key, held: true, left: 0, len: 0 };
+                *s = Slot { key, held: true, left: 0, len: 0, from: 0.0 };
             }
         }
     }
@@ -125,11 +139,12 @@ impl TouchRamps {
 
     /// `key` held again in this block while it was returning: where its return stood at the block's
     /// first sample, `(left, len)` as [`Self::returning`] gave it before the hold (the Volume in
-    /// force there is the return's blend: a relative grab's origin, ADR 0058 P.11). `None` when it
-    /// was not returning, or was already held at the previous block.
-    pub(crate) fn regrabbed(&self, key: u64) -> Option<(u32, u32)> {
+    /// force there is the return's blend: a relative grab's origin, ADR 0058 P.11), with the value
+    /// the return blended from (dB). `None` when it was not returning, or was already held at the
+    /// previous block.
+    pub(crate) fn regrabbed(&self, key: u64) -> Option<((u32, u32), f64)> {
         let s = self.slots.iter().find(|s| s.key == key && s.held)?;
-        (s.left > 0 && s.len > 0).then_some((s.left, s.len))
+        (s.left > 0 && s.len > 0).then_some(((s.left, s.len), s.from))
     }
 
     /// The return of `key` at the block's first sample: `(left, len)`, the samples it has left and
@@ -211,7 +226,11 @@ impl TouchRamps {
     #[cfg(feature = "testing")]
     pub(crate) fn nudge_ramp(&mut self) {
         let s = &mut self.slots[0];
-        *s = if s.key == 0 { Slot { key: 0x5eed, held: false, left: 300, len: 600 } } else { Slot { left: s.left.saturating_sub(1), ..*s } };
+        *s = if s.key == 0 {
+            Slot { key: 0x5eed, held: false, left: 300, len: 600, from: 0.0 }
+        } else {
+            Slot { left: s.left.saturating_sub(1), ..*s }
+        };
     }
 
     /// Test seam (feature `testing`, #742 section 14): every slot (its key, held flag, ramp left
@@ -227,11 +246,12 @@ impl TouchRamps {
     pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
         let mut settled = *self;
         settled.settle();
-        for Slot { key, held, left, len } in settled.slots {
+        for Slot { key, held, left, len, from } in settled.slots {
             w.u64(key);
             w.bool(held);
             w.u32(left);
             w.u32(len);
+            w.f64(from);
         }
     }
 }
