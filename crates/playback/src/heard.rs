@@ -302,6 +302,12 @@ impl OrdinalRing {
         }
     }
 
+    /// The runs kept (tests).
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
     /// The render ordinal of the sample at render position `position` presented at output frame
     /// `frame`: from the run containing the frame when it played; or, for a Start or a Locate held
     /// at its applied frame (rule 2.6), from the next run when it begins at that position. `None`
