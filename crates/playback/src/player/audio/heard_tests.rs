@@ -183,7 +183,7 @@ fn click_session(latent: bool, master: bool) -> (Arc<Session>, i64) {
     let note = Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 2 * Q, length: Q / 4 };
     let end = s.tempo.tick_to_samples(64 * Q, sr);
     let tr = s.track_mut(t).unwrap();
-    tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "click", 0, end, Sequence { notes: vec![note], ..Default::default() }));
+    tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "click", 0, end, Sequence { notes: vec![note].into(), ..Default::default() }));
     tr.instrument = Some(Insert::new("clap:test.impulse"));
     if latent {
         let held = s.add_track(if master { TrackKind::Master } else { TrackKind::Audio }, ChannelFormat::Stereo, None);
