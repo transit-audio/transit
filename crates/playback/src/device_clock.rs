@@ -11,6 +11,8 @@ const FIT_POINTS: usize = 64;
 // can repeat the same millisecond tick; a few adjacent callbacks cannot fit its rate.
 const FIT_SPACING_NS: u64 = 4_000_000;
 const MIN_FIT_SPAN_NS: u64 = 100_000_000;
+// Newest points that must agree at the nominal rate before a failed fit is taken as a step.
+const STEP_RECOVERY_POINTS: usize = 4;
 const HORIZON_NS: u64 = 100_000_000;
 const MAX_LOCAL_SPAN: i128 = 1 << 40;
 const MAX_RESIDUAL_NS: f64 = 2_000_000.0;
@@ -419,7 +421,10 @@ impl ClockFitter {
             *slot = Some(observation);
         }
         self.len += 1;
-        let result = self.fit();
+        let mut result = self.fit();
+        if result.is_err_and(|error| error != Unavailable::WarmingUp) && self.restart_on_step() {
+            result = self.fit();
+        }
         match result {
             Ok(map) => {
                 self.map = Some(map);
@@ -434,6 +439,41 @@ impl ClockFitter {
                 Err(error)
             }
         }
+    }
+
+    /// A failed fit whose newest points agree at the nominal rate is a step (a gap with no frames),
+    /// not noise: every older point sits off the new line. Keep only the newest points, so a refit
+    /// can publish once they span the minimum fit span.
+    fn restart_on_step(&mut self) -> bool {
+        if self.len < STEP_RECOVERY_POINTS {
+            return false;
+        }
+        let start = self.len - STEP_RECOVERY_POINTS;
+        let mut frames = [(0i128, 0i128); STEP_RECOVERY_POINTS];
+        let mut hosts = [(0i128, 0i128); STEP_RECOVERY_POINTS];
+        for ((frame, host), observation) in frames.iter_mut().zip(&mut hosts).zip(self.points[start..self.len].iter().flatten()) {
+            *frame = (i128::from(observation.first_frame), i128::from(observation.stamp.backend_frame_ns));
+            *host = (i128::from(observation.stamp.backend_callback_ns), i128::from(observation.stamp.host_callback_ns));
+        }
+        let Some(last) = self.points.get(self.len - 1).copied().flatten() else {
+            return false;
+        };
+        let (Ok(frame_line), Ok(host_line)) = (Line::fit(&frames), Line::fit(&hosts)) else {
+            return false;
+        };
+        let ns_per_frame = frame_line.slope * host_line.slope;
+        let nominal_period = 1e9 / f64::from(last.nominal_rate);
+        let residual_ns = host_line.residual + frame_line.residual * host_line.slope;
+        if !(0.995..=1.005).contains(&(ns_per_frame / nominal_period)) || !(0.995..=1.005).contains(&host_line.slope) || residual_ns > MAX_RESIDUAL_NS
+        {
+            return false;
+        }
+        self.points.rotate_left(start);
+        self.points[STEP_RECOVERY_POINTS..].fill(None);
+        self.len = STEP_RECOVERY_POINTS;
+        self.counts.discontinuities = self.counts.discontinuities.saturating_add(1);
+        self.map = None;
+        true
     }
 
     fn fit(&mut self) -> Result<ClockMap, Unavailable> {

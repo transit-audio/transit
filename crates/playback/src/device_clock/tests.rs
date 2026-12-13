@@ -646,6 +646,34 @@ fn failed_fit_keeps_history_but_withholds_maps_and_recovers_after_outliers_age_o
 }
 
 #[test]
+fn a_forward_gap_restarts_the_fit_from_the_newest_points() {
+    // 2048 frames at 48 kHz, then the same cadence 200 ms later with contiguous frame numbers.
+    let k = key(45, Direction::Output);
+    let paced = |i: u64, at_ns: u64| Observation {
+        key: k,
+        first_frame: i * 2048,
+        frames: 2048,
+        nominal_rate: 48_000,
+        stamp: Stamp {
+            host_callback_ns: 1_000_000_000 + at_ns,
+            backend_callback_ns: at_ns as i64,
+            backend_frame_ns: at_ns as i64,
+            quality: Quality::Measured,
+            offset_uncertainty_ns: Some(7),
+        },
+    };
+    let period = 42_666_667u64;
+    let at = |i: u64| if i < 64 { i * period } else { i * period + 200_000_000 };
+    let mut fit = ClockFitter::new(k);
+    for i in 0..64 {
+        fit.observe(paced(i, at(i))).ok();
+    }
+    assert!(fit.map().is_some(), "steady cadence before the gap must publish a map");
+    let republished = (64..80).find(|&i| fit.observe(paced(i, at(i))).is_ok()).map(|i| i - 63);
+    assert!(republished.is_some_and(|n| n <= 4), "clock map republished within the minimum span after the gap, got {republished:?}");
+}
+
+#[test]
 fn residual_and_drift_policy_cannot_be_bypassed_by_a_long_span() {
     let k = key(44, Direction::Output);
     for drift in [0.98, 1.02] {
