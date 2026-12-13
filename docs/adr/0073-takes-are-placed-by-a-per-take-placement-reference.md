@@ -158,6 +158,8 @@ The #801 fix (with rule 3.9's change) and S6 land in **one landing chain and one
 
 - **S6 (obligations found by the S1 review):** (1) a take shorter than its lead is currently reported empty and dropped (`prepare_audio`), and a MIDI pass wholly in its lead likewise: S6 places it (a clip wholly before the latch, revealable), as rule 3.3 states. (2) Preparation writes `shift: None` until the latch writes the value (S1 writes `Some(0)`, so the missing-shift path cannot occur from the host's own writes until then). (3) Lead notes inside a punch versus ADR 0069 section 4.3: events with `0 ≤ o < s` stay as hidden lead notes in the punch clip while section 4.3 places no note whose note-on is before `p0`; S6 and rule 3.5 say which governs. (4) Stop passes the latched MIDI shifts (a live Stop passes none), Stop's MIDI end term and `midi_pass_end`'s fallback are shifted, and a host-level completion-versus-recovery test is added.
 
+*Amended 2026-12-12 (Part 4 of the acceptance amendment):* S6 requires S0, S1, S2, S4 and S5, ADR 0052 slices 8 and 11, and the H1, H2 and A1 contracts on which those steps depend; S3 and ADR 0069 U1 and U2 are required only with the first landing that enables Autopunch (Part 4 gives the table and the chain). The S6 row's "S0 to S5" and the order below read accordingly.
+
 **Full landing order:** T2 (#784) → H1 (#788, with section 5's ring amendment) → H2 (#788); in parallel: A1 (#614); U1 → U2 (#745); ADR 0052 slice 8 → slice 11. S0 and S1 any time; S2 after H1; S3 after U2; S4 after A1 (with its source ordinal) and H2; S5 after S1; S6 after every one of these, in one push with #801. No step has a cycle: H2 needs H1 and T2; A1 needs neither; ADR 0072 section 4.2 lets A1 and H2 land in either order.
 
 ### 8. Decided (under the maintainer's delegation, 2026-12-12)
@@ -329,21 +331,49 @@ The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookah
 
 ### Part 4. The one landing (the maintainer: "Land the metronome compensation and recording placement changes together, as specified.")
 
-**The landing** is one landing chain and one push containing exactly:
+*Revised 2026-12-12 after the amendment's judging round: the atomic activation is kept, the prerequisites are shortened.*
 
-1. **#801's click compensation** (`fix/801-click-delay-compensation`, at 60c47908 when this was written), rebased, with rule 3.9's change (the click delayed by `D(f)`: `device` with compensation on, H1's `M` with it off), first;
-2. **S6, activation**, after it: the placement setting's menu, badge and notice; the resolved shifts applied to placement (HEARD, MONITORED and SENT, and part 1's MIDI arrival-stamp placement under HEARD); the punch gates' shifts; the automation moves; the punch-out condition; the approximate mark and message; the tests of the Tests section and of part 2.
+**The landing** is one landing chain and one push, with no intermediate published state, containing exactly:
 
-**S6 is the only step that activates HEARD, MONITORED or SENT placement.** The other steps change no placement and are **prerequisites already on `main` before the landing, not part of it**:
+1. **#801's click compensation** (`fix/801-click-delay-compensation`, at 60c47908 when this was written), rebased, with rule 3.9's change: at 60c47908 it passes `device` to both the ordinary and the count-in click (`mix/src/active.rs:752-760`); with compensation off it must pass H1's `M` instead. Its disabled-compensation regression assumes a dry master: the nonzero-`M` case is added, and the click line's capacity for the delay is verified.
+2. **S6, activation**, after it: the placement setting's menu, badge and notice; the resolved shifts applied to placement (HEARD, MONITORED and SENT, with Part 1's arrival-frame placement under HEARD); the automation moves; the approximate mark and message; the tests of the Tests section and of Part 2.
 
-| Step | Contains | In the landing? |
+**S6 is the only step that activates HEARD, MONITORED or SENT placement.** S6 requires S0, S1, S2, S4 and S5, ADR 0052 slices 8 and 11, and the H1, H2 and A1 contracts on which those steps depend. When Autopunch is already available, S6 additionally requires S3 and all shifted Autopunch behavior. Otherwise ADR 0069 U1 and U2 may land later. The first landing that enables Autopunch must include S3, placed-range monitoring and intersection, shifted automatic punch-out, and the corresponding acceptance tests. No landed state enables Autopunch with incomplete placement compensation.
+
+| Dependency | For S6 | Reason |
 |---|---|---|
-| S0 | Low Latency refused while recording | no; lands earlier |
-| S1 | `Mixer.placement`, the take and journal placement fields (now with each MIDI event's `λ`, part 1.7), `audio_lead`, recovery order, all with zero shifts | no; lands earlier |
-| S2 | the latch's `D_L` and each take's reference and SENT shift, observed and logged, not applied | no; lands earlier |
-| S3 | the dual monitoring gates with zero shift | no; lands earlier |
-| S4 | source-aware automation by ordinal with zero shift | no; lands earlier |
-| S5 | press-to-latch retention (its press lead is the one intended change before S6) | no; lands earlier |
-| S6 | activation (above) | **yes**, with #801 |
+| **S0** | REQUIRED | The Low Latency refusal prevents changing the reference during a pass; a bypass removing 2,400 samples would otherwise leave later material shifted by the old value. |
+| **S1** | REQUIRED | Placement fields, recovery, file origin, lap arithmetic and event timing are foundational; without them a corrected take can recover at its old position or lose its lead. |
+| **S2** | REQUIRED | The latch must resolve the right delay by output frame and the executed SENT shift; a repeating loop can hold two occurrences of one position with different compensation. Shipping it observation-only first is review ordering. |
+| **S3** | NOT REQUIRED before Autopunch | `main` has no production punch range (`ui-studio/src/host/recording.rs:144-186` sets `self.punch = None` on every branch); ordinary monitoring stays. Required with the first Autopunch activation: without it a 2,400-sample shifted punch stops monitoring its input 2,400 samples early. |
+| **S4** | REQUIRED for existing simultaneous automation writing | A ride acting on input at 50,400 must move with audio placed at 48,000; left there it replays 50 ms late, and position subtraction fails across wraps. Only an explicit refusal of affected automation writing would allow deferral. |
+| **S5** | REQUIRED | Punch in while playing exists today; an attack on the heard click 40 ms before the latch lies outside today's retained input, and a shift cannot rebuild discarded input (rules 3.13, 8.3). |
+| **ADR 0069 U1** | NOT REQUIRED | It adds punching out while playback continues; punching in and ordinary Stop do not depend on it. It stays without shifted placement integration until its applied-end receipt is integrated. |
+| **ADR 0069 U2** | NOT REQUIRED | Autopunch is unavailable on `main`; its whole activation (shifted gates, placed intersections, automatic punch-out and tests) is deferred to it. No uncorrected Autopunch is exposed. |
+| **ADR 0072 H1** | REQUIRED | The latch-frame compensation history, master-only `M`, accumulated bounds and approximate intervals; with compensation off and `M` = 960, current device latency would place a directly timed attack 960 late. |
+| **ADR 0072 H2** | REQUIRED under the accepted automation contract | ADR 0072 section 4.2 switches the drawn playhead and the automation floor together; with a heard start of 48,000 and a render start of 50,400, a correctly shifted point at 48,500 would be discarded by the render floor. |
+| **ADR 0066 T2** | REQUIRED through H1 as built | H1 relies on its tempo re-anchor identity and map history. |
+| **ADR 0058 A1** | REQUIRED under the accepted automation contract | `main` writes from `engine.transport.position` (`automation/pass.rs:49`) without the stage-specific source ordinal S4 needs; an equivalent extracted ordinal-and-report implementation would also do. |
+| **ADR 0052 slice 8** | REQUIRED | Recording at bar 1 with `s` = 2,400 puts retained material before zero; without negative start trims it cannot be revealed. |
+| **ADR 0052 slice 11** | REQUIRED | A 1,000-sample take shifted by 2,400 belongs wholly in [−2,400, −1,400); today's `from_bar_one` drops it (`engine/src/io/recording.rs:1061-1080`). |
 
-S6 also requires, already landed: ADR 0052 slices 8 and 11; ADR 0072 H1 and H2 (after ADR 0066 T2); ADR 0069 U1 and U2 (for S3); A1 with its source ordinal (for S4). **Not required for this landing:** ADR 0074's slices (TAP placement of internal recordings), ADR 0075, any manual timing offset (part 3.2), any change to the plug-in transport (part 3.1), and VST3 presentation-latency reporting.
+```text
+T2 → H1 → H2
+      └──→ S2
+
+A1 + H2 → S4
+
+S1 → S5
+S0
+ADR 0052 slice 8 → slice 11
+
+All above complete
+    ↓
+#801 with D(f) → S6
+    ↓
+One push
+```
+
+**U1 and U2.** U1 is landing now on its own, without shifted placement. U2 must not land before S6 unless S3 and the shifted Autopunch behavior come with it.
+
+**Not required for this landing:** ADR 0074's slices (TAP has its own shift and needs nothing here, and nothing here depends on TAP), ADR 0075, any manual timing offset (Part 3.2), any change to the plug-in transport (Part 3.1), and VST3 presentation-latency reporting. A shorter chain that defers A1, H2 and S4 by refusing automation writing on shifted recording tracks, or that drops S5 by refusing recording while playing, would change currently supported behavior and is not authorized by this record.
