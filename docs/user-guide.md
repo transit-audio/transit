@@ -102,6 +102,18 @@ beneath the clips and over them; the ruler keeps its ticks and bar numbers and s
 follows the grid, as when you hide the grid in Ableton Live or Logic Pro. It is saved in the
 session.
 
+## Locked clips
+
+**Clip > Time Lock/Unlock** (Ctrl+Alt+L) and **Clip > Edit Lock/Unlock** (Cmd+L) protect a clip.
+Either lock keeps the clip where it is: dragging, nudging or shifting a selection leaves it in
+place, Shuffle stops at it, and nothing placed over it cuts it. A time-locked clip also keeps its
+position in samples when the tempo changes; an edit-locked clip also refuses edits to itself, such
+as a trim or a loop drag. A move, copy, paste, duplicate, repeat, drop from the browser, import or
+render that would land on a locked clip is refused whole, nothing changes, and the status line
+names the track ("Gtr has a locked clip where this would land"); while you drag, the clips that
+would land are hatched before you let go. An overwriting loop drag stops at a locked clip. Cut,
+Clear and Cut Time over a range remove what is in the range, locked clips included.
+
 ## Piano roll
 
 Click the ruler above the notes to set the playhead; drag it up or down to zoom.
