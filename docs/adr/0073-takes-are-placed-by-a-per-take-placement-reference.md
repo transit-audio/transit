@@ -324,7 +324,7 @@ The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookah
 
 ### Part 3. Decided by the maintainer (2026-12-12)
 
-1. **The plug-in transport is unchanged:** the transport handed to hosted plug-ins stays at the render position, with no added latency ("Leave the plugin transport unchanged."). A test keeps it: starting at session position 48,000 delivers 48,000 to a latent instrument regardless of `L`, in VST3 and CLAP, across wraps and locates.
+1. **The plug-in transport is unchanged:** the transport handed to hosted plug-ins stays at the render position, with no added latency ("Leave the plugin transport unchanged."). A test keeps it: starting at session position 48,000 delivers 48,000 to a latent instrument regardless of `L`, in VST3 and CLAP, across wraps and locates. *Clarified 2026-12-12:* for VST3 the test asserts `projectTimeSamples` and the corresponding musical position; for CLAP, `song_pos_seconds` and `song_pos_beats` in their native fixed-point form (CLAP has no sample field); starts at 0 and 48,000, shortened blocks, loop boundaries and locates; a transport-driven delayed fixture beside a note-driven one.
 2. **Manual timing offsets are deferred** "until hardware measurements demonstrate a need for them": no per-instance latency correction, track delay or per-input recording offset is added by this record.
 
 ### Part 4. The one landing (the maintainer: "Land the metronome compensation and recording placement changes together, as specified.")
