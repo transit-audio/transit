@@ -370,7 +370,7 @@ fn loop_clips(e: &mut Engine, p: &Value) -> Result<Value> {
             copies.push((c.start + c.length * k, nc));
         }
         for (at, nc) in copies {
-            let _ = crate::edit::paste(s, tid, at, &[nc], c.length, false);
+            crate::edit::paste(s, tid, at, &[nc], c.length, false).map_err(|why| cmd::paste_refused("clip.loop", why))?;
             made += 1;
         }
     }
@@ -463,7 +463,7 @@ fn repeat_copies(s: &mut transit_model::Session, track: TrackId, mut base: trans
             }
             nc.trim_end_to(tail);
         }
-        let _ = crate::edit::paste(s, track, from + len * k, &[nc], len, false);
+        crate::edit::paste(s, track, from + len * k, &[nc], len, false).map_err(|why| cmd::paste_refused("clip.loop_to", why))?;
         made += 1;
     }
     Ok(json!({"repeats": made, "tail": tail}))
@@ -573,7 +573,7 @@ fn quantize_to_grid(e: &mut Engine, p: &Value) -> Result<Value> {
         ids.iter().filter_map(|id| s.find_clip(*id).map(|(_, c)| (*id, crate::edit::grid_delta(s, c, 0, false)))).collect();
     let s = e.session_mut();
     for (id, d) in &moves {
-        crate::edit::move_clips(s, &[*id], *d, &[]);
+        crate::edit::try_move_clips(s, &[*id], *d, &[])?;
     }
     Ok(json!({"clips": moves.len()}))
 }

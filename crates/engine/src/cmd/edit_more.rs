@@ -464,7 +464,7 @@ fn paste_merge_midi(e: &mut Engine, p: &Value) -> Result<Value> {
                 let mut nc = c.clone();
                 nc.id = s.new_clip_id();
                 nc.start = pos;
-                ops::place_clip(s, *t, nc);
+                ops::try_place_clip(s, *t, nc)?;
                 placed += 1;
                 continue;
             };
@@ -502,7 +502,7 @@ fn paste_merge_midi(e: &mut Engine, p: &Value) -> Result<Value> {
                     let mut nc = c.clone();
                     nc.id = s.new_clip_id();
                     nc.start = pos;
-                    ops::place_clip(s, *t, nc);
+                    ops::try_place_clip(s, *t, nc)?;
                     placed += 1;
                 }
             }
@@ -636,7 +636,7 @@ fn space_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         for mut c in sel {
             c.start = cur.max(ops::start_floor(&c, zone));
             cur = if s2s { c.start.saturating_add(gap) } else { c.end().saturating_add(gap) };
-            ops::place_clip(s, t, c);
+            ops::try_place_clip(s, t, c)?;
             moved += 1;
         }
     }
@@ -662,7 +662,7 @@ fn snap(e: &mut Engine, p: &Value, next: bool) -> Result<Value> {
             others.iter().filter(|x| x.end() <= c.start).map(Clip::end).max().map(|en| en - c.start)
         };
         if let Some(d) = delta.filter(|d| *d != 0) {
-            moved += ops::move_clips(s, &[id], d, &[]);
+            moved += ops::try_move_clips(s, &[id], d, &[])?;
         }
     }
     Ok(json!({"moved": moved}))
@@ -706,7 +706,7 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
         for mut c in clips {
             c.id = s.new_clip_id();
             c.start = c.start.saturating_add(r.start);
-            ops::place_clip(s, *t, c);
+            ops::try_place_clip(s, *t, c)?;
         }
         if let Some(tr) = s.track_mut(*t) {
             tr.active_playlist = main;

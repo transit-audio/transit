@@ -187,7 +187,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     tr.active_playlist = active;
                 }
                 let _ = src;
-                let ids = crate::edit::paste(s, t, r.start, &clips, r.len(), false).unwrap_or_default();
+                let ids = crate::edit::paste(s, t, r.start, &clips, r.len(), false).map_err(|why| paste_refused("track.playlist_promote", why))?;
                 Ok(json!({"clips": ids}))
             }
         ),

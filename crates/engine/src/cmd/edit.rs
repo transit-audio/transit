@@ -442,7 +442,7 @@ fn repeat_to_fill(e: &mut Engine, p: &Value) -> Result<Value> {
                         c
                     })
                     .collect();
-                let _ = ops::paste(s, *t, at, &trimmed, (range.end - at).min(len), false);
+                ops::paste(s, *t, at, &trimmed, (range.end - at).min(len), false).map_err(|why| paste_refused("edit.paste_repeat_to_fill", why))?;
             }
         }
         at += len;
@@ -617,7 +617,7 @@ fn shift(e: &mut Engine, p: &Value) -> Result<Value> {
     let later = bool_or(p, "later", true);
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
-    let n = ops::move_clips(s, &ids, if later { by } else { -by }, &[]);
+    let n = ops::try_move_clips(s, &ids, if later { by } else { -by }, &[])?;
     Ok(json!({"moved": n}))
 }
 
@@ -910,7 +910,7 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     let step = value.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate) * count * if dir == 0 { 1 } else { dir };
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
-    let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
+    let n = if ids.is_empty() { 0 } else { ops::try_move_clips(s, &ids, step, &[])? };
     s.edit.selection = s.edit.selection.shifted(step);
     let floor = s.start();
     if s.edit.selection.start < floor {
@@ -948,7 +948,7 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
     let n = if mode == EditMode::Shuffle {
         ops::shuffle_clips(s, &ids, delta, &dest).map_err(|why| bad("edit.move_clips", why))?
     } else {
-        ops::move_clips(s, &ids, delta, &dest)
+        ops::try_move_clips(s, &ids, delta, &dest)?
     };
     s.edit.selected_clips = ids;
     Ok(json!({"moved": n, "by": delta}))
@@ -999,12 +999,14 @@ fn copy_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let mut copies = Vec::new();
+    let mut placed = Vec::new();
     for (t, mut c) in src {
         c.id = s.new_clip_id();
         c.start += by;
         copies.push(c.id);
-        ops::place_clip(s, ops::lands(&dest, t), c);
+        placed.push((ops::lands(&dest, t), c));
     }
+    ops::place_all(s, placed)?;
     let out = json!({"copied": copies.len(), "clips": copies.iter().map(|c| c.0).collect::<Vec<_>>(), "by": by});
     s.edit.selected_clips = copies;
     Ok(out)

@@ -118,3 +118,85 @@ fn consolidating_midi_over_a_locked_clip_is_refused() {
     assert_eq!(s.track(t).unwrap().clips().len(), 2);
     assert_eq!(edit::consolidate_midi(&mut s, t, Range::new(0, 2000)), Ok(true));
 }
+
+/// An engine on track "Gtr": C at [0, 1000), the locked L at [1000, 5000), A at [6000, 7000).
+fn engine(edit_lock: bool) -> (crate::Engine, TrackId, [ClipId; 3]) {
+    let (mut s, t, [l, a, b]) = rig(edit_lock);
+    s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips.retain(|c| c.id != b);
+    let c = s.new_clip_id();
+    let pl = s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap();
+    pl.clips.push(Clip::audio(c, "C", SourceId(1), 0, 0, 1000));
+    pl.sort();
+    (crate::Engine::new(s), t, [c, l, a])
+}
+
+const NOTICE: &str = "Gtr has a locked clip where this would land";
+
+/// Every command that moves, copies or pastes clips: landing on L is refused with the notice,
+/// the document is unchanged, and no undo step is added.
+#[test]
+fn every_placing_command_refuses_with_the_notice_and_changes_nothing() {
+    use serde_json::json;
+    for edit_lock in [false, true] {
+        let (probe, t, [c, l, a]) = engine(edit_lock);
+        let step = {
+            let s = probe.session();
+            s.edit.nudge.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate)
+        };
+        let cases: Vec<(&str, serde_json::Value, Option<(&str, serde_json::Value)>)> = vec![
+            ("edit.move_clips", json!({"clips": [a.0], "by": -2000}), None),
+            ("edit.move_clips", json!({"clips": [c.0, a.0], "by": 1500}), None),
+            ("edit.copy_clips", json!({"clips": [a.0], "by": -2000}), None),
+            ("edit.shift", json!({"clips": [a.0], "by": 2000, "later": false}), None),
+            // A is first moved one nudge step past [4500, 5500), then nudged back onto L.
+            ("edit.nudge", json!({"clips": [a.0], "direction": -1}), Some(("edit.move_clips", json!({"clips": [a.0], "by": step - 1500})))),
+            ("edit.paste", json!({"tracks": [t.0], "at": 4500}), Some(("edit.copy", json!({"tracks": [t.0], "start": 6000, "end": 7000})))),
+            ("edit.duplicate", json!({"tracks": [t.0], "start": 0, "end": 1000}), None),
+            ("edit.repeat", json!({"tracks": [t.0], "start": 0, "end": 1000, "count": 1}), None),
+            (
+                "edit.paste_repeat_to_fill",
+                json!({"tracks": [t.0], "start": 1000, "end": 3000}),
+                Some(("edit.copy", json!({"tracks": [t.0], "start": 0, "end": 1000}))),
+            ),
+            ("clip.loop", json!({"clips": [c.0], "count": 2}), None),
+            ("clip.loop_to", json!({"clip": c.0, "to": 3000, "independent": true}), None),
+        ];
+        let mut wrong = Vec::new();
+        for (id, p, before) in cases {
+            let (mut e, _, _) = engine(edit_lock);
+            if let Some((b, bp)) = before {
+                e.execute(b, &bp).unwrap();
+            }
+            let doc = spans(e.session(), t);
+            let undo = e.undo_label().map(str::to_string);
+            let r = e.execute(id, &p);
+            let intact = e.session().find_clip(l).is_some_and(|(_, x)| (x.start, x.length) == (1000, 4000));
+            let same = spans(e.session(), t) == doc && e.undo_label().map(str::to_string) == undo;
+            if r != Err(crate::EngineError::Refused(NOTICE.into())) || !intact || !same {
+                wrong.push(format!("{id} {p} (edit lock {edit_lock}): {r:?}, L intact {intact}, unchanged {same}, {:?}", spans(e.session(), t)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join(" | "));
+    }
+}
+
+/// A refused move adds no undo step: undo takes back the last move that happened, and redo
+/// restores it.
+#[test]
+fn a_refused_multi_clip_move_leaves_the_undo_history_as_it_was() {
+    use serde_json::json;
+    let (mut e, t, [c, _, a]) = engine(false);
+    let doc = spans(e.session(), t);
+    // C and A move together by 500: both land free, one undo step puts both back.
+    e.execute("edit.move_clips", &json!({"clips": [c.0, a.0], "by": 500})).unwrap_err();
+    assert_eq!(spans(e.session(), t), doc, "C lands on L at [500, 1500): refused, A stays too");
+    e.execute("edit.move_clips", &json!({"clips": [a.0], "by": 500})).unwrap();
+    let moved = spans(e.session(), t);
+    assert_ne!(moved, doc);
+    e.execute("edit.move_clips", &json!({"clips": [c.0, a.0], "by": 4000})).unwrap_err();
+    assert_eq!(spans(e.session(), t), moved);
+    e.run("edit.undo").unwrap();
+    assert_eq!(spans(e.session(), t), doc, "one undo takes back the one move that happened");
+    e.run("edit.redo").unwrap();
+    assert_eq!(spans(e.session(), t), moved);
+}
