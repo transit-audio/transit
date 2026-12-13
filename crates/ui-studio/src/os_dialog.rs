@@ -66,6 +66,17 @@ mod tests {
             }
             // Whitespace-free, so a call split over lines is still one call.
             let code: String = std::fs::read_to_string(&path).unwrap().chars().filter(|c| !c.is_whitespace()).collect();
+            for name in ["pick_open", "pick_save"] {
+                // Any mention (a destructure, an alias, a helper on `Services`) must be the
+                // `services.` form checked below, or a declaration in lib.rs.
+                if !rel.ends_with("src/lib.rs") {
+                    let all = code.matches(name).count() - code.matches(&format!("os_{name}")).count();
+                    let ok = code.matches(&format!("services.{name}")).count();
+                    if all != ok {
+                        stray.push(format!("{rel}: `{name}` used other than as services.{name}"));
+                    }
+                }
+            }
             for field in ["services.pick_open", "services.pick_save", "services.confirm"] {
                 for (at, _) in code.match_indices(field) {
                     let after = &code[at + field.len()..];
@@ -77,23 +88,72 @@ mod tests {
             }
         }
         assert!(stray.is_empty(), "a blocking service call outside os_dialog.rs: {stray:#?}");
-        // No `rfd` in any library crate; in the app only where nothing of step entry exists.
+        // No `rfd` in any library crate; in the app only where nothing of step entry exists, and
+        // a use added to a file that already has some changes its count.
         let root = manifest.join("../..");
         let mut files = Vec::new();
         walk(&root.join("crates"), &mut files);
         walk(&root.join("apps"), &mut files);
-        let mut found = Vec::new();
+        let mut found = std::collections::BTreeMap::new();
         for path in files {
             let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
             let code = std::fs::read_to_string(&path).unwrap();
-            if code.contains("rfd::") && !rel.ends_with("os_dialog.rs") {
-                found.push(rel);
+            if rel.ends_with("crates/ui-studio/src/os_dialog.rs") {
+                continue;
+            }
+            let uses = code.matches("rfd").count();
+            if uses > 0 {
+                found.insert(rel.clone(), uses);
+            }
+            if !rel.contains("tests") {
+                for native in [
+                    "MessageBoxW",
+                    "MessageBoxA",
+                    "GetOpenFileName",
+                    "GetSaveFileName",
+                    "IFileDialog",
+                    "NSAlert",
+                    "NSOpenPanel",
+                    "NSSavePanel",
+                    "zenity",
+                    "kdialog",
+                ] {
+                    assert!(!code.contains(native), "{rel}: a native dialog API ({native}) outside the wrapper's reach");
+                }
             }
         }
-        found.sort();
-        // main.rs: the three services; graphics_fallback.rs: before the app has a window;
-        // shutdown.rs: after the app has closed. This file's own test text names `rfd::` too.
-        let want = ["apps/transit/src/graphics_fallback.rs", "apps/transit/src/main.rs", "apps/transit/src/shutdown.rs"];
+        // main.rs: the three services (ten uses) and `say`, the message box of a console-less
+        // `--report` or `--version` (one); graphics_fallback.rs: before the app has a window;
+        // shutdown.rs: after the app has closed. A `use rfd as ...` alias still counts here.
+        let want: std::collections::BTreeMap<String, usize> =
+            [("apps/transit/src/graphics_fallback.rs", 2), ("apps/transit/src/main.rs", 11), ("apps/transit/src/shutdown.rs", 3)]
+                .into_iter()
+                .map(|(f, n)| (f.to_string(), n))
+                .collect();
         assert_eq!(found, want, "an OS dialog outside the app's services: route it through the studio's os_dialog wrapper");
+        // Another dialog crate, or `rfd` in another crate's manifest, is a new dialog source.
+        let mut manifests = Vec::new();
+        for dir in [root.join("crates"), root.join("apps")] {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let m = e.unwrap().path().join("Cargo.toml");
+                if m.is_file() {
+                    manifests.push(m);
+                }
+            }
+        }
+        manifests.push(root.join("Cargo.toml"));
+        for m in manifests {
+            let rel = m.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            let text = std::fs::read_to_string(&m).unwrap();
+            for other in ["native-dialog", "native_dialog", "tinyfiledialogs", "nfd", "nfd2", "msgbox", "tfd", "message-box", "dialoguer"] {
+                assert!(!text.lines().any(|l| l.trim_start().starts_with(other)), "{rel}: dialog crate {other}");
+            }
+            let has_rfd = text.lines().any(|l| l.trim_start().starts_with("rfd"));
+            assert_eq!(
+                has_rfd,
+                rel == "apps/transit/Cargo.toml" || rel == "Cargo.toml",
+                "{rel}: rfd belongs to the app and the workspace table only"
+            );
+        }
     }
 }
