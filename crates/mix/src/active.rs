@@ -463,6 +463,10 @@ impl MixEngine {
         let sub = self.heard.next_sub();
         // The render ordinal of the block's first sample; a jump starts a new piece (#614, P.4).
         let ordinal = self.history.begin(pos, frames, !self.monitor_only);
+        if offset == 0 {
+            // The host block's first sample, for the heard record's ordinal (ADR 0072 rule 2.12).
+            self.heard.first(ordinal, pos, !self.monitor_only);
+        }
         let Some(plan) = self.plan.as_deref_mut().filter(|p| !p.faulted) else {
             self.events.next_frame = self.events.next_frame.saturating_add(frames as u64);
             for o in out.iter_mut() {

@@ -576,3 +576,43 @@ fn a_pooled_strip_skipped_and_resumed_is_a_change_with_a_gap() {
     assert!(back.gap && back.gaps >= 1, "their lines kept samples through the gap: {back:?}");
     assert!(!steady.changed, "steady once they render every block again");
 }
+
+/// ADR 0072 rule 2.12 with ADR 0058 A1 (section 4.2: "the ordinal field of the heard record is
+/// added by whichever of H1 and A1 lands second"): each host block reports the render ordinal and
+/// the render position of its first sample and whether it played, so the Player can name the
+/// ordinal of the heard sample. Played blocks count on across a Locate (ordinals are not
+/// positions), a block split by a tempo change reports its first sub-block's ordinal, a stopped
+/// block does not play and does not count, and a Stop (reset) starts the count again at 0.
+/// Negative control: reporting every sub-block's ordinal (the last one wins) puts the split block's
+/// ordinal at its second sub-block's.
+#[test]
+fn each_block_reports_the_render_ordinal_of_its_first_sample() {
+    let mut rig = PlanRig::new(BLOCK);
+    let mut s = session();
+    add_dc_track(&mut s, 0.25, 48_000);
+    s.tempo.set_tempo(0, 120.0).unwrap();
+    s.tempo.set_tempo(64, 150.0).unwrap();
+    let split = s.tempo.tick_to_samples(64, s.sample_rate);
+    rig.publish(&s);
+    let at = |rig: &mut PlanRig, pos: i64| {
+        rig.render(pos);
+        let b = rig.eng.heard_block();
+        (b.ordinal, b.position, b.playing)
+    };
+    assert_eq!(at(&mut rig, 0), (0, 0, true));
+    assert_eq!(at(&mut rig, 256), (256, 256, true));
+    // A Locate: the position jumps, the ordinal counts on.
+    assert_eq!(at(&mut rig, 10_000), (512, 10_000, true));
+    // A block straddling the tempo change renders in two sub-blocks: its first sample's ordinal.
+    assert_eq!(at(&mut rig, split - 100), (768, split - 100, true), "the block's first sub-block");
+    assert_eq!(at(&mut rig, split + 156), (1_024, split + 156, true));
+    // Stopped: nothing is played or counted.
+    rig.eng.monitor_only = true;
+    let (_, _, playing) = at(&mut rig, split + 412);
+    assert!(!playing, "a stopped block does not play");
+    rig.eng.monitor_only = false;
+    assert_eq!(at(&mut rig, split + 412), (1_280, split + 412, true), "a stopped block counts nothing");
+    // Stop: the count begins again.
+    rig.eng.reset();
+    assert_eq!(at(&mut rig, 48_000), (0, 48_000, true));
+}

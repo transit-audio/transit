@@ -393,7 +393,7 @@ fn a_start_from_stopped_and_a_quick_stop_then_play_open_no_interval() {
 fn two_strips_resuming_in_one_block_count_two_gaps_in_the_callbacks_entry() {
     use transit_mix::HeardBlock;
     let mut heard = AudioHeard::new(512, 1);
-    let steady = HeardBlock { changed: false, gap: false, gaps: 0, s: 500, latency: 960, compensated: true };
+    let steady = HeardBlock { changed: false, gap: false, gaps: 0, s: 500, latency: 960, compensated: true, ..HeardBlock::default() };
     heard.rendered(0, 512, steady);
     heard.rendered(512, 512, HeardBlock { changed: true, gap: true, gaps: 2, ..steady });
     let e = *heard.entries().last().unwrap();
