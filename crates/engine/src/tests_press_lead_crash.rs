@@ -38,6 +38,8 @@ enum File {
     FromPress,
     /// From the latch.
     FromLatch,
+    /// From the press, cut off inside the lead (400 of its 1,000 frames).
+    PartLead,
 }
 
 /// What a recovery left: each clip's (start, length, offset) and whether the dropped lead was said.
@@ -54,6 +56,7 @@ fn recovered(tag: &str, plan: Plan, file: File) -> (Vec<(i64, i64, i64)>, bool) 
         File::Empty => 0,
         File::FromPress => LEAD + AFTER,
         File::FromLatch => AFTER,
+        File::PartLead => 400,
     };
     let data: Vec<u8> = (0..frames).flat_map(|i| (i as f32 / 8_192.0).to_le_bytes()).collect();
     std::fs::write(&path, [transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap(), data].concat()).unwrap();
@@ -70,7 +73,10 @@ fn recovered(tag: &str, plan: Plan, file: File) -> (Vec<(i64, i64, i64)>, bool) 
     drop(w);
     let mut left = leftovers(&root);
     let mut r = Engine::default();
-    let _ = recover(&mut r, &left.remove(0));
+    let result = recover(&mut r, &left.remove(0));
+    if file != File::Empty {
+        assert!(result.as_ref().is_ok_and(|rec| rec.refused.is_none()), "recovery of {plan:?} with {file:?}: {result:?}");
+    }
     let clips = r.session().tracks.iter().flat_map(|t| t.clips().iter()).filter_map(|c| match &c.content {
         transit_model::ClipContent::Audio { offset, .. } => Some((c.start, c.length, *offset)),
         transit_model::ClipContent::Midi { .. } => None,
@@ -81,26 +87,30 @@ fn recovered(tag: &str, plan: Plan, file: File) -> (Vec<(i64, i64, i64)>, bool) 
     (clips, said)
 }
 
-/// The rule: a recovered take holds its lead where the file holds it (the clip from the file's
-/// first sample at the press), or starts at its latch and is said; nothing at all is allowed (a
-/// crash while the writer held everything loses that audio); an early clip unsaid never is.
+/// The rule: every sample a file holds is recovered, never dropped: with its lead where the file
+/// holds it (the clip from the file's first sample at the press), or at its latch and said; only a
+/// file that holds nothing recovers nothing (a crash while the writer held everything loses that
+/// audio); an early clip unsaid never is.
 fn consistent(file: File, clips: &[(i64, i64, i64)], said: bool) -> bool {
-    match clips {
-        [] => true,
-        [(start, _, 0)] if file == File::FromPress => *start == LATCH - LEAD as i64,
-        [(start, _, 0)] if file == File::FromLatch => *start == LATCH && said,
+    match (file, clips) {
+        (File::Empty, []) => true,
+        (File::FromPress, [(start, len, 0)]) => *start == LATCH - LEAD as i64 && *len == (LEAD + AFTER) as i64,
+        (File::PartLead, [(start, 400, 0)]) => *start == LATCH - LEAD as i64,
+        (File::FromLatch, [(start, len, 0)]) => *start == LATCH && *len == AFTER as i64 && said,
         _ => false,
     }
 }
 
 /// Every crash point the protocol can leave (the plan on disk, what the file holds).
-const PROTOCOL: [(Plan, File); 5] = [
+const PROTOCOL: [(Plan, File); 6] = [
     // Before P1 lands: the writer holds.
     (Plan::P0, File::Empty),
     // P1 landed, not yet confirmed, or the hold expired and P2 is not yet on disk.
     (Plan::P1, File::Empty),
     // Confirmed: the lead written.
     (Plan::P1, File::FromPress),
+    // Confirmed, the crash inside the lead's write.
+    (Plan::P1, File::PartLead),
     // P2 landed, the writer not yet released.
     (Plan::P2, File::Empty),
     // Released: written from the latch.
