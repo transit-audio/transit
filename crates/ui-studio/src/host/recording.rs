@@ -331,6 +331,9 @@ impl StudioApp {
     /// taken yet. Control thread; the audio side only pushes. A failure is reported once and the
     /// pass carries on.
     fn journal_midi(&mut self, take: &transit_playback::MidiTake, plan: &transit_engine::io::Recording, flush: bool) {
+        // A punch's press lead on the MIDI side (ADR 0073 rule 3.13): its pieces in the plan and in
+        // the journal's header, before anything is placed (rule 3.12).
+        let plan = &self.plan_midi_press(take, plan);
         let (Some(journal), Some(point)) = (self.midi_journal.as_mut(), take.start) else { return };
         let s = self.engine.session();
         let latch = transit_engine::midi_journal::Latch {
@@ -428,7 +431,13 @@ impl StudioApp {
             self.midi_live = None;
             return;
         };
-        let events: Vec<_> = take.timed(self.engine.session().sample_rate.hz()).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect();
+        let pressed = self.take_plan.as_ref().is_some_and(|p| p.press.is_some());
+        let events: Vec<_> = take
+            .timed(self.engine.session().sample_rate.hz())
+            .iter()
+            .filter(|(offset, e)| super::press::kept_before_latch(pressed, *offset, e))
+            .filter_map(|(offset, e)| rec_event(*offset, e))
+            .collect();
         let start = latch.position.sample;
         let now = start + self.recording_elapsed(start);
         let cut = transit_engine::midi_take::Cut { start, pass: plan.pass, punch: plan.punch, stop: now - start, count_in: plan.count_in };
@@ -633,8 +642,16 @@ impl StudioApp {
                 plan.midi_journal = Some(j.path().to_path_buf());
             }
         }
-        let mut events: Vec<_> =
-            midi.as_ref().map(|m| m.timed(rate).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect()).unwrap_or_default();
+        let mut events: Vec<_> = midi
+            .as_ref()
+            .map(|m| {
+                m.timed(rate)
+                    .iter()
+                    .filter(|(offset, e)| super::press::kept_before_latch(plan.press.is_some(), *offset, e))
+                    .filter_map(|(offset, e)| rec_event(*offset, e))
+                    .collect()
+            })
+            .unwrap_or_default();
         // The MIDI cut and the audio cut use the one end: what was stamped at or after it lies
         // past the punch-out (ADR 0069 section 1.5).
         if let Some(applied) = applied {

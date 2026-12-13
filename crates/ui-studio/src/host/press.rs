@@ -174,3 +174,51 @@ impl StudioApp {
         }
     }
 }
+
+/// With a press on the pass (ADR 0073 rule 3.13), an event before the latch is kept only when the
+/// capture flagged it as pressed (membership by arrival, never by a negative offset); without one
+/// every event goes on as before (count-in pickups included).
+pub(super) fn kept_before_latch(pressed: bool, offset: transit_time::Samples, e: &transit_playback::midi_capture::CapturedEvent) -> bool {
+    !pressed || offset >= 0 || e.press
+}
+
+impl StudioApp {
+    /// The MIDI side's press lead (ADR 0073 rule 3.13), once the pass latched: its pieces through
+    /// the transport history from the press's output frame to the latch, into the pass's plan and
+    /// returned with `plan` for the journal's header. Without a valid output map at the press, the
+    /// lead runs linearly from the earliest press event and the pass is marked approximate; so is a
+    /// pass whose capture may have lost press events (`press_lost`).
+    pub(super) fn plan_midi_press(
+        &mut self,
+        take: &transit_playback::MidiTake,
+        plan: &transit_engine::io::Recording,
+    ) -> transit_engine::io::Recording {
+        let mut plan = plan.clone();
+        if let Some(press) = self.take_plan.as_ref().and_then(|p| p.press.clone()) {
+            plan.press = Some(press);
+            return plan;
+        }
+        let Some(reader) = self.player.as_ref().and_then(transit_playback::Player::midi_recording_reader) else { return plan };
+        let (Some(_), Some(point)) = (reader.press(), take.start) else { return plan };
+        let Some(history) = reader.press_history() else { return plan };
+        let mut approximate = reader.press_lost();
+        let lead = match history.press_output {
+            Some(frame) => point.output_frame.saturating_sub(frame),
+            None => {
+                approximate = true;
+                take.events.iter().filter(|e| e.press).map(|e| point.output_frame.saturating_sub(e.frame)).max().unwrap_or(0)
+            }
+        };
+        let pieces = transit_playback::timeline_map::press::lead_pieces(&history.segments, point.output_frame, point.position.sample, lead, 0);
+        if pieces.approximate || approximate {
+            log::warn!("recording: the MIDI press lead is placed approximately (no output clock at the press, or press events lost)");
+            reader.mark_press_approximate();
+        }
+        let press = transit_engine::take_placement::PassPress::new(pieces.pieces.into_iter().map(|(at, len)| LeadPiece { at, len }).collect());
+        if let Some(p) = self.take_plan.as_mut() {
+            p.press = Some(press.clone());
+        }
+        plan.press = Some(press);
+        plan
+    }
+}
