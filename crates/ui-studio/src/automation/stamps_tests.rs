@@ -1212,10 +1212,15 @@ fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
 fn undo_keeps_no_stale_grab_and_the_pass_floor() {
     let mut t = T::new();
     let a = grab_scene(&mut t);
-    let floor = t.app.engine.session().write_floor;
+    // The document the undo returns to holds one floor; the pass running at the undo has set
+    // another (so the check bites: review round 2, R2-6).
+    t.app.engine.set_write_floor(100);
     crate::automation::grab::begin(&mut t.app, a, -10.0);
     t.app.set_value_merged(crate::fine::Target::Fader(a), -12.0, None).unwrap();
     t.held(1);
+    t.app.engine.set_write_floor(5_000);
+    let floor = t.app.engine.session().write_floor;
+    assert_eq!(floor, 5_000);
     // The drag's grab ended (its Took came).
     t.app.engine.set_grab(a, None);
     assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None);
