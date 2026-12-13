@@ -650,12 +650,13 @@ fn bound_end(s: &transit_model::Session, track: TrackId, from: Samples, recorded
 }
 
 /// The one MIDI clip on `track` an unlooped take recorded over `own` overdubs, as [`prepare`]
-/// decides it (exactly one MIDI clip in the way).
+/// decides it: exactly one MIDI clip in the way, and not a validly looped one, which is never
+/// merged into (ADR 0069 4.1: over a loop the take is a clip of its own).
 fn overdub(s: &transit_model::Session, track: TrackId, own: Range) -> Option<&Clip> {
     let t = s.track(track)?;
     let mut covered = t.clips().iter().filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&own).is_some());
     match (covered.next(), covered.next()) {
-        (Some(only), None) => Some(only),
+        (Some(only), None) if !only.looping.is_some_and(|l| l.is_valid()) => Some(only),
         _ => None,
     }
 }
