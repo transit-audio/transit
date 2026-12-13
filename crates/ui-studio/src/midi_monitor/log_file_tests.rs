@@ -213,17 +213,33 @@ fn body(text: &str) -> Vec<&str> {
     text.split("\n\n").last().unwrap().lines().filter(|l| !l.starts_with("-- ")).collect()
 }
 
+/// The names a test gives the machine: it never reads the real environment, so a user or host called `test`, `build` or
+/// `transit` cannot change what the tests look for.
+const FAKE_USER: &str = "zqxuser";
+const FAKE_HOST: &str = "zqxhost";
+const FAKE_HOME: &str = "/zqx/home/zqxuser";
+
+/// Redacts the fake names and lists a port that carries all three, so the header has them to hide.
+fn name_the_machine(app: &mut StudioApp) {
+    use transit_model::midi_sync::SyncPort;
+    app.midi_monitor.log_redaction = Some(crate::diagnostics::Redaction {
+        home: Some(FAKE_HOME.into()),
+        user: Some(FAKE_USER.into()),
+        host: Some(FAKE_HOST.into()),
+        ..Default::default()
+    });
+    let name = format!("{FAKE_USER}'s keys on {FAKE_HOST} in {FAKE_HOME}");
+    app.midi_sync.world = Some(crate::midi_sync::World {
+        backend: Some("test-backend".into()),
+        inputs: vec![SyncPort { backend: "test-backend".into(), name, ordinal: 0, id: String::new() }],
+        inputs_known: true,
+        ..Default::default()
+    });
+}
+
 fn assert_nothing_identifying(text: &str, dir: &Path) {
-    let mut forbidden = vec![dir.to_string_lossy().into_owned()];
-    for var in ["USERNAME", "USER", "LOGNAME", "COMPUTERNAME", "HOSTNAME", "USERDOMAIN", "USERPROFILE", "HOME"] {
-        if let Ok(v) = std::env::var(var)
-            && v.trim().len() >= 3
-        {
-            forbidden.push(v);
-        }
-    }
     let lower = text.to_lowercase();
-    for f in forbidden {
+    for f in [dir.to_string_lossy().as_ref(), FAKE_USER, FAKE_HOST, FAKE_HOME] {
         assert!(!lower.contains(&f.to_lowercase()), "the log must not contain {f:?}: {text}");
     }
 }
@@ -232,6 +248,7 @@ fn assert_nothing_identifying(text: &str, dir: &Path) {
 fn logging_on_writes_the_header_and_every_line_clock_included_and_off_stops_and_closes() {
     let dir = TestDir::created("midi-log-app");
     let mut app = app_in(&dir);
+    name_the_machine(&mut app);
     assert!(logs(&dir).is_empty(), "off by default: nothing is written");
     app.start_monitor_log();
     assert!(app.midi_monitor.log.is_some());
@@ -272,6 +289,12 @@ fn the_header_of_an_app_log_reads_the_session_the_audio_and_the_ports() {
         inputs: vec![port("Test Keys")],
         outputs: Some(vec![port("Test Synth")]),
         inputs_known: true,
+        ..Default::default()
+    });
+    app.midi_monitor.log_redaction = Some(crate::diagnostics::Redaction {
+        home: Some(FAKE_HOME.into()),
+        user: Some(FAKE_USER.into()),
+        host: Some(FAKE_HOST.into()),
         ..Default::default()
     });
     app.ui.midi_sync.inputs.push(InputSync { port: port("Test Keys"), mode: SyncMode::Transport, input_delay_ms: 12.5 });
