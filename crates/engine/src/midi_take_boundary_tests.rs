@@ -193,6 +193,59 @@ fn one_sample_past_the_end_of_a_looped_pass_is_not_placed() {
     }
 }
 
+/// The capture of the host's Stop-ingress case (`host/stop_ingress_tests.rs` (a) and (b) in
+/// transit-ui-studio): note 60 played and released, then the note-on of 64 offered after the
+/// Stop's submission and captured by a block that ran before the Stop applied, at 5,760, past the
+/// position the host finalized from (Stop at 5,120 here). The host's pass end is the furthest of
+/// Stop and the last captured event plus one (ADR 0026 amendment, item 3): 5,761. A captured event
+/// is the pass's (the revoked note 62 of case (a) never reaches the capture), so 64 is placed, held
+/// to the clip's end: one sample, one tick.
+const INGRESS: [(Samples, u8, bool); 3] = [(640, 60, true), (3_200, 60, false), (5_760, 64, true)];
+const INGRESS_STOP: Samples = 5_120;
+
+fn ingress(extra: &[RecEvent]) -> Vec<RecEvent> {
+    let mut events: Vec<RecEvent> = INGRESS.iter().map(|&(o, p, down)| if down { on(o, p) } else { off(o, p) }).collect();
+    events.extend_from_slice(extra);
+    events.sort_by_key(|e| e.offset);
+    events
+}
+
+#[test]
+fn a_note_captured_after_the_stop_position_and_before_the_stop_applied_is_placed() {
+    let (tempo, sr) = tempo();
+    let (built, _) = build_laps(&tempo, sr, &ingress(&[]), &cut(0, INGRESS_STOP), None, 5_761);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range, Range::new(0, 5_761), "the clip ends at the pass's end");
+    assert_eq!(content(&built[0]).0, vec![(60, 26, 102), (64, 230, 1)]);
+}
+
+/// Stop does not cut what was captured after the Stop position: an attack after it and before the
+/// last event is placed, on the base as with the fix; only the last event was ever left out (A2-F4).
+#[test]
+fn an_attack_after_the_stop_position_and_before_the_last_event_is_placed() {
+    let (tempo, sr) = tempo();
+    let (built, _) = build_laps(&tempo, sr, &ingress(&[on(5_700, 63)]), &cut(0, INGRESS_STOP), None, 5_761);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range, Range::new(0, 5_761));
+    assert_eq!(content(&built[0]).0, vec![(60, 26, 102), (63, 228, 2), (64, 230, 1)]);
+}
+
+/// The boundary at a Stop that left the position behind the capture: with the pass's end at
+/// 5,761, the event one sample before the last (5,759) and the last (5,760) are placed, one on the
+/// end (5,761) and one past it (5,762) are not. The same boundary as the natural end's tests above:
+/// the builder sees one end whatever ended the pass.
+#[test]
+fn at_a_stop_behind_the_capture_the_last_sample_is_kept_and_the_end_and_past_it_are_not() {
+    let (tempo, sr) = tempo();
+    let extra = [cc(5_759, 1), cc(5_760, 2), cc(5_761, 3), cc(5_762, 4), on(5_761, 70), on(5_762, 71)];
+    let (built, _) = build_laps(&tempo, sr, &ingress(&extra), &cut(0, INGRESS_STOP), None, 5_761);
+    assert_eq!(built.len(), 1);
+    assert_eq!(built[0].range, Range::new(0, 5_761));
+    let (notes, ctrls) = content(&built[0]);
+    assert_eq!(notes, vec![(60, 26, 102), (64, 230, 1)]);
+    assert_eq!(ctrls, vec![(230, 1), (230, 2)]);
+}
+
 /// The reference model: an event belongs to the pass exactly when its offset is before the pass's
 /// end. Each controller, each note played and released on one sample and each note still held is
 /// placed exactly once, in the lap (laps of 48,000 when looped) and at the tick its offset gives;
