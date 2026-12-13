@@ -651,7 +651,7 @@ fn bound_end(s: &transit_model::Session, track: TrackId, from: Samples, recorded
 
 /// The one MIDI clip on `track` an unlooped take recorded over `own` overdubs, as [`prepare`]
 /// decides it (exactly one MIDI clip in the way).
-fn overdub<'s>(s: &'s transit_model::Session, track: TrackId, own: Range) -> Option<&'s Clip> {
+fn overdub(s: &transit_model::Session, track: TrackId, own: Range) -> Option<&Clip> {
     let t = s.track(track)?;
     let mut covered = t.clips().iter().filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&own).is_some());
     match (covered.next(), covered.next()) {
