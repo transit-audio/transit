@@ -968,6 +968,28 @@ fn nothing_played_while_closing_is_entered() {
     assert!(!entered(true), "nothing is entered while the app is closing");
 }
 
+/// #817 (review): a MIDI Learn press whose release lands behind a dialog must not swallow the
+/// binding's next press.
+#[test]
+fn a_learn_release_behind_a_dialog_does_not_swallow_the_next_press() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    let mut t = T::open();
+    t.step_on();
+    t.app.ui.keys.step_hold.enabled = true;
+    t.app.keys.active = true;
+    t.app.keys.step.input_cancel_for_learn(StepControl::Rest);
+    t.app.step_message_at(StepBinding::Cc(20), 127, 0);
+    t.app.about.open = true;
+    t.frames(3);
+    t.app.step_message_at(StepBinding::Cc(20), 0, 50);
+    t.app.about.open = false;
+    t.frames(3);
+    let cursor = t.app.keys.step.cursor;
+    t.app.step_message_at(StepBinding::Cc(20), 127, 100);
+    t.app.step_message_at(StepBinding::Cc(20), 0, 800);
+    assert_ne!(t.app.keys.step.cursor, cursor, "the first press after the dialog is a press, not the learn's release");
+}
+
 /// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
 #[test]
 fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
