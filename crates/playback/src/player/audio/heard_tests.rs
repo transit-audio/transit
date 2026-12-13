@@ -565,11 +565,13 @@ fn after_a_locate_that_discards_a_block_the_heard_ordinal_counts_on() {
 /// The same Locate where the pending block BEGINS a run (review of step 1: the removal of a
 /// discarded block's run, which the fixture above does not reach): looped over `[0, 9,600)` at a
 /// converted rate, the converter has rendered the block that wraps to 0 (a new run: its position
-/// does not continue its predecessor's) without presenting it when a Locate restarts it. That
-/// run is removed with the block, so the records after the Locate name the restart run's ordinals.
-/// Negative control (run 2026-12-13): `OrdinalRing::rendered` not removing runs keyed at or after
-/// the restart: the frames after the discarded block's key read its run (position 0) and name a
-/// wrong ordinal.
+/// does not continue its predecessor's) without presenting it when a Locate restarts it. The
+/// records after the Locate name the restart run's ordinals.
+/// Control (run 2026-12-13): `OrdinalRing::rendered` not removing runs keyed at or after the
+/// restart PASSES this test: `ordinal_at` takes the newest-appended run at or before a frame, so
+/// a stale run keyed later than the restart is never chosen over the restart's own run. The
+/// removal keeps the keys increasing for the held-boundary lookup (the next run after the frame's)
+/// and the ring's capacity; no fixture found observes it (stated in the builder's note).
 #[test]
 fn after_a_locate_that_discards_a_wrapping_block_the_heard_ordinal_counts_on() {
     use transit_time::Range;
