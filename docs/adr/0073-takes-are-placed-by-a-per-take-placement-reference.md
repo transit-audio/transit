@@ -280,7 +280,11 @@ The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookah
 
 *Revised 2026-12-12 after the amendment's judging round.*
 
-1. **Two timestamps, converted independently.** Each captured MIDI event retains its nominal delivery frame and the ingress lookahead used for that event, both in output-device frames. Its arrival frame is their difference. Convert the two frames independently relative to the latch using the existing signed nearest-sample conversion. HEARD selects the arrival offset and subtracts the take's fixed `s = D_L`. MONITORED selects the delivery offset and subtracts `s = 0`. SENT has no MIDI case.
+1. **Two timestamps, converted independently.** Each captured MIDI event retains its nominal delivery frame and the ingress lookahead used for that event, both in output-device frames. Its arrival frame is their difference. Convert the two frames independently relative to the latch using the existing signed nearest-sample conversion. *Amended 2026-12-13 (monitored external MIDI):* HEARD selects the arrival offset and subtracts the take's fixed `s = D_L`. MONITORED has `s = 0`. For a live route delivered to a hosted instrument, MONITORED selects the original nominal delivery offset, including that event's ingress lookahead. For a live route sent by immediate external MIDI echo, MONITORED selects the arrival offset. The ingress lookahead carried by the capture stamp does not represent a delivery delay on that route. SENT has no MIDI case.
+
+   The applicable delivery path is established from the recording route and retained with the take's placement evidence for completion and recovery. Neither actual worker dispatch time, hardware response, audio-return latency, output offset nor MIDI clock delay is inferred or applied to the recorded event. Capture eligibility remains arrival-based. The timestamp-quality and fallback rules of Part 1.7 apply to both paths.
+
+   This choice changes recording placement only. All live and sequenced scheduling, release, ownership and synchronization behavior remains unchanged.
 
    With `F` the recorded delivery frame and `F₀` the latch output frame (device frames), `ℓ` that event's lookahead in device frames, `S` and `D` the session and device rates, using the existing conversion (`playback/src/player/device.rs:54-69`, `engine/src/midi_journal.rs:397-404`):
 
@@ -290,8 +294,9 @@ The maintainer's words, 2026-12-12: "Accept ADR 0073 and remove the fixed lookah
    delivery_offset = Q(F − F₀)
    arrival_offset  = Q(F − ℓ − F₀)
 
-   HEARD     = arrival_offset − D_L
-   MONITORED = delivery_offset
+   HEARD                       = Q(F − ℓ − F₀) − D_L
+   MONITORED, hosted delivery  = Q(F − F₀)
+   MONITORED, immediate echo   = Q(F − ℓ − F₀)
    ```
 
    Intermediates are signed `i128`, converted to the session sample type with a checked conversion; rounding is to nearest, exact halves toward positive infinity, negative pickup offsets included. The journal stores the raw device-frame lookahead. If a converted difference is ever stored, its value is `Q(F − F₀) − Q(F − ℓ − F₀)`, which is not generally `Q(ℓ)`: at a 44.1 kHz device under a 48 kHz session, an arrival three device frames after the latch gives `Q(131) − Q(3)` = 143 − 3 = 140, whereas `Q(ℓ)` = `Q(128)` = 139 would be wrong. `s` stays fixed per take (rule 1.5).
