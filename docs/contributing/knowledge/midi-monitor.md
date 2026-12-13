@@ -132,7 +132,9 @@ Linux and macOS, `cmd /C ver` on Windows) and the header carries what is known w
 start, stop or quit waits on a probe; the writer runs no helper program (a test reads the source).
 The end reason travels in the queue (`Msg::End`) behind the lines, so the footer cannot lose a race.
 Flush and create errors fail the log with the system's reason (window and status line). `Redaction`
-(user, home, computer name) runs in `Logger::line` on the UI thread and on the header. The header
+(user, home, computer name) runs in `Logger::line` on the UI thread and on the header. The computer's
+name comes from the environment, `/etc/hostname`, or on macOS (no `HOSTNAME`, no such file) the
+three names in the system preferences file, read once when a log starts (`plist_computer_names`). The header
 states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
 
 **Retention (maintainer, 2026-12-12).** Logs are deliberate, individually capped captures: nothing
