@@ -47,10 +47,29 @@ fn from_segments(audio: &Audio, blocks: &[(u64, HeardBlock)], r: &crate::heard::
 /// read as the run continuing): at the first wrap the record names 208, the segments 30,208.
 #[test]
 fn the_heard_ordinal_equals_the_ordinal_from_segment_history() {
+    equal_to_segments(48_000, false);
+}
+
+/// The same with a latent path (`A` = the fake's latency) (review of the integration, N10). At a
+/// converted rate (44.1 kHz under 48 kHz) this oracle does not apply as written: the converter's
+/// segments do not begin at the output frame keying a rendered block (run 2026-12-13: a playing
+/// segment at frame 64, position -17 99/147, before the first played block), so a segment cannot
+/// be paired with the block that began it; reported to the coordinator, not asserted here.
+#[test]
+fn the_heard_ordinal_equals_the_ordinal_from_segment_history_behind_latency() {
+    equal_to_segments(48_000, true);
+}
+
+fn equal_to_segments(rate: u32, latent: bool) {
+    use transit_model::{ChannelFormat, Insert, TrackKind};
     let mut session = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
     session.edit.click = false;
     session.tempo.set_tempo(4 * Q, 150.0).unwrap();
-    let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(session.clone()));
+    if latent {
+        let held = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        session.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+    }
+    let (mut control, mut audio, _shared) = fixture_session(rate, Arc::new(session.clone()));
     callback(&mut audio, 64);
     control.service(&mut make);
     control.send_action(Command::Play { from: 0, end: None, looped: Some(Range { start: 0, end: 30_000 }) }, true).unwrap();
