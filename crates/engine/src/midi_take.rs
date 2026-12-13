@@ -784,6 +784,10 @@ mod playback_tests;
 mod fixed_edge_tests;
 
 #[cfg(test)]
+#[path = "midi_take_edges_on_main_tests.rs"]
+mod edges_on_main_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;

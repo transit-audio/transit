@@ -31,7 +31,12 @@ fn cut(start: Samples, stop: Samples) -> Cut {
 
 /// A session with `tempo` and one MIDI track sent to an external port, holding `clips`.
 fn session(tempo: &TempoMap, clips: Vec<Clip>) -> (Session, TrackId) {
-    let mut s = Session { tempo: tempo.clone(), ..Session::default() };
+    session_at(tempo, Session::default().sample_rate, clips)
+}
+
+/// As [`session`], at the sample rate `sr`.
+fn session_at(tempo: &TempoMap, sr: SampleRate, clips: Vec<Clip>) -> (Session, TrackId) {
+    let mut s = Session { tempo: tempo.clone(), sample_rate: sr, ..Session::default() };
     let t = s.add_track(TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
     let track = s.track_mut(t).unwrap();
     track.playlist_mut().unwrap().clips.extend(clips);
@@ -45,7 +50,7 @@ fn clips(s: &mut Session, built: &[Built]) -> Vec<Clip> {
 }
 
 /// Every message the track plays in `from..to`, as (session sample, bytes), in blocks of 512.
-fn played_in(s: &Session, t: TrackId, from: Samples, to: Samples) -> Vec<(Samples, Vec<u8>)> {
+pub(super) fn played_in(s: &Session, t: TrackId, from: Samples, to: Samples) -> Vec<(Samples, Vec<u8>)> {
     let mut got = Vec::new();
     let mut pos = from;
     while pos < to {
@@ -62,6 +67,16 @@ pub(super) fn played(tempo: &TempoMap, built: &[Built]) -> Vec<(Samples, Vec<u8>
     let mut s = Session::default();
     let cs = clips(&mut s, built);
     let (s, t) = session(tempo, cs);
+    let from = built.iter().map(|b| b.range.start).min().unwrap_or(0) - 512;
+    let to = built.iter().map(|b| b.range.end).max().unwrap_or(0) + 96_000;
+    played_in(&s, t, from, to)
+}
+
+/// As [`played`], at the sample rate `sr`.
+pub(super) fn played_at(tempo: &TempoMap, sr: SampleRate, built: &[Built]) -> Vec<(Samples, Vec<u8>)> {
+    let mut s = Session::default();
+    let cs = clips(&mut s, built);
+    let (s, t) = session_at(tempo, sr, cs);
     let from = built.iter().map(|b| b.range.start).min().unwrap_or(0) - 512;
     let to = built.iter().map(|b| b.range.end).max().unwrap_or(0) + 96_000;
     played_in(&s, t, from, to)
