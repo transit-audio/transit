@@ -190,7 +190,6 @@ impl InputStart {
     }
     /// The press's input frame, once the start is placed ([`InputStart::frame`] is `Some`); None
     /// for a start without a press, or one its latch's path could not place.
-    #[cfg_attr(not(test), allow(dead_code))] // Its writer arrives in the next commit.
     pub(crate) fn press(&self) -> Option<PressFrame> {
         if !matches!(self.shared.state.load(Ordering::Acquire), READY | READY_APPROXIMATE) {
             return None;

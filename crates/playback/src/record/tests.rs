@@ -107,7 +107,7 @@ fn mapping_failure_between_write_and_stop_check_reports_failure() {
         position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 },
     };
     assert!(publisher.start(reader.ticket(), point));
-    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None, lead: press::Lead::default() };
     FINALIZE_HOOK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             // No current map: the placement waits its bounded time (#587), then fails, as it saw
@@ -134,7 +134,14 @@ fn writer_delay_overflow_and_input_partitions_preserve_boundary() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader: reader.clone(),
+            history: start::History::new(1, 24),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let data: Vec<f32> = (0..12).map(|n| n as f32 / 20.0).collect();
         let mut offset = 0;
         for frames in parts {
@@ -208,7 +215,8 @@ fn applied_record_boundary_trims_real_wav_channels_across_input_order_and_partit
             let reader = control.prepare().unwrap();
             let ticket = reader.ticket();
             let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-            let mut gate = WriterStart { reader, history: start::History::new(2, 24), input_start, placed: false, next: None };
+            let mut gate =
+                WriterStart { reader, history: start::History::new(2, 24), input_start, placed: false, next: None, lead: press::Lead::default() };
             let point = start::Point {
                 host_ns: map.frame_to_host(key, 104, now).unwrap(),
                 output_frame: 900,
@@ -265,7 +273,14 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader: reader.clone(),
+            history: start::History::new(1, 24),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let point = start::Point {
             host_ns: map.frame_to_host(key, 104, now).unwrap(),
             output_frame: 900,
@@ -891,7 +906,14 @@ fn a_gated_take_locates_its_silence_from_the_applied_start() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 2_000), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader: reader.clone(),
+            history: start::History::new(1, 2_000),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let mut offset = 0;
         for frames in parts {
             let _lease = shared.begin_capture().unwrap();
@@ -974,6 +996,7 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
 }
 
 mod press_mapping;
+mod press_writer;
 mod start_fallback;
 
 /// ADR 0062 section 6: a Failed stage finishes the writer's start as Cancelled does, without
@@ -987,7 +1010,14 @@ fn failed_finishes_the_writer_start() {
     let reader = control.prepare().unwrap();
     let ticket = reader.ticket();
     let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let mut gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let mut gate = WriterStart {
+        reader: reader.clone(),
+        history: start::History::new(1, 24),
+        input_start,
+        placed: false,
+        next: None,
+        lead: press::Lead::default(),
+    };
     let mut takes: [TakeWriter; 0] = [];
     assert_eq!(gate.finished(), Ok(false), "a pending start waits");
     assert!(publisher.counting_in(ticket));

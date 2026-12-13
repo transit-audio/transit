@@ -6,6 +6,7 @@
 //! a playable file.
 
 pub mod history;
+pub mod press;
 pub mod start;
 
 use std::fs::File;
@@ -123,6 +124,8 @@ struct Shared {
     /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
     /// 3.13); no take creates, clears or ends it.
     history: history::InputHistory,
+    /// The press lead of the pass under way, between the writer and Main (ADR 0073 rule 3.13).
+    lead: press::LeadShared,
 }
 
 impl Shared {
@@ -150,6 +153,7 @@ impl Shared {
             #[cfg(feature = "test-hooks")]
             killed: std::sync::atomic::AtomicBool::new(false),
             history,
+            lead: press::LeadShared::new(),
         }
     }
 
@@ -630,6 +634,7 @@ impl Recorder {
                 input_start,
                 placed: false,
                 next: None,
+                lead: press::Lead::default(),
             };
             self.arm_with(takes, Some(gate))
         }
@@ -670,6 +675,7 @@ impl Recorder {
         ring.tail.store(ring.head.load(Ordering::Acquire), Ordering::Release);
         *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
+        self.shared.lead.reset();
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
         self.shared.start_capture();
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
@@ -764,10 +770,30 @@ impl Recorder {
         self.writer.is_some()
     }
 
+    /// What became of this pass's press lead (ADR 0073 rule 3.13).
+    pub fn press_lead(&self) -> press::PressLead {
+        self.shared.lead.report()
+    }
+
+    /// Main has written the press lead into the recovery plan: the writer may write it. False when
+    /// no lead is held.
+    pub fn confirm_press_lead(&self) -> bool {
+        self.shared.lead.confirm()
+    }
+
+    /// Main could not write the press lead into the recovery plan: the writer drops it and the take
+    /// starts at its latch (reported by [`Recorder::press_lead`]). False when no lead is held.
+    pub fn refuse_press_lead(&self) -> bool {
+        self.shared.lead.refuse()
+    }
+
     pub fn finish(&mut self) -> Takes {
         if let Some(start) = &self.record_start {
             start.cancel();
         }
+        // An orderly end: a press lead still held is written (the take is placed from the plan in
+        // memory, not recovered).
+        self.shared.lead.end_orderly();
         self.shared.stop_capture();
         self.shared.wait_for_capture();
         let (takes, problem) = self.writer.take().map_or_else(Takes::default, |(w, _)| {
@@ -815,6 +841,8 @@ struct WriterStart {
     input_start: start::mapping::InputStart,
     placed: bool,
     next: Option<u64>,
+    /// The press lead of a punch in on the fly (ADR 0073 rule 3.13).
+    lead: press::Lead,
 }
 
 impl WriterStart {
@@ -833,8 +861,10 @@ impl WriterStart {
             match self.reader.status() {
                 start::Status::Pending | start::Status::CountingIn | start::Status::Waiting => {}
                 start::Status::Started(_) => {
-                    if let Some(frame) = self.input_start.frame()? {
-                        self.history.set_start(frame);
+                    if let Some(frame) = self.input_start.frame()?
+                        && let press::Decision::Start(start) = self.lead.begin(shared, &self.reader, &self.input_start, frame, channels)
+                    {
+                        self.history.set_start(start);
                         self.placed = true;
                     }
                 }
@@ -842,6 +872,16 @@ impl WriterStart {
                     shared.stop_capture();
                     return Ok(());
                 }
+            }
+        }
+        if self.lead.holding() {
+            // The writer's pre-start buffer holds RING_SECONDS of the take's rate; a block of room
+            // is kept so that nothing is evicted before the hold ends.
+            let rate = takes.first().map_or(0, |take| take.rate);
+            let room = u64::from(rate).saturating_mul(RING_SECONDS as u64).saturating_sub(shared.block_frames.load(Ordering::Relaxed));
+            if let Some(start) = self.lead.resolve(shared, &self.reader, takes, channels, self.next, rate, room) {
+                self.history.set_start(start);
+                self.placed = true;
             }
         }
         self.history.set_block(shared.block_frames.load(Ordering::Relaxed));

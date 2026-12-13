@@ -89,7 +89,7 @@ fn a_start_less_than_one_block_before_the_first_frame_after_arm_starts_the_take_
         let _ = std::fs::remove_file(&path);
         let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
         let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
-        let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None };
+        let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() };
         let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate));
         assert!(error.is_none(), "duplex {duplex}: {error:?}");
         assert_eq!(takes.len(), 1, "duplex {duplex}");
@@ -186,7 +186,14 @@ fn a_late_input_observation_after_the_start_still_gives_an_approximate_take() {
         let path = transit_test_support::TestDir::file(&format!("late-observation-{duplex}"), "wav");
         let _ = std::fs::remove_file(&path);
         let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
-        let gate = WriterStart { reader, history: start::History::new(1, RATE as usize * 4), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader,
+            history: start::History::new(1, RATE as usize * 4),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
         assert!(error.is_none(), "duplex {duplex}: {error:?}");
         assert_eq!(takes.len(), 1);
@@ -238,7 +245,7 @@ fn a_moved_start_measures_its_losses_from_the_takes_first_frame() {
     assert!(publisher.start_placed(reader.ticket(), point(0), Some(mapped), false));
     assert!(mapping.service(None, None));
     let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
-    let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None };
+    let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() };
     let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);

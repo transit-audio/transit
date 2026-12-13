@@ -1,0 +1,293 @@
+//! The take writer's press lead (ADR 0073 rule 3.13, step S5): a punch in on the fly keeps what was
+//! played from its press. When the start is placed, the take starts at the press frame instead of
+//! the latch frame; the frames from the press to the arm (captured before the take was armed) come
+//! from the input's shared history, read once on the writer thread, and every frame from the arm
+//! on comes from the capture FIFO as before, so each frame has one source (the S5a review's N3).
+//! History samples go through the take's `finite` filter and its loss counting as live ones do.
+//!
+//! **Write order (rule 3.12).** A take with a press lead writes no sample until Main has put the
+//! press lead into the recovery plan and confirmed it ([`LeadShared::confirm`]): a crash before
+//! then leaves a file that holds nothing, so recovery never places a lead it does not know of. The
+//! hold is bounded: it ends with the lead dropped when Main refuses it (its plan write failed), or
+//! when the input has delivered [`HOLD_SECONDS`] past the latch (or the writer's own pre-start
+//! buffer would overflow) without a confirmation. A dropped lead is a reported outcome
+//! ([`PressLead::Dropped`]), never silent: the take then starts at its latch, as it did before
+//! step S5, and is marked approximate. An orderly Stop ([`LeadShared::end_orderly`]) confirms a
+//! lead still held: the take is then placed from Main's plan in memory, not recovered.
+//!
+//! **Never a refusal (rule 3.13).** When the history no longer holds the press frame (an input just
+//! opened, a press more than four seconds before its latch), the take starts at the earliest
+//! retained frame and is marked approximate; a press read from another open of the input (a reopen
+//! between the press and the latch) keeps no lead and is marked; a press after its latch starts at
+//! the latch, marked.
+
+use super::{Shared, TakeWriter, start};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+
+/// The longest a take with a press lead waits for Main's confirmation, in seconds of input past
+/// its latch, before it drops the lead and records from the latch.
+pub const HOLD_SECONDS: u64 = 2;
+
+const NONE: u8 = 0;
+const HOLDING: u8 = 1;
+const CONFIRMED: u8 = 2;
+const REFUSED: u8 = 3;
+const WRITTEN: u8 = 4;
+const DROPPED: u8 = 5;
+
+/// What became of the press lead of the pass under way (see [`super::Recorder::press_lead`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PressLead {
+    /// No press lead (no press, or a press at or after the latch).
+    None,
+    /// `frames` input frames before the latch are kept and wait for Main to put them in the plan.
+    Holding { frames: u64 },
+    /// `frames` input frames before the latch are in the take file, ahead of the latch.
+    Written { frames: u64 },
+    /// The lead was not kept: the take starts at its latch.
+    Dropped(DropReason),
+}
+
+/// Why a press lead was dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    /// Main could not write it into the recovery plan.
+    Refused = 1,
+    /// Main did not confirm it within [`HOLD_SECONDS`] of input.
+    Expired = 2,
+}
+
+impl DropReason {
+    /// Plain words for the status line.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Refused => "the recovery plan could not be written",
+            Self::Expired => "the recovery plan was not written in time",
+        }
+    }
+}
+
+/// The press lead's state between the writer and Main: atomics, no lock.
+pub(super) struct LeadShared {
+    state: AtomicU8,
+    frames: AtomicU64,
+    why: AtomicU8,
+    orderly: AtomicBool,
+}
+
+impl LeadShared {
+    pub(super) fn new() -> LeadShared {
+        LeadShared { state: AtomicU8::new(NONE), frames: AtomicU64::new(0), why: AtomicU8::new(0), orderly: AtomicBool::new(false) }
+    }
+
+    /// Control thread, at arm, before the writer starts.
+    pub(super) fn reset(&self) {
+        self.state.store(NONE, Ordering::Relaxed);
+        self.frames.store(0, Ordering::Relaxed);
+        self.why.store(0, Ordering::Relaxed);
+        self.orderly.store(false, Ordering::Release);
+    }
+
+    pub(super) fn report(&self) -> PressLead {
+        let frames = self.frames.load(Ordering::Relaxed);
+        match self.state.load(Ordering::Acquire) {
+            HOLDING | CONFIRMED | REFUSED => PressLead::Holding { frames },
+            WRITTEN => PressLead::Written { frames },
+            DROPPED if self.why.load(Ordering::Relaxed) == DropReason::Refused as u8 => PressLead::Dropped(DropReason::Refused),
+            DROPPED => PressLead::Dropped(DropReason::Expired),
+            _ => PressLead::None,
+        }
+    }
+
+    /// Main: the press lead is in the recovery plan; the writer may write it.
+    pub(super) fn confirm(&self) -> bool {
+        self.state.compare_exchange(HOLDING, CONFIRMED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Main: the press lead could not be put in the recovery plan; the writer drops it.
+    pub(super) fn refuse(&self) -> bool {
+        self.state.compare_exchange(HOLDING, REFUSED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Main, at an orderly Stop: a lead still held is confirmed (the take is placed from Main's plan
+    /// in memory).
+    pub(super) fn end_orderly(&self) {
+        self.orderly.store(true, Ordering::Release);
+    }
+
+    fn hold(&self, frames: u64) {
+        self.frames.store(frames, Ordering::Relaxed);
+        self.state.store(HOLDING, Ordering::Release);
+    }
+
+    fn written(&self) {
+        self.state.store(WRITTEN, Ordering::Release);
+    }
+
+    fn drop_lead(&self, why: DropReason) {
+        self.why.store(why as u8, Ordering::Relaxed);
+        self.state.store(DROPPED, Ordering::Release);
+    }
+}
+
+/// Where the writer starts a take once its latch is placed.
+pub(super) enum Decision {
+    /// Start the take at this input frame now (no lead, or the lead dropped).
+    Start(u64),
+    /// Not yet: the capture FIFO has delivered nothing, or the lead waits for Main.
+    Later,
+}
+
+/// The writer's side of the press lead.
+#[derive(Default)]
+pub(super) struct Lead {
+    phase: Phase,
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Undecided,
+    /// The lead is kept and waits for Main: `history` holds the frames from the lead's start up to
+    /// `fifo_start` read from the shared history (empty when the lead lies wholly in the FIFO); the
+    /// writer's pre-start buffer holds the FIFO from `arm` on.
+    Holding {
+        latch: u64,
+        arm: u64,
+        fifo_start: u64,
+        history: Vec<f32>,
+    },
+    Done,
+}
+
+impl Lead {
+    /// Is the writer waiting for Main?
+    pub(super) fn holding(&self) -> bool {
+        matches!(self.phase, Phase::Holding { .. })
+    }
+
+    /// The latch is placed at input frame `latch`: decide where the take starts.
+    pub(super) fn begin(
+        &mut self,
+        shared: &Shared,
+        reader: &start::Reader,
+        input: &start::mapping::InputStart,
+        latch: u64,
+        channels: usize,
+    ) -> Decision {
+        if !matches!(self.phase, Phase::Undecided) {
+            return Decision::Later;
+        }
+        let Some(_) = reader.press() else {
+            self.phase = Phase::Done;
+            return Decision::Start(latch);
+        };
+        let arm = shared.first_frame.load(Ordering::Acquire);
+        if arm == u64::MAX {
+            // Nothing captured since the arm yet: where the FIFO begins decides the split.
+            return Decision::Later;
+        }
+        let generation = shared.history.generation();
+        let press = match input.press() {
+            Some(start::mapping::PressFrame::Clock(frame)) => Some(frame),
+            Some(start::mapping::PressFrame::Fallback(f)) if f.generation == generation => Some(f.frame),
+            // Another open's frame, or a press the latch's path could not place: no lead, marked.
+            Some(start::mapping::PressFrame::Fallback(_)) | None => None,
+        };
+        let Some(press) = press else {
+            log::warn!("recording: the press of this punch could not be placed on the input; the take starts at its latch and is approximate");
+            reader.mark_approximate();
+            self.phase = Phase::Done;
+            return Decision::Start(latch);
+        };
+        if press >= latch {
+            if press > latch {
+                log::warn!("recording: the press placed {} frames after its latch; the take starts at the latch and is approximate", press - latch);
+                reader.mark_approximate();
+            }
+            self.phase = Phase::Done;
+            return Decision::Start(latch);
+        }
+        let (from, fifo_start, history) = if press >= arm {
+            (press, press, Vec::new())
+        } else {
+            let mut out = Vec::new();
+            match shared.history.read(generation, press, &mut out) {
+                Ok(span) if span.from < arm && span.to >= arm => {
+                    if span.from > press {
+                        log::warn!(
+                            "recording: the input history no longer holds the press ({} frames before what it keeps); the take starts at the earliest frame kept and is approximate",
+                            span.from - press
+                        );
+                        reader.mark_approximate();
+                    }
+                    out.truncate(((arm - span.from) as usize).saturating_mul(channels.max(1)));
+                    (span.from, arm, out)
+                }
+                // Nothing retained before the arm (a cut, a fresh open), or a gap up to it: the take
+                // starts at the arm's first frame, marked.
+                _ => {
+                    log::warn!(
+                        "recording: the input history holds nothing of the press; the take starts at the first frame after arm and is approximate"
+                    );
+                    reader.mark_approximate();
+                    (arm, arm, Vec::new())
+                }
+            }
+        };
+        if from >= latch {
+            self.phase = Phase::Done;
+            return Decision::Start(latch);
+        }
+        shared.lead.hold(latch - from);
+        self.phase = Phase::Holding { latch, arm, fifo_start, history };
+        Decision::Later
+    }
+
+    /// While holding: Main's answer, or the hold's bound. `next` is the end of the input delivered
+    /// so far; `rate` the input's; `room` the writer's pre-start buffer in frames. Writes the
+    /// history part of a confirmed lead into `takes` and returns where the FIFO part starts; for a
+    /// dropped lead returns the latch.
+    pub(super) fn resolve(
+        &mut self,
+        shared: &Shared,
+        reader: &start::Reader,
+        takes: &mut [TakeWriter],
+        channels: usize,
+        next: Option<u64>,
+        rate: u32,
+        room: u64,
+    ) -> Option<u64> {
+        let Phase::Holding { latch, arm, fifo_start, .. } = &self.phase else { return None };
+        let (latch, arm, fifo_start) = (*latch, *arm, *fifo_start);
+        if shared.lead.orderly.load(Ordering::Acquire) {
+            let _ = shared.lead.confirm();
+        }
+        let expired =
+            next.is_some_and(|next| next >= latch.saturating_add(HOLD_SECONDS.saturating_mul(u64::from(rate))) || next.saturating_sub(arm) >= room);
+        match shared.lead.state.load(Ordering::Acquire) {
+            CONFIRMED => {
+                if let Phase::Holding { history, .. } = std::mem::take(&mut self.phase) {
+                    let data: Vec<f32> = history.iter().map(|x| shared.losses.finite(*x)).collect();
+                    if !data.is_empty() {
+                        takes.iter_mut().for_each(|take| take.write(&data, channels));
+                    }
+                }
+                shared.lead.written();
+                self.phase = Phase::Done;
+                Some(fifo_start)
+            }
+            REFUSED => Some(self.drop_lead(shared, reader, latch, DropReason::Refused)),
+            HOLDING if expired => Some(self.drop_lead(shared, reader, latch, DropReason::Expired)),
+            _ => None,
+        }
+    }
+
+    fn drop_lead(&mut self, shared: &Shared, reader: &start::Reader, latch: u64, why: DropReason) -> u64 {
+        log::warn!("recording: the press lead was dropped ({}); the take starts at its latch and is approximate", why.reason());
+        shared.lead.drop_lead(why);
+        reader.mark_approximate();
+        self.phase = Phase::Done;
+        latch
+    }
+}
