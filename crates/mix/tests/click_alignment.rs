@@ -18,6 +18,8 @@
 // timing: the 60 s strip deadline is a stall bound only; nothing waits on time to pass.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use transit_audio_io::AudioBuffer;
@@ -39,6 +41,24 @@ const BEATS: usize = 3;
 const LEN: usize = (BEATS - 1) * BEAT + 8_192 + 2_048;
 const RING: usize = 16_384;
 const STRIP_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The render switches (`MixEngine::force_serial`, `force_graph`) are process-wide: one render at a
+/// time, as the repository's other worker tests do (`render_workers.rs`, `render_graph.rs`), so a
+/// worker-count test never renders serially because another test switched the path.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Strip renders the test plug-ins did on a thread other than the render's callback thread, in the
+/// render under way (one at a time, above).
+static ON_WORKER: AtomicU64 = AtomicU64::new(0);
+
+std::thread_local! {
+    /// Set on the thread that plays the callback.
+    static CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A plug-in that delays by exactly what it reports. As an instrument it sounds a unit impulse at
 /// each note-on's frame, `lat` later; as an insert it delays its input on every channel.
@@ -87,6 +107,9 @@ impl Plugin for Delay {
         true
     }
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        if !CALLBACK.get() {
+            ON_WORKER.fetch_add(1, Ordering::Relaxed);
+        }
         if let (Some(seen), Some(t)) = (&self.seen, self.last.take()) {
             seen.lock().unwrap().push((t, frames));
         }
@@ -167,6 +190,16 @@ fn session(c: Case, pdc: bool, notes: bool, dry: bool) -> Session {
     let cid = s.new_clip_id();
     let source = if dry { SourceId(1) } else { SourceId(2) };
     s.track_mut(dry_track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(cid, "beats", source, 0, 0, src.len() as i64));
+    // Silent fillers: the parallel paths take a block only with at least four live strips
+    // (`PARALLEL_STRIPS`), so the worker-count tests render through the pool (review C-B1).
+    for k in 0..3 {
+        let filler = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("Filler {k}")));
+        let cid = s.new_clip_id();
+        let tr = s.track_mut(filler).unwrap();
+        tr.playlist_mut().unwrap().clips.push(Clip::audio(cid, "silence", SourceId(2), 0, 0, src.len() as i64));
+        // A zero-latency test plug-in: its renders are what the worker count counts.
+        tr.mixer.inserts[0] = Some(preset("clap:test.delay", 0));
+    }
     if c.slower > 0 {
         let slow = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Slower"));
         let cid = s.new_clip_id();
@@ -202,6 +235,8 @@ enum Path {
 
 /// Main's two channels over `LEN` samples of `s` in `block`-frame blocks, the metronome on or off.
 fn render(s: &Session, block: usize, path: Path, click: bool) -> ([Vec<f32>; 2], usize) {
+    let _one = one_at_a_time();
+    ON_WORKER.store(0, Ordering::Relaxed);
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: SR, max_block: block as u32, out_channels: 0, in_channels: 0 };
     let mut mix = MixEngine::realtime(target);
     let mut compiler = PlanCompiler::new(target, PlanLimits::default());
@@ -226,6 +261,7 @@ fn render(s: &Session, block: usize, path: Path, click: bool) -> ([Vec<f32>; 2],
     let (mix, out) = std::thread::spawn(move || {
         let mut mix = mix;
         transit_mix::mark_audio_thread();
+        CALLBACK.set(true);
         let mut buf = vec![vec![0.0f32; block]; 2];
         let mut out = [vec![0.0f32; LEN], vec![0.0f32; LEN]];
         let mut done = 0;
@@ -238,6 +274,7 @@ fn render(s: &Session, block: usize, path: Path, click: bool) -> ([Vec<f32>; 2],
             done += n;
         }
         transit_mix::unmark_audio_thread();
+        CALLBACK.set(false);
         (mix, out)
     })
     .join()
@@ -245,6 +282,13 @@ fn render(s: &Session, block: usize, path: Path, click: bool) -> ([Vec<f32>; 2],
     MixEngine::force_graph(false);
     MixEngine::force_serial(true);
     assert_eq!(mix.status().capacity_exceeded, 0, "the click line and the delay lines hold every delay");
+    // The path the test names is the path that rendered (review C-B1): serially no strip leaves the
+    // callback; through workers the pool rendered strips.
+    let on_worker = ON_WORKER.load(Ordering::Relaxed);
+    match path {
+        Path::Serial => assert_eq!(on_worker, 0, "serial: every strip on the callback"),
+        Path::Workers(n) => assert!(on_worker > 0, "{n:?} workers: the pool rendered no strip"),
+    }
     let latency = mix.latency;
     drop(mix.into_retired());
     (out, latency)
@@ -336,8 +380,9 @@ fn the_click_a_dry_track_and_a_latent_instrument_coincide_with_the_hosts_worker_
 /// Compensation off (judge 2.1): no common timeline. The click and the dry track sit at `B + M`
 /// (the master chain still delays all of Main; ADR 0073 rule 3.9 delays the click by `M`), the
 /// latent instrument at `B + L + M`, and the plan's compensation `A` (what the MIDI clock's
-/// deadline adds) is 0: the clock is `M` earlier than the click when `M` > 0, pinned here as the
-/// open point it is (judge's ruling pending; no sender change).
+/// deadline adds) is 0: the clock is `M` earlier than the click when `M` > 0, as the record rules
+/// (ADR 0073 section 5, the ADR 0043 bullet: "At zero port delay the clock precedes the click by
+/// `M`. No universal coincidence is promised in that mode.").
 #[test]
 fn compensation_off_the_click_follows_the_master_chain_and_nothing_else_is_aligned() {
     let mut wrong = Vec::new();
@@ -363,6 +408,8 @@ fn compensation_off_the_click_follows_the_master_chain_and_nothing_else_is_align
 /// `the_transport_reaches_clap_in_fixed_point`). Control: a transport advanced by `L` fails.
 #[test]
 fn a_latent_instrument_is_handed_the_render_position() {
+    let _one = one_at_a_time();
+    CALLBACK.set(true);
     for l in [0usize, 2_112] {
         for block in [32usize, 128, 512] {
             for start in [0i64, 48_000] {
@@ -420,6 +467,8 @@ fn a_latent_instrument_is_handed_the_render_position() {
 /// metronome on fails (a); `clicked` not set while the delayed line sounds fails (b).
 #[test]
 fn the_click_stays_out_of_a_bounce_and_the_program_loudness() {
+    let _one = one_at_a_time();
+    CALLBACK.set(true);
     let c = Case { l: 2_112, slower: 4_096, m: 960 };
     let on = session(c, true, true, true);
     let mut off = on.clone();
