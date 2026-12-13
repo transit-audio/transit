@@ -19,4 +19,5 @@ track Take Audio active playlist 0
 track Keys Instrument active playlist 0
   p0 midi at 2560 len 2304 name Keys_01
     note 64 at 19 len 74 vel 100/64
+    ctrl Cc(1) at 0 = 41
 unplaced 0
