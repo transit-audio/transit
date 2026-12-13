@@ -1231,7 +1231,8 @@ mod tests {
             }
             (s, t, locked_id, a, b)
         }
-        let intact = |s: &Session, t: TrackId| s.track(t).unwrap().clips().iter().any(|c| (c.start, c.length, c.source_offset()) == (1000, 4000, 1000));
+        let intact =
+            |s: &Session, t: TrackId| s.track(t).unwrap().clips().iter().any(|c| (c.start, c.length, c.source_offset()) == (1000, 4000, 1000));
         let mut report = Vec::new();
         for edit_lock in [false, true] {
             let kind = if edit_lock { "edit-locked" } else { "time-locked" };
@@ -1264,8 +1265,14 @@ mod tests {
         for l in &report {
             eprintln!("{l}");
         }
-        assert!(!violated, "a locked destination clip was cut or removed:
-{}", report.join("
-"));
+        assert!(
+            !violated,
+            "a locked destination clip was cut or removed:
+{}",
+            report.join(
+                "
+"
+            )
+        );
     }
 }
