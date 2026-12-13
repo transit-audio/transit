@@ -262,13 +262,18 @@ fn render(s: &Session, block: usize, path: Path, click: bool) -> ([Vec<f32>; 2],
     mix.metronome_gain = if click { 1.0 } else { 0.0 };
     MixEngine::force_serial(matches!(path, Path::Serial));
     MixEngine::force_graph(matches!(path, Path::Workers(_)));
+    // How many render workers run: the host's default count is the available parallelism less
+    // one, so a one-CPU host (a one-vCPU runner, `taskset -c 0`, a one-CPU container) has none
+    // and renders serially (review D-B1; as `render_pool.rs` guards the same call).
+    let mut workers = 0;
     if let Path::Workers(n) = path {
-        match n {
-            Some(n) => assert_eq!(mix.start_render_workers_with(64, n), n, "exactly {n} workers"),
-            None => {
-                mix.start_render_workers(64);
+        workers = match n {
+            Some(n) => {
+                assert_eq!(mix.start_render_workers_with(64, n), n, "exactly {n} workers");
+                n
             }
-        }
+            None => mix.start_render_workers(64),
+        };
         mix.set_strip_deadline(Some(STRIP_DEADLINE));
     }
     let (mix, out) = std::thread::spawn(move || {
@@ -300,6 +305,7 @@ fn render(s: &Session, block: usize, path: Path, click: bool) -> ([Vec<f32>; 2],
     let on_worker = ON_WORKER.load(Ordering::Relaxed);
     match path {
         Path::Serial => assert_eq!(on_worker, 0, "serial: every strip on the callback"),
+        Path::Workers(None) if workers == 0 => assert_eq!(on_worker, 0, "no render worker on this host: serial"),
         Path::Workers(n) => assert!(on_worker > 0, "{n:?} workers: the pool rendered no strip"),
     }
     let latency = mix.latency;
@@ -385,6 +391,9 @@ fn the_click_a_dry_track_and_a_latent_instrument_coincide_with_8_workers() {
     compensated(Path::Workers(Some(8)));
 }
 
+/// The host's default worker count: the available parallelism less one, so on a one-CPU host
+/// (a one-vCPU runner, `taskset -c 0`, a one-CPU container) there is no pool and this case
+/// asserts the serial path instead (review D-B1).
 #[test]
 fn the_click_a_dry_track_and_a_latent_instrument_coincide_with_the_hosts_worker_count() {
     compensated(Path::Workers(None));
