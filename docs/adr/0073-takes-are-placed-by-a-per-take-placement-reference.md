@@ -535,7 +535,8 @@ The acceptance amendment's Part 1.5 continues to govern S1. S5 adds the press le
 
    | File evidence | Plan evidence | Recovery | Mark |
    |---|---|---|---|
-   | Valid `L > 0` | Matching complete pieces | Place by the pieces, preserving wraps and joins | Exact if otherwise exact |
+   | Valid `L > 0` | Matching complete pieces, all mapped | Place by the pieces, preserving wraps and joins | Exact if otherwise exact |
+   | Valid `L > 0` | Matching pieces covering `Q(L)`, with an explicitly identified unmapped interval | Preserve the mapped pieces and place the unmapped interval under 4.4 | Approximate, mapping loss explained |
    | Valid `L > 0` | Matching prepared plan, pieces absent | Place the retained lead linearly from its verified latch | Approximate |
    | Valid `L > 0` | Same take, different lead length | Ignore the disagreeing pieces; use the file origin and linear placement | Approximate |
    | Valid `L > 0` | Same take, stale latch or mapping | Use the verified file anchor; reject the stale mapping | Approximate |
@@ -544,7 +545,7 @@ The acceptance amendment's Part 1.5 continues to govern S1. S5 adds the press le
    | Valid `L = 0` | Plan names a positive lead | Ignore the pieces; place from the latch | Approximate |
    | Valid `L = 0` | Descriptor says press unavailable or lost | Place from the latch | Approximate, loss explained |
    | Valid shortened lead | Matching pieces | Place all retained material by its map | Approximate, shortened beginning explained |
-   | Valid descriptor | Entire plan absent | Keep and offer the file as an unplaced recording unless its session and destination can be established independently | Unplaced, explained |
+   | Valid descriptor | Entire plan absent | Preserve and report the file under 4.6. Place only when the session, destination and applicable pass obligations are independently established. Without trustworthy mapping use 4.4 | Approximate if placed without its map, otherwise unplaced and explained |
    | Valid descriptor | Different pass or member | Reject the association; keep the file separately | Unplaced, explained |
    | No chunk | Proven legacy recording and compatible legacy plan | Existing legacy behavior | Existing legacy rules |
    | No chunk | New-format punch expected, or the plan names a lead | Never infer the lead from the plan alone; keep all audio; a marked latch fallback only with a trustworthy anchor and destination | Approximate or unplaced |
