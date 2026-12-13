@@ -435,12 +435,22 @@ pub fn trace_records_made() -> u64 {
     trace::made()
 }
 
-/// Restricts scans to extra folders for deterministic registry tests. Defaults to false;
-/// enabling test hooks alone does not change normal search paths or installed-plugin smoke tests.
+/// Restricts scans to the extra folders (the tests' fixture folders). On by default wherever the
+/// test hooks are built (#365: a test that named an id no test folder holds had the machine's
+/// installed plug-ins loaded into its process): a test that means to scan the machine's plug-in
+/// folders (the installed-plug-in smoke test, a registry test) opts in with `false`.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn set_scan_extra_dirs_only(only: bool) {
     registry::set_scan_extra_dirs_only(only)
+}
+
+/// Whether scans keep to the extra folders ([`set_scan_extra_dirs_only`]).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+#[must_use]
+pub fn scan_extra_dirs_only() -> bool {
+    registry::scan_extra_dirs_only()
 }
 
 /// Scans the given folders without touching the cache.

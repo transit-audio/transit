@@ -207,6 +207,8 @@ fn installed_plugins_smoke() {
     if std::env::var_os("TRANSIT_VST3_SMOKE").is_none() {
         return;
     }
+    // The one test that means to scan the machine's plug-in folders opts in (#365).
+    transit_vst3_host::set_scan_extra_dirs_only(false);
     if let Some(root) = std::env::var_os("TRANSIT_VST3_SMOKE_ROOT") {
         let root = std::path::PathBuf::from(root);
         let (defaults, extra) = transit_vst3_host::search_dirs();

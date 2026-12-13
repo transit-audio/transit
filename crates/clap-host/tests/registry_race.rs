@@ -56,7 +56,7 @@ impl Test {
 impl Drop for Test {
     fn drop(&mut self) {
         host::set_scan_hook(None);
-        host::set_scan_extra_dirs_only(false);
+        host::set_scan_extra_dirs_only(true);
         host::set_scanner(None);
         host::set_cache_file(None);
         host::set_extra_dirs(Vec::new());
