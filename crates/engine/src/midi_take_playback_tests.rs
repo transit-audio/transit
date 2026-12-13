@@ -137,13 +137,17 @@ fn a_note_held_just_before_an_off_grid_stop_plays() {
     assert_eq!(spans(&got, 60), vec![(48_000, 48_025)], "{got:?}");
 }
 
-/// A release alone at the edge needs no tick of its own (it may end its note on the clip's end),
-/// and a stray release past Stop adds no extension beyond what it reaches today.
+/// A release alone at the edge needs no tick of its own (it may end its note on the clip's end):
+/// one on Stop, and one just before an off-grid Stop whose tick the Stop rounds onto, add no
+/// extent; a stray release past Stop adds none beyond what it reaches today.
 #[test]
 fn a_release_alone_at_the_edge_does_not_extend_the_clip() {
     let (tempo, sr) = tempo();
     let built = build(&tempo, sr, &[on(1_000, 50), off(48_000, 50)], &cut(0, 48_000));
     assert_eq!(built[0].range, Range::new(0, 48_000));
+    assert_eq!(spans(&played(&tempo, &built), 50), vec![(1_000, 48_000)]);
+    let built = build(&tempo, sr, &[on(1_000, 50), off(47_990, 50)], &cut(0, 48_000));
+    assert_eq!(built[0].range, Range::new(0, 48_000), "the release's tick (1,920) is the clip's grid end: no extent for it");
     assert_eq!(spans(&played(&tempo, &built), 50), vec![(1_000, 48_000)]);
     let built = build(&tempo, sr, &[on(1_000, 50), off(2_000, 50), off(48_010, 61)], &cut(0, 48_000));
     assert_eq!(built[0].range, Range::new(0, 48_010));
