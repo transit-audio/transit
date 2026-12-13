@@ -301,7 +301,7 @@ pub struct KeysState {
     pub step: StepState,
     /// The moment the last blocking OS dialog was answered (`os_dialog`, #817): what was played
     /// up to then reaches the held-keys display and never the clip.
-    os_dialog_until: Option<std::time::Instant>,
+    pub(crate) os_dialog_until: Option<std::time::Instant>,
     /// What a test "played" while a stubbed OS dialog blocked, as (message, step-clock ms); the
     /// next step poll drains it like the player's queue.
     #[cfg(test)]

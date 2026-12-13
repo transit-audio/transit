@@ -130,9 +130,8 @@ impl StudioApp {
     pub(crate) fn step_poll(&mut self, modal: bool) {
         self.keys.step.dialog = modal;
         if modal {
-            self.step_keyboard_cancel();
-        }
-        if modal || !self.step_active() {
+            self.step_let_go();
+        } else if !self.step_active() {
             self.keys.step.input.cancel();
         }
         let inputs: Vec<_> = self.engine.session().tracks.iter().map(|t| t.midi_input.clone()).collect();
@@ -149,11 +148,48 @@ impl StudioApp {
         #[cfg(test)]
         messages.extend(std::mem::take(&mut self.keys.step_test_played).into_iter().map(|(m, ms)| (m, base + std::time::Duration::from_millis(ms))));
         for (message, at) in messages {
+            // Played while an OS dialog blocked the UI thread (#817): shown, never entered.
+            if self.keys.os_dialog_until.is_some_and(|until| at <= until) {
+                self.live_display_only(message);
+                continue;
+            }
             let at_ms = at.saturating_duration_since(base).as_millis().min(u128::from(u64::MAX)) as u64;
             self.live_played_midi_at(message, at_ms);
         }
         let now = self.step_now_ms();
         self.step_tick_at(now);
+    }
+
+    /// Every held step control counts as let go: the keyboard hold, the controller (a pending
+    /// chord or rest, the pedal) and a MIDI Learn release still to come. A fresh press is needed
+    /// afterwards.
+    pub(crate) fn step_let_go(&mut self) {
+        self.step_keyboard_cancel();
+        self.keys.step.input.cancel();
+        self.keys.step.learned_down = None;
+    }
+
+    /// Now on the step clock as an instant (the pin in tests), to compare with a played event's stamp.
+    pub(crate) fn step_stamp(&mut self) -> std::time::Instant {
+        let base = *self.keys.step.clock.get_or_insert_with(std::time::Instant::now);
+        #[cfg(test)]
+        if let Some(ms) = self.keys.step.test_now_ms {
+            return base + std::time::Duration::from_millis(ms);
+        }
+        std::time::Instant::now().max(base)
+    }
+
+    /// A played message that only the held-keys display may see.
+    fn live_display_only(&mut self, message: PlayedMidi) {
+        match message {
+            PlayedMidi::Note(n) => {
+                if let Some(v) = self.keys.live.get_mut(usize::from(n.pitch)) {
+                    *v = if n.on { n.velocity.min(127) } else { 0 };
+                }
+            }
+            PlayedMidi::Control { .. } => {}
+            PlayedMidi::Reset => self.live_clear(),
+        }
     }
 
     #[cfg(test)]

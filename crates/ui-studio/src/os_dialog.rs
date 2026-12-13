@@ -7,9 +7,14 @@
 use crate::StudioApp;
 
 impl StudioApp {
-    /// Runs one blocking service call.
+    /// Runs one blocking service call as a modal: every held step control is let go before it,
+    /// and what was played up to the moment it was answered never reaches the clip (the held-keys
+    /// display still sees it, so no accent sticks).
     fn os_dialog<R>(&mut self, call: impl FnOnce(&crate::Services) -> R) -> R {
-        call(&self.services)
+        self.step_let_go();
+        let answer = call(&self.services);
+        self.keys.os_dialog_until = Some(self.step_stamp());
+        answer
     }
 
     /// Pick a file to open for `purpose`, starting in `start` when there is one; `None` when there
