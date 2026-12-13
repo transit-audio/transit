@@ -23,8 +23,6 @@
 //!   reached its stage (the run then starts again at its Start report, as far as a running glide had
 //!   taken it), and at its End report at Stop. A move the stage applied at once (no glide) closes
 //!   the hold at the sample before its report.
-//! - **Lead-in crossing.** A lane whose first reports were lead-in begins its run at the mix's Start
-//!   report of its first read of played audio (render ordinal 0).
 //! - **Touch release.** A released Touch lane stays named until its own report of the release step
 //!   or a later one; that report writes the run's last point whatever the value (the hold ends
 //!   there). Touched again before it rendered, the release was never heard and the new touch goes
@@ -42,10 +40,15 @@
 //!   where its hold ran to and the spans it wrote are moved by the same retime, so a run goes on
 //!   across the edit in beats (the mix reports no jump at a bar-timebase strip's re-anchor: its
 //!   reads run on in beats, P.7) and clears exactly what it ran over.
-//! - **Lead-in** (decided by the maintainer 2026-12-12, "Keep old automation"): a report the mix
-//!   flags as lead-in (read before the first sample rendered since Play) is not written, and no
-//!   point is written at the pass start: before a lane's first written point the lane keeps its
-//!   existing automation (what was heard there). Every other report is written where it falls.
+//! - **The floor** (decided by the maintainer 2026-12-12, "Keep old automation"; ADR 0072 section
+//!   4.2): the pass starts at the heard position where it began, with the render ordinal of that
+//!   heard sample, read from one record ([`StudioApp::pass_floor`]). A report whose ordinal lies
+//!   below it (or that the mix flags so) is not written, and no point is written at the pass start:
+//!   before a lane's first written point the lane keeps its existing automation (what was heard
+//!   there). Every other report is written where it falls, after a wrap or a Locate too. Without a
+//!   heard position the floor is ordinal 0, the first sample rendered since Play.
+//! - **Lead-in crossing.** A lane whose first reports lay below the floor begins its run at the
+//!   mix's Start report of its read at the floor's ordinal.
 //! - **Runs.** A lane's run breaks only where the mix says its reads jumped (End, Start) and at a
 //!   Touch release; nothing is inferred from positions. A lane released again before its first
 //!   release's report closes each run at its own release report, in order.
@@ -137,8 +140,11 @@ pub(crate) struct Stamps {
     trusted: HashSet<Key>,
     /// The ring's dropped count when the reports were last taken.
     dropped_seen: u64,
-    /// The pass start, while a pass runs.
+    /// The pass start, while a pass runs: the heard position where it began (ADR 0072 section 4.2).
     start: Option<Samples>,
+    /// The pass's floor: the render ordinal of the heard sample at the start (0 without one, the
+    /// first sample rendered since Play). A report whose ordinal lies below it is not written.
+    floor: i64,
     /// The ring's dropped count when the pass began, and whether the pass said so.
     dropped_at_start: u64,
     said: bool,
@@ -196,6 +202,12 @@ impl Stamps {
         self.start
     }
 
+    /// The running pass's floor ordinal (tests).
+    #[cfg(test)]
+    pub(crate) fn pass_floor(&self) -> i64 {
+        self.floor
+    }
+
     /// A stopped pass is waiting for the mix's last reports (tests).
     #[cfg(test)]
     pub(crate) fn is_waiting(&self) -> bool {
@@ -226,7 +238,12 @@ pub(super) fn begin(app: &mut StudioApp) {
     if app.auto.stamps.start.is_some() {
         return;
     }
-    app.auto.stamps.start = Some(app.engine.transport.position.max(0));
+    // The heard position and its ordinal from one record (ADR 0072 section 4.2), floored at the
+    // session start; the mix flags and crosses at the same ordinal.
+    let (start, ordinal) = app.pass_floor();
+    app.auto.stamps.start = Some(start);
+    app.auto.stamps.floor = ordinal.unwrap_or(0);
+    app.engine.set_write_floor(app.auto.stamps.floor);
     app.auto.stamps.dropped_at_start = dropped(app);
     app.auto.stamps.dropped_seen = app.auto.stamps.dropped_at_start;
     app.auto.stamps.said = false;
@@ -276,8 +293,10 @@ pub(super) fn end(app: &mut StudioApp) {
     st.trusted.clear();
     st.waiting = None;
     st.start = None;
+    st.floor = 0;
     st.first = None;
     app.engine.set_writing(0, &[]);
+    app.engine.set_write_floor(0);
 }
 
 fn dropped(app: &StudioApp) -> u64 {
@@ -471,7 +490,7 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     let st = &app.auto.stamps;
     let (Some(v), true) = (st.in_force.get(&key).copied(), st.trusted.contains(&key)) else { return };
     let glide = if st.gliding.contains_key(&key) { x.glide_db } else { 0.0 };
-    if x.lead_in {
+    if below_floor(app, &x) {
         return;
     }
     let s = app.engine.session_arc();
@@ -544,7 +563,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     } else if moved {
         st.gliding.remove(&key);
     }
-    if x.lead_in {
+    if below_floor(app, &x) {
         // A release heard in the lead-in (N13): its run ends here, with no point (nothing before the
         // first read of played audio is written).
         if closes {
@@ -584,6 +603,13 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     if closes {
         end_run(app, &key, x.lane);
     }
+}
+
+/// A report below the pass's floor is not written (ADR 0072 section 4.2): its read's ordinal lies
+/// below the heard sample's where the pass began (or the mix flagged it so). Ordinals count every
+/// rendered sample across wraps and Locates, so after them every report is written where it falls.
+fn below_floor(app: &StudioApp, x: &WriteStamp) -> bool {
+    x.lead_in || x.ordinal < app.auto.stamps.floor
 }
 
 /// The one place a report's position becomes a position in the document's tempo map. On this base

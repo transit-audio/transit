@@ -595,6 +595,15 @@ impl Engine {
         }
     }
 
+    /// The running write pass's floor (`Session::write_floor`: the render ordinal of the heard sample
+    /// where the pass began, ADR 0072 section 4.2), runtime state like [`Engine::set_writing`]: no
+    /// undo step, not dirty.
+    pub fn set_write_floor(&mut self, floor: i64) {
+        if self.doc.write_floor != floor {
+            Arc::make_mut(&mut self.doc).write_floor = floor;
+        }
+    }
+
     /// Like `session_mut`, for `edit.zoom` only and without bumping `revision`.
     pub fn zoom_mut(&mut self) -> &mut ZoomState {
         self.dirty = true;

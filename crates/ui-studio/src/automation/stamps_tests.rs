@@ -929,3 +929,133 @@ fn a_release_heard_in_the_lead_in_ends_the_run() {
     t.held(STOP_WAIT_FRAMES as usize + 1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(20_000, -20.0)], "nothing written for the released lane");
 }
+
+// ---- ADR 0072 section 4.2: the write pass's floor is the heard position and its ordinal ----
+
+/// Track `a` in Write, its Volume points from reports, played from `from` with the heard position
+/// shown at `heard` with the render ordinal `ordinal` of its sample (the host's record, through the
+/// seam).
+fn heard_pass(t: &mut T, a: TrackId, from: i64, heard: i64, ordinal: i64) {
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    t.app.heard.seam = Some(crate::host::heard::Heard { position: heard, time: heard, approximate: false, playing: true, generation: 1, ordinal: Some(ordinal) });
+    t.click(mid(t.row(a).mode_chip));
+    t.menu("Write");
+    t.app.run("transport.locate", json!({"at": from})).unwrap();
+    t.frames(2);
+    t.key("Space");
+    assert!(t.app.is_playing());
+}
+
+/// A report of `kind` for `a`'s Volume under the published step, at `at` with render ordinal `k`.
+fn report_at(t: &mut T, a: TrackId, kind: StampKind, at: i64, k: i64) {
+    let serial = t.app.engine.session().write_serial;
+    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, k));
+    t.held(1);
+}
+
+/// `the_write_pass_floor_is_the_heard_position` (ADR 0072 section 4.2): in the loop [48,000,
+/// 96,000), played from 48,000, a pass begins with the heard position at 95,000 (ordinal 47,000)
+/// while the render position is past the wrap. Its start is the heard position and its floor that
+/// ordinal (the mix gets the floor too); a report read below the floor (94,900, ordinal 46,900) is
+/// not written; a report after the wrap (48,400, ordinal 48,400: a position compare would drop it,
+/// being below 95,000) is written where it falls, and nothing is written at 95,000. In a second
+/// pass, the first report exactly at the floor (95,000, ordinal 47,000) is a real report and is
+/// written. A pass begun in a Locate's lead-in (the heard position
+/// held at the Locate's 20,000, ordinal 10,000 after a discarded render advanced it) drops the
+/// lead-in's report (59,000, ordinal 9,000) and writes the first after the Locate.
+///
+/// Negative control: in `stamps::below_floor`, compare with nothing but the mix's flag (the render
+/// floor, ordinal 0): the report below the heard floor is written.
+#[test]
+fn the_write_pass_floor_is_the_heard_position() {
+    let mut t = T::new();
+    let a = t.with_lane();
+    heard_pass(&mut t, a, 48_000, 95_000, 47_000);
+    assert_eq!(t.app.auto.stamps.pass_start(), Some(95_000), "the pass starts at the heard position");
+    assert_eq!(t.app.auto.stamps.pass_floor(), 47_000, "with the ordinal of its sample");
+    assert_eq!(t.app.engine.session().write_floor, 47_000, "the mix floors at the same ordinal");
+    let s = move_to(&mut t, a, -3.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 94_900, 46_900));
+    t.held(1);
+    assert!(t.points(a, &AutoParam::Volume).is_empty(), "a read below the floor is not written");
+    let s = move_to(&mut t, a, -5.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 48_400, 48_400));
+    t.held(1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(48_400, -5.0)], "the read after the wrap, where it falls; nothing at 95,000");
+    // The pass ends: the floor goes with it.
+    t.key("Space");
+    t.held(STOP_WAIT_FRAMES as usize + 1);
+    assert_eq!(t.app.engine.session().write_floor, 0, "no floor without a pass");
+    // The first report exactly at the floor is real, and written.
+    let mut t = T::new();
+    let a = t.with_lane();
+    heard_pass(&mut t, a, 48_000, 95_000, 47_000);
+    let s = move_to(&mut t, a, -4.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 95_000, 47_000));
+    t.held(1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(95_000, -4.0)], "the floor's own read");
+    // A pass begun in a Locate's lead-in.
+    let mut t = T::new();
+    let a = t.with_lane();
+    heard_pass(&mut t, a, 20_000, 20_000, 10_000);
+    let s = move_to(&mut t, a, -3.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 59_000, 9_000));
+    t.held(1);
+    let s = move_to(&mut t, a, -6.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 20_100, 10_100));
+    t.held(1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(20_100, -6.0)], "the lead-in's move is dropped, the first after the Locate written");
+}
+
+/// `the_stretch_before_a_lanes_first_stamp_keeps_prior_automation` (ADR 0072 section 4.2): a lane
+/// with points, a Write pass begun with the heard position at 100,000 (ordinal 5,000); the first
+/// engine report is at 102,000 (ordinal 7,000). Every point of the lane between the pass start and
+/// that report is unchanged, bit for bit, and the new curve begins at the report: no point at
+/// 100,000.
+///
+/// Negative control: in `stamps::applied`, start a lane's first run at the pass start (the fill:
+/// the first point clears from the start), which removes the points at 100,500 and 101,000.
+#[test]
+fn the_stretch_before_a_lanes_first_stamp_keeps_prior_automation() {
+    let mut t = T::new();
+    t.app.ui.thin_after_write = false;
+    let lane_track = t.with_lane();
+    set_point(&mut t, lane_track, 99_000, -1.0);
+    set_point(&mut t, lane_track, 100_500, -7.5);
+    set_point(&mut t, lane_track, 101_000, -8.25);
+    let a = lane_track;
+    heard_pass(&mut t, a, 96_000, 100_000, 5_000);
+    let bits = |v: &[(i64, f32)]| v.iter().map(|(at, x)| (*at, x.to_bits())).collect::<Vec<_>>();
+    let prior = t.points(a, &AutoParam::Volume);
+    let s = move_to(&mut t, a, -12.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 102_000, 7_000));
+    t.held(1);
+    let pts = t.points(a, &AutoParam::Volume);
+    let before: Vec<(i64, f32)> = pts.iter().copied().filter(|p| p.0 < 102_000).collect();
+    assert_eq!(bits(&before), bits(&prior), "the stretch before the first stamp is as it was");
+    assert!(pts.contains(&(102_000, -12.0)) && !pts.iter().any(|p| p.0 == 100_000), "the curve begins at the first report: {pts:?}");
+}
+
+/// `a_held_control_in_write_mode_begins_at_its_first_engine_report` (ADR 0072 section 4.2): a Write
+/// control held still for a whole pass begun with the heard position at 100,000 (ordinal 5,000):
+/// its first point is at the lane's first engine report (102,500, ordinal 7,500), to the right of the
+/// heard pass start, and its hold runs to the End report at Stop. Nothing at 100,000.
+///
+/// Negative control: as above (the fill): a point at 100,000.
+#[test]
+fn a_held_control_in_write_mode_begins_at_its_first_engine_report() {
+    let mut t = T::new();
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    set_point(&mut t, a, 99_000, -1.0);
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
+    heard_pass(&mut t, a, 96_000, 100_000, 5_000);
+    t.frames(5);
+    report_at(&mut t, a, StampKind::Applied, 102_500, 7_500);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.held(1);
+    report_at(&mut t, a, StampKind::End, 150_000, 55_000);
+    t.held(STOP_WAIT_FRAMES as usize + 1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(99_000, -1.0), (102_500, -6.0), (150_000, -6.0)], "the hold from the first report to Stop");
+}
