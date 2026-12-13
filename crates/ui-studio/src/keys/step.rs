@@ -191,8 +191,11 @@ impl StudioApp {
                 if let Some(v) = self.keys.live.get_mut(usize::from(n.pitch)) {
                     *v = if n.on { n.velocity.min(127) } else { 0 };
                 }
+                self.step_wait_up(StepBinding::Note(n.pitch), n.on && n.velocity > 0);
             }
-            PlayedMidi::Control { .. } => {}
+            PlayedMidi::Control { cc, value } => {
+                self.step_wait_up(StepBinding::Cc(cc), value >= 64);
+            }
             PlayedMidi::Reset => self.live_clear(),
         }
     }
@@ -256,19 +259,28 @@ impl StudioApp {
         self.step_message_at(StepBinding::Note(n.pitch), if n.on { n.velocity } else { 0 }, now_ms);
     }
 
-    pub(crate) fn step_message_at(&mut self, binding: StepBinding, value: u8, now_ms: u64) {
-        if !self.step_active() || self.keys.step.dialog {
-            self.keys.step.input.cancel();
-            return;
+    /// Whether `binding` is waiting for an up after a let-go; an up clears the wait. Called for
+    /// every message, behind a dialog too: an up that lands there must not leave the control
+    /// swallowing its next press.
+    fn step_wait_up(&mut self, binding: StepBinding, down: bool) -> bool {
+        let Some(at) = self.keys.step.wait_up.iter().position(|b| *b == binding) else { return false };
+        if !down {
+            self.keys.step.wait_up.swap_remove(at);
         }
+        true
+    }
+
+    pub(crate) fn step_message_at(&mut self, binding: StepBinding, value: u8, now_ms: u64) {
         let down = match binding {
             StepBinding::Note(_) => value > 0,
             StepBinding::Cc(_) => value >= 64,
         };
-        if let Some(at) = self.keys.step.wait_up.iter().position(|b| *b == binding) {
-            if !down {
-                self.keys.step.wait_up.swap_remove(at);
-            }
+        let waiting = self.step_wait_up(binding, down);
+        if !self.step_active() || self.keys.step.dialog {
+            self.keys.step.input.cancel();
+            return;
+        }
+        if waiting {
             return;
         }
         if self.keys.step.learned_down == Some(binding) {

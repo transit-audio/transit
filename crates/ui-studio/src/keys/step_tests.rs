@@ -1075,3 +1075,47 @@ fn midi_step_entry_keeps_working_with_the_window_unfocused() {
     t.frame_with(Some(false));
     assert_ne!(t.app.keys.step.cursor, cursor, "a bound Rest held across unfocused frames repeats");
 }
+
+/// #817 (review): a bound control (the default sustain pedal, CC 64, among them) that is down when
+/// a dialog comes up and is released behind it needs ONE fresh press afterwards, not two.
+#[test]
+fn a_control_released_behind_a_dialog_acts_on_its_next_single_press() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    use transit_playback::PlayedMidi as P;
+    let rows: [(&str, u8); 2] = [("the default pedal (CC 64, Tie-Rest)", 64), ("a CC bound to Rest", 20)];
+    for (name, cc) in rows {
+        for os_dialog in [false, true] {
+            let mut t = T::open();
+            t.step_on();
+            t.app.ui.keys.step_hold.enabled = true;
+            t.app.keys.active = true;
+            if cc == 20 {
+                t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+            }
+            let cursor = t.app.keys.step.cursor;
+            t.app.keys.step_pin = Some(0);
+            t.app.step_message_at(StepBinding::Cc(cc), 127, 0);
+            t.app.keys.step_pin = Some(100);
+            if os_dialog {
+                // The release is played while the OS dialog blocks the UI thread.
+                t.app.services.pick_open = Some(Box::new(|_, _| None));
+                assert!(t.app.os_pick_open("session.open", None).is_none());
+                t.app.keys.step_test_played = vec![(P::Control { cc, value: 0 }, 50)];
+                t.frames(2);
+            } else {
+                t.app.about.open = true;
+                t.frames(3);
+                t.app.step_message_at(StepBinding::Cc(cc), 0, 100);
+                t.app.about.open = false;
+                t.frames(3);
+            }
+            assert_eq!(t.app.keys.step.cursor, cursor, "{name}: nothing is written while it is let go");
+            // One press, held, repeats rests.
+            t.app.keys.step_pin = Some(1000);
+            t.app.step_message_at(StepBinding::Cc(cc), 127, 1000);
+            t.app.keys.step_pin = Some(1800);
+            t.frames(2);
+            assert_ne!(t.app.keys.step.cursor, cursor, "{name} (os dialog {os_dialog}): the first press after the dialog acts");
+        }
+    }
+}
