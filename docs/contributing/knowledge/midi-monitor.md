@@ -134,7 +134,10 @@ The end reason travels in the queue (`Msg::End`) behind the lines, so the footer
 Flush and create errors fail the log with the system's reason (window and status line). `Redaction`
 (user, home, computer name) runs in `Logger::line` on the UI thread and on the header. The computer's
 name comes from the environment, `/etc/hostname`, or on macOS (no `HOSTNAME`, no such file) the
-three names in the system preferences file, read once when a log starts (`plist_computer_names`). The header
+three names in the system preferences file, read once when a log starts (path and XML form not yet confirmed on a
+Mac; `plist_computer_names`, read capped at 1 MiB, a debug line in transit.log when nothing is found, no helper
+process). The owner in "<Owner>'s <device>" is replaced like the user name. User names match as substrings (missing
+an identity is worse than damaging a gear name); computer names match whole words. The header
 states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
 
 **Retention (maintainer, 2026-12-12).** Logs are deliberate, individually capped captures: nothing

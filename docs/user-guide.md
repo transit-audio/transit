@@ -247,9 +247,13 @@ background. While it is on the button stays lit and shows the file's size as it 
   how to read the lines: the window's filters, Pause and Learn do not apply; the time column is
   when the window took the event; `host_ns` is the event's own time (arrival for In, send for
   Out); which Middle C names the notes; and that SysEx rows give the first 64 bytes. Hardware
-  names are written as the system reports them, with your user name, home folder and computer
-  name replaced (`<user>`, `~`, `<computer>`) in the header and in every line. It holds no folder
-  path, and not its own location.
+  names are written as the system reports them, with your account's user name, home folder and
+  computer name replaced (`<user>`, `~`, `<computer>`) in the header and in every line. On macOS
+  the computer name's replacement has not been tested on a Mac yet: check the header before you
+  share a log. A device named after you in another form than your account name (a Bluetooth
+  device called by your first name) keeps the name the system reports, except on macOS, where
+  the name in front of the possessive in the computer name ("Alex's MacBook") is also replaced.
+  It holds no folder path, and not its own location.
 - **When something goes wrong** the window and the status line say so with the system's reason:
   the file cannot be created or written (a full disk, for one), or the file manager cannot open.
 - **Lost events.** Writing happens on its own thread, away from the audio and MIDI threads, so it
