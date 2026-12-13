@@ -43,7 +43,7 @@ fn note(frame: u64, track: TrackId, key: u8, on: bool) -> transit_playback::midi
     } else {
         transit_mix::Message::NoteOff { key, velocity: 0, id: transit_mix::NoteId::NONE }
     };
-    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false }
+    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false, lead: 0, unmapped: false }
 }
 
 /// An armed MIDI track recording from stopped, latched, with one note captured.

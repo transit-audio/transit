@@ -32,7 +32,27 @@ pub struct CapturedEvent {
     pub channel: u8,
     pub message: Message,
     pub approximate: bool,
+    /// The ingress lookahead this event was given, in output-device frames (ADR 0073 amendment
+    /// A1): `frame` is its delivery stamp, `frame - lead` its arrival stamp. Recorded only;
+    /// delivery reads neither.
+    pub lead: u32,
+    /// The event's OWN arrival could not be mapped through the device clock (no map, or an
+    /// expired one): its stamps are the approximate fallback. Independent of `approximate`,
+    /// which also says when live source ordering postponed it behind an earlier unclocked event.
+    pub unmapped: bool,
 }
+
+/// The event as it was before the lookahead and the mapping quality were recorded: the two fields
+/// cost at most 8 bytes per queued event (64 Ki events: 512 KiB, allocated when a pass is prepared).
+#[allow(dead_code)]
+struct BeforeLead {
+    frame: u64,
+    track: TrackId,
+    channel: u8,
+    message: Message,
+    approximate: bool,
+}
+const _: () = assert!(std::mem::size_of::<CapturedEvent>() <= std::mem::size_of::<BeforeLead>() + 8);
 
 /// Overrun marks one pass keeps (a mark per block at most).
 pub const MARK_CAPACITY: usize = 1024;
@@ -432,6 +452,8 @@ mod tests {
             channel: 0,
             message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE },
             approximate: false,
+            lead: 0,
+            unmapped: false,
         }
     }
     fn off(frame: u64) -> CapturedEvent {

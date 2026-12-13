@@ -13,7 +13,8 @@ use transit_model::{MidiInput, MidiOutPort, MidiPort};
 
 type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
-const LOOKAHEAD: u32 = 128;
+/// The ingress lookahead every native MIDI input route gives its events, in output-device frames.
+pub(crate) const LOOKAHEAD: u32 = 128;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;

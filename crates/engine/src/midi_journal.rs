@@ -108,6 +108,18 @@ pub struct Record {
     pub channel: u8,
     pub approximate: bool,
     pub msg: Msg,
+    /// The ingress lookahead the event was given, in output-device frames (ADR 0073 amendment A1):
+    /// `frame` is its delivery stamp, `frame - lead` its arrival. Absent (0) in a journal written
+    /// before it was recorded; never inferred.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lead: u32,
+    /// The event's own arrival had no device clock mapping: its frame is the fallback stamp.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmapped: bool,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// A block in which strips were silence because their render worker overran (ADR 0029), while
@@ -623,7 +635,25 @@ mod tests {
         Header::new(latch, &plan, None, tracks)
     }
     fn rec(frame: u64, msg: Msg) -> Record {
-        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg }
+        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false }
+    }
+    /// ADR 0073 amendment A1 (S1-λ): a record keeps its event's lookahead and whether its own
+    /// arrival was unmapped; a record without either writes exactly the line it wrote before (so a
+    /// zero journal reads identically with and without the fields), and a line written before the
+    /// fields existed reads them as 0 and false, never as an inferred 128. Control: a default of
+    /// 128 for an absent `lead` fails the last assertion.
+    #[test]
+    fn a_record_keeps_its_lookahead_and_mapping_quality_and_an_old_line_reads_without_them() {
+        let with = Record { lead: 128, unmapped: true, ..rec(50_240, Msg::NoteOn { pitch: 60, velocity: 100 }) };
+        let text = serde_json::to_string(&with).unwrap();
+        assert!(text.contains("\"lead\":128") && text.contains("\"unmapped\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), with);
+        let plain = rec(50_240, Msg::NoteOn { pitch: 60, velocity: 100 });
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("lead") && !text.contains("unmapped"), "a zero record writes the old line: {text}");
+        let old = text.clone();
+        let read: Record = serde_json::from_str(&old).unwrap();
+        assert_eq!((read.lead, read.unmapped), (0, false), "an old line has no lookahead to infer");
     }
     fn two_notes() -> Vec<Record> {
         vec![
@@ -844,7 +874,8 @@ mod tests {
         let header = Header::new(latch, &plan, loop_range, vec![t]);
         // Lap length 48,000: a note from 10,000 to 60,000 after the latch crosses one wrap, and a
         // controller lands in the second lap.
-        let records: Vec<Record> = msgs.iter().map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg }).collect();
+        let records: Vec<Record> =
+            msgs.iter().map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false }).collect();
         let mut w = Writer::new(path.clone());
         w.append(&header, &records, records.len()).unwrap();
         w.flush().unwrap();

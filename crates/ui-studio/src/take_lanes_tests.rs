@@ -348,7 +348,15 @@ mod midi {
     const LATCH: u64 = 10_000;
 
     fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
-        CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+        CapturedEvent {
+            frame,
+            track,
+            channel: 0,
+            message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
+            approximate: false,
+            lead: 0,
+            unmapped: false,
+        }
     }
 
     fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {

@@ -366,6 +366,8 @@ fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackI
                 channel: 0,
                 approximate: false,
                 msg: r.msg,
+                lead: 0,
+                unmapped: false,
             })
             .collect();
         writer.append(&header, &records, records.len()).unwrap();

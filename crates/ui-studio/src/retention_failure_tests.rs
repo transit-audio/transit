@@ -27,7 +27,15 @@ fn folder(name: &str) -> transit_test_support::TestDir {
 }
 
 fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
-    CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+    CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+    }
 }
 
 /// What refuses the pass at Stop.
