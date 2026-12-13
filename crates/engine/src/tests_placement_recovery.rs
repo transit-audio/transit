@@ -208,3 +208,32 @@ fn the_pass_end_finds_a_takes_lead_by_its_track_not_its_path_form() {
     assert_eq!(end, Some(4_800 - 2_400));
     let _ = std::fs::remove_dir_all(&s.dir);
 }
+
+/// ADR 0073 rule 3.3 (N7) through recovery: a take whose 4,800-frame file holds no more than its
+/// lead (an injected shift of 6,000) is placed whole where it was played, at 42,000 from file
+/// frame 0, by completion and by crash recovery alike. Negative control: today's emptiness test
+/// drops it in both.
+#[test]
+fn recovery_places_a_take_that_holds_only_its_lead_as_completion_does() {
+    let shift = Some(6_000);
+    let s = scene("lead-only", shift);
+    let p = plan(&s, shift);
+    let mut live = Engine::default();
+    *live.session_mut() = s.e.session().clone();
+    let pass = crate::midi_journal::read_pass(&s.journal, p.takes.clone()).unwrap();
+    let shifts = vec![TrackShift { track: s.midi, shift: 6_000 }];
+    let midi = crate::io::MidiPass { shifts: Shifts(&shifts), plan: &p, events: &pass.events, stop: pass.stop, wrap: None, held: &[] };
+    let placed = crate::io::place_pass(&mut live, &p, vec![(s.audio, s.take.clone())], true, Some(midi));
+    assert!(placed.refused.is_none(), "{:?}", placed.refused);
+    let w = Autosaver::new(s.root.clone());
+    w.write(s.e.session_arc(), None, Some(p.clone()));
+    drop(w);
+    let mut left = leftovers(&s.root);
+    let mut recovered = Engine::default();
+    let rec = recover(&mut recovered, &left.remove(0)).unwrap();
+    assert!(rec.refused.is_none(), "{rec:?}");
+    let (want, got) = (seen(&live, s.audio, s.midi), seen(&recovered, s.audio, s.midi));
+    assert_eq!(got, want);
+    assert!(want.contains(&"audio 42000 4800 0".to_string()), "placed whole where it was played: {want:?}");
+    let _ = std::fs::remove_dir_all(&s.dir);
+}

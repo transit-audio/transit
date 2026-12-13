@@ -146,3 +146,45 @@ fn a_written_zero_shift_builds_as_the_base() {
         assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default()).0), want, "no shifts {c:?}");
     }
 }
+
+/// ADR 0073 rule 3.3 (the author's ruling N7): "The same holds for a MIDI pass whose events all lie
+/// in its lead": with a shift of 2,400 and every event at `o` < 2,400, the pass is a visible clip
+/// starting at its first event where it was played (here 96,000 - 2,400 + 400 = 94,000), its notes
+/// from tick 0, not an empty pass. Negative control: today's `shifted` hides every such event and
+/// the pass builds no clip with a note.
+#[test]
+fn a_midi_pass_wholly_in_its_lead_is_a_visible_clip_where_it_was_played() {
+    let events = [on(400, 60), off(900, 60), on(1_400, 62), off(1_900, 62)];
+    let built = build_with(&events, &cut(96_000, 2_000, 0), None, 2_400);
+    let with_notes: Vec<&Built> = built.iter().filter(|b| !b.sequence.notes.is_empty()).collect();
+    assert_eq!(with_notes.len(), 1, "one clip holds the pass");
+    assert_eq!(with_notes[0].range.start, 94_000);
+    // 500 samples are 20 ticks; the second note 1,000 samples (40 ticks) after the first.
+    assert_eq!(notes(with_notes[0]), vec![(60, 0, 20), (62, 40, 20)]);
+}
+
+/// The same through Stop's `place_pass`, where a pass is dropped when it prepares empty: every event
+/// of the pass inside its 2,400 shift and Stop 2,000 after the latch (before the shift ends). The
+/// pass is a visible MIDI clip at 94,000 with its note at tick 0, and the status line says it once.
+/// Negative control: today's emptiness drops the pass (no MIDI clip).
+#[test]
+fn a_midi_pass_wholly_in_its_lead_is_placed_by_stop_and_said() {
+    let mut e = crate::Engine::default();
+    let t = TrackId(e.execute("track.new", &serde_json::json!({"kind": "midi", "name": "Keys"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let at = |offset, msg| RecEvent { track: t, channel: 0, offset, msg };
+    let events = [at(400, Msg::NoteOn { pitch: 60, velocity: 90 }), at(900, Msg::NoteOff { pitch: 60, velocity: 0 })];
+    let plan = crate::io::Recording { count_in: Some(0), ..crate::io::Recording::new(96_000) };
+    let shifts = [TrackShift { track: t, shift: 2_400 }];
+    let midi = crate::io::MidiPass { shifts: Shifts(&shifts), plan: &plan, events: &events, stop: 2_000, wrap: None, held: &[] };
+    let mark = e.message_pushes();
+    let placed = crate::io::place_pass(&mut e, &plan, Vec::new(), false, Some(midi));
+    let crate::io::MidiOutcome::Placed(ids) = &placed.midi else { panic!("{:?} {:?}", placed.midi, e.messages_since(mark)) };
+    assert_eq!(ids.len(), 1);
+    let clip = e.session().find_clip(ids[0]).unwrap().1.clone();
+    let transit_model::ClipContent::Midi { sequence } = &clip.content else { panic!("midi") };
+    assert_eq!(clip.start, 94_000);
+    assert_eq!(sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect::<Vec<_>>(), vec![(60, 0, 20)]);
+    let where_ = e.session().format_position(94_000, e.session().edit.main_counter);
+    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("recorded before the record start")).collect();
+    assert_eq!(said, [&format!("The take on Keys holds only 0.01 s recorded before the record start; it was kept at {where_}.")]);
+}

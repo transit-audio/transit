@@ -15,8 +15,10 @@ fn a_shifted_take_places_its_origin_at_the_latch_and_keeps_the_lead_hidden() {
     assert_eq!((merged, short), (0, 0));
     let (today, ..) = take_pieces(96_000, None, None, 48_000, 48_000, 0);
     assert_eq!(today, vec![Piece { offset: 0, at: 96_000, len: 48_000, lap: 0 }], "lead 0: as before");
-    let (empty, ..) = take_pieces(96_000, None, None, 2_000, 0, 2_400);
-    assert!(empty.is_empty(), "a file holding only lead places nothing");
+    // ADR 0073 rule 3.3 as the author ruled it (N7): a take whose file holds no more than its
+    // lead is placed with what it holds, a visible clip from where it was played; never empty.
+    let (short, ..) = take_pieces(96_000, None, None, 2_000, 0, 2_400);
+    assert_eq!(short, vec![Piece { offset: 0, at: 93_600, len: 2_000, lap: 0 }], "a file holding only lead is placed whole");
 }
 
 /// Laps where heard: a loop recording of 48,000-sample laps latched at 48,000 whose file holds
@@ -70,5 +72,40 @@ fn a_punched_out_shifted_take_ends_at_its_end_from_the_origin() {
     let clip = e.session().find_clip(placed.audio[0]).unwrap().1.clone();
     let transit_model::ClipContent::Audio { offset, .. } = clip.content else { panic!("audio") };
     assert_eq!((clip.start, clip.length, offset), (48_000, 4_800, 2_400));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR 0073 rule 3.3 (the author's ruling N7, 2026-12-12): "a take whose file holds no more than its
+/// audio_lead is placed with what it holds: a visible clip of that material at the position where it
+/// was played (before the latch position ...), with the status line 'The take on <track> holds only
+/// <length> recorded before the record start; it was kept at <position>.' It is never reported empty
+/// or dropped." With a shift of 2,400, a 1,000-frame take latched at 48,000 is a clip at 45,600 of
+/// 1,000 from file frame 0, said once. A file of no frames is still empty. Negative control: today's
+/// emptiness test (`take_end(frames, lead) == 0`) drops the take and says it is empty.
+#[test]
+fn a_take_that_holds_only_its_lead_is_placed_where_it_was_played_and_said() {
+    let dir = transit_test_support::TestDir::new("placement-lead-only");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Take_01.wav");
+    let frames = 1_000usize;
+    let mut bytes = transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap();
+    bytes.extend((0..frames).flat_map(|i| (i as f32 / 16_384.0 + 0.001).to_le_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut e = Engine::default();
+    let t = TrackId(e.execute("track.new", &serde_json::json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mut take = Take::new(t, path.clone(), 1);
+    take.placement = Some(crate::take_placement::ResolvedPlacement { reference: None, shift: Some(2_400) });
+    let plan = Recording { takes: vec![take], rate: 48_000, start: 48_000, ..Recording::new(48_000) };
+    let mark = e.message_pushes();
+    let placed = place_pass(&mut e, &plan, vec![(t, path)], false, None);
+    assert_eq!(placed.audio.len(), 1, "placed, not dropped: {:?}", e.messages_since(mark));
+    let clip = e.session().find_clip(placed.audio[0]).unwrap().1.clone();
+    let transit_model::ClipContent::Audio { offset, .. } = clip.content else { panic!("audio") };
+    assert_eq!((clip.start, clip.length, offset), (45_600, 1_000, 0));
+    let at = e.session().format_position(45_600, e.session().edit.main_counter);
+    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("recorded before the record start")).collect();
+    assert_eq!(said, [&format!("The take on Vox holds only 0.02 s recorded before the record start; it was kept at {at}.")]);
+    assert!(!e.messages_since(mark).iter().any(|m| m.contains("is empty")), "{:?}", e.messages_since(mark));
     let _ = std::fs::remove_dir_all(&dir);
 }
