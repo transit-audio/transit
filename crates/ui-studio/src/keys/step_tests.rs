@@ -627,7 +627,8 @@ fn step_on_polls_at_30_ms_when_idle_and_full_rate_while_holding() {
 }
 
 /// #770 round 2: behind a dialog (About is not one of the app's dialog slot), step entry's Enter and
-/// its Space override do nothing: a held note is not tied and no rest is entered.
+/// its Space override do nothing: a held note is not tied and no rest is entered (and, #817, the
+/// note played behind the dialog is not entered either).
 #[test]
 fn step_entry_enter_and_space_wait_behind_a_dialog() {
     use transit_engine::step_input::StepBinding::Note;
@@ -642,8 +643,10 @@ fn step_entry_enter_and_space_wait_behind_a_dialog() {
     t.key("Space", json!({}));
     t.app.step_message_at(Note(60), 0, 100);
     t.frames(2);
-    assert_eq!(t.notes()[0].length, SIXTEENTH, "Enter and Space behind About tie nothing");
-    assert_eq!(t.app.keys.step.cursor, SIXTEENTH, "and enter no rest");
+    // Since #817 a played note is not taken behind a dialog either: nothing is tied, rested or
+    // entered, and the cursor stays where it was.
+    assert!(t.notes().is_empty(), "Enter and Space behind About tie nothing, and the note played behind it is not entered");
+    assert_eq!(t.app.keys.step.cursor, 0, "and enter no rest");
     assert!(t.app.about.open);
     // Negative control: the same presses with no dialog up tie the note.
     let mut t = T::open();
