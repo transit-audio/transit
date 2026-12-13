@@ -288,3 +288,8 @@ Device-free (scripted backends and clocks, injected capture stamps, fake plug-in
 3. **Positions:** a count-in and its pickups; the pre-count zone (negative timeline positions, ADR 0052); a loop wrap; punch edges (Autopunch and punch in on the fly).
 4. **The click stays out of results:** no click energy in bounces and stems, in any recording (device capture and ADR 0074's internal taps when built), or in loudness measurement. Controls: the click mixed before the bounce tap.
 5. **Compensation disabled:** the click and placement follow `M` and the takes are marked approximate, as rules 3.6 and 3.9 say.
+
+### A3. Decided by the maintainer (2026-12-12)
+
+1. **The plug-in transport is unchanged:** the transport handed to hosted plug-ins stays at the render position, with no added latency ("Leave the plugin transport unchanged."). A test keeps it: starting at session position 48,000 delivers 48,000 to a latent instrument regardless of `L`, in VST3 and CLAP, across wraps and locates.
+2. **Manual timing offsets are deferred** "until hardware measurements demonstrate a need for them": no per-instance latency correction, track delay or per-input recording offset is added by this record.
