@@ -845,6 +845,7 @@ impl Engine {
                     || f.mixer.input_monitor != t.mixer.input_monitor
                     || f.mixer.touched != t.mixer.touched
                     || f.mixer.writing != t.mixer.writing
+                    || f.mixer.grab != t.mixer.grab
             })
         };
         if self.doc.tracks.iter().any(differs) {
@@ -854,12 +855,18 @@ impl Engine {
                     t.mixer.input_monitor = f.mixer.input_monitor;
                     t.mixer.touched.clone_from(&f.mixer.touched);
                     t.mixer.writing.clone_from(&f.mixer.writing);
+                    t.mixer.grab = f.mixer.grab;
                 }
             }
         }
         // A write pass's step number is runtime state too (ADR 0058, amendment 2026-12-10, P.8).
         if self.doc.write_serial != from.write_serial {
             Arc::make_mut(&mut self.doc).write_serial = from.write_serial;
+        }
+        // So are a relative grab (above) and a pass's floor (ADR 0072 section 4.2): an undo or redo
+        // never brings back another gesture's grab or another pass's floor (review, B2).
+        if self.doc.write_floor != from.write_floor {
+            Arc::make_mut(&mut self.doc).write_floor = from.write_floor;
         }
     }
 
@@ -1414,5 +1421,33 @@ mod dirty_tests {
         assert!(Arc::ptr_eq(&same, &e.session_arc()), "no change, no copy");
         let saved = serde_json::to_value(e.session()).unwrap().to_string();
         assert!(!saved.contains("write_serial") && !saved.contains("\"writing\""), "never saved");
+    }
+
+    /// A relative grab (`Mixer::grab`) and a write pass's floor (`Session::write_floor`) are
+    /// runtime state like the named lanes (review of the A1/H2 integration, B2): undo and redo keep
+    /// the current ones. A grab begun before a drag's first edit is in that edit's stored
+    /// document; undoing the drag after the grab ended must not bring the grab back (a later
+    /// absolute move would take its displacement), and undoing during a pass must not bring back
+    /// another pass's floor (the mix would flag every report).
+    /// Negative control: `keep_runtime_state` not carrying them (undo restores the stored grab and
+    /// floor).
+    #[test]
+    fn undo_and_redo_keep_the_current_grab_and_write_floor() {
+        let mut e = crate::demo::demo_engine();
+        let a = e.session().tracks[0].id;
+        e.set_write_floor(0);
+        e.set_grab(a, Some(transit_model::Grab { id: 3, shown_db: -10.0 }));
+        e.execute_merged("mix.volume", &json!({"tracks": [a.0], "db": -9.0}), "fader").unwrap();
+        e.end_merge();
+        e.set_grab(a, None);
+        e.set_write_floor(7_000);
+        e.undo();
+        assert_eq!(e.session().track(a).unwrap().mixer.grab, None, "undo keeps the grab ended");
+        assert_eq!(e.session().write_floor, 7_000, "undo keeps the pass's floor");
+        e.set_grab(a, Some(transit_model::Grab { id: 4, shown_db: -2.0 }));
+        e.set_write_floor(9_000);
+        e.redo();
+        assert_eq!(e.session().track(a).unwrap().mixer.grab, Some(transit_model::Grab { id: 4, shown_db: -2.0 }), "redo keeps the current grab");
+        assert_eq!(e.session().write_floor, 9_000, "redo keeps the current floor");
     }
 }
