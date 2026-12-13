@@ -26,9 +26,41 @@ pub(crate) struct Piece {
 /// origin (laps from 0, the first lap's piece at the latch); `press` the lead's pieces in file
 /// order; `shift` the take's latched shift. Pieces of the lead the history placed apart from the
 /// take come first, laps 0, 1, ... in file order, and every lap of the take moves up by their count.
+#[cfg(test)]
 pub(crate) fn visible(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples) -> Vec<Piece> {
+    visible_in(pieces, press, shift, Samples::MAX)
+}
+
+/// [`visible`] for a file of `frames` samples: a file that holds only part of its lead (a crash
+/// while the lead was being written) is placed with what it holds, each piece cut at the file's
+/// end, never reported empty (rule 3.3 as corrected); with no take after it, the piece that would
+/// have joined the take's first clip is a clip of its own where it was played.
+pub(crate) fn visible_in(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples, frames: Samples) -> Vec<Piece> {
     if press.is_empty() {
         return pieces;
+    }
+    let press_full = press;
+    let mut held = Vec::with_capacity(press.len());
+    let mut from = 0;
+    for p in press {
+        let len = p.len.max(0).min(frames.saturating_sub(from).max(0));
+        held.push(LeadPiece { at: p.at, len });
+        from = from.saturating_add(p.len.max(0));
+    }
+    let press = &held[..];
+    // A file that holds no more than its press lead (the take after it never written): the lead's
+    // pieces as far as the file goes, each where it was played, in place of the linear lead-only
+    // clip the short-take rule makes for a take without a press lead.
+    if pieces.is_empty() || frames <= crate::take_placement::press_lead(press_full) {
+        let mut offset = 0;
+        let mut out = Vec::new();
+        for (k, p) in press.iter().enumerate() {
+            if p.len > 0 {
+                out.push(Piece { offset, at: p.at, len: p.len, lap: k as i64 });
+            }
+            offset += p.len;
+        }
+        return out;
     }
     let mut offsets = Vec::with_capacity(press.len());
     let mut at_file = 0;

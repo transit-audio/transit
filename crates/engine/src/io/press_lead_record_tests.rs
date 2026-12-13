@@ -95,3 +95,30 @@ fn a_recovered_plan_places_the_press_lead_as_completion_does() {
     assert_eq!(placed(&recovered), placed(&completed));
     assert_eq!(placed(&recovered), vec![(0, 47_000, 6_000)]);
 }
+
+/// A file that holds only part of its press lead (a crash after 400 of 1,000 lead frames) is
+/// placed with what it holds, where it was played, never reported empty (rule 3.3 as corrected);
+/// across a wrap, the part in the lap before is its own take and the rest joins lap 0's place.
+#[test]
+fn a_file_holding_only_part_of_its_press_lead_is_placed_with_what_it_holds() {
+    let dir = transit_test_support::TestDir::new("press-lead-partial");
+    let path = dir.join("Audio Files/Vox_01.wav");
+    write_take(&path, 400);
+    let mut e = Engine::default();
+    let vox = armed(&mut e, "Vox");
+    let lead = vec![crate::take_placement::LeadPiece { at: 47_000, len: 1_000 }];
+    let ids = add_recording_take(&mut e, &plan(48_000, vox, &path, lead), vec![(vox, path.clone())], false);
+    let clips: Vec<_> = ids.iter().map(|id| e.session().find_clip(*id).unwrap().1.clone()).map(|c| (c.source_offset(), c.start, c.length)).collect();
+    assert_eq!(clips, vec![(0, 47_000, 400)]);
+
+    let wrapped = dir.join("Audio Files/Gtr_01.wav");
+    write_take(&wrapped, 1_050);
+    let gtr = armed(&mut e, "Gtr");
+    let lead = vec![crate::take_placement::LeadPiece { at: 95_000, len: 1_000 }, crate::take_placement::LeadPiece { at: 48_000, len: 100 }];
+    let recording = Recording { cycle: Some(Range::new(48_000, 96_000)), ..plan(48_100, gtr, &wrapped, lead) };
+    let ids = add_recording_take(&mut e, &recording, vec![(gtr, wrapped.clone())], false);
+    let mut clips: Vec<_> =
+        ids.iter().map(|id| e.session().find_clip(*id).unwrap().1.clone()).map(|c| (c.source_offset(), c.start, c.length)).collect();
+    clips.sort();
+    assert_eq!(clips, vec![(0, 95_000, 1_000), (1_000, 48_000, 50)]);
+}

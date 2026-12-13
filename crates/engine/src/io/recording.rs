@@ -936,7 +936,7 @@ fn prepare_audio(
             take_pieces(start, pass, cycle, frames, end.unwrap_or_else(|| crate::take_placement::take_end(frames, lead)), lead);
         // A punch's press lead is visible, a piece of it apart from the take a take of its own
         // (ADR 0073 rule 3.13).
-        let pieces = press_visible(pieces, member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid)));
+        let pieces = press_visible(pieces, member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid)), frames);
         // A loop's laps all lie over the loop.
         let span = pieces.iter().map(|p| Range::new(p.at, p.at + p.len)).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
         let span = span.unwrap_or(Range::point(start));
@@ -1123,10 +1123,10 @@ fn add_take_source(s: &mut transit_model::Session, path: &Path, got: Got, resamp
 }
 
 /// `pieces` with the press lead of `take` made visible ([`crate::press_lead::visible`]).
-fn press_visible(pieces: Vec<Piece>, take: Option<&Take>) -> Vec<Piece> {
+fn press_visible(pieces: Vec<Piece>, take: Option<&Take>, frames: Samples) -> Vec<Piece> {
     let Some(take) = take.filter(|t| !t.press_lead.is_empty()) else { return pieces };
     let pieces = pieces.into_iter().map(|p| crate::press_lead::Piece { offset: p.offset, at: p.at, len: p.len, lap: p.lap }).collect();
-    crate::press_lead::visible(pieces, &take.press_lead, take.shift().samples)
+    crate::press_lead::visible_in(pieces, &take.press_lead, take.shift().samples, frames)
         .into_iter()
         .map(|p| Piece { offset: p.offset, at: p.at, len: p.len, lap: p.lap })
         .collect()
