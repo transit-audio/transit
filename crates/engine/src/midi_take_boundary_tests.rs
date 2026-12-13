@@ -128,7 +128,9 @@ fn the_last_sample_of_a_pass_started_in_the_pre_count_zone_is_kept() {
 
 /// Loop recording in two-beat laps from 96,000 and the same loop as transport wraps: an event on a
 /// lap's last sample is that lap's, an event on the next sample opens the next lap, and an event on
-/// the final lap's last sample is that lap's. Each appears once.
+/// the final lap's last sample is that lap's. Each appears once. An event on a lap's last sample
+/// rounds onto the lap's end, a fixed boundary: it is stored and plays one tick early, the note
+/// released at the lap's grid end (ADR 0026 amendment 2026-12-13, decided: "One tick early").
 #[test]
 fn a_laps_last_sample_belongs_to_that_lap_and_the_next_sample_to_the_next() {
     let (tempo, sr) = tempo();
@@ -139,13 +141,19 @@ fn a_laps_last_sample_belongs_to_that_lap_and_the_next_sample_to_the_next() {
         let built = build_wrapping(&tempo, sr, &events, &c, Some(lap));
         assert_eq!(built.iter().map(|b| (b.pass, b.range)).collect::<Vec<_>>(), vec![(0, lap), (1, lap)], "{pass:?}");
         let end = tempo.samples_to_ticks(lap.end - 1, sr) - tempo.samples_to_ticks(lap.start, sr);
+        assert_eq!(end, 2 * TICKS_PER_QUARTER, "the last sample rounds onto the lap's end");
+        let early = end - 1;
         let (first, first_ctrls) = content(&built[0]);
-        assert_eq!(first, vec![(60, end, 1)], "{pass:?}");
-        assert_eq!(first_ctrls, vec![(end, 1)], "{pass:?}");
+        assert_eq!(first, vec![(60, early, 1)], "{pass:?}");
+        assert_eq!(first_ctrls, vec![(early, 1)], "{pass:?}");
         // The note held at the first lap's end resumes at zero in the next lap, as any held note.
         let (second, second_ctrls) = content(&built[1]);
-        assert_eq!(second, vec![(60, 0, 2 * TICKS_PER_QUARTER), (62, 0, 1), (64, end, 1)], "{pass:?}");
-        assert_eq!(second_ctrls, vec![(0, 2), (end, 3)], "{pass:?}");
+        assert_eq!(second, vec![(60, 0, 2 * TICKS_PER_QUARTER), (62, 0, 1), (64, early, 1)], "{pass:?}");
+        assert_eq!(second_ctrls, vec![(0, 2), (early, 3)], "{pass:?}");
+        // Each take played on its own: the last attack and controller sound once, a tick early.
+        let (one, two) = (played(&tempo, &built[..1]), played(&tempo, &built[1..]));
+        assert_eq!((spans(&one, 60), ccs(&one, 1)), (vec![(143_975, 144_000)], vec![143_975]), "{pass:?}");
+        assert_eq!((spans(&two, 64), ccs(&two, 3), spans(&two, 62)), (vec![(143_975, 144_000)], vec![143_975], vec![(96_000, 96_025)]), "{pass:?}");
     }
 }
 
@@ -289,7 +297,8 @@ fn at_a_stop_behind_the_capture_the_last_sample_is_kept_and_the_end_and_past_it_
 /// The reference model: an event belongs to the pass exactly when its offset is before the pass's
 /// end. Each controller, each note played and released on one sample and each note still held is
 /// placed exactly once, in the lap (laps of 48,000 when looped) and at the tick its offset gives;
-/// nothing from the end on is placed. Unlooped, each also plays, once, on its tick.
+/// nothing from the end on is placed. Unlooped, each also plays, once, on its tick. Looped, an event
+/// whose tick rounds onto its lap's end is one tick early (the decided fixed-boundary rule).
 mod reference {
     use super::*;
     use proptest::prelude::*;
@@ -338,7 +347,12 @@ mod reference {
             for (i, &(offset, k)) in offsets.iter().enumerate() {
                 let id = u8::try_from(i).unwrap();
                 let lap = if looped { offset / LEN } else { 0 };
-                let expected = (usize::try_from(lap).unwrap(), tempo.samples_to_ticks(start + offset - lap * LEN, sr) - base);
+                // A looped lap's end is a fixed boundary: an event whose tick rounds onto the lap's
+                // grid end is stored one tick early (ADR 0026 amendment 2026-12-13, decided).
+                let tick = tempo.samples_to_ticks(start + offset - lap * LEN, sr);
+                let grid_end = tempo.tick_to_samples(tempo.samples_to_ticks(start + LEN, sr), sr).min(start + LEN);
+                let tick = if looped && tempo.tick_to_samples(tick, sr) >= grid_end { tick - 1 } else { tick };
+                let expected = (usize::try_from(lap).unwrap(), tick - base);
                 match k {
                     Kind::Controller => {
                         let found: Vec<(usize, i64)> = built

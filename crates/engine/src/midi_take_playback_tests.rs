@@ -182,29 +182,33 @@ fn a_note_trimmed_to_its_attack_tick_stays_hidden() {
 }
 
 /// A pass that ends at the cycle end without wrapping (the laps cut leaves it whole): the extension
-/// never crosses the cycle end and never opens a lap. With room before the cycle end it plays.
+/// never crosses the cycle end and never opens a lap. With room before the cycle end it plays; at
+/// the cycle end, a fixed boundary, the attack its tick rounds onto plays one tick early (ADR 0026
+/// amendment 2026-12-13, decided: "One tick early").
 #[test]
 fn a_pass_that_ends_at_the_cycle_end_is_not_extended_across_it() {
     let (tempo, sr) = tempo();
     let (built, _) = build_laps(&tempo, sr, &[on(48_000, 60)], &cut(0, 47_936), Some(Range::new(0, 48_010)), 48_001);
     assert_eq!(built.iter().map(|b| (b.pass, b.range)).collect::<Vec<_>>(), vec![(0, Range::new(0, 48_010))]);
+    assert_eq!(spans(&played(&tempo, &built), 60), vec![(47_975, 48_000)]);
     let (built, _) = build_laps(&tempo, sr, &[on(48_000, 60)], &cut(0, 47_936), Some(Range::new(0, 48_030)), 48_001);
     assert_eq!(built.iter().map(|b| (b.pass, b.range)).collect::<Vec<_>>(), vec![(0, Range::new(0, 48_025))]);
     assert_eq!(spans(&played(&tempo, &built), 60), vec![(48_000, 48_025)]);
 }
 
-/// A fixed boundary: a punch-out the last attack's tick rounds onto. Whether it plays a tick early
-/// or stays silent is the maintainer's decision (ruling N-1, section 10); this pins today's
-/// outcome (kept in the data, silent) until it is decided.
+/// A fixed boundary: a punch-out the last attack's tick rounds onto (48,005 rounds to tick 1,920,
+/// the grid end of a clip ending at 48,010). The maintainer decided (ADR 0026 amendment
+/// 2026-12-13): "One tick early. Preserve the performance rather than silently dropping the note.
+/// This applies only to events genuinely performed before the boundary." It is stored on tick
+/// 1,919 and plays from 47,975 to 48,000.
 #[test]
-#[ignore = "ruling N-1 section 10: a last event rounding onto a fixed boundary (punch-out, loop end) is a product decision with the maintainer; pins today's outcome, silent"]
-fn a_last_attack_rounding_onto_a_punch_out_is_kept_and_silent_until_decided() {
+fn a_last_attack_rounding_onto_a_punch_out_plays_one_tick_early() {
     let (tempo, sr) = tempo();
     let c = Cut { punch: Some(Range::new(0, 48_010)), ..cut(0, 47_936) };
     let (built, _) = build_laps(&tempo, sr, &[on(1_000, 50), off(2_000, 50), on(48_005, 60)], &c, None, 48_006);
     assert_eq!(built[0].range, Range::new(0, 48_010));
-    assert_eq!(built[0].sequence.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![50, 60]);
-    assert_eq!(spans(&played(&tempo, &built), 60), Vec::new());
+    assert_eq!(built[0].sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect::<Vec<_>>(), vec![(50, 40, 40), (60, 1_919, 1)]);
+    assert_eq!(spans(&played(&tempo, &built), 60), vec![(47_975, 48_000)]);
 }
 
 /// Placement on a track (prepare and commit): what is already on the track bounds the extension.
@@ -237,13 +241,21 @@ mod placed {
     fn on_track(t: TrackId, events: &[RecEvent]) -> Vec<RecEvent> {
         events.iter().map(|e| RecEvent { track: t, ..*e }).collect()
     }
+    /// What `t` plays over three seconds, sent to an external port.
+    fn played_on(e: &Engine, t: TrackId) -> Vec<(Samples, Vec<u8>)> {
+        let mut copy = e.session().clone();
+        copy.track_mut(t).unwrap().midi_output =
+            MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
+        played_in(&copy, t, 0, 144_000)
+    }
 
     /// A clip that starts inside the extension, which the recording itself leaves untouched, is a
-    /// fixed boundary: the take is not merged into it, does not clear it and ends at its start.
-    /// One that starts after the extension changes nothing: the take ends at the next tick.
+    /// fixed boundary: the take is not merged into it, does not clear it and ends at its start,
+    /// where its last attack plays one tick early (decided, ADR 0026 amendment 2026-12-13). One
+    /// that starts after the extension changes nothing: the take ends at the next tick.
     #[test]
     fn a_following_clip_bounds_the_extension_and_is_left_untouched() {
-        for (next, want) in [(48_010, 48_010), (48_030, 48_025)] {
+        for (next, want, sounds) in [(48_010, 48_010, (47_975, 48_000)), (48_030, 48_025, (48_000, 48_025))] {
             let (mut e, t) = midi_engine();
             let old = existing(&mut e, t, next, 48_000, vec![note(72, 0)]);
             let ids = place_midi_recording_wrapping(&mut e, &plan(48_001), &on_track(t, &[on(48_000, 60)]), 47_936, None);
@@ -252,27 +264,35 @@ mod placed {
             let tr = e.session().track(t).unwrap();
             assert_eq!(tr.playlists.len(), 1, "no playlist copied");
             assert_eq!(at(&e, t), vec![(0, want), (next, next + 48_000)], "next {next}");
+            let got = played_on(&e, t);
+            assert_eq!(spans(&got, 60), vec![sounds], "next {next}");
+            assert_eq!(spans(&got, 72).len(), 1, "the following clip's note plays once, next {next}");
         }
     }
 
     /// An overdub that would reveal the destination's right-hidden material to make room for the
     /// last tick does not: the destination's edge stays where the recording needs it, and its hidden
-    /// note stays hidden. Without hidden material in the way, the merged clip ends at the next tick.
+    /// note and controller stay hidden; the new attack, its tick excluded by that edge, plays one
+    /// tick early (decided, ADR 0026 amendment 2026-12-13). Without hidden material in the way, the
+    /// merged clip ends at the next tick.
     #[test]
     fn an_overdub_does_not_reveal_hidden_material_for_the_extension() {
         for (hidden, want) in [(true, 48_010), (false, 48_025)] {
             let (mut e, t) = midi_engine();
             let notes = if hidden { vec![note(40, 10), note(72, 1_920)] } else { vec![note(40, 10)] };
             let old = existing(&mut e, t, 0, 48_010, notes);
+            if hidden {
+                let ctrl = transit_midi::CtrlEvent { tick: 1_920, channel: 0, kind: transit_midi::CtrlKind::Cc(1), value: 99 };
+                let ClipContent::Midi { sequence } = &mut e.session_mut().find_clip_mut(old).unwrap().content else { panic!() };
+                sequence.ctrls.push(ctrl);
+            }
             let ids = place_midi_recording_wrapping(&mut e, &plan(48_006), &on_track(t, &[on(48_005, 60)]), 47_936, None);
             assert_eq!(ids, vec![old], "an overdub");
             assert_eq!(at(&e, t), vec![(0, want)], "hidden {hidden}");
-            let mut copy = e.session().clone();
-            let track = copy.track_mut(t).unwrap();
-            track.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
-            let got = played_in(&copy, t, 0, 96_000);
+            let got = played_on(&e, t);
             assert_eq!(spans(&got, 72), Vec::new(), "the hidden note stays hidden");
-            assert_eq!(spans(&got, 60), if hidden { Vec::new() } else { vec![(48_000, 48_025)] }, "hidden {hidden}");
+            assert_eq!(ccs(&got, 99), Vec::<Samples>::new(), "the hidden controller stays hidden");
+            assert_eq!(spans(&got, 60), if hidden { vec![(47_975, 48_000)] } else { vec![(48_000, 48_025)] }, "hidden {hidden}");
         }
     }
 

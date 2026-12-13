@@ -464,6 +464,17 @@ impl PreparedMidi {
 /// Why a pass is kept but not placed when a track it recorded MIDI on is gone.
 pub const TRACK_GONE: &str = "a MIDI track it was recorded on was deleted";
 
+/// What a placed pass says of `n` recorded note-ons or controllers kept where no tick of their clip
+/// can sound them: a fixed edge (punch-out, loop end, following clip) leaves no playable tick inside
+/// the recording interval (ADR 0026 amendment 2026-12-13). They stay in the clip, never moved out.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn unplayable_note(n: usize) -> String {
+    let (what, them) = if n == 1 { ("1 recorded MIDI event".to_string(), "it") } else { (format!("{n} recorded MIDI events"), "them") };
+    format!(
+        "{what} at a punch, loop or clip edge cannot play: no tick inside the clip fits {them}. Kept in the clip; extend the clip to hear {them}."
+    )
+}
+
 /// Why a pass is kept but not placed when the clip it overdubs on `track` is gone.
 fn overdub_gone(track: &str) -> String {
     format!("the MIDI clip it overdubs on {track} was deleted")
@@ -688,6 +699,10 @@ mod boundary_tests;
 #[cfg(test)]
 #[path = "midi_take_playback_tests.rs"]
 mod playback_tests;
+
+#[cfg(test)]
+#[path = "midi_take_fixed_edge_tests.rs"]
+mod fixed_edge_tests;
 
 #[cfg(test)]
 mod tests {
