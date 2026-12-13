@@ -2,8 +2,9 @@
 //! cost, stereo at 48 kHz, same block size): `cargo run --release -p transit-dsp --example
 //! multiband_bench`. A recorded wall-clock measurement, not a gate. A third run sweeps both crossovers
 //! all the time (automation's worst case for the coefficient updates). The two run interleaved, five
-//! rounds each, and the minimum of each is printed. The device is built directly: it is not in the
-//! registry until its panel lands.
+//! rounds each, and the minimum of each is printed. The device is built directly. Since #816 a new
+//! instance is neutral (the dry path, the split still running); the Over the top row and the sweep run
+//! the processed path.
 use std::time::Instant;
 
 use transit_dsp::Plugin;
@@ -43,15 +44,28 @@ fn time_with(p: &mut dyn Plugin, sweep: bool) -> f64 {
     t0.elapsed().as_secs_f64() / SECS as f64 * 100.0
 }
 
+/// An instance with Over the top's Depth and ratios (the active path; a new instance is neutral, #816).
+fn over_the_top() -> MultibandDynamics {
+    let mut p = MultibandDynamics::new();
+    p.set_param("depth", 100.0);
+    for band in ["low", "mid", "high"] {
+        p.set_param(&format!("{band}_ratio_down"), 8.0);
+        p.set_param(&format!("{band}_ratio_up"), 3.0);
+    }
+    p
+}
+
 fn main() {
-    let (mut comp, mut multi, mut swept) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let (mut comp, mut multi, mut active, mut swept) = (f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::INFINITY);
     for _ in 0..5 {
         comp = comp.min(time(&mut Compressor::new()));
         multi = multi.min(time(&mut MultibandDynamics::new()));
-        swept = swept.min(time_with(&mut MultibandDynamics::new(), true));
+        active = active.min(time(&mut over_the_top()));
+        swept = swept.min(time_with(&mut over_the_top(), true));
     }
     println!("compressor          {comp:>7.3}% of one core (stereo, 48 kHz, {BLOCK}-frame blocks, min of 5)");
-    println!("multiband_dynamics  {multi:>7.3}% of one core");
+    println!("multiband_dynamics  {multi:>7.3}% of one core (a new instance: neutral, the dry path)");
+    println!("  Over the top      {active:>7.3}% of one core ({:.2}x the Compressor)", active / comp);
     println!("ratio               {:>7.2}x (target at most 4x)", multi / comp);
     println!("crossovers swept    {swept:>7.3}% of one core ({:.2}x the Compressor; both crossovers gliding all the time)", swept / comp);
 }
