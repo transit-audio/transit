@@ -10,7 +10,8 @@
 
 use super::*;
 use crate::heard::{
-    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, Lead, PlanRing, Shown, position_among, walk_back,
+    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, Lead, OrdinalRing, PlanRing, Shown, position_among,
+    walk_back,
 };
 use crate::timeline_map::{SEGMENTS, Segment};
 
@@ -20,6 +21,8 @@ const MERGED: usize = 2 * SEGMENTS;
 /// The heard position's state of one stream generation (a new `Audio` starts a new one, rule 2.11).
 pub(super) struct AudioHeard {
     ring: CompensationRing,
+    /// The render ordinal by output frame, for the record's ordinal (rule 2.12, section 4.2).
+    ordinals: OrdinalRing,
     interval: Interval,
     shown: Shown,
     plans: PlanRing,
@@ -44,6 +47,7 @@ impl AudioHeard {
         plans.re_anchor(0, 0, plan, None);
         AudioHeard {
             ring: CompensationRing::default(),
+            ordinals: OrdinalRing::default(),
             interval: Interval::new(transit_mix::EDGE_CROSSFADE, max_block),
             shown: Shown::default(),
             plans,
@@ -78,6 +82,7 @@ impl AudioHeard {
             approximate.unknown = true;
         }
         self.ring.append(Compensation::new(key, report.latency as u64, approximate));
+        self.ordinals.rendered(key, frames, report.ordinal, report.position, report.playing);
     }
 
     /// A Start or a running Locate was applied at output frame `frame` with `position` (rule 2.6).
@@ -165,6 +170,7 @@ impl Transport {
                 h.record.plan = h.plans.plan_at(b.frame).map_or(plan, |(p, _)| p);
             }
         }
+        h.record.ordinal = h.ordinals.ordinal_at(h.record.frame, h.record.position.sample);
         h.record.playing = self.playing;
         h.record.approximate = approximate;
         h.record.generation = key.generation;

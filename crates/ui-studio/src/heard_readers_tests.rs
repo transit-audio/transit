@@ -96,6 +96,7 @@ impl Rig {
             approximate: false,
             generation: 1,
             output_delay_ns: Some(5_000_000),
+            ordinal: None,
         };
         p.script_heard_for_test(HeardPublication { record, ..HeardPublication::none() }, None);
     }

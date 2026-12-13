@@ -446,3 +446,65 @@ fn a_discarded_block_removes_its_compensation_entry_through_the_callback() {
     assert!(keys.iter().all(|&k| k <= restart), "no entry of the discarded block ({pending_key}) is left: {keys:?}");
     control.retire(audio.plans, audio.actions);
 }
+
+/// ADR 0072 rule 2.12 and section 4.2: the heard record names the render ordinal of the heard
+/// sample (ADR 0058 P.4's `k`: rendered samples since Play, counted across wraps and Locates), so a
+/// write pass can floor its reports at the heard position by ordinal. A latent path (`A` = 960) on
+/// the scripted clock (256 frames of output delay), played looped over `[10,000, 20,000)`: while the
+/// Start is held the record names ordinal 0 (the start's own sample); then each record's ordinal is
+/// the laps played times 10,000 plus its position less 10,000, though the position wraps. After a
+/// Stop the record names no ordinal, and a new Play counts from 0 again. At a converted rate (44.1
+/// kHz under 48 kHz) the ordinal is the whole samples played before the heard position.
+///
+/// Negative control: naming the newest rendered block's ordinal (not walked back to the heard
+/// sample) is ahead by `A` plus the output delay and more.
+#[test]
+fn the_heard_record_names_the_render_ordinal_of_the_heard_sample() {
+    use transit_time::Range;
+    let (session, _) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(48_000, session);
+    scripted(&mut audio, 0);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 10_000, end: None, looped: Some(Range { start: 10_000, end: 20_000 }) }, true).unwrap();
+    let (mut lap, mut last, mut checked, mut wrapped) = (0i64, 10_000i64, 0, 0);
+    for _ in 0..200 {
+        scripted(&mut audio, 0);
+        let r = audio.transport.heard.record();
+        let p = r.position.sample;
+        if p < last {
+            lap += 1;
+            wrapped += 1;
+        }
+        last = p;
+        assert_eq!(r.ordinal, Some(lap * 10_000 + p - 10_000), "position {p} in lap {lap}");
+        checked += 1;
+    }
+    assert!(wrapped >= 3 && checked == 200, "three laps or more heard ({wrapped})");
+    control.stop().unwrap();
+    for _ in 0..8 {
+        scripted(&mut audio, 0);
+    }
+    assert_eq!(audio.transport.heard.record().ordinal, None, "stopped: no sample is being played");
+    control.send_action(Command::Play { from: 5_000, end: None, looped: None }, true).unwrap();
+    for _ in 0..20 {
+        scripted(&mut audio, 0);
+        let r = audio.transport.heard.record();
+        assert_eq!(r.ordinal, Some(r.position.sample - 5_000), "after Stop and Play the count begins again");
+    }
+    control.retire(audio.plans, audio.actions);
+    // A converted rate: no presentation map, every record approximate, the ordinal still exact.
+    let (session, _) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(44_100, session);
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 3_000, end: None, looped: None }, true).unwrap();
+    let mut moved = 0;
+    for _ in 0..40 {
+        callback(&mut audio, 300, 300);
+        let r = audio.transport.heard.record();
+        assert_eq!(r.ordinal, Some(r.position.sample - 3_000), "converted rate at {:?}", r.position);
+        moved += usize::from(r.position.sample > 3_000);
+    }
+    assert!(moved > 10, "the heard position moved at the converted rate");
+    control.retire(audio.plans, audio.actions);
+}

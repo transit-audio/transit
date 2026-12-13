@@ -43,6 +43,10 @@ pub struct HeardRecord {
     pub generation: u64,
     /// The newest valid stamp's claimed output delay in nanoseconds (`None`: no valid stamp yet).
     pub output_delay_ns: Option<u64>,
+    /// The render ordinal of the heard sample (ADR 0058 P.4's `k`, ADR 0072 rule 2.12 and section
+    /// 4.2): samples rendered since Play before it, across wraps and Locates. `None` when the heard
+    /// sample was not played (stopped, or no played block is known for it).
+    pub ordinal: Option<i64>,
 }
 
 impl HeardRecord {
@@ -55,6 +59,7 @@ impl HeardRecord {
         approximate: true,
         generation: 0,
         output_delay_ns: None,
+        ordinal: None,
     };
 }
 
@@ -228,6 +233,88 @@ impl CompensationRing {
     #[must_use]
     pub fn entries(&self) -> &[Compensation] {
         self.entries.get(..self.len).unwrap_or(&[])
+    }
+}
+
+/// Played runs the ordinals ring keeps: one is added only where the render ordinal or the render
+/// position does not continue the previous block (a Start, a Locate, a loop wrap, a Stop), so 64
+/// cover more boundaries than the compensation and transport histories the walk-back reads.
+pub const ORDINAL_RUNS: usize = 64;
+
+/// Where a run of blocks begins: the output frame presenting its first render sample, that
+/// sample's render ordinal and render position, and whether it played.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct OrdinalRun {
+    key: u64,
+    ordinal: i64,
+    position: i64,
+    playing: bool,
+}
+
+/// The render ordinal by output frame (ADR 0072 rule 2.12 with ADR 0058 P.4; section 4.2): the
+/// runs of blocks within which ordinal and render position advance together, keyed like the
+/// compensation entries, so the heard sample's ordinal is its run's ordinal plus how far its
+/// position lies past the run's first. Fixed storage; a block costs one compare, a lookup walks
+/// at most [`ORDINAL_RUNS`] runs.
+#[derive(Debug, Clone, Copy)]
+pub struct OrdinalRing {
+    runs: [OrdinalRun; ORDINAL_RUNS],
+    len: usize,
+    /// The newest block: its run continues while its successor's ordinal and position follow it.
+    last: Option<(OrdinalRun, i64)>,
+}
+
+impl Default for OrdinalRing {
+    fn default() -> Self {
+        OrdinalRing { runs: [OrdinalRun::default(); ORDINAL_RUNS], len: 0, last: None }
+    }
+}
+
+impl OrdinalRing {
+    /// The block keyed `key` rendered `frames` samples from render ordinal `ordinal` at render
+    /// position `position`, playing or not. A run keyed at or after `key` belongs to a block a
+    /// restart discarded (its frames are never presented) and is removed first, as in the
+    /// compensation ring; the discarded block's samples still counted (its ordinals advanced).
+    pub fn rendered(&mut self, key: u64, frames: usize, ordinal: i64, position: i64, playing: bool) {
+        let mut discarded = false;
+        while self.len > 0 && self.runs.get(self.len - 1).is_some_and(|r| r.key >= key) {
+            self.len -= 1;
+            discarded = true;
+        }
+        let n = i64::try_from(frames).unwrap_or(i64::MAX);
+        let continues = !discarded
+            && self.len > 0
+            && self.last.is_some_and(|(b, m)| {
+                b.playing == playing && (!playing || (b.ordinal.saturating_add(m) == ordinal && b.position.saturating_add(m) == position))
+            });
+        let block = OrdinalRun { key, ordinal, position, playing };
+        self.last = Some((block, n));
+        if continues {
+            return;
+        }
+        if self.len == ORDINAL_RUNS {
+            self.runs.rotate_left(1);
+            self.len -= 1;
+        }
+        if let Some(slot) = self.runs.get_mut(self.len) {
+            *slot = block;
+            self.len += 1;
+        }
+    }
+
+    /// The render ordinal of the sample at render position `position` presented at output frame
+    /// `frame`: from the run containing the frame when it played; or, for a Start or a Locate held
+    /// at its applied frame (rule 2.6), from the next run when it begins at that position. `None`
+    /// when the sample was not played or no kept run names it.
+    #[must_use]
+    pub fn ordinal_at(&self, frame: u64, position: i64) -> Option<i64> {
+        let kept = self.runs.get(..self.len)?;
+        let at = kept.iter().rposition(|r| r.key <= frame);
+        if let Some(r) = at.and_then(|i| kept.get(i)).filter(|r| r.playing && position >= r.position) {
+            return Some(r.ordinal.saturating_add(position - r.position));
+        }
+        let next = at.map_or(0, |i| i + 1);
+        kept.get(next).filter(|r| r.playing && r.position == position).map(|r| r.ordinal)
     }
 }
 
