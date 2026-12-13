@@ -973,6 +973,7 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
     assert_eq!(recorder(&shared).lost_ms(), 2, "128 frames lost in all, not 192");
 }
 
+mod press_mapping;
 mod start_fallback;
 
 /// ADR 0062 section 6: a Failed stage finishes the writer's start as Cancelled does, without

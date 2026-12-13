@@ -421,8 +421,7 @@ impl Reader {
         let generation = self.shared.press_generation.load(Ordering::Relaxed);
         let frame = self.shared.press_frame.load(Ordering::Relaxed);
         let fallback = (frame != NO_FRAME).then_some(PressFallback { generation, frame });
-        (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence)
-            .then_some(Press { host_ns, fallback })
+        (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence).then_some(Press { host_ns, fallback })
     }
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
