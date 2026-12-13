@@ -18,11 +18,11 @@
 // timing: the 60 s strip deadline is a stall bound only; nothing waits on time to pass.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use transit_audio_io::AudioBuffer;
 use transit_dsp::{
-    Plugin,
+    Plugin, Transport,
     event::{Message, PluginEvent},
 };
 use transit_midi::{Note, Sequence};
@@ -48,11 +48,14 @@ struct Delay {
     clock: usize,
     rings: Vec<Vec<f32>>,
     ons: Vec<usize>,
+    /// The transports it was handed, with the length of the call that followed (T5).
+    seen: Option<Arc<Mutex<Vec<(Transport, usize)>>>>,
+    last: Option<Transport>,
 }
 
 impl Delay {
     fn new(lat: usize, instrument: bool) -> Self {
-        Delay { lat, instrument, clock: 0, rings: vec![vec![0.0; RING]; 2], ons: Vec::with_capacity(64) }
+        Delay { lat, instrument, clock: 0, rings: vec![vec![0.0; RING]; 2], ons: Vec::with_capacity(64), seen: None, last: None }
     }
 }
 
@@ -74,6 +77,9 @@ impl Plugin for Delay {
     fn latency(&self) -> usize {
         self.lat
     }
+    fn set_transport(&mut self, t: &Transport) {
+        self.last = Some(*t);
+    }
     fn event(&mut self, offset: u32, ev: &PluginEvent) -> bool {
         if self.instrument && matches!(ev.message, Message::NoteOn { .. }) && self.ons.len() < self.ons.capacity() {
             self.ons.push(self.clock + offset as usize);
@@ -81,6 +87,9 @@ impl Plugin for Delay {
         true
     }
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        if let (Some(seen), Some(t)) = (&self.seen, self.last.take()) {
+            seen.lock().unwrap().push((t, frames));
+        }
         for i in 0..frames {
             let at = self.clock + i;
             for (c, ring) in self.rings.iter_mut().enumerate() {
@@ -343,6 +352,62 @@ fn compensation_off_the_click_follows_the_master_chain_and_nothing_else_is_align
         }
     }
     assert!(wrong.is_empty(), "compensation off:\n{}", wrong.join("\n"));
+}
+
+/// ADR 0073 amendment A3.1 (the maintainer: "Leave the plugin transport unchanged."): a latent
+/// instrument is handed the render position of the block it processes, whatever its latency `L`:
+/// the first call of a start from 0 and from 48,000 says `playing` at exactly that position; every
+/// later call is at the previous call's end; across a loop wrap it jumps back to the loop start;
+/// shortened blocks (the wrap's cut) included; blocks of 32, 128 and 512. The VST3 and CLAP hosts
+/// hand this `Transport` on unchanged (`the_transport_fills_the_process_context`,
+/// `the_transport_reaches_clap_in_fixed_point`). Control: a transport advanced by `L` fails.
+#[test]
+fn a_latent_instrument_is_handed_the_render_position() {
+    for l in [0usize, 2_112] {
+        for block in [32usize, 128, 512] {
+            for start in [0i64, 48_000] {
+                let c = Case { l, slower: 0, m: 0 };
+                let s = session(c, true, true, true);
+                let seen = Arc::new(Mutex::new(Vec::new()));
+                let target = RenderTarget { device: DeviceGeneration(1), sample_rate: SR, max_block: block as u32, out_channels: 0, in_channels: 0 };
+                let mut mix = MixEngine::realtime(target);
+                let mut compiler = PlanCompiler::new(target, PlanLimits::default());
+                let shared = s.clone();
+                let mut maker = |spec: &InstanceSpec, _: SlotGen| {
+                    let mut n = make(spec, &shared)?;
+                    if spec.id.ends_with("inst") {
+                        let mut d = Delay::new(l, true);
+                        d.seen = Some(Arc::clone(&seen));
+                        n.plugin = Box::new(d);
+                    }
+                    Some(n)
+                };
+                let mut plan = compiler.compile(Arc::new(s.clone()), compiler.active(), PlanGeneration::from_raw(1), &mut maker).unwrap();
+                assert_eq!(mix.adopt_plan(&mut plan), Adoption::Adopted);
+                compiler.reclaim(plan);
+                MixEngine::force_serial(true);
+                // A loop [start, start + 3 * 1,000 + 17): the block that reaches its end is cut there
+                // and the next starts at the loop start, as playback renders a wrap.
+                let (lo, hi) = (start, start + 3_017);
+                let mut buf = vec![vec![0.0f32; block]; 2];
+                let mut pos = lo;
+                let mut want = Vec::new();
+                for _ in 0..(3 * 3_017 / block + 3) {
+                    let n = (block as i64).min(hi - pos) as usize;
+                    mix.render_active(pos, n, &mut buf);
+                    want.push((pos, n));
+                    pos += n as i64;
+                    if pos == hi {
+                        pos = lo;
+                    }
+                }
+                let seen = seen.lock().unwrap();
+                let got: Vec<(i64, usize)> = seen.iter().map(|(t, n)| (t.samples, *n)).collect();
+                assert_eq!(got, want, "L {l} block {block} start {start}: the transport is the render position of each call");
+                assert!(seen.iter().all(|(t, _)| t.playing), "L {l} block {block} start {start}: playing from the first call");
+            }
+        }
+    }
 }
 
 /// T4 (A2.4): the click stays out of what is measured and bounced. (a) A bounce (`render_range`) of
