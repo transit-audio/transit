@@ -892,6 +892,34 @@ fn nothing_resumes_when_the_dialog_closes_and_a_fresh_press_is_needed() {
     }
 }
 
+/// #817: a chord held when a dialog opens is let go whole: nothing is half-written, the undo
+/// history and Backspace's history keep exactly the steps entered before, and the chord's
+/// note-offs after the dialog enter nothing.
+#[test]
+fn a_chord_held_across_a_dialog_writes_nothing_and_leaves_the_history_alone() {
+    use transit_engine::step_input::StepBinding::Note;
+    let mut t = T::open();
+    t.step_on();
+    t.tap(62, 90);
+    let (undo, notes, cursor) = (t.undo_len(), t.notes().len(), t.app.keys.step.cursor);
+    assert_eq!((notes, cursor), (1, SIXTEENTH));
+    t.app.step_message_at(Note(60), 90, 0);
+    t.app.step_message_at(Note(64), 90, 10);
+    t.app.about.open = true;
+    t.frames(3);
+    t.app.step_message_at(Note(60), 0, 100);
+    t.app.step_message_at(Note(64), 0, 110);
+    t.app.about.open = false;
+    t.frames(4);
+    t.app.step_message_at(Note(60), 0, 200);
+    t.app.step_message_at(Note(64), 0, 210);
+    assert_eq!((t.undo_len(), t.notes().len(), t.app.keys.step.cursor), (undo, notes, cursor), "nothing entered, nothing half-written");
+    // Backspace takes back the step entered before the dialog, as if the dialog had not been there.
+    t.app.step_back();
+    assert!(t.notes().is_empty(), "Backspace history is the step before the dialog");
+    assert_eq!(t.app.keys.step.cursor, 0);
+}
+
 /// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
 #[test]
 fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
