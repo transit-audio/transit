@@ -108,7 +108,10 @@ fn an_automation_lane_moves_the_control_and_draws_nothing_else() {
     }
     t.app.set_cursor(50_000, Some(tr));
     t.frames(3);
-    assert_eq!(t.param(tr, "depth"), 100.0, "the stored value is unchanged");
+    // The stored value is a fresh insert's Depth, 0 % since #816 (the maintainer, 2026-12-13: "A freshly
+    // inserted instance should produce no audible change until the musician adjusts a control or
+    // deliberately selects a preset."); it was 100 %.
+    assert_eq!(t.param(tr, "depth"), 0.0, "the stored value is unchanged");
     assert_eq!(t.row(tr, "depth").value, "25%", "the control shows the lane's value");
     let k = t.panel(tr).knob("depth").unwrap().clone();
     assert!((k.knob.pointer_deg - crate::widgets::knob::angle(0.25)).abs() < 0.5, "the pointer follows the lane");
@@ -116,7 +119,7 @@ fn an_automation_lane_moves_the_control_and_draws_nothing_else() {
     // Negative control: the same knob without a lane in Read shows the stored value.
     t.app.set_automation_mode(tr, AutomationMode::Off).unwrap();
     t.frames(3);
-    assert_eq!(t.row(tr, "depth").value, "100%");
+    assert_eq!(t.row(tr, "depth").value, "0%");
 }
 
 /// Clicks `id`'s value so its field opens, replaces the text with `text` and presses Enter.
@@ -164,30 +167,51 @@ fn every_knob_takes_a_typed_value_and_the_field_opens_on_the_stored_value() {
     assert_eq!((t.param(tr, "depth"), t.undo_len()), (42.0, undo), "an unreadable entry writes nothing");
 }
 
+/// Two factory presets since #816 (the maintainer, 2026-12-13: "Approve neutral defaults for
+/// Multiband Dynamics. A freshly inserted instance should produce no audible change until the
+/// musician adjusts a control or deliberately selects a preset. Keep Over the top as a named preset,
+/// but tune and qualify it before release."): Neutral, which is the defaults and the name a fresh
+/// insert carries, and Over the top, apart from the defaults (until #816 it was them). Recalling
+/// either from the title bar's list restores every parameter to its values in one step.
 #[test]
-fn the_factory_preset_is_the_defaults_and_its_recall_restores_every_parameter() {
+fn neutral_is_the_defaults_over_the_top_is_apart_and_each_recall_restores_every_parameter() {
     let factory = crate::presets::factory_for(super::MULTIBAND);
-    assert_eq!(factory.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [crate::tokens::multiband::FACTORY_PRESET]);
-    let preset = &factory[0].1;
+    let names: Vec<&str> = factory.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, [crate::tokens::multiband::DEFAULT_PRESET, crate::tokens::multiband::FACTORY_PRESET]);
+    let (neutral, over) = (&factory[0].1, &factory[1].1);
     for p in info().params {
-        assert_eq!(preset.params.get(p.id), Some(&p.default), "{}: the preset lists every value at its default", p.id);
+        assert_eq!(neutral.params.get(p.id), Some(&p.default), "{}: Neutral lists every value at its default", p.id);
+        assert!(over.params.contains_key(p.id), "{}: Over the top lists every value", p.id);
     }
-    assert_eq!(preset.params.len(), info().params.len());
+    assert_eq!((neutral.params.len(), over.params.len()), (info().params.len(), info().params.len()));
     assert_eq!(transit_dsp::builtin_default_preset(super::MULTIBAND), Some(factory[0].0), "the name a fresh insert carries");
-    // After edits, recalling it from the title bar's list restores every parameter in one step.
+    let apart: Vec<&str> = info().params.iter().filter(|p| over.params[p.id] != p.default).map(|p| p.id).collect();
+    assert_eq!(
+        apart,
+        ["depth", "low_ratio_down", "low_ratio_up", "mid_ratio_down", "mid_ratio_up", "high_ratio_down", "high_ratio_up"],
+        "Over the top differs from the defaults in Depth and the ratios"
+    );
+    // After edits, stepping through the title bar's list recalls each preset whole, one undo step each.
     let (mut t, tr) = T::open();
     t.app.services.config_dir = None;
     for (id, v) in [("depth", 10.0), ("low_gain", 5.0), ("xover_low", 120.0), ("mid_solo", 1.0), ("high_on", 0.0)] {
         t.set(tr, id, v);
     }
-    let undo = t.undo_len();
-    let next = t.panel(tr).title.next;
-    t.click(mid(next), 1);
-    assert_eq!(t.app.builtin_at((tr, SLOT)).unwrap().preset, factory[0].0);
-    assert_eq!(t.undo_len(), undo + 1);
-    for p in info().params {
-        assert_eq!(t.param(tr, p.id), p.default, "{} restored", p.id);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let undo = t.undo_len();
+        let next = t.panel(tr).title.next;
+        t.click(mid(next), 1);
+        let name = t.app.builtin_at((tr, SLOT)).unwrap().preset.clone();
+        let preset = &factory.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name} is not a factory preset")).1;
+        assert_eq!(t.undo_len(), undo + 1, "{name}: one undo step");
+        for p in info().params {
+            assert_eq!(t.param(tr, p.id), preset.params[p.id], "{name}: {} restored", p.id);
+        }
+        seen.push(name);
     }
+    seen.sort();
+    assert_eq!(seen, ["Neutral", "Over the top"], "both recalled");
 }
 
 #[test]

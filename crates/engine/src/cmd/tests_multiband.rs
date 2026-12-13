@@ -112,7 +112,10 @@ fn insert_params_and_insert_refuse_a_breaking_pair_whole() {
 fn a_fresh_insert_names_its_factory_default_preset_and_one_with_params_does_not() {
     let (mut e, t) = rig();
     let tr = e.session().track(transit_model::TrackId(t)).unwrap();
-    assert_eq!(tr.mixer.inserts[0].as_ref().unwrap().preset, "Over the top");
+    // "Neutral" since #816 (the maintainer, 2026-12-13: "A freshly inserted instance should produce no
+    // audible change until the musician adjusts a control or deliberately selects a preset."); it was
+    // "Over the top", which is no longer named or applied on insert.
+    assert_eq!(tr.mixer.inserts[0].as_ref().unwrap().preset, "Neutral");
     e.execute("mix.insert", &json!({"track": t, "slot": 1, "plugin": MB, "params": {"depth": 50.0}})).unwrap();
     e.execute("mix.insert", &json!({"track": t, "slot": 2, "plugin": "compressor"})).unwrap();
     let tr = e.session().track(transit_model::TrackId(t)).unwrap();

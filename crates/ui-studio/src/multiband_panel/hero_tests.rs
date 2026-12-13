@@ -28,8 +28,9 @@ fn the_window_is_the_device_window_at_the_design_width_and_content_sized() {
     assert_eq!(w(win), super::DESIGN_WIDTH, "the design width on a screen wider than it");
     assert_eq!((p.title.bar[0], p.title.bar[1], p.title.bar[2]), (win[0] + 1.0, win[1] + 1.0, win[2] - 1.0), "the shared A bar");
     assert_eq!(p.title.device, "Multiband Dynamics");
-    // The fresh insert names its factory default preset in the title bar.
-    assert_eq!((p.title.preset_group.as_str(), p.title.preset_name.as_str()), ("Factory", tokens::multiband::FACTORY_PRESET));
+    // The fresh insert names its factory default preset in the title bar: Neutral since #816 (it named
+    // Over the top, which is no longer applied on insert).
+    assert_eq!((p.title.preset_group.as_str(), p.title.preset_name.as_str()), ("Factory", tokens::multiband::DEFAULT_PRESET));
     // Content-sized: the title bar, the body (paddings, the hero, the gap and the collapsed Band
     // detail bar), the footer and the frame's edge.
     let hero = 2.0 * space::PANEL_PADDING[0] + mb::LABEL_ROW + mb::LABEL_ROW_GAP + 60.0 + mb::STRIP_GAP + 244.0 + knob::cell(knob::Size::M).y;
@@ -171,12 +172,15 @@ fn the_band_headers_print_the_ranges_of_the_used_crossovers() {
 #[test]
 fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until_it_can_open() {
     let (mut t, tr) = T::open();
+    // A fresh insert's ratios are 2:1 down and 1:1 up since #816 (the maintainer, 2026-12-13: "A freshly
+    // inserted instance should produce no audible change until the musician adjusts a control or
+    // deliberately selects a preset."); they were Over the top's 8:1 and 3:1.
     assert_eq!(
         t.panel(tr).summary,
-        "Low 8.0:1 / 3.0:1 · 35.0 ms / 120 ms   Mid 8.0:1 / 3.0:1 · 15.0 ms / 80.0 ms   High 8.0:1 / 3.0:1 · 5.00 ms / 40.0 ms"
+        "Low 2.0:1 / 1.0:1 · 35.0 ms / 120 ms   Mid 2.0:1 / 1.0:1 · 15.0 ms / 80.0 ms   High 2.0:1 / 1.0:1 · 5.00 ms / 40.0 ms"
     );
     t.set(tr, "mid_ratio_down", 4.0);
-    assert!(t.panel(tr).summary.contains("Mid 4.0:1 / 3.0:1"), "{}", t.panel(tr).summary);
+    assert!(t.panel(tr).summary.contains("Mid 4.0:1 / 1.0:1"), "{}", t.panel(tr).summary);
     // Nothing about the row suggests it opens until slice 5: no chevron is drawn (no line shape in
     // the room the kit's chevron takes), a click on its title changes nothing and takes no focus,
     // and it is not in the keyboard focus order.

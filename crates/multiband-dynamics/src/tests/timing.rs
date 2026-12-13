@@ -3,9 +3,9 @@
 //! release × Time samples (the boost, the level falling), within one sample, and follows the analytic
 //! one-pole; Time x0.10 and x10 scale both; the detector falls as stated. Counted in samples.
 
-use super::prepared;
+use super::{over_the_top_bands, prepared};
 use crate::processor::Band;
-use crate::{BAND_DEFAULTS, BandControl, Control, FALL_MS};
+use crate::{BandControl, Control, FALL_MS};
 
 const SR: f32 = 48_000.0;
 
@@ -42,7 +42,7 @@ fn check_one_pole(trace: &[f32], target: f32, tau: f64) {
 #[test]
 fn the_reduction_attacks_and_the_boost_releases_in_attack_and_release_times_scaled_by_time() {
     for time in [1.0f32, 0.1, 10.0] {
-        for (b, &d) in BAND_DEFAULTS.iter().enumerate() {
+        for (b, &d) in over_the_top_bands().iter().enumerate() {
             let mut p = prepared(SR, 1);
             p.set(Control::Time, time);
             p.reset();

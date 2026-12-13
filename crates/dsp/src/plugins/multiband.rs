@@ -3,9 +3,10 @@
 //! the parameter table and pages (decision 5), the per-parameter routing into the core, and the meter
 //! hook (decision 6.2).
 //!
-//! Registered with the panel's first installment (ADR 0053 slice 3a), with the factory preset it
-//! loads on insert ([`crate::builtin_default_preset`]) and the crossover spacing refusal of the
-//! insert commands ([`crate::builtin_check_param`]).
+//! Registered with the panel's first installment (ADR 0053 slice 3a), with the factory preset a fresh
+//! insert is and names, "Neutral" ([`crate::builtin_default_preset`]; #816: a new instance applies no
+//! dynamics, and "Over the top" is a separate factory preset, not yet tuned or qualified), and the
+//! crossover spacing refusal of the insert commands ([`crate::builtin_check_param`]).
 
 use crate::params::{Params, lin, log, toggle};
 use crate::util::{sane_channels, sane_sr};
@@ -21,7 +22,7 @@ pub use transit_multiband_dynamics::used_crossovers;
 macro_rules! params_table {
     ($(($id:literal, $name:literal, $b:expr)),*) => {
         [
-            lin("depth", "Depth", core::AMOUNT.min, core::AMOUNT.max, 100.0, Unit::Percent),
+            lin("depth", "Depth", core::AMOUNT.min, core::AMOUNT.max, core::DEPTH_DEFAULT, Unit::Percent),
             // Time is a factor: `Unit::None` (generic display `1.00`); the panel prints `x1.00`.
             log("time", "Time", core::TIME.min, core::TIME.max, 1.0, Unit::None),
             lin("downward", "Downward", core::AMOUNT.min, core::AMOUNT.max, 100.0, Unit::Percent),

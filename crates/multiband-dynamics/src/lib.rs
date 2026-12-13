@@ -90,8 +90,10 @@ pub const F2_MAX_HZ: f32 = 16_000.0;
 /// instrument core's SVF), so `tan` stays finite.
 pub const NYQUIST_FRACTION: f32 = 0.49;
 
-/// One band's default values, the "Over the top" values of decision 9 (initial values, to be tuned by
-/// ear in the slice that lands the preset).
+/// One band's default values: a new instance's (#816, the neutral settings). The thresholds and times
+/// are decision 9's initial values (to be tuned by ear); the ratios are gentle (2:1 down, 1:1 up) so
+/// the first move of Depth from its neutral 0 % is a useful one. The factory preset "Over the top" is
+/// apart from these (its file under `assets/presets/multiband_dynamics/`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BandDefaults {
     pub down_threshold_db: f32,
@@ -102,12 +104,15 @@ pub struct BandDefaults {
     pub release_ms: f32,
 }
 
-/// Low, Mid and High defaults (decision 9). Band Gain 0 dB, Solo off and On on in every band.
+/// Low, Mid and High defaults (#816). Band Gain 0 dB, Solo off and On on in every band.
 pub const BAND_DEFAULTS: [BandDefaults; BANDS] = [
-    BandDefaults { down_threshold_db: -20.0, up_threshold_db: -40.0, down_ratio: 8.0, up_ratio: 3.0, attack_ms: 35.0, release_ms: 120.0 },
-    BandDefaults { down_threshold_db: -16.0, up_threshold_db: -34.0, down_ratio: 8.0, up_ratio: 3.0, attack_ms: 15.0, release_ms: 80.0 },
-    BandDefaults { down_threshold_db: -24.0, up_threshold_db: -46.0, down_ratio: 8.0, up_ratio: 3.0, attack_ms: 5.0, release_ms: 40.0 },
+    BandDefaults { down_threshold_db: -20.0, up_threshold_db: -40.0, down_ratio: 2.0, up_ratio: 1.0, attack_ms: 35.0, release_ms: 120.0 },
+    BandDefaults { down_threshold_db: -16.0, up_threshold_db: -34.0, down_ratio: 2.0, up_ratio: 1.0, attack_ms: 15.0, release_ms: 80.0 },
+    BandDefaults { down_threshold_db: -24.0, up_threshold_db: -46.0, down_ratio: 2.0, up_ratio: 1.0, attack_ms: 5.0, release_ms: 40.0 },
 ];
+
+/// Depth's default in percent: 0, so a new instance applies no dynamics (#816).
+pub const DEPTH_DEFAULT: f32 = 0.0;
 
 /// The detector's fixed fall time per band in milliseconds: Low, Mid, High (decision 3.1).
 pub const FALL_MS: [f32; BANDS] = [20.0, 5.0, 5.0];
@@ -203,11 +208,12 @@ impl Control {
         }
     }
 
-    /// The parameter's default (decision 9).
+    /// The parameter's default: a new instance's value (#816, the neutral settings).
     #[must_use]
     pub fn default_value(self) -> f32 {
         match self {
-            Control::Depth | Control::Downward | Control::Upward => 100.0,
+            Control::Depth => DEPTH_DEFAULT,
+            Control::Downward | Control::Upward => 100.0,
             Control::Time => 1.0,
             Control::Input | Control::Output => 0.0,
             Control::XoverLow => XOVER_LOW_DEFAULT,

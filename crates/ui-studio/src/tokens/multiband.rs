@@ -94,6 +94,9 @@ pub const TM_WELL_LINE: &str = "line.inset";
 pub const DIVIDER: &str = "line";
 pub const DETAIL_SUB_LABEL: &str = "label.caption";
 pub const DIM: &str = "alpha.disabledSection";
+/// The factory preset a fresh insert is and names (#816: a new instance applies no dynamics).
+pub const DEFAULT_PRESET: &str = "Neutral";
+/// The aggressive factory preset, recalled only deliberately (#816: not yet tuned or qualified).
 pub const FACTORY_PRESET: &str = "Over the top";
 pub const NOTE: &str = "accepted 2026-11-10; refined 2026-12-10, decided by the maintainer: the threshold meter, the crossover handles on the frequency strip with the band responses, totalGain and the Devices pane card";
 /// Band detail always reserves the knobs' sub-label row (`detail/reserveSubLabel`).
@@ -309,6 +312,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("card/bandLetter/color", "text.muted"),
     ("card/crossoverLine/font", "readout.display"),
     ("dim", DIM),
+    ("defaultPreset", DEFAULT_PRESET),
     ("factoryPreset", FACTORY_PRESET),
 ];
 

@@ -16,8 +16,20 @@ mod timing;
 use crate::{Control, MultibandDynamics};
 use alloc::vec::Vec;
 
-/// A processor prepared at `sr` for `ch` channels, at the defaults.
+/// A processor prepared at `sr` for `ch` channels with "Over the top" selected: the settings the
+/// decision 14 tests were written against, which were the defaults until #816. Since then a new
+/// instance is neutral (the maintainer, 2026-12-13: "Approve neutral defaults for Multiband Dynamics.
+/// A freshly inserted instance should produce no audible change until the musician adjusts a control
+/// or deliberately selects a preset."), so the tests of the dynamics select the preset deliberately;
+/// [`fresh`] is a new instance.
 pub(crate) fn prepared(sr: f32, ch: usize) -> MultibandDynamics {
+    let mut p = fresh(sr, ch);
+    over_the_top(&mut p);
+    p
+}
+
+/// A new instance prepared at `sr` for `ch` channels: the defaults, neutral.
+pub(crate) fn fresh(sr: f32, ch: usize) -> MultibandDynamics {
     let mut p = MultibandDynamics::new();
     p.prepare(sr, ch);
     p
@@ -81,6 +93,16 @@ pub(crate) const OVER_THE_TOP: [f32; Control::COUNT] = [
     -16.0, -34.0, 8.0, 3.0, 15.0, 80.0, 0.0, 0.0, 1.0, //
     -24.0, -46.0, 8.0, 3.0, 5.0, 40.0, 0.0, 0.0, 1.0,
 ];
+
+/// [`OVER_THE_TOP`]'s band settings (Low, Mid, High), the per-band values the tests of the ballistics
+/// and meters read beside a processor set by [`prepared`] (they read `BAND_DEFAULTS` while those were
+/// the preset's values).
+pub(crate) fn over_the_top_bands() -> [crate::BandDefaults; crate::BANDS] {
+    core::array::from_fn(|b| {
+        let v = |i: usize| OVER_THE_TOP[8 + 9 * b + i];
+        crate::BandDefaults { down_threshold_db: v(0), up_threshold_db: v(1), down_ratio: v(2), up_ratio: v(3), attack_ms: v(4), release_ms: v(5) }
+    })
+}
 
 /// Selects "Over the top" deliberately: sets [`OVER_THE_TOP`] and resets (the processor lands on the
 /// preset at once, as a host restoring it does).
