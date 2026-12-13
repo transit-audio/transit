@@ -581,3 +581,18 @@ The missing-plug-in-delay message of rule 3.12 is kept where it applies. A missi
 | Automation | S4 and S5 still share the actual retained interval, mapping and identity (the amendment of 2026-12-13 on rule 3.10, 1.8 and 1.10). |
 
 A crash during the hold is eliminated as a separate loss window; audio still in the device, the FIFO, the pre-start mapping buffer or an unsaved storage cache stays subject to ordinary recording failure. An autosave failure no longer makes the writer discard a valid lead: when the mapping cannot be recovered the audio is kept, its placement marked approximate with the reason; when the whole association is missing it is kept as an orphan candidate. A slow disk can still exhaust the capture FIFO: removing the dependency on the autosave does not change the disk-throughput requirement.
+
+### 7. The MIDI journal: the parallel rule
+
+The journal describes its own press interval and identifies its press events; its header is already written before its event records. Optional, backward-compatible header fields: pass and transport identity; the press interval relative to the latch, with an explicit unit; the press placement pieces in session samples; mapping quality and press loss; per-track shift and reference where applicable. Each relevant event record carries an explicit `press` eligibility flag. The separate delivery timestamp and event-specific lookahead of the acceptance amendment (Part 1) are kept: a press event is admitted by its arrival relative to the press, and placed by the applicable reference. Press membership is never inferred from a negative selected timestamp (a note arriving before the latch can have a delivery after it). Rules:
+
+1. A valid journal header and complete records suffice to recover MIDI without a WAV.
+2. Matching history pieces place eligible press events.
+3. Missing or inconsistent mapping gives marked linear placement of retained eligible events.
+4. A truncated journal keeps its complete records and reports the cutoff.
+5. A controller snapshot stays a snapshot, never replayed as timed events.
+6. Shared audio and MIDI lap numbering across a wrap is preserved.
+7. `press_lost` is persisted and consumed.
+8. The all-or-none pass recovery policy when a required journal is unavailable is kept.
+
+A MIDI interval can contain silence: the first surviving event does not establish its original beginning, and a sparse journal cannot prove that no earlier event was lost. As built so far, the capture side exists; the placement side does not yet (the MIDI take builder still filters negative offsets under a zero count-in, and the journal record does not carry `press`).
