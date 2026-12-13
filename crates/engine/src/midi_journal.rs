@@ -122,6 +122,10 @@ pub struct Record {
     /// The event's own arrival had no device clock mapping: its frame is the fallback stamp.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmapped: bool,
+    /// It arrived at or after the pass's press (ADR 0073 rule 3.13): press lead, kept before the
+    /// latch when the header carries the press. Absent (false) in a journal written before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub press: bool,
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -462,6 +466,9 @@ impl Journal {
         self.records
             .iter()
             .filter(|r| h.tracks.contains(&r.track))
+            // With a press (ADR 0073 rule 3.13), what came before the latch is kept only when the
+            // capture flagged it as pressed: membership by arrival, never by a negative offset.
+            .filter(|r| h.press.is_none() || r.press || r.frame >= h.output_frame)
             .filter_map(|r| {
                 let frames = i128::from(r.frame) - i128::from(h.output_frame);
                 let samples = (frames * i128::from(h.session_rate) + rate / 2).div_euclid(rate);
@@ -643,7 +650,7 @@ mod tests {
         Header::new(latch, &plan, None, tracks)
     }
     fn rec(frame: u64, msg: Msg) -> Record {
-        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false }
+        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false }
     }
     /// ADR 0073 amendment A1 (S1-λ): a record keeps its event's lookahead and whether its own
     /// arrival was unmapped; a record without either writes exactly the line it wrote before (so a
@@ -883,8 +890,10 @@ mod tests {
         let header = Header::new(latch, &plan, loop_range, vec![t]);
         // Lap length 48,000: a note from 10,000 to 60,000 after the latch crosses one wrap, and a
         // controller lands in the second lap.
-        let records: Vec<Record> =
-            msgs.iter().map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false }).collect();
+        let records: Vec<Record> = msgs
+            .iter()
+            .map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false })
+            .collect();
         let mut w = Writer::new(path.clone());
         w.append(&header, &records, records.len()).unwrap();
         w.flush().unwrap();

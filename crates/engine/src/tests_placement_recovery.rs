@@ -49,6 +49,7 @@ fn scene(tag: &str, shift: Option<Samples>) -> Scene {
             msg: crate::midi_take::Msg::NoteOn { pitch, velocity: 90 },
             lead: 0,
             unmapped: false,
+            press: false,
         };
         let off = |frame, pitch| Record {
             frame,
@@ -58,6 +59,7 @@ fn scene(tag: &str, shift: Option<Samples>) -> Scene {
             msg: crate::midi_take::Msg::NoteOff { pitch, velocity: 0 },
             lead: 0,
             unmapped: false,
+            press: false,
         };
         let mut header = Header::new(latch, &Recording { count_in: Some(0), ..Recording::new(48_000) }, None, vec![midi]);
         if let Some(s) = shift {

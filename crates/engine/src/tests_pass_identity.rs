@@ -52,6 +52,7 @@ fn write_journal(path: &Path, m: TrackId, plan: &Recording, n: usize) {
             msg: Msg::NoteOn { pitch: 60, velocity: 90 },
             lead: 0,
             unmapped: false,
+            press: false,
         })
         .collect();
     let mut w = crate::midi_journal::Writer::new(path.to_path_buf());

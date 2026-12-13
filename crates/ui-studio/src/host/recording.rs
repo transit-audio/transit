@@ -1081,6 +1081,7 @@ fn journal_record(e: &transit_playback::midi_capture::CapturedEvent) -> Option<t
         msg: kept.msg,
         lead: e.lead,
         unmapped: e.unmapped,
+        press: e.press,
     })
 }
 

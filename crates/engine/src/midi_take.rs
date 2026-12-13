@@ -982,6 +982,7 @@ mod tests {
                     msg: Msg::NoteOn { pitch: 67, velocity: 103 },
                     lead: 0,
                     unmapped: false,
+                    press: false,
                 },
                 Record {
                     frame: 118_000,
@@ -991,6 +992,7 @@ mod tests {
                     msg: Msg::NoteOff { pitch: 67, velocity: 75 },
                     lead: 0,
                     unmapped: false,
+                    press: false,
                 },
             ];
             writer.append(&header, &records, records.len()).unwrap();
@@ -1382,6 +1384,7 @@ mod tests {
                 msg: r.msg,
                 lead: 0,
                 unmapped: false,
+                press: false,
             })
             .collect();
         writer.append(&header, &records, records.len()).unwrap();
