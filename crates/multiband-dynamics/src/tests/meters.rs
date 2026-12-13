@@ -58,8 +58,11 @@ fn a_tone_in_one_band_shows_there_with_its_reduction_or_its_boost() {
 
 #[test]
 fn depth_zero_reports_no_gain_change_and_a_band_off_none_with_its_level_running() {
+    // The processed path held: Depth 0 alone selects the dry path (#816), where the readings are 0 by
+    // construction; this keeps the processed branch's own zero readings at Depth 0 under test.
     let mut p = prepared(SR, 1);
     p.set(Control::Depth, 0.0);
+    p.hold_split(true);
     p.reset();
     let m = tone_meters(&mut p, 0.5);
     assert!(m.bands.iter().all(|b| b[Meters::BOOST] == 0.0 && b[Meters::REDUCTION] == 0.0), "{m:?}");
