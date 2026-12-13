@@ -107,7 +107,7 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
     {
         let rh = row_height(track);
         let span = |a: Samples, b: Samples| Rect::from_min_max(pos2(map.x(a), y0 + 1.0), pos2(map.x(b).max(map.x(a) + 2.0), y0 + rh - 1.0));
-        // An overwrite stops at an edit-locked clip, and so do the ghosts.
+        // An overwrite stops at a locked clip, and so do the ghosts.
         let stop = if l.overwrite && !l.independent { overwrite_stop(s, l) } else { Samples::MAX };
         for (a, b) in l.ghosts().into_iter().filter(|(a, _)| *a < stop).map(|(a, b)| (a, b.min(stop))) {
             let mut g = base.clone();
@@ -704,6 +704,36 @@ mod loop_corner_tests {
         assert_eq!(overwritten(&s, &drag(1200)), vec![(1000, 1200)]);
         // A locked clip that abuts the clip stops the drag at once: nothing shaded.
         assert!(overwritten(&s, &LoopDrag { from: 1500, start: 1000, clip: ids[1], ..drag(2400) }).is_empty());
+    }
+
+    /// A time-locked clip stops the overwrite preview as an edit-locked one does (#819), as the
+    /// commit (`clip.loop_to`) stops at either.
+    #[test]
+    fn the_overwrite_preview_stops_at_a_time_locked_clip() {
+        use transit_model::{ChannelFormat, Clip, TrackKind};
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
+        let mut ids = Vec::new();
+        for (start, len, locked) in [(0, 1000, false), (1000, 500, false), (1500, 500, true), (2000, 500, false)] {
+            let id = s.new_clip_id();
+            let mut c = Clip::midi(id, "m", start, len, Default::default());
+            c.time_locked = locked;
+            s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(c);
+            ids.push(id);
+        }
+        let drag = LoopDrag {
+            clip: ids[0],
+            from: 1000,
+            to: 2400,
+            cycle: 1000,
+            first_end: 1000,
+            start: 0,
+            looped: false,
+            independent: false,
+            overwrite: true,
+        };
+        assert_eq!(overwritten(&s, &drag), vec![(1000, 1500)]);
+        assert_eq!(overwrite_stop(&s, &drag), 1500);
     }
 }
 
