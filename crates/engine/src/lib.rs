@@ -78,6 +78,14 @@ pub enum EngineError {
     Refused(String),
 }
 
+/// A placement over a locked clip (#819) is refused with the notice naming the track as the whole
+/// message, as the status line shows the other refusals.
+impl From<edit::LockedDestination> for EngineError {
+    fn from(why: edit::LockedDestination) -> Self {
+        EngineError::Refused(why.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, EngineError>;
 
 /// Requests for the transport/audio engine, drained by the host app each frame.
@@ -1164,6 +1172,8 @@ mod audio_zone_tests;
 mod hidden_edge_activation_tests;
 #[cfg(test)]
 mod hidden_edge_tests;
+#[cfg(test)]
+mod locked_destination_tests;
 #[cfg(test)]
 mod loop_edit_tests;
 #[cfg(test)]

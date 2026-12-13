@@ -345,7 +345,7 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(r) = replace {
             cut_track(s, *t, r, true, follow);
         }
-        pasted += ops::paste(s, *t, at, clips, cb.length, sh).map_err(|why| bad("edit.paste", why))?.len();
+        pasted += ops::paste(s, *t, at, clips, cb.length, sh).map_err(|why| paste_refused("edit.paste", why))?.len();
         if follow && let (Some(lanes), Some(tr)) = (cb.automation.get(i % cb.automation.len().max(1)), s.track_mut(*t)) {
             for l in lanes {
                 let dst = tr.lane_mut(&l.param);
@@ -579,7 +579,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut n = 0;
     for t in &tracks {
         let clips = ops::copy_range(s, *t, range);
-        n += ops::paste(s, *t, range.end, &clips, range.len(), sh).map_err(|why| bad("edit.duplicate", why))?.len();
+        n += ops::paste(s, *t, range.end, &clips, range.len(), sh).map_err(|why| paste_refused("edit.duplicate", why))?.len();
         if follow && let Some(tr) = s.track_mut(*t) {
             for l in &mut tr.automation {
                 let pts: Vec<_> = l.points.iter().filter(|p| range.contains(p.at)).copied().collect();
@@ -606,7 +606,7 @@ fn repeat(e: &mut Engine, p: &Value) -> Result<Value> {
         let clips = ops::copy_range(s, *t, range);
         for k in 1..=count {
             let at = range.start.saturating_add(range.len().saturating_mul(k));
-            ops::paste(s, *t, at, &clips, range.len(), sh).map_err(|why| bad("edit.repeat", why))?;
+            ops::paste(s, *t, at, &clips, range.len(), sh).map_err(|why| paste_refused("edit.repeat", why))?;
         }
     }
     Ok(json!({"repeats": count}))
@@ -1030,7 +1030,7 @@ fn consolidate(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let mut midi = 0;
     for &t in &tracks {
-        if crate::edit::consolidate_midi(e.session_mut(), t, r) {
+        if crate::edit::consolidate_midi(e.session_mut(), t, r)? {
             midi += 1;
         } else if e.session().track(t).is_some_and(|tr| tr.kind.is_midi() && tr.clips().iter().any(|c| c.looping.is_some() && c.range().overlaps(&r)))
         {
