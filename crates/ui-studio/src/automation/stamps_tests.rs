@@ -754,12 +754,10 @@ fn after_a_dropped_report_no_remembered_value_is_written() {
     assert!(t.points(a, &AutoParam::Volume).contains(&(50_000, -12.0)), "trusted again at its next moved step");
 }
 
-/// MERGE(784-t2): MUST BE ENABLED when the tempo fix of `feat/784-t2-limits` is underneath: each
-/// report then carries the identity of the map the mix rendered it under (`WriteStamp::map`,
-/// `TempoMap::fingerprint`), and `stamps::report_position` converts from that map for every report
-/// kind. Not compiled on this base (`cfg(any())`): the base has no map identities to deliver.
-/// Enabling it is the merge's task: remove the `cfg(any())`, and it must pass with the conversion
-/// and fail with `report_position` ignoring `x.map`.
+/// With ADR 0066 T2 underneath, each report carries the identity of the map the mix rendered it
+/// under (`WriteStamp::map`, `TempoMap::fingerprint`), and `stamps::report_position` converts from
+/// that map for every report kind (enabled by the A1/H2 integration). Negative control:
+/// `report_position` ignoring `x.map`.
 ///
 /// A Write ride with a hold across a tempo edit made by the engine's tempo command during play (the
 /// lane's points retimed by it): a move heard before the edit, a hold mark reported between the
@@ -767,7 +765,6 @@ fn after_a_dropped_report_no_remembered_value_is_written() {
 /// after it under 60 BPM, End at Stop. Every point lands on the beat it was heard at; the hold
 /// covers exactly the beats the pass ran over; the old automation the pass did not run over is
 /// kept, retimed.
-#[cfg(any())]
 #[test]
 fn a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at() {
     let old = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
@@ -802,6 +799,37 @@ fn a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at() {
         vec![(20_000, -20.0), (48_000, -6.0), (119_999, -6.0), (120_000, -9.0), (144_000, -9.0), (600_000, -1.0)],
         "on the beats heard; the hold over exactly what the pass ran over"
     );
+}
+
+/// ADR 0058 P.8's tempo-map generation for every report kind (ADR 0066 T2, the A1/H2 integration):
+/// a Write ride on a bar-timebase track at 120 BPM; the engine's tempo command makes it 60 BPM while
+/// blocks rendered under the old map are still on their way: a loop wrap's End (47,999) and Start
+/// (0) reports from such a block, delivered after the edit, carry the old map's identity, so the
+/// hold closes at 95,998, the old position's beat under the new map, and the run starts again at 0.
+/// A report with no identity (made without a block) falls back to its step's map.
+///
+/// Fails before the integration: End and Start are written at their old-map positions (the hold
+/// closes at 47,999). Negative control: `report_position` ignoring `x.map`.
+#[test]
+fn a_jump_reported_under_the_old_map_after_a_tempo_edit_lands_on_its_beat() {
+    let old = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
+    let mut t = T::new();
+    t.app.engine.session_mut().tempo = old.clone();
+    let a = stamped_pass(&mut t, 0);
+    t.app.engine.session_mut().track_mut(a).unwrap().ticks_timebase = true;
+    let s1 = move_to(&mut t, a, -6.0);
+    t.app.auto.stamps.deliver(WriteStamp { map: old.fingerprint(), ..WriteStamp::applied(s1, a, StampLane::Volume, 24_000) });
+    t.held(1);
+    t.frames(5);
+    t.app.run("event.tempo", json!({"bpm": 60.0, "at": 0})).unwrap();
+    t.held(1);
+    let serial = t.app.engine.session().write_serial;
+    for (kind, at) in [(StampKind::End, 47_999), (StampKind::Start, 0)] {
+        t.app.auto.stamps.deliver(WriteStamp { map: old.fingerprint(), ..WriteStamp::new(kind, serial, a, StampLane::Volume, at, 0) });
+    }
+    t.held(1);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert_eq!(pts, vec![(0, -6.0), (48_000, -6.0), (95_998, -6.0)], "the hold closes on the beat its End was read at");
 }
 
 /// Review 4, C6: a ride with a hold across a tempo edit made by the engine's tempo command during a

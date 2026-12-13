@@ -120,3 +120,25 @@ fn a_jump_and_a_stop_report_where_the_reads_ended() {
     );
     assert!(got.iter().all(|x| !x.lead_in), "offset 0: every read played");
 }
+
+/// ADR 0066 T2 with ADR 0058 P.8 (the A1/H2 integration): every report of a playing block carries
+/// the identity of the tempo map the block was rendered under (`TempoMap::fingerprint`), so the
+/// interface converts its position from that map; the Stopped report, made without a block,
+/// carries none. Negative control: `lanes` not stamping the map (0 on every report).
+#[test]
+fn every_report_names_the_tempo_map_it_was_rendered_under() {
+    let (mut w, mut r) = StampWriter::new();
+    let busses = BusTable::default();
+    let mut s = named(3, &[AutoParam::Volume, AutoParam::Mute]);
+    s.tempo = transit_time::TempoMap::new(97.0, 4, 4).unwrap();
+    w.adopted(3);
+    w.report(at(&s, &busses, 1_000, false), std::iter::empty());
+    w.report(at(&s, &busses, 1_064, true), std::iter::empty());
+    let mut got = Vec::new();
+    r.drain(&mut got);
+    let fp = s.tempo.fingerprint();
+    assert!(fp != 0);
+    let (stopped, played): (Vec<&WriteStamp>, Vec<&WriteStamp>) = got.iter().partition(|x| x.kind == StampKind::Stopped);
+    assert!(!played.is_empty() && played.iter().all(|x| x.map == fp), "{played:?}");
+    assert!(stopped.iter().all(|x| x.map == 0), "{stopped:?}");
+}

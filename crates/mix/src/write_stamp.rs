@@ -108,10 +108,10 @@ pub struct WriteStamp {
     /// runs; for an Applied report that starts a glide, the value just before it: the glide's
     /// start). Fader stage lanes only; 0 for Mute, a master and a VCA.
     pub glide_db: f32,
-    /// The identity of the tempo map the mix rendered the report under. 0 on this base, which has
-    /// one map per snapshot and no identities. MERGE(784-t2): with ADR 0066 T2 the mix fills it with
-    /// `TempoMap::fingerprint` of the map in force at the block, and the interface converts the
-    /// position from that map (`stamps::report_position`).
+    /// The identity of the tempo map the mix rendered the report under (`TempoMap::fingerprint` of
+    /// the map in force at the block, ADR 0066 T2), so the interface converts the position from
+    /// that map for every report kind (`stamps::report_position`). 0 for a report made without a
+    /// block (tests, the Stopped report).
     pub map: u64,
 }
 
@@ -133,6 +133,12 @@ impl WriteStamp {
     #[must_use]
     pub fn floored(self, floor: i64) -> WriteStamp {
         WriteStamp { lead_in: self.ordinal < floor, ..self }
+    }
+
+    /// The same report rendered under the tempo map whose fingerprint is `map`.
+    #[must_use]
+    pub fn mapped(self, map: u64) -> WriteStamp {
+        WriteStamp { map, ..self }
     }
 
     /// The same report with the stage's glide at `at`.
@@ -267,6 +273,8 @@ impl StampWriter {
         // below it is flagged; the lane's first read at it is reported (P.8: "the lane's first read
         // of played audio (render ordinal 0; with H2, the floor's ordinal)").
         let floor = at.session.write_floor;
+        // The map the block was rendered under (ADR 0066 T2): every report carries its identity.
+        let map = at.session.tempo.fingerprint();
         // The read at the floor, when the block's reads reach it from below. (At the block's first
         // sample only when there were reads below it before: a stage behind latency.)
         let cross = ((k < floor && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && delta > 0))
@@ -276,7 +284,7 @@ impl StampWriter {
         let push = |w: &mut Self, kind: StampKind, x: Samples, o: i64, g: f32| {
             for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
                 let g = if lane == StampLane::Mute { 0.0 } else { g };
-                w.push(WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor));
+                w.push(WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map));
             }
         };
         let mut i = 0;
@@ -317,7 +325,7 @@ impl StampWriter {
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
             if self.ends.len() < self.ends.capacity() {
                 let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
-                self.ends.push(WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor));
+                self.ends.push(WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map));
             }
         }
     }

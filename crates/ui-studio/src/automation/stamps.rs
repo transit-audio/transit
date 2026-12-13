@@ -153,6 +153,9 @@ pub(crate) struct Stamps {
     /// Once the pass has stopped, the frames it may still wait for reports.
     waiting: Option<u32>,
     tempo: Option<Arc<TempoMap>>,
+    /// Every tempo map of the pass's snapshots and runs, by its fingerprint: the map a report names
+    /// (ADR 0066 T2).
+    maps: HashMap<u64, Arc<TempoMap>>,
     inbox: Vec<WriteStamp>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
     /// ring's dropped count is `seam_dropped`.
@@ -291,6 +294,7 @@ pub(super) fn end(app: &mut StudioApp) {
     st.reclosing.clear();
     st.gliding.clear();
     st.trusted.clear();
+    st.maps.clear();
     st.waiting = None;
     st.start = None;
     st.floor = 0;
@@ -314,6 +318,7 @@ fn tempo(app: &mut StudioApp) -> Arc<TempoMap> {
         _ => {
             let m = Arc::new(app.engine.session().tempo.clone());
             app.auto.stamps.tempo = Some(Arc::clone(&m));
+            app.auto.stamps.maps.insert(m.fingerprint(), Arc::clone(&m));
             m
         }
     }
@@ -332,11 +337,15 @@ pub(super) fn follow_tempo(app: &mut StudioApp) {
         Some(m) if **m == s.tempo => return,
         Some(m) => Arc::clone(m),
         None => {
-            app.auto.stamps.run_map = Some(Arc::new(s.tempo.clone()));
+            let m = Arc::new(s.tempo.clone());
+            app.auto.stamps.maps.insert(m.fingerprint(), Arc::clone(&m));
+            app.auto.stamps.run_map = Some(m);
             return;
         }
     };
-    app.auto.stamps.run_map = Some(Arc::new(s.tempo.clone()));
+    let m = Arc::new(s.tempo.clone());
+    app.auto.stamps.maps.insert(m.fingerprint(), Arc::clone(&m));
+    app.auto.stamps.run_map = Some(m);
     let conv = transit_engine::retime::Conversion::new(&old, &s.tempo, s.sample_rate);
     let bars = |k: &Key| s.track(k.0).is_some_and(|t| t.ticks_timebase);
     for (k, at) in app.auto.last.iter_mut().chain(app.auto.skipped.iter_mut()) {
@@ -495,7 +504,7 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     }
     let s = app.engine.session_arc();
     let Some(t) = s.track(key.0) else { return };
-    let at = report_position(&x, None, &s, t);
+    let at = report_position(&app.auto.stamps.maps, &x, None, &s, t);
     match x.kind {
         StampKind::End => {
             if app.auto.last.contains_key(&key) {
@@ -576,7 +585,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     if !lane.valid(t) {
         return;
     }
-    let at = report_position(&x, tempo.as_deref(), &s, t);
+    let at = report_position(&app.auto.stamps.maps, &x, tempo.as_deref(), &s, t);
     if glides {
         // The glide starts here from where the stage stood: the hold (or the glide it interrupts)
         // ends at this report, and the new value lands at the GlideEnd report.
@@ -612,14 +621,20 @@ fn below_floor(app: &StudioApp, x: &WriteStamp) -> bool {
     x.lead_in || x.ordinal < app.auto.stamps.floor
 }
 
-/// The one place a report's position becomes a position in the document's tempo map. On this base
-/// the report carries no map identity (`map` is 0): a point of a step is moved from that step's
-/// snapshot map (`snapshot`) by the retime a tempo edit applied, on a bar-timebase track.
-/// MERGE(784-t2): convert from the map `x.map` names (the map the mix rendered under), not from
-/// the step's snapshot map, for every report kind; then enable
-/// `a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at`.
-fn report_position(x: &WriteStamp, snapshot: Option<&TempoMap>, s: &Session, t: &Track) -> Samples {
-    match snapshot.filter(|m| **m != s.tempo && t.ticks_timebase) {
+/// The one place a report's position becomes a position in the document's tempo map (ADR 0058
+/// P.8, the tempo-map generation, with ADR 0066 T2): on a bar-timebase track a report rendered
+/// under another map than the document's is moved by the retime a tempo edit applied, from the map
+/// the mix rendered it under (`x.map`, every report kind). A report without a map identity (made
+/// without a block) falls back to its step's snapshot map (`snapshot`).
+fn report_position(maps: &HashMap<u64, Arc<TempoMap>>, x: &WriteStamp, snapshot: Option<&TempoMap>, s: &Session, t: &Track) -> Samples {
+    if !t.ticks_timebase {
+        return x.at;
+    }
+    let from = match x.map {
+        0 => snapshot,
+        id => maps.get(&id).map(|m| &**m).or(snapshot),
+    };
+    match from.filter(|m| **m != s.tempo) {
         Some(m) => transit_engine::retime::Conversion::new(m, &s.tempo, s.sample_rate).at(x.at),
         None => x.at,
     }
