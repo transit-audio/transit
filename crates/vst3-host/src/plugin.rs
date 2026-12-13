@@ -195,8 +195,9 @@ pub(crate) struct Shared {
     /// changed since the last activation, so the main thread re-prepares.
     routed: AtomicU64,
     outputs_changed: AtomicBool,
-    /// The extra outputs the last activation found (main thread writes, `Plugin::outputs` reads).
-    outputs: Mutex<Vec<transit_dsp::OutputDesc>>,
+    /// The extra outputs the last activation found (main thread writes; `Plugin::outputs` and the
+    /// host side that shows them, through `Plugin::declared_outputs`, read).
+    outputs: Arc<transit_dsp::DeclaredOutputs>,
     /// Live state loads (#78): the audio side drops what it queued before one.
     loads: Loads,
     /// The lifecycle (ADR 0064, decision 6): bumped while holding `core` at every activation
@@ -288,7 +289,7 @@ impl Shared {
                     );
                 }
                 core.active_outputs = layout.active_outputs;
-                *lock(&self.outputs) = outputs::descriptions(&layout);
+                self.outputs.set(outputs::descriptions(&layout));
                 core.inputs = inputs;
                 core.outputs = outputs;
                 core.has_input = layout.inputs.first().is_some_and(|&c| c > 0);
@@ -632,7 +633,7 @@ impl Vst3Plugin {
             activation: AtomicU64::new(0),
             routed: AtomicU64::new(0),
             outputs_changed: AtomicBool::new(false),
-            outputs: Mutex::new(Vec::new()),
+            outputs: Arc::default(),
             loads: Loads::default(),
             generation: AtomicU64::new(0),
             alive: AtomicBool::new(false),
@@ -1203,7 +1204,11 @@ impl Plugin for Vst3Plugin {
     }
 
     fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
-        lock(&self.shared.outputs).clone()
+        self.shared.outputs.get()
+    }
+
+    fn declared_outputs(&self) -> Option<Arc<transit_dsp::DeclaredOutputs>> {
+        Some(Arc::clone(&self.shared.outputs))
     }
 
     fn route_outputs(&mut self, outputs: transit_dsp::OutputSet) {
