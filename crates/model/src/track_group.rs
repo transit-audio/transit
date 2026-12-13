@@ -1,5 +1,6 @@
 //! The tracks a group header acts on (#779): its record-arm and input-monitor buttons are a
-//! shortcut for pressing each member's own button, so they need the members a press reaches.
+//! shortcut for pressing each member's own button, so they need the members a press reaches. Its
+//! Solo is the folder's own (#818): the solo rule reads which tracks sit inside a soloed folder.
 
 use crate::{Session, Track, TrackId, TrackKind};
 
@@ -74,6 +75,31 @@ impl Session {
             })
             .map(|t| t.id)
             .collect()
+    }
+
+    /// Whether `t` sits inside a routing folder whose own solo is on while it is active: a plain
+    /// group or a rack (ADR 0034), at any depth up to 64 folders above `t`, looking only at
+    /// folders. A group header's Solo plays every track inside it (#818; ADR 0058 decision 6 as
+    /// amended 2026-12-13), whatever each member's own solo button says, which this leaves alone.
+    /// A chain that loops back on itself (a hostile file) ends at the same 64-folder bound.
+    ///
+    /// Allocation-free and lock-free: the external MIDI path asks it per block on the audio thread.
+    #[must_use]
+    pub fn inside_soloed_folder(&self, t: &Track) -> bool {
+        let mut cur = t.folder.filter(|f| *f != t.id);
+        for _ in 0..MAX_DEPTH {
+            let Some(f) = cur else { return false };
+            match self.track(f) {
+                Some(folder) if folder.is_folder() => {
+                    if folder.mixer.solo && !folder.inactive {
+                        return true;
+                    }
+                    cur = folder.folder.filter(|x| *x != f);
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Whether the folder chain from `start` (the folder of track `from`) reaches `g` through
@@ -182,6 +208,61 @@ mod tests {
             s.track_mut(t).unwrap().folder = Some(f);
         }
         assert!(s.group_members_beyond_depth(band).is_empty());
+    }
+
+    /// #818: a soloed group or rack plays every track inside it, at any depth; an inactive soloed
+    /// folder solos nothing; the members' own solo buttons are not read or needed.
+    #[test]
+    fn a_track_is_inside_a_soloed_folder_at_any_depth_through_groups_and_racks() {
+        let mut s = Session::default();
+        let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+        let a = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+        let inner = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Guitars"));
+        let b = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let rack = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Rack"));
+        let chain = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Chain"));
+        let outside = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Click"));
+        for (t, f) in [(a, outer), (inner, outer), (b, inner), (rack, inner), (chain, rack)] {
+            s.track_mut(t).unwrap().folder = Some(f);
+        }
+        s.track_mut(rack).unwrap().rack = Some(Rack::default());
+        let inside = |s: &Session| -> Vec<TrackId> { s.tracks.iter().filter(|t| s.inside_soloed_folder(t)).map(|t| t.id).collect() };
+        let solo = |s: &mut Session, t: TrackId, v: bool| s.track_mut(t).unwrap().mixer.solo = v;
+        assert!(inside(&s).is_empty(), "nothing soloed");
+        solo(&mut s, outer, true);
+        assert_eq!(inside(&s), vec![a, inner, b, rack, chain], "the outer group: everything inside it, not itself");
+        solo(&mut s, outer, false);
+        solo(&mut s, inner, true);
+        assert_eq!(inside(&s), vec![b, rack, chain], "the inner group");
+        solo(&mut s, inner, false);
+        solo(&mut s, rack, true);
+        assert_eq!(inside(&s), vec![chain], "a rack's chains");
+        solo(&mut s, rack, false);
+        solo(&mut s, b, true);
+        assert!(inside(&s).is_empty(), "a member's solo puts nothing inside a soloed folder");
+        solo(&mut s, b, false);
+        solo(&mut s, outer, true);
+        s.track_mut(outer).unwrap().inactive = true;
+        assert!(inside(&s).is_empty(), "an inactive soloed folder solos nothing");
+        // A folder pointer at a track that is not a folder is not a group.
+        s.track_mut(outer).unwrap().inactive = false;
+        s.track_mut(outside).unwrap().folder = Some(a);
+        solo(&mut s, a, true);
+        assert!(!s.inside_soloed_folder(s.track(outside).unwrap()), "a soloed audio track holds nothing");
+    }
+
+    #[test]
+    fn a_folder_loop_ends_the_soloed_folder_walk() {
+        let mut s = Session::default();
+        let left = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Left"));
+        let right = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Right"));
+        let lost = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lost"));
+        for (t, f) in [(left, right), (right, left), (lost, left)] {
+            s.track_mut(t).unwrap().folder = Some(f);
+        }
+        assert!(!s.inside_soloed_folder(s.track(lost).unwrap()), "no folder soloed: the walk ends at the bound");
+        s.track_mut(right).unwrap().mixer.solo = true;
+        assert!(s.inside_soloed_folder(s.track(lost).unwrap()), "the soloed folder above it in the loop");
     }
 
     #[test]
