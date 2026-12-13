@@ -109,3 +109,33 @@ fn a_take_that_holds_only_its_lead_is_placed_where_it_was_played_and_said() {
     assert!(!e.messages_since(mark).iter().any(|m| m.contains("is empty")), "{:?}", e.messages_since(mark));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The lead-only line follows the piece that is placed (the S1 review, N-B2): a file of 4,000 frames
+/// with a lead of 2,400 whose pass ended at its origin (`end` 0: a punch out on the fly right at the
+/// latch) is cut at `end + lead` = 2,400 frames, all lead, and placed whole before the latch; the
+/// line is said. Negative control: deciding "lead only" on the file before the cut (4,000 > 2,400)
+/// places the piece silently.
+#[test]
+fn a_take_cut_to_its_lead_by_its_end_is_placed_and_said() {
+    let dir = transit_test_support::TestDir::new("placement-lead-cut");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Take_01.wav");
+    let frames = 4_000usize;
+    let mut bytes = transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap();
+    bytes.extend((0..frames).flat_map(|i| (i as f32 / 16_384.0 + 0.001).to_le_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut e = Engine::default();
+    let t = TrackId(e.execute("track.new", &serde_json::json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mut take = Take::new(t, path.clone(), 1);
+    take.placement = Some(crate::take_placement::ResolvedPlacement { reference: None, shift: Some(2_400) });
+    let plan = Recording { takes: vec![take], rate: 48_000, end: Some(0), ..Recording::new(48_000) };
+    let mark = e.message_pushes();
+    let placed = place_pass(&mut e, &plan, vec![(t, path)], false, None);
+    assert_eq!(placed.audio.len(), 1, "{:?}", e.messages_since(mark));
+    let clip = e.session().find_clip(placed.audio[0]).unwrap().1.clone();
+    assert_eq!((clip.start, clip.length), (45_600, 2_400));
+    let said = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).count();
+    assert_eq!(said, 1, "{:?}", e.messages_since(mark));
+    let _ = std::fs::remove_dir_all(&dir);
+}
