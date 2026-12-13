@@ -187,6 +187,9 @@ pub(crate) struct Shared {
     key_input: AtomicBool,
     /// The last activation (at a preparation or a restart) was refused ([`Plugin::refused_activation`]).
     refused: Arc<AtomicBool>,
+    /// The extra outputs the last activation found, for the host side that shows them
+    /// ([`Plugin::declared_outputs`]); `Plugin::outputs` reads the core's own list.
+    declared: Arc<transit_dsp::DeclaredOutputs>,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
     /// An offline render processes it (ADR 0018, amendment section E.3): the live servicing
@@ -414,6 +417,7 @@ impl Shared {
         self.host.restart.store(false, Ordering::Relaxed);
         core.inst.deactivate();
         let activated = core.activate(self.info);
+        self.declared.set(core.extra_outputs.clone());
         self.publish_activation(core, activated.is_some());
         self.refused.store(activated.is_none(), Ordering::Release);
         self.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
@@ -537,6 +541,7 @@ impl ClapPlugin {
             latency: AtomicUsize::new(0),
             key_input: AtomicBool::new(key_input),
             refused: Arc::new(AtomicBool::new(false)),
+            declared: Arc::default(),
             main: std::thread::current().id(),
             offline: AtomicBool::new(false),
             host: Arc::clone(&host),
@@ -1084,6 +1089,7 @@ impl Plugin for ClapPlugin {
         let ports = core.extra_outputs.iter().map(|o| o.index as usize + 1).max().unwrap_or(0);
         self.tap_gates.resize_with(ports, Gate::new);
         self.tap_gates.iter_mut().for_each(|g| g.set_rate(sr));
+        shared.declared.set(core.extra_outputs.clone());
         shared.publish_activation(&core, activated.is_some());
         shared.refused.store(activated.is_none(), Ordering::Release);
         self.take_dialect();
@@ -1160,6 +1166,10 @@ impl Plugin for ClapPlugin {
 
     fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
         lock(&self.shared.core).extra_outputs.clone()
+    }
+
+    fn declared_outputs(&self) -> Option<Arc<transit_dsp::DeclaredOutputs>> {
+        Some(Arc::clone(&self.shared.declared))
     }
 
     fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
