@@ -95,7 +95,7 @@ fn recovery_places_a_take_as_completion_does() {
         let pass = crate::midi_journal::read_pass(&s.journal, p.takes.clone()).unwrap();
         let shifts: Vec<TrackShift> = shift.map(|x| vec![TrackShift { track: s.midi, shift: x }]).unwrap_or_default();
         assert_eq!(pass.shifts, shifts, "the header's shifts read back");
-        let midi = crate::io::MidiPass { shifts: Shifts(&shifts), plan: &p, events: &pass.events, stop: pass.stop, wrap: None };
+        let midi = crate::io::MidiPass { shifts: Shifts(&shifts), plan: &p, events: &pass.events, stop: pass.stop, wrap: None, held: &[] };
         let placed = crate::io::place_pass(&mut live, &p, vec![(s.audio, s.take.clone())], true, Some(midi));
         assert!(placed.refused.is_none(), "{:?}", placed.refused);
         // Recovery.
