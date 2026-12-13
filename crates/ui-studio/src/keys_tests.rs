@@ -916,6 +916,9 @@ impl T {
     fn step_on(&mut self) {
         self.key("S", json!({}));
         assert!(self.app.keys.layout.step_on, "Step is on");
+        // Step entry's clock stands still unless a test moves it: a tap is never a hold because
+        // the machine was slow (#817).
+        self.app.keys.step.test_now_ms = Some(0);
     }
 
     fn played(&mut self, pitch: u8, velocity: u8, on: bool) {
