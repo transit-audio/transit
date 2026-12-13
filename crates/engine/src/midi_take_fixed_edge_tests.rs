@@ -7,6 +7,14 @@
 //! recording interval. An already playable tick never moves, nothing moves more than one tick, an
 //! event at or after the boundary is never pulled inside, and an event with no permitted tick is
 //! kept where it rounds and reported. The tests assert what plays.
+//!
+//! Eligibility (the record, settled): "An otherwise eligible event qualifies for the one-tick move
+//! only if its own placed position, calculated under the take's placement reference before tick
+//! rounding, is strictly before the fixed boundary in the same time reference. An event placed at
+//! or after that boundary is never pulled back inside it." Placement reference: these tests run
+//! under this base's only one, the event's capture offset from the latch placed as is (session
+//! sample = latch + offset); ADR 0073's references are not on this base. The builder decides on
+//! the placed position before rounding, so the rule carries over when placement changes.
 #![allow(clippy::unwrap_used)]
 
 use super::playback_tests::{ccs, played, spans};
@@ -137,4 +145,20 @@ fn a_punch_merged_into_a_longer_clip_keeps_ordinary_rounding() {
         pos += 512;
     }
     assert_eq!((spans(&got, 60).first().map(|s| s.0), ccs(&got, 7)), (Some(48_000), vec![48_000]), "{got:?}");
+}
+
+/// Eligibility is the placed position before rounding, strictly before the boundary, never the
+/// rounded tick: with an off-grid punch-out at 48,010 (grid end 48,000), the pair placed at 48,009
+/// is inside and plays one tick early at 47,975; the pairs placed at 48,010 and 48,011 round to
+/// tick 1,920 (48,000, before the boundary) but are placed at or after it, so they are excluded.
+#[test]
+fn eligibility_is_the_placed_position_before_rounding_not_the_rounded_tick() {
+    let (tempo, sr) = tempo();
+    let events = [cc(48_009, 7), on(48_009, 60), cc(48_010, 8), on(48_010, 61), cc(48_011, 9), on(48_011, 62)];
+    let (built, _) = build_laps(&tempo, sr, &events, &punched(Range::new(0, 48_010)), None, 50_000);
+    assert_eq!(built[0].range, Range::new(0, 48_010));
+    assert_eq!((notes(&built[0]), ctrls(&built[0])), (vec![(60, 1_919, 1)], vec![(1_919, 7)]));
+    let got = played(&tempo, &built);
+    assert_eq!((spans(&got, 60), ccs(&got, 7)), (vec![(47_975, 48_000)], vec![47_975]), "{got:?}");
+    assert_eq!((spans(&got, 61), spans(&got, 62), ccs(&got, 8), ccs(&got, 9)), (vec![], vec![], vec![], vec![]), "placed at or after the boundary");
 }
