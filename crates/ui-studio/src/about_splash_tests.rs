@@ -305,17 +305,21 @@ fn count_rows(ctx: &egui::Context, layer: egui::LayerId) -> std::sync::Arc<std::
 
 /// The About window is a fixed 560 points of content wide (the window about 594 with the body padding), its
 /// small print wraps to that width, and the whole window fits a 1366x768 screen at 1x and a 1920x1080 screen at 150
-/// percent (1280x720 points) with the third-party notices collapsed and expanded.
+/// percent (1280x720 points) with the third-party notices collapsed and expanded, with and without an update notice
+/// (the notice and the always-shown privacy sentence both add height).
 #[test]
 fn the_about_window_is_wide_and_fits_small_screens() {
     for (zoom, screen) in [(1.0, egui::vec2(1366.0, 768.0)), (1.5, egui::vec2(1280.0, 720.0))] {
-        for expanded in [false, true] {
+        for (expanded, update) in [(false, false), (true, false), (false, true), (true, true)] {
             let layer = crate::layout_gate::modal_window("About transit");
             let mut t = T::new();
             let rows = count_rows(&t.ctx, layer);
             crate::layout_gate::watch(&t.ctx, layer);
             t.screen = screen;
             t.app.ui.ui_zoom = zoom;
+            if update {
+                t.app.update.notice = Some(crate::update::UpdateNotice { version: "9.9.9".into(), url: "https://example.invalid/r".into() });
+            }
             t.app.about.app_version = "9.9.9-a-version-string-that-is-longer-than-any-release".into();
             t.menu("Help");
             t.menu("About transit…");
@@ -323,7 +327,7 @@ fn the_about_window_is_wide_and_fits_small_screens() {
                 let h = rect(&t.inspect()["about"]["notices"]);
                 t.click(mid(h));
             }
-            let what = format!("zoom {zoom}, expanded {expanded}");
+            let what = format!("zoom {zoom}, expanded {expanded}, update notice {update}");
             let about = t.inspect()["about"].clone();
             let w = rect(&about["window"]);
             // 560 of content plus the tool window's 16 a side and the 1 point edge: about 594 (it was 340).
@@ -333,14 +337,14 @@ fn the_about_window_is_wide_and_fits_small_screens() {
             assert!(((wm[0] + wm[2]) / 2.0 - (w[0] + w[2]) / 2.0).abs() < 2.0, "{what}: the wordmark stays centered");
             // Before the widening the credits took 18 rows and the trademark lines 6. The credits are now a hanging list
             // (a name column and a description column): each description takes at most two rows. The privacy sentence
-            // belongs to the update check and shows only with its notice (the layout test below).
+            // always shows, with or without an update notice, on one row.
             let rows = rows.lock().unwrap();
             for line in crate::about::THIRD_PARTY.lines() {
                 let what_ = line.split_once(": ").unwrap().1;
                 assert!(rows[what_] <= 2, "{what}: credit rows {} for {what_}", rows[what_]);
             }
             assert_eq!(rows[crate::about::TRADEMARKS], 3, "{what}: one row a trademark line");
-            assert!(!rows.contains_key(crate::update::PRIVACY), "{what}: no privacy sentence without an update notice");
+            assert_eq!(rows.get(crate::update::PRIVACY), Some(&1), "{what}: the privacy sentence shows on one row");
             drop(rows);
             crate::layout_gate::assert_clean(&t.ctx, layer);
         }
@@ -479,9 +483,9 @@ fn the_about_layout_dump() {
 #[test]
 fn the_about_window_has_one_alignment_scheme_at_three_scales() {
     let fine = crate::theme::TOKENS.text_faint;
-    for zoom in [1.0f32, 1.5, 2.0] {
-        let (all, win) = about_blocks(zoom, false);
-        let what = format!("zoom {zoom}");
+    for (zoom, update) in [1.0f32, 1.5, 2.0].into_iter().flat_map(|z| [(z, false), (z, true)]) {
+        let (all, win) = about_blocks(zoom, update);
+        let what = format!("zoom {zoom}, update notice {update}");
         let (x0, x1) = (win[0] + 16.0, win[2] - 16.0);
         // Skip the title bar's text.
         let blocks: Vec<&Block> = all.iter().filter(|b| b.ink.min.y > win[1] + 30.0).collect();
@@ -550,8 +554,8 @@ fn the_about_window_has_one_alignment_scheme_at_three_scales() {
             assert!(text.contains(line), "{what}: trademark line {line} missing");
         }
         assert!(text.contains("Émilie Gillet") && text.contains("Oliver Rockstedt") && text.contains("Xiph.Org Foundation"));
-        // The privacy sentence is not shown alone; it follows the update notice it belongs to.
-        assert!(!text.contains(crate::update::PRIVACY), "{what}: privacy sentence without its notice");
+        // The privacy sentence always shows, notice or not; with a notice it follows the notice line.
+        assert!(text.contains(crate::update::PRIVACY), "{what}: privacy sentence without an update notice");
         let (with, _) = about_blocks(zoom, true);
         let notice = with.iter().find(|b| b.text == "transit v9.9.9 is available").expect("the notice line");
         let privacy = with.iter().find(|b| b.text == crate::update::PRIVACY).expect("the privacy sentence with the notice");

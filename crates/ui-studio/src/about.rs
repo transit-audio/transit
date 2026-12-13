@@ -68,9 +68,14 @@ Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other cou
 /// points). Fixed, not a default, so the window does not change width with the content (a long version string, an
 /// update notice).
 const CONTENT_W: f32 = 560.0;
-/// The window's height in points with the third-party notices collapsed (measured at the width above: about 580 since
-/// the groups got their breathing room, was 513; plus room for the window's edge): what is left of the screen below this is the notices list's, up to [`NOTICES_MAX_H`].
-const NOTICES_RESERVE_H: f32 = 630.0;
+/// The window's height in points with the third-party notices collapsed, in its tallest case (measured at the width
+/// above: about 606 with the always-shown privacy sentence, about 646 with an update notice too; was 513 before the
+/// groups got their breathing room; plus room for the expanded header's own row): what is left of the screen below this
+/// is the notices list's, from [`NOTICES_MIN_H`] up to [`NOTICES_MAX_H`].
+const NOTICES_RESERVE_H: f32 = 652.0;
+/// The least height the third-party notices list takes when it is expanded: it scrolls, and the window still fits
+/// 1280x720 points with an update notice up.
+const NOTICES_MIN_H: f32 = 60.0;
 /// The most height the third-party notices list takes when it is expanded.
 const NOTICES_MAX_H: f32 = 220.0;
 /// Wordmark width in points.
@@ -142,7 +147,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let mut open = true;
     let mut close = false;
     // The expanded list shrinks on a short screen so the whole window still fits it (1280x720 points at 150 percent).
-    let notices_h = (ctx.content_rect().height() - NOTICES_RESERVE_H).clamp(80.0, NOTICES_MAX_H);
+    let notices_h = (ctx.content_rect().height() - NOTICES_RESERVE_H).clamp(NOTICES_MIN_H, NOTICES_MAX_H);
     let r = crate::theme::modal_window(ctx, "About transit")
         .open(&mut open)
         .collapsible(false)
@@ -162,10 +167,12 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                 ui.add_space(SPACE / 2.0);
                 if let Some(n) = &app.update.notice {
                     crate::update::notice_line(ui, n);
-                    // The privacy sentence belongs to the update check: it shows with the notice that check produced.
-                    ui.label(egui::RichText::new(crate::update::PRIVACY).color(TOKENS.text_faint).size(FINE_PRINT));
                     ui.add_space(SPACE / 2.0);
                 }
+                // The update check's privacy sentence always shows, with or without a notice: transparency does not
+                // depend on an update being available.
+                ui.label(egui::RichText::new(crate::update::PRIVACY).color(TOKENS.text_faint).size(FINE_PRINT));
+                ui.add_space(SPACE / 2.0);
                 s.repo = REPO_URL.to_string();
                 ui.hyperlink_to(REPO_LINK, REPO_URL);
                 ui.add_space(SPACE / 2.0);
