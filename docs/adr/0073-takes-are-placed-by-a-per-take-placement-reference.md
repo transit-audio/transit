@@ -440,7 +440,16 @@ Adopted by the coordinator from the judging round on S4's plan; the user-visible
 
 Also: an end-to-end test with a labeled input sample, nonzero device delays and conversion, proving that the render ordinal used by the fader and the file's capture-time mapping identify the same occurrence; the existing refusal of tempo edits while recording (`tempo_lock.rs`) verified, with history and map identity across an earlier re-anchor; and the grab ramp test of ADR 0058's grab rule (zero displacement, a small known displacement, delayed snapshot adoption), testing actual gain and written points.
 
-**Proof obligation added to section 7.** When independently required prerequisites change the harness's observations, their reviewed integration head becomes the base for the next placement step. In particular A1's application stamps and ADR 0072 section 4.2's heard floor may change the automation fixtures recorded before A1. The integration change is separately compared, explained and reviewed. The lead records the new baseline before S4. S4 at zero shift changes none of those observations.
+**Prerequisite integration and baseline, amending section 7.** Preserve the original S1 evidence. Compare the clean A1/H2 integration with it, explain and independently review every difference. The lead alone re-records fixtures whose changes are justified by those prerequisites, at the reviewed integration head before S4. This is an additional permitted baseline change beside S1's lead-only takes and S5's press lead. S4 at zero shift preserves all 37 fixtures, including automation. Separately prove identical report streams and written lanes for `Some(0)` and `None`, with an effective nonzero-shift negative control. Retain signal-level evidence independently of the harness's automation-output exception.
+
+**Required implementation order**
+
+1. On `int/073-a1`, with H2 already integrated, complete ADR 0072 section 4.2 in separate prerequisite commits. Carry the heard sample's ordinal through segment history and publication. Read the heard position and matching ordinal coherently at the pass's first step, floored at session start. Compare ordinals and move the real crossing Start to that floor. Supply all three section 4.2 tests, including Locate after discarded rendering, preservation before the first stamp and stationary Write. Complete T2 map identity for every report kind and the seamless takeover rule. Retain the original source ordinal and identity through placement.
+2. Hand the baseline comparison to the lead and freeze the reviewed integration baseline.
+3. Implement exact gate provenance and the selected A1 piece walk without a pending-cut scheduler.
+4. Implement reliable run breaks, floor crossings, Stop and bounded reporting failures, preserving the existing curve and undo behavior.
+5. Implement the admission checks and the shared S5 press-interval contract under 1.8 and 1.10.
+6. Prove zero-shift identity and injected-shift replay. Production activation remains S6 with #801 in Part 4's single push.
 
 ### 4. Text of other records (applied by each record's owner)
 
