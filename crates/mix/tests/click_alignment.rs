@@ -71,11 +71,14 @@ struct Delay {
     /// The transports it was handed, with the length of the call that followed (T5).
     seen: Option<Arc<Mutex<Vec<(Transport, usize)>>>>,
     last: Option<Transport>,
+    /// Transport-driven: sounds an impulse wherever the transport it is handed crosses a beat (a
+    /// sequencer following the host's transport), then delays it by `lat`.
+    driven: bool,
 }
 
 impl Delay {
     fn new(lat: usize, instrument: bool) -> Self {
-        Delay { lat, instrument, clock: 0, rings: vec![vec![0.0; RING]; 2], ons: Vec::with_capacity(64), seen: None, last: None }
+        Delay { lat, instrument, clock: 0, rings: vec![vec![0.0; RING]; 2], ons: Vec::with_capacity(64), seen: None, last: None, driven: false }
     }
 }
 
@@ -110,13 +113,21 @@ impl Plugin for Delay {
         if !CALLBACK.get() {
             ON_WORKER.fetch_add(1, Ordering::Relaxed);
         }
+        let from = self.last.filter(|t| t.playing).map(|t| t.samples);
         if let (Some(seen), Some(t)) = (&self.seen, self.last.take()) {
             seen.lock().unwrap().push((t, frames));
         }
         for i in 0..frames {
             let at = self.clock + i;
             for (c, ring) in self.rings.iter_mut().enumerate() {
-                let x = if self.instrument { f32::from(self.ons.contains(&at)) } else { io.get(c).map_or(0.0, |ch| ch[i]) };
+                let beat = from.is_some_and(|p| (p + i as i64).rem_euclid(BEAT as i64) == 0);
+                let x = if self.driven {
+                    f32::from(beat)
+                } else if self.instrument {
+                    f32::from(self.ons.contains(&at))
+                } else {
+                    io.get(c).map_or(0.0, |ch| ch[i])
+                };
                 ring[at % RING] = x;
                 let y = ring[(at + RING - self.lat) % RING];
                 if let Some(ch) = io.get_mut(c) {
@@ -222,7 +233,9 @@ fn make(spec: &InstanceSpec, s: &Session) -> Option<NewInstance> {
         s.track(spec.track)?.mixer.inserts.get(spec.slot)?.as_ref()?
     };
     let n: usize = insert.preset.parse().ok()?;
-    Some(NewInstance { plugin: Box::new(Delay::new(n, spec.id.ends_with("inst"))), refused_state: false })
+    let mut d = Delay::new(n, spec.id.ends_with("inst"));
+    d.driven = spec.id.ends_with("tdriven");
+    Some(NewInstance { plugin: Box::new(d), refused_state: false })
 }
 
 /// How the strips render: serially, or through this many render workers (`None`: the host's
@@ -402,7 +415,8 @@ fn compensation_off_the_click_follows_the_master_chain_and_nothing_else_is_align
 /// ADR 0073 amendment A3.1 (the maintainer: "Leave the plugin transport unchanged."): a latent
 /// instrument is handed the render position of the block it processes, whatever its latency `L`:
 /// the first call of a start from 0 and from 48,000 says `playing` at exactly that position; every
-/// later call is at the previous call's end; across a loop wrap it jumps back to the loop start;
+/// later call is at the previous call's end; across a loop wrap it jumps back to the loop start and
+/// across a running Locate to the Locate's position;
 /// shortened blocks (the wrap's cut) included; blocks of 32, 128 and 512. The VST3 and CLAP hosts
 /// hand this `Transport` on unchanged (`the_transport_fills_the_process_context`,
 /// `the_transport_reaches_clap_in_fixed_point`). Control: a transport advanced by `L` fails.
@@ -439,7 +453,11 @@ fn a_latent_instrument_is_handed_the_render_position() {
                 let mut buf = vec![vec![0.0f32; block]; 2];
                 let mut pos = lo;
                 let mut want = Vec::new();
-                for _ in 0..(3 * 3_017 / block + 3) {
+                for i in 0..(3 * 3_017 / block + 3) {
+                    // A running Locate to the middle of the loop after a few blocks.
+                    if i == 3 {
+                        pos = lo + 1_234;
+                    }
                     let n = (block as i64).min(hi - pos) as usize;
                     mix.render_active(pos, n, &mut buf);
                     want.push((pos, n));
@@ -518,5 +536,31 @@ fn the_click_stays_out_of_a_bounce_and_the_program_loudness() {
             done += n;
         }
         assert!(clicked_blocks > 0, "block {block}: the click sounded");
+    }
+}
+
+/// Part 3.1 (the judge's clarification): a transport-driven latent instrument (it sounds where the
+/// transport it is handed crosses a beat, as a sequencer following the host does) leaves Main with
+/// the dry track at `B + A`, beside the note-driven one of T1: the transport at the render position
+/// and the delay compensation agree. `L` 0, 37 and 2,112; blocks 32, 128 and 512. Control: a
+/// transport advanced by `L` puts it `L` early (c4).
+#[test]
+fn a_transport_driven_latent_instrument_sounds_with_the_music() {
+    for l in [0usize, 37, 2_112] {
+        for block in [32usize, 128, 512] {
+            let c = Case { l, slower: 0, m: 0 };
+            let driven = |dry: bool| {
+                let mut s = session(c, true, false, dry);
+                let inst = s.tracks.iter().find(|t| t.kind == TrackKind::Instrument).unwrap().id;
+                s.track_mut(inst).unwrap().instrument = Some(preset("clap:test.tdriven", l));
+                s
+            };
+            let (alone, _) = render(&driven(false), block, Path::Serial, false);
+            let dry_session = session(c, true, false, true);
+            let (dry, latency) = render(&dry_session, block, Path::Serial, false);
+            assert_eq!(latency, l, "L {l} block {block}");
+            assert_eq!(impulses(&alone[0]), beats_at(l), "L {l} block {block}: the transport-driven instrument at B + A");
+            assert_eq!(impulses(&dry[0]), beats_at(l), "L {l} block {block}: the dry track at B + A");
+        }
     }
 }
