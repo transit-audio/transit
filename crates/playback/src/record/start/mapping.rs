@@ -196,7 +196,7 @@ impl InputStart {
         }
         let frame = self.shared.press.load(Ordering::Relaxed);
         let generation = self.shared.press_generation.load(Ordering::Relaxed);
-        (frame != NO_PRESS).then(|| match generation {
+        (frame != NO_PRESS).then_some(match generation {
             CLOCK => PressFrame::Clock(frame),
             generation => PressFrame::Fallback(super::PressFallback { generation, frame }),
         })
