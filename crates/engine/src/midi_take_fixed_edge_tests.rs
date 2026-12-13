@@ -162,3 +162,16 @@ fn eligibility_is_the_placed_position_before_rounding_not_the_rounded_tick() {
     assert_eq!((spans(&got, 60), ccs(&got, 7)), (vec![(47_975, 48_000)], vec![47_975]), "{got:?}");
     assert_eq!((spans(&got, 61), spans(&got, 62), ccs(&got, 8), ccs(&got, 9)), (vec![], vec![], vec![], vec![]), "placed at or after the boundary");
 }
+
+/// The report's wording (review N-7): a full sentence after the colon, singular and plural.
+#[test]
+fn the_unplayable_report_reads_as_sentences() {
+    assert_eq!(
+        unplayable_note(1),
+        "1 recorded MIDI event at a punch, loop or clip edge cannot play: no tick inside the clip fits it. It is kept in the clip; extend the clip to hear it."
+    );
+    assert_eq!(
+        unplayable_note(2),
+        "2 recorded MIDI events at a punch, loop or clip edge cannot play: no tick inside the clip fits them. They are kept in the clip; extend the clip to hear them."
+    );
+}
