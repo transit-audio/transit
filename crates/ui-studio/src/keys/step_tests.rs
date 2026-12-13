@@ -946,6 +946,28 @@ fn a_held_space_override_is_let_go_by_a_dialog() {
     assert!(!held_rests(true), "no rest is written behind the dialog");
 }
 
+/// #817: a played note reaches the product's own poll while closing holds the app: `logic` ends
+/// before the poll, so it is never drained and nothing is entered.
+#[test]
+fn nothing_played_while_closing_is_entered() {
+    let entered = |closing: bool| {
+        let mut t = T::open();
+        t.step_on();
+        let cursor = t.app.keys.step.cursor;
+        if closing {
+            t.app.begin_close();
+        }
+        t.app.keys.step_test_played = vec![
+            (transit_playback::PlayedMidi::Note(transit_playback::PlayedNote { pitch: 60, velocity: 90, on: true }), 10),
+            (transit_playback::PlayedMidi::Note(transit_playback::PlayedNote { pitch: 60, velocity: 0, on: false }), 20),
+        ];
+        t.frames(3);
+        t.app.keys.step.cursor != cursor
+    };
+    assert!(entered(false), "control: the same notes are entered with the app not closing");
+    assert!(!entered(true), "nothing is entered while the app is closing");
+}
+
 /// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
 #[test]
 fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
