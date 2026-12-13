@@ -550,3 +550,7 @@ mod idle_start_tests;
 #[cfg(test)]
 #[path = "applied_tempo_clock_tests.rs"]
 mod tempo_clock_tests;
+
+#[cfg(test)]
+#[path = "applied_click_clock_tests.rs"]
+mod click_clock_tests;
