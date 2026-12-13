@@ -31,8 +31,7 @@ fn cut(start: Samples, stop: Samples) -> Cut {
 
 /// A session with `tempo` and one MIDI track sent to an external port, holding `clips`.
 fn session(tempo: &TempoMap, clips: Vec<Clip>) -> (Session, TrackId) {
-    let mut s = Session::default();
-    s.tempo = tempo.clone();
+    let mut s = Session { tempo: tempo.clone(), ..Session::default() };
     let t = s.add_track(TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
     let track = s.track_mut(t).unwrap();
     track.playlist_mut().unwrap().clips.extend(clips);
