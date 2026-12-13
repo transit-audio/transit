@@ -734,6 +734,8 @@ struct Cut {
     over: bool,
     /// Where its clips lie once placed, punch applied: what the pass numbers it by.
     coverage: Vec<Range>,
+    /// The file holds no more than its lead: placed whole before the latch, and said (N7).
+    lead_only: bool,
 }
 
 /// The audio side of a pass, prepared.
@@ -900,12 +902,13 @@ fn prepare_audio(
             Got::Disk(_) | Got::Kept(..) => false,
         };
         let frames = i64::try_from(got.frames()).unwrap_or(0);
-        // A file that holds nothing from its origin on is empty (ADR 0073 rule 3.3, as ADR 0052
-        // decision 18.3 has it for the count-in): with every lead 0, a file of no frames.
-        if crate::take_placement::take_end(frames, lead) == 0 {
+        // A file of no frames is empty. One that holds no more than its lead is placed with what it
+        // holds, where it was played, and said (ADR 0073 rule 3.3, the author's ruling N7).
+        if frames == 0 {
             e.message(format!("The take {} is empty; no audio was recorded.", path.display()));
             continue;
         }
+        let lead_only = frames <= lead;
         let not_placed = e.session().track(tid).is_none().then(|| "track was deleted".to_string());
         // The pass ends where its end says, also when the file holds more: a pass punched out while
         // playback continued ends at the record-off's applied frame, and its writer ran on until
@@ -935,7 +938,7 @@ fn prepare_audio(
                 }
             })
             .collect();
-        let cut = Cut { not_placed, pieces, merged, short, hidden, early_laps, covers, over, coverage };
+        let cut = Cut { not_placed, pieces, merged, short, hidden, early_laps, covers, over, coverage, lead_only };
         out.takes.push(AudioTake { track: tid, member, path, name, got, resampled, cut });
     }
     out
@@ -1006,7 +1009,7 @@ fn place_audio(
     let mut said = Vec::new();
     for StagedTake { track: tid, path, name, src, cut, .. } in &staged.takes {
         let (tid, src) = (*tid, *src);
-        let Cut { pieces, merged, short, hidden, early_laps, over, coverage, .. } = cut.clone();
+        let Cut { pieces, merged, short, hidden, early_laps, over, coverage, lead_only, .. } = cut.clone();
         let track_name = e.session().track(tid).map(|t| t.name.clone()).ok_or_else(|| AUDIO_TRACK_GONE.to_string())?;
         // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
         crate::takes::materialize_over(e.session_mut(), tid, &coverage);
@@ -1051,6 +1054,12 @@ fn place_audio(
         if short > 0 {
             let seconds = e.session().sample_rate.seconds(short);
             said.push(Said::ShortLap(crate::take_laps::short_lap_note(short, seconds, &path.display().to_string())));
+        }
+        if lead_only && let Some(p) = pieces.first() {
+            let s = e.session();
+            let note =
+                crate::take_placement::lead_only_note(&track_name, s.sample_rate.seconds(p.len), &s.format_position(p.at, s.edit.main_counter));
+            said.push(Said::Warn(note));
         }
         if hidden > 0 {
             let seconds = e.session().sample_rate.seconds(hidden);
@@ -1176,10 +1185,15 @@ fn take_pieces(
     lead: Samples,
 ) -> (Vec<Piece>, i64, Samples) {
     let lead = lead.max(0);
-    let frames = frames.saturating_sub(lead);
     if frames <= 0 {
         return (Vec::new(), 0, 0);
     }
+    // A file holding no more than its lead is placed whole where it was played, before the latch
+    // (ADR 0073 rule 3.3, the author's ruling N7): never empty.
+    if frames <= lead {
+        return (vec![Piece { offset: 0, at: start.saturating_sub(lead), len: frames, lap: 0 }], 0, 0);
+    }
+    let frames = frames.saturating_sub(lead);
     let Some(laps) = crate::take_laps::laps(start, pass, cycle, 0, frames - 1, end) else {
         return (vec![Piece { offset: lead, at: start, len: frames, lap: 0 }], 0, 0);
     };

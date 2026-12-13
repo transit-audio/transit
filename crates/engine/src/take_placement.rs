@@ -124,6 +124,12 @@ impl Shifts<'_> {
     }
 }
 
+/// The status line for a take that holds only what was played before the record start (ADR 0073
+/// rule 3.3, the author's ruling N7): kept where it was played, never reported empty.
+pub fn lead_only_note(track: &str, seconds: f64, at: &str) -> String {
+    format!("The take on {track} holds only {seconds:.2} s recorded before the record start; it was kept at {at}.")
+}
+
 #[cfg(test)]
 #[path = "take_placement_tests.rs"]
 mod tests;
