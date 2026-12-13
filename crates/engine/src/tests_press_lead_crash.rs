@@ -44,6 +44,11 @@ enum File {
 
 /// What a recovery left: each clip's (start, length, offset) and whether the dropped lead was said.
 fn recovered(tag: &str, plan: Plan, file: File) -> (Vec<(i64, i64, i64)>, bool) {
+    recovered_with_start(tag, plan, file, LATCH)
+}
+
+/// [`recovered`] with the plan's `Recording.start` as written (`start`, the latch or an estimate).
+fn recovered_with_start(tag: &str, plan: Plan, file: File, start: i64) -> (Vec<(i64, i64, i64)>, bool) {
     let dir = transit_test_support::TestDir::new(&format!("press-crash-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     let root = dir.join("Autosave");
@@ -67,7 +72,7 @@ fn recovered(tag: &str, plan: Plan, file: File) -> (Vec<(i64, i64, i64)>, bool) 
         Plan::P1 => take.press_lead = vec![LeadPiece { at: LATCH - LEAD as i64, len: LEAD as i64 }],
         Plan::P2 => take.press_dropped = true,
     }
-    let p = Recording { takes: vec![take], rate: 48_000, count_in: Some(0), ..Recording::new(LATCH) };
+    let p = Recording { takes: vec![take], rate: 48_000, count_in: Some(0), ..Recording::new(start) };
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(p));
     drop(w);
@@ -134,4 +139,18 @@ fn the_immediate_rewrite_leaves_a_crash_point_that_recovers_early_and_unsaid() {
     assert_eq!(clips, vec![(LATCH - LEAD as i64, AFTER as i64, 0)], "placed early by the lead");
     assert!(!said);
     assert!(!consistent(File::FromLatch, &clips, said));
+}
+
+/// The judge's finding C: the plan prepared before the latch (P0) carries the host's estimate of
+/// the start (`Recording.start` from the playhead when Record was admitted, `host/recording.rs`),
+/// not the applied latch, which only a later plan write carries (`host/autosave.rs`). A crash
+/// before that write leaves a file whose anchor is nowhere on disk, and the take lands at the
+/// estimate. The requirement stated here (placed at the true latch, 48,000, not at the estimate
+/// 47,900) cannot hold until the take file carries its latch: the chunk the judge recommends for
+/// rule 3.12, pending its amendment and the maintainer's word. Ignored until then; it fails today.
+#[test]
+#[ignore = "fails until the take file carries its latch (ADR 0073 rule 3.12 amendment, the press-lead chunk): the P0 plan's start is the host's estimate"]
+fn a_crash_before_the_applied_start_is_written_recovers_at_the_true_latch() {
+    let (clips, _) = recovered_with_start("p0-estimate", Plan::P0, File::FromLatch, LATCH - 100);
+    assert_eq!(clips, vec![(LATCH, AFTER as i64, 0)], "placed at the true latch, not the P0 plan's estimate");
 }
