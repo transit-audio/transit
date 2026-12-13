@@ -91,7 +91,7 @@ impl Line {
     /// Frames per observation: 4 ms when a whole number of frames (192 at 48 kHz, as before),
     /// else 10 ms (441 at 44.1 kHz).
     fn period(self) -> (u64, u64) {
-        if self.rate % 250 == 0 { (u64::from(self.rate) / 250, 4_000_000) } else { (u64::from(self.rate) / 100, 10_000_000) }
+        if self.rate.is_multiple_of(250) { (u64::from(self.rate) / 250, 4_000_000) } else { (u64::from(self.rate) / 100, 10_000_000) }
     }
 
     /// The host time presenting output frame `frame`.
@@ -100,13 +100,8 @@ impl Line {
     }
 }
 
-/// A device clock fit through `frame`: observations every period on the exact nominal line, the
-/// last at or after `frame`, the map read at that observation.
-fn clock_through(audio: &mut Audio, frame: u64) {
-    clock_through_on(audio, frame, Line::default());
-}
-
-/// [`clock_through`] on `line`.
+/// A device clock fit through `frame` on `line`: observations every period on the exact nominal
+/// line, the last at or after `frame`, the map read at that observation.
 fn clock_through_on(audio: &mut Audio, frame: u64, line: Line) {
     use crate::device_clock::{ClockFitter, Observation, Quality, Stamp};
     let key = audio.transport.clock_key;
