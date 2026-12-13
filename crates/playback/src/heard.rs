@@ -262,11 +262,13 @@ pub struct OrdinalRing {
     len: usize,
     /// The newest block: its run continues while its successor's ordinal and position follow it.
     last: Option<(OrdinalRun, i64)>,
+    /// A run was evicted to make room: a frame older than every kept run is unknown.
+    evicted: bool,
 }
 
 impl Default for OrdinalRing {
     fn default() -> Self {
-        OrdinalRing { runs: [OrdinalRun::default(); ORDINAL_RUNS], len: 0, last: None }
+        OrdinalRing { runs: [OrdinalRun::default(); ORDINAL_RUNS], len: 0, last: None, evicted: false }
     }
 }
 
@@ -295,6 +297,7 @@ impl OrdinalRing {
         if self.len == ORDINAL_RUNS {
             self.runs.rotate_left(1);
             self.len -= 1;
+            self.evicted = true;
         }
         if let Some(slot) = self.runs.get_mut(self.len) {
             *slot = block;
@@ -318,6 +321,11 @@ impl OrdinalRing {
         let at = kept.iter().rposition(|r| r.key <= frame);
         if let Some(r) = at.and_then(|i| kept.get(i)).filter(|r| r.playing && position >= r.position) {
             return Some(r.ordinal.saturating_add(position - r.position));
+        }
+        // Older than every kept run once one was evicted: unknown, never the oldest kept run's
+        // ordinal (review of the integration, N2).
+        if at.is_none() && self.evicted {
+            return None;
         }
         let next = at.map_or(0, |i| i + 1);
         kept.get(next).filter(|r| r.playing && r.position == position).map(|r| r.ordinal)

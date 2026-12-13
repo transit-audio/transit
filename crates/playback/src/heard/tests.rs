@@ -492,3 +492,20 @@ fn discarded_runs_leave_the_ordinals_ring_with_its_starts() {
         }
     }
 }
+
+/// The ordinals ring at capacity (review of the A1/H2 integration, N2): once runs were evicted, a
+/// frame older than every kept run names no ordinal, never the oldest kept run's. Seventy runs, each
+/// a block wrapping to position 0 (a run of its own), evict six; frame 100 (the second run's
+/// first frame, position 0) must name nothing, though the oldest kept run also starts at position 0.
+/// Negative control: the held-boundary branch answering for a frame before every kept run (the
+/// code before the fix): it names the oldest kept run's ordinal, 600.
+#[test]
+fn a_frame_of_an_evicted_run_names_no_ordinal() {
+    let mut ring = OrdinalRing::default();
+    for j in 0..70i64 {
+        ring.rendered(u64::try_from(j * 100).unwrap(), 100, j * 100, 0, true);
+    }
+    assert_eq!(ring.len(), ORDINAL_RUNS);
+    assert_eq!(ring.ordinal_at(100, 0), None, "an evicted run's frame");
+    assert_eq!(ring.ordinal_at(6_950, 50), Some(6_950), "a kept run's frame");
+}
