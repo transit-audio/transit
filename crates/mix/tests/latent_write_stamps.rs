@@ -609,3 +609,46 @@ fn a_grab_takes_its_origin_where_the_stage_takes_the_control_over() {
         }
     }
 }
+
+/// ADR 0058 P.8 (review 3: "a new move before the glide lands starts from where the glide stood"),
+/// measured for the A1/H2 integration (the tempo test's 0.1067-quarter error): a fader moved at
+/// every block, a new step each block, each move restarting the 20 ms glide (decision 7) before
+/// the last one landed. Each Applied report's glide start (its step's value plus `glide_db`) is
+/// the gain the stage actually applied on the sample before the report's `at`, to 1e-3 dB: the
+/// written ride follows the glide as heard, one report per move, each where its move took effect.
+///
+/// Negative control: in `StampWriter::lanes`, report an Applied glide at its first sample
+/// (`glide.db(0)`) instead of its start (`glide.start_db()`): off by one sample of the glide.
+#[test]
+fn continuous_moves_report_where_each_glide_starts() {
+    const BLOCK: usize = 512;
+    let (s, t) = scene(0);
+    let shared = Arc::new(AtomicUsize::new(0));
+    let range = Range::new(START, START + 12 * BLOCK as i64);
+    let still = live(&s, range, BLOCK, &shared);
+    let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), BLOCK, &shared);
+    let mut rx = mix.write_stamps();
+    run_in(&mut mix, START, 2);
+    let mut out = vec![vec![0.0f32; BLOCK]; 2];
+    let mut left = Vec::new();
+    let value = |serial: u64| -40.0 + (serial - 1) as f32 * 0.05;
+    for b in 0..12u64 {
+        republish(&mut mix, &mut compiler, &at_db(&s, b + 1, t, value(b + 1)), &shared, b + 2);
+        mix.render_active(START + (b as i64) * BLOCK as i64, BLOCK, &mut out);
+        left.extend_from_slice(&out[0]);
+    }
+    let db_at = |x: i64| {
+        let i = usize::try_from(x - START).unwrap();
+        20.0 * (f64::from(left[i]) / f64::from(still[0][i])).abs().log10()
+    };
+    for x in drain(&mut rx).iter().filter(|x| x.kind == StampKind::Applied && x.serial > 1) {
+        let reported = f64::from(value(x.serial) + x.glide_db);
+        assert!(
+            (reported - db_at(x.at - 1)).abs() < 1e-3,
+            "serial {}: the reported glide start {reported} is not the gain before {} ({})",
+            x.serial,
+            x.at,
+            db_at(x.at - 1)
+        );
+    }
+}
