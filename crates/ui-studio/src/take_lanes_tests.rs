@@ -356,6 +356,7 @@ mod midi {
             approximate: false,
             lead: 0,
             unmapped: false,
+            press: false,
         }
     }
 

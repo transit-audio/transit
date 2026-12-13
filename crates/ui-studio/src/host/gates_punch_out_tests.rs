@@ -13,7 +13,7 @@ fn note(frame: u64, track: TrackId, key: u8, on: bool) -> transit_playback::midi
     } else {
         transit_mix::Message::NoteOff { key, velocity: 0, id: transit_mix::NoteId::NONE }
     };
-    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false, lead: 0, unmapped: false }
+    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false, lead: 0, unmapped: false, press: false }
 }
 
 /// One audio block of `frames` frames, then the host step; the invariants after it.
@@ -238,6 +238,7 @@ fn a_last_event_before_a_punch_out_onto_a_following_clip_plays_one_tick_early() 
         approximate: false,
         lead: 0,
         unmapped: false,
+        press: false,
     });
     cmd(&mut app, "transport.record", json!({})).unwrap();
     until_frames(&mut app, frames, 400, |a| a.lifecycle.phase == TransportPhase::Playing && !a.take_resources());

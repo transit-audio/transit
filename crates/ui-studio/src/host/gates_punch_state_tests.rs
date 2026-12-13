@@ -11,7 +11,7 @@ use transit_playback::live_controllers::SnapshotEntry;
 use transit_playback::midi_capture::CapturedEvent;
 
 fn captured(frame: u64, track: TrackId, channel: u8, message: Message) -> CapturedEvent {
-    CapturedEvent { frame, track, channel, message, approximate: false, lead: 0, unmapped: false }
+    CapturedEvent { frame, track, channel, message, approximate: false, lead: 0, unmapped: false, press: false }
 }
 
 fn key(frame: u64, track: TrackId, key: u8, on: bool) -> CapturedEvent {

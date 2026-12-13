@@ -40,6 +40,9 @@ pub struct CapturedEvent {
     /// expired one): its stamps are the approximate fallback. Independent of `approximate`,
     /// which also says when live source ordering postponed it behind an earlier unclocked event.
     pub unmapped: bool,
+    /// It arrived at or after the press of a punch in on the fly (ADR 0073 rule 3.13): press lead,
+    /// kept and placed even before the latch.
+    pub press: bool,
 }
 
 /// The event as it was before the lookahead and the mapping quality were recorded: the two fields
@@ -454,6 +457,7 @@ mod tests {
             approximate: false,
             lead: 0,
             unmapped: false,
+            press: false,
         }
     }
     fn off(frame: u64) -> CapturedEvent {

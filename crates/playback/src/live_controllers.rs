@@ -98,6 +98,12 @@ fn slot_cc(slot: usize) -> Option<u8> {
     u8::try_from(cc).ok()
 }
 
+/// Is `message` one the live controller snapshot keeps (its value then goes into a pass as an entry
+/// when the capture starts)?
+pub(crate) fn held(message: &Message) -> bool {
+    slot_of(message).is_some()
+}
+
 /// The kind slot and value of a live message the snapshot keeps, `None` for any other.
 fn slot_of(message: &Message) -> Option<(usize, u16)> {
     match *message {

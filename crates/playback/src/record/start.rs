@@ -160,6 +160,8 @@ struct Shared {
     lead_slots: Box<[AtomicU64]>,
     lead_len: AtomicU64,
     lead_overflowed: AtomicBool,
+    /// The press's MIDI replay ring was full and may have lost an event of the press.
+    press_lost: AtomicBool,
 }
 
 /// Segments the start state can publish for a press lead: a full press copy and a live history.
@@ -236,6 +238,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         lead_slots: (0..LEAD_SEGMENTS * LEAD_WORDS).map(|_| AtomicU64::new(0)).collect(),
         lead_len: AtomicU64::new(0),
         lead_overflowed: AtomicBool::new(false),
+        press_lost: AtomicBool::new(false),
     });
     (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
 }
@@ -261,6 +264,7 @@ impl Control {
         self.shared.press_frame.store(fallback.map_or(NO_FRAME, |f| f.frame), Ordering::Relaxed);
         self.shared.lead_len.store(0, Ordering::Relaxed);
         self.shared.lead_overflowed.store(false, Ordering::Relaxed);
+        self.shared.press_lost.store(false, Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
@@ -410,6 +414,14 @@ impl Publisher {
         self.shared.lead_overflowed.store(copy.overflowed(), Ordering::Relaxed);
     }
 
+    /// Audio thread: the MIDI events of `ticket`'s press may not all have been kept (the take is
+    /// approximate).
+    pub fn mark_press_lost(&self, ticket: Ticket) {
+        if self.live(ticket).is_some() {
+            self.shared.press_lost.store(true, Ordering::Release);
+        }
+    }
+
     /// Does this pass record audio input (so the take needs the input aligned to the output)?
     pub fn audio_pass(&self) -> bool {
         self.shared.audio.load(Ordering::Relaxed)
@@ -490,6 +502,11 @@ impl Reader {
             .collect();
         let overflowed = self.shared.lead_overflowed.load(Ordering::Relaxed);
         (self.shared.state.load(Ordering::Acquire) == before).then_some(LeadHistory { segments, overflowed })
+    }
+
+    /// The audio thread may have lost MIDI events of this ticket's press.
+    pub fn press_lost(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence && self.shared.press_lost.load(Ordering::Acquire)
     }
 
     /// This ticket's press, when it was prepared with one; None once a later ticket superseded it.

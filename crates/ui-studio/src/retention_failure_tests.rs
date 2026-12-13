@@ -35,6 +35,7 @@ fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
         approximate: false,
         lead: 0,
         unmapped: false,
+        press: false,
     }
 }
 

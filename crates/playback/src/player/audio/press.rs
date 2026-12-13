@@ -48,3 +48,91 @@ impl PressState {
         self.ticket = None;
     }
 }
+
+/// Live MIDI events the ring keeps while no capture takes them, for a mapped controller's press:
+/// its arrival time can precede the block that first sees the press pending.
+pub(super) const RECENT: usize = 1024;
+
+#[derive(Clone, Copy)]
+struct Recent {
+    arrival: u64,
+    event: crate::midi_capture::CapturedEvent,
+}
+
+/// The audio thread's MIDI side of a punch's press (ADR 0073 rule 3.13): the window of arrival
+/// times whose events are press lead, and a ring of the last [`RECENT`] live events no capture
+/// took, replayed into the capture when a press is first seen pending, for those that arrived at
+/// or after it. A controller event is not replayed: the capture's live controller snapshot, taken
+/// as it starts, already holds its value, and one value is never both an entry and an event
+/// (G8). Preallocated on Main; nothing here allocates, locks or waits.
+pub(super) struct PressMidi {
+    recent: Box<[Option<Recent>]>,
+    next: usize,
+    filled: usize,
+    /// The ticket whose press was replayed.
+    replayed: Option<start::Ticket>,
+    /// The press time of the pass pending or recording, when it has one.
+    window: Option<u64>,
+}
+
+impl PressMidi {
+    /// Main, with the stream.
+    pub(super) fn new() -> Self {
+        Self { recent: vec![None; RECENT].into_boxed_slice(), next: 0, filled: 0, replayed: None, window: None }
+    }
+
+    /// Before a MIDI service: the press time whose later arrivals are press lead, `None` without a
+    /// pressed pass. A press first seen pending replays the ring into `capture`, and says when the
+    /// ring may have lost an event of the press (it was full and its oldest event is not older
+    /// than the press).
+    pub(super) fn begin(&mut self, publisher: &start::Publisher, recording: bool, capture: Option<&mut crate::midi_capture::Sink>) -> Option<u64> {
+        match publisher.pending_press() {
+            Some((ticket, press)) => {
+                self.window = Some(press);
+                if self.replayed != Some(ticket) {
+                    self.replayed = Some(ticket);
+                    let oldest = (0..self.filled)
+                        .filter_map(|k| self.recent.get((self.next + RECENT - self.filled + k) % RECENT).copied().flatten())
+                        .map(|r| r.arrival)
+                        .next();
+                    if self.filled == RECENT && oldest.is_some_and(|a| a >= press) {
+                        publisher.mark_press_lost(ticket);
+                    }
+                    if let Some(capture) = capture {
+                        for k in 0..self.filled {
+                            let at = (self.next + RECENT - self.filled + k) % RECENT;
+                            if let Some(Some(r)) = self.recent.get(at)
+                                && r.arrival >= press
+                                && !crate::live_controllers::held(&r.event.message)
+                            {
+                                capture.push(crate::midi_capture::CapturedEvent { press: true, ..r.event });
+                            }
+                        }
+                    }
+                    self.filled = 0;
+                }
+            }
+            None if !recording => self.window = None,
+            None => {}
+        }
+        self.window
+    }
+
+    /// The window [`PressMidi::begin`] will return, without replaying: whether the capture runs.
+    pub(super) fn window_peek(&self, publisher: &start::Publisher, recording: bool) -> Option<u64> {
+        match publisher.pending_press() {
+            Some((_, press)) => Some(press),
+            None if !recording => None,
+            None => self.window,
+        }
+    }
+
+    /// A live event no capture took: kept for a press that may yet be seen.
+    pub(super) fn remember(&mut self, arrival: u64, event: crate::midi_capture::CapturedEvent) {
+        if let Some(slot) = self.recent.get_mut(self.next) {
+            *slot = Some(Recent { arrival, event });
+        }
+        self.next = (self.next + 1) % RECENT;
+        self.filled = (self.filled + 1).min(RECENT);
+    }
+}

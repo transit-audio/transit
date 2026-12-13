@@ -237,6 +237,8 @@ pub(super) struct Audio {
     external: Option<external::External>,
     /// Live MIDI copied out for a MIDI recording (preallocated by Main).
     capture: Option<crate::midi_capture::Sink>,
+    /// A punch's press on the MIDI side: its window and the replay ring (ADR 0073 rule 3.13).
+    press_midi: press::PressMidi,
     /// The hardware-insert round-trip probe (control arms it; this thread plays and records).
     probe: Option<Arc<crate::hardware_probe::HwProbe>>,
     /// The probe's plan frame at the start of the pending block, while it is running.
@@ -381,6 +383,7 @@ impl Audio {
                 midi_inbox: midi::Inbox::new(),
                 external: None,
                 capture: None,
+                press_midi: press::PressMidi::new(),
                 probe: None,
                 probe_block: None,
                 probe_aligned: false,
@@ -705,16 +708,21 @@ impl Audio {
         // The capture runs during a record count-in and while recording plays; when it starts,
         // the live controller table goes into it once (ADR 0069 section 4.3, S1).
         let capturing = self.transport.count_in.is_some() || (self.transport.recording && self.transport.playing);
+        // A punch's press (ADR 0073 rule 3.13): while it is pending, and through its pass, events that
+        // arrive at or after it are captured as press lead; the capture starts at the press.
+        let press = self.press_midi.window_peek(&self.transport.record_start, self.transport.recording);
         if let Some(capture) = &mut self.capture {
             // A table carried across a device reopen is in place before any message is observed.
             capture.take_seed();
-            capture.follow_capture(capturing);
+            capture.follow_capture(capturing || press.is_some());
         }
+        let press = self.press_midi.begin(&self.transport.record_start, self.transport.recording, self.capture.as_mut());
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
         let inbox = &mut self.midi_inbox;
         let capture = &mut self.capture;
+        let press_midi = &mut self.press_midi;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
             let action_lane::Event::Action { payload: packet, .. } = event else {
                 live.all_notes_off();
@@ -759,19 +767,27 @@ impl Audio {
             // slice 1): the rack holds no takes.
             let admitted =
                 matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate) && packet.target.1 != transit_mix::RACK_SLOT;
+            // Press lead: it arrived at or after the pass's press (ADR 0073 rule 3.13, judge 1.4:
+            // eligibility by arrival; never dropped for a negative placed offset).
+            let pressed = press.is_some_and(|at| packet.raw.host_arrival_ns >= at);
+            let event = crate::midi_capture::CapturedEvent {
+                frame: output,
+                track: packet.target.0,
+                channel: packet.source.channel,
+                message: packet.message,
+                approximate: result == ActionResult::MidiBufferedApproximate,
+                lead: packet.lookahead,
+                unmapped: mapped.is_none(),
+                press: pressed,
+            };
             if admitted
-                && (state.count_in.is_some() || (state.recording && state.playing))
+                && (state.count_in.is_some() || (state.recording && state.playing) || pressed)
                 && let Some(capture) = capture
             {
-                capture.push(crate::midi_capture::CapturedEvent {
-                    frame: output,
-                    track: packet.target.0,
-                    channel: packet.source.channel,
-                    message: packet.message,
-                    approximate: result == ActionResult::MidiBufferedApproximate,
-                    lead: packet.lookahead,
-                    unmapped: mapped.is_none(),
-                });
+                capture.push(event);
+            } else if admitted && press.is_none() {
+                // Kept for a mapped controller's press the audio thread has not seen yet.
+                press_midi.remember(packet.raw.host_arrival_ns, event);
             }
             #[cfg(feature = "test-hooks")]
             if let Some(capture) = capture {

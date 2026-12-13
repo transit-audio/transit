@@ -95,6 +95,7 @@ fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
         approximate: false,
         lead: 0,
         unmapped: false,
+        press: false,
     }
 }
 
@@ -718,6 +719,7 @@ fn controller_only_capture_reaches_the_clip_through_host_stop_and_is_undoable() 
         approximate: false,
         lead: 0,
         unmapped: false,
+        press: false,
     });
     record(&mut app, 2 * BEAT, None, 6 * BEAT, pass(t, Some(2 * BEAT), events.to_vec()));
     let clips = app.engine.session().track(t).unwrap().clips();

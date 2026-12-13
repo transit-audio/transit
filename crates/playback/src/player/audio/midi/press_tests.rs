@@ -1,0 +1,65 @@
+//! ADR 0073 rule 3.13 on the MIDI side: while a punch start is pending, events that arrive at or
+//! after its press are captured as press lead (eligibility by arrival, judge 1.4), stamped as
+//! today; one that arrived before the press is not; live delivery is the same with and without a
+//! pending press; a mapped controller's press keeps the events serviced before the audio thread
+//! first saw it, except controller values, which the capture's snapshot holds once.
+use super::*;
+
+/// The host time the rig's clock gives output frame `frame`.
+fn host(rig: &Rig, frame: u64) -> u64 {
+    let audio = &rig.audio;
+    audio.transport.clock_map.unwrap().frame_to_host(audio.transport.clock_key, frame, audio.transport.clock_now.unwrap()).unwrap()
+}
+
+/// A pending punch prepared with its press at output frame `press` (the rig plays nothing: the
+/// start never latches, so the press stays pending).
+fn pressed(rig: &mut Rig, press: u64) -> start::Control {
+    let (mut control, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    let host_ns = host(rig, press);
+    let _reader = control.prepare_pressed(start::Press { host_ns, fallback: None }).unwrap();
+    control
+}
+
+#[test]
+fn midi_after_a_pending_press_is_captured_as_press_lead_before_does_not_and_delivery_is_unchanged() {
+    let mut taps = Vec::new();
+    for with_press in [false, true] {
+        let mut rig = Rig::new(48_000);
+        let _start = with_press.then(|| pressed(&mut rig, 100));
+        rig.send(50, 0, false);
+        rig.send(200, 1, true);
+        rig.render(256);
+        rig.capture.poll();
+        let captured: Vec<(u64, bool)> = rig.capture.events().iter().map(|e| (e.frame, e.press)).collect();
+        if with_press {
+            assert_eq!(captured, vec![(200, true)], "only what arrived at or after the press, marked press lead, stamped as today");
+        } else {
+            assert!(captured.is_empty(), "nothing is recording");
+        }
+        taps.push(rig.audio.plans.engine().event_tap().iter().map(|t| (t.due, t.arrival, t.outcome)).collect::<Vec<_>>());
+    }
+    assert_eq!(taps[0], taps[1], "live delivery is the same with and without a pending press");
+}
+
+#[test]
+fn a_controller_press_keeps_the_midi_serviced_before_the_press_was_seen_and_its_controller_values_once() {
+    let mut rig = Rig::new(48_000);
+    rig.capture.begin_pass(&[1]);
+    // Played after the controller's press (frame 100) but serviced before the audio thread saw it.
+    rig.send(150, 0, false);
+    let mut bend = rig.packet(160, 1, false);
+    bend.message = Message::PitchBend { value: 9_000 };
+    bend.raw.bytes = [0xe0, 0x28, 0x46];
+    rig.lane.send_note(bend, action_lane::NoteKind::On).unwrap();
+    rig.render(256);
+    rig.capture.poll();
+    assert!(rig.capture.events().is_empty(), "no capture yet");
+    let _start = pressed(&mut rig, 100);
+    rig.render(256);
+    rig.capture.poll();
+    let events: Vec<(u64, bool, Message)> = rig.capture.events().iter().map(|e| (e.frame, e.press, e.message)).collect();
+    assert_eq!(events, vec![(150, true, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE })], "the note replayed as press lead");
+    let bends = rig.capture.snapshot().iter().filter(|e| e.message == Message::PitchBend { value: 9_000 }).count();
+    assert_eq!(bends, 1, "the bend's value once, as the snapshot's entry, never also as an event");
+}
