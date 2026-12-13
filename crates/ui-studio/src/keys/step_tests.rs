@@ -757,3 +757,72 @@ fn no_held_step_control_writes_behind_any_dialog() {
     }
     assert!(wrong.is_empty(), "a control wrote behind a dialog, or a no-dialog control did not write: {wrong:#?}");
 }
+
+/// #817: a blocking OS dialog (a file picker or the confirm box) holds step entry like an in-app
+/// modal. The UI thread is blocked while it is up, the MIDI worker keeps stamping, and the first
+/// frame after it must not enter what was played behind it nor write a hold's due repeats. The
+/// stub stands in for the blocking call; the step clock is pinned 700 ms past the presses.
+#[test]
+fn an_os_dialog_holds_step_entry_like_a_modal() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    use transit_playback::PlayedMidi as P;
+    type Press = fn(&mut T);
+    type Events = fn() -> Vec<(P, u64)>;
+    let rows: [(&str, Press, Events); 4] = [
+        ("keyboard Enter held", |t| t.app.step_keyboard_control(true), Vec::new),
+        (
+            "MIDI CC bound to rest held",
+            |t| {
+                t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+                t.app.step_message_at(StepBinding::Cc(20), 127, 0);
+            },
+            Vec::new,
+        ),
+        (
+            "a note played during the dialog",
+            |_| {},
+            || {
+                vec![
+                    (P::Note(transit_playback::PlayedNote { pitch: 60, velocity: 90, on: true }), 100),
+                    (P::Note(transit_playback::PlayedNote { pitch: 60, velocity: 0, on: false }), 150),
+                ]
+            },
+        ),
+        (
+            "a bound control tapped during the dialog",
+            |t| t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20)),
+            || vec![(P::Control { cc: 20, value: 127 }, 200), (P::Control { cc: 20, value: 0 }, 400)],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, press, events) in rows {
+        for through_dialog in [false, true] {
+            let mut t = T::open();
+            t.step_on();
+            t.app.ui.keys.step_hold.enabled = true;
+            t.app.keys.active = true;
+            let cursor = t.app.keys.step.cursor;
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = calls.clone();
+            t.app.services.pick_open = Some(Box::new(move |_, _| {
+                seen.set(seen.get() + 1);
+                None
+            }));
+            t.app.keys.step.test_now_ms = Some(0);
+            press(&mut t);
+            // 700 ms pass inside the dialog (or, in the control, with no dialog at all).
+            t.app.keys.step.test_now_ms = Some(700);
+            if through_dialog {
+                assert!(t.app.os_pick_open("session.open", None).is_none());
+                assert_eq!(calls.get(), 1, "the stub stood in for the blocking call");
+            }
+            t.app.keys.step_test_played = events();
+            t.frames(3);
+            let wrote = t.app.keys.step.cursor != cursor || !t.notes().is_empty();
+            if wrote == through_dialog {
+                wrong.push(format!("{name}: through_dialog {through_dialog}, wrote {wrote}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "behind an OS dialog nothing is written; with none, the same input writes: {wrong:#?}");
+}

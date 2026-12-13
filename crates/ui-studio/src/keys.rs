@@ -299,6 +299,13 @@ pub struct KeysState {
     pub last_audition: Option<(u8, u8)>,
     /// Step entry (session state, never saved).
     pub step: StepState,
+    /// The moment the last blocking OS dialog was answered (`os_dialog`, #817): what was played
+    /// up to then reaches the held-keys display and never the clip.
+    os_dialog_until: Option<std::time::Instant>,
+    /// What a test "played" while a stubbed OS dialog blocked, as (message, step-clock ms); the
+    /// next step poll drains it like the player's queue.
+    #[cfg(test)]
+    pub(crate) step_test_played: Vec<(transit_playback::PlayedMidi, u64)>,
     /// Fractional velocity carried between frames of a drag on the step velocity control.
     step_vel_drag: f32,
     length_edit: Option<(Note, String)>,
@@ -339,6 +346,9 @@ impl Default for KeysState {
             auditions: 0,
             last_audition: None,
             step: StepState::default(),
+            os_dialog_until: None,
+            #[cfg(test)]
+            step_test_played: Vec::new(),
             step_vel_drag: 0.0,
             length_edit: None,
             live: [0; 128],

@@ -79,6 +79,7 @@ pub mod modal;
 pub mod modal_voice_panel;
 pub mod modulator_panel;
 pub mod multiband_panel;
+mod os_dialog;
 pub mod panel;
 pub mod panel_matrix;
 pub mod plugin_header;

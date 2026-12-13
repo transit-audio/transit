@@ -294,7 +294,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
                 // With zones: the lowest free run (the button is unavailable when there is none).
                 let place = if st.zones.is_empty() { None } else { key_map_drop::lowest_free(st) };
                 if (st.zones.is_empty() || place.is_some())
-                    && let Some(path) = app.services.pick_open.as_ref().and_then(|pick| pick("mix.sampler_zone_source", None))
+                    && let Some(path) = app.os_pick_open("mix.sampler_zone_source", None)
                 {
                     load(app, dev, &mut v, st, &path, place);
                 }

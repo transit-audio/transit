@@ -144,7 +144,10 @@ impl StudioApp {
         // Holds and taps are timed from when the worker saw each event, not from this drain: with
         // the transport stopped the UI may not look for a while (#139).
         let base = *self.keys.step.clock.get_or_insert_with(std::time::Instant::now);
-        let messages = self.player.as_ref().map(|p| p.take_played_midi_stamped()).unwrap_or_default();
+        #[allow(unused_mut)]
+        let mut messages = self.player.as_ref().map(|p| p.take_played_midi_stamped()).unwrap_or_default();
+        #[cfg(test)]
+        messages.extend(std::mem::take(&mut self.keys.step_test_played).into_iter().map(|(m, ms)| (m, base + std::time::Duration::from_millis(ms))));
         for (message, at) in messages {
             let at_ms = at.saturating_duration_since(base).as_millis().min(u128::from(u64::MAX)) as u64;
             self.live_played_midi_at(message, at_ms);
