@@ -604,6 +604,16 @@ impl Engine {
         }
     }
 
+    /// A relative grab of `track`'s Volume control begins (`Some`) or ends (`None`) (ADR 0058 P.8
+    /// and P.11, the grab rule): runtime state like [`Engine::set_writing`], no undo step, not dirty.
+    pub fn set_grab(&mut self, track: TrackId, grab: Option<transit_model::Grab>) {
+        if self.doc.track(track).is_some_and(|t| t.mixer.grab != grab)
+            && let Some(t) = Arc::make_mut(&mut self.doc).track_mut(track)
+        {
+            t.mixer.grab = grab;
+        }
+    }
+
     /// Like `session_mut`, for `edit.zoom` only and without bumping `revision`.
     pub fn zoom_mut(&mut self) -> &mut ZoomState {
         self.dirty = true;

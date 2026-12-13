@@ -83,7 +83,7 @@ pub use midi_route::{
     sends_to_hardware, source_problem, source_refusal, takes_route_refusal,
 };
 pub use mixer::{
-    Bus, ChannelFormat, EXTERNAL_GAIN_DB, EXTERNAL_INSTRUMENT_PLUGIN, ExternalInstrument, HARDWARE_PLUGIN, HardwareInsert, INSERT_SLOTS, Insert,
+    Bus, ChannelFormat, EXTERNAL_GAIN_DB, Grab, EXTERNAL_INSTRUMENT_PLUGIN, ExternalInstrument, HARDWARE_PLUGIN, HardwareInsert, INSERT_SLOTS, Insert,
     InsertUid, KeyFrom, KeySource, MAX_EXTERNAL_LATENCY_MS, Mixer, OutputPath, Placement, Route, SEND_SLOTS, SendSlot, Speaker, SurroundPan, Tap,
     fader_db_to_pos, fader_pos_to_db,
 };
