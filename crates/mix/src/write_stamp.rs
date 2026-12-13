@@ -26,8 +26,9 @@
 //! lane's reads jump (a loop wrap or a Locate reaching its stage), it reports where its reads ended
 //! ([`StampKind::End`]) and where they go on ([`StampKind::Start`]); at the first stopped block after
 //! playing, where they ended, then one [`StampKind::Stopped`] carrying the step in force. So the
-//! interface writes a hold's end at a real read, never at a guessed one. A read before the first
-//! sample played since Play is flagged `lead_in`.
+//! interface writes a hold's end at a real read, never at a guessed one. A read below the pass's
+//! floor (`Session::write_floor`: the render ordinal of the heard sample where the pass began, ADR
+//! 0072 section 4.2; 0 before the heard position) is flagged `lead_in`.
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,7 +78,8 @@ pub enum StampKind {
     /// the mix stopped: the value in force there held through `at`.
     End,
     /// The lane's stage reads on from `at` with the value in force: after a jump, and at its first
-    /// read of audio played since Play (render ordinal 0) when its earlier reads were lead-in.
+    /// read at the pass's floor (render ordinal `Session::write_floor`) when its earlier reads lay
+    /// below it.
     Start,
     /// The hand glide of the fader stage (decision 7) landed on its target at `at`: the stage holds
     /// the new value from there.
@@ -95,8 +97,9 @@ pub struct WriteStamp {
     pub lane: StampLane,
     pub at: Samples,
     pub kind: StampKind,
-    /// The read lies before the first sample played since Play (the backward extension of the
-    /// first piece, P.4): lead-in audio that never played (`ordinal < 0`).
+    /// The read lies below the pass's floor (`ordinal < Session::write_floor`, ADR 0072 section
+    /// 4.2): before the heard sample where the pass began, or, with no heard position, before the
+    /// first sample played since Play (the backward extension of the first piece, P.4).
     pub lead_in: bool,
     /// The render ordinal of the audio read at `at` (P.4's `k` less the stage's offset; 0 is the
     /// first sample rendered since Play).
@@ -123,6 +126,13 @@ impl WriteStamp {
     #[must_use]
     pub fn applied(serial: u64, track: TrackId, lane: StampLane, at: Samples) -> WriteStamp {
         WriteStamp::new(StampKind::Applied, serial, track, lane, at, 0)
+    }
+
+    /// The same report flagged against the pass's floor ordinal `floor` (ADR 0072 section 4.2): a
+    /// read below it is `lead_in` (never written).
+    #[must_use]
+    pub fn floored(self, floor: i64) -> WriteStamp {
+        WriteStamp { lead_in: self.ordinal < floor, ..self }
     }
 
     /// The same report with the stage's glide at `at`.
@@ -252,17 +262,21 @@ impl StampWriter {
         let ord = |i: usize| k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         // The read just before the block, for a jump at its first sample.
         let before = Reads::new(history, at.ordinal, pos, delta.saturating_add(1), false).at(0);
-        // The first read of audio played since Play, when the block's reads reach it from the lead-in.
-        // (At the block's first sample only when there were lead-in reads before it: a stage behind
-        // latency.)
-        let cross = ((k < 0 && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > 0) || (k == 0 && delta > 0))
-            .then(|| usize::try_from(-k).unwrap_or(usize::MAX));
+        // The pass's floor: the render ordinal of the heard sample where the pass began (ADR 0072
+        // section 4.2; 0, the first sample rendered since Play, before the heard position). A read
+        // below it is flagged; the lane's first read at it is reported (P.8: "the lane's first read
+        // of played audio (render ordinal 0; with H2, the floor's ordinal)").
+        let floor = at.session.write_floor;
+        // The read at the floor, when the block's reads reach it from below. (At the block's first
+        // sample only when there were reads below it before: a stage behind latency.)
+        let cross = ((k < floor && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && delta > 0))
+            .then(|| usize::try_from(floor.saturating_sub(k)).unwrap_or(usize::MAX));
         let land = glide.lands(at.frames);
         let serial = self.serial;
         let push = |w: &mut Self, kind: StampKind, x: Samples, o: i64, g: f32| {
             for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
                 let g = if lane == StampLane::Mute { 0.0 } else { g };
-                w.push(WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g));
+                w.push(WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor));
             }
         };
         let mut i = 0;
@@ -303,7 +317,7 @@ impl StampWriter {
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
             if self.ends.len() < self.ends.capacity() {
                 let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
-                self.ends.push(WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g));
+                self.ends.push(WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor));
             }
         }
     }

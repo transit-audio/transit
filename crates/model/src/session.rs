@@ -457,6 +457,12 @@ pub struct Session {
     /// (ADR 0058, amendment 2026-12-10, P.8). Never saved.
     #[serde(skip)]
     pub write_serial: u64,
+    /// Runtime state: the running write pass's floor, the render ordinal of the heard sample where
+    /// the pass began (ADR 0072 section 4.2; 0 before the heard position or with no pass). The mix
+    /// flags a report whose read lies below it and reports a named lane's first read at it (ADR
+    /// 0058 P.8). Never saved.
+    #[serde(skip)]
+    pub write_floor: i64,
 }
 
 impl Default for Session {
@@ -592,6 +598,7 @@ impl Session {
             folder: None,
             load_notes: Vec::new(),
             write_serial: 0,
+            write_floor: 0,
         };
         s.edit.pre_roll = sample_rate.samples(2.0);
         s.edit.post_roll = sample_rate.samples(2.0);

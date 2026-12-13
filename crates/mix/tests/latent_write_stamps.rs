@@ -477,3 +477,57 @@ fn a_glide_interrupted_by_a_move_or_a_wrap_reports_where_it_stood() {
     assert_eq!(got.iter().filter(|x| x.kind == StampKind::GlideEnd).count(), 1, "one report per completed glide");
     let _ = y1;
 }
+
+/// ADR 0072 section 4.2 with ADR 0058 P.8 ("the mix reports the lane's first read of played audio
+/// (render ordinal 0; with H2, the floor's ordinal)"): a pass whose floor is the heard position's
+/// ordinal `F` (here 3,000: the pass began after Play, behind the output) names a still Volume lane
+/// on a track behind `latency`. Every report whose source ordinal lies below `F` is flagged (not
+/// written), and the stage's read at ordinal `F` (the place the pass began) is reported as Start,
+/// so the hold begins there; at Stop the last read is End. A floor of 0 is A1's crossing exactly.
+/// At buffers 64, 256 and 1024 and latencies 0, 1,536 and 3,072.
+///
+/// Negative control: in `StampWriter::lanes`, cross at ordinal 0 (A1's crossing, the render floor):
+/// no Start at `PLAY + F`, and the flags compare with 0.
+#[test]
+fn a_still_lane_reports_its_first_read_at_the_pass_floor() {
+    const PLAY: i64 = 96_000;
+    for floor in [0i64, 3_000] {
+        for block in [64usize, 256, 1024] {
+            for latency in [0usize, 1_536, 3_072] {
+                let ctx = format!("floor {floor}, latency {latency}, block {block}");
+                let (s, t) = scene(latency);
+                let shared = Arc::new(AtomicUsize::new(0));
+                let (mut mix, mut compiler) = engine(&naming(&s, 0, t, &[]), block, &shared);
+                let mut rx = mix.write_stamps();
+                run_in(&mut mix, PLAY, 2);
+                let mut out = vec![vec![0.0f32; block]; 2];
+                let b = block as i64;
+                let mut pos = PLAY;
+                for _ in 0..2 {
+                    mix.render_active(pos, block, &mut out);
+                    pos += b;
+                }
+                let named = pos - PLAY;
+                let mut step = naming(&s, 7, t, &[AutoParam::Volume]);
+                step.write_floor = floor;
+                republish(&mut mix, &mut compiler, &step, &shared, 2);
+                while pos < PLAY + 20_000 {
+                    mix.render_active(pos, block, &mut out);
+                    pos += b;
+                }
+                mix.monitor_only = true;
+                mix.render_active(pos, block, &mut out);
+                let got: Vec<(StampKind, i64, bool)> = drain(&mut rx).iter().map(|x| (x.kind, x.at, x.lead_in)).collect();
+                let l = latency as i64;
+                let below = named - l < floor;
+                let mut want = vec![(StampKind::Applied, PLAY + named - l, below)];
+                if below {
+                    want.push((StampKind::Start, PLAY + floor, false));
+                }
+                want.push((StampKind::End, pos - 1 - l, false));
+                want.push((StampKind::Stopped, 0, false));
+                assert_eq!(got, want, "{ctx}");
+            }
+        }
+    }
+}
