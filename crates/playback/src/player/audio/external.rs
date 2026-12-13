@@ -225,7 +225,9 @@ impl External {
                 continue;
             }
             let host = block.host_for(track.external_instrument().is_some());
-            let silent = track.mixer.mute || (any_solo && !track.mixer.solo && !track.mixer.solo_safe);
+            // A track inside a soloed group plays (#818; ADR 0058 decision 6 as amended 2026-12-13):
+            // the group's Solo is its members'. The walk up the folders allocates nothing.
+            let silent = track.mixer.mute || (any_solo && !track.mixer.solo && !track.mixer.solo_safe && !session.inside_soloed_folder(track));
             let (out, held) = (&mut self.out, &mut self.held);
             let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
@@ -352,6 +354,10 @@ fn release_unsounded(out: &mut Producer, h: &mut Held, session: &Session, track:
 #[cfg(test)]
 #[path = "external_edit_tests.rs"]
 mod edit_tests;
+
+#[cfg(test)]
+#[path = "external_solo_tests.rs"]
+mod solo_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
