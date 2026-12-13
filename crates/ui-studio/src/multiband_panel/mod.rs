@@ -5,8 +5,8 @@
 //!
 //! Anatomy: A, the shared 52 px title bar (its preset browser names `Neutral` on a fresh insert,
 //! #816; its bypass is the insert's); B, the hero panel ([`hero`]): the label row (`MAIN`, `BANDS`,
-//! and while the device applies no dynamics the neutral hint at its right end), the main column (Depth, Time, Downward, Upward), then in signal order In, the three
-//! band columns with the crossover gutters between them, and Out. Each band column has its header
+//! and, while the enabled device applies no dynamics, the neutral hint 12 after `BANDS`), the main
+//! column (Depth, Time, Downward, Upward), then in signal order In, the three band columns with the crossover gutters between them, and Out. Each band column has its header
 //! (name, the range between its used crossovers, solo and power), its meter group and its Gain;
 //! In and Out their meters and the Input and Output knobs. Then the Band detail section bar,
 //! collapsed with its summary ([`detail`]), and the footer with the load readout.
@@ -132,7 +132,7 @@ pub struct MultibandLayout {
     pub hero: [f32; 4],
     /// The label row's labels (`MAIN`, `BANDS`) and where they sit.
     pub labels: Vec<(String, [f32; 4])>,
-    /// The neutral hint at the label row's right end, while shown (#816).
+    /// The neutral hint in the label row, 12 after `BANDS`, while shown (#816).
     pub neutral_hint: Option<(String, [f32; 4])>,
     /// Every column: `main`, `in`, `low`, `gutter.0`, `mid`, `gutter.1`, `high`, `out`.
     pub columns: Vec<(String, [f32; 4])>,
