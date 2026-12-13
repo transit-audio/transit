@@ -37,9 +37,6 @@ pub struct StepState {
     /// A dialog held the app at this frame's step poll (#817): played controls and notes reach
     /// nothing behind it.
     dialog: bool,
-    /// Tests pin the step clock here (milliseconds); `None` reads the real clock.
-    #[cfg(test)]
-    pub(crate) test_now_ms: Option<u64>,
 }
 
 impl StepState {
@@ -173,7 +170,7 @@ impl StudioApp {
     pub(crate) fn step_stamp(&mut self) -> std::time::Instant {
         let base = *self.keys.step.clock.get_or_insert_with(std::time::Instant::now);
         #[cfg(test)]
-        if let Some(ms) = self.keys.step.test_now_ms {
+        if let Some(ms) = self.keys.step_pin {
             return base + std::time::Duration::from_millis(ms);
         }
         std::time::Instant::now().max(base)
@@ -240,7 +237,7 @@ impl StudioApp {
 
     fn step_now_ms(&mut self) -> u64 {
         #[cfg(test)]
-        if let Some(ms) = self.keys.step.test_now_ms {
+        if let Some(ms) = self.keys.step_pin {
             return ms;
         }
         self.keys.step.clock.get_or_insert_with(std::time::Instant::now).elapsed().as_millis().min(u128::from(u64::MAX)) as u64

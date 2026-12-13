@@ -302,6 +302,10 @@ pub struct KeysState {
     /// The moment the last blocking OS dialog was answered (`os_dialog`, #817): what was played
     /// up to then reaches the held-keys display and never the clip.
     pub(crate) os_dialog_until: Option<std::time::Instant>,
+    /// Tests pin the step clock here (milliseconds); `None` reads the real clock. Kept outside
+    /// `StepState`, which turning Step on or off replaces, so no toggle unpins it.
+    #[cfg(test)]
+    pub(crate) step_pin: Option<u64>,
     /// What a test "played" while a stubbed OS dialog blocked, as (message, step-clock ms); the
     /// next step poll drains it like the player's queue.
     #[cfg(test)]
@@ -347,6 +351,8 @@ impl Default for KeysState {
             last_audition: None,
             step: StepState::default(),
             os_dialog_until: None,
+            #[cfg(test)]
+            step_pin: None,
             #[cfg(test)]
             step_test_played: Vec::new(),
             step_vel_drag: 0.0,

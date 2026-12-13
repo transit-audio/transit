@@ -669,11 +669,11 @@ fn a_dialog_cancels_a_held_step_control() {
         t.app.ui.keys.step_hold.enabled = true;
         t.app.keys.active = true;
         let cursor = t.app.keys.step.cursor;
-        t.app.keys.step.test_now_ms = Some(0);
+        t.app.keys.step_pin = Some(0);
         t.app.step_keyboard_control(true);
         t.app.about.open = about;
         // 700 ms held against the 500 ms default threshold, with no real time involved.
-        t.app.keys.step.test_now_ms = Some(700);
+        t.app.keys.step_pin = Some(700);
         t.frames(3);
         t.app.keys.step.cursor != cursor
     };
@@ -741,13 +741,13 @@ fn no_held_step_control_writes_behind_any_dialog() {
             t.app.keys.active = true;
             let cursor = t.app.keys.step.cursor;
             let notes = t.notes().len();
-            t.app.keys.step.test_now_ms = Some(0);
+            t.app.keys.step_pin = Some(0);
             press(&mut t);
             set(&mut t.app);
-            t.app.keys.step.test_now_ms = Some(700);
+            t.app.keys.step_pin = Some(700);
             t.frames(3);
             during(&mut t);
-            t.app.keys.step.test_now_ms = Some(900);
+            t.app.keys.step_pin = Some(900);
             t.frames(2);
             let wrote = t.app.keys.step.cursor != cursor || t.notes().len() != notes;
             if wrote != (dialog == "none") {
@@ -808,10 +808,10 @@ fn an_os_dialog_holds_step_entry_like_a_modal() {
                 seen.set(seen.get() + 1);
                 None
             }));
-            t.app.keys.step.test_now_ms = Some(0);
+            t.app.keys.step_pin = Some(0);
             press(&mut t);
             // 700 ms pass inside the dialog (or, in the control, with no dialog at all).
-            t.app.keys.step.test_now_ms = Some(700);
+            t.app.keys.step_pin = Some(700);
             if through_dialog {
                 assert!(t.app.os_pick_open("session.open", None).is_none());
                 assert_eq!(calls.get(), 1, "the stub stood in for the blocking call");
@@ -837,16 +837,33 @@ fn losing_window_focus_lets_go_of_a_held_step_control() {
         t.app.ui.keys.step_hold.enabled = true;
         t.app.keys.active = true;
         let cursor = t.app.keys.step.cursor;
-        t.app.keys.step.test_now_ms = Some(0);
+        t.app.keys.step_pin = Some(0);
         t.app.step_keyboard_control(true);
-        t.app.keys.step.test_now_ms = Some(700);
+        t.app.keys.step_pin = Some(700);
         t.frame_with(if blur { Some(false) } else { None });
         // Focus is back; the key is still down on the OS side, but a fresh press is needed.
-        t.app.keys.step.test_now_ms = Some(1500);
+        t.app.keys.step_pin = Some(1500);
         t.frame_with(Some(true));
         t.frames(2);
         t.app.keys.step.cursor != cursor
     };
     assert!(held_rests(false), "control: a held Enter repeats rests with the window focused");
     assert!(!held_rests(true), "no rest is written on or after the blur frame");
+}
+
+/// #817 (review): a test that turns Step back on with the S key keeps the pinned step clock.
+#[test]
+fn step_turned_on_with_the_s_key_keeps_the_pinned_clock() {
+    let mut t = T::open();
+    t.app.ui.keys.step_hold.enabled = true;
+    t.app.keys.active = true;
+    t.app.keys.step_pin = Some(0);
+    t.key("S", json!({}));
+    assert!(t.app.keys.layout.step_on, "Step is on");
+    assert_eq!(t.app.keys.step_pin, Some(0), "turning Step on does not unpin the clock");
+    let cursor = t.app.keys.step.cursor;
+    t.app.step_keyboard_control(true);
+    t.app.keys.step_pin = Some(700);
+    t.frames(2);
+    assert_ne!(t.app.keys.step.cursor, cursor, "the hold ran on the pinned clock, not the real one");
 }
