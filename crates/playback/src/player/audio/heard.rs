@@ -188,3 +188,7 @@ mod heard_tests;
 #[cfg(test)]
 #[path = "heard_session_tests.rs"]
 mod heard_session_tests;
+
+#[cfg(test)]
+#[path = "heard_ordinal_tests.rs"]
+mod heard_ordinal_tests;
