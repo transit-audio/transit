@@ -25,6 +25,9 @@ pub(crate) struct PressPass {
     planned: bool,
     /// A dropped lead was said.
     said: bool,
+    /// The plan without the lead being dropped was queued; its write, until it lands.
+    dropping: bool,
+    dropping_ticket: Option<transit_engine::autosave::Ticket>,
 }
 
 /// What the status line says when the writer dropped a punch's press lead.
@@ -102,13 +105,41 @@ impl StudioApp {
                     self.recorder.as_ref().map(transit_playback::record::Recorder::refuse_press_lead);
                 }
             }
+            // Ruling 1: the lead is being dropped. The plan no longer names it and says it was dropped;
+            // the writer writes from the latch only once that plan has landed.
+            PressLead::Dropping(_) if !self.press_pass.dropping => {
+                self.press_pass.dropping = true;
+                self.press_pass.ticket = None;
+                if let Some(plan) = self.take_plan.as_mut() {
+                    plan.takes.iter_mut().for_each(|t| {
+                        t.press_lead.clear();
+                        t.press_dropped = true;
+                    });
+                }
+                match self.autosave_dir.clone() {
+                    Some(root) => self.press_pass.dropping_ticket = Some(self.queue_autosave_ticket(root)),
+                    None => {
+                        self.recorder.as_ref().map(transit_playback::record::Recorder::release_press_lead);
+                    }
+                }
+            }
+            PressLead::Dropping(_) => {
+                let landed = self.press_pass.dropping_ticket.is_some_and(|t| self.autosaver.as_ref().is_some_and(|w| w.landed(t)));
+                if landed {
+                    self.press_pass.dropping_ticket = None;
+                    self.recorder.as_ref().map(transit_playback::record::Recorder::release_press_lead);
+                }
+            }
             PressLead::Dropped(why) if !self.press_pass.said => {
                 self.press_pass.said = true;
                 log::warn!("recording: {}", dropped_text(why));
                 self.status.set(dropped_text(why));
-                // The take file no longer holds a lead: the plan must not name one.
+                // The take file holds no lead: the plan names none and says it was dropped.
                 if let Some(plan) = self.take_plan.as_mut() {
-                    plan.takes.iter_mut().for_each(|t| t.press_lead.clear());
+                    plan.takes.iter_mut().for_each(|t| {
+                        t.press_lead.clear();
+                        t.press_dropped = true;
+                    });
                 }
                 if let Some(root) = self.autosave_dir.clone() {
                     self.queue_autosave(root);
@@ -130,7 +161,10 @@ impl StudioApp {
                 }
             }
             Some(PressLead::Dropped(why)) => {
-                plan.takes.iter_mut().for_each(|t| t.press_lead.clear());
+                plan.takes.iter_mut().for_each(|t| {
+                    t.press_lead.clear();
+                    t.press_dropped = true;
+                });
                 if !self.press_pass.said {
                     self.press_pass.said = true;
                     self.status.set(dropped_text(why));
