@@ -606,14 +606,14 @@ A crash during the hold is eliminated as a separate loss window; audio still in 
 
 The journal describes its own press interval and identifies its press events; its header is already written before its event records. Optional, backward-compatible header fields: pass and transport identity; the press interval relative to the latch, with an explicit unit; the press placement pieces in session samples; mapping quality and press loss; per-track shift and reference where applicable. Each relevant event record carries an explicit `press` eligibility flag. The separate delivery timestamp and event-specific lookahead of the acceptance amendment (Part 1) are kept: a press event is admitted by its arrival relative to the press, and placed by the applicable reference. Press membership is never inferred from a negative selected timestamp (a note arriving before the latch can have a delivery after it). Rules:
 
-1. A valid journal header and complete records suffice to recover MIDI without a WAV.
+1. A valid journal header and complete records suffice to recover the MIDI of a MIDI-only pass without a WAV. The journal's identity, interval and event eligibility remain authoritative for its MIDI when the audio evidence is absent or degraded.
 2. Matching history pieces place eligible press events.
 3. Missing or inconsistent mapping gives marked linear placement of retained eligible events.
 4. A truncated journal keeps its complete records and reports the cutoff.
 5. A controller snapshot stays a snapshot, never replayed as timed events.
 6. Shared audio and MIDI lap numbering across a wrap is preserved.
 7. `press_lost` is persisted and consumed.
-8. The all-or-none pass recovery policy when a required journal is unavailable is kept.
+8. Preserve the existing all-or-none pass recovery policy when a required journal is unavailable, including when the plan is missing. Absence of the plan is not evidence that no journal was required. When pass membership or the required journal cannot be established, preserve and report the material without silently placing an incomplete pass or retiring its journal.
 
 A MIDI interval can contain silence: the first surviving event does not establish its original beginning, and a sparse journal cannot prove that no earlier event was lost. As built so far, the capture side exists; the placement side does not yet (the MIDI take builder still filters negative offsets under a zero count-in, and the journal record does not carry `press`).
 
