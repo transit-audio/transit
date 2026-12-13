@@ -31,7 +31,7 @@ use transit_midi::{Note, Sequence};
 use transit_mix::{
     Adoption, DeviceGeneration, InstanceSpec, MixEngine, NewInstance, PlanCompiler, PlanGeneration, PlanLimits, RenderTarget, SlotGen, render_range,
 };
-use transit_model::{ChannelFormat, Clip, Insert, Session, SourceAudio, SourceId, TrackKind};
+use transit_model::{ChannelFormat, Clip, Insert, IoMap, Route, Session, SourceAudio, SourceId, TrackKind};
 
 const SR: u32 = 48_000;
 /// Samples per beat at the default 120 BPM.
@@ -562,5 +562,62 @@ fn a_transport_driven_latent_instrument_sounds_with_the_music() {
             assert_eq!(impulses(&alone[0]), beats_at(l), "L {l} block {block}: the transport-driven instrument at B + A");
             assert_eq!(impulses(&dry[0]), beats_at(l), "L {l} block {block}: the dry track at B + A");
         }
+    }
+}
+
+/// Part 2.1's slower compensated hardware output: a track routed to a hardware output path through
+/// a 300-sample insert makes that sink the slowest path, so Main waits for it (ADR 0015 section 6:
+/// one device latency for every sink); the click, written `D(f)` = the device latency after its
+/// beat, stays on Main's dry music and on the sink's. Blocks 32, 128 and 512. Control: the click at
+/// its render frame (c1) puts it 300 early.
+#[test]
+fn the_click_follows_a_hardware_output_slower_than_main() {
+    for block in [32usize, 128, 512] {
+        let mut s = session(Case { l: 0, slower: 0, m: 0 }, true, false, true);
+        let slow = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Slow out"));
+        let cid = s.new_clip_id();
+        let tr = s.track_mut(slow).unwrap();
+        tr.playlist_mut().unwrap().clips.push(Clip::audio(cid, "beats", SourceId(1), 0, 0, (BEATS * BEAT + 1) as i64));
+        tr.mixer.output = Route::Hardware("Out 5-6".into());
+        tr.mixer.inserts[0] = Some(preset("clap:test.delay", 300));
+        let io = IoMap::for_device("test", "test", 2, 10);
+        let run = |click: bool| {
+            let _one = one_at_a_time();
+            let target =
+                RenderTarget { device: DeviceGeneration(1), sample_rate: SR, max_block: block as u32, out_channels: io.outputs, in_channels: 0 };
+            let mut mix = MixEngine::realtime(target);
+            let mut compiler = PlanCompiler::new(target, PlanLimits::default());
+            compiler.set_io(Arc::new(io.clone()));
+            let shared = s.clone();
+            let mut maker = |spec: &InstanceSpec, _: SlotGen| make(spec, &shared);
+            let mut plan = compiler.compile(Arc::new(s.clone()), compiler.active(), PlanGeneration::from_raw(1), &mut maker).unwrap();
+            assert_eq!(mix.adopt_plan(&mut plan), Adoption::Adopted);
+            compiler.reclaim(plan);
+            mix.metronome = click;
+            mix.metronome_gain = if click { 1.0 } else { 0.0 };
+            MixEngine::force_serial(true);
+            let main = transit_mix::main_channels(&s);
+            let width = main + transit_mix::plan_sinks(&s, &io, io.outputs).channels();
+            let mut buf = vec![vec![0.0f32; block]; width];
+            let mut out = vec![Vec::new(); width];
+            let mut done = 0;
+            while done < LEN {
+                let n = (LEN - done).min(block);
+                mix.render_active(done as i64, n, &mut buf);
+                for (o, b) in out.iter_mut().zip(&buf) {
+                    o.extend_from_slice(&b[..n]);
+                }
+                done += n;
+            }
+            assert_eq!(mix.status().capacity_exceeded, 0);
+            (out, mix.latency, main)
+        };
+        let (with, latency, main) = run(true);
+        let (without, _, _) = run(false);
+        assert_eq!(latency, 300, "block {block}: the slow output sets the device latency");
+        let diff: Vec<f32> = with[0].iter().zip(&without[0]).map(|(a, b)| a - b).collect();
+        assert_eq!(onsets(&diff), beats_at(300), "block {block}: the click with the music");
+        assert_eq!(impulses(&without[0]), beats_at(300), "block {block}: Main's dry track waits for the slow output");
+        assert_eq!(impulses(&without[main]), beats_at(300), "block {block}: the slow output itself");
     }
 }
