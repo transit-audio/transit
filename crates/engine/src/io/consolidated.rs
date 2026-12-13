@@ -196,13 +196,15 @@ impl ConsolidatedBounce {
                 && let Some(path) = self.tracks[self.next].stem.clone()
             {
                 let id = self.tracks[self.next].id;
-                let downstream = super::dawproject_export::downstream_tracks(&self.session, id);
                 let mut solo = Arc::new((*self.session).clone());
-                // A source's stem is its main output alone (ADR 0068 decision 5.5 (c)): its receiving
-                // tracks are muted after every other mute is cleared.
+                // Only the stem's track is soloed: implied solo hears every aux and folder on its
+                // downstream path (ADR 0058 decision 6, #658), and soloing a folder on that path would
+                // play the folder's other members too (#818). A source's stem is its main output
+                // alone (ADR 0068 decision 5.5 (c)): its receiving tracks are muted after every other
+                // mute is cleared.
                 let receivers: Vec<TrackId> = transit_model::audio_from::receivers(&self.session, id).map(|t| t.id).collect();
                 for track in &mut Arc::make_mut(&mut solo).tracks {
-                    track.mixer.solo = track.id == id || downstream.contains(&track.id);
+                    track.mixer.solo = track.id == id;
                     track.mixer.solo_safe = false;
                     track.mixer.mute = receivers.contains(&track.id);
                     track.inactive = false;
