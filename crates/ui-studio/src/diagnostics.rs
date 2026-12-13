@@ -190,11 +190,7 @@ impl Redaction {
         });
         // macOS gives an app no HOSTNAME and has no /etc/hostname: the names live in a system preferences file anyone can
         // read (a plain file read, no process).
-        let mut names: Vec<String> = host.into_iter().collect();
-        #[cfg(target_os = "macos")]
-        if let Ok(plist) = std::fs::read_to_string("/Library/Preferences/SystemConfiguration/preferences.plist") {
-            names.extend(plist_computer_names(&plist));
-        }
+        let names: Vec<String> = host.into_iter().chain(macos_computer_names()).collect();
         let mut names = names.into_iter();
         let host = names.next();
         Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host, aliases: names.collect() }
@@ -220,6 +216,15 @@ impl Redaction {
     }
 }
 
+/// The computer's names from the macOS system preferences file; none on another system.
+fn macos_computer_names() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    if let Ok(plist) = std::fs::read_to_string("/Library/Preferences/SystemConfiguration/preferences.plist") {
+        return plist_computer_names(&plist);
+    }
+    Vec::new()
+}
+
 /// The computer's names in a macOS `preferences.plist` (`ComputerName`, `HostName`, `LocalHostName`, in the order the
 /// file lists them), with the five XML entities decoded. An empty or missing value is skipped.
 pub fn plist_computer_names(text: &str) -> Vec<String> {
@@ -235,12 +240,7 @@ pub fn plist_computer_names(text: &str) -> Vec<String> {
                 continue;
             }
             let Some((value, _)) = tail.split_once("</string>") else { break };
-            let value = value
-                .replace("&apos;", "'")
-                .replace("&quot;", "\"")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&");
+            let value = value.replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
             let value = value.trim();
             if !value.is_empty() && !names.iter().any(|n: &String| n == value) {
                 names.push(value.to_owned());
