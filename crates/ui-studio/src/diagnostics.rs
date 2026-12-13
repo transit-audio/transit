@@ -173,6 +173,8 @@ pub struct Redaction {
     pub user: Option<String>,
     /// The computer's host name (`<computer>`).
     pub host: Option<String>,
+    /// The other names the computer goes by (macOS keeps three: the computer, host and local host names).
+    pub aliases: Vec<String>,
 }
 
 impl Redaction {
@@ -186,7 +188,16 @@ impl Redaction {
                 .map(|h| h.trim().to_owned())
                 .filter(|h| !h.is_empty())
         });
-        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host }
+        // macOS gives an app no HOSTNAME and has no /etc/hostname: the names live in a system preferences file anyone can
+        // read (a plain file read, no process).
+        let mut names: Vec<String> = host.into_iter().collect();
+        #[cfg(target_os = "macos")]
+        if let Ok(plist) = std::fs::read_to_string("/Library/Preferences/SystemConfiguration/preferences.plist") {
+            names.extend(plist_computer_names(&plist));
+        }
+        let mut names = names.into_iter();
+        let host = names.next();
+        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host, aliases: names.collect() }
     }
 
     /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
@@ -202,11 +213,41 @@ impl Redaction {
         if let Some(user) = self.user.as_deref().map(str::trim).filter(|u| u.len() >= 3) {
             out = replace_ci(&out, user, "<user>");
         }
-        if let Some(host) = self.host.as_deref().map(str::trim).filter(|h| h.len() >= 3) {
+        for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= 3) {
             out = replace_ci(&out, host, "<computer>");
         }
         out
     }
+}
+
+/// The computer's names in a macOS `preferences.plist` (`ComputerName`, `HostName`, `LocalHostName`, in the order the
+/// file lists them), with the five XML entities decoded. An empty or missing value is skipped.
+pub fn plist_computer_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for key in ["ComputerName", "HostName", "LocalHostName"] {
+        let marker = format!("<key>{key}</key>");
+        let mut rest = text;
+        while let Some((_, after)) = rest.split_once(marker.as_str()) {
+            rest = after;
+            let Some((between, tail)) = after.split_once("<string>") else { break };
+            // The value must be this key's own: only whitespace sits between the key and its string.
+            if !between.trim().is_empty() {
+                continue;
+            }
+            let Some((value, _)) = tail.split_once("</string>") else { break };
+            let value = value
+                .replace("&apos;", "'")
+                .replace("&quot;", "\"")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            let value = value.trim();
+            if !value.is_empty() && !names.iter().any(|n: &String| n == value) {
+                names.push(value.to_owned());
+            }
+        }
+    }
+    names
 }
 
 /// ASCII case-insensitive replace of every `needle`.
@@ -1028,15 +1069,26 @@ mod tests {
 
     #[test]
     fn redaction_hides_the_home_folder_and_user_name_everywhere() {
-        let r = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()), host: None };
+        let r = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()), host: None, ..Redaction::default() };
         let text = fake().render(&r);
         assert!(!text.to_lowercase().contains("alice"), "{text}");
         assert!(text.contains("Log folder: ~/.config/transit/logs"));
         assert!(text.contains("INFO opened ~/Music/song.transit"));
-        let win = Redaction { home: Some(r"C:\Users\Alice".into()), user: Some("Alice".into()), host: None };
+        let win = Redaction { home: Some(r"C:\Users\Alice".into()), user: Some("Alice".into()), host: None, ..Redaction::default() };
         assert_eq!(win.apply(r"C:\Users\Alice\AppData and C:/users/alice/x by ALICE"), r"~\AppData and ~/x by <user>");
-        let short = Redaction { home: None, user: Some("al".into()), host: None };
+        let short = Redaction { home: None, user: Some("al".into()), host: None, ..Redaction::default() };
         assert_eq!(short.apply("alone"), "alone", "a short name is not replaced");
+    }
+
+    #[test]
+    fn the_macos_preferences_plist_names_the_computer_three_ways() {
+        let plist = "<plist><dict><key>System</key><dict><key>System</key><dict>            <key>ComputerName</key>
+<string>Alice&apos;s MacBook Pro</string>            <key>HostName</key><string>alices-mbp.example</string>            <key>LocalHostName</key><string>Alices-MacBook-Pro</string></dict></dict></dict></plist>";
+        assert_eq!(plist_computer_names(plist), ["Alice's MacBook Pro", "alices-mbp.example", "Alices-MacBook-Pro"]);
+        assert!(plist_computer_names("<plist><dict><key>ComputerName</key><string>  </string></dict></plist>").is_empty());
+        assert!(plist_computer_names("not a plist").is_empty());
+        let r = Redaction { aliases: plist_computer_names(plist), ..Redaction::default() };
+        assert_eq!(r.apply("Alices-MacBook-Pro and ALICE'S MACBOOK PRO"), "<computer> and <computer>");
     }
 
     #[test]

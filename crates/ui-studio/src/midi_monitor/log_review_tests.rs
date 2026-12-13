@@ -157,7 +157,7 @@ fn the_user_and_computer_names_are_hidden_on_every_line_and_in_the_header() {
     let dir = TestDir::created("midi-log-redact");
     let mut app = app_in(&dir);
     let (input, output) = ("alice's keyboard", "STUDIOBOX-usb");
-    app.midi_monitor.log_redaction = Some(Redaction { home: None, user: Some("alice".into()), host: Some("studiobox".into()) });
+    app.midi_monitor.log_redaction = Some(Redaction { user: Some("alice".into()), host: Some("studiobox".into()), ..Redaction::default() });
     let port = |name: &str| SyncPort { backend: "test-backend".into(), name: name.into(), ordinal: 0, id: String::new() };
     app.midi_sync.world = Some(crate::midi_sync::World {
         backend: Some("test-backend".into()),
@@ -186,7 +186,7 @@ fn the_user_and_computer_names_are_hidden_on_every_line_and_in_the_header() {
 
 #[test]
 fn redaction_replaces_the_host_name_but_not_a_short_one() {
-    let r = Redaction { home: None, user: None, host: Some("Studiobox".into()) };
+    let r = Redaction { host: Some("Studiobox".into()), ..Redaction::default() };
     assert_eq!(r.apply("studiobox-usb STUDIOBOX"), "<computer>-usb <computer>");
     let short = Redaction { host: Some("pc".into()), ..Redaction::default() };
     assert_eq!(short.apply("pcie pc"), "pcie pc");
@@ -311,4 +311,10 @@ fn the_footer_names_why_the_log_ended_whatever_the_writer_was_doing() {
 #[test]
 fn the_default_options_in_tests_redact_nothing() {
     assert_eq!(Options::default().redaction, Redaction::default());
+}
+
+#[test]
+fn redaction_also_replaces_the_computers_other_names() {
+    let r = Redaction { host: Some("Studiobox".into()), aliases: vec!["Alice's Studio".into(), "pc".into()], ..Redaction::default() };
+    assert_eq!(r.apply("studiobox, alice's studio, pc"), "<computer>, <computer>, pc");
 }
