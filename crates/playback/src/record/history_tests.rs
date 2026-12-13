@@ -378,7 +378,8 @@ fn committed_pairs_under_new_runs_oversized_and_empty_blocks() {
 /// The handoff from history to live at callback sizes 32, 128, 512, 480, 7 and 1, each callback
 /// whole or split into two chunks (at 1 frame and at half plus 3): the history written up to a chunk
 /// boundary `p`, the take starting `back` frames before it (0, 1, half a block plus 3, a block,
-/// three blocks less one, five blocks), the live chunks beginning anywhere from four chunks before
+/// three blocks less one, five blocks) or inside the chunk after it (1 frame and half that chunk
+/// in, where the live chunk holding the start is cut), the live chunks beginning anywhere from four chunks before
 /// `p` to two after. Every frame from the start is taken once, in order, or the exact gap between
 /// the history's end and the first live chunk is reported (review r2 N5, its probe ported).
 #[test]
@@ -403,11 +404,12 @@ fn the_handoff_is_exact_at_every_callback_size_and_split() {
                 let p = chunks[pi].0;
                 for li in pi.saturating_sub(4)..=(pi + 2) {
                     let l = chunks[li].0;
-                    for back in [0u64, 1, b / 2 + 3, b, 3 * b - 1, 5 * b] {
-                        if back > p || back > 1_900 {
-                            continue;
-                        }
-                        let f = p - back;
+                    // Starts before the history's end, and inside the chunk after it (the history
+                    // does not hold the start yet: the live chunk holding it is taken from it on).
+                    let before =
+                        [0u64, 1, b / 2 + 3, b, 3 * b - 1, 5 * b].into_iter().filter(|back| *back <= p && *back <= 1_900).map(|back| p - back);
+                    let inside = [1u64, chunks[pi].1 / 2 + 1].into_iter().filter(|ahead| *ahead < chunks[pi].1).map(|ahead| p + ahead);
+                    for f in before.chain(inside) {
                         let h = InputHistory::with_frames(48_000, CH, 2_000);
                         for &(first, n) in &chunks[..pi] {
                             h.write(first, &block(first, n as usize, CH));
