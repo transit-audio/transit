@@ -153,25 +153,48 @@ fn a_refused_press_lead_is_dropped_reported_and_the_take_starts_at_its_latch() {
     assert!(approximate(&reader));
 }
 
-/// The hold is bounded: with no answer from Main, the lead is dropped once the input has run
-/// `HOLD_SECONDS` past the latch, and nothing the take needs is lost.
+/// The hold is bounded, and the crash window closed (ruling 1): with no confirmation within
+/// `HOLD_SECONDS` of input past the latch the lead is being dropped, yet nothing is written until
+/// Main says its plan without the lead has landed; then the take starts at its latch, nothing lost.
 #[test]
-fn a_press_lead_main_never_confirms_is_dropped_after_its_bounded_hold() {
+fn an_expired_press_lead_is_written_from_the_latch_only_once_main_released_it() {
     let (_fake, recorder) = pumped(40, 4);
     let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
     let (reader, input_start) = clocked_start(latch, arm - 500);
     let (path, mut takes) = take("press-expired");
     let mut gate = gate(&reader, input_start);
     let hold = press::HOLD_SECONDS * RATE;
-    let end = latch + hold + 4 * BLOCK;
+    let end = latch + hold + 8 * BLOCK;
     let fifo = frames(arm..end);
-    let mut held_until = arm;
     for chunk in fifo.chunks(BLOCK as usize) {
         gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
-        held_until += chunk.len() as u64;
-        if held_until < latch + hold {
-            assert_eq!(takes[0].frames, 0, "held at {held_until}");
-        }
+        assert_eq!(takes[0].frames, 0, "nothing written before the release");
+    }
+    assert_eq!(recorder.press_lead(), press::PressLead::Dropping(press::DropReason::Expired));
+    assert!(!recorder.confirm_press_lead(), "too late to confirm a lead being dropped");
+    assert!(recorder.release_press_lead());
+    gate.write(&recorder.shared, &mut takes, &[], 1).unwrap();
+    takes[0].write_header();
+    drop(takes);
+    assert_eq!(recorder.press_lead(), press::PressLead::Dropped(press::DropReason::Expired));
+    assert_eq!(decode(&path)[0], frames(latch..end), "from the latch, nothing lost");
+    assert!(approximate(&reader));
+}
+
+/// The stated exception: when the writer's own buffer would overflow while the lead is held (no
+/// confirmation and no release for about four seconds of input), the lead is dropped at once and
+/// the take starts at its latch, nothing of the input lost.
+#[test]
+fn a_press_lead_held_until_the_writers_buffer_is_full_is_dropped_at_once() {
+    let (_fake, recorder) = pumped(40, 4);
+    let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
+    let (reader, input_start) = clocked_start(latch, arm - 500);
+    let (path, mut takes) = take("press-buffer-full");
+    let mut gate = gate(&reader, input_start);
+    let end = arm + 4 * RATE + 4 * BLOCK;
+    let fifo = frames(arm..end);
+    for chunk in fifo.chunks(BLOCK as usize) {
+        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
     }
     gate.write(&recorder.shared, &mut takes, &[], 1).unwrap();
     takes[0].write_header();

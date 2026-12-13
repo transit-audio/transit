@@ -55,7 +55,7 @@ impl StudioApp {
         let r = self.recorder.as_ref()?;
         let frames = match r.press_lead() {
             PressLead::Holding { frames } | PressLead::Written { frames } => frames,
-            PressLead::None | PressLead::Dropped(_) => return None,
+            PressLead::None | PressLead::Dropping(_) | PressLead::Dropped(_) => return None,
         };
         let point = r.applied_start()?;
         let history = r.start_reader()?.press_history()?;

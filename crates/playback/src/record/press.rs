@@ -7,13 +7,19 @@
 //!
 //! **Write order (rule 3.12).** A take with a press lead writes no sample until Main has put the
 //! press lead into the recovery plan and confirmed it ([`LeadShared::confirm`]): a crash before
-//! then leaves a file that holds nothing, so recovery never places a lead it does not know of. The
-//! hold is bounded: it ends with the lead dropped when Main refuses it (its plan write failed), or
-//! when the input has delivered [`HOLD_SECONDS`] past the latch (or the writer's own pre-start
-//! buffer would overflow) without a confirmation. A dropped lead is a reported outcome
-//! ([`PressLead::Dropped`]), never silent: the take then starts at its latch, as it did before
-//! step S5, and is marked approximate. An orderly Stop ([`LeadShared::end_orderly`]) confirms a
-//! lead still held: the take is then placed from Main's plan in memory, not recovered.
+//! then leaves a file that holds nothing, so recovery never places a lead it does not know of.
+//! When no confirmation comes within [`HOLD_SECONDS`] of input past the latch, the lead is being
+//! dropped ([`PressLead::Dropping`]), but the writer still writes nothing until Main has rewritten
+//! the plan without the lead and that write has landed ([`LeadShared::release`]): the plan naming
+//! the lead may already be on disk, and a file written from the latch beside it would recover
+//! early by the lead, unmarked. Only then does the take start at its latch, marked approximate
+//! ([`PressLead::Dropped`], reported). A lead Main refuses (its plan could not be written: no plan
+//! naming it is on disk) is dropped at once. **The one exception:** the writer's own pre-start
+//! buffer (four seconds of input) is its bound; if it would overflow while holding, the lead is
+//! dropped at once whatever is on disk (a plan write slower than about four seconds of input; the
+//! file-marker change proposed for rule 3.12 closes it). An orderly Stop
+//! ([`LeadShared::end_orderly`]) writes a lead still held and drops one being dropped: the take is
+//! then placed from Main's plan in memory, not recovered.
 //!
 //! **Never a refusal (rule 3.13).** When the history no longer holds the press frame (an input just
 //! opened, a press more than four seconds before its latch), the take starts at the earliest
@@ -34,6 +40,10 @@ const CONFIRMED: u8 = 2;
 const REFUSED: u8 = 3;
 const WRITTEN: u8 = 4;
 const DROPPED: u8 = 5;
+/// Expired: being dropped, still held until Main's rewrite without the lead has landed.
+const DROPPING: u8 = 6;
+/// Main's rewrite without the lead has landed: the writer drops it.
+const RELEASED: u8 = 7;
 
 /// What became of the press lead of the pass under way (see [`super::Recorder::press_lead`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +54,10 @@ pub enum PressLead {
     Holding { frames: u64 },
     /// `frames` input frames before the latch are in the take file, ahead of the latch.
     Written { frames: u64 },
+    /// The lead will not be kept: Main rewrites the plan without it and releases the writer
+    /// ([`super::Recorder::release_press_lead`]) once that write has landed; nothing is written
+    /// meanwhile.
+    Dropping(DropReason),
     /// The lead was not kept: the take starts at its latch.
     Dropped(DropReason),
 }
@@ -92,6 +106,7 @@ impl LeadShared {
         let frames = self.frames.load(Ordering::Relaxed);
         match self.state.load(Ordering::Acquire) {
             HOLDING | CONFIRMED | REFUSED => PressLead::Holding { frames },
+            DROPPING | RELEASED => PressLead::Dropping(DropReason::Expired),
             WRITTEN => PressLead::Written { frames },
             DROPPED if self.why.load(Ordering::Relaxed) == DropReason::Refused as u8 => PressLead::Dropped(DropReason::Refused),
             DROPPED => PressLead::Dropped(DropReason::Expired),
@@ -107,6 +122,12 @@ impl LeadShared {
     /// Main: the press lead could not be put in the recovery plan; the writer drops it.
     pub(super) fn refuse(&self) -> bool {
         self.state.compare_exchange(HOLDING, REFUSED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Main: the plan without the lead being dropped has landed; the writer may write from the
+    /// latch.
+    pub(super) fn release(&self) -> bool {
+        self.state.compare_exchange(DROPPING, RELEASED, Ordering::AcqRel, Ordering::Acquire).is_ok()
     }
 
     /// Main, at an orderly Stop: a lead still held is confirmed (the take is placed from Main's plan
@@ -262,9 +283,15 @@ impl Lead {
         let (latch, arm, fifo_start) = (*latch, *arm, *fifo_start);
         if shared.lead.orderly.load(Ordering::Acquire) {
             let _ = shared.lead.confirm();
+            let _ = shared.lead.release();
         }
-        let expired =
-            next.is_some_and(|next| next >= latch.saturating_add(HOLD_SECONDS.saturating_mul(u64::from(rate))) || next.saturating_sub(arm) >= room);
+        let expired = next.is_some_and(|next| next >= latch.saturating_add(HOLD_SECONDS.saturating_mul(u64::from(rate))));
+        // The writer's own buffer is the hard bound (the stated exception above).
+        let full = next.is_some_and(|next| next.saturating_sub(arm) >= room);
+        if expired && !full {
+            // Being dropped: still held until Main's rewrite without the lead has landed.
+            let _ = shared.lead.state.compare_exchange(HOLDING, DROPPING, Ordering::AcqRel, Ordering::Acquire);
+        }
         match shared.lead.state.load(Ordering::Acquire) {
             CONFIRMED => {
                 if let Phase::Holding { history, .. } = std::mem::take(&mut self.phase) {
@@ -278,7 +305,11 @@ impl Lead {
                 Some(fifo_start)
             }
             REFUSED => Some(self.drop_lead(shared, reader, latch, DropReason::Refused)),
-            HOLDING if expired => Some(self.drop_lead(shared, reader, latch, DropReason::Expired)),
+            RELEASED => Some(self.drop_lead(shared, reader, latch, DropReason::Expired)),
+            HOLDING | DROPPING if full => {
+                log::warn!("recording: the take writer's buffer is full while the press lead waits for the recovery plan; it is dropped now");
+                Some(self.drop_lead(shared, reader, latch, DropReason::Expired))
+            }
             _ => None,
         }
     }

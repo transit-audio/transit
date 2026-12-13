@@ -805,6 +805,12 @@ impl Recorder {
         self.shared.lead.refuse()
     }
 
+    /// Main's rewrite of the plan without a lead being dropped ([`press::PressLead::Dropping`]) has
+    /// landed: the writer records from the latch. False when no lead is being dropped.
+    pub fn release_press_lead(&self) -> bool {
+        self.shared.lead.release()
+    }
+
     pub fn finish(&mut self) -> Takes {
         if let Some(start) = &self.record_start {
             start.cancel();
