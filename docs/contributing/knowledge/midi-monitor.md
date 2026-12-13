@@ -127,6 +127,14 @@ a write error (`Status::failed`). `Logger` also finishes on drop. The header is 
 and passes `Redaction`; it never prints the log's own path (test
 `the_header_lists_what_a_troubleshooter_asks_for_and_nothing_that_names_the_person_or_machine`).
 
+**Review round (2026-12-12).** The OS name is read once on a detached thread (`OsName`; a file read on
+Linux and macOS, `cmd /C ver` on Windows) and the header carries what is known when a log starts, so no
+start, stop or quit waits on a probe; the writer runs no helper program (a test reads the source).
+The end reason travels in the queue (`Msg::End`) behind the lines, so the footer cannot lose a race.
+Flush and create errors fail the log with the system's reason (window and status line). `Redaction`
+(user, home, computer name) runs in `Logger::line` on the UI thread and on the header. The header
+states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
+
 **Retention (maintainer, 2026-12-12).** Logs are deliberate, individually capped captures: nothing
 prunes, ever (test `starting_a_log_never_deletes_or_truncates_an_existing_file`). The only deletion
 is the user's "Clear old logs…" (`midi_monitor/log_clear.rs`): regular files directly in the logs

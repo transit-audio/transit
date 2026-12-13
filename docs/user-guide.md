@@ -242,9 +242,16 @@ background. While it is on the button stays lit and shows the file's size as it 
   needs them; the window's list is unchanged. Filters, Pause and Learn never change the file.
 - **Header.** The file starts with what a troubleshooter asks for first: the transit version and
   build, the operating system, the MIDI backend, every port with its direction, sync mode (for an
-  output, the sync messages it sends) and delay, the audio sample rate and buffer size, and the
-  tempo and loop range when logging started. It holds nothing that names you or your computer:
-  no user name, computer name or folder path, and not its own location.
+  output, the sync messages it sends) and delay, the audio device in use with its audio system,
+  sample rate and buffer size, and the tempo and loop range when logging started. It also says
+  how to read the lines: the window's filters, Pause and Learn do not apply; the time column is
+  when the window took the event; `host_ns` is the event's own time (arrival for In, send for
+  Out); which Middle C names the notes; and that SysEx rows give the first 64 bytes. Hardware
+  names are written as the system reports them, with your user name, home folder and computer
+  name replaced (`<user>`, `~`, `<computer>`) in the header and in every line. It holds no folder
+  path, and not its own location.
+- **When something goes wrong** the window and the status line say so with the system's reason:
+  the file cannot be created or written (a full disk, for one), or the file manager cannot open.
 - **Lost events.** Writing happens on its own thread, away from the audio and MIDI threads, so it
   cannot disturb the timing it measures. If a line cannot be queued, or the Monitor's own buffer
   dropped events before they reached the log, they are counted: the window shows how many are
