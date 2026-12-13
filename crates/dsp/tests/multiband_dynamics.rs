@@ -355,3 +355,27 @@ fn a_new_instance_is_bit_transparent_and_a_live_recall_moves_through_the_transit
     let tail = 24_000 - 4_800;
     assert!((0..2).all(|c| io[c][tail..].iter().zip(&input[c][tail..]).all(|(a, b)| a.to_bits() == b.to_bits())), "back to the input");
 }
+
+/// The panel's instruction (#816): shown for a new instance, gone once Depth is up or once raising Depth
+/// would do nothing (every ratio 1:1), and gone while a band Gain asks for the split.
+#[test]
+fn the_raise_depth_instruction_follows_the_controls() {
+    use transit_dsp::plugins::multiband::raise_depth_applies;
+    let fresh = MultibandDynamics::new();
+    let read = |p: &MultibandDynamics| raise_depth_applies(|id| p.param(id).unwrap_or(0.0));
+    assert!(read(&fresh));
+    let mut p = MultibandDynamics::new();
+    p.set_param("depth", 10.0);
+    assert!(!read(&p), "Depth up: processing is requested");
+    let mut p = MultibandDynamics::new();
+    for b in ["low", "mid", "high"] {
+        p.set_param(&format!("{b}_ratio_down"), 1.0);
+    }
+    assert!(!read(&p), "every ratio 1:1: raising Depth would do nothing");
+    let mut p = MultibandDynamics::new();
+    p.set_param("mid_gain", 3.0);
+    assert!(!read(&p), "a band Gain asks for the split");
+    let mut p = MultibandDynamics::new();
+    p.set_param("input", 6.0);
+    assert!(read(&p), "Input alone keeps the dry path");
+}

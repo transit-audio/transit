@@ -254,6 +254,21 @@ fn io(app: &mut StudioApp, ui: &mut Ui, dev: Dev, left: bool, col: Rect, knob_to
     out.io.push(rec);
 }
 
+/// The neutral hint (#816; ADR 0053 amendment 2026-12-13, M1): while the device applies no dynamics and
+/// raising Depth would ([`transit_dsp::plugins::multiband::raise_depth_applies`]), the label row says so
+/// `neutralHint.gap` after `BANDS` (`label.caption`, `text.faint`, left-aligned on the label row's
+/// center line; the row's right end stays the meters' `PEAK · AVG`), with Depth's help entry. Gone
+/// once processing is requested or raising Depth would do nothing.
+fn neutral_hint(app: &StudioApp, ui: &Ui, dev: Dev, left: egui::Pos2, out: &mut MultibandLayout) {
+    if !transit_dsp::plugins::multiband::raise_depth_applies(|id| dev.value(app, id)) {
+        return;
+    }
+    let r = widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, mb::NEUTRAL_HINT, TOKENS.text_faint, Align2::LEFT_CENTER, left);
+    let resp = ui.interact(r, egui::Id::new(("multiband_neutral_hint", dev.uid())), egui::Sense::hover());
+    crate::help::hover(ui, &resp, crate::help::Id::MultibandDepth);
+    out.neutral_hint = Some((mb::NEUTRAL_HINT.to_string(), r4(r)));
+}
+
 /// Draws the hero panel into `rect`.
 pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MultibandLayout) {
     let t = &TOKENS;
@@ -292,6 +307,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     out.labels.push(("MAIN".to_string(), r4(ml)));
     let bl = section_label(ui, pos2(in_x, label_cy), Align2::LEFT_CENTER, "Bands");
     out.labels.push(("BANDS".to_string(), r4(bl)));
+    neutral_hint(app, ui, dev, pos2(bl.max.x + mb::NEUTRAL_HINT_GAP, label_cy), out);
     // The frequency strip's place: its plot as an empty well, its label row empty.
     let strip = Rect::from_x_y_ranges(bands[0].min.x..=bands[4].max.x, body_top..=body_top + tokens::frequency::strip::PLOT_HEIGHT);
     ui.painter().rect(strip, tokens::frequency::strip::RADIUS, t.surface_inset, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);

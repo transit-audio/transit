@@ -267,3 +267,32 @@ fn both_token_sets_draw_the_panel() {
     }
     assert_ne!(crate::theme::DARK.signal, crate::theme::LIGHT.signal, "negative control: the sets differ");
 }
+
+/// The neutral hint (#816; ADR 0053 amendment 2026-12-13, M1): a fresh insert's label row says the
+/// device applies no dynamics and that raising Depth begins, 12 after `BANDS` on the label row's
+/// center line and inside the hero, at both scales; it goes once Depth is up,
+/// comes back when Depth returns to 0 %, and stays away while raising Depth would do nothing.
+#[test]
+fn the_neutral_hint_shows_while_raising_depth_would_begin_and_only_then() {
+    for ppp in [1.0, 1.5] {
+        let (mut t, tr) = T::open();
+        t.ctx.set_pixels_per_point(ppp);
+        t.frames(3);
+        let p = t.panel(tr);
+        let (text, r) = p.neutral_hint.clone().expect("a fresh insert shows the hint");
+        assert_eq!(text, "No dynamics applied \u{b7} Raise Depth to begin");
+        let bands = p.labels.iter().find(|l| l.0 == "BANDS").unwrap().1;
+        assert!(close(r[0], bands[2] + mb::NEUTRAL_HINT_GAP), "12 after BANDS: {r:?} {bands:?}");
+        assert!(close((r[1] + r[3]) / 2.0, (bands[1] + bands[3]) / 2.0), "on the label row's center line");
+        assert!(r[2] <= p.hero[2] - space::PANEL_PADDING[1], "inside the hero: {r:?}");
+    }
+    let (mut t, tr) = T::open();
+    t.set(tr, "depth", 20.0);
+    assert!(t.panel(tr).neutral_hint.is_none(), "Depth up: processing is requested");
+    t.set(tr, "depth", 0.0);
+    assert!(t.panel(tr).neutral_hint.is_some(), "back at 0 %");
+    for b in ["low", "mid", "high"] {
+        t.set(tr, &format!("{b}_ratio_down"), 1.0);
+    }
+    assert!(t.panel(tr).neutral_hint.is_none(), "every ratio 1:1: raising Depth would do nothing");
+}

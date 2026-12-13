@@ -17,6 +17,15 @@ use transit_multiband_dynamics::{BAND_DEFAULTS, Control};
 /// The used crossover pair (ADR 0053 2.4: clamped when used), for the panel's band headers.
 pub use transit_multiband_dynamics::used_crossovers;
 
+/// Whether the panel says the device is doing nothing and that raising Depth begins (#816; ADR 0053
+/// amendment 2026-12-13, M1): the stored values (`value` by parameter id) select the dry path, Depth is
+/// 0 % and raising it would apply dynamics. False once processing is requested or once raising Depth
+/// would do nothing (every band off, or every direction disabled).
+pub fn raise_depth_applies(value: impl Fn(&str) -> f32) -> bool {
+    let v = |c: Control| Control::ALL.iter().position(|x| *x == c).and_then(|i| MULTIBAND_PARAMS.get(i)).map_or(c.default_value(), |p| value(p.id));
+    v(Control::Depth) == 0.0 && core::selects_dry_path(v) && core::depth_would_act(v)
+}
+
 /// The table: the eight global parameters, then each band's nine with ids prefixed by the band name
 /// (decision 5).
 macro_rules! params_table {
