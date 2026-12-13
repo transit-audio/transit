@@ -106,7 +106,8 @@ impl StudioApp {
             compensation: reading.compensation,
             approximate: shown.approximate,
         };
-        self.heard = HeardView { shown: Some(shown), latency: Some(latency), ..HeardView::default() };
+        self.heard.shown = Some(shown);
+        self.heard.latency = Some(latency);
         self.publish_heard();
     }
 

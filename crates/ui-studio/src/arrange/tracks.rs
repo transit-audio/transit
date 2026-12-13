@@ -216,10 +216,10 @@ pub(super) fn track_header(
         let _ = app.execute_ui_merged("mix.volume", &json!({"tracks": [t.id.0], "db": target}), &crate::mixer::fader_key(t.id));
         crate::automation::note_pass_edit(app);
     }
-    if resp.drag_stopped() {
-        if let Some(Gesture::Volume { track, .. }) = app.arrange.gesture.take() {
-            crate::automation::grab::end(app, track);
-        }
+    if resp.drag_stopped()
+        && let Some(Gesture::Volume { track, .. }) = app.arrange.gesture.take()
+    {
+        crate::automation::grab::end(app, track);
     }
     if crate::widgets::reset_click(&resp) {
         let _ = app.run("mix.volume", json!({"tracks": [t.id.0], "db": 0.0}));
