@@ -127,6 +127,9 @@ struct Segment {
     /// Where the notes still held at its end close: the range's end, or for an unlooped take
     /// where the recording ended, short of the extent added to play its last event (#808).
     hold: Samples,
+    /// The right edge of the clip its events end up in (its own range's, or the clip it overdubs):
+    /// a tick that edge excludes is played one tick early ([`play_early`]).
+    edge: Samples,
 }
 
 /// One track's events as the take uses them.
@@ -246,6 +249,45 @@ fn playable_end(
     bound.map_or(need, |b| need.min(b)).max(reach)
 }
 
+/// A take's recorded note-ons and controllers at a fixed right edge (ADR 0026 amendment
+/// 2026-12-13; the maintainer decided: "One tick early. Preserve the performance rather than
+/// silently dropping the note. This applies only to events genuinely performed before the
+/// boundary."). `sequence` is relative to the tick of `start`, and `edge` is the right edge of the
+/// clip it ends up in. An event whose ordinarily rounded tick that edge's grid excludes (ADR 0052
+/// decision 17.1) is stored on the preceding tick when that tick plays inside the recording
+/// interval; a note keeps its length, so it ends on the edge. An already playable tick never
+/// moves, nothing moves more than one tick, and the events are only ever those recorded inside
+/// the interval, so nothing at or past the boundary is pulled in. Controllers keep their order
+/// (the sort is stable), so the later write still wins. Returns how many events no tick can sound:
+/// they stay where they round, and the pass says so.
+fn play_early(sequence: &mut Sequence, start: Samples, edge: Samples, tempo: &TempoMap, sr: SampleRate) -> usize {
+    let base = tempo.samples_to_ticks(start, sr);
+    let grid_end = tempo.tick_to_samples(tempo.samples_to_ticks(edge, sr), sr).min(edge);
+    let plays = |t: i64| tempo.tick_to_samples(base.saturating_add(t), sr) < grid_end;
+    let mut unplayable = 0;
+    let mut place = |t: &mut i64| {
+        if *t < 0 || plays(*t) {
+            return;
+        }
+        if *t >= 1 && plays(*t - 1) {
+            *t -= 1;
+        } else {
+            unplayable += 1;
+        }
+    };
+    // Notes change only through `edit_notes` (poly pressure follows its note; it is then on a
+    // playable tick and the controller pass below leaves it).
+    transit_midi::ops::edit_notes(sequence, |notes| {
+        for n in notes.iter_mut() {
+            place(&mut n.start);
+        }
+    });
+    for c in &mut sequence.ctrls {
+        place(&mut c.tick);
+    }
+    unplayable
+}
+
 /// As [`build_wrapping`], with `end` the pass's end (samples since the latch, the same for every
 /// track). Also returns how many laps a final take holds past the lap limit (0: none, #522).
 ///
@@ -254,13 +296,23 @@ fn playable_end(
 /// the end past the last captured event (ADR 0026 amendment, item 3) and recovery reads it the
 /// same way, so this leaves out nothing those passes captured.
 fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, wrap: Option<Range>, end: Samples) -> (Vec<Built>, i64) {
-    let (built, merged) = build_takes(tempo, sr, events, cut, wrap, end);
+    let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None);
     (built.into_iter().map(|(b, _)| b).collect(), merged)
 }
 
 /// As [`build_laps`], each clip with where its recording ends (its range's end, or short of it by
-/// the extent that plays its last event), which placement bounds by what is on the track.
-fn build_takes(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, wrap: Option<Range>, end: Samples) -> (Vec<(Built, Samples)>, i64) {
+/// the extent that plays its last event), and how many events no tick of their clip can sound.
+/// With `track_of`, the session the take is placed in: what its tracks hold bounds the extent and
+/// decides the clip an overdub's events end up in ([`bound_end`], [`overdub_end`]).
+fn build_takes(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    events: &[RecEvent],
+    cut: &Cut,
+    wrap: Option<Range>,
+    end: Samples,
+    track_of: Option<&transit_model::Session>,
+) -> (Vec<(Built, Samples)>, i64, usize) {
     let mut tracks: Vec<TrackId> = Vec::new();
     for e in events {
         if !tracks.contains(&e.track) {
@@ -269,6 +321,7 @@ fn build_takes(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut,
     }
     let mut out = Vec::new();
     let mut merged = 0;
+    let mut unplayable = 0;
     for track in tracks {
         let Taken { lead, events: mine, hidden } = taken(events.iter().filter(|e| e.track == track).collect(), cut);
         let mine: Vec<&RecEvent> = mine.iter().filter(|e| e.offset < end).collect();
@@ -276,30 +329,37 @@ fn build_takes(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut,
         // Laps as an audio take of the same pass is cut (#567).
         let segments: Vec<Segment> = if let Some(cut_laps) = crate::take_laps::laps(cut.start, cut.pass, wrap, lead, last, end) {
             merged = merged.max(cut_laps.merged);
-            cut_laps.laps.into_iter().map(|l| Segment { window: l.window, range: l.range, origin: l.range.start, hold: l.range.end }).collect()
+            cut_laps
+                .laps
+                .into_iter()
+                .map(|l| Segment { window: l.window, range: l.range, origin: l.range.start, hold: l.range.end, edge: l.range.end })
+                .collect()
         } else {
             // Stop never cuts off what was captured: the transport can halt at a punch end or
             // the end of the session before Stop, leaving the position behind the events.
             let stop = cut.stop.max(last);
             let reach = cut.start.saturating_add(clip_reach(&mine, cut.stop));
             let from = cut.start + lead;
-            let range = match cut.punch {
-                // A punch-out is a fixed boundary (ruling N-1, section 5: not extended here).
-                Some(p) => Range::new(p.start.max(cut.start), p.end.min(reach)),
-                None => {
-                    // A free right edge plays its last event; the end of a cycle the pass did not
-                    // reach bounds it, and no lap opens for it.
-                    let cycle = wrap.filter(|w| !w.is_empty() && cut.start < w.end).map(|w| w.end);
-                    Range::new(from, playable_end(tempo, sr, &mine, |o| cut.start.saturating_add(o), from, reach, cycle))
-                }
+            let at = |o: Samples| cut.start.saturating_add(o);
+            // A free right edge plays its last event. A punch-out is a fixed boundary: a take that
+            // stops before it extends up to it at most. The end of a cycle the pass did not reach
+            // bounds it too, and no lap opens for it.
+            // `recorded`: where the recording itself ends, inside the punch.
+            let (start, recorded, bound) = match cut.punch {
+                Some(p) => (p.start.max(cut.start), p.end.min(reach), Some(p.end)),
+                None => (from, reach, wrap.filter(|w| !w.is_empty() && cut.start < w.end).map(|w| w.end)),
             };
-            vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold: range.end.min(reach) }]
+            let free = playable_end(tempo, sr, &mine, at, start, recorded, bound);
+            let range = Range::new(start, track_of.map_or(free, |s| bound_end(s, track, start, recorded, free)));
+            let hold = range.end.min(reach);
+            let edge = track_of.and_then(|s| overdub_end(s, track, Range::new(range.start, hold))).map_or(range.end, |d| d.max(range.end));
+            vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: from, hold, edge }]
         };
         // Held notes survive wraps: (channel, pitch, start offset, velocity).
         // The earliest matching note-on wins, including notes carried from a previous lap.
         let mut held: Vec<(u8, u8, Samples, u8)> = Vec::new();
         for (k, seg) in segments.into_iter().enumerate() {
-            let Segment { window, range, origin, hold } = seg;
+            let Segment { window, range, origin, hold, edge } = seg;
             if range.is_empty() {
                 continue;
             }
@@ -347,11 +407,12 @@ fn build_takes(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut,
             if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
                 continue;
             }
+            unplayable += play_early(&mut sequence, range.start, edge, tempo, sr);
             sequence.sort();
             out.push((Built { track, pass: k, range, sequence }, hold));
         }
     }
-    (out, merged)
+    (out, merged, unplayable)
 }
 
 /// Place a finished MIDI recording as one undo step ("Record") and return the clips it created
@@ -467,7 +528,6 @@ pub const TRACK_GONE: &str = "a MIDI track it was recorded on was deleted";
 /// What a placed pass says of `n` recorded note-ons or controllers kept where no tick of their clip
 /// can sound them: a fixed edge (punch-out, loop end, following clip) leaves no playable tick inside
 /// the recording interval (ADR 0026 amendment 2026-12-13). They stay in the clip, never moved out.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn unplayable_note(n: usize) -> String {
     let (what, them) = if n == 1 { ("1 recorded MIDI event".to_string(), "it") } else { (format!("{n} recorded MIDI events"), "them") };
     format!(
@@ -514,13 +574,18 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[He
     let end = midi_pass_end(e, plan, events, stop);
     let (mut built, merged) = {
         let s = e.session();
-        let (takes, merged) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end);
-        let looped = plan.pass.is_some() || takes.iter().any(|(b, _)| b.pass > 0);
-        (takes.into_iter().map(|(b, recorded)| if looped { b } else { bound_extension(s, b, recorded) }).collect::<Vec<_>>(), merged)
+        let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s));
+        (takes.into_iter().map(|(b, _)| b).collect::<Vec<_>>(), (merged, unplayable))
     };
+    let (merged, unplayable) = merged;
+    // S2 after the builder: the entry events it generates are never moved one tick early
+    // (ADR 0026 amendment 2026-12-13: the move is for recorded events, never generated ones).
     crate::punch_edges::entry(&mut built, plan, events, held);
     // Said once the pass is placed, never for a refused one (#25).
-    let said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
+    let mut said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
+    if unplayable > 0 {
+        said.push(unplayable_note(unplayable));
+    }
     let mut tracks: Vec<TrackPlan> = Vec::new();
     let looped = plan.pass.is_some() || built.iter().any(|b| b.pass > 0);
     for b in &built {
@@ -555,22 +620,20 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[He
     PreparedMidi { built, tracks, journal: plan.midi_journal.clone(), said }
 }
 
-/// An unlooped take's clip `b`, whose recording ends at `recorded`, with the extent that plays its
-/// last event (#808, [`playable_end`]) bounded by what the track holds (ruling N-1, section 4): a
-/// clip the recording itself leaves untouched is a fixed boundary, its start bounds the extent, so
-/// the padding never merges into it, clears it or copies the playlist for it; and when the take
-/// overdubs the one clip it covers, the extent stops short of that clip's right-hidden material,
-/// which stays hidden (ADR 0052 decision 17).
-fn bound_extension(s: &transit_model::Session, mut b: Built, recorded: Samples) -> Built {
-    let Some(track) = s.track(b.track).filter(|_| b.range.end > recorded) else { return b };
-    let own = Range::new(b.range.start, recorded);
-    let mut end = b.range.end;
-    for c in track.clips().iter().filter(|c| c.range().intersect(&own).is_none() && c.start >= recorded) {
+/// Where an unlooped take on `track`, recorded over `from..recorded`, ends when the extent that
+/// plays its last event reaches `end` ([`playable_end`]), bounded by what the track holds (ADR 0026
+/// amendment 2026-12-13): a clip the recording itself leaves untouched is a fixed boundary, its
+/// start bounds the extent, so the padding never merges into it, clears it or copies the playlist
+/// for it; and when the take overdubs the one clip it covers, the extent stops short of that clip's
+/// right-hidden material, which stays hidden (ADR 0052 decision 17). Never before `recorded`.
+fn bound_end(s: &transit_model::Session, track: TrackId, from: Samples, recorded: Samples, end: Samples) -> Samples {
+    let Some(t) = s.track(track).filter(|_| end > recorded) else { return end };
+    let own = Range::new(from, recorded);
+    let mut end = end;
+    for c in t.clips().iter().filter(|c| c.range().intersect(&own).is_none() && c.start >= recorded) {
         end = end.min(c.start);
     }
-    let covered: Vec<&Clip> =
-        track.clips().iter().filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&own).is_some()).collect();
-    if let [dest] = covered.as_slice()
+    if let Some(dest) = overdub(s, track, own)
         && let ClipContent::Midi { sequence } = &dest.content
         && end > dest.end()
     {
@@ -583,8 +646,24 @@ fn bound_extension(s: &transit_model::Session, mut b: Built, recorded: Samples) 
             end = end.min(at.max(merged));
         }
     }
-    b.range = Range::new(b.range.start, end.max(recorded));
-    b
+    end.max(recorded)
+}
+
+/// The one MIDI clip on `track` an unlooped take recorded over `own` overdubs, as [`prepare`]
+/// decides it (exactly one MIDI clip in the way).
+fn overdub<'s>(s: &'s transit_model::Session, track: TrackId, own: Range) -> Option<&'s Clip> {
+    let t = s.track(track)?;
+    let mut covered = t.clips().iter().filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&own).is_some());
+    match (covered.next(), covered.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
+/// Where the clip an unlooped take overdubs ends, when it overdubs one: the merged clip's right
+/// edge is the later of that and the take's own.
+fn overdub_end(s: &transit_model::Session, track: TrackId, own: Range) -> Option<Samples> {
+    overdub(s, track, own).map(Clip::end)
 }
 
 /// Place a prepared MIDI pass with the pass's `numbers` (the caller makes the pass one undo step,
