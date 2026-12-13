@@ -413,13 +413,13 @@ fn loop_to(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut target = if was_looped && to <= cycle_end { cycle_end } else { to };
     if overwrite && target > base.end() {
         // Make room first: the neighbors under the new span are trimmed or removed, but the
-        // loop never runs into an edit-locked clip.
+        // loop never runs into a locked clip, time- or edit-locked (#819).
         if let Some(lock) = s
             .track(track)
             .map(|t| t.clips())
             .unwrap_or_default()
             .iter()
-            .filter(|c| c.edit_locked && c.id != clip && c.end() > base.end())
+            .filter(|c| crate::edit::locked(c) && c.id != clip && c.end() > base.end())
             .map(|c| c.start.max(base.end()))
             .min()
         {

@@ -407,6 +407,16 @@ fn an_overwriting_loop_removes_covered_clips_and_stops_at_an_edit_locked_one() {
 }
 
 #[test]
+fn an_overwriting_loop_stops_at_a_time_locked_clip_too() {
+    let (mut e, t, id) = audio();
+    with_neighbors(&mut e, t, &[(120, 180), (200, 260), (300, 360)]);
+    let locked = e.session().track(t).unwrap().clips().iter().find(|c| c.start == 300).unwrap().id;
+    e.session_mut().find_clip_mut(locked).unwrap().time_locked = true;
+    e.execute("clip.loop_to", &json!({"clip": id.0, "to": 340, "overwrite": true})).unwrap();
+    assert_eq!(neighbors(&e, t), vec![(0, 300), (300, 360)], "covered clips gone, the time-locked clip untouched");
+}
+
+#[test]
 fn an_overwriting_loop_does_not_delete_an_edit_locked_clip_that_abuts_it() {
     let (mut e, t, id) = audio();
     with_neighbors(&mut e, t, &[(100, 160)]);
