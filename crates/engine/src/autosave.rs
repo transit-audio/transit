@@ -1058,6 +1058,9 @@ mod tests_journal;
 #[path = "tests_placement_recovery.rs"]
 mod tests_placement_recovery;
 #[cfg(test)]
+#[path = "tests_press_journal.rs"]
+mod tests_press_journal;
+#[cfg(test)]
 #[path = "tests_press_lead_crash.rs"]
 mod tests_press_lead_crash;
 
