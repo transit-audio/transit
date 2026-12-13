@@ -87,11 +87,11 @@ fn a_frame_the_writer_has_claimed_for_overwriting_is_never_returned() {
 /// the frame it claims to be, whole. A prime capacity and blocks of every size from 1 to 300
 /// frames put the overwrite at every slot.
 ///
-/// It also counts the reads that met the race (the writer claimed frames of the read's range while
-/// it copied, so the read returned less than was retained when it began: `span.from` past both
-/// the frame asked for and `span.to - 997`). With two or more CPUs the count must be above zero, so
-/// a pass shows the overwrite happened mid-read and was caught, not that it never happened; on one
-/// CPU it is printed only (the writer then runs only between the reader's time slices).
+/// It also counts and prints the reads that met the race (the writer claimed frames of the read's
+/// range while it copied, so the read returned less than was retained when it began: `span.from`
+/// past both the frame asked for and `span.to - 997`), so a run's log shows whether the overwrite
+/// happened mid-read and was caught. The count is printed, not asserted: whether the two threads
+/// meet mid-read is the scheduler's (pinned to one or two CPUs, 3 of 10 local runs met no race).
 #[test]
 fn concurrent_reads_never_return_a_torn_or_overwritten_frame() {
     const CH: usize = 3;
@@ -130,12 +130,8 @@ fn concurrent_reads_never_return_a_torn_or_overwritten_frame() {
         frames += span.to - span.from;
     }
     writer.join().unwrap();
-    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    println!("input history stress: {reads} reads checked {frames} frames; {raced} reads met an overwrite mid-read ({cpus} CPUs)");
+    println!("input history stress: {reads} reads checked {frames} frames; {raced} reads met an overwrite mid-read");
     assert!(frames > 0, "the reads returned frames: {reads} reads");
-    if cpus >= 2 {
-        assert!(raced > 0, "no read met the writer mid-read in {reads} reads: the race this test is for was not exercised");
-    }
 }
 
 #[test]
