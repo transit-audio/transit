@@ -497,15 +497,22 @@ fn place(
         let midi = if midi.is_some() || plan.midi_journal.is_some() { MidiOutcome::Refused } else { MidiOutcome::Empty };
         return unreadable_kept(e, &why, midi);
     }
+    // Each take file's origin reconciled with the plan before anything is cut (ADR 0073 amendment
+    // 2026-12-13, 4.1).
+    let (reconciled, audio, unplaced, notes) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |p| p.as_path());
+    let plan = &reconciled;
     let members = members_of(plan, &audio);
     let audio = audio.into_iter().zip(members).map(|((t, path), m)| (t, TakeInput::File(path, m))).collect();
-    match place_core(e, plan, audio, how, midi, Some(pass)) {
+    let placed = match place_core(e, plan, audio, how, midi, Some(pass)) {
         Ok(placed) => placed,
         Err(failed) => {
             let Failed { staged, start, why, midi, journal } = *failed;
             refuse(e, staged, Refusal { midi, journal: journal.as_deref(), start, why, pass })
         }
-    }
+    };
+    crate::take_origin::list_unplaced(e, unplaced, pass.or(plan.pass_id));
+    notes.into_iter().for_each(|n| e.warn(n));
+    placed
 }
 
 /// Place a kept pass's audio members (already in the document) and its MIDI as Stop places a pass
@@ -520,8 +527,22 @@ pub(crate) fn place_kept_core(
     audio: Vec<(TrackId, KeptSource)>,
     midi: Option<MidiPass<'_>>,
 ) -> std::result::Result<PassPlaced, String> {
-    let audio = audio.into_iter().map(|(t, k)| (t, TakeInput::Kept(k))).collect();
-    place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None).map_err(|f| f.why)
+    let (reconciled, audio, unplaced, notes) = crate::take_origin::reconciled(e.session().sample_rate.hz(), plan, audio, |k| k.path.as_path());
+    let plan = &reconciled;
+    // Each member's origin after its first sample from its reconciled take (rule 3.3).
+    let audio = audio
+        .into_iter()
+        .map(|(t, mut k)| {
+            if let Some(take) = plan.takes.iter().find(|p| p.track == t && p.path == k.path).or_else(|| plan.takes.iter().find(|p| p.track == t)) {
+                k.lead = take.audio_lead();
+            }
+            (t, TakeInput::Kept(k))
+        })
+        .collect();
+    let placed = place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None).map_err(|f| f.why)?;
+    crate::take_origin::list_unplaced(e, unplaced, plan.pass_id);
+    notes.into_iter().for_each(|n| e.warn(n));
+    Ok(placed)
 }
 
 /// The shared placement core (ADR 0039 amendment, A.4 and B): the audio and MIDI prepared and
@@ -1343,3 +1364,6 @@ mod record_tests;
 #[cfg(test)]
 #[path = "placement_arith_tests.rs"]
 mod placement_arith_tests;
+#[cfg(test)]
+#[path = "take_origin_place_tests.rs"]
+mod take_origin_place_tests;
