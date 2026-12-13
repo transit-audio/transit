@@ -87,6 +87,13 @@ impl PressCopy {
     }
 }
 
+impl History {
+    /// The live segments, oldest first.
+    pub fn kept(&self) -> impl Iterator<Item = &Segment> + '_ {
+        self.segments.iter().take(self.len).flatten()
+    }
+}
+
 /// One copied segment as plain values, for Main: output frames `first_output..end_output` present
 /// session positions from `session` on, `rate_num / rate_den` session samples per output frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

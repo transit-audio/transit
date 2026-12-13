@@ -250,6 +250,9 @@ impl Transport {
         // All fallible preparation precedes publication. If Main cancelled or
         // rearmed, neither Play nor recording changes. After success the local
         // assignments are infallible and precede rendering this output frame.
+        // The transport history a press lead is placed through goes with the latch (ADR 0073 rule
+        // 3.13); a ticket with no pending press stages nothing.
+        self.press.stage(&mut self.record_start, ticket, &self.history);
         if !self.record_start.start_placed(ticket, point, basis.input_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }
@@ -538,10 +541,13 @@ impl Transport {
     pub(super) fn consumed(&mut self, frames: usize, shared: &Shared) -> Result<(), timeline_map::MapError> {
         let frames = u32::try_from(frames).map_err(|_| timeline_map::MapError::Arithmetic)?;
         let mut error = None;
+        // A newly pending punch press begins its copy of the transport history (ADR 0073 rule 3.13).
+        self.press.observe(&self.record_start, &self.history);
         self.timeline.advance(frames, |segment| {
             if let Err(e) = self.history.push(segment) {
                 error = Some(e);
             }
+            self.press.push(segment);
         })?;
         if let Some(error) = error {
             return Err(error);

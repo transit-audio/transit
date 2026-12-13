@@ -20,6 +20,8 @@ mod align;
 pub mod applied;
 mod external;
 mod heard;
+/// A punch's press on the audio thread (ADR 0073 rule 3.13).
+mod press;
 #[cfg(test)]
 pub(in crate::player) use external::FRAME_CLOCK_BASE;
 #[cfg(feature = "test-hooks")]
@@ -163,6 +165,8 @@ struct Transport {
     count_in: Option<Counting>,
     timeline_fault: Option<timeline_map::MapError>,
     record_start: start::Publisher,
+    /// The transport history copied for a pending punch press (ADR 0073 rule 3.13).
+    press: press::PressState,
     clock_key: ClockKey,
     clock_map: Option<device_clock::ClockMap>,
     clock_now: Option<u64>,
@@ -424,6 +428,7 @@ impl Audio {
                     count_in: None,
                     timeline_fault: None,
                     record_start,
+                    press: press::PressState::new(),
                     clock_key: key,
                     clock_map: None,
                     clock_now: None,

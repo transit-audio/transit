@@ -153,6 +153,25 @@ struct Shared {
     press_ns: AtomicU64,
     press_generation: AtomicU64,
     press_frame: AtomicU64,
+    /// The transport history a press lead is placed through (ADR 0073 rule 3.13): the audio
+    /// thread's press copy and its live history at the latch, [`LEAD_WORDS`] words a segment, written
+    /// before the latch's Started is published. `lead_len` segments; `lead_overflowed` when the copy
+    /// filled before the latch.
+    lead_slots: Box<[AtomicU64]>,
+    lead_len: AtomicU64,
+    lead_overflowed: AtomicBool,
+}
+
+/// Segments the start state can publish for a press lead: a full press copy and a live history.
+pub const LEAD_SEGMENTS: usize = crate::timeline_map::press::COPY + crate::timeline_map::SEGMENTS;
+const LEAD_WORDS: usize = 8;
+
+/// The transport history published with a punch's latch, for placing its press lead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadHistory {
+    pub segments: Vec<crate::timeline_map::press::LeadSegment>,
+    /// The press copy filled before the latch: its newest stretch is only in the live history.
+    pub overflowed: bool,
 }
 
 const NO_FRAME: u64 = u64::MAX;
@@ -214,6 +233,9 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         press_ns: AtomicU64::new(NO_FRAME),
         press_generation: AtomicU64::new(0),
         press_frame: AtomicU64::new(NO_FRAME),
+        lead_slots: (0..LEAD_SEGMENTS * LEAD_WORDS).map(|_| AtomicU64::new(0)).collect(),
+        lead_len: AtomicU64::new(0),
+        lead_overflowed: AtomicBool::new(false),
     });
     (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
 }
@@ -237,6 +259,8 @@ impl Control {
         self.shared.press_ns.store(press.map_or(NO_FRAME, |p| p.host_ns), Ordering::Relaxed);
         self.shared.press_generation.store(fallback.map_or(0, |f| f.generation), Ordering::Relaxed);
         self.shared.press_frame.store(fallback.map_or(NO_FRAME, |f| f.frame), Ordering::Relaxed);
+        self.shared.lead_len.store(0, Ordering::Relaxed);
+        self.shared.lead_overflowed.store(false, Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
@@ -356,6 +380,36 @@ impl Publisher {
             .then_some((Ticket { engine: self.shared.engine, sequence: before & !FLAGS }, host_ns))
     }
 
+    /// Audio thread, just before `ticket`'s latch is published: the transport history its press
+    /// lead is placed through, the press copy's segments then the live history's (at most
+    /// [`LEAD_SEGMENTS`]). Bounded atomic stores; no allocation. Nothing for another ticket.
+    pub fn stage_press_lead(&mut self, ticket: Ticket, copy: &crate::timeline_map::press::PressCopy, live: &crate::timeline_map::History) {
+        if self.live(ticket).is_none() {
+            return;
+        }
+        let mut n = 0usize;
+        for segment in copy.segments().chain(live.kept()) {
+            let Some(words) = self.shared.lead_slots.get(n * LEAD_WORDS..(n + 1) * LEAD_WORDS) else { break };
+            let s = crate::timeline_map::press::LeadSegment::from(segment);
+            let values = [
+                s.first_output,
+                s.end_output,
+                s.session.sample as u64,
+                s.session.fraction,
+                s.session.denominator,
+                s.rate_num,
+                s.rate_den,
+                u64::from(s.playing),
+            ];
+            for (word, value) in words.iter().zip(values) {
+                word.store(value, Ordering::Relaxed);
+            }
+            n += 1;
+        }
+        self.shared.lead_len.store(n as u64, Ordering::Relaxed);
+        self.shared.lead_overflowed.store(copy.overflowed(), Ordering::Relaxed);
+    }
+
     /// Does this pass record audio input (so the take needs the input aligned to the output)?
     pub fn audio_pass(&self) -> bool {
         self.shared.audio.load(Ordering::Relaxed)
@@ -412,6 +466,32 @@ impl Reader {
     pub fn ticket(&self) -> Ticket {
         self.ticket
     }
+    /// The transport history published with this ticket's latch for its press lead; None before
+    /// the latch, for a ticket without a press, or once superseded. Main (it allocates).
+    pub fn press_history(&self) -> Option<LeadHistory> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        if before != self.ticket.sequence | STARTED || self.shared.press_ns.load(Ordering::Relaxed) == NO_FRAME {
+            return None;
+        }
+        let n = usize::try_from(self.shared.lead_len.load(Ordering::Relaxed)).unwrap_or(0).min(LEAD_SEGMENTS);
+        let word = |i: usize| self.shared.lead_slots.get(i).map_or(0, |w| w.load(Ordering::Relaxed));
+        let segments = (0..n)
+            .map(|k| {
+                let at = k * LEAD_WORDS;
+                crate::timeline_map::press::LeadSegment {
+                    first_output: word(at),
+                    end_output: word(at + 1),
+                    session: Position { sample: word(at + 2) as i64, fraction: word(at + 3), denominator: word(at + 4) },
+                    rate_num: word(at + 5),
+                    rate_den: word(at + 6),
+                    playing: word(at + 7) != 0,
+                }
+            })
+            .collect();
+        let overflowed = self.shared.lead_overflowed.load(Ordering::Relaxed);
+        (self.shared.state.load(Ordering::Acquire) == before).then_some(LeadHistory { segments, overflowed })
+    }
+
     /// This ticket's press, when it was prepared with one; None once a later ticket superseded it.
     pub fn press(&self) -> Option<Press> {
         if self.shared.state.load(Ordering::Acquire) & !FLAGS != self.ticket.sequence {
