@@ -29,6 +29,8 @@ fn six_laps(t: &mut T, dir: &Dir, partial: bool) -> TrackId {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     };
     t.app.place_takes(&plan, vec![(track, path)], 96_000, 1);
     t.app.run("view.zoom_set", json!({"samples_per_px": 200.0})).unwrap();

@@ -65,6 +65,8 @@ fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Rec
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     }
 }
 

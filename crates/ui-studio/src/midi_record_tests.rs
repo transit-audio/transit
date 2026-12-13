@@ -132,6 +132,8 @@ fn record_counted(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Opti
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(stop, None, None);
@@ -336,6 +338,8 @@ fn the_lane_shows_a_growing_recording_clip_with_the_notes_played_so_far_until_st
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     crate::host::testing::set_guard_recording(&mut app, true);
     app.start_play(4 * BEAT, None, None);
@@ -384,6 +388,8 @@ fn journaled_pass(app: &mut StudioApp, t: TrackId, journal: &std::path::Path) {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(4 * BEAT, None, None);
@@ -564,6 +570,8 @@ fn cycling(app: &mut StudioApp, at: i64) {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(at, None, None);

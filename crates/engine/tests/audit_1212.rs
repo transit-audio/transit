@@ -33,6 +33,8 @@ fn plan(end: Samples) -> Recording {
         pass_id: None,
         punch_in: false,
         press: None,
+        press_format: false,
+        latch_id: None,
     }
 }
 

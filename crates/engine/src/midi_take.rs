@@ -1043,6 +1043,8 @@ mod tests {
             pass_id: None,
             punch_in: false,
             press: None,
+            latch_id: None,
+            press_format: false,
         }
     }
     fn two_notes(t: TrackId) -> Vec<RecEvent> {

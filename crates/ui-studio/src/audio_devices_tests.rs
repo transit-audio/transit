@@ -1142,6 +1142,8 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     crate::host::testing::set_guard_recording(&mut t.app, true);
     let note = |frame, message| transit_playback::midi_capture::CapturedEvent {

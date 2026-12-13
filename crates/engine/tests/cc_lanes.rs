@@ -97,6 +97,8 @@ fn recorded_sustain_survives_edit_undo_disk_roundtrip_and_audio_playback() {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     };
     let clip = midi_take::place_midi_recording(&mut e, &plan, &events, 48000)[0];
     let original = points(&e, clip);
@@ -148,6 +150,8 @@ fn controller_only_recording_overdubs_and_undo_preserves_the_existing_notes() {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     };
     let events = [(6000, 127), (36000, 0)].map(|(offset, value)| RecEvent { track, channel: 3, offset, msg: Msg::Cc { cc: 64, value } });
     let before = e.session().clone();

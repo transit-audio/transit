@@ -147,6 +147,14 @@ pub struct Recording {
     /// they were made for. `None` without a press.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press: Option<crate::take_placement::PassPress>,
+    /// The pass records its punch takes with a take-origin chunk (ADR 0073 amendment 2026-12-13,
+    /// 4.3): a take file of this pass without one was stripped, never a legacy recording.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub press_format: bool,
+    /// The latch the pass's press pieces were made against (4.2): a take file's origin from
+    /// another transport run or latch does not match them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latch_id: Option<crate::take_placement::LatchId>,
 }
 
 impl Recording {
@@ -166,6 +174,8 @@ impl Recording {
             pass_id: None,
             punch_in: false,
             press: None,
+            press_format: false,
+            latch_id: None,
         }
     }
 }
@@ -238,12 +248,17 @@ pub struct Take {
     /// the take is approximate, said when it is recovered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub press_dropped: bool,
+    /// The press lead's length in file frames, `L` (ADR 0073 amendment 2026-12-13, 2.4): the
+    /// pieces cover `Q(L)` session samples, and a take file's origin of another length does not
+    /// match them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press_frames: Option<u64>,
 }
 
 impl Take {
     /// A take with no placement recorded: placed as a plan written before ADR 0073 is.
     pub fn new(track: TrackId, path: PathBuf, channels: usize) -> Take {
-        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false }
+        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false, press_frames: None }
     }
 
     /// The shift this take is placed with ([`crate::take_placement::shift_of`]).

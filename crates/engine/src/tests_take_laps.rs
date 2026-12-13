@@ -47,6 +47,8 @@ fn plan(start: Samples, pass: Option<Samples>, cycle: Option<Range>) -> Recordin
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     }
 }
 

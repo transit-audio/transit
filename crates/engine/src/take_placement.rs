@@ -47,6 +47,14 @@ impl ResolvedPlacement {
     pub const ZERO: ResolvedPlacement = ResolvedPlacement { reference: None, shift: Some(0) };
 }
 
+/// The latch a pass's press pieces were made against (ADR 0073 amendment 2026-12-13, 4.2): the
+/// transport's identity and the latch's output-device frame, as a take file's origin carries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LatchId {
+    pub transport: u64,
+    pub output_frame: u64,
+}
+
 /// One piece of a punch's press lead (rule 3.13): `len` session samples of the take file, before
 /// its latch, placed at `at` through the transport history. Empty until S5 keeps the press lead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

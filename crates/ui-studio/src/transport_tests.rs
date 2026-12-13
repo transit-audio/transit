@@ -212,6 +212,8 @@ fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     t.app.test_approximate_start = approximate;
@@ -268,6 +270,8 @@ fn recording_stop(count: u32) {
         pass_id: None,
         punch_in: false,
         press: None,
+        latch_id: None,
+        press_format: false,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     crate::host::testing::set_guard_recording(&mut t.app, true);

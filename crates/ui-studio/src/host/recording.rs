@@ -235,6 +235,8 @@ impl StudioApp {
             // with the player's controller state there (ADR 0069 section 4.3, S2).
             punch_in: play.is_none(),
             press: None,
+            latch_id: None,
+            press_format: false,
         });
     }
 
@@ -596,6 +598,8 @@ impl StudioApp {
             pass_id,
             punch_in: false,
             press: None,
+            latch_id: None,
+            press_format: false,
         });
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {

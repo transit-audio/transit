@@ -68,6 +68,8 @@ impl Rig {
             pass_id: None,
             punch_in: false,
             press: None,
+            latch_id: None,
+            press_format: false,
         });
         crate::host::testing::set_guard_recording(app, true);
         app.start_play(at, None, Some(LOOP));
