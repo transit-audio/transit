@@ -770,6 +770,24 @@ impl Recorder {
         self.writer.is_some()
     }
 
+    /// The press of a punch in on the fly admitted now (ADR 0073 definition 1.6 and rule 3.13):
+    /// host time now, or `arrival` (a mapped controller's arrival time), and the input's newest
+    /// committed frame for the degraded fallback. None without an input clock.
+    pub fn press(&self, arrival: Option<u64>) -> Option<start::Press> {
+        let host_ns = arrival.or_else(|| self.clock.as_ref().and_then(crate::device_clock::MaintainedClock::now_ns))?;
+        let fallback =
+            self.shared.history.committed().and_then(|c| Some(start::PressFallback { generation: c.generation, frame: c.end.checked_sub(1)? }));
+        Some(start::Press { host_ns, fallback })
+    }
+
+    /// Main: the press lead could not be placed through the transport history in full; the take is
+    /// approximate (ADR 0073 rule 3.13).
+    pub fn mark_press_approximate(&self) {
+        if let Some(start) = &self.record_start {
+            start.mark_approximate();
+        }
+    }
+
     /// What became of this pass's press lead (ADR 0073 rule 3.13).
     pub fn press_lead(&self) -> press::PressLead {
         self.shared.lead.report()

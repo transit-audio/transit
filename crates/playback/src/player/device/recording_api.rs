@@ -5,13 +5,28 @@ impl Player {
     /// Prepare input history and files on Main. The device applies the start in
     /// the same ordered transaction as Play, without waiting for a UI receipt.
     pub fn prepare_recording(&self, recorder: &mut record::Recorder, takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>) -> Result<(), String> {
+        self.prepare_recording_pressed(recorder, takes, None)
+    }
+
+    /// [`Player::prepare_recording`] for a punch in on the fly: the pass's ticket carries `press`
+    /// (ADR 0073 rule 3.13), so the take starts at the press.
+    pub fn prepare_recording_pressed(
+        &self,
+        recorder: &mut record::Recorder,
+        takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>,
+        press: Option<record::start::Press>,
+    ) -> Result<(), String> {
         self.owner().map_err(|error| error.to_string())?;
         if recorder.has_pending_take() {
             return Err("already recording".into());
         }
         let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
         let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
-        let reader = control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
+        let reader = match press {
+            Some(press) => control.prepare_pressed(press),
+            None => control.prepare(),
+        };
+        let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
         if let Err(error) = recorder.prepare(takes, reader) {
             control.cancel();
             return Err(error);

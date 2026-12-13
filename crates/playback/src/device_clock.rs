@@ -645,6 +645,15 @@ impl MaintainedClock {
     pub(crate) fn key(&self) -> ClockKey {
         self.service.key()
     }
+    /// Host time H now, in nanoseconds, as this clock's maintenance reads it (a test's stepped host
+    /// clock when one is installed): the time base of a punch's press (ADR 0073 definition 1.6).
+    pub(crate) fn now_ns(&self) -> Option<u64> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(clock) = &self.stepped {
+            return Some(clock.now_ns());
+        }
+        HostOrigin::default().now_ns()
+    }
     pub(crate) fn take_audio_reader(&mut self) -> Option<service::SnapshotReader> {
         self.service.take_audio_reader()
     }
