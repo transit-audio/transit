@@ -771,15 +771,17 @@ impl MixEngine {
                 dst.copy_from_slice(&from[..n]);
             }
         }
-        // The click is heard with the music of its beat (#801): every path into Main is padded to
-        // the plan's delay compensation `device`, so each beat's blip goes into the click line that
-        // much after its frame, and the line plays into Main as the output reaches it.
+        // The click is heard with the music of its beat (#801): each beat's blip goes into the click
+        // line `D(f)` after its frame, and the line plays into Main as the output reaches it. `D(f)` is
+        // the heard delay of ADR 0072 (H1's `heard`): the plan's delay compensation `device` with it
+        // on, the master chain's latency `M` with it off, the one delay HEARD placement subtracts
+        // (ADR 0073 rule 3.9). The click reads this block's value; a take's shift is fixed at its latch.
         let mut short = 0;
         if ticking {
-            short = click::render(s, pos, frames, click, device);
+            short = click::render(s, pos, frames, click, heard_latency);
         }
         if let Some(c) = self.count_in {
-            short = short.max(click::render_count_in(s, c, frames, click, device));
+            short = short.max(click::render_count_in(s, c, frames, click, heard_latency));
         }
         if short > 0 {
             status.capacity_exceeded = status.capacity_exceeded.saturating_add(1);

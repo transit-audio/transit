@@ -336,3 +336,98 @@ fn a_plan_replaced_while_a_click_is_on_its_way_keeps_it() {
         assert_eq!(click, want, "the click across the replacement, L {lat}, block {block}");
     }
 }
+
+/// A pure delay on every channel that reports what it does (a master insert's latency `M`).
+struct DelayAll {
+    inner: Box<dyn Plugin>,
+    lat: usize,
+    rings: Vec<Vec<f32>>,
+    at: usize,
+}
+
+impl DelayAll {
+    fn new(lat: usize) -> Self {
+        DelayAll { inner: transit_dsp::create("gain").unwrap(), lat, rings: vec![vec![0.0; FAKE_RING]; 8], at: 0 }
+    }
+}
+
+impl Plugin for DelayAll {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.inner.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.rings.iter_mut().for_each(|r| r.fill(0.0));
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.inner.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        let lat = self.lat.min(FAKE_RING - 1);
+        for i in 0..frames {
+            let at = (self.at + i) % FAKE_RING;
+            for (ch, ring) in io.iter_mut().zip(self.rings.iter_mut()) {
+                if let Some(x) = ch.get_mut(i) {
+                    ring[at] = *x;
+                    *x = ring[(at + FAKE_RING - lat) % FAKE_RING];
+                }
+            }
+        }
+        self.at = (self.at + frames) % FAKE_RING;
+    }
+    fn latency(&self) -> usize {
+        self.lat
+    }
+}
+
+/// ADR 0073 rule 3.9 (the click and HEARD placement use one delay `D(f)`): with delay compensation
+/// OFF nothing is padded, but a latent master insert still delays all of Main by its latency `M`;
+/// the click joins Main after the masters, so it is written `M` after its beat (H1's master-only
+/// `M`, ADR 0072 rule 2.16), on the dry music it counts. The latent track's own `L` is not
+/// compensated (it is `L + M` late), as compensation off means. With compensation on the click
+/// goes with `A` (the device latency, masters included) as before. Every block size; `M` 37 and
+/// 960; `L` 0 and 600. Control: passing `device` (0 with compensation off) leaves the click `M`
+/// early.
+#[test]
+fn the_click_follows_the_master_chain_with_compensation_off() {
+    let mut wrong = Vec::new();
+    for pdc in [false, true] {
+        for m in [37usize, 960] {
+            for lat in [0usize, 600] {
+                for block in [1usize, 32, 97, 512] {
+                    let beats = 3;
+                    let (mut s, latent) = impulse_session(beats, pdc);
+                    let existing = s.master().map(|t| t.id);
+                    let master = existing.unwrap_or_else(|| s.add_track(TrackKind::Master, ChannelFormat::Stereo, None));
+                    s.track_mut(master).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.delay"));
+                    let len = (beats - 1) * BEAT + 4_800 + 2_000;
+                    let shared = Arc::new(AtomicUsize::new(lat));
+                    let run = |click: bool| {
+                        let mut r = PlanRig::new(block).fake(latent, 0, Delay::new(Arc::clone(&shared))).fake(master, 0, DelayAll::new(m));
+                        r.publish(&s);
+                        r.eng.metronome = click;
+                        r.eng.metronome_gain = if click { 1.0 } else { 0.0 };
+                        play(&mut r, 0, len, block)
+                    };
+                    let (with, without) = (run(true), run(false));
+                    let diff: Vec<f32> = with[1].iter().zip(&without[1]).map(|(a, b)| a - b).collect();
+                    let (click, dry, late) = (onsets(&diff), impulses(&without[1]), impulses(&without[0]));
+                    let a = if pdc { lat + m } else { m };
+                    let want: Vec<usize> = (0..beats).map(|b| b * BEAT + a).collect();
+                    assert_eq!(dry, want, "fixture: the dry track at beat + D, pdc {pdc} M {m} L {lat} block {block}");
+                    let want_late: Vec<usize> = (0..beats).map(|b| b * BEAT + lat + m).collect();
+                    assert_eq!(late, want_late, "fixture: the latent track, pdc {pdc} M {m} L {lat} block {block}");
+                    if click != want {
+                        wrong.push(format!("pdc {pdc} M {m} L {lat} block {block}: click {click:?} music {dry:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "the click is off the music it counts:\n{}", wrong.join("\n"));
+}
