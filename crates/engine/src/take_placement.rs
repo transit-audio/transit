@@ -71,6 +71,10 @@ pub struct Shift {
     pub missing: bool,
 }
 
+/// What a recovered take says when its punch's press lead was dropped (rule 3.13): it starts at
+/// its punch, and its timing is approximate.
+pub const PRESS_DROPPED_NOTE: &str = "This take's punch starts where recording began: what was played from the Record press was not kept.";
+
 /// What a crash-recovered take says when its shift was not written (rule 3.12).
 pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";
 

@@ -1,0 +1,127 @@
+//! ADR 0073 rules 3.12 and 3.13, the coordinator's ruling 1: a crash at any point of a punch's
+//! press lead protocol recovers the take either with a lead its file holds, or at its latch marked
+//! approximate (said), or not at all (the writer held everything): never early and unmarked.
+//!
+//! The protocol's order on disk, as built: the plan prepared (P0, no lead) while the writer holds
+//! every sample; the plan naming the lead (P1); then either Main confirms once P1 has landed and
+//! the file is written from the press (C), or the hold expires and Main rewrites the plan without
+//! the lead, marked dropped (P2), and only once P2 has landed is the writer released to write
+//! from the latch (R) (`record::press`, `host::press`). Each crash point is a pair (the plan on
+//! disk, what the file holds); every pair the protocol can leave is recovered here.
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::io::Take;
+use crate::take_placement::{LeadPiece, ResolvedPlacement};
+use serde_json::json;
+use transit_model::TrackId;
+
+const LATCH: i64 = 48_000;
+const LEAD: usize = 1_000;
+const AFTER: usize = 4_800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    /// Prepared: no lead.
+    P0,
+    /// Names the lead.
+    P1,
+    /// Rewritten without the lead, marked dropped.
+    P2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum File {
+    /// Nothing written (the writer holds).
+    Empty,
+    /// From the press: the lead, then the take.
+    FromPress,
+    /// From the latch.
+    FromLatch,
+}
+
+/// What a recovery left: each clip's (start, length, offset) and whether the dropped lead was said.
+fn recovered(tag: &str, plan: Plan, file: File) -> (Vec<(i64, i64, i64)>, bool) {
+    let dir = transit_test_support::TestDir::new(&format!("press-crash-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let vox = TrackId(e.execute("track.new", &json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let path = takes.join("Vox_01.wav");
+    let frames = match file {
+        File::Empty => 0,
+        File::FromPress => LEAD + AFTER,
+        File::FromLatch => AFTER,
+    };
+    let data: Vec<u8> = (0..frames).flat_map(|i| (i as f32 / 8_192.0).to_le_bytes()).collect();
+    std::fs::write(&path, [transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap(), data].concat()).unwrap();
+    let mut take = Take::new(vox, path.clone(), 1);
+    take.placement = Some(ResolvedPlacement::ZERO);
+    match plan {
+        Plan::P0 => {}
+        Plan::P1 => take.press_lead = vec![LeadPiece { at: LATCH - LEAD as i64, len: LEAD as i64 }],
+        Plan::P2 => take.press_dropped = true,
+    }
+    let p = Recording { takes: vec![take], rate: 48_000, count_in: Some(0), ..Recording::new(LATCH) };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(p));
+    drop(w);
+    let mut left = leftovers(&root);
+    let mut r = Engine::default();
+    let _ = recover(&mut r, &left.remove(0));
+    let clips = r.session().tracks.iter().flat_map(|t| t.clips().iter()).filter_map(|c| match &c.content {
+        transit_model::ClipContent::Audio { offset, .. } => Some((c.start, c.length, *offset)),
+        transit_model::ClipContent::Midi { .. } => None,
+    });
+    let clips: Vec<_> = clips.collect();
+    let said = r.messages_since(0).iter().any(|m| m == crate::take_placement::PRESS_DROPPED_NOTE);
+    let _ = std::fs::remove_dir_all(&dir);
+    (clips, said)
+}
+
+/// The rule: a recovered take holds its lead where the file holds it (the clip from the file's
+/// first sample at the press), or starts at its latch and is said; nothing at all is allowed (a
+/// crash while the writer held everything loses that audio); an early clip unsaid never is.
+fn consistent(file: File, clips: &[(i64, i64, i64)], said: bool) -> bool {
+    match clips {
+        [] => true,
+        [(start, _, 0)] if file == File::FromPress => *start == LATCH - LEAD as i64,
+        [(start, _, 0)] if file == File::FromLatch => *start == LATCH && said,
+        _ => false,
+    }
+}
+
+/// Every crash point the protocol can leave (the plan on disk, what the file holds).
+const PROTOCOL: [(Plan, File); 5] = [
+    // Before P1 lands: the writer holds.
+    (Plan::P0, File::Empty),
+    // P1 landed, not yet confirmed, or the hold expired and P2 is not yet on disk.
+    (Plan::P1, File::Empty),
+    // Confirmed: the lead written.
+    (Plan::P1, File::FromPress),
+    // P2 landed, the writer not yet released.
+    (Plan::P2, File::Empty),
+    // Released: written from the latch.
+    (Plan::P2, File::FromLatch),
+];
+
+#[test]
+fn every_crash_point_of_the_press_lead_recovers_consistently() {
+    for (k, (plan, file)) in PROTOCOL.into_iter().enumerate() {
+        let (clips, said) = recovered(&format!("p{k}"), plan, file);
+        assert!(consistent(file, &clips, said), "crash with {plan:?} on disk and the file {file:?}: recovered {clips:?}, said {said}");
+    }
+}
+
+/// Negative control: the earlier protocol dropped the lead and wrote from the latch at once, and
+/// rewrote the plan after: a crash between the two leaves P1 beside a file from the latch, which
+/// recovers early by the lead, unsaid. The rule above rejects it.
+#[test]
+fn the_immediate_rewrite_leaves_a_crash_point_that_recovers_early_and_unsaid() {
+    let (clips, said) = recovered("immediate", Plan::P1, File::FromLatch);
+    assert_eq!(clips, vec![(LATCH - LEAD as i64, AFTER as i64, 0)], "placed early by the lead");
+    assert!(!said);
+    assert!(!consistent(File::FromLatch, &clips, said));
+}

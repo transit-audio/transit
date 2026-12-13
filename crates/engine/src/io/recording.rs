@@ -229,12 +229,16 @@ pub struct Take {
     /// The punch's press lead in the file before the latch (rule 3.13): empty until S5 keeps it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub press_lead: Vec<crate::take_placement::LeadPiece>,
+    /// The punch's press lead was dropped (ADR 0073 rule 3.13): the file starts at the latch and
+    /// the take is approximate, said when it is recovered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub press_dropped: bool,
 }
 
 impl Take {
     /// A take with no placement recorded: placed as a plan written before ADR 0073 is.
     pub fn new(track: TrackId, path: PathBuf, channels: usize) -> Take {
-        Take { track, path, channels, placement: None, press_lead: Vec::new() }
+        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false }
     }
 
     /// The shift this take is placed with ([`crate::take_placement::shift_of`]).
