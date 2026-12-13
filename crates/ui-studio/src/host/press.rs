@@ -91,6 +91,15 @@ impl StudioApp {
                 if landed {
                     self.press_pass.ticket = None;
                     self.recorder.as_ref().map(transit_playback::record::Recorder::confirm_press_lead);
+                } else if self.press_pass.ticket.is_some()
+                    && let Some(e) = self.autosaver.as_ref().and_then(transit_engine::autosave::Autosaver::failure)
+                {
+                    // The plan naming the lead could not be written: the writer drops the lead and the
+                    // take starts at its latch (said when the writer reports it). The failure is still
+                    // the autosave's to say.
+                    self.status.set(format!("Autosave failed: {e}"));
+                    self.press_pass.ticket = None;
+                    self.recorder.as_ref().map(transit_playback::record::Recorder::refuse_press_lead);
                 }
             }
             PressLead::Dropped(why) if !self.press_pass.said => {
