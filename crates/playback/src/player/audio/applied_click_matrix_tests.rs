@@ -10,7 +10,8 @@
 //! than the instrument's `L` because a slower track sets it); latencies off the block grid (37 and
 //! 1,501); a latent master insert (`A` = `L` + `M`); devices at 48, 44.1 and 96 kHz under a 48 kHz
 //! session; a hardware output (`Out 5-6` of a ten-output device) slower than Main, which then sets
-//! `A`, with dry beats on that output read on its own channel.
+//! `A`, with dry beats on that output read on its own channel; device clocks whose fitted map is not
+//! the nominal one (a presentation offset and a drift).
 //!
 //! At 48 kHz every signal's frame equals the dry track's to the sample and the clock is within one
 //! device frame of it. At a converted rate no threshold is read: each signal's render frame is
@@ -314,6 +315,30 @@ fn the_four_meet_at_converted_device_rates() {
         for rate in [44_100u32, 96_000] {
             for block in [32usize, 128, 512] {
                 check(c, block, Line { rate, ..Line::default() }, &mut wrong);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "off the presented beat plus A:\n{}", wrong.join("\n"));
+}
+
+/// Device clocks whose fitted map is not the nominal line: a reported presentation offset and a
+/// drift either way, at the session's rate and at both converted rates. The drifts (300 to 400 ppm,
+/// beyond ordinary hardware) are chosen so that a sender timing frames at the nominal rate between
+/// its records (one every 100 ms) is off by more than a device frame: the control. (A loopback calibration is
+/// carried by the input stream, the output's presentation staying the reference (audio-backend
+/// `Calibration`): it moves recording placement, not this output tie.)
+#[test]
+fn the_four_meet_on_device_clocks_off_the_nominal_line() {
+    let mut wrong = Vec::new();
+    let lines = [
+        Line { rate: 48_000, offset_ns: 7_200_000, drift_ppm: 400 },
+        Line { rate: 44_100, offset_ns: 3_100_000, drift_ppm: -400 },
+        Line { rate: 96_000, offset_ns: 11_000_000, drift_ppm: 300 },
+    ];
+    for c in [case(2_112, 4_096, 0, 0), case(1_501, 0, 960, 2_112)] {
+        for line in lines {
+            for block in [32usize, 512] {
+                check(c, block, line, &mut wrong);
             }
         }
     }
