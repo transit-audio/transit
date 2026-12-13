@@ -111,7 +111,7 @@ fn assert_clock_runs_on(trace: &Trace, delay_ms: f64, what: &str) {
 /// interface), 128-frame callbacks.
 fn config(delay_ms: f64) -> (PortConfig, Timing) {
     let config = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: delay_ms };
-    (config, Timing { block: 128, latency: 700_000, hold: None, wake: None, line: Line::default() })
+    (config, Timing { block: 128, latency: 700_000, hold: None, wake: None, line: Line::default(), wide: None })
 }
 
 /// Cycle turned off in the last Clock interval of a lap (about 20 ms at 120 BPM), and earlier (the
@@ -181,7 +181,14 @@ fn the_acceptance_rejects_a_missing_or_repeated_final_crossing() {
 fn cycle_off(config: PortConfig, back: u64, lead: u64) -> Trace {
     let looped = Some(Range { start: 0, end: 96_000 });
     let script = [(0, Action::Play { from: 0, looped }), (192_000 - back, Action::SetLoop(None))];
-    run_timed(Session::default(), config, &script, 400_000, 0, Timing { block: 128, latency: lead, hold: None, wake: None, line: Line::default() })
+    run_timed(
+        Session::default(),
+        config,
+        &script,
+        400_000,
+        0,
+        Timing { block: 128, latency: lead, hold: None, wake: None, line: Line::default(), wide: None },
+    )
 }
 
 /// The presentation (host ns) of the trace's Loop record: where Cycle went off.

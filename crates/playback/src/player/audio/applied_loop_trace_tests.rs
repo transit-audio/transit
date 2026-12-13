@@ -5,7 +5,7 @@
 //! deadline); and two receiver models (song-position style and pattern style) say which step a
 //! receiver plays and when. Time is injected throughout: no device, no wall clock.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use super::tests::{drained, fill};
+use super::tests::drained;
 use super::*;
 use crate::player::MidiGuardUpdate;
 use crate::player::audio::{Audio, Command};
@@ -169,11 +169,21 @@ pub(super) struct Timing {
     pub(super) wake: Option<u64>,
     /// The device's rate and presentation offset.
     pub(super) line: Line,
+    /// A device wider than Main's pair: `None` is the stereo device with no I/O map.
+    pub(super) wide: Option<Wide>,
+}
+
+/// A device with `channels` outputs (an I/O map naming them `Out 1` onward) whose channel `read`
+/// the trace's `heard` records.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Wide {
+    pub(super) channels: u16,
+    pub(super) read: usize,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { block: 128, latency: LATENCY, hold: None, wake: None, line: Line::default() }
+        Self { block: 128, latency: LATENCY, hold: None, wake: None, line: Line::default(), wide: None }
     }
 }
 
@@ -266,17 +276,21 @@ pub(super) fn run_ports(
     compensation: u64,
     timing: Timing,
 ) -> Vec<Trace> {
-    let Timing { block, latency, hold, wake, line } = timing;
+    let Timing { block, latency, hold, wake, line, wide } = timing;
+    let (channels, read) = wide.map_or((2, 0), |w| (usize::from(w.channels), w.read));
     let expected = compensation;
     let mut session = session;
     let mut heard = Vec::new();
     let mut maps: std::collections::HashMap<transit_mix::PlanGeneration, std::sync::Arc<TempoMap>> = std::collections::HashMap::new();
     let mut records = Vec::new();
-    let (control, mut audio, _shared) = super::super::tests::fixture_session(line.rate, std::sync::Arc::new(session.clone()));
+    let io = wide.map(|w| transit_model::IoMap::for_device("test", "test", 0, w.channels));
+    let (control, mut audio, _shared) =
+        super::super::tests::fixture_on(line.rate, 48_000, std::sync::Arc::new(session.clone()), 1, wide.map_or(0, |w| w.channels), io);
     let (publisher, mut consumer) = channel(1);
     audio.set_applied(publisher);
     clock_through_on(&mut audio, 0, line);
-    fill(&mut audio, block);
+    let mut out = vec![0.0f32; channels * block];
+    audio.fill(&mut out, channels, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
     let mut control = control;
     control.service(&mut super::super::tests::make);
 
@@ -337,9 +351,9 @@ pub(super) fn run_ports(
             }
         }
         clock_through_on(&mut audio, frame, line);
-        let mut out = vec![0.0f32; 2 * block];
-        audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
-        heard.extend((0..block).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
+        let mut out = vec![0.0f32; channels * block];
+        audio.fill(&mut out, channels, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
+        heard.extend((0..block).filter(|&i| out[channels * i + read] != 0.0).map(|i| (frame + i as u64, out[channels * i + read])));
         control.service(&mut super::super::tests::make);
         // The control side's notices, collected so session requests get their credits back.
         let mut notices = [None; 16];
