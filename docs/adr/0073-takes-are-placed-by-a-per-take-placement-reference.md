@@ -566,3 +566,18 @@ The existing approximate-timing indication, with one clear reason per affected p
 | No trustworthy destination | "A recording could not be placed automatically. Its audio is available in Unplaced recordings." |
 
 The missing-plug-in-delay message of rule 3.12 is kept where it applies. A missing map never produces a message saying audio was lost; a confirmed missing beginning is never described merely as uncertain timing. "Unplaced recordings" names the list of kept recordings without a destination (4.6, decision 10.3); its surface is part of S5's build.
+
+### 6. What removing the hold changes
+
+| Guarantee | Result |
+|---|---|
+| The bounded hold | Superseded: no waiting for Main or the autosave once the writer has established the retained origin. |
+| Shared input history | Unchanged: four seconds per open input, generation-bound, overwrite-safe. |
+| The writer's pre-start buffer | Still bounded and necessary while the latch and the input mapping are unresolved. |
+| Audio callback | Unchanged: no file I/O, waiting, allocation or added header work. |
+| History-to-FIFO handoff | The single source per frame and its frame-index proof are kept. |
+| Loss counting | Finite filtering, silence debt, the first written frame's origin and genuine capture-loss reporting are kept. |
+| `press_dropped` | Read backward-compatibly; it keeps the musician-facing reason for an actual lost lead. An autosave expiry is no longer a reason to drop playable audio; autosave failure alone never sets it. |
+| Automation | S4 and S5 still share the actual retained interval, mapping and identity (the amendment of 2026-12-13 on rule 3.10, 1.8 and 1.10). |
+
+A crash during the hold is eliminated as a separate loss window; audio still in the device, the FIFO, the pre-start mapping buffer or an unsaved storage cache stays subject to ordinary recording failure. An autosave failure no longer makes the writer discard a valid lead: when the mapping cannot be recovered the audio is kept, its placement marked approximate with the reason; when the whole association is missing it is kept as an orphan candidate. A slow disk can still exhaust the capture FIFO: removing the dependency on the autosave does not change the disk-throughput requirement.
