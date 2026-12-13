@@ -22,7 +22,7 @@ text = "Silences the track without changing its fader. Right-click to map it to 
 [[entry]]
 id = "mixer_strip.solo"
 name = "Solo (S)"
-text = "Plays only the soloed tracks. Right-click to map it to a MIDI controller."
+text = "Plays only the soloed tracks. On a group: plays every track in it. Right-click to map it to a MIDI controller."
 
 [[entry]]
 id = "mixer_strip.arm"
