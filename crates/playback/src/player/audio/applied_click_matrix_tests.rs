@@ -241,7 +241,7 @@ fn the_four_meet_at_converted_device_rates() {
     for c in [case(2_112, 4_096, 0, 0), case(1_501, 0, 0, 0), case(2_112, 0, 960, 0), case(37, 0, 0, 4_096)] {
         for rate in [44_100u32, 96_000] {
             for block in [32usize, 128, 512] {
-                check(c, block, Line { rate, offset_ns: 0 }, &mut wrong);
+                check(c, block, Line { rate, ..Line::default() }, &mut wrong);
             }
         }
     }

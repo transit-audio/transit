@@ -73,17 +73,20 @@ pub(super) struct Trace {
 }
 
 /// The fixture device's presentation line: its rate and a constant presentation offset (an output
-/// latency the device reports, shifting every frame's presentation alike). The default is the
-/// historical line `1 s + frame / 48 kHz`.
+/// latency the device reports, shifting every frame's presentation alike) and its drift (the device
+/// clock running `drift_ppm` parts per million slow, positive, or fast, negative, against host time
+/// at its nominal rate, so the fitted map is not the nominal one). The default is the historical
+/// line `1 s + frame / 48 kHz`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Line {
     pub(super) rate: u32,
     pub(super) offset_ns: u64,
+    pub(super) drift_ppm: i64,
 }
 
 impl Default for Line {
     fn default() -> Self {
-        Self { rate: 48_000, offset_ns: 0 }
+        Self { rate: 48_000, offset_ns: 0, drift_ppm: 0 }
     }
 }
 
@@ -96,7 +99,14 @@ impl Line {
 
     /// The host time presenting output frame `frame`.
     pub(super) fn host_of(self, frame: u64) -> u64 {
-        1_000_000_000 + self.offset_ns + (frame * 1_000_000_000).div_ceil(u64::from(self.rate))
+        let num = i128::from(frame) * 1_000_000_000 * (1_000_000 + i128::from(self.drift_ppm));
+        let den = i128::from(self.rate) * 1_000_000;
+        1_000_000_000 + self.offset_ns + u64::try_from((num + den - 1).div_euclid(den)).unwrap()
+    }
+
+    /// `ns` of nominal time as the drifting device clock's host time.
+    fn drifted(self, ns: u64) -> u64 {
+        u64::try_from(i128::from(ns) * (1_000_000 + i128::from(self.drift_ppm)) / 1_000_000).unwrap()
     }
 }
 
@@ -110,7 +120,7 @@ fn clock_through_on(audio: &mut Audio, frame: u64, line: Line) {
     // At least 31 observations (the fit needs a window), so near frame 0 the last one is later.
     let last = (frame / frames + 1).max(30);
     for i in last.saturating_sub(30)..=last {
-        let ns = i * step;
+        let ns = line.drifted(i * step);
         let _ = fitter.observe(Observation {
             key,
             first_frame: i * frames,
@@ -127,7 +137,7 @@ fn clock_through_on(audio: &mut Audio, frame: u64, line: Line) {
         });
     }
     audio.transport.clock_map = Some(fitter.map().unwrap());
-    audio.transport.clock_now = Some(1_000_000_000 + line.offset_ns + last * step);
+    audio.transport.clock_now = Some(1_000_000_000 + line.offset_ns + line.drifted(last * step));
 }
 
 /// The host time presenting output frame `frame` (the fixture's default line).

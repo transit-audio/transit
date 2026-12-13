@@ -137,10 +137,10 @@ fn compensation_off_the_clock_does_not_follow_the_master_chain() {
 #[test]
 fn the_clock_deadline_of_a_beat_is_its_click_at_converted_rates_and_with_output_latency() {
     for line in [
-        Line { rate: 44_100, offset_ns: 0 },
-        Line { rate: 96_000, offset_ns: 0 },
-        Line { rate: 48_000, offset_ns: 7_200_000 },
-        Line { rate: 44_100, offset_ns: 7_200_000 },
+        Line { rate: 44_100, ..Line::default() },
+        Line { rate: 96_000, ..Line::default() },
+        Line { rate: 48_000, offset_ns: 7_200_000, ..Line::default() },
+        Line { rate: 44_100, offset_ns: 7_200_000, ..Line::default() },
     ] {
         let config = PortConfig { transport: true, clock: true, ..PortConfig::default() };
         let script = [(0, Action::Play { from: 0, looped: None })];
