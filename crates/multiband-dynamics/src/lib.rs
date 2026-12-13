@@ -255,7 +255,10 @@ pub fn selects_dry_path(value: impl Fn(Control) -> f32) -> bool {
         return false;
     }
     (0..BANDS).all(|b| {
-        v(Control::Band(b, BandControl::On)) < 0.5 || (v(Control::Band(b, BandControl::Gain)) == 0.0 && !band_has_dynamics(&v, b, v(Control::Depth)))
+        // The Gain as the processor holds it (a linear factor), so both tests agree on a Gain whose
+        // factor rounds to exactly 1.
+        let unity = math::db_to_gain(v(Control::Band(b, BandControl::Gain))) == 1.0;
+        v(Control::Band(b, BandControl::On)) < 0.5 || (unity && !band_has_dynamics(&v, b, v(Control::Depth)))
     })
 }
 
@@ -266,11 +269,13 @@ pub fn depth_would_act(value: impl Fn(Control) -> f32) -> bool {
     (0..BANDS).any(|b| v(Control::Band(b, BandControl::On)) >= 0.5 && band_has_dynamics(&v, b, AMOUNT.max))
 }
 
-/// Whether band `b` changes gain dynamically at Depth `depth` (percent).
+/// Whether band `b` changes gain dynamically at Depth `depth` (percent). The amounts compare as the
+/// processor holds them (percent times 0.01), so a value that underflows to 0 there is 0 here too.
 fn band_has_dynamics(v: &impl Fn(Control) -> f32, b: usize, depth: f32) -> bool {
-    let down = v(Control::Downward) != 0.0 && v(Control::Band(b, BandControl::DownRatio)) != 1.0;
-    let up = v(Control::Upward) != 0.0 && v(Control::Band(b, BandControl::UpRatio)) != 1.0;
-    depth != 0.0 && (down || up)
+    let held = |pct: f32| pct * 0.01 != 0.0;
+    let down = held(v(Control::Downward)) && v(Control::Band(b, BandControl::DownRatio)) != 1.0;
+    let up = held(v(Control::Upward)) && v(Control::Band(b, BandControl::UpRatio)) != 1.0;
+    held(depth) && (down || up)
 }
 
 /// The highest used Mid · High crossover at `sample_rate`: 16 kHz, or 0.49 of the rate below it.

@@ -148,7 +148,7 @@ fn which_settings_keep_the_dry_path() {
         .collect();
     let mut off_gain = all_off.clone();
     off_gain.extend([(Control::Depth, 100.0), (band(0, BandControl::Gain), 6.0)]);
-    let dry: [(&str, Vec<(Control, f32)>); 9] = [
+    let dry: [(&str, Vec<(Control, f32)>); 10] = [
         ("defaults", vec![]),
         ("Input and Output trims", vec![(Control::Input, 6.0), (Control::Output, -3.0)]),
         ("thresholds, times and crossovers", vec![(band(1, BandControl::DownThreshold), -50.0), (Control::Time, 4.0), (Control::XoverLow, 300.0)]),
@@ -164,6 +164,9 @@ fn which_settings_keep_the_dry_path() {
                 .collect(),
         ),
         ("the default ratios with Depth back at 0 %", vec![(Control::Depth, 30.0), (Control::Depth, 0.0)]),
+        // A Gain this small is exactly 1 as a linear factor: the processor's test and the control-side
+        // test compare the same quantity (#816 review).
+        ("a band Gain of 1e-7 dB", vec![(band(1, BandControl::Gain), 1.0e-7)]),
     ];
     for (name, edit) in dry {
         assert!(dry_after(&edit), "{name}: the dry path should hold");
