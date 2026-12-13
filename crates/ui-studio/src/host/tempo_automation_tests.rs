@@ -75,8 +75,8 @@ fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) 
         }
         step(&mut app, 1);
     }
-    // (value written, Player position, played under the edited map?) per block.
-    let mut blocks: Vec<(f32, i64, bool)> = Vec::new();
+    // (the step's number, Player position, played under the edited map?) per block.
+    let mut blocks: Vec<(u64, i64, bool)> = Vec::new();
     let (mut edited, mut reanchored) = (false, false);
     let mut last = app.player.as_ref().unwrap().position();
     let mut placed_before_edit = 0;
@@ -96,7 +96,9 @@ fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) 
             reanchored = true;
         }
         last = at;
-        blocks.push((value, at, reanchored));
+        // The newest pending point is this step's: its report says where its move took effect.
+        let serial = app.auto.stamps.pending_serials().last().copied().unwrap_or(0);
+        blocks.push((serial, at, reanchored));
     }
     app.run("transport.stop", json!({})).unwrap();
     step(&mut app, 3);
@@ -141,7 +143,24 @@ fn written_across_an_edit(from: f64, to: f64, edit: usize) -> ([f64; 3], usize) 
         };
         worst[k] = worst[k].max(err);
     }
-    let _ = blocks;
+    // Where each move took effect against where the user made it (review of the integration, N5):
+    // the step's Applied report lies at or after the Player's position at the step, by at most
+    // one block of adoption, on the beat line (each position under the map it is a sample of).
+    let block_q = BLOCK as f64 / 48_000.0 * from.max(to) / 60.0;
+    let mut matched = 0;
+    for (_, x, _) in placed.iter().filter(|(_, x, _)| x.kind == transit_mix::StampKind::Applied) {
+        let Some(&(_, played, under_new)) = blocks.iter().find(|b| b.0 == x.serial) else { continue };
+        let step = quarters(if under_new { &new } else { &old }, played);
+        let took = quarters(if x.map == new_fp { &new } else { &old }, x.at);
+        assert!(
+            took >= step - 1e-9 && took - step <= block_q + 1e-9,
+            "step {}: its move took effect {:.6} quarters after the user's step (a block is {block_q:.6})",
+            x.serial,
+            took - step
+        );
+        matched += 1;
+    }
+    assert!(matched > edit, "steps matched to their reports: {matched}");
     (worst, between)
 }
 
