@@ -561,3 +561,53 @@ fn after_a_locate_that_discards_a_block_the_heard_ordinal_counts_on() {
     assert!(checked > 10, "the heard position passed the Locate ({checked})");
     control.retire(audio.plans, audio.actions);
 }
+
+/// The same Locate where the pending block BEGINS a run (review of step 1: the removal of a
+/// discarded block's run, which the fixture above does not reach): looped over `[0, 9,600)` at a
+/// converted rate, the converter has rendered the block that wraps to 0 (a new run: its position
+/// does not continue its predecessor's) without presenting it when a Locate restarts it. That
+/// run is removed with the block, so the records after the Locate name the restart run's ordinals.
+/// Negative control (run 2026-12-13): `OrdinalRing::rendered` not removing runs keyed at or after
+/// the restart: the frames after the discarded block's key read its run (position 0) and name a
+/// wrong ordinal.
+#[test]
+fn after_a_locate_that_discards_a_wrapping_block_the_heard_ordinal_counts_on() {
+    use transit_time::Range;
+    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(Session::default()));
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: Some(Range { start: 0, end: 9_600 }) }, true).unwrap();
+    for _ in 0..12 {
+        callback(&mut audio, 300, 300);
+    }
+    let mut found = false;
+    for _ in 0..40_000 {
+        callback(&mut audio, 1, 1);
+        let newest = audio.plans.engine().heard_block();
+        if audio.pending > 0 && audio.transport.heard.last_key > audio.transport.timeline.next_output() && newest.position == 0 && newest.ordinal > 0
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a pending block that wraps to the loop start, not yet presenting");
+    control.send_action(Command::Locate(2_000), true).unwrap();
+    callback(&mut audio, 1, 1);
+    let restart = audio.plans.engine().heard_block();
+    assert_eq!(restart.position, 2_000, "the block rendered at the restart");
+    let (mut checked, mut last) = (0, 0);
+    for _ in 0..60 {
+        callback(&mut audio, 300, 300);
+        let r = audio.transport.heard.record();
+        if r.position.sample < last {
+            break; // the next wrap: a new run
+        }
+        last = r.position.sample;
+        if r.position.sample >= 2_000 {
+            assert_eq!(r.ordinal, Some(restart.ordinal + r.position.sample - 2_000), "at {:?}", r.position);
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "the heard position passed the Locate ({checked})");
+    control.retire(audio.plans, audio.actions);
+}
