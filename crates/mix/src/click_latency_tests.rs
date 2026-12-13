@@ -431,3 +431,39 @@ fn the_click_follows_the_master_chain_with_compensation_off() {
     }
     assert!(wrong.is_empty(), "the click is off the music it counts:\n{}", wrong.join("\n"));
 }
+
+/// A click already on its way is silenced when the metronome's trim goes to 0 (what the real-time
+/// render tap does while it records, `playback/src/player/audio/render.rs`: the trim is applied when
+/// the line plays, not when a blip is written; ADR 0027 decision 1: the click is never part of a
+/// bounce). With A = 4,800, the beat-0 click is written at render 0 and due at 4,800; the trim goes
+/// to 0 at 2,048, before it sounds: nothing of it reaches Main. Every block size. Control: applying
+/// the trim when the blip is written (at 1.0) lets it through.
+#[test]
+fn a_click_in_flight_is_silenced_when_the_trim_goes_to_zero() {
+    for block in [1usize, 32, 97, 512] {
+        let (s, latent) = impulse_session(2, true);
+        let shared = Arc::new(AtomicUsize::new(4_800));
+        let len = 24_000 + 4_800 + 2_000;
+        let mut with = rig(&s, latent, &shared, block, true);
+        let mut without = rig(&s, latent, &shared, block, false);
+        let mut buf = vec![vec![0.0f32; block]; with.eng.main_channels().max(2)];
+        let mut other = vec![vec![0.0f32; block]; without.eng.main_channels().max(2)];
+        let mut done = 0;
+        let mut leaked = Vec::new();
+        while done < len {
+            let n = (len - done).min(block);
+            if done >= 2_048 {
+                with.eng.metronome_gain = 0.0;
+            }
+            with.eng.render_active(done as i64, n, &mut buf);
+            without.eng.render_active(done as i64, n, &mut other);
+            for i in 0..n {
+                if buf[1][i] != other[1][i] && done + i >= 2_048 {
+                    leaked.push(done + i);
+                }
+            }
+            done += n;
+        }
+        assert!(leaked.is_empty(), "block {block}: click energy after the trim went to 0, first at {:?}", leaked.first());
+    }
+}
