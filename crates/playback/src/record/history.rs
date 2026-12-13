@@ -282,6 +282,11 @@ impl InputHistory {
         let at = ((lo % self.capacity) as usize) * ch;
         let (tail, head) = self.slots.split_at(at.min(self.slots.len()));
         out.extend(head.iter().chain(tail).take(((end - lo) as usize) * ch).map(|s| f32::from_bits(s.load(Ordering::Relaxed))));
+        // The one ordering mutation a weak-memory test run may build (`--cfg
+        // transit_history_mutation="reader_fence"`, never in a product build): without this fence the
+        // claim may be read before the slots, so an overwritten frame can be returned. The stress tests
+        // must FAIL under it on an arm64 runner; on x86 they pass either way (loads stay in order).
+        #[cfg(not(transit_history_mutation = "reader_fence"))]
         fence(Ordering::Acquire);
         let claim = self.claim.load(Ordering::Relaxed);
         let origin = self.origin.load(Ordering::Relaxed);
