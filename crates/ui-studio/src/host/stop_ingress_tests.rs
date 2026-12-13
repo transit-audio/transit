@@ -211,8 +211,8 @@ fn midi_offered_before_the_stop_and_not_yet_dispatched_is_revoked() {
     assert_eq!(pass.position, POSITION);
     assert_eq!(
         pass.clips,
-        vec![(0, 5761, vec![(60, 26, 102), (64, 230, 1)])],
-        "the placed clip holds the captured note-on of 64, held to the pass's end (ADR 0026 lap-limit amendment, item 3)"
+        vec![(0, 5775, vec![(60, 26, 102), (64, 230, 1)])],
+        "the placed clip holds the captured note-on of 64 (ADR 0026 lap-limit amendment, item 3) and runs through its next tick, so it plays (ruling N-1)"
     );
 }
 
@@ -221,8 +221,9 @@ fn midi_offered_before_the_stop_and_not_yet_dispatched_is_revoked() {
 /// the finalization reads, and the placement places it: the pass's end is the furthest of the Stop
 /// position, the take files and the last captured MIDI event (ADR 0026 lap-limit amendment, item
 /// 3), so a captured event past the position the host finalized from is the pass's. Its note-off
-/// was never played, so it is held to the pass's end, one sample past its frame (one tick), and
-/// the clip is longer than in (c). The capture is the same on the base; the base placed the clip
+/// was never played, so it is held to where the recording ended, one sample past its frame (one
+/// tick), and the clip runs through that tick's end, 5,775, so the note plays (ruling N-1 (a)):
+/// longer than in (c). The capture is the same on the base; the base placed the clip
 /// to 5,760 without the note, dropping it as the last captured event (audit A2-F4, #808).
 #[test]
 fn midi_offered_after_the_stop_and_dispatched_before_it_applies_is_in_the_take() {
@@ -232,8 +233,8 @@ fn midi_offered_after_the_stop_and_dispatched_before_it_applies_is_in_the_take()
     assert_eq!(pass.position, POSITION);
     assert_eq!(
         pass.clips,
-        vec![(0, 5761, vec![(60, 26, 102), (64, 230, 1)])],
-        "the placed clip holds the captured note-on of 64, held to the pass's end (ADR 0026 lap-limit amendment, item 3)"
+        vec![(0, 5775, vec![(60, 26, 102), (64, 230, 1)])],
+        "the placed clip holds the captured note-on of 64 (ADR 0026 lap-limit amendment, item 3) and runs through its next tick, so it plays (ruling N-1)"
     );
 }
 
