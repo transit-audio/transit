@@ -652,6 +652,10 @@ impl Audio {
         #[cfg(not(feature = "test-hooks"))]
         let skip = false;
         if !skip {
+            // A press is observed before the transport can consume it (N7 judgment 4.B): a punch
+            // whose Record latches in the first callback that sees its press still replays the
+            // ring and opens its window.
+            self.follow_press();
             self.service_lanes(budget);
         }
         self.service_midi(budget);
@@ -704,7 +708,9 @@ impl Audio {
         self.shared.metro.count_in_left.store(left, Ordering::Relaxed);
     }
 
-    fn service_midi(&mut self, budget: &mut action_lane::Budget) {
+    /// The capture's state and the press window, before the lanes and again before a MIDI service
+    /// (idempotent: a ticket's ring is replayed once). Returns the press window.
+    fn follow_press(&mut self) -> Option<u64> {
         // The capture runs during a record count-in and while recording plays; when it starts,
         // the live controller table goes into it once (ADR 0069 section 4.3, S1).
         let capturing = self.transport.count_in.is_some() || (self.transport.recording && self.transport.playing);
@@ -716,7 +722,11 @@ impl Audio {
             capture.take_seed();
             capture.follow_capture(capturing || press.is_some());
         }
-        let press = self.press_midi.begin(&self.transport.record_start, self.transport.recording, self.capture.as_mut());
+        self.press_midi.begin(&self.transport.record_start, self.transport.recording, self.capture.as_mut())
+    }
+
+    fn service_midi(&mut self, budget: &mut action_lane::Budget) {
+        let press = self.follow_press();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;

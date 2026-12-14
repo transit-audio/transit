@@ -103,3 +103,37 @@ fn a_full_replay_ring_and_its_replay_allocate_nothing_and_stay_bounded() {
     assert_eq!(rig.capture.events().len(), press::RECENT, "every kept event arrived after the press and is press lead");
     assert!(rig.capture.events().iter().all(|e| e.press));
 }
+
+/// N7 judgment 4.B: Main publishes a pressed punch and its Record command reaches the lane before
+/// the audio thread has seen the press pending, so the first callback that sees it also latches
+/// it. The press is still observed before the transport consumes it: the ring's events that arrived
+/// after the press are replayed once as press lead, and an event serviced after the latch in that
+/// same callback is press lead too.
+#[test]
+fn a_press_latched_in_the_first_callback_that_sees_it_is_still_replayed_and_its_window_opens() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    assert!(rig.audio.transport.playing && !rig.audio.transport.recording);
+    let press_at = rig.audio.transport.timeline.next_output() + 100;
+    // Played after the controller's press, serviced before any callback could see it: the ring.
+    rig.send(press_at + 50, 0, false);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    let reader = start.prepare_pressed(start::Press { host_ns: host(&rig, press_at), fallback: None }).unwrap();
+    rig.control.send_action(Command::Record { ticket: reader.ticket(), from: None, end: None, looped: None, count_in: None }, true).unwrap();
+    let after = rig.audio.transport.timeline.next_output() + 20;
+    rig.send(after, 1, true);
+    let before = rig.audio.press_midi.work;
+    rig.render(256);
+    let work = rig.audio.press_midi.work;
+    assert!(matches!(reader.status(), start::Status::Started(_)), "latched by the first callback: {:?}", reader.status());
+    rig.capture.poll();
+    let got: Vec<(u64, bool)> = rig.capture.events().iter().map(|e| (e.frame, e.press)).collect();
+    assert_eq!(got, vec![(press_at + 50, true), (after, true)], "the ring's event replayed, the latch callback's event in the press window");
+    assert_eq!(work.replayed - before.replayed, 1, "replayed exactly once");
+    rig.render(256);
+    assert_eq!(rig.audio.press_midi.work.replayed, work.replayed, "never replayed again");
+}
