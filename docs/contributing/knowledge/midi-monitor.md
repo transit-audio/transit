@@ -135,9 +135,13 @@ Flush and create errors fail the log with the system's reason (window and status
 (user, home, computer name) runs in `Logger::line` on the UI thread and on the header. The computer's
 name comes from the environment, `/etc/hostname`, or on macOS (no `HOSTNAME`, no such file) the
 three names in the system preferences file, read once when a log starts (path and XML form not yet confirmed on a
-Mac; `plist_computer_names`, read capped at 1 MiB, a debug line in transit.log when nothing is found, no helper
-process). The owner in "<Owner>'s <device>" is replaced like the user name. User names match as substrings (missing
-an identity is worse than damaging a gear name); computer names match whole words. The header
+Mac; `plist_computer_names`, read capped at 1 MiB, a `warn` line in transit.log when nothing is found, no helper
+process). The owner in a computer name of the form "<Owner>'s <model>" (a straight or curly apostrophe followed by `s`
+and a space; three characters or more) is replaced like the user name, after the computer names themselves. The
+profile folder's name counts as a user name. User names and owners match as substrings (missing an identity is worse
+than damaging a gear name); computer names match whole words (a 15-character Windows name also takes the rest of the
+word). The header has a "Hidden names" line (`Redaction::hidden_names_line`: the kinds hidden, never the names, and a
+sentence when the computer's name was not found). The header
 states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
 
 **Retention (maintainer, 2026-12-12).** Logs are deliberate, individually capped captures: nothing
