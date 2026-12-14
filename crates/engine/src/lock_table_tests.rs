@@ -237,7 +237,13 @@ fn trims_follow_the_table() {
     // Edit lock: every trim is refused.
     let (mut e, t, [_, l, _]) = audio(true);
     refuses(&mut e, t, "edit.trim_clip", json!({"clip": l.0, "end": 4000}), EDIT_LOCKED);
-    refuses(&mut e, t, "edit.trim_to_selection", json!({"tracks": [t.0], "start": 2500, "end": 3500}), EDIT_LOCKED);
+    refuses(
+        &mut e,
+        t,
+        "edit.trim_to_selection",
+        json!({"tracks": [t.0], "start": 2500, "end": 3500}),
+        "Gtr has an edit-locked clip: unlock it to trim it",
+    );
 }
 
 #[test]
@@ -256,7 +262,7 @@ fn separate_follows_the_table() {
     assert_eq!(pieces, vec![(1000, 2000, true), (3000, 2000, true)], "both pieces keep the time lock");
     assert!(e.session().find_clip(l).is_some());
     let (mut e, t, _) = audio(true);
-    refuses(&mut e, t, "edit.separate", json!({"tracks": [t.0], "at": 3000}), EDIT_LOCKED);
+    refuses(&mut e, t, "edit.separate", json!({"tracks": [t.0], "at": 3000}), "Gtr has an edit-locked clip: unlock it to separate it");
 }
 
 #[test]
@@ -328,7 +334,8 @@ fn property_edits_of_an_edit_locked_clip_are_refused_and_a_mixed_selection_keeps
 fn the_edit_lock_holds_for_commands_that_do_not_filter_a_selection() {
     // A crossfade drawn across C and L would change L's start fade.
     let (mut e, t, _) = audio(true);
-    refuses(&mut e, t, "edit.fades_create", json!({"tracks": [t.0], "start": 900, "end": 1100}), EDIT_LOCKED);
+    let both = "Gtr has an edit-locked clip this would fade together with other clips: unlock it to fade them together";
+    refuses(&mut e, t, "edit.fades_create", json!({"tracks": [t.0], "start": 900, "end": 1100}), both);
 }
 
 /// A comp edit (Choose Take) is a substitution: either lock refuses it whole, with the comp

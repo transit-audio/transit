@@ -486,6 +486,139 @@ pub(crate) fn same(a: &Clip, b: &Clip, scope: Scope) -> bool {
         && *whole_fades == b.whole_fades
 }
 
+/// A command that edits the clips under a range or a point on tracks, run so that it changes only
+/// the clips it may (#819, mixed selections). `edit` applies the command to a session and returns
+/// its count; it takes the session only, so it reaches nothing outside the document (no clipboard,
+/// staged import, job or file).
+///
+/// - It runs on the document as asked (the copy every edit makes). When that changed no
+///   edit-locked clip, that is the result, and nothing more is copied or run.
+/// - Otherwise it runs again on a fresh copy of the document as it was before, with those
+///   edit-locked clips held out of their playlists (put back unchanged after):
+///   - when the other clips come out differently in the two runs, the edit was one made across
+///     them together (a heal of a free piece with an edit-locked one, transients found in the mix
+///     of a track): applying it to part of them would give a different result from the one asked
+///     for, so it is refused whole ([`coordinated_refusal`]);
+///   - when it changed nothing else, it is refused with the lock notice ([`edit_locked_refusal`]);
+///   - otherwise the second run's document is the result, and the notice names the kept clips.
+///
+/// Only the installed run's document survives, with its own id counter, so the clips the edit
+/// makes take the ids they would take had the edit-locked clips not been there.
+pub(crate) fn sparing(e: &mut Engine, verb: &str, edit: impl Fn(&mut Session) -> Result<usize>) -> Result<(usize, Option<String>)> {
+    let before = e.session_arc();
+    let n = edit(e.session_mut())?;
+    let kept = changed_edit_locked(&before, e.session());
+    if kept.is_empty() {
+        return Ok((n, None));
+    }
+    let held_ids: HashSet<ClipId> = kept.iter().map(|(_, c)| *c).collect();
+    let mut held = (*before).clone();
+    let mut out = Vec::new();
+    for t in &mut held.tracks {
+        for (i, p) in t.playlists.iter_mut().enumerate() {
+            let mut k = 0;
+            while k < p.clips.len() {
+                if held_ids.contains(&p.clips[k].id) {
+                    out.push((t.id, i, k, p.clips.remove(k)));
+                } else {
+                    k += 1;
+                }
+            }
+        }
+    }
+    let n = edit(&mut held)?;
+    // Back where they were, in their layer order.
+    for (t, i, k, c) in out.into_iter().rev() {
+        if let Some(p) = held.track_mut(t).and_then(|t| t.playlists.get_mut(i)) {
+            p.clips.insert(k.min(p.clips.len()), c);
+        }
+    }
+    if !others_alike(&before, e.session(), &held, &held_ids) {
+        return Err(coordinated_refusal(&kept, verb));
+    }
+    if held == *before {
+        return Err(edit_locked_refusal(&kept, verb));
+    }
+    e.doc = std::sync::Arc::new(held);
+    Ok((n, Some(kept_notice(&kept, verb))))
+}
+
+/// The edit-locked clips of `before` that `after` changed or removed (by [`same`], or the settings
+/// they own outside the clip), each with its track's name.
+fn changed_edit_locked(before: &Session, after: &Session) -> Vec<(String, ClipId)> {
+    let mut kept = Vec::new();
+    for t in before.tracks.iter().filter(|t| t.playlists.iter().any(|p| p.clips.iter().any(|c| c.edit_locked))) {
+        let now = after.track(t.id);
+        for c in t.playlists.iter().flat_map(|p| &p.clips).filter(|c| c.edit_locked) {
+            let intact = now.and_then(|n| n.playlists.iter().find_map(|p| p.clip(c.id))).is_some_and(|a| same(c, a, Scope::default()));
+            if !intact || owned(before, c.id) != owned(after, c.id) {
+                kept.push((t.name.clone(), c.id));
+            }
+        }
+    }
+    kept
+}
+
+/// Whether the clips other than `held` came out alike in the run as asked (`asked`) and the run
+/// without the held clips (`spared`): every clip that was there before is the same in both (or gone
+/// from both), and every clip the spared run made is one the asked run made too, on the same
+/// track and playlist (its id aside: the two runs number new clips apart). Clips only the asked run
+/// made came from the held clips.
+fn others_alike(before: &Session, asked: &Session, spared: &Session, held: &HashSet<ClipId>) -> bool {
+    let anon = |c: &Clip| Clip { id: ClipId(0), ..c.clone() };
+    let was: HashSet<ClipId> = before.tracks.iter().flat_map(|t| t.playlists.iter().flat_map(|p| p.clips.iter().map(|c| c.id))).collect();
+    let old = |c: &&Clip| was.contains(&c.id);
+    spared.tracks.iter().all(|ts| {
+        let Some(ta) = asked.track(ts.id) else { return false };
+        ts.playlists.iter().enumerate().all(|(i, ps)| {
+            let Some(pa) = ta.playlists.get(i) else { return false };
+            let kept_alike = |p: &transit_model::Playlist, q: &transit_model::Playlist| {
+                p.clips.iter().filter(|c| !held.contains(&c.id)).filter(old).all(|c| q.clip(c.id).is_some_and(|d| same(c, d, Scope::default())))
+            };
+            let made_alike = ps.clips.iter().filter(|c| !old(c)).all(|c| {
+                let c = anon(c);
+                pa.clips.iter().filter(|d| !old(d)).any(|d| same(&c, &anon(d), Scope::default()))
+            });
+            kept_alike(ps, pa) && kept_alike(pa, ps) && made_alike
+        })
+    })
+}
+
+/// The crossfade a range edit over `r` would draw on one of `tracks` between a free clip and an
+/// edit-locked one, touching: an edit across both together, refused whole (#819, mixed
+/// selections). The fade each side would get alone can equal its half of the crossfade, so the
+/// second run of [`sparing`] cannot always tell; this names the case.
+pub fn crossfade_refusal(s: &Session, tracks: &[TrackId], r: Range) -> Option<EngineError> {
+    tracks.iter().filter_map(|t| s.track(*t)).find_map(|tr| {
+        let mut cs: Vec<&Clip> = tr.clips().iter().collect();
+        cs.sort_by_key(|c| c.start);
+        cs.windows(2).find_map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let boundary = a.end();
+            (b.start == boundary && r.start < boundary && r.end > boundary && a.edit_locked != b.edit_locked)
+                .then(|| coordinated_refusal(&[(tr.name.clone(), if a.edit_locked { a.id } else { b.id })], "fade"))
+        })
+    })
+}
+
+/// The refusal of an edit made across clips together, one of them edit-locked: "Gtr has an
+/// edit-locked clip this would fade together with other clips: unlock it to fade them together".
+pub fn coordinated_refusal(kept: &[(String, ClipId)], verb: &str) -> EngineError {
+    let (tracks, n) = track_list(kept);
+    let have = if n == 1 { "has" } else { "have" };
+    let (what, it) = if kept.len() == 1 { ("an edit-locked clip", "it") } else { ("edit-locked clips", "them") };
+    EngineError::Refused(format!("{tracks} {have} {what} this would {verb} together with other clips: unlock {it} to {verb} them together"))
+}
+
+/// `v` with the notice of [`sparing`], when there is one.
+pub fn with_notice(mut v: Value, notice: Option<String>) -> Value {
+    if let (Some(n), Some(o)) = (notice, v.as_object_mut()) {
+        o.insert("notice".into(), n.into());
+        o.insert("kept_locked".into(), true.into());
+    }
+    v
+}
+
 /// Clip ids as a set, for [`range_refusal`]'s `spared`.
 pub fn set(ids: &[ClipId]) -> HashSet<ClipId> {
     ids.iter().copied().collect()

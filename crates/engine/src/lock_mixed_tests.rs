@@ -148,7 +148,6 @@ fn run(r: &mut Rig, id: &str, p: &Value, how: Targets, on: &[usize]) -> Result<V
 
 /// The commands that name tracks and a range or point.
 #[test]
-#[ignore = "#819: fails until the range commands apply to the free clips of a mixed selection"]
 fn a_mixed_range_edit_applies_to_the_free_clips_and_an_edit_locked_one_alone_is_refused() {
     check(independent().into_iter().filter(|r| matches!(r.3, Targets::Tracks)).collect());
 }
@@ -200,14 +199,13 @@ fn check(rows: Vec<Row>) {
         let got = run(&mut r, id, &p, how, &[0]);
         assert_eq!(got, Err(EngineError::Refused(refusal)), "{id}");
         assert!(r.e.session().tracks == doc.tracks && r.e.session().midi_originals == doc.midi_originals, "{id}: the document changed");
-        assert_eq!(r.e.undo_history().len(), undo.len() + 1, "{id}: only the selection step was added");
+        assert_eq!(r.e.undo_history(), undo, "{id}: an undo step was added");
     }
 }
 
 /// An edit made across clips together, one of them edit-locked, is refused whole: applying it to
 /// the free clip alone would give a different result from the one asked for.
 #[test]
-#[ignore = "#819: fails until mixed selections apply to the free clips"]
 fn an_edit_across_a_free_and_an_edit_locked_clip_is_refused_whole() {
     let refusal = |verb: &str| {
         Err(EngineError::Refused(format!(
@@ -248,7 +246,6 @@ fn an_edit_across_a_free_and_an_edit_locked_clip_is_refused_whole() {
 /// take exactly the ids the same edit takes with the edit-locked clip not among its targets, and
 /// the clipboard and staged imports are untouched.
 #[test]
-#[ignore = "#819: fails until mixed selections apply to the free clips"]
 fn a_mixed_edit_allocates_the_ids_of_the_free_edit_alone_and_touches_nothing_outside_the_document() {
     let ids_after = |on: &[usize]| {
         let mut r = audio(false);

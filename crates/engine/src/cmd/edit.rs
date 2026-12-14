@@ -778,43 +778,38 @@ fn separate(e: &mut Engine, p: &Value) -> Result<Value> {
         let r = range_param(e, "edit.separate", p)?;
         if r.is_empty() { vec![r.start] } else { vec![r.start, r.end] }
     };
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        for at in &points {
-            n += ops::separate_at(s, *t, *at);
-        }
-    }
-    Ok(json!({"separated": n}))
+    let (n, notice) = crate::locks::sparing(e, "separate", |s| {
+        Ok(tracks.iter().map(|t| points.iter().map(|at| ops::separate_at(s, *t, *at)).sum::<usize>()).sum())
+    })?;
+    Ok(crate::locks::with_notice(json!({"separated": n}), notice))
 }
 
 fn separate_on_grid(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.separate_on_grid", p)?;
     let r = range_param(e, "edit.separate_on_grid", p)?;
-    let s = e.session_mut();
+    let s = e.session();
     let lines = s.edit.grid.lines(r.start, r.end, s.sample_rate, &s.tempo, s.frame_rate, 10_000);
-    let mut n = 0;
-    for t in &tracks {
-        for at in &lines {
-            n += ops::separate_at(s, *t, *at);
-        }
-    }
-    Ok(json!({"separated": n}))
+    let (n, notice) = crate::locks::sparing(e, "separate", |s| {
+        Ok(tracks.iter().map(|t| lines.iter().map(|at| ops::separate_at(s, *t, *at)).sum::<usize>()).sum())
+    })?;
+    Ok(crate::locks::with_notice(json!({"separated": n}), notice))
 }
 
 fn separate_at_transients(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.separate_at_transients", p)?;
     let r = range_param(e, "edit.separate_at_transients", p)?;
     let sens = f32_or(p, "sensitivity", 0.5).clamp(0.0, 1.0);
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        let hits = crate::io::transients_in(s, "edit.separate_at_transients", *t, r, sens)?;
-        for at in hits {
-            n += ops::separate_at(s, *t, at);
+    let (n, notice) = crate::locks::sparing(e, "separate", |s| {
+        let mut n = 0;
+        for t in &tracks {
+            let hits = crate::io::transients_in(s, "edit.separate_at_transients", *t, r, sens)?;
+            for at in hits {
+                n += ops::separate_at(s, *t, at);
+            }
         }
-    }
-    Ok(json!({"separated": n}))
+        Ok(n)
+    })?;
+    Ok(crate::locks::with_notice(json!({"separated": n}), notice))
 }
 
 fn heal(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -823,28 +818,30 @@ fn heal(e: &mut Engine, p: &Value) -> Result<Value> {
     if r.is_empty() {
         r = transit_time::Range::new(r.start - 1, r.start + 1);
     }
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        n += ops::heal(s, *t, r).map_err(|name| EngineError::Refused(format!("{name} has a time-locked clip: unlock it to heal it")))?;
-    }
-    Ok(json!({"healed": n}))
+    let (n, notice) = crate::locks::sparing(e, "heal", |s| {
+        let mut n = 0;
+        for t in &tracks {
+            n += ops::heal(s, *t, r).map_err(|name| EngineError::Refused(format!("{name} has a time-locked clip: unlock it to heal it")))?;
+        }
+        Ok(n)
+    })?;
+    Ok(crate::locks::with_notice(json!({"healed": n}), notice))
 }
 
 fn trim_to_selection(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.trim_to_selection", p)?;
     let r = range_param(e, "edit.trim_to_selection", p)?;
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::trim_to(s, *t, r)).sum();
-    Ok(json!({"trimmed": n}))
+    let (n, notice) = crate::locks::sparing(e, "trim", |s| Ok(tracks.iter().map(|t| ops::trim_to(s, *t, r)).sum()))?;
+    Ok(crate::locks::with_notice(json!({"trimmed": n}), notice))
 }
 
 fn trim_edge(e: &mut Engine, p: &Value, start: bool) -> Result<Value> {
     let tracks = tracks_required(e, "edit.trim", p)?;
     let at = position_param(e, "edit.trim", p, "at")?.unwrap_or_else(|| crate::zone_read::selection(e.session()).start);
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| if start { ops::trim_start_to(s, *t, at) } else { ops::trim_end_to(s, *t, at) }).sum();
-    Ok(json!({"trimmed": n}))
+    let (n, notice) = crate::locks::sparing(e, "trim", |s| {
+        Ok(tracks.iter().map(|t| if start { ops::trim_start_to(s, *t, at) } else { ops::trim_end_to(s, *t, at) }).sum())
+    })?;
+    Ok(crate::locks::with_notice(json!({"trimmed": n}), notice))
 }
 
 fn trim_to_file(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1007,39 +1004,42 @@ fn fades_create(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let tracks = tracks_required(e, "edit.fades_create", p)?;
     let r = range_param(e, "edit.fades_create", p)?;
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::create_fades(s, *t, r, shape)).sum();
+    if let Some(refused) = crate::locks::crossfade_refusal(e.session(), &tracks, r) {
+        return Err(refused);
+    }
+    let (n, notice) = crate::locks::sparing(e, "fade", |s| Ok(tracks.iter().map(|t| ops::create_fades(s, *t, r, shape)).sum()))?;
     if n == 0 {
         return Err(bad("edit.fades_create", "the selection must cover a clip start, end or the boundary between two clips"));
     }
-    Ok(json!({"fades": n}))
+    Ok(crate::locks::with_notice(json!({"fades": n}), notice))
 }
 
 fn fades_delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.fades_delete", p)?;
     let r = range_param(e, "edit.fades_delete", p)?;
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::delete_fades(s, *t, r)).sum();
-    Ok(json!({"deleted": n}))
+    let (n, notice) = crate::locks::sparing(e, "fade", |s| Ok(tracks.iter().map(|t| ops::delete_fades(s, *t, r)).sum()))?;
+    Ok(crate::locks::with_notice(json!({"deleted": n}), notice))
 }
 
 fn fade_to(e: &mut Engine, p: &Value, to_start: bool) -> Result<Value> {
     let tracks = tracks_required(e, "edit.fade_to", p)?;
     let at = crate::zone_read::selection(e.session()).start;
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        let range = s.track(*t).and_then(|tr| {
-            tr.clips()
-                .iter()
-                .find(|c| c.range().contains(at))
-                .map(|c| if to_start { transit_time::Range::new(c.start, at) } else { transit_time::Range::new(at, c.end()) })
-        });
-        if let Some(r) = range {
-            n += ops::create_fades(s, *t, r, FadeShape::EqualPower);
+    let (n, notice) = crate::locks::sparing(e, "fade", |s| {
+        let mut n = 0;
+        for t in &tracks {
+            let range = s.track(*t).and_then(|tr| {
+                tr.clips()
+                    .iter()
+                    .find(|c| c.range().contains(at))
+                    .map(|c| if to_start { transit_time::Range::new(c.start, at) } else { transit_time::Range::new(at, c.end()) })
+            });
+            if let Some(r) = range {
+                n += ops::create_fades(s, *t, r, FadeShape::EqualPower);
+            }
         }
-    }
-    Ok(json!({"fades": n}))
+        Ok(n)
+    })?;
+    Ok(crate::locks::with_notice(json!({"fades": n}), notice))
 }
 
 fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
