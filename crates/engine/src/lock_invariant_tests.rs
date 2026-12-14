@@ -153,7 +153,7 @@ fn deleting_a_track_or_playlist_that_holds_an_edit_locked_clip_is_refused() {
 
 /// The playlist ruling: a copy of a locked clip keeps both locks, and the copied clips keep the
 /// settings stored outside the clip (clip effects, elastic settings) under their new ids, through
-/// Duplicate Playlist and Copy to New Playlist.
+/// Duplicate Playlist and Copy to New Playlist. Copy to New Playlist says the copy now plays.
 #[test]
 fn playlist_copies_keep_both_locks_and_the_clip_settings() {
     for (id, p) in
@@ -166,7 +166,7 @@ fn playlist_copies_keep_both_locks_and_the_clip_settings() {
         e.session_mut().edit.values.insert("clip_fx.1.gain".into(), -3.0);
         e.session_mut().edit.values.insert("elastic.1.ratio".into(), 2.0);
         e.session_mut().edit.set_flag("clip_fx.bypass.1", true);
-        e.execute(id, &p).unwrap();
+        let v = e.execute(id, &p).unwrap();
         let s = e.session();
         let copy = s.track(t).unwrap().clips()[0].clone();
         assert_ne!(copy.id, ClipId(1), "{id}: the copy plays");
@@ -175,6 +175,9 @@ fn playlist_copies_keep_both_locks_and_the_clip_settings() {
         assert_eq!(s.edit.values.get(&format!("clip_fx.{c}.gain")), Some(&-3.0), "{id}: clip effects copied");
         assert_eq!(s.edit.values.get(&format!("elastic.{c}.ratio")), Some(&2.0), "{id}: elastic settings copied");
         assert!(s.edit.flag(&format!("clip_fx.bypass.{c}")), "{id}: the bypass copied");
+        if id == "edit.copy_to_new_playlist" {
+            assert_eq!(v["notice"], "Copied selection to Gtr.02. Gtr.02 is now playing.");
+        }
     }
 }
 

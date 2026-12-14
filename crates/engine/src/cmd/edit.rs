@@ -849,6 +849,7 @@ fn copy_to_new_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.copy_to_new_playlist", p)?;
     let r = range_param(e, "edit.copy_to_new_playlist", p)?;
     let s = e.session_mut();
+    let mut names = Vec::new();
     for t in &tracks {
         let clips = ops::copy_range(s, *t, r);
         let mut fresh = Vec::new();
@@ -861,11 +862,17 @@ fn copy_to_new_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         if let Some(tr) = s.track_mut(*t) {
             let name = format!("{}.{:02}", tr.name, tr.playlists.len() + 1);
-            tr.playlists.push(transit_model::Playlist { name, clips: fresh });
+            tr.playlists.push(transit_model::Playlist { name: name.clone(), clips: fresh });
             tr.active_playlist = tr.playlists.len() - 1;
+            names.push(name);
         }
     }
-    Ok(json!({"tracks": tracks.len()}))
+    // The copy now plays: say so (the playlist ruling, #819).
+    let notice = match names.as_slice() {
+        [one] => format!("Copied selection to {one}. {one} is now playing."),
+        _ => format!("Copied selection to {} new playlists, which are now playing.", names.len()),
+    };
+    Ok(json!({"tracks": tracks.len(), "notice": notice}))
 }
 
 fn strip_silence(e: &mut Engine, p: &Value) -> Result<Value> {
