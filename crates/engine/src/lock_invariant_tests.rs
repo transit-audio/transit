@@ -151,6 +151,23 @@ fn deleting_a_track_or_playlist_that_holds_an_edit_locked_clip_is_refused() {
     refuses(&mut e, "track.playlist_delete_unused", json!({"tracks": [t.0]}), "Gtr has an edit-locked clip: unlock it to delete the playlist");
 }
 
+/// Flatten Performance stores a MIDI clip's performance under its id (`Session::midi_originals`),
+/// a setting the clip owns outside itself: on an edit-locked clip it is refused and nothing is
+/// stored.
+#[test]
+#[ignore = "#819: fails until the invariant compares the settings a clip owns outside the edit values"]
+fn flatten_performance_of_an_edit_locked_clip_is_refused() {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
+    let note = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 };
+    let mut m = Clip::midi(ClipId(1), "M", 0, 48_000, transit_midi::Sequence { notes: vec![note].into(), ctrls: vec![] });
+    m.edit_locked = true;
+    s.track_mut(t).unwrap().playlists[0].clips.push(m);
+    let mut e = Engine::new(s);
+    refuses(&mut e, "event.flatten_performance", json!({"clips": [1]}), "Keys has an edit-locked clip: unlock it to change it");
+    assert!(e.session().midi_originals.is_empty(), "no performance stored");
+}
+
 /// The playlist ruling: a copy of a locked clip keeps both locks, and the copied clips keep the
 /// settings stored outside the clip (clip effects, elastic settings) under their new ids, through
 /// Duplicate Playlist and Copy to New Playlist. Copy to New Playlist says the copy now plays.
@@ -178,6 +195,28 @@ fn playlist_copies_keep_both_locks_and_the_clip_settings() {
         if id == "edit.copy_to_new_playlist" {
             assert_eq!(v["notice"], "Copied selection to Gtr.02. Gtr.02 is now playing.");
         }
+    }
+}
+
+/// A playlist copy carries every setting the clip owns outside itself, the conform reference and
+/// the stored performance included, so the copy restores and conforms as the original does.
+#[test]
+#[ignore = "#819: fails until the copies carry every setting a clip owns outside itself"]
+fn playlist_copies_keep_the_conform_reference_and_the_stored_performance() {
+    for (id, p) in
+        [("track.playlist_duplicate", json!({"tracks": [1]})), ("edit.copy_to_new_playlist", json!({"tracks": [1], "start": 0, "end": 2_000}))]
+    {
+        let (mut e, t) = ticks_audio(vec![Clip::audio(ClipId(1), "A", SourceId(1), 0, 0, 1_000)]);
+        e.session_mut().edit.values.insert("clip.bpm.1".into(), 90.0);
+        e.session_mut().edit.values.insert("clip.len0.1".into(), 1_000.0);
+        e.session_mut().midi_originals.insert(1, transit_midi::Sequence::default());
+        e.execute(id, &p).unwrap();
+        let s = e.session();
+        let c = s.track(t).unwrap().clips()[0].id.0;
+        assert_ne!(c, 1, "{id}: the copy plays");
+        assert_eq!(s.edit.values.get(&format!("clip.bpm.{c}")), Some(&90.0), "{id}: the conform reference copied");
+        assert_eq!(s.edit.values.get(&format!("clip.len0.{c}")), Some(&1_000.0), "{id}: the conform length copied");
+        assert!(s.midi_originals.contains_key(&c), "{id}: the stored performance copied");
     }
 }
 
@@ -296,6 +335,29 @@ mod backstop {
         let x = pl(&mut after, 1).clips.iter_mut().find(|c| c.id == ClipId(9)).unwrap();
         (x.start, x.length, x.gain_db) = (700, 800, -6.0);
         assert!(!violates(&before, &after));
+    }
+
+    /// Every setting stored outside the clip under its id is the clip's (the class, not the case):
+    /// the conform and pitch references in the edit values and the stored performance of Flatten
+    /// Performance (`Session::midi_originals`).
+    #[test]
+    #[ignore = "#819: fails until the invariant compares every setting a clip owns outside itself"]
+    fn every_setting_stored_under_its_id_is_compared() {
+        let before = doc();
+        for key in ["clip.bpm.3", "clip.len0.3", "clip.pitch.3"] {
+            let mut after = before.clone();
+            after.edit.values.insert(key.into(), 1.5);
+            assert!(violates(&before, &after), "{key}: a conform or pitch reference stored outside the clip");
+        }
+        let mut after = before.clone();
+        after.edit.values.insert("clip.bpm.31".into(), 1.5);
+        assert!(!violates(&before, &after), "another clip's reference");
+        let mut after = before.clone();
+        after.midi_originals.insert(3, transit_midi::Sequence::default());
+        assert!(violates(&before, &after), "a stored performance (Flatten Performance)");
+        let mut after = before.clone();
+        after.midi_originals.insert(31, transit_midi::Sequence::default());
+        assert!(!violates(&before, &after), "another clip's stored performance");
     }
 
     #[test]
