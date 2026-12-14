@@ -351,6 +351,31 @@ mod tests {
         assert!(!on(&s, b), "a VCA's VCA is not followed");
     }
 
+    /// The walk's documented bound, for solo and mute alike: a folder 64 folders above a track is
+    /// reached, one 65 above is not.
+    #[test]
+    fn a_soloed_or_muted_folder_64_folders_up_is_reached_and_65_is_not() {
+        let mut s = Session::default();
+        let mut folders = Vec::new();
+        for i in 0..65 {
+            let f = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some(&format!("G{i}")));
+            if let Some(&above) = folders.last() {
+                s.track_mut(f).unwrap().folder = Some(above);
+            }
+            folders.push(f);
+        }
+        let leaf = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some("Deep"));
+        s.track_mut(leaf).unwrap().folder = folders.last().copied();
+        let at = |s: &Session| (s.inside_soloed_folder(s.track(leaf).unwrap()), s.inside_muted_folder(s.track(leaf).unwrap()));
+        // folders[64] is the first folder above the leaf, folders[1] the 64th, folders[0] the 65th.
+        for (i, want) in [(1, true), (0, false)] {
+            let mut x = s.clone();
+            x.track_mut(folders[i]).unwrap().mixer.solo = true;
+            x.track_mut(folders[i]).unwrap().mixer.mute = true;
+            assert_eq!(at(&x), (want, want), "the folder {} levels up", 65 - i);
+        }
+    }
+
     #[test]
     fn a_folder_loop_ends_the_soloed_folder_walk() {
         let mut s = Session::default();
