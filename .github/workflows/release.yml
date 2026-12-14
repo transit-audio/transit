@@ -53,7 +53,6 @@ jobs:
       matrix:
         include:
           - { name: windows-x86_64, os: windows-latest }
-          - { name: macos-arm64, os: macos-15 }
           - { name: linux-x86_64, os: ubuntu-22.04, features: "--features transit/native-jack,audio-bench/native-jack" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,7 +305,7 @@ jobs:
   # the build matrix does not, and a failed icon skips the DMG and with it the publish job.
   app-icon:
     name: macos-app-icon
-    if: ${{ !inputs.discord_test }}
+    if: ${{ false }}
     runs-on: macos-26
     timeout-minutes: 15
     permissions:
@@ -332,7 +331,7 @@ jobs:
   macos-dmg:
     name: macos-arm64-dmg
     needs: app-icon
-    if: ${{ !inputs.discord_test }}
+    if: ${{ false }}
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
