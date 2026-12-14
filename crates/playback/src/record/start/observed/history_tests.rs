@@ -51,7 +51,7 @@ fn a_clean_stream_is_admitted_with_increasing_search_keys() {
     assert_eq!(h.first_at_or_after(1_010_000_000 + 55_000_000), Some(6));
     assert_eq!(h.containing(480 * 7 + 479), Some(7));
     assert_eq!(h.containing(480 * 20), None);
-    assert_eq!(h.found(), (0, None));
+    assert_eq!(h.admission_found(), (0, None));
 }
 
 #[test]
@@ -118,8 +118,8 @@ fn estimated_stamps_may_step_back_two_ms_and_a_frame_only_backstep_beyond_keeps_
     o.stamp.backend_frame_ns = obs(4).stamp.backend_frame_ns - 12_000_000 - 2_000_001;
     assert_eq!(h.push(o), Admission::Failed, "still judged against block 4");
     assert_eq!(h.push(obs(7)), Admission::Admitted);
-    assert_eq!(h.found().0, 1);
-    let interval = h.found().1.unwrap();
+    assert_eq!(h.admission_found().0, 1);
+    let interval = h.admission_found().1.unwrap();
     assert_eq!((interval.start_frame, interval.end_frame, interval.found_by), (2_400, 3_360, Found::Admission));
 }
 
@@ -153,7 +153,7 @@ fn a_backend_callback_backstep_is_rejected_and_the_next_block_is_readmitted_agai
     assert_eq!(h.push(restart(11)), Admission::Admitted);
     assert_eq!(h.push(restart(12)), Admission::Admitted);
     assert_eq!(h.scope_start(), 0, "a clock correction alone opens no new scope");
-    let interval = h.found().1.unwrap();
+    let interval = h.admission_found().1.unwrap();
     assert_eq!((interval.start_frame, interval.end_frame), (4_800, 5_280), "the rejected block alone");
 }
 
@@ -175,8 +175,8 @@ fn host_times_must_strictly_increase_and_ordinals_never_go_back() {
     o.first_frame = u64::MAX - 100;
     assert_eq!(h.push(o), Admission::Failed, "a frame end that overflows");
     assert_eq!(h.push(obs(5)), Admission::Admitted, "the failed entries' keys keep the ordinals contiguous");
-    let interval = h.found().1.unwrap();
-    assert_eq!((h.found().0, interval.start_frame, interval.end_frame), (1, 480, 2_400), "four failures, one interval");
+    let interval = h.admission_found().1.unwrap();
+    assert_eq!((h.admission_found().0, interval.start_frame, interval.end_frame), (1, 480, 2_400), "four failures, one interval");
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn a_declared_reset_restarts_the_backend_reference_and_closes_a_failure_run() {
     let mut declared = obs(6);
     declared.stamp = Stamp::DISCONTINUITY;
     assert_eq!(h.push(declared), Admission::Declared);
-    let interval = h.found().1.unwrap();
+    let interval = h.admission_found().1.unwrap();
     assert_eq!((interval.start_frame, interval.end_frame), (2_400, 2_880), "closed at the declared break");
     let mut o = obs(7);
     o.stamp.backend_callback_ns = 1_000;

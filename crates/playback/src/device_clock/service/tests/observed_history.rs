@@ -19,7 +19,7 @@ fn b4_age_out_coalesces_blocks_600_to_706_into_one_admission_interval_readmitted
         let expected = if (600..=706).contains(&k) { Admission::Failed } else { Admission::Admitted };
         assert_eq!(admission, expected, "block {k}");
     }
-    let (count, interval) = history.found();
+    let (count, interval) = history.admission_found();
     let interval = interval.unwrap();
     assert_eq!(count, 1, "one coalesced interval");
     assert_eq!((interval.start_frame, interval.end_frame, interval.found_by), (600 * 32, 707 * 32, Found::Admission));
@@ -37,7 +37,7 @@ fn alsa_backend_time_restart_rejects_the_backstep_block_and_readmits_the_followi
         assert_eq!(admission, expected, "block {k}");
     }
     assert_eq!(history.scope_start(), 0, "no declared break, no new scope");
-    let interval = history.found().1.unwrap();
+    let interval = history.admission_found().1.unwrap();
     assert_eq!((interval.start_frame, interval.end_frame), (restart * 1_024, (restart + 1) * 1_024));
 }
 
@@ -57,7 +57,7 @@ fn every_focusrite_observation_is_admitted_through_its_healthy_backward_ticks() 
             assert_eq!(history.push(o), Admission::Admitted, "open {open} callback {k}");
         }
         assert!(backward >= 6, "open {open}: the trace's healthy backward ticks ({backward}) are exercised");
-        assert_eq!(history.found(), (0, None));
+        assert_eq!(history.admission_found(), (0, None));
     }
 }
 

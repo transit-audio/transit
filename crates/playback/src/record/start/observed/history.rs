@@ -35,7 +35,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    const EMPTY: Entry = Entry {
+    pub(super) const EMPTY: Entry = Entry {
         first_frame: 0,
         host_ns: 0,
         backend_callback_ns: 0,
@@ -98,7 +98,7 @@ pub(crate) enum Admission {
 
 /// The backend chronology reference of the current history scope.
 #[derive(Clone, Copy, Debug)]
-struct Backend {
+pub(super) struct Backend {
     callback_ns: i64,
     frame_ns: i64,
     quality: Quality,
@@ -107,29 +107,33 @@ struct Backend {
 /// The observation history of one input generation. Allocated once by its owner; `push` never
 /// allocates.
 pub(crate) struct History {
-    key: ClockKey,
-    rate: u32,
-    entries: Box<[Entry]>,
+    pub(super) key: ClockKey,
+    pub(super) rate: u32,
+    pub(super) entries: Box<[Entry]>,
     /// Entries ever stored; entry `seq` lives at `seq % CAPACITY` while `seq >= oldest()`.
-    pushed: u64,
+    pub(super) pushed: u64,
     /// The sequence of the last declared break (0: the generation's start).
-    scope_start: u64,
+    pub(super) scope_start: u64,
     /// The last admitted host callback time (generation-wide: host stamps strictly increase).
-    host: Option<u64>,
+    pub(super) host: Option<u64>,
     /// The exclusive end of the newest entry's frames.
-    next_frame: Option<u64>,
+    pub(super) next_frame: Option<u64>,
     /// The backend chronology reference: restarts at a declared break and on a callback backstep.
-    backend: Option<Backend>,
+    pub(super) backend: Option<Backend>,
     /// The open run of consecutive admission failures: its first frame and host key.
-    failures: Option<(u64, u64)>,
+    pub(super) failures: Option<(u64, u64)>,
     /// The paired capture time of the generation's first admitted observation, in ns.
-    first_capture_ns: Option<i128>,
-    seen_frames: bool,
-    ignored: u64,
+    pub(super) first_capture_ns: Option<i128>,
+    pub(super) seen_frames: bool,
+    pub(super) ignored: u64,
     /// Intervals found so far and the newest one (the store that keeps them comes with the
     /// comparisons; admission reports its coalesced failures here).
-    found: u64,
-    last_found: Option<Interval>,
+    pub(super) found: u64,
+    pub(super) last_found: Option<Interval>,
+    /// The coalesced admission-failure intervals so far and the newest (the admission stage alone).
+    pub(super) admission_found: (u64, Option<Interval>),
+    /// The four-point comparisons' state.
+    pub(super) cmp: super::compare::Comparisons,
 }
 
 impl History {
@@ -150,6 +154,8 @@ impl History {
             ignored: 0,
             found: 0,
             last_found: None,
+            admission_found: (0, None),
+            cmp: super::compare::Comparisons::default(),
         }
     }
 
@@ -187,6 +193,10 @@ impl History {
     pub(crate) fn found(&self) -> (u64, Option<Interval>) {
         (self.found, self.last_found)
     }
+    /// How many admission-failure intervals the admission stage has reported, and the newest.
+    pub(crate) fn admission_found(&self) -> (u64, Option<Interval>) {
+        self.admission_found
+    }
     /// Entry `seq`, unless it was never stored or has been evicted.
     pub(crate) fn entry(&self, seq: u64) -> Option<&Entry> {
         if seq < self.oldest() || seq >= self.pushed {
@@ -195,8 +205,17 @@ impl History {
         self.entries.get((seq % CAPACITY as u64) as usize)
     }
 
-    /// Admit one drained observation: constant work (at most two entries stored).
+    /// Admit one drained observation and run the comparisons it completes: bounded work (at most
+    /// two entries stored; see [`History::compare`]).
     pub(crate) fn push(&mut self, o: Observation) -> Admission {
+        let admission = self.admit(o);
+        if admission != Admission::Ignored {
+            self.compare();
+        }
+        admission
+    }
+
+    fn admit(&mut self, o: Observation) -> Admission {
         if o.key != self.key || o.frames == 0 {
             self.ignored = self.ignored.saturating_add(1);
             return Admission::Ignored;
@@ -289,11 +308,13 @@ impl History {
     /// declared break): one coalesced interval.
     fn close_failures(&mut self, frame: u64, host: u64) {
         if let Some((start_frame, start_host)) = self.failures.take() {
-            self.report(Interval { start_frame, end_frame: frame, start_host, end_host: host, found_by: Found::Admission });
+            let interval = Interval { start_frame, end_frame: frame, start_host, end_host: host, found_by: Found::Admission };
+            self.admission_found = (self.admission_found.0 + 1, Some(interval));
+            self.report(interval);
         }
     }
 
-    fn report(&mut self, interval: Interval) {
+    pub(super) fn report(&mut self, interval: Interval) {
         self.found = self.found.saturating_add(1);
         self.last_found = Some(interval);
     }
