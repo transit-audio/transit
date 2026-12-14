@@ -99,14 +99,16 @@ impl Session {
         self.vca_of(t).is_some_and(|v| v.mixer.solo && !v.inactive)
     }
 
-    /// Whether `t` sits inside a routing folder whose mute is on (a group or a rack, at any depth
-    /// up to 64 folders above `t`, active or not). The mix needs no such walk: a folder's mute closes
-    /// the folder's own strip, which silences the members routed through it. The external MIDI path
-    /// has no strip to close, so it asks this (#818): a muted group silences its hardware members
-    /// too. Allocation-free and lock-free (the external MIDI path asks it per block).
+    /// Whether `t` sits inside a routing folder that is muted, by its own stored mute or by the mute
+    /// of the VCA Master it is directly assigned to (a group or a rack, at any depth up to 64
+    /// folders above `t`, active or not). The mix needs no such walk: either mute closes the
+    /// folder's own strip, which silences the members routed through it. The external MIDI path has
+    /// no strip to close, so it asks this (#818): a muted group, or a group on a muted VCA, silences
+    /// its hardware members too, so a VCA that is soloed and muted cannot open hardware through the
+    /// folder it silences. Allocation-free and lock-free (the external MIDI path asks it per block).
     #[must_use]
     pub fn inside_muted_folder(&self, t: &Track) -> bool {
-        self.any_enclosing_folder(t, |folder| folder.mixer.mute)
+        self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.vca_of(folder).is_some_and(|v| v.mixer.mute))
     }
 
     /// The VCA Master `t` is assigned to (`mixer.vca` naming a track of kind VCA), if any. One level:
@@ -315,6 +317,12 @@ mod tests {
         assert_eq!(s.vca_of(s.track(b).unwrap()).map(|v| v.id), Some(v1), "its own VCA, not the VCA's VCA");
         s.track_mut(b).unwrap().mixer.vca = Some(other.0);
         assert!(s.vca_of(s.track(b).unwrap()).is_none(), "an id that names no VCA");
+        // A folder on a muted VCA mutes its hardware members as the folder's own mute does.
+        s.track_mut(b).unwrap().folder = Some(inner);
+        assert!(!muted(&s, b));
+        s.track_mut(inner).unwrap().mixer.vca = Some(v2.0);
+        s.track_mut(v2).unwrap().mixer.mute = true;
+        assert!(muted(&s, b), "the enclosing group's VCA is muted");
     }
 
     /// The VCA ruling under #818: a track on an active soloed VCA, and a track inside a group on one.

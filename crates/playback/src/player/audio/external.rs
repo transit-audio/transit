@@ -227,7 +227,7 @@ impl External {
             }
             let host = block.host_for(track.external_instrument().is_some());
             // ADR 0058 decision 6 as amended 2026-12-13 (#818): a mute beats solo, and the mutes that
-            // reach a hardware track are its own, a muted group around it at any depth (the mix closes
+            // reach a hardware track are its own, a muted group (or a group on a muted VCA) around it at any depth (the mix closes
             // that group's strip; here there is no strip, so the walk asks) and its VCA's. A track inside
             // a soloed group, or on a soloed VCA, plays: their Solo is their members'. The walks allocate nothing.
             let muted = track.mixer.mute || session.inside_muted_folder(track) || session.vca_of(track).is_some_and(|v| v.mixer.mute);
