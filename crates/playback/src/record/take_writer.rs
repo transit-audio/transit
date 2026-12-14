@@ -7,12 +7,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use transit_model::TrackId;
 
+/// Where a take's bytes go: its file, or in tests a double that records every write's offset and
+/// length (the write-boundary seam of ADR 0073 test 8.1).
+pub(super) trait TakeFile: Write + Seek + Send {}
+impl<T: Write + Seek + Send> TakeFile for T {}
+
 /// One take's file. After an error it stops writing; its header keeps covering what was written.
 pub(super) struct TakeWriter {
     pub(super) id: TrackId,
     pub(super) inputs: Vec<usize>,
     pub(super) path: PathBuf,
-    pub(super) file: File,
+    pub(super) file: Box<dyn TakeFile>,
     pub(super) rate: u32,
     pub(super) frames: u64,
     pub(super) error: Option<String>,
@@ -25,6 +30,11 @@ impl TakeWriter {
     pub(super) fn create(id: TrackId, inputs: Vec<usize>, path: PathBuf, rate: u32) -> Result<TakeWriter, String> {
         let file = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| File::create_new(&path));
         let file = file.map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::create_in(id, inputs, path, rate, Box::new(file))
+    }
+
+    /// [`Self::create`] into `file`, already created at `path`.
+    pub(super) fn create_in(id: TrackId, inputs: Vec<usize>, path: PathBuf, rate: u32, file: Box<dyn TakeFile>) -> Result<TakeWriter, String> {
         let live = Arc::new(Mutex::new(vec![Vec::new(); inputs.len()]));
         let mut take = TakeWriter { id, inputs, path, file, rate, frames: 0, error: None, live, zeros: loss::ZeroRun::default() };
         take.write_header();

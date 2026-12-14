@@ -598,7 +598,7 @@ fn a_failed_write_is_trouble_while_still_recording() {
     let dir = transit_test_support::TestDir::new("failed-take");
     let _ = std::fs::remove_dir_all(&dir);
     let mut take = TakeWriter::create(TrackId(1), vec![0], dir.join("Vox_01.wav"), 48_000).unwrap();
-    take.file = File::open(&take.path).unwrap();
+    take.file = Box::new(File::open(&take.path).unwrap());
     let shared = Arc::new(Shared::new(CaptureRing::new(1 << 12)));
     shared.start_capture();
     let mut r = recorder(&shared);
@@ -847,7 +847,7 @@ fn a_write_failure_and_lost_input_are_both_reported() {
     let dir = transit_test_support::TestDir::new("lost-and-failed");
     let _ = std::fs::remove_dir_all(&dir);
     let mut take = TakeWriter::create(TrackId(1), vec![0], dir.join("Vox_01.wav"), 48_000).unwrap();
-    take.file = File::open(&take.path).unwrap();
+    take.file = Box::new(File::open(&take.path).unwrap());
     let shared = Arc::new(Shared::new(CaptureRing::new(8)));
     shared.start_capture();
     {
@@ -999,6 +999,7 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
 mod press_mapping;
 mod press_writer;
 mod start_fallback;
+mod take_origin_writer;
 
 /// ADR 0062 section 6: a Failed stage finishes the writer's start as Cancelled does, without
 /// waiting for an input mapping, and stops the capture; CountingIn and Waiting wait as Pending.
