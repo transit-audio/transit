@@ -87,7 +87,8 @@ fn recovered_with_start(tag: &str, plan: Plan, file: File, start: i64) -> (Vec<(
         transit_model::ClipContent::Midi { .. } => None,
     });
     let clips: Vec<_> = clips.collect();
-    let said = r.messages_since(0).iter().any(|m| m == crate::take_placement::PRESS_DROPPED_NOTE);
+    let dropped = crate::take_placement::press_dropped_note(&["Vox".to_string()], None, false);
+    let said = r.messages_since(0).iter().any(|m| *m == dropped);
     let _ = std::fs::remove_dir_all(&dir);
     (clips, said)
 }
@@ -128,6 +129,80 @@ fn every_crash_point_of_the_press_lead_recovers_consistently() {
         let (clips, said) = recovered(&format!("p{k}"), plan, file);
         assert!(consistent(file, &clips, said), "crash with {plan:?} on disk and the file {file:?}: recovered {clips:?}, said {said}");
     }
+}
+
+/// A mixed pass recovered with its audio lead dropped (P2, the file from the latch) and its MIDI
+/// press kept in the journal (header press, a note pressed before the latch): the recovery says
+/// once which audio was not kept, on which track, and that the MIDI from the press was kept (N7
+/// judgment section 3: one report per pass, each reason once); the note is placed from the press.
+#[test]
+fn a_mixed_pass_whose_audio_lead_was_dropped_says_which_audio_and_that_its_midi_was_kept() {
+    let dir = transit_test_support::TestDir::new("press-crash-mixed-dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let vox = TrackId(e.execute("track.new", &json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let keys = TrackId(e.execute("track.new", &json!({"name": "Keys", "kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let path = takes.join("Vox_01.wav");
+    let data: Vec<u8> = (0..AFTER).flat_map(|i| (i as f32 / 8_192.0).to_le_bytes()).collect();
+    std::fs::write(&path, [transit_audio_io::wav_float_header(1, 48_000, AFTER as u64).unwrap(), data].concat()).unwrap();
+    let mut take = Take::new(vox, path, 1);
+    take.placement = Some(ResolvedPlacement::ZERO);
+    take.press_dropped = true;
+    let journal = takes.join(format!("Keys.{}", crate::midi_journal::EXTENSION));
+    let press = crate::take_placement::PassPress::new(vec![LeadPiece { at: LATCH - LEAD as i64, len: LEAD as i64 }]);
+    let p = Recording {
+        takes: vec![take],
+        rate: 48_000,
+        count_in: Some(0),
+        press: Some(press),
+        midi_journal: Some(journal.clone()),
+        midi_expected: true,
+        ..Recording::new(LATCH)
+    };
+    let latch = crate::midi_journal::Latch { output_frame: 100_000, position: LATCH, device_rate: 48_000, session_rate: 48_000 };
+    let rec =
+        |frame, msg, press| crate::midi_journal::Record { frame, track: keys, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press };
+    use crate::midi_take::Msg;
+    let records = [rec(99_800, Msg::NoteOn { pitch: 60, velocity: 90 }, true), rec(100_300, Msg::NoteOff { pitch: 60, velocity: 0 }, false)];
+    let mut w = crate::midi_journal::Writer::new(journal);
+    w.append(&crate::midi_journal::Header::new(latch, &p, None, vec![keys]), &records, records.len()).unwrap();
+    w.flush().unwrap();
+    drop(w);
+    let a = Autosaver::new(root.clone());
+    a.write(e.session_arc(), None, Some(p));
+    drop(a);
+    let mut left = leftovers(&root);
+    let mut r = Engine::default();
+    let result = recover(&mut r, &left.remove(0)).unwrap();
+    assert!(result.refused.is_none(), "{result:?}");
+    let midi: Vec<(i64, usize)> = r
+        .session()
+        .track(keys)
+        .unwrap()
+        .clips()
+        .iter()
+        .filter_map(|c| match &c.content {
+            transit_model::ClipContent::Midi { sequence } => Some((c.start, sequence.notes.len())),
+            transit_model::ClipContent::Audio { .. } => None,
+        })
+        .collect();
+    assert_eq!(midi, vec![(LATCH - LEAD as i64, 1)], "one MIDI clip from the press with its note");
+    let said = r.messages_since(0).to_vec();
+    let want = crate::take_placement::press_dropped_note(&["Vox".to_string()], None, true);
+    assert_eq!(
+        want, "The audio on Vox starts at the punch: the audio from the Record press was not kept. The MIDI from the Record press was kept.",
+        "the exact text"
+    );
+    assert_eq!(said.iter().filter(|m| **m == want).count(), 1, "said once: {said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        crate::take_placement::press_dropped_note(&["Vox".to_string(), "Gtr".to_string()], Some("the recovery plan could not be written"), false),
+        "The audio on Vox, Gtr starts at the punch: the audio from the Record press was not kept (the recovery plan could not be written).",
+        "audio only, two tracks, with the reason"
+    );
 }
 
 /// Negative control: the earlier protocol dropped the lead and wrote from the latch at once, and

@@ -616,9 +616,19 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
     }
     // A punch whose press lead was dropped starts at its latch and is approximate (ADR 0073 rule
-    // 3.13): said.
+    // 3.13): said once for the pass, naming the audio tracks, and that the MIDI press was kept when
+    // the pass's journal carries it (N7 judgment section 3).
     if placed.refused.is_none() && plan.takes.iter().any(|t| t.press_dropped) {
-        e.warn(crate::take_placement::PRESS_DROPPED_NOTE.to_string());
+        let mut tracks: Vec<String> = Vec::new();
+        for t in plan.takes.iter().filter(|t| t.press_dropped) {
+            if let Some(name) = e.session().track(t.track).map(|t| t.name.clone())
+                && !tracks.contains(&name)
+            {
+                tracks.push(name);
+            }
+        }
+        let midi_kept = pass.as_ref().is_some_and(|p| p.plan.press.is_some());
+        e.warn(crate::take_placement::press_dropped_note(&tracks, None, midi_kept));
     }
     let midi = Ok(match (pass, placed.midi) {
         (None, _) => no_midi(),

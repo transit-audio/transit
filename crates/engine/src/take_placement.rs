@@ -107,9 +107,16 @@ pub struct Shift {
     pub missing: bool,
 }
 
-/// What a recovered take says when its punch's press lead was dropped (rule 3.13): it starts at
-/// its punch, and its timing is approximate.
-pub const PRESS_DROPPED_NOTE: &str = "This take's punch starts where recording began: what was played from the Record press was not kept.";
+/// What a pass says, once, when its audio press lead was dropped (rule 3.13; N7 judgment section
+/// 3: one combined report per pass, each reason once): the audio on `tracks` starts at its punch,
+/// `why` when it is known (completion knows it, recovery does not), and, when the pass's MIDI kept
+/// its press, that it did. Never the whole pass: a mixed pass's MIDI press survives the audio's.
+pub fn press_dropped_note(tracks: &[String], why: Option<&str>, midi_kept: bool) -> String {
+    let on = if tracks.is_empty() { String::new() } else { format!(" on {}", tracks.join(", ")) };
+    let why = why.map_or_else(String::new, |w| format!(" ({w})"));
+    let midi = if midi_kept { " The MIDI from the Record press was kept." } else { "" };
+    format!("The audio{on} starts at the punch: the audio from the Record press was not kept{why}.{midi}")
+}
 
 /// What a pass says when its press's replay ring lost MIDI (rule 3.13; amendment 2026-12-13, part
 /// 7.7): a possible loss, independent of the timing's quality.
