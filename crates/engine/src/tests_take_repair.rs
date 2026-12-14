@@ -98,9 +98,14 @@ fn a_header_of_another_layout_is_refused() {
         h.extend_from_slice(&plain[at..]);
         h
     };
-    for (name, header) in
-        [("Unknown.wav", with(b"abcd", 80, &[0; 80])), ("Long.wav", with(b"tlpl", 82, &[0; 82])), ("Short.wav", with(b"tlpl", 78, &[0; 78]))]
-    {
+    // "Misdeclared.wav": an 80-byte body whose size field says 82, with `data` where the recorder
+    // puts it, so only the chunk-size check refuses it (the fixed-position check finds `data`).
+    for (name, header) in [
+        ("Unknown.wav", with(b"abcd", 80, &[0; 80])),
+        ("Long.wav", with(b"tlpl", 82, &[0; 82])),
+        ("Short.wav", with(b"tlpl", 78, &[0; 78])),
+        ("Misdeclared.wav", with(b"tlpl", 82, &[0; 80])),
+    ] {
         let (path, _) = crashed(&dir, name, &header, 1, 100, 0);
         let before = std::fs::read(&path).unwrap();
         assert!(repair_take(&path, &folders, 1, 48_000).is_err(), "{name}");
