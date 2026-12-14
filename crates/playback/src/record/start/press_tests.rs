@@ -40,3 +40,58 @@ fn reading_a_pending_press_allocates_nothing() {
     assert!(heap.is_zero(), "{heap:?}");
     assert!(seen.is_some());
 }
+
+/// Review N4: `pending_press` never pairs one ticket's state with another ticket's press. Main
+/// prepares pressed tickets back to back (each its own press time) while another thread reads the
+/// pending press; every (ticket, press) it sees is one Main prepared. On x86 the loads stay in
+/// order, so the mutation that removes the fence between the press load and the state recheck
+/// (`--cfg transit_history_mutation="press_fence"`) can only fail this test on a weakly ordered
+/// CPU (arm64); the count of reads that saw a press is printed as evidence the race ran.
+#[test]
+fn a_pending_press_is_never_paired_with_another_tickets_press() {
+    const MOST: u64 = 2_000_000;
+    let press_of = |i: u64| 1_000 + i * 7;
+    const READS: usize = 1_000;
+    const TICKETS: u64 = 500_000;
+    let (mut control, publisher) = pair(EngineEpoch(1));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (done, reads, started) = (std::sync::Arc::clone(&done), std::sync::Arc::clone(&reads), std::sync::Arc::clone(&started));
+        std::thread::spawn(move || {
+            // Ticket `i` (from 0) has sequence `(i + 1) * (FLAGS + 1)` and press `press_of(i)`.
+            let (mut seen, mut wrong) = (0usize, Vec::new());
+            started.store(true, Ordering::Release);
+            while !done.load(Ordering::Acquire) {
+                if let Some((ticket, ns)) = publisher.pending_press() {
+                    seen += 1;
+                    let expected = (ticket.sequence / (FLAGS + 1)).checked_sub(1).map(press_of);
+                    if expected != Some(ns) && wrong.len() < 5 {
+                        wrong.push((ticket, ns));
+                    }
+                    reads.store(seen, Ordering::Release);
+                }
+                std::hint::spin_loop();
+            }
+            (seen, wrong)
+        })
+    };
+    // The reader runs before Main prepares anything: a handshake, not a wait on the clock.
+    while !started.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
+    let mut tickets = 0;
+    for i in 0..MOST {
+        if i >= TICKETS && reads.load(Ordering::Acquire) >= READS {
+            break;
+        }
+        tickets = i + 1;
+        let r = control.prepare_pressed(Press { host_ns: press_of(i), fallback: None }).unwrap();
+        assert_eq!(r.ticket().sequence, (i + 1) * (FLAGS + 1), "the sequence stride the reader checks by");
+    }
+    done.store(true, Ordering::Release);
+    let (seen, wrong) = reader.join().unwrap();
+    println!("pending press stress: {seen} reads saw a pending press over {tickets} tickets");
+    assert!(wrong.is_empty(), "a ticket paired with another ticket's press: {wrong:?}");
+}

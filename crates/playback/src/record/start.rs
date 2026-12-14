@@ -265,6 +265,12 @@ impl Control {
         let next = self.next.checked_add(FLAGS + 1)?;
         self.next = next;
         let fallback = press.and_then(|p| p.fallback);
+        // A seqlock writer (review N4, found by its stress test): the ticket in place stops being
+        // pending before any field is rewritten, so a reader that read its state and then the new
+        // ticket's press fails its recheck instead of pairing them. The new sequence in the
+        // cancelled stage is no ticket anyone holds yet.
+        self.shared.state.store(next | CANCELLED, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
         self.shared.press_ns.store(press.map_or(NO_FRAME, |p| p.host_ns), Ordering::Relaxed);
         self.shared.press_generation.store(fallback.map_or(0, |f| f.generation), Ordering::Relaxed);
         self.shared.press_frame.store(fallback.map_or(NO_FRAME, |f| f.frame), Ordering::Relaxed);
