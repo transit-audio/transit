@@ -123,6 +123,10 @@ pub fn press_dropped_note(tracks: &[String], why: Option<&str>, midi_kept: bool)
 pub const PRESS_LOST_NOTE: &str =
     "Some MIDI played just after the Record press may be missing: more arrived than could be held until recording began.";
 
+/// What a pass says when part of its press lead was placed by an estimate (amendment 2026-12-13,
+/// part 5; the take-origin reconciliation's words).
+pub const PRESS_ESTIMATED_NOTE: &str = crate::take_origin::ESTIMATED;
+
 /// What a crash-recovered take says when its shift was not written (rule 3.12).
 pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";
 

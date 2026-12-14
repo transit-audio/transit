@@ -182,6 +182,25 @@ fn a_midi_press_that_lost_events_is_persisted_and_said_once_without_an_estimate(
     assert_eq!((says(&kept, loss), says(&kept, estimate)), (0, 0), "nothing of a loss: {}", kept.report);
 }
 
+/// Piece 6(a): a press event earlier than the mapped press lead (the replay ring held it, the
+/// output map reaches only from the press's frame) is placed linearly before the mapped lead and
+/// the engine says the estimate: the pass's report says it once, beside nothing else of the press.
+#[test]
+fn a_midi_press_placed_partly_by_an_estimate_says_so_once_in_the_passs_report() {
+    let q = quick_stop("press-midi-estimated", |r| {
+        let reader = r.t.app.player.as_ref().unwrap().midi_recording_reader().unwrap();
+        let press = reader.press_history().and_then(|h| h.press_output).expect("the validated rig maps the press");
+        let player = r.t.app.player.as_ref().unwrap();
+        use transit_mix::{Message, NoteId};
+        player.inject_midi_capture(keys_event(r, press - 500, Message::NoteOn { key: 62, velocity: 100, id: NoteId::NONE }, true));
+        player.inject_midi_capture(keys_event(r, press - 400, Message::NoteOff { key: 62, velocity: 0, id: NoteId::NONE }, true));
+    });
+    let estimate = "Your recording was kept from the Record press. Its timing was estimated. Check the start and any loop crossings";
+    assert_eq!(q.report.matches(estimate).count(), 1, "the estimate said once in the pass's report: {}", q.report);
+    assert_eq!(q.report.matches("estimated").count(), 1, "once: {}", q.report);
+    assert!(!q.report.contains("not recorded"), "{}", q.report);
+}
+
 /// N7 ruling 4: a MIDI-only punch carries its press in the host clock domain: the interface's
 /// admission (host time now), a mapped controller's arrival, a zero controller stamp falling back
 /// to the admission; no input-clock fallback frame (MIDI needs none); with no audio input open

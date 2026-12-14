@@ -854,6 +854,11 @@ impl StudioApp {
         if said.iter().any(|m| m == transit_engine::take_placement::PRESS_LOST_NOTE) {
             notes.push(transit_engine::take_placement::PRESS_LOST_NOTE.trim_end_matches('.').to_string());
         }
+        // A press lead placed partly by an estimate (the MIDI side's, or an audio take's), once per
+        // pass (N7 judgment section 3).
+        if said.iter().any(|m| m == transit_engine::take_placement::PRESS_ESTIMATED_NOTE) {
+            notes.push(transit_engine::take_placement::PRESS_ESTIMATED_NOTE.trim_end_matches('.').to_string());
+        }
         if files > 2 || u64::try_from(short.len()).unwrap_or(u64::MAX) != files {
             notes.push(format!("{SHORT_LAP_NOTE}: {files} take files keep such a lap (see the log)"));
         } else {
