@@ -383,10 +383,10 @@ One command per backend (close other audio programs first; `trace.csv` is any fi
 ./audio-bench --device "hw:CARD=<card>,DEV=0" --stamp-trace trace-alsa.csv
 # Windows, WASAPI (the default endpoints; add --device "<output>" and --in-device "<input>" only for other ones;
 # leave --in-device off when the input and output are one interface: that is the paired path the app uses)
-.udio-bench.exe --stamp-trace trace.csv
+.\audio-bench.exe --stamp-trace trace.csv
 # Windows, ASIO: list the driver names, then capture on one
-.udio-bench.exe --list-devices --system ASIO
-.udio-bench.exe --backend asio --device "<driver name>" --stamp-trace trace-asio.csv
+.\audio-bench.exe --list-devices --system ASIO
+.\audio-bench.exe --backend asio --device "<driver name>" --stamp-trace trace-asio.csv
 # macOS, Core Audio
 ./audio-bench --stamp-trace trace.csv
 ```
