@@ -82,7 +82,6 @@ fn layer_order_is_allowed_under_both_locks() {
 
 /// 7g: Heal would join a time-locked clip with one that is not, dropping or spreading the lock.
 #[test]
-#[ignore = "#819 7g: fails until the fix"]
 fn a_heal_that_would_drop_or_spread_a_time_lock_is_refused() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));

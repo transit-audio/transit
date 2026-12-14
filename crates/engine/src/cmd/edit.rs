@@ -758,7 +758,10 @@ fn heal(e: &mut Engine, p: &Value) -> Result<Value> {
         r = transit_time::Range::new(r.start - 1, r.start + 1);
     }
     let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::heal(s, *t, r)).sum();
+    let mut n = 0;
+    for t in &tracks {
+        n += ops::heal(s, *t, r).map_err(|name| EngineError::Refused(format!("{name} has a time-locked clip: unlock it to heal it")))?;
+    }
     Ok(json!({"healed": n}))
 }
 

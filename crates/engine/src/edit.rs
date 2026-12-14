@@ -538,8 +538,14 @@ pub fn trim_end_to(s: &mut Session, track: TrackId, at: Samples) -> usize {
 /// later piece's mapping back, compared in canonical form (ADR 0056 decision 5.4): the same source
 /// and stretch, and the later piece reading at every sample the position the earlier piece would
 /// read there. At rate 1 that is today's offset continuity; at any other rate it is the anchor's.
-pub fn heal(s: &mut Session, track: TrackId, range: Range) -> usize {
-    let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) else { return 0 };
+///
+/// Refused (`Err` with the track's name, the playlist left part way for the command to roll back)
+/// when a pair it would join has different time locks: joining would drop the lock from one
+/// piece's material or spread it over the other's (#819 ruling 7g).
+pub fn heal(s: &mut Session, track: TrackId, range: Range) -> Result<usize, String> {
+    let Some(t) = s.track_mut(track) else { return Ok(0) };
+    let name = t.name.clone();
+    let Some(pl) = t.playlist_mut() else { return Ok(0) };
     pl.sort();
     let mut out: Vec<Clip> = Vec::with_capacity(pl.clips.len());
     let mut healed = 0;
@@ -548,6 +554,9 @@ pub fn heal(s: &mut Session, track: TrackId, range: Range) -> usize {
             let contiguous = prev.end() == c.start && c.start >= range.start && c.start <= range.end;
             let same = prev.is_audio() && c.is_audio() && continues(prev, &c);
             if contiguous && same && prev.looping.is_none() && c.looping.is_none() && (prev.gain_db - c.gain_db).abs() < 1e-6 {
+                if prev.time_locked != c.time_locked {
+                    return Err(name);
+                }
                 prev.length += c.length;
                 prev.fade_out = c.fade_out;
                 healed += 1;
@@ -557,7 +566,7 @@ pub fn heal(s: &mut Session, track: TrackId, range: Range) -> usize {
         out.push(c);
     }
     pl.clips = out;
-    healed
+    Ok(healed)
 }
 
 /// Whether `next`, touching `prev`'s end, is what a split of the two merged at the seam gives back
@@ -1149,7 +1158,7 @@ mod tests {
         assert_eq!(separate_at(&mut s, t, 3000), 1);
         assert_eq!(clips(&s, t), vec![(1000, 2000, 1000), (3000, 2000, 3000)]);
         assert_eq!(separate_at(&mut s, t, 1000), 0);
-        assert_eq!(heal(&mut s, t, Range::new(0, 10_000)), 1);
+        assert_eq!(heal(&mut s, t, Range::new(0, 10_000)), Ok(1));
         assert_eq!(clips(&s, t), vec![(1000, 4000, 1000)]);
     }
 
