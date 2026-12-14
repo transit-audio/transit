@@ -139,3 +139,18 @@ fn the_table_follows_a_layout_the_live_instance_changes() {
     rig.frames(2);
     assert_eq!(rig.table, vec![], "none left");
 }
+
+/// Review N1: the plug-in host thread finishes an activation (a new layout) while the instance is
+/// being taken in, between the two reads of its outputs. The table must end with the new layout,
+/// never keep the old list as if it were current. The seam runs the publish at exactly that point.
+#[test]
+fn a_layout_published_while_the_instance_is_taken_in_is_not_lost() {
+    let declared = Arc::new(DeclaredOutputs::default());
+    declared.set(outs(9));
+    let mut rig = rig(&declared, true);
+    let late = Arc::clone(&declared);
+    rig.runtime.handles.between_output_reads = Some(Box::new(move || late.set(outs(3))));
+    rig.frames(6);
+    assert_eq!(rig.runtime.plugin_outputs(rig.track, SLOT), outs(3), "the instance's own answer is its new layout");
+    assert_eq!(rig.table, outs(3), "the table follows the layout published during the capture");
+}

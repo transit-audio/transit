@@ -259,6 +259,10 @@ pub struct Handles {
     /// host thread.
     #[cfg(any(test, feature = "test-hooks"))]
     test_factory: Option<(Factory, Deferred)>,
+    /// Test seam: runs inside [`Self::capture_stored`] between its two reads of the instance's
+    /// outputs (the version and the list), where the plug-in host thread can finish an activation.
+    #[cfg(test)]
+    pub(crate) between_output_reads: Option<Box<dyn FnMut()>>,
     /// Why editors that accepted an open request then failed, for the status line.
     editor_errors: Vec<(TrackId, usize, String)>,
     /// Plug-ins taken into a plan since the UI last asked ([`Self::take_loaded`]).
@@ -305,6 +309,8 @@ impl Handles {
             clock: Arc::new(Instant::now),
             #[cfg(any(test, feature = "test-hooks"))]
             test_factory: None,
+            #[cfg(test)]
+            between_output_reads: None,
             editor_errors: Vec::new(),
             loaded: Vec::new(),
             editor_opened: Vec::new(),
@@ -752,11 +758,19 @@ impl Handles {
         let state = made.plugin.state_reader();
         let key_input = made.plugin.has_key_input();
         // Raised when the binding plays (`refresh`): before then `plugin_outputs` cannot answer.
-        let outputs = made.plugin.outputs();
+        // The version is read BEFORE the list, from the same live list: a layout the plug-in host
+        // thread publishes between the two reads then has a newer version than `seen`, and the next
+        // `follow_outputs` reads it. Read the other way round, the old list would be kept under the
+        // new version for good (review N1).
         let declared = made.plugin.declared_outputs().map(|d| {
             let seen = d.version();
             (d, seen)
         });
+        #[cfg(test)]
+        if let Some(between) = &mut self.between_output_reads {
+            between();
+        }
+        let outputs = declared.as_ref().map_or_else(|| made.plugin.outputs(), |(d, _)| d.get());
         let name = made.plugin.info().name;
         // Frozen state the audio callback answers (the Texture insert, the Texture Synth, #241).
         let needs_callback = matches!(made.plugin.info().id, "texture" | "texture_synth");
