@@ -460,3 +460,14 @@ bullets = [
   "Plug-in transport (#820, internals): when the VST3 or CLAP host cuts a block into several native calls, each call is handed the transport at its own first frame instead of the block's start.",
   "Tests (#821, internals): the import, header-read and slice-detection waits in the tests end on the workers' answers under the shared stall bound instead of wall-clock deadlines.",
 ]
+
+[[entries]]
+id = "landing-293f9eeb"
+kind = "landing"
+date = 2026-12-14T11:13:11Z
+url = "https://github.com/transit-audio/transit/compare/d80c1125ae4d38d3789b0b1f0e80e8121aad9abe...293f9eeb5b15d1a047b10894fc9ac3d50bb68dbf"
+bullets = [
+  "Last MIDI event of a pass (#808): when you record a MIDI pass and stop, the last note or controller of the pass is placed and plays back, also when the take is merged into an existing clip; a take's last controller value stands until the old material's next one; at a fixed right edge, such as a punch-out onto a following clip, the last event plays one tick early so it is heard; when a recorded event falls where no tick can sound it, Stop and recovery say so on the status line.",
+  "MIDI Monitor Log to File (#805): a toggle in the MIDI Monitor writes what the window sees to a new file per run, with a header for troubleshooting (version, system, ports with their sync and delay, audio settings, tempo and loop); it stops when turned off, when the window closes, when transit quits and at a size cap, and counts anything it could not keep up with; logs are kept until you delete them (Show in folder; Clear old logs asks first); the log hides the user's name, the home folder and the computer's names, and the header's Hidden names line lists which kinds were hidden, never the names.",
+  "Group and VCA Solo (#818): soloing a group plays every track in it, nested groups included, and leaves the members' own Solo buttons as they were; soloing a VCA plays the tracks assigned to it; this includes tracks that send MIDI to external hardware. Muting a group or VCA now also stops its members' MIDI clips from sending new notes to external hardware, even with nothing soloed; notes already sounding end normally. A deactivated track left soloed no longer silences other tracks' external MIDI.",
+]
