@@ -448,3 +448,15 @@ bullets = [
   "Multiband Dynamics starts neutral (#816, first step): a freshly inserted Multiband Dynamics leaves the sound exactly as it was until Depth is raised or a preset is chosen; \"Neutral\" is the first factory preset and \"Over the top\" is still there; a hint under BANDS says no dynamics are applied, and it is hidden while the device is bypassed; moving between untouched and processing fades over 3 ms. Still to come: the corrected upward behavior (the first hit after silence can still be harsh while the device is boosting) and the meters.",
   "About window: the sentence saying what the update check sends is always shown, with or without an update notice.",
 ]
+
+[[entries]]
+id = "landing-d4a7a61a"
+kind = "landing"
+date = 2026-12-14T07:31:40Z
+url = "https://github.com/transit-audio/transit/compare/0d72d2825c76c287301024b90e7d6dd49defe855...d4a7a61a65583ce6b7acff5f6580dc84b3aea94f"
+bullets = [
+  "Step input and dialogs (#817): while any dialog is open, a file picker included, step input writes nothing to the clip; a key, pedal, chord or controller held when the dialog opened needs a fresh press after it closes; MIDI step entry keeps working while another window, such as a plug-in editor, has focus.",
+  "Outputs chip (#365): the chip on an instrument's card follows the plug-in's live list of extra outputs, so it also appears when the plug-in finishes loading late or changes its outputs.",
+  "Plug-in transport (#820, internals): when the VST3 or CLAP host cuts a block into several native calls, each call is handed the transport at its own first frame instead of the block's start.",
+  "Tests (#821, internals): the import, header-read and slice-detection waits in the tests end on the workers' answers under the shared stall bound instead of wall-clock deadlines.",
+]
