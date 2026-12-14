@@ -134,11 +134,12 @@ fn a_vca_solo_pressed_while_playing_ramps() {
 }
 
 /// The mix side of the folder-VCA mute ruling (#818): a muted VCA on a group closes the group's
-/// strip, so the members routed through it are silent; audio mute stays routing-based, so a member
-/// routed around the group still plays, and with the VCA also soloed it is the one track heard
-/// (the group's solo through its VCA opens it; nothing mutes its own path).
+/// strip, so the members routed through it are silent; with nothing soloed audio mute stays
+/// routing-based, so a member routed around the group still plays. With the VCA also soloed, its
+/// Mute takes precedence over Solo for every member it controls, whatever their routing (the
+/// maintainer's ruling of 2026-12-14): the bypassing member is silent too.
 #[test]
-fn a_muted_vca_on_a_group_closes_the_groups_strip_and_not_a_bypassing_member() {
+fn a_muted_vca_on_a_group_closes_the_groups_strip_and_not_a_bypassing_member_unless_solo_is_in_force() {
     let (mut s, [_, g, _, a, b, c, d, x]) = split();
     s.track_mut(b).unwrap().mixer.output = Route::Main;
     let w = vca(&mut s, "W", &[g]);
@@ -149,7 +150,7 @@ fn a_muted_vca_on_a_group_closes_the_groups_strip_and_not_a_bypassing_member() {
             solo(s, &[w]);
             mute(s, &[w]);
         })),
-        &bounce(&with(&s, |s| mute(s, &[a, c, d, x]))),
+        &bounce(&with(&s, |s| mute(s, &[a, b, c, d, x]))),
     );
 }
 
