@@ -1148,3 +1148,44 @@ fn midi_learn_takes_a_control_that_a_dialog_let_go_of() {
     t.app.step_message_at(StepBinding::Cc(20), 127, 10);
     assert_eq!(t.app.ui.keys.step_bindings.back, Some(StepBinding::Cc(20)), "the control still held from before the dialog is learned");
 }
+
+/// #817 (review): a controller first pressed while a dialog is up is let go like one held when it
+/// came up: if it keeps streaming values of 64 or more after the dialog closes, that is not a
+/// fresh press; an up and a press are.
+#[test]
+fn a_control_first_pressed_behind_a_dialog_needs_an_up_before_it_acts() {
+    use transit_engine::step_input::{StepBinding, StepControl};
+    use transit_playback::PlayedMidi as P;
+    for os_dialog in [false, true] {
+        let mut t = T::open();
+        t.step_on();
+        t.app.ui.keys.step_hold.enabled = true;
+        t.app.keys.active = true;
+        t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+        let cursor = t.app.keys.step.cursor;
+        t.app.keys.step_pin = Some(100);
+        if os_dialog {
+            t.app.services.pick_open = Some(Box::new(|_, _| None));
+            assert!(t.app.os_pick_open("session.open", None).is_none());
+            t.app.keys.step_test_played = vec![(P::Control { cc: 20, value: 127 }, 50)];
+            t.frames(2);
+        } else {
+            t.app.about.open = true;
+            t.frames(3);
+            t.app.step_message_at(StepBinding::Cc(20), 127, 100);
+            t.app.about.open = false;
+            t.frames(3);
+        }
+        // The controller keeps streaming high values after the dialog.
+        t.app.keys.step_pin = Some(1000);
+        t.app.step_message_at(StepBinding::Cc(20), 126, 1000);
+        t.app.keys.step_pin = Some(1800);
+        t.frames(2);
+        assert_eq!(t.app.keys.step.cursor, cursor, "os dialog {os_dialog}: a streamed value after the dialog is not a fresh press");
+        t.app.step_message_at(StepBinding::Cc(20), 0, 1900);
+        t.app.step_message_at(StepBinding::Cc(20), 127, 2000);
+        t.app.keys.step_pin = Some(2800);
+        t.frames(2);
+        assert_ne!(t.app.keys.step.cursor, cursor, "os dialog {os_dialog}: an up and a press act");
+    }
+}

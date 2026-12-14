@@ -194,10 +194,16 @@ impl StudioApp {
                 if let Some(v) = self.keys.live.get_mut(usize::from(n.pitch)) {
                     *v = if n.on { n.velocity.min(127) } else { 0 };
                 }
-                self.step_wait_up(StepBinding::Note(n.pitch), n.on && n.velocity > 0);
+                let (binding, down) = (StepBinding::Note(n.pitch), n.on && n.velocity > 0);
+                if !self.step_wait_up(binding, down) && down {
+                    self.step_wait_for_up(binding);
+                }
             }
             PlayedMidi::Control { cc, value } => {
-                self.step_wait_up(StepBinding::Cc(cc), value >= 64);
+                let (binding, down) = (StepBinding::Cc(cc), value >= 64);
+                if !self.step_wait_up(binding, down) && down {
+                    self.step_wait_for_up(binding);
+                }
             }
             PlayedMidi::Reset => self.live_clear(),
         }
@@ -262,6 +268,15 @@ impl StudioApp {
         self.step_message_at(StepBinding::Note(n.pitch), if n.on { n.velocity } else { 0 }, now_ms);
     }
 
+    /// A bound control pressed while a dialog holds the app is not a fresh press after it: it
+    /// waits for its up like one that was down when the dialog came up.
+    fn step_wait_for_up(&mut self, binding: StepBinding) {
+        let b = self.ui.keys.step_bindings;
+        if [b.tie_rest, b.rest, b.back, b.tie].contains(&Some(binding)) && !self.keys.step.wait_up.contains(&binding) {
+            self.keys.step.wait_up.push(binding);
+        }
+    }
+
     /// Whether `binding` is waiting for an up after a let-go; an up clears the wait. Called for
     /// every message, behind a dialog too: an up that lands there must not leave the control
     /// swallowing its next press.
@@ -281,6 +296,9 @@ impl StudioApp {
         let waiting = self.step_wait_up(binding, down);
         if !self.step_active() || self.keys.step.dialog {
             self.keys.step.input.cancel();
+            if self.keys.step.dialog && down {
+                self.step_wait_for_up(binding);
+            }
             return;
         }
         if waiting {
