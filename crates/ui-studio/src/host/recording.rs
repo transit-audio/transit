@@ -319,7 +319,14 @@ impl StudioApp {
             match &self.player {
                 Some(player) => {
                     let latch = if audio { self.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader) } else { None };
-                    player.prepare_midi_recording(midi, latch)?;
+                    // A MIDI-only punch prepares its own pressed ticket; a mixed one shares the
+                    // audio take's, which carries the press.
+                    let press = if audio {
+                        None
+                    } else {
+                        self.press_pass.take_pending().map(|p| transit_playback::record::start::Press { fallback: None, ..p })
+                    };
+                    player.prepare_midi_recording_pressed(midi, latch, press)?;
                     self.midi_journal = Some(transit_engine::midi_journal::Writer::new(self.midi_journal_path()));
                 }
                 None if !audio => return Err("no audio device is open to record MIDI".into()),

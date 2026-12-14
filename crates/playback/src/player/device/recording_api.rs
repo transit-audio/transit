@@ -108,6 +108,33 @@ impl Player {
     /// latch is applied by the audio thread with Play, so the pass starts at the same sample as any
     /// audio take. Refused when the capture was not begun before the pass's ticket was prepared.
     pub fn prepare_midi_recording(&self, tracks: Vec<TrackId>, audio: Option<record::start::Reader>) -> Result<(), String> {
+        self.prepare_midi_recording_pressed(tracks, audio, None)
+    }
+    /// The press of a punch in on the fly admitted now, in the host clock domain (ADR 0073
+    /// definition 1.6; N7 ruling 4): a mapped controller's `arrival`, else host time now as this
+    /// Player's maintained clock reads it, else the host origin's. An arrival of 0 is an event
+    /// without a host stamp: the admission's time then. No input fallback frame: a MIDI pass needs
+    /// none, and an audio take's comes from its recorder ([`record::Recorder::press_fallback`]).
+    pub fn press(&self, arrival: Option<u64>) -> Option<record::start::Press> {
+        let now = || {
+            self.clock
+                .try_borrow()
+                .ok()
+                .and_then(|clock| clock.as_ref().and_then(device_clock::MaintainedClock::now_ns))
+                .or_else(|| self.origin.now_ns())
+        };
+        let host_ns = arrival.filter(|&a| a != 0).or_else(now)?;
+        Some(record::start::Press { host_ns, fallback: None })
+    }
+    /// [`Player::prepare_midi_recording`] for a punch in on the fly: a pass with no audio take
+    /// prepares its own ticket with `press` (a pass sharing the audio take's ticket has its press
+    /// on that ticket already).
+    pub fn prepare_midi_recording_pressed(
+        &self,
+        tracks: Vec<TrackId>,
+        audio: Option<record::start::Reader>,
+        press: Option<record::start::Press>,
+    ) -> Result<(), String> {
         self.owner().map_err(|error| error.to_string())?;
         let begun = self.midi_capture_begun.take().ok_or("the MIDI capture of the pass was not begun")?;
         if audio.as_ref().is_some_and(|reader| reader.ticket().sequence() <= begun) {
@@ -118,7 +145,11 @@ impl Player {
             None => {
                 let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
                 let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
-                control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
+                let reader = match press {
+                    Some(press) => control.prepare_pressed(press),
+                    None => control.prepare(),
+                };
+                reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
             }
         };
         // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1):

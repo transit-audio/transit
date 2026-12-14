@@ -800,9 +800,13 @@ impl Recorder {
     /// an event without a host stamp: the press is then the admission's (review N9).
     pub fn press(&self, arrival: Option<u64>) -> Option<start::Press> {
         let host_ns = arrival.filter(|&a| a != 0).or_else(|| self.clock.as_ref().and_then(crate::device_clock::MaintainedClock::now_ns))?;
-        let fallback =
-            self.shared.history.committed().and_then(|c| Some(start::PressFallback { generation: c.generation, frame: c.end.checked_sub(1)? }));
-        Some(start::Press { host_ns, fallback })
+        Some(start::Press { host_ns, fallback: self.press_fallback() })
+    }
+
+    /// The input's newest committed frame now, the degraded fallback of a press the host took on
+    /// the Player's clock (N7 ruling 4); None before the input committed a frame.
+    pub fn press_fallback(&self) -> Option<start::PressFallback> {
+        self.shared.history.committed().and_then(|c| Some(start::PressFallback { generation: c.generation, frame: c.end.checked_sub(1)? }))
     }
 
     /// Main: the press lead could not be placed through the transport history in full; the take is

@@ -54,7 +54,14 @@ impl StudioApp {
         let arrival = self.press_pass.controller_arrival.take();
         self.press_pass = PressPass::default();
         if punch {
-            self.press_pass.pending = self.recorder.as_ref().and_then(|r| r.press(arrival));
+            // The press in the host clock domain, taken by the Player whether or not an audio input
+            // is open (N7 ruling 4); an open input adds its fallback frame for the audio take, and
+            // a fallback it cannot give never costs the press.
+            let fallback = self.recorder.as_ref().and_then(transit_playback::record::Recorder::press_fallback);
+            self.press_pass.pending = match &self.player {
+                Some(player) => player.press(arrival).map(|press| transit_playback::record::start::Press { fallback, ..press }),
+                None => self.recorder.as_ref().and_then(|r| r.press(arrival)),
+            };
         }
     }
 
