@@ -381,10 +381,12 @@ One command per backend (close other audio programs first; `trace.csv` is any fi
 ./audio-bench --stamp-trace trace.csv
 # (if it fails with "Device or resource busy" or finds no device: ./audio-bench --list-devices, then add
 # --device pipewire or --device pulse, whichever is listed)
-# Linux, ALSA hardware directly: list the cards, pick yours, capture (the card must be free: a sound
-# server that holds it answers "device busy"; add --in-device "hw:..." when you record from a separate input)
+# Linux, a card directly through ALSA's plug layer, without the sound server: list the devices, give your
+# card's name exactly as listed (the card must be free: a sound server that holds it answers "device busy";
+# add --in-device "<input name as listed>" when you record from a separate input; a name that is not
+# listed is an error, not a fall-back)
 ./audio-bench --list-devices
-./audio-bench --device "hw:CARD=<card>,DEV=0" --stamp-trace trace-alsa.csv
+./audio-bench --device "<your card's name exactly as listed>" --stamp-trace trace-alsa.csv
 # Windows, WASAPI (the default endpoints; add --device "<output>" and --in-device "<input>" only for other ones;
 # leave --in-device off when the input and output are one interface: that is the paired path the app uses)
 .\audio-bench.exe --stamp-trace trace.csv
@@ -405,7 +407,8 @@ Which runs are worth having. Start with the settings you normally record with (l
 off if you record at 48 kHz, or pass the values you use: `--rate 44100 --period 256`). The header's
 `rate_source` says what happened: `transit-default` (48 kHz, opened), `device` (48 kHz could not be opened,
 the device's own rate ran), `given` (your `--rate`, opened) or `given-fallback` (your `--rate` could not be
-opened). Label each run with `--condition`:
+opened). `input_sample_rate_hz` is the input's own rate: it asks for the output's and runs at
+its own when it cannot open that. Label each run with `--condition`:
 
 - `idle`: nothing else running (the default).
 - `load --period 64` (or 128): a CPU-heavy program on every core; the small buffer provokes dropouts.
