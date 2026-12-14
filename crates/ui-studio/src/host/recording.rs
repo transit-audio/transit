@@ -79,6 +79,12 @@ impl StudioApp {
             self.status.set(&text);
             return Err((RecordPrep::Cannot, text));
         }
+        // No automation is written beside a take that may be shifted (ADR 0073 Part 4 as amended
+        // for v0.8.0): a recorded track already writing refuses the pass before anything changes,
+        // and the ride goes on. A resumed pass wrote nothing since its Record.
+        if !resumed && let Some(text) = self.shifted_record_refusal() {
+            return Err((RecordPrep::Cannot, text));
+        }
         if !resumed {
             self.midi_transport.record_pass_pushes = None;
         }

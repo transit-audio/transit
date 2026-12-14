@@ -31,6 +31,7 @@ pub use lane::{Lane, device_info};
 pub use lane_height::{LANE_H, LANE_MAX, LANE_MIN};
 
 mod pass;
+mod shifted;
 use pass::thin_after_pass;
 pub(crate) use pass::{note_pass_edit, passing, write_pass};
 
@@ -371,6 +372,9 @@ pub struct AutoState {
     pass_mark: u64,
     /// What the last thinning removed, for `ui.inspect`.
     pub thinned: usize,
+    /// Tests: the double of the shifted-take seam, per track ([`StudioApp::shifted_take`]).
+    #[cfg(test)]
+    shift_double: HashMap<TrackId, transit_engine::shifted_writing::ShiftedTake>,
 }
 
 impl StudioApp {
