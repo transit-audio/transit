@@ -844,7 +844,7 @@ impl MixEngine {
                 pos,
                 frames,
                 stopped: self.monitor_only,
-                latency: self.latency,
+                latency: heard_latency,
             };
             w.report(at, p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()));
         }

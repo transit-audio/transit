@@ -313,14 +313,29 @@ pub const TRACK_BREAKS: usize = 64;
 /// The report state of every Master and VCA track of a session, in the session's order (as many as
 /// the session has, never a fixed number). Made on the control thread with each plan
 /// ([`BusRuns::prepare`]); the audio thread carries the runs over at adoption and swaps the storage
-/// in, and the displaced storage returns in the plan's envelope to be freed off it.
+/// in, and the displaced storage returns in the plan's envelope to be freed off it. Beside each
+/// entry, the block's delay from its stage to Main output (`D_after`): a master's from the inserts
+/// of the masters after it, a VCA's through its least delayed member (rewritten every block).
 #[derive(Default)]
-pub(crate) struct BusRuns(Box<[(TrackId, StripRun)]>);
+pub(crate) struct BusRuns(Box<[(TrackId, StripRun)]>, Box<[i64]>);
 
 impl BusRuns {
     /// Control thread (allocates): one entry per Master and VCA track of `s`, in order.
     pub(crate) fn prepare(s: &Session) -> BusRuns {
-        BusRuns(s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).map(|t| (t.id, StripRun::default())).collect())
+        let runs: Box<[(TrackId, StripRun)]> =
+            s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).map(|t| (t.id, StripRun::default())).collect();
+        let after = vec![0; runs.len()].into_boxed_slice();
+        BusRuns(runs, after)
+    }
+
+    /// Audio thread: the delay after the stage of `track` this block, from its current figure
+    /// (`i64::MAX`: none yet); nothing for a track it has no entry for.
+    fn set_after(&mut self, track: TrackId, f: impl FnOnce(i64) -> i64) {
+        if let Some(j) = self.0.iter().position(|(id, _)| *id == track)
+            && let Some(a) = self.1.get_mut(j)
+        {
+            *a = f(*a);
+        }
     }
 
     /// Audio thread, at adoption: each track's state from `old` (by track; bounded by the two
@@ -484,10 +499,32 @@ impl StampWriter {
         // The map the block was rendered under (ADR 0066 T2): every report carries its identity,
         // hashed at most once per block, at the first writing track (none when no track writes).
         let mut map = None;
+        #[cfg(test)]
+        let rows0 = general::ROWS.with(|r| r.borrow().len());
+        // The delays after the Master and VCA stages (`D_after`, the #614 judgment's C3): a
+        // master's chain and a VCA's least delayed member, gathered over the strips (bounded by
+        // the strips and the session's Master and VCA tracks; no allocation).
+        self.buses.1.fill(i64::MAX);
+        let mut chains = 0i64;
         for st in strips {
-            let Some(t) = s.tracks.get(usize::from(st.track)).filter(|t| !matches!(t.kind, TrackKind::Master | TrackKind::Vca)) else {
-                continue;
-            };
+            let Some(t) = s.tracks.get(usize::from(st.track)) else { continue };
+            match t.kind {
+                TrackKind::Master => {
+                    if !t.inactive {
+                        let c = i64::try_from(st.master_chain).unwrap_or(i64::MAX);
+                        chains = chains.saturating_add(c);
+                        self.buses.set_after(t.id, |_| c);
+                    }
+                    continue;
+                }
+                TrackKind::Vca => continue,
+                _ => {}
+            }
+            // A VCA member: the VCA's lane acts at its fader, which reaches Main `A − Δ` later.
+            if let Some(v) = t.mixer.vca.filter(|_| !t.inactive) {
+                let d = main_after(&at).saturating_sub(i64::try_from(crate::strip::fader_offset(t, st, at.busses, s, false)).unwrap_or(i64::MAX));
+                self.buses.set_after(TrackId(v), |a| a.min(d));
+            }
             // A relative grab took its origin in this block: the interface rebases the gesture on it.
             if st.grab.id != 0 && st.grab.ordinal == at.ordinal.get() {
                 let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
@@ -507,12 +544,25 @@ impl StampWriter {
                 st.stamp_run.run = self.fresh();
             }
             let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
+            #[cfg(test)]
+            general::note(t, st, &at, delta, main_after(&at));
             self.lanes(&at, t, (delta, main_after(&at)), (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
         // reported (A2). Each one's run is kept by track: its entry is its place among the
         // session's Master and VCA tracks (the storage was made from this session).
+        // The inserts of the masters up to and including the one at hand (masters process Main in
+        // track order; a master's level stage follows its own inserts).
+        let mut through = 0i64;
         for (j, t) in s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).enumerate() {
+            let figure = self.buses.1.get(j).copied().filter(|a| *a != i64::MAX && self.buses.0.get(j).is_some_and(|e| e.0 == t.id));
+            let after = if t.kind == TrackKind::Master {
+                through = through.saturating_add(figure.unwrap_or(0));
+                chains.saturating_sub(through)
+            } else {
+                // No member, or no storage for this session: no member path; its own position.
+                figure.unwrap_or(0)
+            };
             if t.mixer.writing.is_empty() {
                 // Not named in this block: it keeps no last read, as a strip.
                 if let Some(e) = self.buses.0.get_mut(j).filter(|e| e.0 == t.id) {
@@ -526,7 +576,7 @@ impl StampWriter {
                     if self.take_break(t.id) {
                         sr.run = self.fresh();
                     }
-                    self.lanes(&at, t, (0, 0), (at.history, 0), due, Glide::NONE, map, &mut sr);
+                    self.lanes(&at, t, (0, after), (at.history, 0), due, Glide::NONE, map, &mut sr);
                     self.buses.0[j] = (id, sr);
                 }
                 None => {
@@ -538,6 +588,8 @@ impl StampWriter {
                 }
             }
         }
+        #[cfg(test)]
+        general::add_chains(rows0, chains);
         self.end_unnamed();
         self.confirm.rendered_to(at.ordinal.plus(i64::try_from(at.frames).unwrap_or(i64::MAX)).get());
     }
@@ -768,8 +820,10 @@ fn ratio_db(h: f64, t: f64) -> f32 {
     if h > 0.0 && t > 0.0 { (20.0 * (h / t).log10()) as f32 } else { 0.0 }
 }
 
-/// The delay from a strip's source ordinal to Main output on a settled, compensated Main path: the
-/// plan's compensation `A` (`q = r + D_after = (k + Δ) + (A − Δ) = k + A`).
+/// The delay from a strip's source ordinal to Main output on a settled Main path: the plan's
+/// compensation `A` (`q = r + D_after = (k + Δ) + (A − Δ) = k + A`); with delay compensation off,
+/// nothing is offset (`Δ = 0`) and Main is delayed by the master chain alone, `M` (ADR 0072 rule
+/// 2.16): `ReportAt::latency` carries whichever is in force.
 fn main_after(at: &ReportAt<'_>) -> i64 {
     i64::try_from(at.latency).unwrap_or(i64::MAX)
 }
@@ -791,7 +845,9 @@ pub(crate) struct ReportAt<'a> {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) stopped: bool,
-    /// The plan's compensation `A` this block (Main's arrival plus the master inserts).
+    /// Main's compensation for the heard position this block (`HeardBlock::latency`): the plan's
+    /// compensation `A` (Main's arrival plus the master inserts) with delay compensation on, the
+    /// master chain's latency `M` with it off (ADR 0072 rule 2.16).
     pub(crate) latency: usize,
 }
 
@@ -829,6 +885,47 @@ impl MixEngine {
     }
 }
 
+/// Test only: for each writing strip routed to Main and each block, the output ordinal of its first
+/// sample by the ordinary-track shortcut (`q = k + A`, what its reports carry) and by the general
+/// calculation from the executed routing state (`q = r + D_after`: the render ordinal where its
+/// fader applied, the delay its output edge into Main reads at, every active master's inserts).
+#[cfg(test)]
+pub(crate) mod general {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Row {
+        pub(crate) track: TrackId,
+        pub(crate) k0: i64,
+        pub(crate) shortcut: i64,
+        pub(crate) general: i64,
+    }
+
+    thread_local! {
+        pub(super) static ROWS: std::cell::RefCell<Vec<Row>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The rows kept so far (taken).
+    pub(crate) fn take() -> Vec<Row> {
+        ROWS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+    }
+
+    pub(super) fn note(t: &Track, st: &Strip, at: &ReportAt<'_>, delta: usize, after: i64) {
+        if t.mixer.output != Route::Main {
+            return;
+        }
+        let r0 = at.ordinal.get();
+        let k0 = r0 - i64::try_from(delta).unwrap_or(i64::MAX);
+        let edge = i64::try_from(st.edges.first().map_or(0, |e| e.eff)).unwrap_or(i64::MAX);
+        ROWS.with(|r| r.borrow_mut().push(Row { track: t.id, k0, shortcut: k0 + after, general: r0 + edge }));
+    }
+
+    /// The masters' inserts, after every strip's fader, added to the block's rows.
+    pub(super) fn add_chains(from: usize, chains: i64) {
+        ROWS.with(|r| r.borrow_mut().iter_mut().skip(from).for_each(|g| g.general += chains));
+    }
+}
+
 #[path = "write_confirm.rs"]
 pub(crate) mod confirm;
 
@@ -847,3 +944,7 @@ mod stamp_run_tests;
 #[cfg(test)]
 #[path = "latency_break_tests.rs"]
 mod latency_break_tests;
+
+#[cfg(test)]
+#[path = "write_after_tests.rs"]
+mod write_after_tests;

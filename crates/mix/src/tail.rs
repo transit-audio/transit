@@ -282,10 +282,12 @@ pub(super) fn fold_latency(
                     note_insert_latency(t, st, material, duplex, aligned);
                 });
                 lmax_m = lmax_m.saturating_add(st.latency);
+                st.master_chain = st.latency;
             } else {
                 let mut m = 0;
                 guarded(st, |st| m = crate::strip::master_chain_latency(t, st, duplex, aligned));
                 heard_m = heard_m.saturating_add(m);
+                st.master_chain = m;
             }
         }
     }

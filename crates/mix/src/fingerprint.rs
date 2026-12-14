@@ -372,6 +372,9 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         grab,
         // The write pass reports' run: written by the report after the render, never read by it.
         stamp_run: _,
+        // A master's chain figure for the write reports: written by the latency fold, read by the
+        // report after the render.
+        master_chain: _,
     } = st;
     // The clip-effect chains, sorted by clip id: the table holds nothing else.
     let ClipFxTable(chains) = clip_fx;

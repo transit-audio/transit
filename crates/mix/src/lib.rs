@@ -782,6 +782,10 @@ struct Strip {
     /// The write pass reports' run (ADR 0073 rule 3.10 as amended, item 5): carried across
     /// adoptions with the strip.
     stamp_run: write_stamp::StripRun,
+    /// A master's inserts' latency this block as Main is delayed by them (its `latency` with delay
+    /// compensation on, the chain's figure `M` counts with it off; ADR 0072 rule 2.16): the delay
+    /// after the level stage of every master before it (#614, `D_after`). 0 for every other strip.
+    master_chain: usize,
 }
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
@@ -876,6 +880,7 @@ impl Strip {
             monitor: MonitorGate::default(),
             grab: crate::fader::GrabState::default(),
             stamp_run: write_stamp::StripRun::default(),
+            master_chain: 0,
         }
     }
 }
