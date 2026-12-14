@@ -223,3 +223,17 @@ fn a_shifted_cycle_pass_has_its_laps_through_its_placed_end() {
     let today = build_with(&events, &c, Some(w), 0);
     assert_eq!(laps(&today), vec![(0, w), (1, w), (2, w)], "no shift: Stop past the wrap");
 }
+
+/// The lead-only line (ADR 0073 rule 3.3, N7) at the pass end (R2 T2): it is decided on the events
+/// the pass keeps, those before its end as captured, as `build_takes` decides. A late event at the
+/// end, past the shift, no longer hides the line (a: two notes' worth at -2,000, 500 long), and an
+/// event past the end inside the shift no longer widens it (b: 1,000 long, not 2,000). Negative
+/// control: `lead_only` without the filter says nothing for (a) and 2,000 for (b).
+#[test]
+fn the_lead_only_line_counts_only_the_events_before_the_pass_end() {
+    let (c, shifts) = (cut(96_000, 5_000, 0), |shift| [TrackShift { track: T, shift }]);
+    let late = [on(400, 60), off(900, 60), on(5_000, 62)];
+    assert_eq!(lead_only(&late, &c, Shifts(&shifts(2_400)), 5_000), vec![(T, -2_000, 500)], "(a) the line is said");
+    let inside = [on(1_000, 60), off(2_000, 60), on(3_000, 62)];
+    assert_eq!(lead_only(&inside, &c, Shifts(&shifts(5_000)), 2_500), vec![(T, -4_000, 1_000)], "(b) its span");
+}

@@ -261,8 +261,8 @@ fn shifted(t: Taken, s: Samples) -> Taken {
 
 /// The tracks whose events all lie in their lead once shifted (ADR 0073 rule 3.3, N7), with where
 /// the first is placed (samples since the latch) and how long the events span: what the status
-/// line says when such a pass is kept.
-fn lead_only(events: &[RecEvent], cut: &Cut, shifts: Shifts<'_>) -> Vec<(TrackId, Samples, Samples)> {
+/// line says when such a pass is kept. `end`: the pass's end as captured ([`Recording::end`]).
+fn lead_only(events: &[RecEvent], cut: &Cut, shifts: Shifts<'_>, end: Samples) -> Vec<(TrackId, Samples, Samples)> {
     let mut tracks: Vec<TrackId> = Vec::new();
     for e in events {
         if !tracks.contains(&e.track) {
@@ -273,7 +273,8 @@ fn lead_only(events: &[RecEvent], cut: &Cut, shifts: Shifts<'_>) -> Vec<(TrackId
         .into_iter()
         .filter_map(|track| {
             let shift = shifts.of(track).samples;
-            let t = taken(events.iter().filter(|e| e.track == track).collect(), cut);
+            // Only what the pass keeps: before its end as captured, as `build_takes` filters (#808).
+            let t = taken(events.iter().filter(|e| e.track == track && e.offset < end).collect(), cut);
             if shift <= 0 || t.lead < 0 || t.events.is_empty() || t.events.iter().any(|e| e.offset >= shift) {
                 return None;
             }
@@ -623,7 +624,7 @@ pub fn prepare(
     crate::punch_edges::entry(&mut built, plan, events, held);
     // Said once the pass is placed, never for a refused one (#25).
     let mut said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
-    for (track, at, span) in lead_only(events, &cut, shifts) {
+    for (track, at, span) in lead_only(events, &cut, shifts, end) {
         let s = e.session();
         let name = s.track(track).map_or_else(String::new, |t| t.name.clone());
         said.push(crate::take_placement::lead_only_note(
