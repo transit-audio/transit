@@ -88,7 +88,7 @@ fn recovered_with_start(tag: &str, plan: Plan, file: File, start: i64) -> (Vec<(
     });
     let clips: Vec<_> = clips.collect();
     let dropped = crate::take_placement::press_dropped_note(&["Vox".to_string()], None, false);
-    let said = r.messages_since(0).iter().any(|m| *m == dropped);
+    let said = r.messages_since(0).contains(&dropped);
     let _ = std::fs::remove_dir_all(&dir);
     (clips, said)
 }
