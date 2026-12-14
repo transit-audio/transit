@@ -41,23 +41,15 @@ pub(crate) struct Discovery {
 pub(crate) fn discover(folders: &[PathBuf], accounted: &[PathBuf]) -> Discovery {
     let mut d = Discovery::default();
     for folder in folders {
-        let Ok(entries) = std::fs::read_dir(folder) else { continue };
-        let mut files = Vec::new();
-        for (n, entry) in entries.enumerate() {
-            if n >= MOST_ENTRIES {
-                d.partial.push(folder.clone());
-                break;
-            }
-            let Ok(entry) = entry else { continue };
-            let path = entry.path();
-            let wav = path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("wav"));
-            if wav && entry.file_type().is_ok_and(|t| t.is_file()) {
-                files.push(path);
-            }
+        let Ok((entries, more)) = crate::io::list_dir(folder, MOST_ENTRIES) else { continue };
+        if more {
+            d.partial.push(folder.clone());
         }
+        let wav = |p: &Path| p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("wav"));
+        let mut files: Vec<PathBuf> = entries.into_iter().filter(|(p, kind)| *kind == crate::io::EntryKind::File && wav(p)).map(|(p, _)| p).collect();
         files.sort();
         for path in files {
-            let Ok(canonical) = std::fs::canonicalize(&path) else { continue };
+            let Ok(canonical) = crate::io::canonical(&path) else { continue };
             if accounted.contains(&canonical) || d.found.iter().any(|f| f.path == canonical) {
                 continue;
             }
@@ -79,19 +71,19 @@ pub(crate) fn accounted(s: &Session, origin: Option<&str>, plan: Option<&Recordi
     let resolve = |p: &str| {
         let p = Path::new(p);
         let p = if p.is_relative() { home.map(|h| h.join(p))? } else { p.to_path_buf() };
-        std::fs::canonicalize(p).ok()
+        crate::io::canonical(&p).ok()
     };
     let mut out: Vec<PathBuf> = s.sources.iter().filter_map(|src| resolve(&src.path)).collect();
     out.extend(s.unplaced_takes.iter().filter_map(|u| match u {
         transit_model::UnplacedTake::File { path, .. } => resolve(path),
         transit_model::UnplacedTake::Legacy(_) => None,
     }));
-    let named = |plan: &Recording, out: &mut Vec<PathBuf>| out.extend(plan.takes.iter().filter_map(|t| std::fs::canonicalize(&t.path).ok()));
+    let named = |plan: &Recording, out: &mut Vec<PathBuf>| out.extend(plan.takes.iter().filter_map(|t| crate::io::canonical(&t.path).ok()));
     if let Some(plan) = plan {
         named(plan, &mut out);
     }
-    let others = root.and_then(|r| std::fs::read_dir(r).ok()).into_iter().flatten().flatten().take(crate::autosave::SEARCH_FOLDERS);
-    for dir in others.map(|e| e.path()).filter(|d| d != own && d.is_dir()) {
+    let others = root.and_then(|r| crate::io::list_dir(r, crate::autosave::SEARCH_FOLDERS).ok()).map(|(entries, _)| entries).unwrap_or_default();
+    for dir in others.into_iter().filter(|(d, kind)| d != own && *kind == crate::io::EntryKind::Folder).map(|(d, _)| d) {
         if let Some(plan) = crate::autosave::plan_of(&dir) {
             named(&plan, &mut out);
         }

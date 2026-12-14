@@ -117,6 +117,45 @@ pub fn read_text(path: impl AsRef<Path>) -> Result<String> {
 /// Every path a session names (audio sources) goes through here before it reaches the
 /// file system. A relative path is taken from the session's folder, and only files on this
 /// computer or on the network share the session itself is on are opened (`craft_docpath`).
+/// What a folder entry is, its link not followed ([`list_dir`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryKind {
+    File,
+    Folder,
+    Other,
+}
+
+/// The entries of the folder `dir` (inside the automation read root when there is one), at most
+/// `most` of them, each with its kind (links not followed), and whether the folder holds more.
+pub(crate) fn list_dir(dir: &Path, most: usize) -> Result<(Vec<(PathBuf, EntryKind)>, bool)> {
+    crate::file_access::check_read(dir).map_err(EngineError::Io)?;
+    let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", dir.display()));
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(err)? {
+        if out.len() >= most {
+            return Ok((out, true));
+        }
+        let Ok(entry) = entry else { continue };
+        if let Ok(t) = entry.file_type() {
+            let kind = if t.is_file() {
+                EntryKind::File
+            } else if t.is_dir() {
+                EntryKind::Folder
+            } else {
+                EntryKind::Other
+            };
+            out.push((entry.path(), kind));
+        }
+    }
+    Ok((out, false))
+}
+
+/// The canonical form of `path` (inside the automation read root when there is one).
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    std::fs::canonicalize(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
+}
+
 /// Paths the person picks in this session (imports) are not stored paths and skip this.
 pub fn stored_path(stored: &str, session: &Path) -> std::result::Result<PathBuf, String> {
     let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
