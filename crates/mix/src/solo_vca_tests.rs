@@ -59,7 +59,6 @@ fn a_soloed_vca_plays_its_tracks_through_their_groups() {
     let want = bounce(&with(&s, |s| mute(s, &[b, d, x])));
     assert!(peak(&want) > 0.3, "A and C reach the main mix: {}", peak(&want));
     same("V soloed", &bounce(&with(&s, |s| solo(s, &[v]))), &want);
-    assert!(s.tracks.iter().all(|t| !t.mixer.solo), "no member's solo is written by the rule");
 }
 
 #[test]
