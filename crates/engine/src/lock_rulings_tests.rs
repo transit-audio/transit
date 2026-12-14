@@ -93,6 +93,33 @@ fn a_heal_that_would_drop_or_spread_a_time_lock_is_refused() {
     refuses(&mut e, "edit.heal", json!({"tracks": [t.0], "start": 0, "end": 2000}), "Gtr has a time-locked clip: unlock it to heal it");
 }
 
+/// Rulings 1a to 1c, the maintainer's words: "Allow renaming, recoloring and rating edit-locked
+/// clips. The edit lock protects musical content, position and playback behavior, not descriptive
+/// metadata." Alone or in a mixed selection, they apply to every clip, with no kept notice; the
+/// lock compares every field but exactly those three.
+#[test]
+#[ignore = "#819: fails until rename, color and rating are allowed under an edit lock"]
+fn descriptive_metadata_of_an_edit_locked_clip_can_be_changed() {
+    let (mut e, _, [c, l, _, _]) = gtr();
+    for (id, p) in [("clip.rename", json!({"name": "Keeper"})), ("clip.color", json!({"color": [1, 2, 3]})), ("clip.rating", json!({"rating": 5}))] {
+        for ids in [vec![l.0], vec![c.0, l.0]] {
+            let mut p = p.clone();
+            p["clips"] = json!(ids);
+            let v = e.execute(id, &p).unwrap_or_else(|err| panic!("{id} {p}: {err}"));
+            assert!(v.get("notice").is_none() && v.get("kept_locked").is_none(), "{id} {p}: no kept notice: {v}");
+        }
+    }
+    for id in [c, l] {
+        let x = e.session().find_clip(id).unwrap().1.clone();
+        assert_eq!((x.name.as_str(), x.color, x.rating), ("Keeper", Some([1, 2, 3]), 5), "every clip took the metadata");
+    }
+    let a = e.session().find_clip(l).unwrap().1.clone();
+    let b = Clip { name: "Other".into(), color: Some([9, 9, 9]), rating: 1, ..a.clone() };
+    assert!(crate::locks::same(&a, &b, crate::locks::Scope::default()), "the three descriptive fields are not compared");
+    assert!(!crate::locks::same(&a, &Clip { gain_db: -1.0, ..b.clone() }, crate::locks::Scope::default()), "the gain is");
+    assert!(!crate::locks::same(&a, &Clip { muted: !b.muted, ..b }, crate::locks::Scope::default()), "the mute is");
+}
+
 /// 1a to 1c are not ruled yet: rename, color and rating stay refused under an edit lock, and
 /// allowing them is one constant: with it set, the backstop lets exactly those three fields differ.
 #[test]
