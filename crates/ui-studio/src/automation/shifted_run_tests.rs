@@ -183,6 +183,64 @@ fn a_header_volume_drag_held_across_the_press_writes_nothing_after_it() {
     assert!(app.record_engaged());
 }
 
+/// Review task line 1: the forced end releases. For a control held at the press on a Touch track
+/// (a mixer fader drag, a header volume drag, a plug-in touch) and a continuing latch on a Latch
+/// track: after the first write step past the press the mixer gesture, the header gesture, the
+/// track's touches, its latches and its runs are gone, and the mix holds nothing for it. The latch
+/// does not resume after a punch-out while playing.
+#[test]
+fn the_forced_end_releases_every_held_control_and_latch() {
+    use AutomationMode as M;
+    for row in ["mixer fader drag", "header volume drag", "plug-in touch", "latch"] {
+        let mode = if row == "latch" { M::Latch } else { M::Touch };
+        let (mut app, t) = app_with(mode);
+        play(&mut app);
+        match row {
+            "mixer fader drag" | "latch" => assert!(crate::mixer::begin_drag(&mut app, Target::Fader(t), 100.0)),
+            "header volume drag" => assert!(crate::arrange::begin_header_volume(&mut app, t, 0.0)),
+            _ => {}
+        }
+        for i in 0..8 {
+            let db = -3.0 - i as f32;
+            match row {
+                "plug-in touch" => {
+                    app.touch_param(t, 0, "threshold", false);
+                    app.execute_ui_merged("mix.insert_param", &json!({"track": t.0, "slot": 0, "param": "threshold", "value": db}), "ride").unwrap();
+                }
+                _ => app.execute_ui_merged("mix.volume", &json!({"tracks": [t.0], "db": db}), &crate::mixer::fader_key(t)).map(|_| ()).unwrap(),
+            }
+            step_held(&mut app, true);
+        }
+        if row == "latch" {
+            app.mixer.gesture = None;
+            for _ in 0..4 {
+                step(&mut app);
+            }
+            assert!(!app.auto.latched.is_empty(), "{row}: latched before the press");
+        } else {
+            assert!(!app.engine.session().track(t).unwrap().mixer.touched.is_empty(), "{row}: held before the press");
+        }
+        app.run("transport.record", json!({})).unwrap();
+        let at_press = lanes(&app, t);
+        for _ in 0..4 {
+            step_held(&mut app, row != "latch");
+        }
+        assert!(app.mixer.gesture.is_none(), "{row}: the mixer gesture is released");
+        assert!(app.arrange.gesture.is_none(), "{row}: the header gesture is released");
+        assert!(!app.auto.touches.iter().any(|x| x.track == t), "{row}: the touches are released");
+        assert!(!app.auto.latched.iter().any(|k| k.0 == t), "{row}: the latch is let go");
+        assert!(!app.auto.last.keys().any(|k| k.0 == t), "{row}: no run is open");
+        assert!(app.engine.session().track(t).unwrap().mixer.touched.is_empty(), "{row}: the mix holds nothing");
+        until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+        punch_out(&mut app);
+        for _ in 0..12 {
+            step(&mut app);
+        }
+        assert_eq!(lanes(&app, t), at_press, "{row}: nothing is written after the press, and nothing resumes after the punch-out");
+        assert_eq!(app.engine.session().track(t).unwrap().mixer.automation_mode, mode, "{row}: the mode is kept");
+    }
+}
+
 /// With the seam at a known zero shift (production before activation) the run boundary changes
 /// nothing: a Write track's released Pan run is kept across the press as today, and Write goes on
 /// writing during the take.
