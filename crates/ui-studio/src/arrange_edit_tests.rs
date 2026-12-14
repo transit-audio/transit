@@ -491,7 +491,6 @@ fn an_audio_clip_end_trim_snaps_and_stays_within_its_source() {
 /// Copy and Cut of the same selection put the same material on the clipboard: the selected clips,
 /// never an unselected clip between them (#819).
 #[test]
-#[ignore = "#819: Copy of selected clips copies the whole span"]
 fn copy_and_cut_of_selected_clips_put_the_same_clips_on_the_clipboard() {
     let mut boards = Vec::new();
     for cut in [false, true] {
