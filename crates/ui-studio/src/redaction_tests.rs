@@ -400,6 +400,9 @@ const SEEDS: u64 = 2000;
 #[test]
 fn every_seed_hides_every_name_whatever_order_they_come_in() {
     let mut spans_seen = 0;
+    // What the generator really produced: cases with a 15-character computer name, names of two kinds inside one another
+    // and a non-ASCII name.
+    let (mut prefix_names, mut nested, mut non_ascii) = (0, 0, 0);
     for seed in 1..=SEEDS {
         check(seed, &|r, t| r.apply(t)).unwrap_or_else(|e| panic!("{e}"));
         // The production spans are the oracle's, with the same placeholders.
@@ -408,8 +411,16 @@ fn every_seed_hides_every_name_whatever_order_they_come_in() {
         let ours: Vec<(usize, usize, &str)> = r.spans(&text).iter().map(|s| (s.start, s.end, s.label.placeholder())).collect();
         assert_eq!(ours, expected_spans(&r, &text), "seed {seed}: {text:?}");
         spans_seen += ours.len();
+        let names = names_of(&r);
+        prefix_names += usize::from(names.iter().any(|n| n.rule == Rule::Prefix));
+        non_ascii += usize::from(names.iter().any(|n| !n.text.is_ascii()));
+        let inside = |a: &Name, b: &Name| a.placeholder != b.placeholder && a.text.to_lowercase().contains(&b.text.to_lowercase());
+        nested += usize::from(names.iter().any(|a| names.iter().any(|b| inside(a, b))));
     }
     assert!(spans_seen > SEEDS as usize / 2, "the generator makes cases that match: {spans_seen} spans in {SEEDS} seeds");
+    assert!(prefix_names >= 20, "seeds with a 15-character computer name: {prefix_names}");
+    assert!(nested >= 100, "seeds with names of two kinds inside one another: {nested}");
+    assert!(non_ascii >= 100, "seeds with a non-ASCII name: {non_ascii}");
 }
 
 #[test]
