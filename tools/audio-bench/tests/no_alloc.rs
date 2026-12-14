@@ -60,3 +60,29 @@ fn the_callbacks_allocate_nothing_and_still_find_the_clicks() {
         assert_eq!(*at, 12_000 + 24_000 * k as u64 + DELAY as u64);
     }
 }
+
+/// The stamp-trace callbacks push a row into their ring, full or not, without allocating or freeing.
+#[test]
+fn the_stamp_trace_callbacks_allocate_nothing_even_when_the_ring_is_full() {
+    use audio_bench::session::Callbacks as _;
+    let format = ab::Format::new(RATE, 2, ab::SampleFormat::F32);
+    let fake = FakeBackend::new(format).with_capture(2, false);
+    // Eight rows each way and no drain: most of the callbacks find the ring full.
+    let recorder = audio_bench::trace::Recorder::new(8);
+    let render_plan = fake.plan_render(&ab::OutputWish::default()).unwrap();
+    let capture_plan = fake.plan_capture(&ab::InputWish::default()).unwrap();
+    let (render_stream, _) = fake.open_render(&render_plan.endpoint, &render_plan.attempts[0], recorder.render(0), recorder.error(true)).unwrap();
+    let (capture_stream, _) =
+        fake.open_capture(&capture_plan.endpoint, &capture_plan.attempts[0], recorder.capture(0), recorder.error(false)).unwrap();
+    render_stream.start().unwrap();
+    capture_stream.start().unwrap();
+    let mut render = vec![0.0f32; PERIOD * 2];
+    let capture = vec![0.0f32; PERIOD * 2];
+    let ((), stats) = measure(|| {
+        for k in 0..200u64 {
+            assert!(fake.pump_render(PERIOD, stamp(1_000_000 + k * 1_333_333), &mut SliceSink { data: &mut render, channels: 2 }));
+            assert!(fake.pump_capture(PERIOD, stamp(1_000_000 + k * 1_333_333), format, &mut SliceSource { data: &capture, channels: 2 }));
+        }
+    });
+    assert_eq!((stats.allocs, stats.frees), (0, 0), "{stats:?}");
+}
