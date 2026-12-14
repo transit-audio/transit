@@ -28,3 +28,9 @@ The artwork is by its owner, @derekmwright.
 `social-preview-1280x640.png` is the 1280 x 640 GitHub social preview card (white wordmark and the
 tagline "An open-source DAW in Rust" on `#101214`). It is uploaded by hand under repository
 Settings > Social preview; GitHub has no API for it.
+
+## Social profile image
+
+`transit-social-1024.png` is the 1024 x 1024 profile image for social accounts: the graphite t
+(`#1B1C1E`) on a full-bleed square of the app icon's blue, with no transparent corners, so a
+circular crop shows the t centered on blue. It is uploaded by hand to each account's profile.
