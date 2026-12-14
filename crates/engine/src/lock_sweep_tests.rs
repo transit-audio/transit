@@ -103,15 +103,18 @@ fn json_of(c: &Clip) -> Value {
     v
 }
 
+/// Every setting stored under the clip's id outside the clip: edit values and flags whose key
+/// names the id as its second segment (`clip_fx.3.gain`, `elastic.3.ratio`) or as the last of three
+/// (`clip.bpm.3`, `clip_fx.bypass.3`), and the stored performance.
 fn owned(s: &Session, id: ClipId) -> Vec<String> {
-    let mut out: Vec<String> = s
-        .edit
-        .values
-        .iter()
-        .filter(|(k, _)| k.starts_with(&format!("clip_fx.{}.", id.0)) || k.starts_with(&format!("elastic.{}.", id.0)))
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
-    out.extend(s.edit.flags.iter().filter(|k| **k == format!("clip_fx.bypass.{}", id.0)).cloned());
+    let n = id.0.to_string();
+    let names_it = |k: &str| {
+        let seg: Vec<&str> = k.split('.').collect();
+        (k.starts_with("clip") || k.starts_with("elastic.")) && (seg.get(1) == Some(&n.as_str()) || (seg.len() == 3 && seg[2] == n))
+    };
+    let mut out: Vec<String> = s.edit.values.iter().filter(|(k, _)| names_it(k)).map(|(k, v)| format!("{k}={v}")).collect();
+    out.extend(s.edit.flags.iter().filter(|k| names_it(k)).cloned());
+    out.extend(s.midi_originals.get(&id.0).map(|p| format!("performance={}", serde_json::to_string(p).unwrap())));
     out
 }
 

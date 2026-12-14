@@ -155,7 +155,6 @@ fn deleting_a_track_or_playlist_that_holds_an_edit_locked_clip_is_refused() {
 /// a setting the clip owns outside itself: on an edit-locked clip it is refused and nothing is
 /// stored.
 #[test]
-#[ignore = "#819: fails until the invariant compares the settings a clip owns outside the edit values"]
 fn flatten_performance_of_an_edit_locked_clip_is_refused() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
@@ -201,7 +200,6 @@ fn playlist_copies_keep_both_locks_and_the_clip_settings() {
 /// A playlist copy carries every setting the clip owns outside itself, the conform reference and
 /// the stored performance included, so the copy restores and conforms as the original does.
 #[test]
-#[ignore = "#819: fails until the copies carry every setting a clip owns outside itself"]
 fn playlist_copies_keep_the_conform_reference_and_the_stored_performance() {
     for (id, p) in
         [("track.playlist_duplicate", json!({"tracks": [1]})), ("edit.copy_to_new_playlist", json!({"tracks": [1], "start": 0, "end": 2_000}))]
@@ -341,7 +339,6 @@ mod backstop {
     /// the conform and pitch references in the edit values and the stored performance of Flatten
     /// Performance (`Session::midi_originals`).
     #[test]
-    #[ignore = "#819: fails until the invariant compares every setting a clip owns outside itself"]
     fn every_setting_stored_under_its_id_is_compared() {
         let before = doc();
         for key in ["clip.bpm.3", "clip.len0.3", "clip.pitch.3"] {

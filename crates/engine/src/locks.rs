@@ -373,42 +373,75 @@ fn align(before: &Track, after: &Track) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// The keys of the settings a clip owns that are stored outside it, by its id: the prefixes of
-/// its clip effects (`clip_fx.<id>.*`) and elastic settings (`elastic.<id>.*`) in the edit values,
-/// and its clip-effect bypass flag (`clip_fx.bypass.<id>`).
-fn owned_keys(id: ClipId) -> ([String; 2], String) {
-    ([format!("clip_fx.{}.", id.0), format!("elastic.{}.", id.0)], format!("clip_fx.bypass.{}", id.0))
+/// The keys of the settings a clip owns that are stored outside it, by its id. The class is every
+/// setting keyed by a clip id outside the clip (found by a search of every key written with a clip
+/// id, #819):
+/// - in the edit values, the prefixes `clip_fx.<id>.` (clip effects) and `elastic.<id>.` (elastic
+///   settings), and the keys `clip.bpm.<id>` and `clip.len0.<id>` (Conform to Tempo's reference
+///   tempo and length) and `clip.pitch.<id>` (a pitch shift);
+/// - in the flags, `clip_fx.bypass.<id>` (the clip-effect bypass);
+/// - `Session::midi_originals[<id>]`, the performance Flatten Performance stored ([`owned`]).
+///
+/// Not a setting of the clip: the selection (`EditState::selected_clips`) names clips, and changes
+/// nothing about any of them.
+struct OwnedKeys {
+    prefixes: [String; 2],
+    keys: [String; 3],
+    bypass: String,
+}
+
+fn owned_keys(id: ClipId) -> OwnedKeys {
+    let n = id.0;
+    OwnedKeys {
+        prefixes: [format!("clip_fx.{n}."), format!("elastic.{n}.")],
+        keys: [format!("clip.bpm.{n}"), format!("clip.len0.{n}"), format!("clip.pitch.{n}")],
+        bypass: format!("clip_fx.bypass.{n}"),
+    }
+}
+
+/// What `id` owns outside the clip ([`owned_keys`]) in one document, for the invariant.
+#[derive(PartialEq)]
+struct Owned<'s> {
+    values: Vec<(String, f64)>,
+    bypass: bool,
+    performance: Option<&'s transit_midi::Sequence>,
 }
 
 /// The settings `id` owns outside the clip ([`owned_keys`]), for the invariant.
-fn owned(s: &Session, id: ClipId) -> Vec<(&str, Option<f64>)> {
-    let (prefixes, bypass) = owned_keys(id);
+fn owned(s: &Session, id: ClipId) -> Owned<'_> {
+    let k = owned_keys(id);
+    Owned { values: owned_values(s, &k), bypass: s.edit.flag(&k.bypass), performance: s.midi_originals.get(&id.0) }
+}
+
+/// The edit values under `k`'s prefixes and keys, by key.
+fn owned_values(s: &Session, k: &OwnedKeys) -> Vec<(String, f64)> {
     let mut out = Vec::new();
-    for pre in prefixes {
+    for pre in &k.prefixes {
         let from = (std::ops::Bound::Included(pre.as_str()), std::ops::Bound::Unbounded);
-        out.extend(s.edit.values.range::<str, _>(from).take_while(|(k, _)| k.starts_with(&pre)).map(|(k, v)| (k.as_str(), Some(*v))));
+        out.extend(s.edit.values.range::<str, _>(from).take_while(|(k, _)| k.starts_with(pre.as_str())).map(|(k, v)| (k.clone(), *v)));
     }
-    out.extend(s.edit.flags.get(&bypass).map(|k| (k.as_str(), None)));
+    out.extend(k.keys.iter().filter_map(|key| s.edit.values.get(key).map(|v| (key.clone(), *v))));
     out
 }
 
 /// Give the copy `to` of clip `from` the settings `from` owns outside the clip ([`owned_keys`]), so
-/// a copied clip plays as the original does.
+/// a copied clip plays, conforms and restores its performance as the original does.
 pub fn copy_owned(s: &mut Session, from: ClipId, to: ClipId) {
-    let ((old, bypass), (new, to_bypass)) = (owned_keys(from), owned_keys(to));
-    for (pre, dst) in old.iter().zip(&new) {
-        let from = (std::ops::Bound::Included(pre.as_str()), std::ops::Bound::Unbounded);
-        let copied: Vec<(String, f64)> = s
-            .edit
-            .values
-            .range::<str, _>(from)
-            .take_while(|(k, _)| k.starts_with(pre.as_str()))
-            .map(|(k, v)| (format!("{dst}{}", &k[pre.len()..]), *v))
-            .collect();
-        s.edit.values.extend(copied);
+    let (old, new) = (owned_keys(from), owned_keys(to));
+    let renamed: Vec<(String, f64)> = owned_values(s, &old)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let pre = old.prefixes.iter().zip(&new.prefixes).find_map(|(o, n)| k.strip_prefix(o.as_str()).map(|rest| format!("{n}{rest}")));
+            let key = old.keys.iter().zip(&new.keys).find_map(|(o, n)| (k == *o).then(|| n.clone()));
+            pre.or(key).map(|k| (k, v))
+        })
+        .collect();
+    s.edit.values.extend(renamed);
+    if s.edit.flag(&old.bypass) {
+        s.edit.set_flag(&new.bypass, true);
     }
-    if s.edit.flag(&bypass) {
-        s.edit.set_flag(&to_bypass, true);
+    if let Some(p) = s.midi_originals.get(&from.0).cloned() {
+        s.midi_originals.insert(to.0, p);
     }
 }
 
