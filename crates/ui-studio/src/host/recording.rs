@@ -129,6 +129,9 @@ impl StudioApp {
                 return Err((RecordPrep::Cannot, text));
             }
         };
+        // The tracks this pass records, as armed: the refusal beside a take that may be shifted
+        // follows them until the pass ends, whatever the R buttons do meanwhile.
+        self.auto.shift_pass = self.recording_tracks();
         self.lost_shown = 0;
         self.engine.transport.recording = self.player.is_none();
         Ok(takes)

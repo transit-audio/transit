@@ -372,6 +372,9 @@ pub struct AutoState {
     pass_mark: u64,
     /// What the last thinning removed, for `ui.inspect`.
     pub thinned: usize,
+    /// The tracks the recording pass records, taken when it was prepared (what `arm_recorder`
+    /// armed): the refusal beside a take that may be shifted follows these, not the live R buttons.
+    pub(crate) shift_pass: Vec<TrackId>,
     /// Tests: the double of the shifted-take seam, per track ([`StudioApp::shifted_take`]).
     #[cfg(test)]
     shift_double: HashMap<TrackId, transit_engine::shifted_writing::ShiftedTake>,

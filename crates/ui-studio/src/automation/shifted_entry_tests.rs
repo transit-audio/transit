@@ -164,6 +164,21 @@ fn every_entry_point_that_begins_writing_is_refused_before_it_changes_anything()
     }
 }
 
+/// The refusal follows the takes the pass records, taken when it was prepared, not the live R
+/// buttons: a track disarmed during the take is still recording its take and still refused; a track
+/// armed during the take records nothing in this pass and is not refused.
+#[test]
+fn the_refusal_follows_the_takes_the_pass_records_not_the_live_r_buttons() {
+    let (mut app, t, other) = recording_app(AutomationMode::Touch, SHIFTED);
+    app.run("mix.record_arm", json!({"tracks": [t.0], "value": false})).unwrap();
+    app.run("mix.record_arm", json!({"tracks": [other.0], "value": true})).unwrap();
+    step(&mut app);
+    assert!(recording(&app), "{}", app.status);
+    assert!(!crate::mixer::begin_drag(&mut app, Target::Fader(t), 100.0), "disarmed during the take: still refused");
+    app.mixer.gesture = None;
+    assert!(crate::mixer::begin_drag(&mut app, Target::Fader(other), 100.0), "armed during the take: not in this pass");
+}
+
 /// What stays available during the same recording: an idle mode change, a Read-mode track, an
 /// unrecorded track, and a recorded track whose shift is known to be zero.
 #[test]

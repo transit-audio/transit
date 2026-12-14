@@ -39,10 +39,10 @@ impl StudioApp {
             .collect()
     }
 
-    /// The take `t` records, when its writing is refused: a recording track whose take may be
-    /// shifted.
+    /// The take `t` records, when its writing is refused: a track the engaged pass records (taken
+    /// when the pass was prepared, not the live R buttons) whose take may be shifted.
     fn refused_take(&self, t: TrackId) -> bool {
-        self.recording_tracks().contains(&t) && rule::refuses_writing(self.shifted_take(t))
+        self.auto.shift_pass.contains(&t) && rule::refuses_writing(self.shifted_take(t))
     }
 
     /// The lane's header name and the track's name, for a notice.
