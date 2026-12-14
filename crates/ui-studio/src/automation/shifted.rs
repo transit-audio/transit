@@ -143,6 +143,18 @@ impl StudioApp {
         text
     }
 
+    /// Writing on `t` is refused now: a record operation is engaged, `t` records a take that may be
+    /// shifted, and its mode writes (`mode`: the mode an operation would give it, else the
+    /// track's).
+    fn shift_blocks(&self, t: TrackId, mode: Option<AutomationMode>) -> bool {
+        use AutomationMode as M;
+        if !self.record_engaged() || !self.refused_take(t) {
+            return false;
+        }
+        let mode = mode.or_else(|| self.engine.session().track(t).map(|x| x.mixer.automation_mode));
+        matches!(mode, Some(M::Write | M::Touch | M::Latch | M::TouchLatch))
+    }
+
     /// The write pass's backstop: automation writing on `t` is refused for the rest of the engaged
     /// pass (a track it records whose take may be shifted).
     pub(crate) fn shift_refuses(&self, t: TrackId) -> bool {
@@ -179,18 +191,32 @@ impl StudioApp {
     /// (`mode`: the mode the operation would give it, else the track's). The notice is on the
     /// status line; the recording keeps running. Returns whether it was refused.
     pub(crate) fn refuse_shifted_write(&mut self, t: TrackId, lane: &Lane, mode: Option<AutomationMode>) -> bool {
-        use AutomationMode as M;
-        if !self.record_engaged() || !self.refused_take(t) {
-            return false;
-        }
-        let mode = mode.or_else(|| self.engine.session().track(t).map(|x| x.mixer.automation_mode));
-        if !matches!(mode, Some(M::Write | M::Touch | M::Latch | M::TouchLatch)) {
+        if !self.shift_blocks(t, mode) {
             return false;
         }
         let take = self.shifted_take(t);
         let (lane, track) = self.names(t, lane);
         let Some(text) = rule::writing_refusal(take, &lane, &track) else { return false };
         self.status.set(&text);
+        true
+    }
+
+    /// A changed value from a hosted plug-in's own editor on `t` while writing there is refused
+    /// (the maintainer's ruling 2 of 2026-12-14): the edit is taken into the session as Read mode
+    /// takes it (the caller stores the value and the plug-in and the session agree; the lane, if
+    /// any, goes on driving the parameter at the next automation read, `transit_mix` automation
+    /// `apply` reading every mode but Off), with no touch, so no lane point, no run and no hold the
+    /// mix is told of; the lane picker notes the parameter as touched, as in Read. The musician is
+    /// told. Returns whether the edit is taken this way (the caller then skips its touch).
+    pub(crate) fn hosted_edit_unwritten(&mut self, t: TrackId, slot: usize, param: &str) -> bool {
+        let Some((t, lane)) = Lane::of_param(t, slot, param) else { return false };
+        if !self.shift_blocks(t, None) {
+            return false;
+        }
+        if let Some(plugin) = self.engine.session().track(t).and_then(|x| lane.device(x)).map(|i| i.plugin.clone()) {
+            self.auto.picker.touched(&plugin, param);
+        }
+        self.shift_notice(&[t]);
         true
     }
 

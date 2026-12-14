@@ -10,7 +10,7 @@
 //! - a built-in plug-in panel's control (`set_builtin_param`);
 //! - the device editors' controls (`instrument_editor::set_together` and `set_many`);
 //! - a preset recall (`apply_preset`);
-//! - a hosted plug-in editor's edits (`apply_edits`);
+//! - (a hosted plug-in editor's edits, `apply_edits`, are taken without writing: ruling 2, below);
 //! - a MIDI Learn mapping of a plug-in parameter (`mapped_param_move`);
 //! - a change to Write by the mode menu (`set_automation_mode`) or by a command or the control
 //!   channel (`run("mix.automation_mode")`).
@@ -124,7 +124,6 @@ fn entries() -> Vec<(&'static str, Entry, Lane)> {
             },
             threshold(),
         ),
-        ("hosted editor edit", |a, t| a.apply_edits(vec![(t, 0, "threshold".into(), -30.0)]), threshold()),
         ("MIDI Learn plug-in mapping", |a, t| a.mapped_param_move(t, 0, "threshold", 0.2, "k"), threshold()),
         ("Write by the mode menu", |a, t| assert!(a.set_automation_mode(t, AutomationMode::Write).is_err()), Lane::Volume),
         (
@@ -161,6 +160,40 @@ fn every_entry_point_that_begins_writing_is_refused_before_it_changes_anything()
         let track = app.engine.session().track(t).unwrap();
         assert_eq!(track.mixer.automation_mode, AutomationMode::Touch, "{what}: the mode is kept");
         assert!(track.automation.iter().all(|l| l.points.is_empty()), "{what}: nothing is written");
+    }
+}
+
+/// The maintainer's ruling 2 (2026-12-14): an edit from a hosted plug-in's own editor on a writing
+/// track (Touch, Latch, Write) during such a recording is taken into the session as Read mode takes
+/// it (the stored value follows the plug-in, so a save stores matching state), with no touch, no
+/// lane point and no run; the musician is told; a keep-alive or echo of the value it already has
+/// says nothing.
+#[test]
+fn a_hosted_editor_edit_is_taken_into_the_session_without_writing_automation() {
+    for mode in [AutomationMode::Touch, AutomationMode::Latch, AutomationMode::Write] {
+        let (mut app, t, _) = recording_app(mode, SHIFTED);
+        let said = app.auto.shift_notices.len();
+        let threshold = |a: &StudioApp| a.engine.session().track(t).unwrap().mixer.inserts[0].as_ref().unwrap().params.get("threshold").copied();
+        app.apply_edits(vec![(t, 0, "threshold".into(), -30.0)]);
+        assert_eq!(threshold(&app), Some(-30.0), "{mode:?}: the session follows the plug-in");
+        assert!(app.auto.touches.is_empty(), "{mode:?}: no touch");
+        let name = app.engine.session().track(t).unwrap().name.clone();
+        let want = transit_engine::shifted_writing::writing_unavailable(&[name]);
+        assert_eq!(app.status.to_string(), want, "{mode:?}: told");
+        for _ in 0..6 {
+            step(&mut app);
+        }
+        assert!(recording(&app), "{mode:?}: the recording keeps running");
+        let track = app.engine.session().track(t).unwrap();
+        assert!(track.automation.iter().all(|l| l.points.is_empty()), "{mode:?}: nothing is written");
+        assert!(track.mixer.touched.is_empty(), "{mode:?}: the mix is told of no hold (the lane reads as in Read)");
+        assert_eq!(track.mixer.automation_mode, mode, "{mode:?}: the mode is kept");
+        assert_eq!(threshold(&app), Some(-30.0));
+        assert_eq!(app.auto.shift_notices.len(), said + usize::from(mode != AutomationMode::Write), "{mode:?}: said once (Write was told at the start)");
+        // The plug-in re-reports the value it has: nothing is said.
+        app.status.clear();
+        app.apply_edits(vec![(t, 0, "threshold".into(), -30.0)]);
+        assert!(app.status.message().is_none(), "{mode:?}: an echo says nothing: {}", app.status);
     }
 }
 

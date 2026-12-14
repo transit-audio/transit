@@ -301,11 +301,6 @@ impl StudioApp {
     /// and Touch lets go that long after the last value.
     pub(crate) fn apply_edits(&mut self, edits: Vec<(transit_model::TrackId, usize, String, f32)>) {
         for (t, slot, param, value) in edits {
-            // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4):
-            // the session keeps its value.
-            if self.refuse_shifted_param(t, slot, &param) {
-                continue;
-            }
             // A hosted plug-in re-reports a value it already has (a keep-alive, a rounded echo):
             // only a changed value is a touch, or the held lane would fill with identical points.
             let unchanged = crate::automation::Lane::of_param(t, slot, &param).is_some_and(|(track, lane)| {
@@ -315,7 +310,10 @@ impl StudioApp {
                 // "Learn next touched parameter" takes the first changed parameter it sees.
                 self.learn_touched(t, slot, &param);
             }
-            if !unchanged {
+            // Beside a take that may be shifted the edit is taken as Read mode takes it, with no
+            // touch, so nothing is written (the maintainer's ruling 2 of 2026-12-14): the session
+            // follows the plug-in. Checked after `unchanged`, so an echo says nothing.
+            if !unchanged && !self.hosted_edit_unwritten(t, slot, &param) {
                 self.touch_param(t, slot, &param, true);
             }
             // A hosted instrument's edits go into the session like an insert's (K83), so a mapped
