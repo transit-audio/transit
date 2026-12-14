@@ -392,6 +392,13 @@ impl Publisher {
         let before = self.shared.state.load(Ordering::Acquire);
         rank(before & FLAGS)?;
         let host_ns = self.shared.press_ns.load(Ordering::Relaxed);
+        // The press load is ordered before the state recheck (review N4): without it a weakly
+        // ordered CPU can pair this ticket's state with the next ticket's press. The test-only
+        // mutation `--cfg transit_history_mutation="press_fence"` removes it (never in a product
+        // build); only an arm64 run of `a_pending_press_is_never_paired_with_another_tickets_press`
+        // can catch that.
+        #[cfg(not(transit_history_mutation = "press_fence"))]
+        std::sync::atomic::fence(Ordering::Acquire);
         (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) == before)
             .then_some((Ticket { engine: self.shared.engine, sequence: before & !FLAGS }, host_ns))
     }

@@ -113,7 +113,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 unsafe_code = "forbid"
 # A test-only ordering mutation of the input history (crates/playback/src/record/history.rs), built
 # with RUSTFLAGS="--cfg transit_history_mutation=\"reader_fence\"" to show a weak-memory run catches it.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(transit_history_mutation, values("reader_fence"))'] }
+# "press_fence" removes the fence in the record start's `pending_press` (crates/playback/src/record/start.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(transit_history_mutation, values("reader_fence", "press_fence"))'] }
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
