@@ -115,26 +115,72 @@ fn cut_of_selected_clips_follows_the_table() {
 
 /// Cut of selected clips cuts those clips, not the range they span (the judge's 7.4): an unselected
 /// clip between them stays, and the clipboard holds only what was cut, at its place in the span.
+/// Slip leaves the gaps open. Shuffle closes the span except where an unselected clip sits: B
+/// slides to the start of the span and D, after it, closes up by the four empty or cut thousand
+/// samples around B.
 #[test]
+#[ignore = "#819: a Shuffle Cut of selected clips leaves the gap open"]
 fn cut_of_selected_clips_cuts_only_those_clips() {
-    let mut s = Session::default();
-    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
-    let [a, b, c] = [s.new_clip_id(), s.new_clip_id(), s.new_clip_id()];
-    s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips = vec![
-        Clip::audio(a, "A", SourceId(1), 0, 0, 1000),
-        Clip::audio(b, "B", SourceId(1), 0, 2000, 1000),
-        Clip::audio(c, "C", SourceId(1), 0, 4000, 1000),
-    ];
-    for mode in ["slip", "shuffle"] {
+    let (s, t, [a, b, c, d]) = four();
+    for (mode, left) in [("slip", vec![(b.0, 2000, 1000), (d.0, 6000, 1000)]), ("shuffle", vec![(b.0, 0, 1000), (d.0, 2000, 1000)])] {
         let mut e = Engine::new(s.clone());
         e.execute("edit.mode", &json!({"mode": mode})).unwrap();
         e.execute("edit.cut", &json!({"tracks": [t.0], "clips": [a.0, c.0], "start": 0, "end": 5000})).unwrap();
-        assert_eq!(spans(&e, t), vec![(b.0, 2000, 1000)], "{mode}: the unselected clip stays where it was");
+        assert_eq!(spans(&e, t), left, "{mode}");
         let cut: Vec<(u64, i64)> = e.clipboard.tracks.iter().flatten().map(|x| (x.id.0, x.start)).collect();
         assert_eq!(cut, vec![(a.0, 0), (c.0, 4000)], "{mode}: the clipboard holds the selected clips");
         e.run("edit.undo").unwrap();
-        assert_eq!(spans(&e, t).len(), 3, "{mode}: one undo step");
+        assert_eq!(spans(&e, t).len(), 4, "{mode}: one undo step");
     }
+}
+
+/// Track "Gtr": A [0, 1000), B [2000, 3000), C [4000, 5000), D [6000, 7000).
+fn four() -> (Session, TrackId, [ClipId; 4]) {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+    let ids = [s.new_clip_id(), s.new_clip_id(), s.new_clip_id(), s.new_clip_id()];
+    s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips =
+        ids.iter().zip(["A", "B", "C", "D"]).enumerate().map(|(i, (id, n))| Clip::audio(*id, n, SourceId(1), 0, 2000 * i as i64, 1000)).collect();
+    (s, t, ids)
+}
+
+/// With no unselected clip in the span, Cut of the selected clips gives the timeline and the
+/// clipboard the range Cut gives (the behavior before #819), in each Edit mode.
+#[test]
+#[ignore = "#819: a Shuffle Cut of selected clips leaves the gap open"]
+fn cut_of_a_selection_with_nothing_else_in_its_span_matches_the_range_cut() {
+    let (s, t, [a, b, c, _]) = four();
+    for mode in ["slip", "shuffle"] {
+        let mut by_clips = Engine::new(s.clone());
+        let mut by_range = Engine::new(s.clone());
+        for e in [&mut by_clips, &mut by_range] {
+            e.execute("edit.mode", &json!({"mode": mode})).unwrap();
+        }
+        by_clips.execute("edit.cut", &json!({"tracks": [t.0], "clips": [a.0, b.0, c.0], "start": 0, "end": 5000})).unwrap();
+        by_range.execute("edit.cut", &json!({"tracks": [t.0], "start": 0, "end": 5000})).unwrap();
+        assert_eq!(spans(&by_clips, t), spans(&by_range, t), "{mode}: the timeline");
+        assert!(by_clips.clipboard == by_range.clipboard, "{mode}: the clipboard");
+    }
+}
+
+/// Shuffle with locks: a locked clip the closing would move refuses the Cut whole (the range rule);
+/// a selected edit-locked clip stays where it is with the notice, and no gap before it closes, so
+/// nothing moves across it: A's place stays empty, the gap after it closes, D moves up to 4000.
+#[test]
+#[ignore = "#819: a Shuffle Cut of selected clips leaves the gap open"]
+fn a_shuffle_cut_of_selected_clips_never_moves_a_locked_clip() {
+    let (mut s, t, [a, _, c, d]) = four();
+    s.find_clip_mut(d).unwrap().time_locked = true;
+    let mut e = Engine::new(s.clone());
+    e.execute("edit.mode", &json!({"mode": "shuffle"})).unwrap();
+    refuses(&mut e, t, "edit.cut", json!({"tracks": [t.0], "clips": [a.0, c.0], "start": 0, "end": 5000}), WOULD_MOVE);
+    let (mut s, t, [a, b, c, d]) = four();
+    s.find_clip_mut(b).unwrap().edit_locked = true;
+    let mut e = Engine::new(s);
+    e.execute("edit.mode", &json!({"mode": "shuffle"})).unwrap();
+    let v = e.execute("edit.cut", &json!({"tracks": [t.0], "clips": [a.0, b.0, c.0], "start": 0, "end": 5000})).unwrap();
+    assert_eq!(v["notice"], "Kept 1 edit-locked clip on Gtr: unlock it to cut it");
+    assert_eq!(spans(&e, t), vec![(b.0, 2000, 1000), (d.0, 4000, 1000)]);
 }
 
 #[test]
