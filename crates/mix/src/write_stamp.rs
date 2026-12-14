@@ -598,12 +598,18 @@ impl StampWriter {
                 push(self, &mut run, StampKind::End, prev, ord(i).saturating_sub(1), g);
                 push(self, &mut run, StampKind::Start, x, ord(i), glide.db(i));
             }
+            // A crossing at the block's first sample comes before a due step's Applied, so the
+            // Applied is the new run's (its value took effect at the run's first read), never a
+            // point of the run the crossing closes.
+            if i == 0 && cross == Some(0) {
+                push(self, &mut run, StampKind::Start, x, ord(0), glide.db(0));
+            }
             if i == 0 && due {
                 push(self, &mut run, StampKind::Applied, x, ord(0), glide.start_db());
             }
             // The crossing and the landing inside this segment, in sample order.
             let mut inside = [
-                cross.filter(|c| (i..end).contains(c)).map(|c| (c, StampKind::Start)),
+                cross.filter(|c| *c > 0 && (i..end).contains(c)).map(|c| (c, StampKind::Start)),
                 land.filter(|l| (i..end).contains(l)).map(|l| (l, StampKind::GlideEnd)),
             ];
             // Two at most: one compare puts them in order (a crossing first when both fall at once).

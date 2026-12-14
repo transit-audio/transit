@@ -261,3 +261,25 @@ fn an_audio_strip_lane_that_stops_being_named_ends_at_its_last_read() {
     let ends: Vec<(StampLane, Samples)> = got.iter().filter(|x| x.kind == StampKind::End).map(|x| (x.lane, x.at)).collect();
     assert_eq!(ends, vec![(StampLane::Mute, 511), (StampLane::Volume, 1_023)], "{got:?}");
 }
+
+/// Where a stage behind latency crosses the floor at a block's first sample and a new step is due
+/// in that block, the crossing's Start comes before the step's Applied, and both are of the new run:
+/// the Applied is the new run's (its value took effect at the floor, the run's first read), never a
+/// point of the run the crossing closes. The stage reads 960 behind; the floor is source ordinal 64,
+/// the first read of the block rendered at ordinal 1,024.
+/// Negative control: the crossing at the first sample reported after the Applied (the old order):
+/// the Applied comes first, under the old run.
+#[test]
+fn a_crossing_at_a_blocks_first_sample_starts_the_run_before_a_due_applied() {
+    let mut r = super::stamp_rig::Rig::new(960);
+    r.s.write_floor = 64;
+    r.step();
+    r.run_to(1_024);
+    r.drain();
+    r.step();
+    r.block();
+    let v: Vec<WriteStamp> = r.drain().into_iter().filter(|x| x.ordinal == 64).collect();
+    let got: Vec<(StampKind, i64, bool)> = v.iter().map(|x| (x.kind, x.ordinal, x.lead_in)).collect();
+    assert_eq!(got, vec![(StampKind::Start, 64, false), (StampKind::Applied, 64, false)]);
+    assert_eq!(v[0].run, v[1].run, "one run");
+}
