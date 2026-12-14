@@ -84,8 +84,13 @@ struct T {
     t: TrackId,
     declared: Arc<DeclaredOutputs>,
     gate: Arc<Gate>,
-    made: Receiver<()>,
+    /// The factory's reports: "entered" once it holds the creation, then "made" or "failed".
+    factory: Receiver<&'static str>,
 }
+
+/// How long the test waits for one report of the factory before it fails instead of hanging. The
+/// creation is the built-in synth (milliseconds); this bounds a stall, it times nothing.
+const STALL: Duration = Duration::from_secs(60);
 
 impl Drop for T {
     fn drop(&mut self) {
@@ -105,15 +110,20 @@ impl T {
         let list = Arc::clone(&declared);
         let gate = Arc::new(Gate::default());
         let held = Arc::clone(&gate);
-        let (done, made) = channel();
-        let done = Mutex::new(done);
+        let (report, factory) = channel();
+        let report = Mutex::new(report);
         player.set_plugin_test_hooks(PluginTestHooks {
             host: Host::new(Config { inline: false, ..Config::default() }),
             factory: Arc::new(move |spec: &transit_mix::InstanceSpec| {
+                let send = |what: &'static str| {
+                    let _ = report.lock().unwrap().send(what);
+                };
+                send("entered");
                 held.wait();
-                let inner = transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch.max(1))?.plugin;
-                let _ = done.lock().unwrap().send(());
-                Some(transit_mix::NewInstance { plugin: Box::new(Multi(inner, Arc::clone(&list))), refused_state: false })
+                // Reported whatever the outcome, so the test never waits on a creation that failed.
+                let made = transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch.max(1));
+                send(if made.is_some() { "made" } else { "failed" });
+                Some(transit_mix::NewInstance { plugin: Box::new(Multi(made?.plugin, Arc::clone(&list))), refused_state: false })
             }),
             deferred: Arc::new(|_: &str| true),
             clock: Arc::new(Instant::now),
@@ -122,19 +132,23 @@ impl T {
         let mut app = StudioApp::new(engine, Some(player), Services::default());
         app.ui.show_mixer = true;
         app.ui.show_devices = true;
-        let mut t = T { app, ctx: egui::Context::default(), time: 0.0, t: TrackId(0), declared, gate, made };
+        let mut t = T { app, ctx: egui::Context::default(), time: 0.0, t: TrackId(0), declared, gate, factory };
         t.frames(3);
         let r = t.app.run("track.new", json!({"kind": "instrument"})).unwrap();
         t.t = TrackId(r["tracks"][0].as_u64().unwrap());
         t.app.focus(t.t);
         t.frames(3);
         t.app.engine.session_mut().track_mut(t.t).unwrap().instrument = Some(Insert::new(ID));
-        // The creation is asked for and held; then it is let go and the test waits until the
-        // factory made the instance (no clock); the frames after it notice it ready.
+        // The creation is asked for and held across frames (the factory says it entered); then it
+        // is let go and the test waits for the factory's report; the frames after it notice the
+        // instance ready, in a frame's own service.
         t.frames(3);
+        // timing: stall-bound (STALL turns a hang into a failure; nothing is measured)
+        assert_eq!(t.factory.recv_timeout(STALL), Ok("entered"), "the creation was asked for and is held");
         assert!(!t.live(), "held: not taken yet");
         t.gate.open();
-        t.made.recv().unwrap();
+        // timing: stall-bound (as above)
+        assert_eq!(t.factory.recv_timeout(STALL), Ok("made"), "the factory made the instance");
         t
     }
 
