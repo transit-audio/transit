@@ -158,3 +158,94 @@ fn a_plan_write_that_fails_refuses_the_press_lead_and_says_so() {
     assert_eq!(r.t.app.status.shown(), crate::host::press::dropped_text(DropReason::Refused));
     assert!(r.t.app.take_plan.as_ref().unwrap().takes.iter().all(|t| t.press_lead.is_empty() && t.press_dropped), "the plan names no lead");
 }
+
+/// The take file a declared punch pass left, in one of the states that carry no verified origin.
+#[derive(Clone, Copy, Debug)]
+enum Damaged {
+    /// The chunk stripped: the recorder's plain header, then audio.
+    NoChunk,
+    /// The header cut short inside `fmt ` with the audio right after it (a torn header write):
+    /// nothing past the cut can be walked.
+    TruncatedHeader,
+    /// The descriptor still pending (never finalized), then audio.
+    Pending,
+}
+
+fn damaged(kind: Damaged) -> Vec<u8> {
+    let frames = 1_000u64;
+    let mut bytes = match kind {
+        Damaged::NoChunk => transit_audio_io::wav_float_header(2, 48_000, frames).unwrap(),
+        Damaged::TruncatedHeader => transit_audio_io::wav_float_header(2, 48_000, frames).unwrap()[..30].to_vec(),
+        Damaged::Pending => transit_audio_io::take_origin::wav_float_header(2, 48_000, frames, &transit_audio_io::take_origin::pending()).unwrap(),
+    };
+    for k in 0..frames * 2 {
+        bytes.extend_from_slice(&(f32::from(u16::try_from(k % 256).unwrap()) / 256.0).to_le_bytes());
+    }
+    bytes
+}
+
+/// Amendment part 4.3: the prepared plan of a punch whose takes carry the take-origin chunk declares
+/// the format, so a take file of that pass with no verified origin never takes legacy semantics:
+/// crashed before the writer decided (the plan names no latch), it is kept where it is, not placed,
+/// listed and said with its path.
+#[test]
+fn a_declared_punch_pass_whose_take_file_has_no_verified_origin_is_kept_unplaced_and_said_with_its_path() {
+    for kind in [Damaged::NoChunk, Damaged::TruncatedHeader, Damaged::Pending] {
+        let (mut r, _) = punched(&format!("press-host-declared-{kind:?}"));
+        let plan = r.t.app.take_plan.clone().unwrap();
+        assert!(plan.press_format, "{kind:?}: a pressed punch with an origin declares the take-origin format");
+        // The plan naming the lead lands (no host frame runs after it, so the writer still holds
+        // and nothing has decided: the plan names no latch); then the process dies. The writer,
+        // holding the lead, writes nothing to the file meanwhile (`kill_writer_for_test` does not
+        // end a held lead: the interim hold, gone at step 7).
+        let autosaver = r.t.app.autosaver.take().unwrap();
+        autosaver.set_test_gate(TestGate::Open);
+        autosaver.flush().expect("the plan lands");
+        drop(autosaver);
+        let path = plan.takes[0].path.clone();
+        let bytes = damaged(kind);
+        std::fs::write(&path, &bytes).unwrap();
+        let left = transit_engine::autosave::leftovers(&r.dir.join("Autosave"));
+        assert_eq!(left.len(), 1, "{kind:?}: one interrupted session");
+        let on_disk: transit_engine::io::Recording =
+            serde_json::from_str(&std::fs::read_to_string(left[0].dir.join("recording.json")).unwrap()).unwrap();
+        assert!(on_disk.press_format && on_disk.latch_id.is_none(), "{kind:?}: the prepared plan on disk declares the format, no latch");
+        let mut e = transit_engine::Engine::default();
+        let rec = transit_engine::autosave::recover(&mut e, &left[0]).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
+        assert!(rec.refused.is_none(), "{kind:?}: nothing refused");
+        let clips: usize = e.session().tracks.iter().flat_map(|t| &t.playlists).map(|p| p.clips.len()).sum();
+        assert_eq!(clips, 0, "{kind:?}: not placed as planned");
+        let shown = path.display().to_string();
+        let listed: Vec<String> = e.session().unplaced_takes.iter().map(ToString::to_string).collect();
+        let said = e.messages_since(0).to_vec();
+        if matches!(kind, Damaged::TruncatedHeader) {
+            // No header to read the audio by: the recovery's repair refuses it as a take, and the
+            // recovery report names it with its path (`missing`), as any unreadable take file.
+            assert!(
+                rec.missing.iter().any(|m| m.contains(&shown)),
+                "{kind:?}: reported with its path: {:?}; listed {listed:?}; said {said:?}",
+                rec.missing
+            );
+        } else {
+            assert!(
+                listed.iter().any(|l| l.contains("Take_01.wav")),
+                "{kind:?}: listed unplaced: {listed:?}; missing {:?}; said {said:?}",
+                rec.missing
+            );
+            assert!(said.iter().any(|m| m.contains(&shown)), "{kind:?}: said with its path {shown}: {said:?}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{kind:?}: the file kept as it was");
+    }
+}
+
+/// A pass whose takes carry no chunk (a start from stop: no press) declares nothing: its plan keeps
+/// the legacy semantics.
+#[test]
+fn a_start_from_stop_declares_no_take_origin_format() {
+    let mut r = rig(Reference::Heard, false, Clock::Degraded, "press-host-undeclared");
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    pump(&mut r, 3);
+    let plan = r.t.app.take_plan.clone().expect("recording");
+    assert!(!plan.takes.is_empty() && !plan.press_format, "a start from stop is not a punch: {plan:?}");
+}

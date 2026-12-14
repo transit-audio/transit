@@ -236,7 +236,9 @@ impl StudioApp {
             punch_in: play.is_none(),
             press: None,
             latch_id: None,
-            press_format: false,
+            // The takes carry the take-origin chunk: a file of this pass without a verified origin
+            // never takes legacy semantics (ADR 0073 amendment 2026-12-13, part 4.3).
+            press_format: self.press_pass.format,
         });
     }
 
@@ -302,6 +304,7 @@ impl StudioApp {
     fn arm_recorder(&mut self) -> Result<Vec<transit_engine::io::Take>, String> {
         let midi = self.midi_armed();
         let mut takes = Vec::new();
+        self.press_pass.format = false;
         let audio = self.audio_armed();
         if audio || midi.is_empty() {
             takes = self.arm_audio_takes()?;
@@ -410,7 +413,11 @@ impl StudioApp {
             // place in `plan`, the order the recovery plan lists them in.
             let origin =
                 self.pass_id.map(|pass| transit_playback::record::press::PassOrigin { pass, session_rate: self.engine.session().sample_rate.hz() });
-            player.prepare_recording_pressed(r, plan, self.press_pass.take_pending(), origin)?;
+            let press = self.press_pass.take_pending();
+            // Exactly the takes the recorder creates with the chunk: a pressed ticket with an origin.
+            let format = press.is_some() && origin.is_some();
+            player.prepare_recording_pressed(r, plan, press, origin)?;
+            self.press_pass.format = format;
         } else {
             r.arm(plan)?;
         }

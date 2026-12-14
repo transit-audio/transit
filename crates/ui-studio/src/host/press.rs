@@ -30,6 +30,9 @@ pub(crate) struct PressPass {
     dropping_ticket: Option<transit_engine::autosave::Ticket>,
     /// The writer's decision is in the plan.
     decided: bool,
+    /// The pass's audio takes were armed with the take-origin chunk (a pressed ticket with the
+    /// pass's origin): its plan declares the format (ADR 0073 amendment 2026-12-13, part 4.3).
+    pub(super) format: bool,
 }
 
 /// What the status line says when the writer dropped a punch's press lead.
