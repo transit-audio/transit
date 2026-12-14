@@ -380,6 +380,10 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
     let sh = shuffle(s) && !cb.automation_only;
     let follow = s.edit.automation_follows_edit;
     let replace = Some(selection).filter(|r| sh && given.is_none() && !r.is_empty());
+    // Replacing the selection cuts it first: a range edit, refused over a locked clip (#819).
+    if let Some(refused) = replace.and_then(|r| crate::locks::range_refusal(s, &tracks, r, &std::collections::HashSet::new())) {
+        return Err(refused);
+    }
     let s = e.session_mut();
     let mut pasted = 0;
     for (i, t) in tracks.iter().enumerate() {
@@ -429,6 +433,9 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
             return Ok(json!({"removed": n, "notice": crate::locks::kept_notice(&kept, "delete"), "kept_locked": true}));
         }
     } else {
+        if let Some(refused) = crate::locks::range_refusal(s, &tracks, range, &std::collections::HashSet::new()) {
+            return Err(refused);
+        }
         for t in &tracks {
             n += ops::clear_range(s, *t, range, sh).len();
         }
@@ -676,6 +683,11 @@ fn insert_silence(e: &mut Engine, p: &Value) -> Result<Value> {
     let range = range_param(e, "edit.insert_silence", p)?;
     let sh = shuffle(e.session());
     let follow = e.session().edit.automation_follows_edit;
+    // Slip clears the range: a range edit, refused over a locked clip (#819); Shuffle's room
+    // stops before one (`make_room`).
+    if !sh && let Some(refused) = crate::locks::range_refusal(e.session(), &tracks, range, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let s = e.session_mut();
     for t in &tracks {
         if sh {

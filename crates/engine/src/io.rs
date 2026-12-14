@@ -472,6 +472,10 @@ pub fn transients_in(s: &Session, cmd: &str, t: TrackId, r: Range, sens: f32) ->
 /// Strip Silence: keep only the non-silent ranges of clips inside `r`.
 pub fn strip_silence(s: &mut Session, t: TrackId, r: Range, thr: f32, min_len: Samples, pre: Samples, post: Samples) -> Result<usize> {
     let r = bounded_to_track(s, t, r);
+    // A range edit, refused over a locked clip before anything renders (#819).
+    if let Some(refused) = crate::locks::range_refusal(s, &[t], r, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let keep = non_silent(s, t, r, SilenceOptions { threshold: thr, min_len, pre, post })?;
     let mut cut_points = vec![r.start];
     for (a, b) in &keep {

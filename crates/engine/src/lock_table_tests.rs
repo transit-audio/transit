@@ -114,7 +114,6 @@ fn cut_of_selected_clips_follows_the_table() {
 }
 
 #[test]
-#[ignore = "#819: until range edits refuse a locked clip"]
 fn range_edits_that_would_split_shorten_or_move_a_locked_clip_are_refused_whole() {
     for edit_lock in [false, true] {
         let cases: Vec<(&str, Value, &str)> = vec![
@@ -148,7 +147,6 @@ fn range_edits_that_would_split_shorten_or_move_a_locked_clip_are_refused_whole(
 }
 
 #[test]
-#[ignore = "#819: until range edits refuse a locked clip"]
 fn a_shuffle_paste_that_replaces_a_selection_over_a_locked_clip_is_refused() {
     let (mut e, t, _) = audio(false);
     e.execute("edit.copy", &json!({"tracks": [t.0], "start": 6000, "end": 7000})).unwrap();

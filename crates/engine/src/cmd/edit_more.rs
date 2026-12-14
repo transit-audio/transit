@@ -672,6 +672,10 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
     let tracks = tracks_required(e, id, p)?;
     let r = nonempty_range(e, p, id)?;
     let sh = shuffle(e.session());
+    // A move takes the range off the main playlist: a range edit, refused over a locked clip (#819).
+    if mv && let Some(refused) = crate::locks::range_refusal(e.session(), &tracks, r, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in &tracks {
