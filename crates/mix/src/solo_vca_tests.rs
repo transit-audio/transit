@@ -152,3 +152,19 @@ fn a_muted_vca_on_a_group_closes_the_groups_strip_and_not_a_bypassing_member() {
         &bounce(&with(&s, |s| mute(s, &[a, c, d, x]))),
     );
 }
+
+/// Solo-safe beside a soloed VCA (#818): an unrelated solo-safe track still plays; a solo-safe VCA
+/// opens none of its own tracks (solo-safe implies nothing).
+#[test]
+fn solo_safe_beside_a_soloed_vca() {
+    let (mut s, [v, _, _, _, b, _, d, x]) = split();
+    let w = vca(&mut s, "W", &[d]);
+    same(
+        "V soloed, X and W solo-safe",
+        &bounce(&with(&s, |s| {
+            solo(s, &[v]);
+            crate::solo_tests::safe(s, &[x, w]);
+        })),
+        &bounce(&with(&s, |s| mute(s, &[b, d]))),
+    );
+}
