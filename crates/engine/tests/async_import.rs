@@ -426,7 +426,6 @@ fn a_commit_refused_by_a_locked_clip_keeps_the_import_for_another_place() {
 /// A commit refused by the checks that run after the command (a frozen track) leaves the job staged
 /// and adds no undo step and no journal line (#819): the placement had already happened by then.
 #[test]
-#[ignore = "#819: a refusal after the commit's placement loses the staged job"]
 fn a_commit_refused_after_placing_keeps_the_import_and_adds_no_step() {
     let d = Dir::new("frozen");
     let (mut e, track) = engine_with_track();

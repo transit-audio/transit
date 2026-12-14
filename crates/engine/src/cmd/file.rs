@@ -329,6 +329,9 @@ fn commit_import(e: &mut Engine, p: &Value) -> Result<Value> {
     let file = prepared.name.clone();
     let path = prepared.path.clone();
     let r = crate::io::place_prepared(e, prepared, track, at, name)?;
+    // The checks after every edit run now, before the job is taken and the undo step and journal
+    // line are written: a refusal by them (a frozen track) leaves the job staged (#819).
+    e.validate_now(CMD, &before)?;
     e.imports.take(id)?;
     let shown = name.unwrap_or(&file);
     let stem = std::path::Path::new(shown).file_stem().and_then(|x| x.to_str()).unwrap_or(shown);

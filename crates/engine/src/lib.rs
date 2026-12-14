@@ -1065,6 +1065,13 @@ impl Engine {
         }
     }
 
+    /// The checks every edit gets after it runs ([`Engine::validate_edit`]), run now by a command
+    /// about to do what a refusal afterwards could not undo (take a staged import, push its own
+    /// undo step), so that the refusal comes first (#819).
+    pub(crate) fn validate_now(&self, id: &str, before: &Arc<Session>) -> Result<()> {
+        self.validate_edit(id, before, &Arc::clone(&self.saved))
+    }
+
     fn validate_edit(&self, id: &str, before: &Arc<Session>, saved: &Arc<Session>) -> Result<()> {
         // Opening a document replaces the saved snapshot too; existing route problems are
         // reported on open. Ordinary edits may introduce neither loops nor insert conflicts.
