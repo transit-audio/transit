@@ -263,3 +263,61 @@ fn a_last_event_before_a_punch_out_onto_a_following_clip_plays_one_tick_early() 
     let ccs: Vec<i64> = got.iter().filter(|(_, m)| m[0] & 0xF0 == 0xB0 && m[1] == 1 && m[2] == 77).map(|g| g.0).collect();
     assert_eq!((ons, ccs), (vec![early], vec![early]), "the last attack and controller play one tick early: {got:?}");
 }
+
+/// #808, review N-A: a recorded MIDI event that no playable tick of its clip fits is kept in the
+/// clip but not heard (ADR 0026 amendment 2026-12-13), and Stop says so on the status line, not
+/// only in the log. Reachable through the host's own planning without a punch range only as a
+/// punch-out on the fly onto a following clip, in a take shorter than a tick: the take is placed
+/// as `[latch, F)`, the clip at `F` is untouched (a fixed edge), and an attack inside the take
+/// rounds onto the take's first tick, which `F`'s grid excludes. Blocks of 8 frames make such a
+/// take; the pre-roll is varied until the latch and `F` share a tick.
+#[test]
+fn a_recorded_event_no_tick_fits_is_said_on_the_status_line_at_stop() {
+    let frames = 8;
+    let mut said = None;
+    // timing: a bound on device-free pre-roll blocks; success requires the sub-tick take below.
+    for pre in 0..16 {
+        let (mut app, dir) = armed();
+        let t = app.engine.session().tracks[0].id;
+        cmd(&mut app, "transport.play", json!({})).unwrap();
+        until_frames(&mut app, frames, 4_000, |a| a.lifecycle.phase == TransportPhase::Playing);
+        for _ in 0..pre {
+            step_frames(&mut app, frames);
+        }
+        cmd(&mut app, "transport.record", json!({})).unwrap();
+        until_frames(&mut app, frames, 4_000, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+        let latch = player(&app).midi_recording_latch().unwrap();
+        let (sr, tempo) = {
+            let s = app.engine.session();
+            (s.sample_rate, s.tempo.clone())
+        };
+        let l = latch.position.sample;
+        let want = player(&app).samples_since(latch, sr.hz()).unwrap();
+        if want < 1 || tempo.samples_to_ticks(l, sr) != tempo.samples_to_ticks(l + want, sr) {
+            continue;
+        }
+        let f = l + want;
+        {
+            let s = app.engine.session_mut();
+            let id = s.new_clip_id();
+            let n = transit_midi::Note { pitch: 72, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 240 };
+            let seq = transit_midi::Sequence { notes: vec![n].into(), ctrls: Vec::new() };
+            transit_engine::edit::place_clip(s, t, transit_model::Clip::midi(id, "next", f, 48_000, seq));
+        }
+        player(&app).inject_midi_capture(note(latch.output_frame, t, 64, true));
+        cmd(&mut app, "transport.record", json!({})).unwrap();
+        until_frames(&mut app, frames, 4_000, |a| a.lifecycle.phase == TransportPhase::Playing && !a.take_resources());
+        let spans: Vec<(i64, i64)> = app.engine.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end())).collect();
+        assert_eq!(spans, vec![(l, f), (f, f + 48_000)], "the take ends at the record-off frame; the clip there is untouched");
+        said = Some(app.status.to_string());
+        drop(dir);
+        break;
+    }
+    let said = said.expect("a pre-roll after which the latch and the record-off frame share a tick");
+    assert!(
+        said.contains(
+            "1 recorded MIDI event at a punch, loop or clip edge cannot play: no tick inside the clip fits it. It is kept in the clip; extend the clip to hear it."
+        ),
+        "the status line says what cannot play: {said}"
+    );
+}

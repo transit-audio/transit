@@ -528,15 +528,22 @@ impl PreparedMidi {
 /// Why a pass is kept but not placed when a track it recorded MIDI on is gone.
 pub const TRACK_GONE: &str = "a MIDI track it was recorded on was deleted";
 
+/// What every [`unplayable_note`] holds, whatever its count: the host finds the engine's report of
+/// a pass by it ([`is_unplayable_note`]) and ends Stop's and recovery's status line with it.
+pub const UNPLAYABLE_NOTE_MARK: &str = " at a punch, loop or clip edge cannot play: no tick inside the clip fits";
+
+/// Whether the engine message `m` is a pass's [`unplayable_note`].
+pub fn is_unplayable_note(m: &str) -> bool {
+    m.contains(UNPLAYABLE_NOTE_MARK)
+}
+
 /// What a placed pass says of `n` recorded note-ons or controllers kept where no tick of their clip
 /// can sound them: a fixed edge (punch-out, loop end, following clip) leaves no playable tick inside
 /// the recording interval (ADR 0026 amendment 2026-12-13). They stay in the clip, never moved out.
 pub(crate) fn unplayable_note(n: usize) -> String {
     let (what, them, they) =
         if n == 1 { ("1 recorded MIDI event".to_string(), "it", "It is") } else { (format!("{n} recorded MIDI events"), "them", "They are") };
-    format!(
-        "{what} at a punch, loop or clip edge cannot play: no tick inside the clip fits {them}. {they} kept in the clip; extend the clip to hear {them}."
-    )
+    format!("{what}{UNPLAYABLE_NOTE_MARK} {them}. {they} kept in the clip; extend the clip to hear {them}.")
 }
 
 /// Why a pass is kept but not placed when the clip it overdubs on `track` is gone.

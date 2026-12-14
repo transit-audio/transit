@@ -782,7 +782,12 @@ fn recovery_of_a_looped_pass_past_the_lap_limit_keeps_every_lap() {
     let (next, _) = recovered(&root);
     let status = next.status.clone();
     assert!(status.starts_with("Recovered "), "{status}");
-    assert!(status.ends_with(&transit_engine::take_laps::over_limit_note(2)), "{status}");
+    // The four-sample laps hold no tick a recorded event could sound at their edge: the recovery
+    // status says so (#808) after the lap-limit note.
+    let over = transit_engine::take_laps::over_limit_note(2);
+    let (_, after) = status.split_once(over.as_str()).unwrap_or_else(|| panic!("{status}"));
+    assert!(transit_engine::midi_take::is_unplayable_note(after.trim_start_matches(". ")), "{status}");
+    assert!(status.ends_with("hear them."), "{status}");
     let tr = next.engine.session().track(t).unwrap();
     let mut takes: Vec<(i64, i64, Vec<u8>)> = tr
         .playlists

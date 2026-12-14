@@ -734,17 +734,25 @@ impl StudioApp {
     }
 
     /// End `report` with what the engine said, since `mark`, about laps of this pass that
-    /// are not a take of their own (#522, #634), after the placement reports: a final take past the
+    /// are not a take of their own (#522, #634) and about recorded MIDI events no tick can sound (#808), after the placement reports: a final take past the
     /// lap limit, said once, and each last lap too short to be a take with the file that keeps it.
     /// More than two such files, or any whose note the engine's 100-message list no longer holds,
     /// are given as their exact count (the engine counts them as it places) and the log. The
     /// engine logged each note. Stop and crash recovery both end their report with it.
     pub(crate) fn report_lap_notes(&mut self, report: &mut String, mark: LapMark) {
+        use transit_engine::midi_take::is_unplayable_note;
         use transit_engine::take_laps::{OVER_LIMIT_NOTE, SHORT_LAP_NOTE};
         let files = self.engine.short_laps().saturating_sub(mark.short);
         let said = self.engine.messages_since(mark.messages);
         let mut notes: Vec<String> = Vec::new();
         for m in said.iter().filter(|m| m.starts_with(OVER_LIMIT_NOTE)).map(|m| m.trim_end_matches('.').to_string()) {
+            if !notes.contains(&m) {
+                notes.push(m);
+            }
+        }
+        // A recorded event no tick of its clip can sound (#808): kept in the clip, said here so the
+        // musician who loses the sound hears of it, once, after the lap-limit note.
+        for m in said.iter().filter(|m| is_unplayable_note(m)).map(|m| m.trim_end_matches('.').to_string()) {
             if !notes.contains(&m) {
                 notes.push(m);
             }
