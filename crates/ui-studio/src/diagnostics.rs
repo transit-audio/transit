@@ -216,21 +216,30 @@ impl Redaction {
     pub fn apply(&self, text: &str) -> String {
         let mut out = text.to_owned();
         if let Some(home) = self.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() >= 2) {
-            out = replace_ci(&out, home, "~", false);
-            out = replace_ci(&out, &home.replace('\\', "/"), "~", false);
-            out = replace_ci(&out, &home.replace('/', "\\"), "~", false);
+            out = replace_ci(&out, home, "~", Word::Any);
+            out = replace_ci(&out, &home.replace('\\', "/"), "~", Word::Any);
+            out = replace_ci(&out, &home.replace('/', "\\"), "~", Word::Any);
         }
         // The computer's names come first, whole words only, so "mac" does not rewrite "Macro Oscillator". They go before
         // the user and owner names: an owner's name sits inside a computer name ("Alice's Batcave"), and replacing it first
         // would leave the rest of the computer's name in the file.
         for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= 3) {
-            out = replace_ci(&out, host, "<computer>", true);
+            // Windows keeps only the first 15 characters of a longer name (the NetBIOS name): the rest of the full name,
+            // which a port can carry, goes with it.
+            let rule = if host.chars().count() == NETBIOS_NAME_LEN { Word::Prefix } else { Word::Whole };
+            out = replace_ci(&out, host, "<computer>", rule);
         }
-        // A user name (and an owner's name read from a computer name) matches anywhere in a word: missing an identity is
-        // worse than damaging a gear name ("art" inside "Arturia" is the price). It also catches a person's name left
-        // inside a computer name the whole-word rule skipped.
-        for user in self.user.iter().chain(&self.owners).map(|u| u.trim()).filter(|u| u.len() >= 3) {
-            out = replace_ci(&out, user, "<user>", false);
+        // A user name (and an owner's name read from a computer name, and the profile folder's name, which differs from
+        // the sign-in name on a renamed or Microsoft account) matches anywhere in a word: missing an identity is worse
+        // than damaging a gear name ("art" inside "Arturia" is the price). It also catches a person's name left inside a
+        // computer name the whole-word rule skipped. The longest goes first, so "alicesm" is not cut to "<user>sm" by
+        // "alice".
+        let folder = self.home.as_deref().and_then(|h| h.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next());
+        let mut users: Vec<&str> =
+            self.user.iter().chain(&self.owners).map(String::as_str).chain(folder).map(str::trim).filter(|u| u.len() >= 3).collect();
+        users.sort_by_key(|u| std::cmp::Reverse(u.len()));
+        for user in users {
+            out = replace_ci(&out, user, "<user>", Word::Any);
         }
         out
     }
@@ -330,9 +339,22 @@ fn decode_xml_entities(text: &str) -> String {
     out
 }
 
-/// ASCII case-insensitive replace of every `needle` (exact for a non-ASCII needle). With `whole_word`, only where the
-/// characters on both sides are not letters or digits.
-fn replace_ci(text: &str, needle: &str, with: &str, whole_word: bool) -> String {
+/// How `replace_ci` bounds a match.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// Anywhere, inside words too.
+    Any,
+    /// Only where the characters on both sides are not letters or digits.
+    Whole,
+    /// Starting a word, and taking the letters and digits that follow it too (the rest of a longer name).
+    Prefix,
+}
+
+/// The longest name a Windows `COMPUTERNAME` holds (the NetBIOS limit).
+const NETBIOS_NAME_LEN: usize = 15;
+
+/// ASCII case-insensitive replace of every `needle` (exact for a non-ASCII needle), bounded as `word` says.
+fn replace_ci(text: &str, needle: &str, with: &str, word: Word) -> String {
     if needle.is_empty() {
         return text.to_owned();
     }
@@ -344,10 +366,15 @@ fn replace_ci(text: &str, needle: &str, with: &str, whole_word: bool) -> String 
         if i < at {
             continue;
         }
-        let end = i + needle.len();
-        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        if whole_word && (word(text[..i].chars().next_back()) || word(text[end..].chars().next())) {
+        let mut end = i + needle.len();
+        let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        if word != Word::Any && letter(text[..i].chars().next_back()) {
             continue;
+        }
+        match word {
+            Word::Whole if letter(text[end..].chars().next()) => continue,
+            Word::Prefix => end += text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>(),
+            _ => {}
         }
         out.push_str(&text[at..i]);
         out.push_str(with);
@@ -1225,6 +1252,29 @@ mod tests {
         // Control: the owner's name alone, without the computer names, leaves the machine's own name in place.
         let owner_only = Redaction { owners: vec!["Alice".into()], ..Redaction::default() };
         assert!(owner_only.apply("Alices-Batcave.local").to_lowercase().contains("batcave"));
+    }
+
+    #[test]
+    fn a_windows_computer_name_cut_at_fifteen_characters_also_hides_the_rest_of_the_full_name() {
+        // COMPUTERNAME is the NetBIOS name, cut at 15 characters: a longer DNS name still reaches the log in full.
+        let r = Redaction::from_names(None, None, vec!["STUDIO-WORKSTAT".into()]);
+        assert_eq!(r.apply("STUDIO-WORKSTATION-usb, studio-workstat, xSTUDIO-WORKSTAT"), "<computer>-usb, <computer>, xSTUDIO-WORKSTAT");
+        // Control: a shorter name still has to end at a word boundary.
+        let short = Redaction::from_names(None, None, vec!["STUDIO-WORKST".into()]);
+        assert_eq!(short.apply("STUDIO-WORKSTATION"), "STUDIO-WORKSTATION");
+    }
+
+    #[test]
+    fn the_profile_folders_name_is_a_user_name_when_the_account_name_differs() {
+        // A renamed or Microsoft account: the folder is not the sign-in name.
+        let r = Redaction::from_names(Some(r"C:\Users\alicesm".into()), Some("Alice".into()), Vec::new());
+        assert_eq!(r.apply(r"C:\Users\alicesm\keys, alicesm's keys, Alice"), r"~\keys, <user>'s keys, <user>");
+        // Control: with no home folder there is no folder name to hide.
+        let none = Redaction::from_names(None, Some("Bobby".into()), Vec::new());
+        assert_eq!(none.apply("alicesm's keys"), "alicesm's keys");
+        // A folder name under three characters is left alone, like a short user name.
+        let short = Redaction::from_names(Some("/home/ab".into()), None, Vec::new());
+        assert_eq!(short.apply("ab keys"), "ab keys");
     }
 
     #[test]
