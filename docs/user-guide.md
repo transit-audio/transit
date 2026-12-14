@@ -113,29 +113,44 @@ Yes means the operation is allowed:
 | Trim it, keeping its material in place | Yes | No |
 | A range edit that splits or shortens it | No | No |
 | Delete, Cut or Clear it when it is selected | Yes | No |
-| Edit its contents (MIDI notes, gain, fades, loop) or its name, color or mute | Yes | No |
+| Edit its contents (MIDI notes, gain, fades, loop) or its name, color, rating or mute | Yes | No |
 | Have another clip placed over it | No | No |
 | Shift it with Cut Time or Insert Time | No | No |
 
 Separate splits a time-locked clip and both pieces keep the lock; it is refused on an edit-locked
-clip. A time-locked clip keeps its position in samples when the tempo changes; an edit-locked clip
-that is not also time-locked moves with its bars. A copy of a locked clip is locked too. To change
-what a lock protects, unlock the clip first: there is no override.
+clip. Heal will not join a time-locked piece with one that is not. A time-locked clip keeps its
+position in samples when the tempo changes; an edit-locked clip that is not also time-locked moves
+with its bars, its notes, fades and loop with it, and a tempo change that would trim or shorten it
+is refused. Grouping, ungrouping or regrouping an edit-locked clip is refused. Send to Back and
+Bring to Front only change which clip is drawn on top (overlapping clips all play), so they work on
+locked clips. To change what a lock protects, unlock the clip first: there is no override.
 
 An operation that would break a lock is refused whole: nothing changes and the status line says
-why, naming the track: "Gtr has a locked clip where this would land" (a move, copy, paste,
-duplicate, repeat, drop from the browser, import, bounce or render landing on it), "Gtr has a
-locked clip in this range" (Cut, Clear, Insert Silence, Strip Silence or Cut Time over it), "Gtr has
-a locked clip this would move" (Cut Time or Insert Time before it), or "Gtr has an edit-locked clip:
-unlock it to change it". With a selection of locked and unlocked clips, Delete, Cut and clip edits
-apply to the others, the edit-locked clips stay, and the status line says how many were kept and
-on which tracks. While you drag, the clips that would land on a locked clip are hatched, and so is
-the clip in the way. An overwriting loop drag stops at a locked clip.
+why, naming the track: "Gtr has a locked clip where this would land" (a copy, paste, duplicate,
+repeat, drop from the browser, import, bounce or render landing on it), "Gtr has a locked clip in
+this range" (Cut, Clear, Insert Silence, Strip Silence or Cut Time over it), "Gtr has a locked clip
+this would move" (Cut Time or Insert Time before it), "Gtr has a locked clip in the comp edit"
+(choosing a take over it, or choosing a locked take), or "Gtr has an edit-locked clip: unlock it to
+change it". With a selection of locked and unlocked clips, Delete, Cut and clip property edits
+(gain, mute, effects and the like) apply to the others, the edit-locked clips stay, and the status
+line says how many were kept and on which tracks; moves, nudges, spacing and quantize to grid do
+the same with clips under either lock ("Kept 1 locked clip on Gtr: unlock it to move it"), unless
+the clips moved share a group with a locked one, which refuses the move. Other edits of a mixed
+selection (MIDI note edits, fades, Separate, trims) are refused whole. While you drag, the clips
+that would land on a locked clip are hatched, and so is the clip in the way. An overwriting loop
+drag stops at a locked clip.
 
-A recording pass that would land on a locked clip is not placed: the take is kept in the unplaced
-takes and the status line says "Gtr has a locked clip where this pass recorded". A MIDI overdub
-into an edit-locked clip is refused the same way; a time-locked clip takes it. Deleting a track or
-a playlist removes its clips, locked or not.
+An edit lock protects a clip on its own playlist, not the track's choice of playlist: you can
+select, create or duplicate a playlist without unlocking anything, and the locked clip stays as it
+is on the playlist it belongs to. A copy of a locked clip, on a duplicated playlist or anywhere
+else, is locked the same way and keeps its clip effects. Copy to New Playlist says that the new
+playlist is now playing.
+
+A recording pass that would land on a locked clip, in any of its loop passes, is not placed: the
+take is kept in the unplaced takes and the status line says "Gtr has a locked clip where this pass
+recorded". A MIDI overdub into an edit-locked clip is refused the same way; a time-locked clip
+takes it. A track or playlist that holds an edit-locked clip is not deleted, and Flatten and Delete
+Take never remove one: unlock it first.
 
 ## Piano roll
 
