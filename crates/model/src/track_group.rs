@@ -111,6 +111,18 @@ impl Session {
         self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.vca_of(folder).is_some_and(|v| v.mixer.mute))
     }
 
+    /// Whether `t` sits inside a routing folder (a group or a rack, at any depth up to 64 folders
+    /// above `t`, active or not) that is directly assigned to an active VCA Master whose Mute is on:
+    /// that VCA then controls `t` through the folder (ADR 0058 decision 6, amended 2026-12-14). Its
+    /// Mute takes precedence over every Solo for `t`, whatever `t`'s audio routing, so the mix closes
+    /// `t`'s gate while solo is in force (unless `t` is solo-safe). One level of assignment: a VCA's
+    /// VCA is not followed. `t`'s own assignment is not looked at (its own VCA's Mute closes its gate
+    /// directly). Allocation-free.
+    #[must_use]
+    pub fn in_folder_on_muted_vca(&self, t: &Track) -> bool {
+        self.any_enclosing_folder(t, |folder| self.vca_of(folder).is_some_and(|v| v.mixer.mute && !v.inactive))
+    }
+
     /// The VCA Master `t` is assigned to (`mixer.vca` naming a track of kind VCA), if any. One level:
     /// the mix applies a member's own VCA's level and mute, never a VCA's VCA.
     #[must_use]
@@ -349,6 +361,43 @@ mod tests {
         s.track_mut(v).unwrap().mixer.vca = Some(outer.0);
         s.track_mut(outer).unwrap().mixer.solo = true;
         assert!(!on(&s, b), "a VCA's VCA is not followed");
+    }
+
+    /// The maintainer's VCA ruling of 2026-12-14: a track inside a folder on an active muted VCA, at
+    /// any depth, through an inactive folder too; not through a VCA's VCA, not by its own assignment,
+    /// not when the VCA is inactive or unmuted; overlapping assignments each count.
+    #[test]
+    fn a_track_in_a_folder_on_a_muted_vca() {
+        let mut s = Session::default();
+        let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+        let inner = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Guitars"));
+        let b = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let other = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Click"));
+        let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V"));
+        let w = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("W"));
+        for (t, f) in [(inner, outer), (b, inner)] {
+            s.track_mut(t).unwrap().folder = Some(f);
+        }
+        let on = |s: &Session, t: TrackId| s.in_folder_on_muted_vca(s.track(t).unwrap());
+        s.track_mut(outer).unwrap().mixer.vca = Some(v.0);
+        assert!(!on(&s, b), "V unmuted");
+        s.track_mut(v).unwrap().mixer.mute = true;
+        assert!(on(&s, b) && on(&s, inner), "two levels down, and the inner folder itself");
+        assert!(!on(&s, outer) && !on(&s, other), "not the folder on V itself, not a track outside");
+        s.track_mut(outer).unwrap().inactive = true;
+        assert!(on(&s, b), "an inactive folder still passes its VCA's control");
+        s.track_mut(outer).unwrap().inactive = false;
+        s.track_mut(v).unwrap().inactive = true;
+        assert!(!on(&s, b), "an inactive VCA controls nothing");
+        s.track_mut(v).unwrap().inactive = false;
+        s.track_mut(outer).unwrap().mixer.vca = None;
+        s.track_mut(b).unwrap().mixer.vca = Some(v.0);
+        assert!(!on(&s, b), "its own assignment is not a folder's");
+        s.track_mut(inner).unwrap().mixer.vca = Some(w.0);
+        s.track_mut(w).unwrap().mixer.vca = Some(v.0);
+        assert!(!on(&s, b), "a VCA's VCA is not followed");
+        s.track_mut(w).unwrap().mixer.mute = true;
+        assert!(on(&s, b), "overlap: its own V and its folder's W each count");
     }
 
     /// The walk's documented bound, for solo and mute alike: a folder 64 folders above a track is
