@@ -405,16 +405,17 @@ impl Publisher {
 
     /// Audio thread, just before `ticket`'s latch is published: the transport history its press
     /// lead is placed through, the press copy's segments then the live history's (at most
-    /// [`LEAD_SEGMENTS`]). Bounded atomic stores; no allocation. Nothing for another ticket.
+    /// [`LEAD_SEGMENTS`]). Bounded atomic stores; no allocation. Nothing for another ticket. Returns
+    /// how many segments it stored (section 7's bounded-work probe).
     pub fn stage_press_lead(
         &mut self,
         ticket: Ticket,
         copy: &crate::timeline_map::press::PressCopy,
         live: &crate::timeline_map::History,
         press_output: Option<u64>,
-    ) {
+    ) -> usize {
         if self.live(ticket).is_none() {
-            return;
+            return 0;
         }
         let mut n = 0usize;
         for segment in copy.segments().chain(live.kept()) {
@@ -438,6 +439,7 @@ impl Publisher {
         self.shared.lead_len.store(n as u64, Ordering::Relaxed);
         self.shared.lead_overflowed.store(copy.overflowed(), Ordering::Relaxed);
         self.shared.lead_press_output.store(press_output.unwrap_or(NO_FRAME), Ordering::Relaxed);
+        n
     }
 
     /// Audio thread: the MIDI events of `ticket`'s press may not all have been kept (the take is

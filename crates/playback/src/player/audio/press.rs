@@ -11,12 +11,35 @@ pub(super) struct PressState {
     /// The ticket whose pending press the copy follows.
     ticket: Option<start::Ticket>,
     copy: Box<PressCopy>,
+    #[cfg(test)]
+    pub(super) work: Work,
+}
+
+/// Section 7's bounded-work probe (tests): the press work the audio thread did, counted where it
+/// is done. Every count per callback is bounded by a constant: a copy at most the live history
+/// ([`crate::timeline_map::SEGMENTS`]) once per ticket, one segment per segment the live history
+/// takes, at most [`start::LEAD_SEGMENTS`] staged at the latch, at most [`RECENT`] ring entries
+/// read and replayed once per ticket, one remembered per live event serviced.
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Work {
+    pub(super) copied: u64,
+    pub(super) pushed: u64,
+    pub(super) staged: u64,
+    pub(super) scanned: u64,
+    pub(super) replayed: u64,
+    pub(super) remembered: u64,
 }
 
 impl PressState {
     /// Main, with the stream.
     pub(super) fn new() -> Self {
-        Self { ticket: None, copy: Box::default() }
+        Self {
+            ticket: None,
+            copy: Box::default(),
+            #[cfg(test)]
+            work: Work::default(),
+        }
     }
 
     /// Once per consumed block, before the timeline advances: a newly pending press begins a copy.
@@ -25,6 +48,10 @@ impl PressState {
             && self.ticket != Some(ticket)
         {
             self.copy.begin(history);
+            #[cfg(test)]
+            {
+                self.work.copied += self.copy.segments().count() as u64;
+            }
             self.ticket = Some(ticket);
         }
     }
@@ -33,6 +60,10 @@ impl PressState {
     pub(super) fn push(&mut self, segment: Segment) {
         if self.ticket.is_some() {
             self.copy.push(segment);
+            #[cfg(test)]
+            {
+                self.work.pushed += 1;
+            }
         }
     }
 
@@ -43,7 +74,11 @@ impl PressState {
             if self.ticket != Some(ticket) {
                 self.copy.clear();
             }
-            publisher.stage_press_lead(ticket, &self.copy, history, press_output);
+            let _staged = publisher.stage_press_lead(ticket, &self.copy, history, press_output);
+            #[cfg(test)]
+            {
+                self.work.staged += _staged as u64;
+            }
         }
         self.ticket = None;
     }
@@ -73,12 +108,22 @@ pub(super) struct PressMidi {
     replayed: Option<start::Ticket>,
     /// The press time of the pass pending or recording, when it has one.
     window: Option<u64>,
+    #[cfg(test)]
+    pub(super) work: Work,
 }
 
 impl PressMidi {
     /// Main, with the stream.
     pub(super) fn new() -> Self {
-        Self { recent: vec![None; RECENT].into_boxed_slice(), next: 0, filled: 0, replayed: None, window: None }
+        Self {
+            recent: vec![None; RECENT].into_boxed_slice(),
+            next: 0,
+            filled: 0,
+            replayed: None,
+            window: None,
+            #[cfg(test)]
+            work: Work::default(),
+        }
     }
 
     /// Before a MIDI service: the press time whose later arrivals are press lead, `None` without a
@@ -101,11 +146,19 @@ impl PressMidi {
                     if let Some(capture) = capture {
                         for k in 0..self.filled {
                             let at = (self.next + RECENT - self.filled + k) % RECENT;
+                            #[cfg(test)]
+                            {
+                                self.work.scanned += 1;
+                            }
                             if let Some(Some(r)) = self.recent.get(at)
                                 && r.arrival >= press
                                 && !crate::live_controllers::held(&r.event.message)
                             {
                                 capture.push(crate::midi_capture::CapturedEvent { press: true, ..r.event });
+                                #[cfg(test)]
+                                {
+                                    self.work.replayed += 1;
+                                }
                             }
                         }
                     }
@@ -134,5 +187,9 @@ impl PressMidi {
         }
         self.next = (self.next + 1) % RECENT;
         self.filled = (self.filled + 1).min(RECENT);
+        #[cfg(test)]
+        {
+            self.work.remembered += 1;
+        }
     }
 }

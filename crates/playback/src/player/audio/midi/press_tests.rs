@@ -4,6 +4,7 @@
 //! pending press; a mapped controller's press keeps the events serviced before the audio thread
 //! first saw it, except controller values, which the capture's snapshot holds once.
 use super::*;
+use crate::player::audio::press;
 
 /// The host time the rig's clock gives output frame `frame`.
 fn host(rig: &Rig, frame: u64) -> u64 {
@@ -62,4 +63,43 @@ fn a_controller_press_keeps_the_midi_serviced_before_the_press_was_seen_and_its_
     assert_eq!(events, vec![(150, true, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE })], "the note replayed as press lead");
     let bends = rig.capture.snapshot().iter().filter(|e| e.message == Message::PitchBend { value: 9_000 }).count();
     assert_eq!(bends, 1, "the bend's value once, as the snapshot's entry, never also as an event");
+}
+
+/// Review N3 and section 7's bounded-work probe: the ring kept full of live events while nothing
+/// captures (`remember`, one entry per event serviced), then a press first seen with the ring full
+/// (one replay of at most [`press::RECENT`] entries, never again for the same ticket): every
+/// callback allocates nothing (the rig's `render` measures it) and the work stays within its bounds.
+#[test]
+fn a_full_replay_ring_and_its_replay_allocate_nothing_and_stay_bounded() {
+    let mut rig = Rig::new(48_000);
+    let batches = press::RECENT.div_ceil(action_lane::CALLBACK_NOTES) + 2;
+    let mut sequence = 0;
+    for _ in 0..batches {
+        let base = rig.audio.transport.timeline.next_output() + 300;
+        for k in 0..action_lane::CALLBACK_NOTES as u64 {
+            rig.send(base + k, sequence, false);
+            sequence += 1;
+        }
+        let before = rig.audio.press_midi.work;
+        rig.render(256);
+        let after = rig.audio.press_midi.work;
+        assert_eq!(after.remembered - before.remembered, action_lane::CALLBACK_NOTES as u64, "one entry per live event serviced");
+        assert_eq!((after.scanned, after.replayed), (0, 0), "nothing replays without a press");
+        while rig.lane.reclaim().is_some() {}
+    }
+    assert!(sequence as usize > press::RECENT, "the ring is full and has wrapped");
+    rig.capture.begin_pass(&[1]);
+    let _start = pressed(&mut rig, 100);
+    let mut replays = Vec::new();
+    for _ in 0..3 {
+        let before = rig.audio.press_midi.work;
+        rig.render(256);
+        let after = rig.audio.press_midi.work;
+        replays.push((after.scanned - before.scanned, after.replayed - before.replayed));
+    }
+    let ring = press::RECENT as u64;
+    assert_eq!(replays, vec![(ring, ring), (0, 0), (0, 0)], "one replay of the full ring, at the first block that sees the press");
+    rig.capture.poll();
+    assert_eq!(rig.capture.events().len(), press::RECENT, "every kept event arrived after the press and is press lead");
+    assert!(rig.capture.events().iter().all(|e| e.press));
 }
