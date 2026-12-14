@@ -860,9 +860,19 @@ fn trusted_journal(left: &Leftover, path: &Path) -> std::io::Result<()> {
 }
 
 /// Is `left`'s MIDI journal still there and one [`recover`] may use? After a failed
-/// recovery this says the failure may pass (a locked file) and the leftover is worth keeping.
+/// recovery this says the failure may pass (a locked file) and the leftover is worth keeping. The
+/// journal is the one its plan names, or the one found by its pass's identity (part 7.8).
 pub fn midi_journal_usable(left: &Leftover) -> bool {
-    left.midi_journal.as_deref().is_some_and(|j| trusted_journal(left, j).is_ok())
+    pass_journal(left).is_some_and(|j| trusted_journal(left, &j).is_ok())
+}
+
+/// The journal of `left`'s pass: the one its plan names, else, for a plan that expects MIDI and
+/// names none, the one journal found by its pass's identity ([`expected_journal`]; part 7.8).
+fn pass_journal(left: &Leftover) -> Option<PathBuf> {
+    left.midi_journal.clone().or_else(|| match expected_journal(left) {
+        Expected::Found(path) => Some(path),
+        Expected::None | Expected::Several(_) => None,
+    })
 }
 
 /// What recovery has of an interrupted pass's MIDI ([`journal_pass`]).
@@ -1023,7 +1033,8 @@ fn own_journal(dir: &Path, plan: &Recording) -> Result<Recording> {
 /// under the root, or when that cannot be told (a folder or a plan in it cannot be read, a path a
 /// plan names cannot be resolved, or the root is larger or deeper than the search goes).
 pub fn discard(left: &Leftover) {
-    if let Some(journal) = &left.midi_journal {
+    // A journal found by the pass's identity is retired as a named one is (part 7.8).
+    if let Some(journal) = &pass_journal(left) {
         match trusted_journal(left, journal).and_then(|()| unshared_journal(left, journal)) {
             Ok(()) => {
                 let _ = std::fs::remove_file(journal);

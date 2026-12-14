@@ -82,3 +82,42 @@ fn the_header_carries_the_pass_and_transport_identity_and_recovery_keeps_them() 
     let older = Header::new(latch, &Recording { count_in: Some(0), ..Recording::new(48_000) }, None, vec![T]);
     assert_eq!(read("older.midijournal", older), (None, None), "a header without them: none");
 }
+
+/// The amendment's part 7.8, the journal found by its pass's identity (a plan that expects MIDI and
+/// names no journal): it is the pass's journal for everything a named one is used for. The check
+/// that keeps a leftover after a failed recovery finds it usable, and discarding the leftover
+/// retires it as it retires a named journal; another pass's journal beside it stays.
+#[test]
+fn a_journal_found_by_its_pass_is_usable_and_retired_with_its_leftover() {
+    let dir = transit_test_support::TestDir::new("press-journal-found-retired");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let e = Engine::default();
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let id = transit_model::PassId::from_bits(0x0073_0006_0000_0000_0000_0000_0000_0001);
+    let other = transit_model::PassId::from_bits(0x0073_0006_0000_0000_0000_0000_0000_0002);
+    let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
+    let journal = |name: &str, pass: transit_model::PassId| {
+        let path = takes.join(name);
+        let plan = Recording { count_in: Some(0), pass_id: Some(pass), ..Recording::new(48_000) };
+        let mut w = Writer::new(path.clone());
+        w.append(&Header::new(latch, &plan, None, vec![T]), &[record(10_200, false)], 1).unwrap();
+        w.flush().unwrap();
+        path
+    };
+    let own = journal("Own.midijournal", id);
+    let stray = journal("Other.midijournal", other);
+    let plan = Recording { count_in: Some(0), pass_id: Some(id), midi_expected: true, ..Recording::new(48_000) };
+    let a = Autosaver::new(root.clone());
+    a.write(e.session_arc(), None, Some(plan));
+    drop(a);
+    let left = leftovers(&root);
+    assert_eq!(left.len(), 1);
+    assert!(left[0].midi_journal.is_none(), "the plan names no journal");
+    assert!(midi_journal_usable(&left[0]), "the journal found by the pass's identity is usable");
+    discard(&left[0]);
+    assert!(!own.exists(), "retired with its leftover, as a named journal is");
+    assert!(stray.exists(), "another pass's journal stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
