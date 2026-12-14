@@ -113,6 +113,31 @@ fn cut_of_selected_clips_follows_the_table() {
     );
 }
 
+/// Cut of selected clips cuts those clips, not the range they span (the judge's 7.4): an unselected
+/// clip between them stays, and the clipboard holds only what was cut, at its place in the span.
+#[test]
+#[ignore = "#819: Cut of selected clips cuts the whole span"]
+fn cut_of_selected_clips_cuts_only_those_clips() {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+    let [a, b, c] = [s.new_clip_id(), s.new_clip_id(), s.new_clip_id()];
+    s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips = vec![
+        Clip::audio(a, "A", SourceId(1), 0, 0, 1000),
+        Clip::audio(b, "B", SourceId(1), 0, 2000, 1000),
+        Clip::audio(c, "C", SourceId(1), 0, 4000, 1000),
+    ];
+    for mode in ["slip", "shuffle"] {
+        let mut e = Engine::new(s.clone());
+        e.execute("edit.mode", &json!({"mode": mode})).unwrap();
+        e.execute("edit.cut", &json!({"tracks": [t.0], "clips": [a.0, c.0], "start": 0, "end": 5000})).unwrap();
+        assert_eq!(spans(&e, t), vec![(b.0, 2000, 1000)], "{mode}: the unselected clip stays where it was");
+        let cut: Vec<(u64, i64)> = e.clipboard.tracks.iter().flatten().map(|x| (x.id.0, x.start)).collect();
+        assert_eq!(cut, vec![(a.0, 0), (c.0, 4000)], "{mode}: the clipboard holds the selected clips");
+        e.run("edit.undo").unwrap();
+        assert_eq!(spans(&e, t).len(), 3, "{mode}: one undo step");
+    }
+}
+
 #[test]
 fn range_edits_that_would_split_shorten_or_move_a_locked_clip_are_refused_whole() {
     for edit_lock in [false, true] {

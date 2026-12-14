@@ -422,3 +422,26 @@ fn a_commit_refused_by_a_locked_clip_keeps_the_import_for_another_place() {
     let r = e.execute("file.commit_import", &json!({"id": id, "track": track, "at": 96_000})).unwrap();
     assert_eq!(r["track"], track, "the same job lands elsewhere");
 }
+
+/// A commit refused by the checks that run after the command (a frozen track) leaves the job staged
+/// and adds no undo step and no journal line (#819): the placement had already happened by then.
+#[test]
+#[ignore = "#819: a refusal after the commit's placement loses the staged job"]
+fn a_commit_refused_after_placing_keeps_the_import_and_adds_no_step() {
+    let d = Dir::new("frozen");
+    let (mut e, track) = engine_with_track();
+    let other = e.execute("track.new", &json!({"kind": "audio", "format": "stereo", "name": "Audio 2"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let frozen = transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
+    e.session_mut().track_mut(transit_model::TrackId(track)).unwrap().freeze = Some(frozen);
+    let path = d.file("tone.wav", &wav(2, 48_000, 24_000));
+    let id = prepare(&mut e, &path);
+    let (v, _) = wait(&mut e, id);
+    assert_eq!(v["state"], "done", "{v}");
+    let (undo, journal) = (e.undo_label().map(str::to_string), e.journal.len());
+    let err = e.execute("file.commit_import", &json!({"id": id, "track": track, "at": 0})).unwrap_err();
+    assert_eq!(err, transit_engine::EngineError::TrackFrozen);
+    assert_eq!(e.undo_label().map(str::to_string), undo, "no undo step for a refused commit");
+    assert_eq!(e.journal.len(), journal, "no journal line for a refused commit");
+    let r = e.execute("file.commit_import", &json!({"id": id, "track": other, "at": 0})).unwrap();
+    assert_eq!(r["track"], other, "the same job lands on another track");
+}
