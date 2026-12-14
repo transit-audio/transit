@@ -187,8 +187,11 @@ pub(crate) struct Shared {
     key_input: AtomicBool,
     /// The last activation (at a preparation or a restart) was refused ([`Plugin::refused_activation`]).
     refused: Arc<AtomicBool>,
-    /// The extra outputs the last activation found, for the host side that shows them
-    /// ([`Plugin::declared_outputs`]); `Plugin::outputs` reads the core's own list.
+    /// The extra outputs the last successful activation found ([`Plugin::outputs`], and the host
+    /// side that shows them through [`Plugin::declared_outputs`]). A refused activation leaves it as
+    /// it was, as the VST3 host does: the plug-in's layout did not go away, the instance only failed
+    /// to start, and a failed instrument's receivers stay connected and silent (ADR 0068 decision
+    /// 3). The next successful activation publishes what it found.
     declared: Arc<transit_dsp::DeclaredOutputs>,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
@@ -417,7 +420,10 @@ impl Shared {
         self.host.restart.store(false, Ordering::Relaxed);
         core.inst.deactivate();
         let activated = core.activate(self.info);
-        self.declared.set(core.extra_outputs.clone());
+        // A refused activation keeps the outputs the last one found (see `declared`).
+        if activated.is_some() {
+            self.declared.set(core.extra_outputs.clone());
+        }
         self.publish_activation(core, activated.is_some());
         self.refused.store(activated.is_none(), Ordering::Release);
         self.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
@@ -1089,7 +1095,10 @@ impl Plugin for ClapPlugin {
         let ports = core.extra_outputs.iter().map(|o| o.index as usize + 1).max().unwrap_or(0);
         self.tap_gates.resize_with(ports, Gate::new);
         self.tap_gates.iter_mut().for_each(|g| g.set_rate(sr));
-        shared.declared.set(core.extra_outputs.clone());
+        // A refused activation keeps the outputs the last one found (see `declared`).
+        if activated.is_some() {
+            shared.declared.set(core.extra_outputs.clone());
+        }
         shared.publish_activation(&core, activated.is_some());
         shared.refused.store(activated.is_none(), Ordering::Release);
         self.take_dialect();
@@ -1165,7 +1174,7 @@ impl Plugin for ClapPlugin {
     }
 
     fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
-        lock(&self.shared.core).extra_outputs.clone()
+        self.shared.declared.get()
     }
 
     fn declared_outputs(&self) -> Option<Arc<transit_dsp::DeclaredOutputs>> {
