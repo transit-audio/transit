@@ -29,6 +29,7 @@
 
 use super::{Shared, TakeWriter, start};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use transit_audio_io::take_origin::flags;
 
 /// The longest a take with a press lead waits for Main's confirmation, in seconds of input past
 /// its latch, before it drops the lead and records from the latch.
@@ -60,6 +61,30 @@ pub enum PressLead {
     Dropping(DropReason),
     /// The lead was not kept: the take starts at its latch.
     Dropped(DropReason),
+}
+
+/// A punch pass's identity under the press protocol (ADR 0073 amendment 2026-12-13, part 2): what
+/// each of its take files' `tlpl` descriptors names besides the take's track and member index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassOrigin {
+    pub pass: transit_model::PassId,
+    pub session_rate: u32,
+}
+
+/// The writer's finalized origin of a punch pass's audio (part 2.2): what its takes' descriptors
+/// say about where the audio at file frame zero was meant to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressDecision {
+    /// `transit_audio_io::take_origin::flags`.
+    pub flags: u16,
+    /// The retained start-to-latch distance, input (file) frames.
+    pub lead_frames: u64,
+    /// The latch position, session samples.
+    pub latch: i64,
+    /// The latch's identity: its start ticket's sequence.
+    pub transport: u64,
+    /// The latch's output-device frame.
+    pub latch_output_frame: u64,
 }
 
 /// Why a press lead was dropped.
@@ -177,6 +202,8 @@ enum Phase {
         arm: u64,
         fifo_start: u64,
         history: Vec<f32>,
+        /// The descriptor the takes get if the lead is written.
+        decision: PressDecision,
     },
     Done,
 }
@@ -187,7 +214,10 @@ impl Lead {
         matches!(self.phase, Phase::Holding { .. })
     }
 
-    /// The latch is placed at input frame `latch`: decide where the take starts.
+    /// The latch is placed at input frame `latch`: decide where the take starts. A punch take's
+    /// descriptor is finalized and written here whenever the take starts now, before any of its
+    /// audio (ADR 0073 amendment 2026-12-13, part 2.6); a held lead's when Main's answer ends the
+    /// hold ([`Self::resolve`]).
     pub(super) fn begin(
         &mut self,
         shared: &Shared,
@@ -195,6 +225,7 @@ impl Lead {
         input: &start::mapping::InputStart,
         latch: u64,
         channels: usize,
+        takes: &mut [TakeWriter],
     ) -> Decision {
         if !matches!(self.phase, Phase::Undecided) {
             return Decision::Later;
@@ -203,11 +234,22 @@ impl Lead {
             self.phase = Phase::Done;
             return Decision::Start(latch);
         };
+        // A cancelled or superseded start is not placed: the writer's next pass stops.
+        let start::Status::Started(point) = reader.status() else { return Decision::Later };
         let arm = shared.first_frame.load(Ordering::Acquire);
         if arm == u64::MAX {
             // Nothing captured since the arm yet: where the FIFO begins decides the split.
             return Decision::Later;
         }
+        // Taken before this decision marks anything approximate.
+        let degraded = reader.fallback().is_some_and(|f| f.approximate) || matches!(input.press(), Some(start::mapping::PressFrame::Fallback(_)));
+        let decide = |flag: u16, lead_frames: u64| PressDecision {
+            flags: flags::FINALIZED | flag | if degraded { flags::DEGRADED_CLOCK } else { 0 },
+            lead_frames,
+            latch: point.position.sample,
+            transport: reader.ticket().sequence(),
+            latch_output_frame: point.output_frame,
+        };
         let generation = shared.history.generation();
         let press = match input.press() {
             Some(start::mapping::PressFrame::Clock(frame)) => Some(frame),
@@ -218,14 +260,18 @@ impl Lead {
         let Some(press) = press else {
             log::warn!("recording: the press of this punch could not be placed on the input; the take starts at its latch and is approximate");
             reader.mark_approximate();
+            publish(takes, &decide(flags::PRESS_LOST, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         };
         if press >= latch {
+            let mut flag = flags::ZERO_LEAD;
             if press > latch {
                 log::warn!("recording: the press placed {} frames after its latch; the take starts at the latch and is approximate", press - latch);
                 reader.mark_approximate();
+                flag = flags::PRESS_LOST;
             }
+            publish(takes, &decide(flag, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         }
@@ -257,11 +303,14 @@ impl Lead {
             }
         };
         if from >= latch {
+            // Shortened past the latch: nothing of the press is kept.
+            publish(takes, &decide(flags::PRESS_LOST, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         }
         shared.lead.hold(latch - from);
-        self.phase = Phase::Holding { latch, arm, fifo_start, history };
+        let decision = decide(if from > press { flags::SHORTENED } else { 0 }, latch - from);
+        self.phase = Phase::Holding { latch, arm, fifo_start, history, decision };
         Decision::Later
     }
 
@@ -294,7 +343,8 @@ impl Lead {
         }
         match shared.lead.state.load(Ordering::Acquire) {
             CONFIRMED => {
-                if let Phase::Holding { history, .. } = std::mem::take(&mut self.phase) {
+                if let Phase::Holding { history, decision, .. } = std::mem::take(&mut self.phase) {
+                    publish(takes, &decision);
                     let data: Vec<f32> = history.iter().map(|x| shared.losses.finite(*x)).collect();
                     if !data.is_empty() {
                         takes.iter_mut().for_each(|take| take.write(&data, channels));
@@ -304,21 +354,32 @@ impl Lead {
                 self.phase = Phase::Done;
                 Some(fifo_start)
             }
-            REFUSED => Some(self.drop_lead(shared, reader, latch, DropReason::Refused)),
-            RELEASED => Some(self.drop_lead(shared, reader, latch, DropReason::Expired)),
+            REFUSED => Some(self.drop_lead(shared, reader, takes, latch, DropReason::Refused)),
+            RELEASED => Some(self.drop_lead(shared, reader, takes, latch, DropReason::Expired)),
             HOLDING | DROPPING if full => {
                 log::warn!("recording: the take writer's buffer is full while the press lead waits for the recovery plan; it is dropped now");
-                Some(self.drop_lead(shared, reader, latch, DropReason::Expired))
+                Some(self.drop_lead(shared, reader, takes, latch, DropReason::Expired))
             }
             _ => None,
         }
     }
 
-    fn drop_lead(&mut self, shared: &Shared, reader: &start::Reader, latch: u64, why: DropReason) -> u64 {
+    fn drop_lead(&mut self, shared: &Shared, reader: &start::Reader, takes: &mut [TakeWriter], latch: u64, why: DropReason) -> u64 {
         log::warn!("recording: the press lead was dropped ({}); the take starts at its latch and is approximate", why.reason());
+        if let Phase::Holding { decision, .. } = &self.phase {
+            let lost = (decision.flags & flags::DEGRADED_CLOCK) | flags::FINALIZED | flags::PRESS_LOST;
+            publish(takes, &PressDecision { flags: lost, lead_frames: 0, ..*decision });
+        }
         shared.lead.drop_lead(why);
         reader.mark_approximate();
         self.phase = Phase::Done;
         latch
+    }
+}
+
+/// Write the finalized descriptor into each punch take of the pass, before any of its audio.
+fn publish(takes: &mut [TakeWriter], decision: &PressDecision) {
+    for take in takes.iter_mut() {
+        take.publish(decision);
     }
 }

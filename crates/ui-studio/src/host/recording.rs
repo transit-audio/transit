@@ -406,7 +406,11 @@ impl StudioApp {
             })
             .collect();
         if let Some(player) = &self.player {
-            player.prepare_recording_pressed(r, plan, self.press_pass.take_pending())?;
+            // The take files of a punch carry the pass's identity; each take's member index is its
+            // place in `plan`, the order the recovery plan lists them in.
+            let origin =
+                self.pass_id.map(|pass| transit_playback::record::press::PassOrigin { pass, session_rate: self.engine.session().sample_rate.hz() });
+            player.prepare_recording_pressed(r, plan, self.press_pass.take_pending(), origin)?;
         } else {
             r.arm(plan)?;
         }

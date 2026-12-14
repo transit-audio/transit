@@ -5,16 +5,19 @@ impl Player {
     /// Prepare input history and files on Main. The device applies the start in
     /// the same ordered transaction as Play, without waiting for a UI receipt.
     pub fn prepare_recording(&self, recorder: &mut record::Recorder, takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>) -> Result<(), String> {
-        self.prepare_recording_pressed(recorder, takes, None)
+        self.prepare_recording_pressed(recorder, takes, None, None)
     }
 
     /// [`Player::prepare_recording`] for a punch in on the fly: the pass's ticket carries `press`
-    /// (ADR 0073 rule 3.13), so the take starts at the press.
+    /// (ADR 0073 rule 3.13), so the take starts at the press, and with the pass's `origin` each
+    /// take file carries the take-origin chunk (ADR 0073 amendment 2026-12-13, part 2; the take's
+    /// index in `takes` is its member index).
     pub fn prepare_recording_pressed(
         &self,
         recorder: &mut record::Recorder,
         takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>,
         press: Option<record::start::Press>,
+        origin: Option<record::press::PassOrigin>,
     ) -> Result<(), String> {
         self.owner().map_err(|error| error.to_string())?;
         if recorder.has_pending_take() {
@@ -27,7 +30,7 @@ impl Player {
             None => control.prepare(),
         };
         let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
-        if let Err(error) = recorder.prepare(takes, reader) {
+        if let Err(error) = recorder.prepare_origin(takes, reader, origin) {
             control.cancel();
             return Err(error);
         }

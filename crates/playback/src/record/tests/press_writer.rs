@@ -8,11 +8,11 @@ use super::*;
 use crate::device_clock::{self, Direction};
 use transit_audio_backend as ab;
 
-const RATE: u64 = 48_000;
-const BLOCK: u64 = 256;
+pub(super) const RATE: u64 = 48_000;
+pub(super) const BLOCK: u64 = 256;
 
 /// Mono frames whose value is their device frame, scaled into range (exact in `f32` here).
-fn frames(range: std::ops::Range<u64>) -> Vec<f32> {
+pub(super) fn frames(range: std::ops::Range<u64>) -> Vec<f32> {
     range.map(|f| f as f32 / 1e6).collect()
 }
 
@@ -27,7 +27,7 @@ fn input_key() -> device_clock::ClockKey {
 
 /// A recorder on the scripted fake, its real capture callback fed `armed_at` blocks with nothing
 /// armed, then `after` blocks armed: the history holds every block, the FIFO those after the arm.
-fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBackend, Recorder) {
+pub(super) fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBackend, Recorder) {
     let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ASIO", "duplex").with_capture(1, false);
     let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
     let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
@@ -44,7 +44,7 @@ fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBackend, Recorder) {
 
 /// A degraded duplex start (no validated clock): the latch at its ordinal `latch`, the press at its
 /// committed fallback `press` read from `generation`.
-fn degraded_start(latch: u64, press: Option<start::PressFallback>) -> (start::Reader, start::mapping::InputStart) {
+pub(super) fn degraded_start(latch: u64, press: Option<start::PressFallback>) -> (start::Reader, start::mapping::InputStart) {
     let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(73));
     let reader = control.prepare_pressed(start::Press { host_ns: 1, fallback: press }).unwrap();
     let (mut mapping, input_start) = start::mapping::pair(reader.clone(), input_key());
@@ -55,7 +55,7 @@ fn degraded_start(latch: u64, press: Option<start::PressFallback>) -> (start::Re
 
 /// A start on a validated input clock (a linear map): the latch and the press at those input
 /// frames, so nothing marks the take approximate but the press lead's own rules.
-fn clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart) {
+pub(super) fn clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart) {
     let key = input_key();
     let map = device_clock::ClockMap::linear_for_test(key, 1_000_000_000, RATE as u32);
     let now = 1_000_000_000;
@@ -71,7 +71,7 @@ fn clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::Inpu
     (reader, input_start)
 }
 
-fn gate(reader: &start::Reader, input_start: start::mapping::InputStart) -> WriterStart {
+pub(super) fn gate(reader: &start::Reader, input_start: start::mapping::InputStart) -> WriterStart {
     let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
     WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() }
 }
@@ -84,7 +84,7 @@ fn take(name: &str) -> (transit_test_support::TestDir, Vec<TakeWriter>) {
     (path, takes)
 }
 
-fn approximate(reader: &start::Reader) -> bool {
+pub(super) fn approximate(reader: &start::Reader) -> bool {
     reader.fallback().is_some_and(|f| f.approximate)
 }
 

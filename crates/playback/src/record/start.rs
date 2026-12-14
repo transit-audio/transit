@@ -502,6 +502,14 @@ fn cancel_with(shared: &Shared, ticket: Ticket, mut between: impl FnMut(usize)) 
     false
 }
 
+impl Ticket {
+    /// The ticket's sequence: unique per prepared recording within this runtime, so the identity
+    /// of the latch it reaches (a take's descriptor names it, ADR 0073 amendment part 2.2).
+    pub fn sequence(self) -> u64 {
+        self.sequence
+    }
+}
+
 impl Reader {
     pub fn ticket(&self) -> Ticket {
         self.ticket

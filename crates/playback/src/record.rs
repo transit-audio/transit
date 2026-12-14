@@ -606,12 +606,25 @@ impl Recorder {
     /// Create each take's file and start recording into them: a track's take records the given
     /// input channels into a new file.
     pub fn arm(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>) -> Result<(), String> {
-        self.arm_with(takes, None)
+        self.arm_with(takes, None, None)
     }
 
     /// Prepare files and bounded input history. Only the applied audio transaction
     /// supplies the timestamp at which samples start belonging to the take.
     pub fn prepare(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, start: start::Reader) -> Result<(), String> {
+        self.prepare_origin(takes, start, None)
+    }
+
+    /// [`Self::prepare`] for a pass with an identity: when `start` carries a press (a punch in on
+    /// the fly), each take's file carries the take-origin chunk naming `origin`, the take's index in
+    /// `takes` as its member and its track (ADR 0073 amendment 2026-12-13, part 2); otherwise the
+    /// files are ordinary.
+    pub fn prepare_origin(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        start: start::Reader,
+        origin: Option<press::PassOrigin>,
+    ) -> Result<(), String> {
         if self.has_pending_take() {
             return Err("already recording".into());
         }
@@ -634,7 +647,8 @@ impl Recorder {
                 next: None,
                 lead: press::Lead::default(),
             };
-            self.arm_with(takes, Some(gate))
+            let origin = origin.filter(|_| gate.reader.press().is_some());
+            self.arm_with(takes, Some(gate), origin)
         }
     }
 
@@ -662,12 +676,24 @@ impl Recorder {
         }
     }
 
-    fn arm_with(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, gate: Option<WriterStart>) -> Result<(), String> {
+    fn arm_with(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        gate: Option<WriterStart>,
+        origin: Option<press::PassOrigin>,
+    ) -> Result<(), String> {
         if self.writer.is_some() {
             return Err("already recording".into());
         }
-        let takes =
-            takes.into_iter().map(|(id, inputs, path)| TakeWriter::create(id, inputs, path, self.sample_rate)).collect::<Result<Vec<_>, _>>()?;
+        let member = |i: usize| u32::try_from(i).map_err(|_| "too many takes in one pass".to_string());
+        let takes = takes
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, inputs, path))| {
+                let origin = origin.map(|o| member(i).map(|m| (m, o))).transpose()?;
+                TakeWriter::create_origin(id, inputs, path, self.sample_rate, origin)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let live = takes.iter().map(|t| (t.id, Arc::clone(&t.live))).collect();
         let ring = &self.shared.ring;
         ring.tail.store(ring.head.load(Ordering::Acquire), Ordering::Release);
@@ -885,7 +911,7 @@ impl WriterStart {
                 start::Status::Pending | start::Status::CountingIn | start::Status::Waiting => {}
                 start::Status::Started(_) => {
                     if let Some(frame) = self.input_start.frame()?
-                        && let press::Decision::Start(start) = self.lead.begin(shared, &self.reader, &self.input_start, frame, channels)
+                        && let press::Decision::Start(start) = self.lead.begin(shared, &self.reader, &self.input_start, frame, channels, takes)
                     {
                         self.history.set_start(start);
                         self.placed = true;
