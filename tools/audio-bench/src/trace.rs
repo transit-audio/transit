@@ -275,6 +275,19 @@ pub struct Capture {
     pub collected: Collected,
 }
 
+/// A named device must be one the backend lists: the cpal and WASAPI plans fall back to the default
+/// output for an unknown name, which would record on a device the tester did not choose.
+fn require_listed(backend: &dyn ab::Backend, request: &Request) -> Result<(), String> {
+    for (flag, name, direction) in [("--device", &request.device, ab::Direction::Output), ("--in-device", &request.in_device, ab::Direction::Input)] {
+        let Some(name) = name else { continue };
+        let Ok(listed) = backend.endpoints(direction) else { continue };
+        if !listed.is_empty() && !listed.iter().any(|e| e.name == *name || e.id == *name) {
+            return Err(format!("{flag} \"{name}\" is not a listed device: run audio-bench --list-devices and give a name exactly as listed"));
+        }
+    }
+    Ok(())
+}
+
 /// Run one capture on `backend`. `pace` runs while the streams run (it waits, or in a fake run
 /// pumps the blocks) and returns when the measurement time is over.
 pub fn capture_on(
@@ -285,6 +298,7 @@ pub fn capture_on(
     options: &Options,
     pace: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Capture, String> {
+    require_listed(backend, request)?;
     let recorder = Recorder::new(options.capacity);
     let stop = Arc::new(AtomicBool::new(false));
     let mut drain: Option<std::thread::JoinHandle<(Collected, [Sink; 2])>> = None;

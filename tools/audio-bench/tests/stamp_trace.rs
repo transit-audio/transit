@@ -367,3 +367,21 @@ fn the_header_gives_the_inputs_own_rate_when_it_differs_from_the_outputs() {
     let same = capture_of(&device(48_000, &[48_000]), 0);
     assert!(header_line(&same, "# input_sample_rate_hz=48000"));
 }
+
+/// An unknown `--device` or `--in-device` is an error that says to list the devices, not a silent
+/// fall-back to the default device; a listed name opens.
+#[test]
+fn an_unknown_device_name_is_a_one_line_error_and_a_listed_one_opens() {
+    let fake = device(48_000, &[48_000]);
+    let mut config = config(0.1);
+    config.request.loopback = true;
+    for (output, input) in [(Some("hw:CARD=Nope,DEV=0"), None), (None, Some("Nope"))] {
+        let request = Request { device: output.map(str::to_string), in_device: input.map(str::to_string), ..config.request.clone() };
+        let error = trace::capture_on(Kind::Fake, &fake, &request, 0.1, &trace::Options::default(), &mut || Ok(())).unwrap_err();
+        assert!(error.contains("not a listed device") && error.contains("--list-devices"), "{error}");
+        assert_eq!(error.lines().count(), 1, "one line");
+        assert!(fake.opens().is_empty(), "nothing was opened");
+    }
+    let request = Request { device: Some("Fake device".into()), ..config.request.clone() };
+    assert!(trace::capture_on(Kind::Fake, &fake, &request, 0.1, &trace::Options::default(), &mut || Ok(())).is_ok());
+}
