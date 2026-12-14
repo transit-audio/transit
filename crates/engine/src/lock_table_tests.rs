@@ -116,7 +116,6 @@ fn cut_of_selected_clips_follows_the_table() {
 /// Cut of selected clips cuts those clips, not the range they span (the judge's 7.4): an unselected
 /// clip between them stays, and the clipboard holds only what was cut, at its place in the span.
 #[test]
-#[ignore = "#819: Cut of selected clips cuts the whole span"]
 fn cut_of_selected_clips_cuts_only_those_clips() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));

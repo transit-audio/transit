@@ -258,64 +258,76 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
     if range.is_empty() {
         return Err(bad(id, "selection is empty"));
     }
-    let kept = if cut { cut_locks(e, p, &tracks, range)? } else { Vec::new() };
-    let kept_ids: Vec<ClipId> = kept.iter().map(|(_, c)| *c).collect();
-    let mut cb = Clipboard::of_range(e.session(), range);
-    let follow = e.session().edit.automation_follows_edit;
-    for t in &tracks {
-        let mut part = ops::copy_range(e.session(), *t, range);
-        part.retain(|c| !kept_ids.contains(&c.id));
-        cb.tracks.push(part);
-        let lanes = e
-            .session()
-            .track(*t)
-            .map(|tr| {
-                tr.automation
-                    .iter()
-                    .map(|l| {
-                        let mut l2 = l.clone();
-                        l2.points = l
-                            .points
-                            .iter()
-                            .filter(|p| range.contains(p.at))
-                            .map(|p| transit_model::AutomationPoint { at: p.at - range.start, value: p.value })
-                            .collect();
-                        l2
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        cb.automation.push(lanes);
+    if p.get("clips").is_some() {
+        let named = clip_ids_param(e, p);
+        return cut_copy_clips(e, id, &tracks, range, &named, cut);
     }
-    cb.markers = e
-        .session()
-        .markers
-        .iter()
-        .filter(|m| m.kind == transit_model::MarkerKind::Marker && range.contains(m.start))
-        .map(|m| {
-            let mut m = m.clone();
-            m.end -= m.start;
-            m.start -= range.start;
-            m.end += m.start;
-            m
-        })
-        .collect();
+    // A range Cut is a range edit: refused whole over a locked clip it would split, shorten or
+    // remove (#819).
+    if let Some(refused) = cut.then(|| crate::locks::range_refusal(e.session(), &tracks, range, &std::collections::HashSet::new())).flatten() {
+        return Err(refused);
+    }
+    let s = e.session();
+    let mut cb = Clipboard::of_range(s, range);
+    for t in &tracks {
+        cb.tracks.push(ops::copy_range(s, *t, range));
+        cb.automation.push(copy_lanes(s, *t, range, &[range]));
+    }
+    cb.markers = copy_markers(s, range);
     if cut {
-        let sh = shuffle(e.session());
+        let (sh, follow) = (shuffle(s), s.edit.automation_follows_edit);
         let s = e.session_mut();
         for t in &tracks {
-            // A kept edit-locked clip leaves the playlist for the cut and comes back unchanged.
-            let held: Vec<Clip> = s.track_mut(*t).and_then(|tr| tr.playlist_mut()).map_or_else(Vec::new, |pl| {
-                let (held, rest) = std::mem::take(&mut pl.clips).into_iter().partition(|c| kept_ids.contains(&c.id));
-                pl.clips = rest;
-                held
-            });
             cut_track(s, *t, range, sh, follow);
-            if let Some(pl) = s.track_mut(*t).and_then(|tr| tr.playlist_mut()) {
-                pl.clips.extend(held);
-                pl.sort();
+        }
+        s.edit.selection = transit_time::Range::point(range.start);
+    }
+    let n: usize = cb.tracks.iter().map(Vec::len).sum();
+    e.clipboard = cb;
+    Ok(json!({"clips": n, "length": range.len()}))
+}
+
+/// Cut or Copy of the clips `named` (the selection): those clips whole, never the span between
+/// them, so an unselected clip between two selected ones stays (#819, the judge's 7.4). They go to
+/// the clipboard where they sit in `range`, which must hold them. A Cut removes them as Delete
+/// does, in every Edit mode (no gap closes), and takes the automation under them along when
+/// automation follows edits. An edit-locked clip among them stays, with the notice (refused when
+/// it is all there is); a time-locked one is the user's to cut.
+fn cut_copy_clips(e: &mut Engine, id: &str, tracks: &[TrackId], range: transit_time::Range, named: &[ClipId], cut: bool) -> Result<Value> {
+    let s = e.session();
+    if named.iter().any(|c| s.find_clip(*c).is_some_and(|(_, c)| c.start < range.start || c.end() > range.end)) {
+        return Err(bad(id, "the clips named must lie inside the range"));
+    }
+    let (free, kept) = if cut { crate::locks::partition(s, named) } else { (named.to_vec(), Vec::new()) };
+    if free.is_empty() && !kept.is_empty() {
+        return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
+    }
+    // Each track's clips that go, by their span.
+    let spans: Vec<(TrackId, Vec<transit_time::Range>)> = tracks
+        .iter()
+        .map(|t| (*t, s.track(*t).map_or_else(Vec::new, |tr| tr.clips().iter().filter(|c| free.contains(&c.id)).map(Clip::range).collect())))
+        .collect();
+    let mut cb = Clipboard::of_range(s, range);
+    for (t, under) in &spans {
+        cb.tracks.push(ops::copy_range(s, *t, range).into_iter().filter(|c| free.contains(&c.id)).collect());
+        cb.automation.push(copy_lanes(s, *t, range, under));
+    }
+    cb.markers = copy_markers(s, range);
+    if cut {
+        let follow = s.edit.automation_follows_edit;
+        let s = e.session_mut();
+        for (t, under) in &spans {
+            let Some(tr) = s.track_mut(*t) else { continue };
+            for l in tr.automation.iter_mut().filter(|_| follow) {
+                for r in under {
+                    l.clear_range(r.start, r.end);
+                }
+            }
+            if let Some(pl) = tr.playlist_mut() {
+                pl.clips.retain(|c| !free.contains(&c.id));
             }
         }
+        s.edit.selected_clips.clear();
         s.edit.selection = transit_time::Range::point(range.start);
     }
     let n: usize = cb.tracks.iter().map(Vec::len).sum();
@@ -328,27 +340,38 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
     Ok(out)
 }
 
-/// What a Cut over `range` must leave alone under the lock table (#819). The clips named in
-/// `clips` (the selection) wholly inside the range are the user's to cut, a time-locked one
-/// too; an edit-locked one among them stays whole in place and is returned to be said (refused
-/// when it is all there is, and in Shuffle, which would close the gap under it). Any other
-/// locked clip the range would cut into refuses the Cut whole.
-fn cut_locks(e: &Engine, p: &Value, tracks: &[TrackId], range: transit_time::Range) -> Result<Vec<(String, ClipId)>> {
-    let s = e.session();
-    let named: Vec<ClipId> = if p.get("clips").is_some() { clip_ids_param(e, p) } else { Vec::new() };
-    let inside: Vec<ClipId> =
-        named.into_iter().filter(|id| s.find_clip(*id).is_some_and(|(_, c)| c.start >= range.start && c.end() <= range.end)).collect();
-    let (free, kept) = crate::locks::partition(s, &inside);
-    if free.is_empty() && !kept.is_empty() {
-        return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
-    }
-    if let Some(refused) = crate::locks::range_refusal(s, tracks, range, &crate::locks::set(&inside)) {
-        return Err(refused);
-    }
-    if !kept.is_empty() && shuffle(s) {
-        return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
-    }
-    Ok(kept)
+/// Track `t`'s automation lanes holding their points inside `spans`, relative to `range.start`.
+fn copy_lanes(s: &Session, t: TrackId, range: transit_time::Range, spans: &[transit_time::Range]) -> Vec<transit_model::AutomationLane> {
+    s.track(t).map_or_else(Vec::new, |tr| {
+        tr.automation
+            .iter()
+            .map(|l| {
+                let mut l2 = l.clone();
+                l2.points = l
+                    .points
+                    .iter()
+                    .filter(|p| spans.iter().any(|r| r.contains(p.at)))
+                    .map(|p| transit_model::AutomationPoint { at: p.at - range.start, value: p.value })
+                    .collect();
+                l2
+            })
+            .collect()
+    })
+}
+
+/// The markers inside `range`, relative to its start.
+fn copy_markers(s: &Session, range: transit_time::Range) -> Vec<transit_model::MemoryLocation> {
+    s.markers
+        .iter()
+        .filter(|m| m.kind == transit_model::MarkerKind::Marker && range.contains(m.start))
+        .map(|m| {
+            let mut m = m.clone();
+            m.end -= m.start;
+            m.start -= range.start;
+            m.end += m.start;
+            m
+        })
+        .collect()
 }
 
 /// Remove `r` from a track, closing the gap in Shuffle mode; automation follows when `follow`.
