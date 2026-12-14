@@ -178,3 +178,34 @@ fn an_autopunch_range_after_a_lead_only_take_clamps_it_to_one_sample_today() {
     assert_eq!(said, 1, "today: the line says it was kept");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Rule 3.3's lead-only take before bar 1 (R2 T3, review D): with ADR 0052 slice 11 a piece wholly
+/// before sample 0 stays in the pre-count zone, so a 1,000-frame take latched at 1,000 with a shift
+/// of 2,400 is a clip at -1,400 of 1,000 from file frame 0, said once with that position. Negative
+/// control: the lead-only piece clamped at bar 1 (`.max(0)`, the old cut at bar 1) puts it at 0.
+#[test]
+fn a_lead_only_take_before_bar_one_stays_in_the_zone_and_is_said() {
+    let dir = transit_test_support::TestDir::new("placement-lead-bar-one");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Take_01.wav");
+    let frames = 1_000usize;
+    let mut bytes = transit_audio_io::wav_float_header(1, 48_000, frames as u64).unwrap();
+    bytes.extend((0..frames).flat_map(|i| (i as f32 / 16_384.0 + 0.001).to_le_bytes()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut e = Engine::default();
+    let t = TrackId(e.execute("track.new", &serde_json::json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mut take = Take::new(t, path.clone(), 1);
+    take.placement = Some(crate::take_placement::ResolvedPlacement { reference: None, shift: Some(2_400) });
+    let plan = Recording { takes: vec![take], rate: 48_000, ..Recording::new(1_000) };
+    let mark = e.message_pushes();
+    let placed = place_pass(&mut e, &plan, vec![(t, path)], false, None);
+    assert_eq!(placed.audio.len(), 1, "placed, not dropped: {:?}", e.messages_since(mark));
+    let clip = e.session().find_clip(placed.audio[0]).unwrap().1.clone();
+    let transit_model::ClipContent::Audio { offset, .. } = clip.content else { panic!("audio") };
+    assert_eq!((clip.start, clip.length, offset), (-1_400, 1_000, 0), "before bar 1, in the zone");
+    let at = e.session().format_position(-1_400, e.session().edit.main_counter);
+    let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).collect();
+    assert_eq!(said, [&format!("The take on Vox contains only 0.02 s of material placed before the record start. It was kept at {at}.")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
