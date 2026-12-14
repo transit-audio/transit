@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::File;
 
 #[test]
 fn low_latency_adoption_during_capture_preserves_samples_and_placement() {
