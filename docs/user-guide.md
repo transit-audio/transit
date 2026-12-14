@@ -113,7 +113,8 @@ Yes means the operation is allowed:
 | Trim it, keeping its material in place | Yes | No |
 | A range edit that splits or shortens it | No | No |
 | Delete, Cut or Clear it when it is selected | Yes | No |
-| Edit its contents (MIDI notes, gain, fades, loop) or its name, color, rating or mute | Yes | No |
+| Edit its contents (MIDI notes, gain, fades, loop) or mute it | Yes | No |
+| Rename it, color it or rate it | Yes | Yes |
 | Have another clip placed over it | No | No |
 | Shift it with Cut Time or Insert Time | No | No |
 
