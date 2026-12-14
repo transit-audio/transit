@@ -574,7 +574,6 @@ fn a_refused_command_leaves_the_prepared_import_for_the_corrected_call() {
 /// the prepared import staged (#819, as `file.commit_import`): the same call succeeds once the
 /// track is unfrozen.
 #[test]
-#[ignore = "#819: a refusal after the store loses the staged import"]
 fn a_command_refused_after_it_ran_leaves_the_prepared_import() {
     let d = Dir::new("import-frozen");
     let wav = d.path("loop.wav");
