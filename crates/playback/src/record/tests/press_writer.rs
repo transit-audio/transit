@@ -300,3 +300,66 @@ fn an_unstamped_controller_arrival_is_not_a_press_at_host_time_zero() {
     assert_ne!(r.press(Some(0)).map(|p| p.host_ns), Some(0), "an unstamped arrival is not a press at host time 0");
     assert_eq!(r.press(Some(0)), r.press(None), "it is the press admission gives");
 }
+
+/// Stereo frame-index input: channel 1 is [`frames`], channel 2 its negation, interleaved.
+fn stereo(range: std::ops::Range<u64>) -> Vec<f32> {
+    range.flat_map(|f| [f as f32 / 1e6, -(f as f32 / 1e6)]).collect()
+}
+
+/// A stereo recorder on the scripted fake, its real capture callback fed `callback`-frame blocks up
+/// to `arm` with nothing armed and from `arm` to `end` armed; returns the capture FIFO's contents.
+fn pumped_stereo(callback: u64, arm: u64, end: u64) -> (ab::fake::FakeBackend, Recorder, Vec<f32>) {
+    let format = ab::Format::new(RATE as u32, 2, ab::SampleFormat::F32);
+    let fake = ab::fake::FakeBackend::new(format).named("ASIO", "duplex").with_capture(2, false);
+    let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
+    let pump = |from: u64| {
+        let data = stereo(from..from + callback);
+        assert!(fake.pump_capture(callback as usize, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
+    };
+    (0..arm / callback).for_each(|k| pump(k * callback));
+    recorder.shared.start_capture();
+    (arm / callback..end / callback).for_each(|k| pump(k * callback));
+    recorder.shared.stop_capture();
+    let mut fifo = Vec::new();
+    recorder.shared.drain_capture(&mut fifo);
+    (fake, recorder, fifo)
+}
+
+/// Review N2: the history-to-FIFO split at the writer itself (`WriterStart::write`), swept over
+/// device callback sizes 1, 7, 32, 128, 480 and 512 and writer pop sizes 1, 7, 64, 333 and 8,192,
+/// with the press before the arm (inside a callback) and after it, and the latch inside a callback
+/// and inside a pop: every frame from the press is in the take once, in order, on both channels.
+#[test]
+fn the_history_to_fifo_split_is_exact_at_every_callback_and_pop_size() {
+    for callback in [1u64, 7, 32, 128, 480, 512] {
+        let arm = (1_000 / callback + 1) * callback;
+        let end = arm + 1_500_u64.div_ceil(callback) * callback;
+        let latch = arm + 299;
+        for press in [arm - 205, arm + 75] {
+            let (_fake, recorder, fifo) = pumped_stereo(callback, arm, end);
+            assert_eq!(fifo, stereo(arm..end), "callback {callback}: the FIFO holds every frame from the arm");
+            for pop in [1usize, 7, 64, 333, 8_192] {
+                let case = format!("callback {callback}, pop {pop}, press {press}, arm {arm}, latch {latch}");
+                recorder.shared.lead.reset();
+                recorder.shared.lead.end_orderly();
+                let generation = recorder.input_history().generation();
+                let (reader, input_start) = degraded_start(latch, Some(start::PressFallback { generation, frame: press }));
+                let path = transit_test_support::TestDir::file("press-split-sweep", "wav");
+                let _ = std::fs::remove_file(&path);
+                let mut takes = vec![TakeWriter::create(TrackId(1), vec![0, 1], path.to_path_buf(), RATE as u32).unwrap()];
+                let history = start::History::new(2, RATE as usize * 4).with_early_cap(RATE / 10);
+                let mut gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() };
+                for chunk in fifo.chunks(pop * 2) {
+                    gate.write(&recorder.shared, &mut takes, chunk, 2).unwrap();
+                }
+                takes[0].write_header();
+                drop(takes);
+                let decoded = decode(&path);
+                let expected = stereo(press..end);
+                assert_eq!(decoded[0], expected.iter().step_by(2).copied().collect::<Vec<_>>(), "{case}: channel 1");
+                assert_eq!(decoded[1], expected.iter().skip(1).step_by(2).copied().collect::<Vec<_>>(), "{case}: channel 2");
+                assert_eq!(recorder.press_lead(), press::PressLead::Written { frames: latch - press }, "{case}");
+            }
+        }
+    }
+}
