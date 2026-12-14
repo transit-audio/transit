@@ -22,6 +22,51 @@ pub const MAX_SECONDS: f64 = 600.0;
 /// Rows each direction's ring holds: seconds of slack for a stalled drain at small periods.
 pub const RING_ROWS: usize = 16_384;
 
+/// What the tester was doing during the capture: a fixed list, so a label can carry nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Condition {
+    #[default]
+    Idle,
+    Load,
+    Xrun,
+    DeviceChange,
+}
+
+impl Condition {
+    pub fn name(self) -> &'static str {
+        match self {
+            Condition::Idle => "idle",
+            Condition::Load => "load",
+            Condition::Xrun => "xrun",
+            Condition::DeviceChange => "device-change",
+        }
+    }
+}
+
+impl std::str::FromStr for Condition {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        [Condition::Idle, Condition::Load, Condition::Xrun, Condition::DeviceChange]
+            .into_iter()
+            .find(|c| c.name() == text)
+            .ok_or_else(|| format!("--condition: expected idle, load, xrun or device-change, got {text:?}"))
+    }
+}
+
+/// How one capture runs.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Rows each direction's ring holds.
+    pub capacity: usize,
+    pub condition: Condition,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { capacity: RING_ROWS, condition: Condition::default() }
+    }
+}
+
 const INPUT: usize = 0;
 const OUTPUT: usize = 1;
 
@@ -215,6 +260,7 @@ pub struct Capture {
     pub opened: Opened,
     pub requested_period: Option<u32>,
     pub seconds: f64,
+    pub condition: Condition,
     pub collected: Collected,
 }
 
@@ -225,10 +271,10 @@ pub fn capture_on(
     backend: &dyn ab::Backend,
     request: &Request,
     seconds: f64,
-    capacity: usize,
+    options: &Options,
     pace: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Capture, String> {
-    let recorder = Recorder::new(capacity);
+    let recorder = Recorder::new(options.capacity);
     let stop = Arc::new(AtomicBool::new(false));
     let mut drain: Option<std::thread::JoinHandle<(Collected, [Sink; 2])>> = None;
     let started = session::run_with(backend, request, &recorder, &mut || {
@@ -263,13 +309,14 @@ pub fn capture_on(
         opened,
         requested_period: request.period,
         seconds,
+        condition: options.condition,
         collected,
     })
 }
 
 /// `--stamp-trace`: open the chosen backend as every other mode does and record for
 /// `config.seconds`.
-pub fn run(config: &Config, capacity: usize) -> Result<Capture, String> {
+pub fn run(config: &Config, options: &Options) -> Result<Capture, String> {
     let seconds = config.seconds;
     // One capture records both directions: the output opens beside the input.
     let request = Request { loopback: true, ..config.request.clone() };
@@ -283,20 +330,20 @@ pub fn run(config: &Config, capacity: usize) -> Result<Capture, String> {
             let backend = fake::backend(&request, period);
             let script = fake::Script { seconds, ..config.fake.clone() };
             let handle = backend.clone();
-            capture_on(config.kind, &backend, &request, seconds, capacity, &mut || fake::drive(&handle, &request, period, &script))
+            capture_on(config.kind, &backend, &request, seconds, options, &mut || fake::drive(&handle, &request, period, &script))
         }
         Kind::Asio => {
             let backend = asio_backend()?;
             let request = resolve_asio_device(&request)?;
-            capture_on(config.kind, backend.as_ref(), &request, seconds, capacity, &mut { sleep })
+            capture_on(config.kind, backend.as_ref(), &request, seconds, options, &mut { sleep })
         }
         Kind::Wasapi => {
             let backend = wasapi_backend()?;
-            capture_on(config.kind, backend.as_ref(), &request, seconds, capacity, &mut { sleep })
+            capture_on(config.kind, backend.as_ref(), &request, seconds, options, &mut { sleep })
         }
         Kind::Cpal => {
             let backend = cpal_backend(config.system.as_deref())?;
-            capture_on(config.kind, backend.as_ref(), &request, seconds, capacity, &mut { sleep })
+            capture_on(config.kind, backend.as_ref(), &request, seconds, options, &mut { sleep })
         }
     }
 }
@@ -350,6 +397,7 @@ impl Capture {
             period_text(self.opened.capture.as_ref())
         )));
         lines.push(comment(&format!("capture_seconds={}", self.seconds)));
+        lines.push(comment(&format!("condition={}", self.condition.name())));
         lines.push(comment(
             "Times are nanoseconds. Backend times are signed offsets from the stream's first callback; host times are from the process start.",
         ));

@@ -38,7 +38,7 @@ fn rows_of(text: &str) -> Vec<Row> {
 
 #[test]
 fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() {
-    let capture = trace::run(&config(1.0), trace::RING_ROWS).expect("the fake capture");
+    let capture = trace::run(&config(1.0), &trace::Options::default()).expect("the fake capture");
     let text = capture.file_text();
     let rows = rows_of(&text);
     // 48000 Hz in blocks of 64 frames: 750 callbacks each way.
@@ -72,7 +72,7 @@ fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() 
 
 #[test]
 fn the_file_names_no_user_machine_or_path() {
-    let capture = trace::run(&config(0.2), trace::RING_ROWS).expect("the fake capture");
+    let capture = trace::run(&config(0.2), &trace::Options::default()).expect("the fake capture");
     let text = capture.file_text().to_lowercase();
     let mut checked = 0;
     for name in ["USER", "USERNAME", "COMPUTERNAME", "HOSTNAME", "LOGNAME"] {
@@ -162,7 +162,7 @@ fn a_stream_error_mid_run_still_writes_the_rows_and_marks_the_trailer() {
     let fake = audio_bench::fake::backend(&config.request, 64);
     let script = Script { seconds: 0.5, ..config.fake.clone() };
     let handle = fake.clone();
-    let capture = trace::capture_on(Kind::Fake, &fake, &config.request, 1.0, trace::RING_ROWS, &mut || {
+    let capture = trace::capture_on(Kind::Fake, &fake, &config.request, 1.0, &trace::Options::default(), &mut || {
         audio_bench::fake::drive(&handle, &config.request, 64, &script)?;
         assert!(handle.inject_error(ab::Direction::Input, ab::StreamError::DeviceNotAvailable));
         assert!(handle.inject_error(ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
@@ -178,4 +178,14 @@ fn a_stream_error_mid_run_still_writes_the_rows_and_marks_the_trailer() {
         Some("# trailer: rows_input=375 rows_output=375 dropped_input=0 dropped_output=0 stream_errors=2 interrupted=0")
     );
     assert!(capture.summary().contains("stream errors 2"));
+}
+
+#[test]
+fn the_condition_is_written_from_a_fixed_list() {
+    let options = trace::Options { condition: "device-change".parse().unwrap(), ..Default::default() };
+    let capture = trace::run(&config(0.1), &options).expect("the fake capture");
+    assert!(capture.file_text().lines().any(|l| l == "# condition=device-change"));
+    for text in ["", "Derek", "idle ", "IDLE"] {
+        assert!(text.parse::<trace::Condition>().is_err(), "{text:?}");
+    }
 }

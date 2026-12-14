@@ -31,6 +31,7 @@ usage: audio-bench [options]
   --stamp-trace <file.csv>  record the stamp of every device callback of the input and the output (one CSV row each, in the
                          format of the saved ASIO trace) for --seconds (default 60, at most 600), print one summary line and exit; opens
                          the output beside the input and plays silence; writes no audio and nothing that names you or the machine
+  --condition idle|load|xrun|device-change  with --stamp-trace: what you were doing, written into the file (default idle)
   --list-devices         list the devices of --system and exit (opens no stream)
   --buffer <frames>      the same as --period
   MIDI-to-audio onset latency (--backend asio only; a hardware synth's MIDI in and its audio into an input):
@@ -80,6 +81,7 @@ pub enum Command {
     StampTrace {
         config: Config,
         path: PathBuf,
+        condition: trace::Condition,
     },
     List(Option<String>),
     Help,
@@ -123,6 +125,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     };
     let (mut seconds, mut out, mut settings) = (20.0f64, None, None);
     let (mut seconds_given, mut trace) = (false, None::<PathBuf>);
+    let mut condition = None::<trace::Condition>;
     let (mut delay, mut jitter, mut gap, mut burst) = (None, None, None::<Option<f64>>, false);
     let mut list = false;
     let mut jack = false;
@@ -189,6 +192,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 seconds = number(&flag, value())?;
                 seconds_given = true;
             }
+            "--condition" => condition = Some(value().ok_or("--condition needs idle, load, xrun or device-change")?.parse()?),
             "--stamp-trace" => trace = Some(PathBuf::from(value().ok_or("--stamp-trace needs a file path")?)),
             "--loopback" => request.loopback = true,
             "--out-ch" => request.out_ch = number(&flag, value())?,
@@ -229,6 +233,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Err(
             "--stamp-trace is a measurement of its own: it does not take --loopback, --settings, --out, --midi-roundtrip or --placement".into()
         );
+    }
+    if condition.is_some() && trace.is_none() {
+        return Err("--condition goes with --stamp-trace".into());
     }
     if midi && placing {
         return Err("--midi-roundtrip and --placement are separate measurements; run one at a time".into());
@@ -329,7 +336,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         script.jitter_us = jitter.unwrap_or(script.jitter_us);
         script.gap_at_s = gap.unwrap_or(script.gap_at_s);
         script.burst = burst;
-        return Ok(Command::StampTrace { config: Config { kind, system, request, seconds, fake: script, out, settings }, path });
+        return Ok(Command::StampTrace { config: Config { kind, system, request, seconds, fake: script, out, settings }, path, condition: condition.unwrap_or_default() });
     }
     let mut script = fake::Script::new(seconds);
     script.delay_frames = delay.unwrap_or(script.delay_frames);
@@ -349,11 +356,17 @@ mod tests {
 
     #[test]
     fn stamp_trace_takes_a_file_defaults_to_sixty_seconds_and_its_own_options_only() {
-        let Ok(Command::StampTrace { config, path }) = parse_str("--backend fake --stamp-trace t.csv") else { panic!("did not parse") };
+        let Ok(Command::StampTrace { config, path, .. }) = parse_str("--backend fake --stamp-trace t.csv") else { panic!("did not parse") };
         assert_eq!((path, config.seconds, config.request.loopback), (PathBuf::from("t.csv"), 60.0, true));
         let Ok(Command::StampTrace { config, .. }) = parse_str("--backend fake --stamp-trace t.csv --seconds 5") else { panic!("did not parse") };
         assert_eq!(config.seconds, 5.0);
         assert!(parse_str("--backend fake --stamp-trace").is_err());
+        let Ok(Command::StampTrace { condition, .. }) = parse_str("--backend fake --stamp-trace t.csv --condition device-change") else {
+            panic!("did not parse")
+        };
+        assert_eq!(condition, trace::Condition::DeviceChange);
+        assert!(parse_str("--backend fake --stamp-trace t.csv --condition my-name").is_err());
+        assert!(parse_str("--backend fake --condition idle").is_err());
         assert!(parse_str("--backend fake --stamp-trace t.csv --seconds 600").is_ok());
         assert!(parse_str("--backend fake --stamp-trace t.csv --seconds 601").unwrap_err().contains("at most 600"));
         assert!(parse_str("--backend fake --stamp-trace t.csv --loopback").is_err());
