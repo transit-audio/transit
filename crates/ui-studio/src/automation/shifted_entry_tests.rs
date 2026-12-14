@@ -186,7 +186,11 @@ fn a_hosted_editor_edit_is_taken_into_the_session_without_writing_automation() {
         assert!(track.mixer.touched.is_empty(), "{mode:?}: the mix is told of no hold (the lane reads as in Read)");
         assert_eq!(track.mixer.automation_mode, mode, "{mode:?}: the mode is kept");
         assert_eq!(threshold(&app), Some(-30.0));
-        assert_eq!(app.auto.shift_notices.len(), said + usize::from(mode != AutomationMode::Write), "{mode:?}: said once (Write was told at the start)");
+        assert_eq!(
+            app.auto.shift_notices.len(),
+            said + usize::from(mode != AutomationMode::Write),
+            "{mode:?}: said once (Write was told at the start)"
+        );
         // The plug-in re-reports the value it has: nothing is said.
         app.status.clear();
         app.apply_edits(vec![(t, 0, "threshold".into(), -30.0)]);
