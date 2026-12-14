@@ -39,7 +39,6 @@ const EDIT_LOCKED: &str = "Gtr has an edit-locked clip: unlock it to change it";
 /// 1d: a group command that would change an edit-locked clip's membership is refused whole, a
 /// mixed selection included (no smaller group is formed silently).
 #[test]
-#[ignore = "#819 1d: fails until the fix"]
 fn group_commands_over_an_edit_locked_clip_are_refused_whole() {
     let (mut e, _, [c, l, _, a]) = gtr();
     refuses(&mut e, "clip.group", json!({"clips": [c.0, l.0, a.0]}), EDIT_LOCKED);

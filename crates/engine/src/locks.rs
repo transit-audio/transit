@@ -133,7 +133,9 @@ pub fn kept_notice(kept: &[(String, ClipId)], verb: &str) -> String {
 /// Commands that change the clips they are given (by `clips`, `clip` or the selection) one by
 /// one: an edit-locked clip among them is left out, and with none left the command is refused.
 /// Not `audiosuite.process`: without clips named it may generate over a range, and naming the
-/// selection's clips would turn that into a process of them; the backstop covers it whole.
+/// selection's clips would turn that into a process of them; the backstop covers it whole. Not
+/// the group commands (ruling 1d): a group is a relationship, so leaving the edit-locked clip out
+/// would silently form a smaller group than the one asked for; the backstop refuses them whole.
 const SPARED: &[&str] = &[
     "clip.clear_loop",
     "clip.color",
@@ -147,17 +149,14 @@ const SPARED: &[&str] = &[
     "clip.gain_nudge_down",
     "clip.gain_nudge_up",
     "clip.gain_render",
-    "clip.group",
     "clip.identify_sync_point",
     "clip.loop",
     "clip.rating",
-    "clip.regroup",
     "clip.remove_pitch_shift",
     "clip.remove_warp",
     "clip.rename",
     "clip.set_loop",
     "clip.split_to_mono",
-    "clip.ungroup",
     "clip.unloop",
     "edit.clear_clip_effects",
     "edit.clear_clip_gain",
