@@ -1233,6 +1233,8 @@ mod hidden_edge_tests;
 #[cfg(test)]
 mod lock_invariant_tests;
 #[cfg(test)]
+mod lock_mixed_tests;
+#[cfg(test)]
 mod lock_render_tests;
 #[cfg(test)]
 mod lock_rulings_tests;
