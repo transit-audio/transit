@@ -162,7 +162,7 @@ const AUTHORIZED: &[&str] = &["clip.edit_lock", "edit.undo", "edit.redo"];
 /// its lock flags and its take number (derived, never the user's). Not a change: a tempo-map
 /// change moving a clip that is not time-locked with its bars (start, length and loop follow the
 /// map), and the clip leaving with its whole track or playlist (a track or playlist deletion).
-pub(crate) fn edit_lock_violation(id: &str, before: &Session, after: &Session) -> Option<EngineError> {
+pub(crate) fn edit_lock_violation(id: &str, before: &Session, after: &Session, _base: Option<&Session>) -> Option<EngineError> {
     if AUTHORIZED.contains(&id) {
         return None;
     }

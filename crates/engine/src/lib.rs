@@ -1038,7 +1038,7 @@ impl Engine {
             return Ok(());
         }
         // The edit lock (#819): no command changes or removes an edit-locked clip.
-        if let Some(refused) = locks::edit_lock_violation(id, before, &self.doc) {
+        if let Some(refused) = locks::edit_lock_violation(id, before, &self.doc, self.retime_base.as_deref()) {
             return Err(refused);
         }
         // ADR 0066 rule 1.10: the map is held while a take is engaged or a real-time render runs.
