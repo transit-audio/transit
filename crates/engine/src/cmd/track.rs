@@ -837,7 +837,9 @@ fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
             clips = tr.clips().to_vec();
         }
         for c in &mut clips {
+            let from = c.id;
             c.id = s.new_clip_id();
+            crate::locks::copy_owned(s, from, c.id);
         }
         if let Some(tr) = s.track_mut(*t) {
             let n = name.clone().unwrap_or_else(|| format!("{}.{:02}", tr.name, tr.playlists.len() + 1));

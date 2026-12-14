@@ -853,7 +853,9 @@ fn copy_to_new_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
         let clips = ops::copy_range(s, *t, r);
         let mut fresh = Vec::new();
         for mut c in clips {
+            let from = c.id;
             c.id = s.new_clip_id();
+            crate::locks::copy_owned(s, from, c.id);
             c.start += r.start;
             fresh.push(c);
         }

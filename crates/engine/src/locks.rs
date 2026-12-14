@@ -307,16 +307,43 @@ fn align(before: &Track, after: &Track) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// The settings a clip owns that are stored outside it, by its id: clip effects
-/// (`clip_fx.<id>.*`, `clip_fx.bypass.<id>`) and elastic settings (`elastic.<id>.*`).
+/// The keys of the settings a clip owns that are stored outside it, by its id: the prefixes of
+/// its clip effects (`clip_fx.<id>.*`) and elastic settings (`elastic.<id>.*`) in the edit values,
+/// and its clip-effect bypass flag (`clip_fx.bypass.<id>`).
+fn owned_keys(id: ClipId) -> ([String; 2], String) {
+    ([format!("clip_fx.{}.", id.0), format!("elastic.{}.", id.0)], format!("clip_fx.bypass.{}", id.0))
+}
+
+/// The settings `id` owns outside the clip ([`owned_keys`]), for the invariant.
 fn owned(s: &Session, id: ClipId) -> Vec<(&str, Option<f64>)> {
+    let (prefixes, bypass) = owned_keys(id);
     let mut out = Vec::new();
-    for pre in [format!("clip_fx.{}.", id.0), format!("elastic.{}.", id.0)] {
+    for pre in prefixes {
         let from = (std::ops::Bound::Included(pre.as_str()), std::ops::Bound::Unbounded);
         out.extend(s.edit.values.range::<str, _>(from).take_while(|(k, _)| k.starts_with(&pre)).map(|(k, v)| (k.as_str(), Some(*v))));
     }
-    out.extend(s.edit.flags.get(&format!("clip_fx.bypass.{}", id.0)).map(|k| (k.as_str(), None)));
+    out.extend(s.edit.flags.get(&bypass).map(|k| (k.as_str(), None)));
     out
+}
+
+/// Give the copy `to` of clip `from` the settings `from` owns outside the clip ([`owned_keys`]), so
+/// a copied clip plays as the original does.
+pub fn copy_owned(s: &mut Session, from: ClipId, to: ClipId) {
+    let ((old, bypass), (new, to_bypass)) = (owned_keys(from), owned_keys(to));
+    for (pre, dst) in old.iter().zip(&new) {
+        let from = (std::ops::Bound::Included(pre.as_str()), std::ops::Bound::Unbounded);
+        let copied: Vec<(String, f64)> = s
+            .edit
+            .values
+            .range::<str, _>(from)
+            .take_while(|(k, _)| k.starts_with(pre.as_str()))
+            .map(|(k, v)| (format!("{dst}{}", &k[pre.len()..]), *v))
+            .collect();
+        s.edit.values.extend(copied);
+    }
+    if s.edit.flag(&bypass) {
+        s.edit.set_flag(&to_bypass, true);
+    }
 }
 
 /// `a` and `b` are the same clip for the edit lock: every field equal, except the take number (a

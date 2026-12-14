@@ -151,6 +151,33 @@ fn deleting_a_track_or_playlist_that_holds_an_edit_locked_clip_is_refused() {
     refuses(&mut e, "track.playlist_delete_unused", json!({"tracks": [t.0]}), "Gtr has an edit-locked clip: unlock it to delete the playlist");
 }
 
+/// The playlist ruling: a copy of a locked clip keeps both locks, and the copied clips keep the
+/// settings stored outside the clip (clip effects, elastic settings) under their new ids, through
+/// Duplicate Playlist and Copy to New Playlist.
+#[test]
+fn playlist_copies_keep_both_locks_and_the_clip_settings() {
+    for (id, p) in
+        [("track.playlist_duplicate", json!({"tracks": [1]})), ("edit.copy_to_new_playlist", json!({"tracks": [1], "start": 0, "end": 2_000}))]
+    {
+        let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 0, 1_000);
+        (l.edit_locked, l.time_locked) = (true, true);
+        let (mut e, t) = ticks_audio(vec![l]);
+        assert_eq!(t.0, 1);
+        e.session_mut().edit.values.insert("clip_fx.1.gain".into(), -3.0);
+        e.session_mut().edit.values.insert("elastic.1.ratio".into(), 2.0);
+        e.session_mut().edit.set_flag("clip_fx.bypass.1", true);
+        e.execute(id, &p).unwrap();
+        let s = e.session();
+        let copy = s.track(t).unwrap().clips()[0].clone();
+        assert_ne!(copy.id, ClipId(1), "{id}: the copy plays");
+        assert!(copy.edit_locked && copy.time_locked, "{id}: the copy keeps both locks");
+        let c = copy.id.0;
+        assert_eq!(s.edit.values.get(&format!("clip_fx.{c}.gain")), Some(&-3.0), "{id}: clip effects copied");
+        assert_eq!(s.edit.values.get(&format!("elastic.{c}.ratio")), Some(&2.0), "{id}: elastic settings copied");
+        assert!(s.edit.flag(&format!("clip_fx.bypass.{c}")), "{id}: the bypass copied");
+    }
+}
+
 /// The invariant itself, on documents built by hand: what a future command might do.
 mod backstop {
     use super::*;
