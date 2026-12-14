@@ -56,6 +56,18 @@ fn placement(
     finish(report.lines(), |command| report.json(command, &report::today(), &report::machine()), options.json.as_deref(), args)
 }
 
+/// `--stamp-trace`: record, write the file, print the one summary line.
+fn stamp_trace(config: &audio_bench::Config, path: &std::path::Path) -> Result<(), String> {
+    let capture = audio_bench::trace::run(config, audio_bench::trace::RING_ROWS)?;
+    std::fs::write(path, capture.file_text()).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("{}", capture.summary());
+    eprintln!("wrote {}", path.display());
+    if capture.collected.rows.contains(&0) {
+        return Err("a direction delivered no callbacks: check the device names (--list-devices) and that no other program holds the device".into());
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let interrupt = Arc::new(Interrupt::default());
@@ -65,6 +77,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Command::List(system) => list_devices(system.as_deref()).map(|text| print!("{text}")),
+        Command::StampTrace { config, path } => stamp_trace(&config, &path),
         Command::MidiRoundTrip { config, midi } => midi_roundtrip(&config, &midi, &args, &interrupt),
         Command::Placement { config, placement: options } => placement(&config, &options, &args, &interrupt),
         Command::Run(config) => {

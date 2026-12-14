@@ -1,6 +1,6 @@
 //! The command line.
 
-use crate::{Config, Kind, fake, midi_roundtrip, placement, session};
+use crate::{Config, Kind, fake, midi_roundtrip, placement, session, trace};
 use std::path::PathBuf;
 use transit_audio_backend as ab;
 
@@ -28,6 +28,9 @@ usage: audio-bench [options]
   --settings <ui.json>   with --loopback on --backend wasapi or asio: merge the measured calibration into audio.calibrations
                          of this settings file (close the app first: it rewrites its audio block when it saves); on asio
                          it is the click loop by sample position, as the app's Calibration Measure stores it
+  --stamp-trace <file.csv>  record the stamp of every device callback of the input and the output (one CSV row each, in the
+                         format of the saved ASIO trace) for --seconds (default 30), print one summary line and exit; opens
+                         the output beside the input and plays silence; writes no audio and nothing that names you or the machine
   --list-devices         list the devices of --system and exit (opens no stream)
   --buffer <frames>      the same as --period
   MIDI-to-audio onset latency (--backend asio only; a hardware synth's MIDI in and its audio into an input):
@@ -73,6 +76,11 @@ pub enum Command {
         config: Config,
         placement: placement::Options,
     },
+    /// `--stamp-trace`: record every callback's stamp to the file.
+    StampTrace {
+        config: Config,
+        path: PathBuf,
+    },
     List(Option<String>),
     Help,
 }
@@ -114,6 +122,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         in_ch: 1,
     };
     let (mut seconds, mut out, mut settings) = (20.0f64, None, None);
+    let (mut seconds_given, mut trace) = (false, None::<PathBuf>);
     let (mut delay, mut jitter, mut gap, mut burst) = (None, None, None::<Option<f64>>, false);
     let mut list = false;
     let mut jack = false;
@@ -176,7 +185,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--lead-ms" => lead = Some(number(&flag, value())?),
             "--json" => json = Some(PathBuf::from(value().ok_or("--json needs a path")?)),
             "--rate" => request.rate = number(&flag, value())?,
-            "--seconds" => seconds = number(&flag, value())?,
+            "--seconds" => {
+                seconds = number(&flag, value())?;
+                seconds_given = true;
+            }
+            "--stamp-trace" => trace = Some(PathBuf::from(value().ok_or("--stamp-trace needs a file path")?)),
             "--loopback" => request.loopback = true,
             "--out-ch" => request.out_ch = number(&flag, value())?,
             "--in-ch" => request.in_ch = number(&flag, value())?,
@@ -212,6 +225,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     if !placing && placement_given {
         return Err("--compensation, --pattern-ms, --pattern-count, --pattern-spacing-ms and --lead-ms need --placement".into());
     }
+    if trace.is_some() && (midi || placing || request.loopback || settings.is_some() || out.is_some()) {
+        return Err(
+            "--stamp-trace is a measurement of its own: it does not take --loopback, --settings, --out, --midi-roundtrip or --placement".into()
+        );
+    }
     if midi && placing {
         return Err("--midi-roundtrip and --placement are separate measurements; run one at a time".into());
     }
@@ -220,6 +238,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     if pattern.is_some() && (count.is_some() || spacing.is_some()) {
         return Err("--pattern-ms is the whole pattern; it does not take --pattern-count or --pattern-spacing-ms".into());
+    }
+    if trace.is_some() && !seconds_given {
+        seconds = trace::DEFAULT_SECONDS;
     }
     if !(seconds.is_finite() && seconds > 0.0) {
         return Err("--seconds must be positive".into());
@@ -298,6 +319,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
         return Ok(Command::MidiRoundTrip { config, midi: midi_roundtrip::Options { port, settings, json } });
     }
+    if let Some(path) = trace {
+        let request = session::Request { loopback: true, ..request };
+        let mut script = fake::Script::new(seconds);
+        script.delay_frames = delay.unwrap_or(script.delay_frames);
+        script.jitter_us = jitter.unwrap_or(script.jitter_us);
+        script.gap_at_s = gap.unwrap_or(script.gap_at_s);
+        script.burst = burst;
+        return Ok(Command::StampTrace { config: Config { kind, system, request, seconds, fake: script, out, settings }, path });
+    }
     let mut script = fake::Script::new(seconds);
     script.delay_frames = delay.unwrap_or(script.delay_frames);
     script.jitter_us = jitter.unwrap_or(script.jitter_us);
@@ -312,6 +342,17 @@ mod tests {
 
     fn parse_str(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_string))
+    }
+
+    #[test]
+    fn stamp_trace_takes_a_file_defaults_to_thirty_seconds_and_its_own_options_only() {
+        let Ok(Command::StampTrace { config, path }) = parse_str("--backend fake --stamp-trace t.csv") else { panic!("did not parse") };
+        assert_eq!((path, config.seconds, config.request.loopback), (PathBuf::from("t.csv"), 30.0, true));
+        let Ok(Command::StampTrace { config, .. }) = parse_str("--backend fake --stamp-trace t.csv --seconds 5") else { panic!("did not parse") };
+        assert_eq!(config.seconds, 5.0);
+        assert!(parse_str("--backend fake --stamp-trace").is_err());
+        assert!(parse_str("--backend fake --stamp-trace t.csv --loopback").is_err());
+        assert!(parse_str("--backend fake --stamp-trace t.csv --out x.md").is_err());
     }
 
     #[test]
