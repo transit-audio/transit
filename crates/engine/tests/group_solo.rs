@@ -172,3 +172,41 @@ fn a_vcas_solo_plays_its_track_and_writes_only_the_vcas_own_solo() {
     assert_eq!(soloed, [v], "only the VCA's own solo is set");
     same("the VCA soloed", &bounce(e.session()), &want);
 }
+
+/// The stored-state guarantee is about folder membership and VCA assignment only: the existing
+/// exclusive Solo (it clears every other track's solo) and an explicitly linked mix group sharing
+/// Solo (it writes each linked track's solo) keep their own behavior on a group header.
+#[test]
+fn exclusive_solo_and_a_linked_mix_group_keep_their_own_behavior_on_a_group_header() {
+    let (mut e, [a, b, x, g]) = grouped();
+    e.execute("mix.solo", &json!({"tracks": [a.0], "value": true})).unwrap();
+    e.execute("mix.solo", &json!({"tracks": [g.0], "value": true, "exclusive": true})).unwrap();
+    let soloed = |e: &Engine| -> Vec<TrackId> { e.session().tracks.iter().filter(|t| t.mixer.solo).map(|t| t.id).collect() };
+    assert_eq!(soloed(&e), [g], "exclusive Solo cleared Alpha's own solo");
+    let mut want = e.session().clone();
+    for t in &mut want.tracks {
+        t.mixer.solo = false;
+    }
+    want.track_mut(x).unwrap().mixer.mute = true;
+    same("the group soloed exclusively", &bounce(e.session()), &bounce(&want));
+    e.execute("mix.solo", &json!({"tracks": [g.0], "value": false})).unwrap();
+    let id = transit_model::GroupId(e.session_mut().alloc());
+    e.session_mut().groups.push(transit_model::Group {
+        id,
+        name: "Link".into(),
+        letter: 'a',
+        members: vec![g, x],
+        edit: false,
+        mix: true,
+        active: true,
+        color: [0, 0, 0],
+        attributes: vec!["solo".into()],
+    });
+    e.execute("mix.solo", &json!({"tracks": [g.0], "value": true})).unwrap();
+    let mut want = soloed(&e);
+    want.sort_by_key(|t| e.session().track_index(*t));
+    let mut linked = vec![g, x];
+    linked.sort_by_key(|t| e.session().track_index(*t));
+    assert_eq!(want, linked, "the linked mix group wrote Outside's solo; the members' stay unwritten");
+    assert!(!e.session().track(a).unwrap().mixer.solo && !e.session().track(b).unwrap().mixer.solo);
+}
