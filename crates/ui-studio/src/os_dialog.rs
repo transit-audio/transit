@@ -101,7 +101,11 @@ mod tests {
             if rel.ends_with("crates/ui-studio/src/os_dialog.rs") {
                 continue;
             }
-            let uses = code.matches("rfd").count();
+            // Real uses only: a path (`rfd::`), an import (`use rfd`) or `extern crate rfd`, not the
+            // three letters inside another word. A comment that writes `rfd::` still counts, and a
+            // use through a renamed dependency (`package = "rfd"`) is missed (the manifest check
+            // below sees that rename only as a line starting with `rfd`).
+            let uses = code.matches("rfd::").count() + code.matches("use rfd").count() + code.matches("extern crate rfd").count();
             if uses > 0 {
                 found.insert(rel.clone(), uses);
             }
@@ -124,13 +128,16 @@ mod tests {
         }
         // main.rs: the three services (ten uses) and `say`, the message box of a console-less
         // `--report` or `--version` (one); graphics_fallback.rs: before the app has a window;
-        // shutdown.rs: after the app has closed. A `use rfd as ...` alias still counts here.
+        // shutdown.rs: after the app has closed. A `use rfd as ...` alias counts here (`use rfd`).
         let want: std::collections::BTreeMap<String, usize> =
             [("apps/transit/src/graphics_fallback.rs", 2), ("apps/transit/src/main.rs", 11), ("apps/transit/src/shutdown.rs", 3)]
                 .into_iter()
                 .map(|(f, n)| (f.to_string(), n))
                 .collect();
-        assert_eq!(found, want, "an OS dialog outside the app's services: route it through the studio's os_dialog wrapper");
+        assert_eq!(
+            found, want,
+            "the count of `rfd` uses changed in a file. If the new mention is an OS dialog the studio can reach, route it through the wrapper in os_dialog.rs; if it is not a dialog (a comment that writes `rfd::`, a start-up or shutdown message with no step entry behind it), update the expected count in this test"
+        );
         // Another dialog crate, or `rfd` in another crate's manifest, is a new dialog source.
         let mut manifests = Vec::new();
         for dir in [root.join("crates"), root.join("apps")] {
