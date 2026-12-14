@@ -26,6 +26,8 @@ pub struct Request {
 #[derive(Debug, Clone)]
 pub struct Opened {
     pub device: String,
+    /// The input's device name as the backend reports it, on a run that opened one.
+    pub capture_device: Option<String>,
     pub render_rate: u32,
     pub capture_rate: Option<u32>,
     /// What the render stream opened with (format, period, latency).
@@ -188,6 +190,7 @@ pub fn run_with(
     started?;
     Ok(Opened {
         device: render_plan.endpoint.name.clone(),
+        capture_device: capture_plan.as_ref().map(|plan| if duplex_first { render_plan.endpoint.name.clone() } else { plan.endpoint.name.clone() }),
         render_rate: achieved.format.rate,
         capture_rate: capture.as_ref().map(|(_, a)| a.format.rate),
         render: achieved,
