@@ -4,7 +4,8 @@
 //!
 //! - **The render ordinal `k`.** A mix-wide count of rendered samples while playing, advanced by the
 //!   mix once per rendered sample (never by a strip, so a strip that is skipped, inactive or held by
-//!   a worker loses no count), kept across plan adoption, reset to 0 at Stop and panic, and 0 at the
+//!   a worker loses no count), kept across plan adoption, reset to 0 at a reset of the mix (a Stop, a
+//!   count-in entered while playing, the end of playback; not a panic), and 0 at the
 //!   start of an offline render.
 //! - **The source position `s(k)`** is where the material rendered at ordinal `k` was read: the render
 //!   position. It is kept as **pieces** `(k0, x0)`, `s(k) = x0 + (k - k0)` from `k0` up to the next
@@ -91,7 +92,8 @@ impl History {
         k
     }
 
-    /// Stop and panic: no piece, the ordinal back to 0.
+    /// A reset of the mix (a Stop, a count-in entered while playing, the end of playback): no
+    /// piece, the ordinal back to 0.
     pub(crate) fn clear(&mut self) {
         let version = self.version.wrapping_add(1);
         *self = History { version, ..History::EMPTY };
@@ -150,7 +152,7 @@ impl History {
 /// clears them (P.7), so its earlier reads extend the re-anchored piece backward. The same
 /// [`PIECES`] as the mix's history and its limit L6: only real jumps of the strip's material fill
 /// it, so a tempo drag fills nothing. Fixed storage in the strip (see the size test), moved with its
-/// continuation at plan adoption, cleared at Stop and panic.
+/// continuation at plan adoption, cleared at a reset of the mix (not at a panic).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Source {
     history: History,
@@ -178,7 +180,7 @@ impl Source {
         self.clear_due = true;
     }
 
-    /// Stop and panic: nothing kept.
+    /// A reset of the mix: nothing kept.
     pub(crate) fn clear(&mut self) {
         *self = Source::default();
     }

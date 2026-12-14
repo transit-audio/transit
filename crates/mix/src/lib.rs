@@ -1071,8 +1071,9 @@ impl MixEngine {
         }
     }
 
-    /// Stop or panic: releases every instrument event source, live and clip (every open note's
-    /// off and held pedal's up go to the plug-in), then resets all plugin state. Plug-in hosts
+    /// The end of playback (a Stop, a count-in entered while playing, the end of the range):
+    /// releases every instrument event source, live and clip (every open note's off and held
+    /// pedal's up go to the plug-in), then resets all plugin state. Plug-in hosts
     /// keep those releases through their reset. For a locate or loop wrap during playback use
     /// [`MixEngine::set_transport_epoch`] and the position jump in [`MixEngine::render_active`]
     /// instead, which release only what the clips play (see the `events` module).
