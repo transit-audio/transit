@@ -2,7 +2,7 @@
 //! driver list, opening and closing a driver, and render and capture streams through the driver's
 //! buffer-switch callback. 64-bit Windows only: on every other target the crate is empty.
 //!
-//! - The bindings are our own ([`abi`]): `#[repr(C)]` structures and the `IASIO` vtable with
+//! - The bindings are declared by hand ([`abi`]): `#[repr(C)]` structures and the `IASIO` vtable with
 //!   compile-time layout assertions. No ASIO SDK download, no C++ and no bindgen in the build.
 //! - Every driver call happens on one dedicated STA host thread ([`host`]) that owns the driver
 //!   object and a hidden message-only window passed as `sysRef`.

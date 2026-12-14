@@ -1,6 +1,6 @@
 //! The host's release audit (#363): every path that instantiates a driver ends with the driver's
-//! release on the host thread, the thread that created and initialized it. ASIO has no exit method
-//! of its own: the SDK's `ASIOExit` is the session's `stop` (when started) and `disposeBuffers` (when
+//! release on the host thread, the thread that created and initialized it. `IASIO` has no exit
+//! method of its own: a host ends a driver with `stop` (when started) and `disposeBuffers` (when
 //! buffers were created) followed by the COM `Release`, so each test counts, per instantiation, one
 //! `Release`, on the host thread, with every buffer disposed and every start stopped. Fakes only:
 //! no test here touches a real driver.
