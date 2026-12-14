@@ -21,6 +21,15 @@ fn an_owner_that_contains_the_host_name_hides_whole() {
 }
 
 #[test]
+fn a_computer_name_glued_to_a_user_name_hides_too() {
+    // The letters beside "Batcave" are themselves a hidden name, so they are a word boundary for it.
+    let r = Redaction::from_names(None, Some("alice".into()), vec!["Batcave".into()]);
+    assert_eq!(r.apply("aliceBatcave, Batcavealice"), "<user><computer>, <computer><user>");
+    // Control: glued to letters that are not a hidden name, the computer name stays (the whole-word rule).
+    assert_eq!(r.apply("xBatcave, Batcavex"), "xBatcave, Batcavex");
+}
+
+#[test]
 fn a_computer_alias_that_contains_the_first_name_hides_whole() {
     let r = Redaction::from_names(None, None, vec!["Batcave".into(), "batcave.smith-family.net".into()]);
     let out = r.apply("batcave.smith-family.net, Batcave");
@@ -104,52 +113,80 @@ fn names_of(r: &Redaction) -> Vec<Name> {
     out
 }
 
-/// Every occurrence of `name` in `text` as byte spans, by comparing characters one at a time.
-fn occurrences(text: &str, name: &Name) -> Vec<(usize, usize)> {
+/// Every occurrence of each name in `text`, as (name index, start, end) byte spans, found by comparing characters one at
+/// a time. A name matched anywhere in a word is found as it stands. A computer name needs word boundaries, and a letter
+/// beside it that lies inside an occurrence already found is no blocker (it is a hidden name too): they are accepted in
+/// rounds until none more is.
+fn all_occurrences(text: &str, names: &[Name]) -> Vec<(usize, usize, usize)> {
     let cs: Vec<(usize, char)> = text.char_indices().collect();
-    let nc: Vec<char> = name.text.chars().collect();
-    let ascii = name.text.is_ascii();
-    let word = |c: Option<&(usize, char)>| c.is_some_and(|c| c.1.is_alphanumeric());
-    let mut found = Vec::new();
-    for i in 0..cs.len() {
-        if i + nc.len() > cs.len() {
-            break;
-        }
-        let same = (0..nc.len()).all(|k| if ascii { cs[i + k].1.eq_ignore_ascii_case(&nc[k]) } else { cs[i + k].1 == nc[k] });
-        if !same {
-            continue;
-        }
-        let before = if i == 0 { None } else { cs.get(i - 1) };
-        let mut after = i + nc.len();
-        let bounded = match name.rule {
-            Rule::Any => true,
-            Rule::Whole => !word(before) && !word(cs.get(after)),
-            Rule::Prefix => !word(before),
-        };
-        if !bounded {
-            continue;
-        }
-        if name.rule == Rule::Prefix {
-            while word(cs.get(after)) {
-                after += 1;
+    let mut accepted: Vec<(usize, usize, usize)> = Vec::new();
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    for (ni, name) in names.iter().enumerate() {
+        let nc: Vec<char> = name.text.chars().collect();
+        let ascii = name.text.is_ascii();
+        for i in 0..cs.len() {
+            if i + nc.len() > cs.len() {
+                break;
+            }
+            if !(0..nc.len()).all(|k| if ascii { cs[i + k].1.eq_ignore_ascii_case(&nc[k]) } else { cs[i + k].1 == nc[k] }) {
+                continue;
+            }
+            if name.rule == Rule::Any {
+                accepted.push((ni, cs[i].0, cs.get(i + nc.len()).map_or(text.len(), |c| c.0)));
+            } else {
+                pending.push((ni, i));
             }
         }
-        let end = cs.get(after).map_or(text.len(), |c| c.0);
-        found.push((cs[i].0, end));
     }
-    found
+    loop {
+        let mut changed = false;
+        let mut still = Vec::new();
+        for &(ni, i) in &pending {
+            let n = names[ni].text.chars().count();
+            let blocked = |idx: Option<usize>| {
+                idx.and_then(|k| cs.get(k)).is_some_and(|c| c.1.is_alphanumeric() && !accepted.iter().any(|a| a.1 <= c.0 && c.0 < a.2))
+            };
+            let before = i.checked_sub(1);
+            let mut after = i + n;
+            let ok = match names[ni].rule {
+                Rule::Whole => !blocked(before) && !blocked(Some(after)),
+                _ => !blocked(before),
+            };
+            if !ok {
+                still.push((ni, i));
+                continue;
+            }
+            if names[ni].rule == Rule::Prefix {
+                while cs.get(after).is_some_and(|c| c.1.is_alphanumeric()) {
+                    after += 1;
+                }
+            }
+            accepted.push((ni, cs[i].0, cs.get(after).map_or(text.len(), |c| c.0)));
+            changed = true;
+        }
+        pending = still;
+        if !changed || pending.is_empty() {
+            break;
+        }
+    }
+    accepted
+}
+
+/// The occurrences of one name alone.
+fn occurrences(text: &str, name: &Name) -> Vec<(usize, usize)> {
+    all_occurrences(text, std::slice::from_ref(name)).into_iter().map(|(_, s, e)| (s, e)).collect()
 }
 
 /// The spans the redaction must replace and their placeholders, by the documented rule: overlapping occurrences merge,
 /// the longest name inside decides (a tie goes to the computer, then the home folder).
 fn expected_spans(r: &Redaction, text: &str) -> Vec<(usize, usize, &'static str)> {
-    let mut all: Vec<(usize, usize, usize, u8, &'static str)> = Vec::new();
-    for n in names_of(r) {
-        for (s, e) in occurrences(text, &n) {
-            all.push((s, e, n.text.len(), n.rank, n.placeholder));
-        }
-    }
-    all.sort_by_key(|a| (a.0, a.1));
+    let names = names_of(r);
+    let all: Vec<(usize, usize, usize, u8, &'static str)> = {
+        let mut v: Vec<_> =
+            all_occurrences(text, &names).into_iter().map(|(ni, s, e)| (s, e, names[ni].text.len(), names[ni].rank, names[ni].placeholder)).collect();
+        v.sort_by_key(|a| (a.0, a.1));
+        v
+    };
     let mut out: Vec<(usize, usize, &'static str)> = Vec::new();
     let mut best = (0usize, 0u8);
     for (s, e, len, rank, ph) in all {
@@ -282,15 +319,18 @@ fn check(seed: u64, redact: &dyn Fn(&Redaction, &str) -> String) -> Verdict {
     // (a) No character of any name's occurrence survives, whole or as a fragment: with the placeholders taken out, the
     // output is exactly the text outside every occurrence.
     let mut covered = vec![false; text.len()];
-    for n in names_of(&r) {
-        for (s, e) in occurrences(&text, &n) {
-            covered[s..e].iter_mut().for_each(|c| *c = true);
-        }
+    let names = names_of(&r);
+    for (_, s, e) in all_occurrences(&text, &names) {
+        covered[s..e].iter_mut().for_each(|c| *c = true);
     }
     let kept: String = text.char_indices().filter(|(i, _)| !covered[*i]).map(|(_, c)| c).collect();
     let bare = out.replace("<computer>", "").replace("<user>", "").replace('~', "");
     if bare != kept {
         return Err(format!("seed {seed}: a fragment of a name survives: {out:?} keeps {bare:?}, not {kept:?} (from {text:?})"));
+    }
+    // (a2) The plain check on the output: no name of 3 bytes or more occurs in it under its own match rule.
+    if let Some(&(ni, ..)) = all_occurrences(&out, &names).first() {
+        return Err(format!("seed {seed}: {:?} still occurs in the output {out:?} (from {text:?})", names[ni].text));
     }
     // (b) Each merged span is replaced once, by the placeholder of its longest name; everything else is copied unchanged.
     if out != expected_output(&r, &text) {

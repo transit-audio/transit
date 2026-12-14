@@ -76,9 +76,39 @@ impl Redaction {
     pub(crate) fn spans(&self, text: &str) -> Vec<Span> {
         // (start, end, name length, label): the longest name decides a merged span's label.
         let mut found: Vec<(usize, usize, usize, Label)> = Vec::new();
-        for needle in self.needles() {
-            for (start, end) in matches(text, &needle.text, needle.rule) {
+        let needles = self.needles();
+        // Names that match anywhere in a word (the home folder, the user, the owners) need no boundary: they are found
+        // first. A computer name next to one of them, or next to another computer name that is itself hidden, has a word
+        // boundary there, because the letters beside it are hidden names too ("alice" and "Batcave" in "aliceBatcave"):
+        // left standing, it would sit alone in the log. So the computer names are accepted in rounds, each round counting
+        // what the earlier ones hid. A round only adds matches, so at most as many rounds run as there are candidate
+        // matches, and every match is found in the ORIGINAL text.
+        let mut hidden: Vec<(usize, usize)> = Vec::new();
+        for needle in needles.iter().filter(|n| n.rule == Word::Any) {
+            for (start, end) in raw_matches(text, &needle.text) {
                 found.push((start, end, needle.text.len(), needle.label));
+                hidden.push((start, end));
+            }
+        }
+        let mut pending: Vec<(usize, usize, &Needle)> = Vec::new();
+        for needle in needles.iter().filter(|n| n.rule != Word::Any) {
+            pending.extend(raw_matches(text, &needle.text).into_iter().map(|(start, end)| (start, end, needle)));
+        }
+        loop {
+            let before = pending.len();
+            let mut kept = Vec::new();
+            for (start, end, needle) in pending {
+                match bounded(text, start, end, needle.rule, &hidden) {
+                    Some(end) => {
+                        found.push((start, end, needle.text.len(), needle.label));
+                        hidden.push((start, end));
+                    }
+                    None => kept.push((start, end, needle)),
+                }
+            }
+            pending = kept;
+            if pending.len() == before || pending.is_empty() {
+                break;
             }
         }
         found.sort_by_key(|&(start, end, ..)| (start, end));
@@ -304,30 +334,36 @@ enum Word {
 const NETBIOS_NAME_LEN: usize = 15;
 
 /// Every place `needle` occurs in `text` as `(start, end)` byte offsets, overlapping occurrences included: ASCII needles
-/// match case-insensitively, others exactly, bounded as `word` says.
-fn matches(text: &str, needle: &str, word: Word) -> Vec<(usize, usize)> {
+/// match case-insensitively, others exactly.
+fn raw_matches(text: &str, needle: &str) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     if needle.is_empty() {
         return found;
     }
     let (haystack, needle) =
         if needle.is_ascii() { (text.to_ascii_lowercase(), needle.to_ascii_lowercase()) } else { (text.to_owned(), needle.to_owned()) };
-    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     let mut from = 0;
     while let Some(found_at) = haystack[from..].find(needle.as_str()) {
         let start = from + found_at;
-        let mut end = start + needle.len();
         // The next search starts one character on, so an occurrence overlapping this one is found too.
         from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
-        if word != Word::Any && letter(text[..start].chars().next_back()) {
-            continue;
-        }
-        match word {
-            Word::Whole if letter(text[end..].chars().next()) => continue,
-            Word::Prefix => end += text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>(),
-            _ => {}
-        }
-        found.push((start, end));
+        found.push((start, start + needle.len()));
     }
     found
+}
+
+/// The end of the match `start..end` of a name under `word`, or `None` when its word boundaries are not met. A letter or
+/// digit beside it blocks it, unless that character lies inside one of `hidden`.
+fn bounded(text: &str, start: usize, end: usize, word: Word, hidden: &[(usize, usize)]) -> Option<usize> {
+    let letter = |c: Option<char>, at: usize| c.is_some_and(char::is_alphanumeric) && !hidden.iter().any(|&(s, e)| s <= at && at < e);
+    let before = text[..start].chars().next_back();
+    if word != Word::Any && letter(before, start - before.map_or(0, char::len_utf8)) {
+        return None;
+    }
+    match word {
+        Word::Whole if letter(text[end..].chars().next(), end) => None,
+        // The rest of a longer name goes with it: the letters and digits that follow.
+        Word::Prefix => Some(end + text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>()),
+        _ => Some(end),
+    }
 }
