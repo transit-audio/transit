@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use transit_engine::Engine;
+use transit_rt::testing::stall;
 
 /// A 16-bit PCM WAV.
 fn wav(channels: u16, rate: u32, frames: u32) -> Vec<u8> {
@@ -57,19 +58,30 @@ fn prepare(e: &mut Engine, path: &str) -> u64 {
 }
 
 /// Poll until the job is done or failed; returns the last progress report and every percentage seen.
+/// Only the worker's completion ends the wait: the shared stall bound (`transit_rt::testing::stall`,
+/// minutes) is a deadlock guard, never a deadline a slow disk or a starved worker can run out.
 fn wait(e: &mut Engine, id: u64) -> (Value, Vec<u64>) {
-    let t0 = Instant::now();
     let mut seen = Vec::new();
-    loop {
+    let mut last = Value::Null;
+    stall::until(&format!("import {id} finishes on its worker"), || {
         let v = e.execute("file.import_progress", &json!({"id": id})).unwrap();
         seen.push(v["progress"].as_u64().unwrap());
         assert_ne!(v["state"], "expired", "import {id} expired while the caller was polling it: {v}");
-        if matches!(v["state"].as_str(), Some("done" | "failed")) {
-            return (v, seen);
-        }
-        assert!(t0.elapsed() < Duration::from_secs(20), "import {id} never finished: {v}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        let finished = matches!(v["state"].as_str(), Some("done" | "failed"));
+        last = v;
+        finished
+    });
+    (last, seen)
+}
+
+/// Poll every job at once (`Imports::all`) until none is queued or running; returns their states.
+fn wait_all(e: &Engine) -> Vec<String> {
+    let mut states = Vec::new();
+    stall::until("every import finishes on its worker", || {
+        states = e.imports.all().iter().map(|v| v["state"].as_str().unwrap().to_string()).collect();
+        !states.iter().any(|s| s == "queued" || s == "running")
+    });
+    states
 }
 
 /// Drive the staging clock by hand: it reads a fixed origin plus the returned milliseconds, so
@@ -131,11 +143,7 @@ fn cancel_leaves_no_media_and_no_document_change() {
     assert!(e.execute("file.import_progress", &json!({"id": id})).is_err(), "the job is gone");
     assert!(e.execute("file.commit_import", &json!({"id": id, "track": track})).is_err());
     // The worker stops at its next step and drops what it made; wait until it has actually gone.
-    let started = Instant::now();
-    while e.imports.workers_running_for_testing() > 0 {
-        assert!(started.elapsed() < Duration::from_secs(20), "the canceled worker never stopped"); // timing: stall-bound wait only for worker completion; the assertions below do not depend on it
-        std::thread::yield_now();
-    }
+    stall::until("the canceled worker stops", || e.imports.workers_running_for_testing() == 0);
     assert!(e.imports.is_empty());
     assert_eq!((e.revision, e.undo_history().len(), e.session().sources.len()), (rev, undo, 0));
     assert!(clips(&e, track).is_empty());
@@ -240,13 +248,13 @@ fn finished_items_a_polling_caller_left_uncommitted_expire_past_the_count_limit(
     let (mut e, _) = engine_with_track();
     let path = d.file("tone.wav", &wav(1, 48_000, 480));
     e.imports.set_limits(Duration::from_secs(600), 3, Duration::ZERO);
+    // A clock that stands still: every poll is within `AWAY` of the one before, so the caller is
+    // always "polling" and the count limit always applies, however long the test thread is
+    // descheduled between two polls. On the wall clock a gap of more than 5 s at the last
+    // completion read as "away" and left all five done.
+    let _frozen = fake_clock(&mut e);
     let ids: Vec<u64> = (0..5).map(|_| prepare(&mut e, &path)).collect();
-    let t0 = Instant::now();
-    while e.imports.all().iter().any(|v| !matches!(v["state"].as_str(), Some("done" | "expired"))) {
-        assert!(t0.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    let states: Vec<String> = e.imports.all().iter().map(|v| v["state"].as_str().unwrap().to_string()).collect();
+    let states = wait_all(&e);
     assert_eq!(states.iter().filter(|s| *s == "done").count(), 3, "{states:?}");
     assert_eq!(states.iter().filter(|s| *s == "expired").count(), 2, "{states:?}");
     assert_eq!(ids.len(), states.len(), "expired items keep their ids");
@@ -281,17 +289,14 @@ fn an_item_left_uncommitted_while_the_caller_polls_others_goes_to_expired() {
     let elapsed = fake_clock(&mut e);
     let (a, b) = (prepare(&mut e, &path), prepare(&mut e, &path));
     for id in [a, b] {
-        let started = Instant::now();
-        loop {
+        stall::until(&format!("import {id} finishes on its worker"), || {
             let v = e.imports.progress(id).expect("the id is kept");
             match v["state"].as_str() {
-                Some("done") => break,
-                Some("queued" | "running") => {}
+                Some("done") => true,
+                Some("queued" | "running") => false,
                 _ => panic!("import {id} did not finish successfully: {v}"),
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "import {id} never finished: {v}"); // timing: stall-bound wait only for worker completion; expiry uses the frozen clock
-            std::thread::yield_now();
-        }
+        });
     }
     // Only polls that happened count toward idle time. Reading at the same injected
     // instant keeps scheduler delays out of both the TTL and the AWAY reset.
@@ -340,11 +345,8 @@ fn items_the_caller_keeps_polling_are_never_dropped_for_the_count_limit() {
     let path = d.file("tone.wav", &wav(1, 48_000, 480));
     e.imports.set_limits(Duration::from_secs(600), 3, Duration::from_secs(30));
     let ids: Vec<u64> = (0..6).map(|_| prepare(&mut e, &path)).collect();
-    let t0 = Instant::now();
-    while e.imports.all().iter().any(|v| v["state"] != "done") {
-        assert!(t0.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    let states = wait_all(&e);
+    assert!(states.iter().all(|s| s == "done"), "{states:?}");
     for (i, id) in ids.iter().enumerate() {
         assert!(e.execute("file.commit_import", &json!({"id": id, "track": track, "at": i as i64 * 480})).is_ok(), "item {i} committed");
     }
