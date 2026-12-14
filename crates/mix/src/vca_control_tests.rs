@@ -167,3 +167,45 @@ fn overlapping_vcas_each_mute_beats_the_others_solo() {
     same("V1 soloed", &bounce(&with(&s, |s| solo(s, &[v1]))), &alone);
     same("V2 soloed", &bounce(&with(&s, |s| solo(s, &[v2]))), &bounce(&with(&s, |s| mute(s, &[x]))));
 }
+
+/// An inactive VCA controls nothing (ruling of 2026-12-14): `A` (on V directly, routed around G),
+/// `G` (on V) with `B` through it, `X` outside. V at -6 dB, muted and soloed: deactivated, the mix
+/// is the session with no VCA at all; each part of its configuration alone (level, Mute, Solo,
+/// Solo and Mute) likewise. Reactivated, it is the session as it was.
+#[test]
+fn an_inactive_vca_controls_nothing_and_reactivated_controls_as_before() {
+    let mut s = Session::default();
+    let (g, gb) = group(&mut s, "G", Route::Main);
+    let a = dc(&mut s, "A", 0.5, Route::Main);
+    s.track_mut(a).unwrap().folder = Some(g);
+    let b = dc(&mut s, "B", 0.125, Route::Main);
+    join(&mut s, b, g, gb);
+    dc(&mut s, "X", 0.25, Route::Main);
+    let v = vca(&mut s, "V", &[a, g]);
+    let free = bounce(&with(&s, |s| {
+        for t in &mut s.tracks {
+            t.mixer.vca = None;
+        }
+    }));
+    type Edit = fn(&mut Track);
+    let parts: [(&str, Edit); 4] = [
+        ("level", |v| v.mixer.volume_db = -6.0),
+        ("Mute", |v| v.mixer.mute = true),
+        ("Solo", |v| v.mixer.solo = true),
+        ("Solo and Mute", |v| {
+            v.mixer.solo = true;
+            v.mixer.mute = true;
+        }),
+    ];
+    for (what, set) in parts {
+        let on = with(&s, |s| set(s.track_mut(v).unwrap()));
+        let heard = bounce(&on);
+        assert!(
+            heard.iter().flatten().zip(free.iter().flatten()).any(|(p, q)| p.to_bits() != q.to_bits()),
+            "V's {what} changes the mix while active"
+        );
+        let off = with(&on, |s| s.track_mut(v).unwrap().inactive = true);
+        same(&format!("V inactive, its {what}"), &bounce(&off), &free);
+        same(&format!("V reactivated, its {what}"), &bounce(&with(&off, |s| s.track_mut(v).unwrap().inactive = false)), &heard);
+    }
+}

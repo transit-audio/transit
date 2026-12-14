@@ -514,12 +514,12 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
             d.extend_from_slice(src.get(..frames.min(d.capacity())).unwrap_or(&[]));
         }
     }
-    // VCA master: its fader offsets the member's (a term of the fader's dB sum), and its mute mutes
-    // the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
+    // VCA master, while active (an inactive VCA controls nothing, amended 2026-12-14): its fader
+    // offsets the member's (a term of the fader's dB sum), and its mute mutes the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
     // its lane without one here.
     let vca = match gains.track(track) {
         Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
-        None => t.mixer.vca.and_then(|vid| s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)),
+        None => s.active_vca_of(t),
     };
     // The gate (ADR 0058, decision 6): the hand gate steps toward closed while the track is muted by
     // hand, soloed out or behind a muted VCA, and the Mute lane's gate counts its window, each over

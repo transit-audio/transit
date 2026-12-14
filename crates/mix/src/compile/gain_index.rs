@@ -201,7 +201,9 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             lane,
             index: entries.get(first_entry..).unwrap_or_default().iter().find(|e| e.owner == IndexOwner::Lane(lane)).map(|e| (e.start, e.len)),
         };
-        let vca = t.mixer.vca.and_then(|vid| s.tracks.iter().position(|x| x.id.0 == vid && x.kind == TrackKind::Vca));
+        // Only an active VCA controls its members (ADR 0058 decision 6, amended 2026-12-14): an
+        // inactive one adds no level and no mute; its assignment stays in the session.
+        let vca = t.mixer.vca.and_then(|vid| s.tracks.iter().position(|x| x.id.0 == vid && x.kind == TrackKind::Vca && !x.inactive));
         let of = |param: AutoParam| first_lane(t, |p| *p == param).map(resolve);
         let mut sends = [SendLanes::default(); SEND_SLOTS];
         for (i, x) in sends.iter_mut().enumerate() {

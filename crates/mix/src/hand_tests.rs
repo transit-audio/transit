@@ -371,6 +371,68 @@ fn a_master_and_a_vca_move_glide() {
     }
 }
 
+/// A member of a VCA at -6 dB and of the same VCA muted, with the VCA deactivated at 4,096 and
+/// reactivated at 8,192 (ruling of 2026-12-14: "Deactivation must not ... introduce audio
+/// discontinuities"; ADR 0058 decision 6, amended 2026-12-14).
+fn vca_toggled(mute: bool) -> (Session, Vec<(usize, Act)>) {
+    let (mut s, t) = dc(48_000);
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.vca = Some(v.0);
+    if mute {
+        s.track_mut(v).unwrap().mixer.mute = true;
+    } else {
+        s.track_mut(v).unwrap().mixer.volume_db = -6.0;
+    }
+    let off = with(&s, |x| x.track_mut(v).unwrap().inactive = true);
+    let acts = vec![(4_096, Act::Publish(off)), (8_192, Act::Publish(s.clone()))];
+    (s, acts)
+}
+
+/// Deactivating the VCA reaches its member as a change of target: the member glides to its own
+/// level by decision 7's ramp at every partition, and reactivating glides it back the same way.
+#[test]
+fn deactivating_and_reactivating_a_vca_glide_its_member_without_a_step() {
+    let (s, acts) = vca_toggled(false);
+    let out = every_partition("VCA level", &s, 48_000, 12_288, &acts);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    for c in &out {
+        for (n, &x) in c.iter().enumerate() {
+            let want = if n < 4_096 {
+                g
+            } else if n < 8_192 {
+                ramp(g, 1.0, n - 4_095, 960)
+            } else {
+                ramp(1.0, g, n - 8_191, 960)
+            };
+            assert_eq!(x.to_bits(), (want as f32).to_bits(), "sample {n}");
+        }
+        let most = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(f64::from(most) <= (1.0 - g) / 960.0 + 1e-7, "largest step {most}");
+    }
+}
+
+/// Deactivating a muted VCA opens its member's hand gate over the 5 ms switch ramp (decision 6);
+/// reactivating closes it the same way, at every partition.
+#[test]
+fn deactivating_and_reactivating_a_muted_vca_ramp_its_members_gate() {
+    let (s, acts) = vca_toggled(true);
+    let out = every_partition("VCA mute", &s, 48_000, 12_288, &acts);
+    for c in &out {
+        for (n, &x) in c.iter().enumerate() {
+            let count = if n < 4_096 {
+                0
+            } else if n < 8_192 {
+                (n - 4_095).min(240)
+            } else {
+                240 - (n - 8_191).min(240)
+            };
+            assert_eq!(x.to_bits(), ((count as f64 / 240.0) as f32).to_bits(), "sample {n}");
+        }
+        let most = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(f64::from(most) <= 1.0 / 240.0 + 1e-7, "largest step {most}");
+    }
+}
+
 /// A mono track playing 1.0 into the main mix at pan 0 (the -3 dB law), or a stereo track playing 1.0
 /// on its left or its right channel alone (each of its rows on the balance law).
 fn pan_scene(fmt: ChannelFormat, right: bool) -> (Session, TrackId) {
