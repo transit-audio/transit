@@ -350,8 +350,9 @@ Safety is the round trip's: one guard releases the note on every path, and the s
 `--stamp-trace <file.csv>` records what the audio driver reports for every callback, so recording-start
 placement can be qualified against real driver timing (gate 2 of the v0.8.0 release) instead of against the
 saved Focusrite trace alone. It needs no cable and no session. With no other option it uses the platform's
-own backend, the default input and output device, and the device's own current sample rate and buffer size
-(the header says which values were defaults and which you gave), runs 60 seconds (`--seconds`, at most 600),
+own backend, the default input and output device, a sample rate of 48 kHz (transit's default for a new
+session; a device that cannot open it runs at its own rate, and `--rate 44100` asks for 44.1 kHz instead) and the
+driver's own buffer size (the header says which values were defaults and which you gave), runs 60 seconds (`--seconds`, at most 600),
 and ends by itself. It opens the input and the output the way every other mode does; the output plays
 silence and the input is the subject. `--stamp-trace` is in `audio-bench` from transit v0.8.0 or later, or
 from a build of main (`cargo build --release -p audio-bench`); a maintainer may also hand out a binary.
@@ -362,7 +363,8 @@ reader reads it. `#` header lines give the transit version and build commit, the
 input device names as the driver reports them, the rate, the period, the condition, how to read the rows,
 and on Linux the audio route read from the output device name. The trailer gives the rows, the dropped rows,
 the stream errors and whether Ctrl+C ended the run, per direction where it applies. A stream error mid-run
-(an unplugged interface) still writes the file; Ctrl+C ends the run early and still writes it. The file holds
+(an unplugged interface) still writes the file; press Ctrl+C once to end the run early and still write it (a
+second press quits at once with no file). The file holds
 no audio. A row with `frames=0` is a callback that delivered no frames; a replay skips it. Rows are in
 callback order within a direction, not in time order across the two.
 
@@ -377,6 +379,8 @@ One command per backend (close other audio programs first; `trace.csv` is any fi
 ```
 # Linux, through the sound server (PipeWire or PulseAudio, via the ALSA default device): the first run to do
 ./audio-bench --stamp-trace trace.csv
+# (if it fails with "Device or resource busy" or finds no device: ./audio-bench --list-devices, then add
+# --device pipewire or --device pulse, whichever is listed)
 # Linux, ALSA hardware directly: list the cards, pick yours, capture (the card must be free: a sound
 # server that holds it answers "device busy"; add --in-device "hw:..." when you record from a separate input)
 ./audio-bench --list-devices
@@ -398,7 +402,10 @@ with none ends with an error after the file is written. The stamp-phase jump is 
 time minus backend time between adjacent callbacks.
 
 Which runs are worth having. Start with the settings you normally record with (leave `--rate` and `--period`
-off, or pass the values you use: `--rate 44100 --period 256`). Label each run with `--condition`:
+off if you record at 48 kHz, or pass the values you use: `--rate 44100 --period 256`). The header's
+`rate_source` says what happened: `transit-default` (48 kHz, opened), `device` (48 kHz could not be opened,
+the device's own rate ran), `given` (your `--rate`, opened) or `given-fallback` (your `--rate` could not be
+opened). Label each run with `--condition`:
 
 - `idle`: nothing else running (the default).
 - `load --period 64` (or 128): a CPU-heavy program on every core; the small buffer provokes dropouts.
