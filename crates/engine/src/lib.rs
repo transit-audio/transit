@@ -1243,11 +1243,11 @@ mod lock_table_tests;
 #[cfg(test)]
 mod locked_destination_tests;
 #[cfg(test)]
-mod refused_effects_tests;
-#[cfg(test)]
 mod loop_edit_tests;
 #[cfg(test)]
 mod pre_count_tests;
+#[cfg(test)]
+mod refused_effects_tests;
 #[cfg(test)]
 mod tempo_playhead_tests;
 #[cfg(test)]
