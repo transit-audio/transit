@@ -216,6 +216,12 @@ impl TakeWriter {
         }
     }
 
+    /// Whether the file is kept even with no audio frame: its descriptor write failed (part 2.6:
+    /// the partial file is kept and reported, never deleted).
+    pub(super) fn kept_without_audio(&self) -> bool {
+        self.origin.as_ref().is_some_and(|d| d.state == Published::Failed)
+    }
+
     pub(super) fn fail(&mut self, e: impl std::fmt::Display) {
         self.error.get_or_insert_with(|| format!("{}: {e}", self.path.display()));
     }

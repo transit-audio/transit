@@ -292,7 +292,7 @@ impl Lead {
         let Some(press) = press else {
             log::warn!("recording: the press of this punch could not be placed on the input; the take starts at its latch and is approximate");
             reader.mark_approximate();
-            publish(shared, takes, &decide(flags::PRESS_LOST, 0));
+            publish(shared, reader, takes, &decide(flags::PRESS_LOST, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         };
@@ -303,7 +303,7 @@ impl Lead {
                 reader.mark_approximate();
                 flag = flags::PRESS_LOST;
             }
-            publish(shared, takes, &decide(flag, 0));
+            publish(shared, reader, takes, &decide(flag, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         }
@@ -336,7 +336,7 @@ impl Lead {
         };
         if from >= latch {
             // Shortened past the latch: nothing of the press is kept.
-            publish(shared, takes, &decide(flags::PRESS_LOST, 0));
+            publish(shared, reader, takes, &decide(flags::PRESS_LOST, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         }
@@ -376,7 +376,7 @@ impl Lead {
         match shared.lead.state.load(Ordering::Acquire) {
             CONFIRMED => {
                 if let Phase::Holding { history, decision, .. } = std::mem::take(&mut self.phase) {
-                    publish(shared, takes, &decision);
+                    publish(shared, reader, takes, &decision);
                     let data: Vec<f32> = history.iter().map(|x| shared.losses.finite(*x)).collect();
                     if !data.is_empty() {
                         takes.iter_mut().for_each(|take| take.write(&data, channels));
@@ -400,7 +400,7 @@ impl Lead {
         log::warn!("recording: the press lead was dropped ({}); the take starts at its latch and is approximate", why.reason());
         if let Phase::Holding { decision, .. } = &self.phase {
             let lost = (decision.flags & flags::DEGRADED_CLOCK) | flags::FINALIZED | flags::PRESS_LOST;
-            publish(shared, takes, &PressDecision { flags: lost, lead_frames: 0, ..*decision });
+            publish(shared, reader, takes, &PressDecision { flags: lost, lead_frames: 0, ..*decision });
         }
         shared.lead.drop_lead(why);
         reader.mark_approximate();
@@ -410,10 +410,15 @@ impl Lead {
 }
 
 /// Write the finalized descriptor into each punch take of the pass, before any of its audio; then
-/// publish the decision for the host.
-fn publish(shared: &Shared, takes: &mut [TakeWriter], decision: &PressDecision) {
+/// publish the decision for the host. A take whose descriptor write failed is failed (reported),
+/// its file kept, and the pass marked approximate (part 2.6).
+fn publish(shared: &Shared, reader: &start::Reader, takes: &mut [TakeWriter], decision: &PressDecision) {
+    let mut failed = false;
     for take in takes.iter_mut() {
-        take.publish(decision);
+        failed |= !take.publish(decision);
+    }
+    if failed {
+        reader.mark_approximate();
     }
     shared.lead.decide(decision);
 }

@@ -63,7 +63,7 @@ use transit_audio_io::take_origin::{self, CHUNK_LEN, Origin, PAYLOAD_LEN, TakeOr
 type Writes = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
 
 /// The write-boundary seam's test double: a real file that records every write call's offset and
-/// bytes, and refuses (as a full or failing disk would) any write touching `refuse`.
+/// bytes, and refuses (as a full or failing disk would) any later write touching `refuse`.
 struct Recorded {
     file: File,
     at: u64,
@@ -74,7 +74,9 @@ struct Recorded {
 impl Write for Recorded {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let end = self.at + buf.len() as u64;
-        if self.refuse.as_ref().is_some_and(|r| self.at < r.end && r.start < end) {
+        // The creation header is never refused: the double fails what comes after it.
+        let created = !self.writes.lock().unwrap().is_empty();
+        if created && self.refuse.as_ref().is_some_and(|r| self.at < r.end && r.start < end) {
             return Err(std::io::Error::other("the disk refused the write (test)"));
         }
         let n = self.file.write(buf)?;
@@ -320,4 +322,28 @@ fn the_writers_finalized_decision_is_published_once_decided() {
     assert_eq!(recorder.press_decision(), Some(decided));
     recorder.shared.lead.reset();
     assert_eq!(recorder.press_decision(), None, "a new arm starts undecided");
+}
+
+/// Part 2.6: a failed descriptor write is reported (the take's error names its file), the take is
+/// marked approximate, nothing is appended after it, and the partial file is kept, never deleted,
+/// its descriptor left pending (never read as a zero lead), for discovery to offer.
+#[test]
+fn a_failed_descriptor_write_is_reported_the_take_marked_and_its_file_kept() {
+    use super::press_writer::{BLOCK, approximate, clocked_start, gate, pumped};
+    let (_fake, recorder) = pumped(40, 12);
+    let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
+    let (reader, input_start) = clocked_start(latch, arm - 500);
+    let header = take_origin::wav_float_header(1, RATE, 0, &take_origin::pending()).unwrap();
+    let at = payload_at(header.len() as u64);
+    let (path, _writes, take) = recorded("origin-failed", vec![0], Some(0), Some(at..at + PAYLOAD_LEN as u64));
+    recorder.shared.lead.end_orderly();
+    let (done, error) = write_takes_started(&recorder.shared, vec![take], 1, Some(gate(&reader, input_start)));
+    let error = error.expect("the failed descriptor write is reported");
+    assert!(error.contains("origin could not be written") && error.contains("origin-failed"), "{error}");
+    assert!(approximate(&reader), "the take is marked");
+    assert!(done.is_empty(), "nothing placeable: no audio was appended");
+    let bytes = std::fs::read(&path).expect("the partial file is kept");
+    let s = scan(&bytes);
+    assert_eq!(s.origin, Origin::Pending);
+    assert_eq!(s.data_start, bytes.len() as u64, "no audio after a failed descriptor");
 }

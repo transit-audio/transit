@@ -1046,10 +1046,10 @@ fn write_takes_started(shared: &Shared, mut takes: Vec<TakeWriter>, channels: us
         if let Some(note) = t.zeros.note(&file, t.rate) {
             log::info!("recording: {note}");
         }
-        if t.frames == 0 {
-            let _ = std::fs::remove_file(&t.path);
-        } else {
+        if t.frames != 0 {
             done.push((t.id, t.path));
+        } else if !t.kept_without_audio() {
+            let _ = std::fs::remove_file(&t.path);
         }
         problem = problem.or(t.error);
     }
