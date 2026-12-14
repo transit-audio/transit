@@ -119,6 +119,10 @@ struct Shared {
     /// without the header and the cleanup a finished take gets ([`Recorder::kill_writer_for_test`]).
     #[cfg(feature = "test-hooks")]
     killed: std::sync::atomic::AtomicBool,
+    /// Tests: every later write of the takes fails, through the writer's own error path
+    /// ([`Recorder::fail_writes_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    fail_writes: std::sync::atomic::AtomicBool,
     /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
     /// 3.13); no take creates, clears or ends it.
     history: history::InputHistory,
@@ -150,6 +154,8 @@ impl Shared {
             failed,
             #[cfg(feature = "test-hooks")]
             killed: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            fail_writes: std::sync::atomic::AtomicBool::new(false),
             history,
             lead: press::LeadShared::new(),
         }
@@ -865,6 +871,15 @@ impl Recorder {
         (takes, loss::join(problem, self.shared.losses.report(lost, self.sample_rate)))
     }
 
+    /// Tests: a disk that stops taking the take files' writes. From the next block on, each take
+    /// fails through the writer's own error path (as a failed `write_all` does): no later sample is
+    /// written, the failure is reported once ([`Self::trouble`]) and the take keeps what it holds.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn fail_writes_for_test(&self) {
+        self.shared.fail_writes.store(true, Ordering::Release);
+    }
+
     /// Tests: a crash of the process, made deterministic. Capture stops, the writer drains
     /// everything the input delivered before this call and writes it to the take files, then ends
     /// without the final header or the empty-file cleanup, as if killed there; the call returns
@@ -972,6 +987,10 @@ impl WriterStart {
 }
 
 fn write_block(shared: &Shared, gate: &mut Option<WriterStart>, takes: &mut [TakeWriter], block: &[f32], channels: usize) {
+    #[cfg(feature = "test-hooks")]
+    if !block.is_empty() && shared.fail_writes.load(Ordering::Acquire) {
+        takes.iter_mut().for_each(|take| take.fail("the take could not be written (test seam)"));
+    }
     if let Some(gate) = gate {
         if let Err(error) = gate.write(shared, takes, block, channels) {
             shared.stop_capture();
