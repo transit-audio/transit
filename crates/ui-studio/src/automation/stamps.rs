@@ -71,6 +71,16 @@ use transit_time::TempoMap;
 /// The pass's status line when its ring dropped a report (P.8, L9).
 pub(crate) const DROPPED_NOTE: &str = "Some automation points could not be written";
 
+/// The pass's status line when the mix omitted a stretch it could not prove was heard (#614, the
+/// bounded C3 design; the maintainer's concession of 2026-12-14), one line per reason, each said
+/// once per pass. A warning in the words of docs/design/language "Warnings and errors" (the message
+/// in `text`, no color); the status line has no severity, so it reads as `DROPPED_NOTE` does.
+/// Never said for a proven discard (output a Stop or Locate discarded is correctly unwritten).
+pub(crate) const UNSETTLED_NOTE: &str = "Some automation was not written while the signal path changed; the earlier automation there was kept";
+pub(crate) const UNROUTED_NOTE: &str = "Automation is not written on a track whose output does not reach Main; its earlier automation was kept";
+pub(crate) const UNCONFIRMED_NOTE: &str =
+    "Some automation could not be confirmed as heard and was not written; the earlier automation there was kept";
+
 /// The most frames a stopped pass waits for the reports of the blocks played before the Stop
 /// reached the mix (one audio callback and a frame, normally; the mix's Stopped report ends the
 /// wait as soon as they are all in).
@@ -153,6 +163,9 @@ pub(crate) struct Stamps {
     /// The ring's dropped count when the pass began, and whether the pass said so.
     dropped_at_start: u64,
     said: bool,
+    /// The mix's omission counts when the pass began, and which reasons the pass has said.
+    omissions_at_start: transit_mix::WriteOmissions,
+    said_omission: [bool; 3],
     /// The mix reported its stop under a step of this pass.
     stopped: bool,
     /// Once the pass has stopped, the frames it may still wait for reports.
@@ -170,6 +183,9 @@ pub(crate) struct Stamps {
     pub(crate) seam: bool,
     #[cfg(test)]
     pub(crate) seam_dropped: u64,
+    /// Test seam: the mix's omission counts.
+    #[cfg(test)]
+    pub(crate) seam_omissions: transit_mix::WriteOmissions,
     /// Test seam: lanes touched for one frame (a control the interface does not write from yet, Mute
     /// among them).
     #[cfg(test)]
@@ -261,6 +277,8 @@ pub(super) fn begin(app: &mut StudioApp) {
     app.auto.stamps.dropped_at_start = dropped(app);
     app.auto.stamps.dropped_seen = app.auto.stamps.dropped_at_start;
     app.auto.stamps.said = false;
+    app.auto.stamps.omissions_at_start = omissions(app);
+    app.auto.stamps.said_omission = [false; 3];
     app.auto.stamps.stopped = false;
     app.auto.stamps.first = None;
 }
@@ -327,6 +345,31 @@ fn dropped(app: &StudioApp) -> u64 {
         return app.auto.stamps.seam_dropped;
     }
     app.player.as_ref().map_or(0, |p| p.write_stamps_dropped())
+}
+
+/// The mix's omission counts, by reason.
+fn omissions(app: &StudioApp) -> transit_mix::WriteOmissions {
+    #[cfg(test)]
+    if app.auto.stamps.seam {
+        return app.auto.stamps.seam_omissions;
+    }
+    app.player.as_ref().map_or_else(transit_mix::WriteOmissions::default, |p| p.write_stamps_omissions())
+}
+
+/// Says each omission reason whose count rose since the pass began, once per pass.
+fn say_omissions(app: &mut StudioApp) {
+    let (now, base) = (omissions(app), app.auto.stamps.omissions_at_start);
+    let rose = [
+        (now.unconfirmed > base.unconfirmed, UNCONFIRMED_NOTE),
+        (now.unsettled > base.unsettled, UNSETTLED_NOTE),
+        (now.unrouted > base.unrouted, UNROUTED_NOTE),
+    ];
+    for (i, (up, note)) in rose.into_iter().enumerate() {
+        if up && !app.auto.stamps.said_omission[i] {
+            app.auto.stamps.said_omission[i] = true;
+            app.status.set(note);
+        }
+    }
 }
 
 /// The document's tempo map, shared by the points kept under it.
@@ -478,7 +521,8 @@ pub(super) fn release(app: &mut StudioApp, key: &Key) -> bool {
 }
 
 /// Writes every report the mix has sent since the last frame, and says once per pass when the ring
-/// dropped a report.
+/// dropped a report, and once per pass and per reason when the mix omitted what it could not prove
+/// was heard.
 pub(super) fn receive(app: &mut StudioApp) {
     let mut inbox = std::mem::take(&mut app.auto.stamps.inbox);
     if let Some(p) = &app.player {
@@ -498,6 +542,9 @@ pub(super) fn receive(app: &mut StudioApp) {
     if app.auto.stamps.start.is_some() && !app.auto.stamps.said && dropped(app) > app.auto.stamps.dropped_at_start {
         app.auto.stamps.said = true;
         app.status.set(DROPPED_NOTE);
+    }
+    if app.auto.stamps.start.is_some() {
+        say_omissions(app);
     }
 }
 

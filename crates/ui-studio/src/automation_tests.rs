@@ -12,6 +12,9 @@ mod stamps_tests;
 #[path = "automation/stamps_mix_tests.rs"]
 mod stamps_mix_tests;
 
+#[path = "automation/stamps_notice_tests.rs"]
+mod stamps_notice_tests;
+
 #[path = "automation/picker_lane_tests.rs"]
 mod picker_lanes;
 

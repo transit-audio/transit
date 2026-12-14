@@ -36,6 +36,11 @@ impl Player {
     pub fn write_stamps_dropped(&self) -> u64 {
         self.owner().ok().map_or(0, |owner| owner.write_stamps_dropped())
     }
+    /// The write reports the live engine omitted, by reason (#614), zero while no runtime is open. A
+    /// new runtime counts from 0.
+    pub fn write_stamps_omissions(&self) -> transit_mix::WriteOmissions {
+        self.owner().ok().map_or_else(transit_mix::WriteOmissions::default, |owner| owner.write_stamps_omissions())
+    }
     /// Posts a render measurement request (#174; docs/contributing/knowledge/render-graph-measurement.md):
     /// the live engine captures its counters at a later block's entry. False without render
     /// workers, or while a request or response is outstanding. Never waits for the audio side.

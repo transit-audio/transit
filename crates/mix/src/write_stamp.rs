@@ -237,6 +237,17 @@ impl WriteStamp {
     }
 }
 
+/// The write reports an engine omitted so far, by reason (each count never reset): their presentation
+/// could not be established (a failed fill, a store full, evidence no longer kept); a writing
+/// track's path to Main changed or had not settled (one per unproven stretch); a writing track's
+/// output does not reach Main (one per play).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteOmissions {
+    pub unconfirmed: u64,
+    pub unsettled: u64,
+    pub unrouted: u64,
+}
+
 /// The consumer of an engine's write stamps (control or interface thread).
 pub struct WriteStamps {
     rx: rtrb::Consumer<WriteStamp>,
@@ -279,6 +290,12 @@ impl WriteStamps {
     #[must_use]
     pub fn unrouted(&self) -> u64 {
         self.unrouted.load(Ordering::Relaxed)
+    }
+
+    /// Every omission count, by reason.
+    #[must_use]
+    pub fn omissions(&self) -> WriteOmissions {
+        WriteOmissions { unconfirmed: self.omitted(), unsettled: self.unsettled(), unrouted: self.unrouted() }
     }
 }
 

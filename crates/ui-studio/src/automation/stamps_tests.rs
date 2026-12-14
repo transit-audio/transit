@@ -33,7 +33,7 @@ impl T {
 
     /// `n` frames in which no time passes: the simulated transport stands still, so no write step
     /// falls in them (a value that changes is still named).
-    fn held(&mut self, n: usize) {
+    pub(super) fn held(&mut self, n: usize) {
         for _ in 0..n {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
@@ -53,7 +53,7 @@ impl T {
 }
 
 /// A Write track whose Volume points come from reports, playing from `from`.
-fn stamped_pass(t: &mut T, from: i64) -> TrackId {
+pub(super) fn stamped_pass(t: &mut T, from: i64) -> TrackId {
     t.app.auto.stamps.seam = true;
     t.app.ui.thin_after_write = false;
     let a = t.with_lane();
@@ -67,13 +67,13 @@ fn stamped_pass(t: &mut T, from: i64) -> TrackId {
 }
 
 /// Moves the fader to `db` and lets the pass name it; the newest step's number.
-fn move_to(t: &mut T, a: TrackId, db: f32) -> u64 {
+pub(super) fn move_to(t: &mut T, a: TrackId, db: f32) -> u64 {
     t.app.run("mix.volume", json!({"tracks": [a.0], "db": db})).unwrap();
     t.held(2);
     *t.app.auto.stamps.pending_for(a).last().expect("a pending point")
 }
 
-fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
+pub(super) fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
     t.app.auto.stamps.deliver(WriteStamp::applied(serial, a, StampLane::Volume, at));
     t.held(1);
 }

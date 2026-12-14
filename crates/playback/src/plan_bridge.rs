@@ -825,6 +825,12 @@ impl Control {
         self.write_stamps.lock().map_or(0, |r| r.omitted())
     }
 
+    /// The write reports this engine omitted, by reason (#614: unconfirmed, a path that changed or
+    /// had not settled, an output that does not reach Main; never reset).
+    pub fn write_stamps_omissions(&self) -> transit_mix::WriteOmissions {
+        self.write_stamps.lock().map_or_else(|_| transit_mix::WriteOmissions::default(), |r| r.omissions())
+    }
+
     /// The ids of the tracks whose strips a render worker has held past
     /// [`transit_mix::HELD_SECS`] (#213); empty without workers.
     pub fn held_tracks(&self) -> Vec<u64> {
