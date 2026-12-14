@@ -190,7 +190,8 @@ fn taken(mine: Vec<&RecEvent>, cut: &Cut) -> Taken {
 /// nothing recorded is dropped without a word. A punch keeps its range, and a journal written
 /// before the count-in was recorded keeps every pickup, so neither counts any.
 pub fn played_before_count_in(plan: &Recording, events: &[RecEvent]) -> usize {
-    let Some(n) = plan.count_in.filter(|_| plan.punch.is_none()) else { return 0 };
+    // With a press every event before the latch here is press lead, placed (N7 ruling 3).
+    let Some(n) = plan.count_in.filter(|_| plan.punch.is_none() && plan.press.is_none()) else { return 0 };
     let from = n.max(0).saturating_neg();
     events.iter().filter(|e| e.offset < from && matches!(e.msg, Msg::NoteOn { .. })).count()
 }

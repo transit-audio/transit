@@ -173,3 +173,15 @@ fn a_press_event_before_the_mapped_interval_is_placed_linearly_before_it() {
     assert_eq!(notes, vec![47_500], "the note is kept where it was played");
     assert_eq!(prepared.said.iter().filter(|m| *m == crate::take_origin::ESTIMATED).count(), 1, "the estimate said once");
 }
+
+/// N7 ruling 3: a press note before the latch of a pass with no count-in is press lead, placed,
+/// never reported as played before recording began; without a press it still is.
+#[test]
+fn a_press_note_before_the_latch_is_never_reported_as_played_before_recording_began() {
+    let events = [on(-500, 60), off(500, 60)];
+    let press = PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]);
+    let plan = Recording { start: 48_000, count_in: Some(0), punch_in: true, press: Some(press), ..Recording::new(48_000) };
+    assert_eq!(played_before_count_in(&plan, &events), 0, "a press note is not reported as played before recording began");
+    let unpressed = Recording { press: None, ..plan };
+    assert_eq!(played_before_count_in(&unpressed, &events), 1, "without a press a note before the latch still is");
+}

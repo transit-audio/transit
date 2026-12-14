@@ -160,6 +160,8 @@ fn a_midi_punch_stopped_before_its_first_live_journal_update_keeps_its_press_lea
     assert_eq!(q.clips[0].start, q.latch.position.sample - q.press.len, "the clip starts at the press");
     let transit_model::ClipContent::Midi { sequence } = &q.clips[0].content else { panic!("a MIDI clip") };
     assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
+    // N7 ruling 3: a press note placed is never reported as not recorded.
+    assert!(!q.report.contains("not recorded"), "{}", q.report);
 }
 
 /// N7 ruling 5 and the amendment's part 7.7: a press whose replay ring lost MIDI is persisted in
