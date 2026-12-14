@@ -341,3 +341,4 @@ mod contract_startup;
 mod displaced;
 mod displaced_rig_tests;
 mod displaced_stream;
+mod displaced_sweep;
