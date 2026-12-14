@@ -65,6 +65,16 @@ Off and Read show only on a header 46 points or taller, while the lanes are open
 header under 46 points, hovering the name lists the mode too. A group's mode is its own bus's, not
 its members'.
 
+**Recording and writing automation on the same track (a limitation of this release).** When transit
+moves a take so it lines up with what you heard through plug-in delay, it does not write automation
+on that track while it records: record the take first, then write the ride in a separate pass. If a
+track you are about to record is already writing automation (Write mode, a control you hold, or a
+Latch that is still writing), Record says so and does not start, and your ride and playback carry
+on. While recording, moving a control on that track in Touch, Latch or Write, or switching it to
+Write, is refused with a message, and the recording keeps running. Other tracks, buses, playing
+back existing automation and drawing points are not affected, and Touch or Latch can stay selected.
+Writing automation while recording on such a track is planned for a later release (#829).
+
 ## Arrangement: track height
 
 Drag the bottom edge of a track header to resize its main row from 24 to 440 points. No track
