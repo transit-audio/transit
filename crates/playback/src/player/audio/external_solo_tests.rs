@@ -138,7 +138,7 @@ fn a_track_on_a_soloed_vca_sends_and_one_off_it_does_not() {
 /// open hardware through the very folder it silences. A track outside the group is not reached.
 #[test]
 fn a_muted_vca_on_a_group_silences_the_groups_hardware_members() {
-    let (mut s, g, inside, outside) = session();
+    let (mut s, g, _, outside) = session();
     let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
     s.track_mut(g).unwrap().mixer.vca = Some(vca.0);
     s.track_mut(vca).unwrap().mixer.mute = true;
