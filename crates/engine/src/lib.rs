@@ -941,9 +941,10 @@ impl Engine {
     }
 
     /// [`Engine::execute_unspared`], with the edit-locked clips of a selection left out of a
-    /// command that changes clips one by one, and the result's `notice` saying so (#819).
+    /// command that changes clips one by one, or the locked clips of one that moves them, and the
+    /// result's `notice` saying so (#819).
     fn execute_scoped(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
-        let Some((params, notice)) = locks::spare_edit_locked(self, id, params)? else { return self.execute_unspared(id, params, mode) };
+        let Some((params, notice)) = locks::spare_locked(self, id, params)? else { return self.execute_unspared(id, params, mode) };
         let mut v = self.execute_unspared(id, &params, mode)?;
         if let Some(o) = v.as_object_mut() {
             o.insert("notice".into(), notice.into());

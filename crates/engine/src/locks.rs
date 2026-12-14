@@ -4,7 +4,7 @@
 //!   whole, naming the track ([`range_refusal`], [`shift_refusal`]).
 //! - An edit-locked clip is not deleted, cut, cleared or otherwise modified until it is unlocked.
 //!   A command that changes selected clips leaves the edit-locked ones out and says so
-//!   ([`spare_edit_locked`], or [`partition`] where a command does it itself); with nothing left
+//!   ([`spare_locked`], or [`partition`] where a command does it itself); with nothing left
 //!   to change it is refused. Every other change to one is refused after the fact by
 //!   [`edit_lock_violation`], which compares the document before and after any edit, so no
 //!   command can forget the lock.
@@ -82,15 +82,27 @@ pub fn shift_refusal(s: &Session, tracks: &[TrackId], from: Samples) -> Option<E
 /// `ids` split into the clips a command may change and the edit-locked ones it keeps, each kept
 /// clip with its track's name.
 pub fn partition(s: &Session, ids: &[ClipId]) -> (Vec<ClipId>, Vec<(String, ClipId)>) {
+    partition_by(s, ids, |c| c.edit_locked)
+}
+
+/// `ids` split by `kept` into the clips a command may change and the ones it keeps, each kept clip
+/// with its track's name. A clip is looked up on every playlist, so an id on an inactive playlist
+/// is judged by its own lock too.
+fn partition_by(s: &Session, ids: &[ClipId], kept_if: impl Fn(&Clip) -> bool) -> (Vec<ClipId>, Vec<(String, ClipId)>) {
     let mut free = Vec::new();
     let mut kept = Vec::new();
     for id in ids {
-        match s.find_clip(*id) {
-            Some((t, c)) if c.edit_locked => kept.push((s.track(t).map(|t| t.name.clone()).unwrap_or_default(), *id)),
+        match find_any(s, *id) {
+            Some((t, c)) if kept_if(c) => kept.push((t.name.clone(), *id)),
             _ => free.push(*id),
         }
     }
     (free, kept)
+}
+
+/// The clip `id` on any playlist of any track, with its track.
+fn find_any(s: &Session, id: ClipId) -> Option<(&Track, &Clip)> {
+    s.tracks.iter().find_map(|t| t.playlists.iter().find_map(|p| p.clip(id)).map(|c| (t, c)))
 }
 
 /// "Gtr", "Gtr and Keys", "Gtr, Keys and Bass", in first-seen order without repeats.
@@ -112,21 +124,31 @@ fn track_list(kept: &[(String, ClipId)]) -> (String, usize) {
 /// The refusal when every clip a command would `verb` (change, delete, cut) is edit-locked:
 /// "Gtr has an edit-locked clip: unlock it to delete it".
 pub fn edit_locked_refusal(kept: &[(String, ClipId)], verb: &str) -> EngineError {
+    locked_refusal(kept, "an edit-locked clip", "edit-locked clips", verb)
+}
+
+/// [`edit_locked_refusal`] for `one` (a clip of that kind) and `many`.
+fn locked_refusal(kept: &[(String, ClipId)], one: &str, many: &str, verb: &str) -> EngineError {
     let (tracks, n) = track_list(kept);
     EngineError::Refused(match (n, kept.len()) {
-        (1, 1) => format!("{tracks} has an edit-locked clip: unlock it to {verb} it"),
-        (1, _) => format!("{tracks} has edit-locked clips: unlock them to {verb} them"),
-        _ => format!("{tracks} have edit-locked clips: unlock them to {verb} them"),
+        (1, 1) => format!("{tracks} has {one}: unlock it to {verb} it"),
+        (1, _) => format!("{tracks} has {many}: unlock them to {verb} them"),
+        _ => format!("{tracks} have {many}: unlock them to {verb} them"),
     })
 }
 
 /// The notice when a command applied to the rest of a selection and kept its edit-locked clips:
 /// "Kept 1 edit-locked clip on Gtr: unlock it to delete it".
 pub fn kept_notice(kept: &[(String, ClipId)], verb: &str) -> String {
+    kept_kind_notice(kept, "edit-locked", verb)
+}
+
+/// [`kept_notice`] for clips of lock `kind` ("edit-locked", "locked").
+fn kept_kind_notice(kept: &[(String, ClipId)], kind: &str, verb: &str) -> String {
     let (tracks, _) = track_list(kept);
     match kept.len() {
-        1 => format!("Kept 1 edit-locked clip on {tracks}: unlock it to {verb} it"),
-        n => format!("Kept {n} edit-locked clips on {tracks}: unlock them to {verb} them"),
+        1 => format!("Kept 1 {kind} clip on {tracks}: unlock it to {verb} it"),
+        n => format!("Kept {n} {kind} clips on {tracks}: unlock them to {verb} them"),
     }
 }
 
@@ -169,26 +191,43 @@ const SPARED: &[&str] = &[
     "event.remove_duplicate_notes",
 ];
 
-/// For a [`SPARED`] command whose clips include edit-locked ones: the parameters naming only the
-/// others, and the notice saying what was kept. Refused when every clip is edit-locked.
-pub(crate) fn spare_edit_locked(e: &Engine, id: &str, p: &Value) -> Result<Option<(Value, String)>> {
-    if !SPARED.contains(&id) {
+/// Commands that move the clips they are given in time, each on its own (ruling 7f): a locked clip
+/// (either lock) among them stays where it is and the result says so; with none left to move the
+/// command is refused. A move whose clips share a clip group with a locked one is a coordinated
+/// edit (ruling 1e): refused whole, so the group's alignment is never broken.
+const MOVERS: &[&str] = &["clip.quantize_to_grid", "edit.move_clips", "edit.nudge", "edit.shift", "edit.space_clips"];
+
+/// For a [`SPARED`] command whose clips include edit-locked ones, or a [`MOVERS`] command whose
+/// clips include locked ones: the parameters naming only the others, and the notice saying what was
+/// kept. Refused when every clip is kept, or (a mover) when a kept clip shares a group with a moved
+/// one.
+pub(crate) fn spare_locked(e: &Engine, id: &str, p: &Value) -> Result<Option<(Value, String)>> {
+    let mover = MOVERS.contains(&id);
+    if !mover && !SPARED.contains(&id) {
         return Ok(None);
     }
+    let s = e.session();
     let ids = crate::cmd::clip_ids_param(e, p);
-    let (free, kept) = partition(e.session(), &ids);
+    let (free, kept) = if mover { partition_by(s, &ids, crate::edit::locked) } else { partition(s, &ids) };
     if kept.is_empty() {
         return Ok(None);
     }
+    if mover {
+        let group = |id: &ClipId| find_any(s, *id).and_then(|(_, c)| c.group);
+        if let Some((name, _)) = kept.iter().find(|(_, k)| group(k).is_some_and(|g| free.iter().any(|f| group(f) == Some(g)))) {
+            return Err(EngineError::Refused(format!("{name} has a locked clip in this group: unlock it to move the group")));
+        }
+    }
+    let (kind, verb) = if mover { ("locked", "move") } else { ("edit-locked", "change") };
     if free.is_empty() {
-        return Err(edit_locked_refusal(&kept, "change"));
+        return Err(if mover { locked_refusal(&kept, "a locked clip", "locked clips", verb) } else { edit_locked_refusal(&kept, verb) });
     }
     let mut q = if p.is_object() { p.clone() } else { json!({}) };
     if let Some(o) = q.as_object_mut() {
         o.remove("clip");
         o.insert("clips".into(), free.iter().map(|c| c.0).collect::<Vec<_>>().into());
     }
-    Ok(Some((q, kept_notice(&kept, "change"))))
+    Ok(Some((q, kept_kind_notice(&kept, kind, verb))))
 }
 
 /// Commands that move between states the user already made: Undo and Redo (ruling 7c). A jump

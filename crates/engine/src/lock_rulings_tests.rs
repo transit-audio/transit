@@ -53,7 +53,6 @@ fn group_commands_over_an_edit_locked_clip_are_refused_whole() {
 /// 7f: a move of a mixed selection moves the clips it may and says which locked clips stayed; a
 /// move of locked clips only is refused.
 #[test]
-#[ignore = "#819 7f: fails until the fix"]
 fn a_mixed_move_moves_the_others_and_reports_the_locked_clips_it_kept() {
     let (mut e, _, [_, l, t, a]) = gtr();
     let v = e.execute("edit.move_clips", &json!({"clips": [t.0, a.0], "by": 500})).unwrap();
@@ -66,7 +65,6 @@ fn a_mixed_move_moves_the_others_and_reports_the_locked_clips_it_kept() {
 
 /// 1e: a move whose clips share a group with a locked member is a coordinated edit: refused whole.
 #[test]
-#[ignore = "#819 1e: fails until the fix"]
 fn a_group_move_with_a_locked_member_is_refused_whole() {
     let (mut e, _, [_, _, t, a]) = gtr();
     e.execute("clip.group", &json!({"clips": [t.0, a.0]})).unwrap();
