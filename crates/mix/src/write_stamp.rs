@@ -31,7 +31,7 @@
 //! 0072 section 4.2; 0 before the heard position) is flagged `lead_in`.
 
 use super::*;
-use crate::stamp_ord::{AppliedOrd, SourceOrd};
+use crate::stamp_ord::{AppliedOrd, OutputOrd, SourceOrd};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The reports the ring holds before the interface reads them (P.8).
@@ -134,6 +134,10 @@ pub struct WriteStamp {
     /// it and a Start after it, at real reads, bound the unheard stretch, which keeps its previous
     /// automation. False for every report a Player confirmed and for a report made without one.
     pub unheard: bool,
+    /// The Main output render ordinal `q` that carries the application's effect (`k` plus the
+    /// delay after the stage on its applicable path): the converter's consumption is judged there
+    /// ([`confirm`]). Equal to `ordinal` for a report made without a block.
+    pub output: OutputOrd,
 }
 
 /// What a track's last playing block reported last: the read itself and what it was made under,
@@ -155,6 +159,8 @@ struct LastRead {
     map: u64,
     glide_db: f32,
     lanes: Lanes,
+    /// The delay from source to Main output the read was made under.
+    after: i64,
 }
 
 /// The stamped lanes a track names, in order (at most one of each).
@@ -195,6 +201,7 @@ impl WriteStamp {
             origin_db: 0.0,
             run: 0,
             unheard: false,
+            output: OutputOrd::new(ordinal.get()),
         }
     }
 
@@ -221,6 +228,12 @@ impl WriteStamp {
     #[must_use]
     pub fn with_glide(self, glide_db: f32) -> WriteStamp {
         WriteStamp { glide_db, ..self }
+    }
+
+    /// The same report whose effect reaches Main `after` samples after its source ordinal.
+    #[must_use]
+    pub fn reaching(self, after: i64) -> WriteStamp {
+        WriteStamp { output: OutputOrd::new(self.ordinal.get().saturating_add(after)), ..self }
     }
 }
 
@@ -480,7 +493,7 @@ impl StampWriter {
                 let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
                 let k = SourceOrd::at_stage(at.ordinal, delta);
                 let x = WriteStamp::new(StampKind::Took, self.serial, t.id, StampLane::Volume, st.grab.at, k).floored(floor_of(s));
-                self.push(WriteStamp { grab: st.grab.id, origin_db: st.grab.origin as f32, ..x });
+                self.push(WriteStamp { grab: st.grab.id, origin_db: st.grab.origin as f32, ..x }.reaching(main_after(&at)));
             }
             if t.mixer.writing.is_empty() {
                 // Not named in this block: it keeps no last read, so a later resume is never cut
@@ -494,7 +507,7 @@ impl StampWriter {
                 st.stamp_run.run = self.fresh();
             }
             let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
-            self.lanes(&at, t, delta, (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
+            self.lanes(&at, t, (delta, main_after(&at)), (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
         // reported (A2). Each one's run is kept by track: its entry is its place among the
@@ -513,7 +526,7 @@ impl StampWriter {
                     if self.take_break(t.id) {
                         sr.run = self.fresh();
                     }
-                    self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
+                    self.lanes(&at, t, (0, 0), (at.history, 0), due, Glide::NONE, map, &mut sr);
                     self.buses.0[j] = (id, sr);
                 }
                 None => {
@@ -521,11 +534,12 @@ impl StampWriter {
                     // the track keeps no state, and its reports begin a new run at every block
                     // (more is cut, nothing continues across a cut it did not see).
                     let mut sr = StripRun { run: self.fresh(), last: None };
-                    self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
+                    self.lanes(&at, t, (0, 0), (at.history, 0), due, Glide::NONE, map, &mut sr);
                 }
             }
         }
         self.end_unnamed();
+        self.confirm.rendered_to(at.ordinal.plus(i64::try_from(at.frames).unwrap_or(i64::MAX)).get());
     }
 
     /// Audio thread, at a plan's adoption: its Master and VCA storage (`next`, made from its
@@ -567,7 +581,7 @@ impl StampWriter {
         &mut self,
         at: &ReportAt<'_>,
         t: &Track,
-        delta: usize,
+        (delta, after): (usize, i64),
         src: (&crate::read_pos::History, Samples),
         due: bool,
         glide: Glide,
@@ -608,7 +622,7 @@ impl StampWriter {
             }
             for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
                 let g = if lane == StampLane::Mute { 0.0 } else { g };
-                w.emit(run, WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map));
+                w.emit(run, WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map).reaching(after));
             }
         };
         let mut run = sr.run;
@@ -628,8 +642,11 @@ impl StampWriter {
             }
             prev = x0.saturating_sub(1);
         }
+        // The block's read segments: the evidence a cut at any of its samples is made from.
+        let mut segs = confirm::Segments::default();
         loop {
             let (x, end) = reads.segment(i, at.frames);
+            segs.note(i, x);
             if x != prev.saturating_add(1) {
                 // At the block's first sample the glide's place before it is the previous block's.
                 let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
@@ -669,11 +686,30 @@ impl StampWriter {
         let last = reads.at(li);
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
             let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
-            self.cache_end(run, WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map));
+            self.cache_end(
+                run,
+                WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map).reaching(after),
+            );
         }
         sr.run = run;
         let next = at.ordinal.plus(i64::try_from(at.frames).unwrap_or(i64::MAX));
-        sr.last = Some(LastRead { play: self.play, at: last, ordinal: ord(li), next, serial, map, glide_db: glide.db(li), lanes: named_lanes(t) });
+        sr.last =
+            Some(LastRead { play: self.play, at: last, ordinal: ord(li), next, serial, map, glide_db: glide.db(li), lanes: named_lanes(t), after });
+        let ev = confirm::Evidence {
+            play: 0,
+            track: t.id,
+            k0: k,
+            after,
+            frames: at.frames,
+            segs,
+            glide,
+            serial,
+            map,
+            floor,
+            run: run.max(self.epoch),
+            lanes: named_lanes(t),
+        };
+        self.confirm.note(ev);
     }
 
     /// The End of every lane the old run of `t` wrote at the read its last block reported last
@@ -682,7 +718,8 @@ impl StampWriter {
     fn end_last(&mut self, run: &mut u64, t: &Track, l: LastRead, floor: SourceOrd) {
         for lane in l.lanes.into_iter().flatten() {
             let g = if lane == StampLane::Mute { 0.0 } else { l.glide_db };
-            let x = WriteStamp::new(StampKind::End, l.serial, t.id, lane, l.at, l.ordinal).with_glide(g).floored(floor).mapped(l.map);
+            let x =
+                WriteStamp::new(StampKind::End, l.serial, t.id, lane, l.at, l.ordinal).with_glide(g).floored(floor).mapped(l.map).reaching(l.after);
             self.emit(run, x);
         }
     }
@@ -731,6 +768,12 @@ fn ratio_db(h: f64, t: f64) -> f32 {
     if h > 0.0 && t > 0.0 { (20.0 * (h / t).log10()) as f32 } else { 0.0 }
 }
 
+/// The delay from a strip's source ordinal to Main output on a settled, compensated Main path: the
+/// plan's compensation `A` (`q = r + D_after = (k + Δ) + (A − Δ) = k + A`).
+fn main_after(at: &ReportAt<'_>) -> i64 {
+    i64::try_from(at.latency).unwrap_or(i64::MAX)
+}
+
 /// The pass's floor (`Session::write_floor`, ADR 0072 section 4.2): the render ordinal of the heard
 /// sample where the pass began, which a report's source ordinal is compared with (no take shift
 /// moves a report on this path).
@@ -748,6 +791,8 @@ pub(crate) struct ReportAt<'a> {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) stopped: bool,
+    /// The plan's compensation `A` this block (Main's arrival plus the master inserts).
+    pub(crate) latency: usize,
 }
 
 impl MixEngine {

@@ -1091,6 +1091,9 @@ impl MixEngine {
         // stopped block between, begins a new write.
         if let Some(w) = self.stamps.as_mut() {
             w.stopped();
+            // The delay lines are cleared and the render ordinals begin again: what was not
+            // presented of the play never will be (#614, confirmed writes).
+            w.end_play();
         }
         if let Some(plan) = self.plan.as_deref_mut() {
             render_pool::panic_checkpoint(&mut plan.tables.strips, self.pool.as_ref());

@@ -19,7 +19,16 @@ fn named_as(kind: TrackKind, lanes: &[AutoParam]) -> Session {
 }
 
 fn at<'a>(s: &'a Session, busses: &'a BusTable, pos: Samples, stopped: bool) -> ReportAt<'a> {
-    ReportAt { session: s, busses, history: &crate::read_pos::EMPTY, ordinal: crate::stamp_ord::AppliedOrd::new(0), pos, frames: 64, stopped }
+    ReportAt {
+        session: s,
+        busses,
+        history: &crate::read_pos::EMPTY,
+        ordinal: crate::stamp_ord::AppliedOrd::new(0),
+        pos,
+        frames: 64,
+        stopped,
+        latency: 0,
+    }
 }
 
 /// P.14.10 and L9: a ring filled past 1,024 unconsumed reports keeps the first 1,024, drops the
@@ -104,7 +113,16 @@ fn a_jump_and_a_stop_report_where_the_reads_ended() {
     let block = |w: &mut StampWriter, h: &mut History, pos: Samples, stopped: bool| {
         let ordinal = h.begin(pos, 64, !stopped);
         w.report(
-            ReportAt { session: &s, busses: &busses, history: h, ordinal: crate::stamp_ord::AppliedOrd::new(ordinal), pos, frames: 64, stopped },
+            ReportAt {
+                session: &s,
+                busses: &busses,
+                history: h,
+                ordinal: crate::stamp_ord::AppliedOrd::new(ordinal),
+                pos,
+                frames: 64,
+                stopped,
+                latency: 0,
+            },
             std::iter::empty(),
         );
     };
@@ -182,6 +200,7 @@ fn a_floor_on_a_block_boundary_starts_the_write_with_no_stage_lag() {
                     pos,
                     frames: 512,
                     stopped: false,
+                    latency: 0,
                 },
                 std::iter::empty(),
             );
@@ -224,6 +243,7 @@ fn a_lane_that_stops_being_named_ends_at_its_last_read() {
                     pos,
                     frames: 64,
                     stopped: !playing,
+                    latency: 0,
                 },
                 std::iter::empty(),
             );

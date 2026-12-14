@@ -329,6 +329,8 @@ fn the_heard_ordinal_at_every_frame_at_the_session_rate_equals_the_segment_histo
 struct Discards {
     ranges: Vec<(i64, i64)>,
     reports: Vec<transit_mix::WriteStamp>,
+    /// Every report, in order.
+    all: Vec<transit_mix::WriteStamp>,
     restarts: u64,
     advanced: i64,
     checked: u64,
@@ -376,20 +378,25 @@ fn discards(from: i64, locate: Option<i64>) -> Discards {
     }
     let mut ranges = check.discarded.clone();
     ranges.extend_from_slice(&check.skipped);
+    let all = stamps.clone();
     let reports = stamps
         .into_iter()
         .filter(|s| s.kind != transit_mix::StampKind::Stopped && ranges.iter().any(|(a, b)| (*a..*b).contains(&s.ordinal.get())))
         .collect();
-    let out = Discards { ranges, reports, restarts: audio.restarts - restarts, advanced, checked: check.checked };
+    let out = Discards { ranges, reports, all, restarts: audio.restarts - restarts, advanced, checked: check.checked };
     control.retire(audio.plans, audio.actions);
     out
 }
 
 /// Measured (N7, clearance item (d)): a Locate at a converted rate with a block pending. Every
-/// frame after it names the segment history's ordinal. Measured 2026-12-13 and pinned: the restart
-/// drops 17 render samples (ordinals 1,098 to 1,114) rendered but never presented, and the mix's
-/// End report for the writing lane lies in them (ordinal 1,114): the known limit N6 (task line on
-/// #614), a point placed 17 samples past the last sample heard. No block is discarded whole.
+/// frame after it names the segment history's ordinal. Measured 2026-12-13: the restart drops 17
+/// render samples (ordinals 1,098 to 1,114) rendered but never presented. The mix's End for the
+/// writing lane at 1,114 lies in them; it was pinned as the defect N6 until the confirmed writes
+/// (the maintainer's ruling of 2026-12-14 on the bounded design): it now arrives unheard (no point),
+/// and the ride ends at the last presented read, 1,097 (position 97,097: the frames already given to
+/// the device are heard), then starts at the new material (5,000). No block is discarded whole.
+/// Negative control: the frontier one frame short (the last frame given to the device not counted
+/// as presented): End at 1,096.
 #[test]
 fn a_locate_at_a_converted_rate_with_a_block_pending_measured() {
     let m = discards(96_000, Some(5_000));
@@ -397,8 +404,15 @@ fn a_locate_at_a_converted_rate_with_a_block_pending_measured() {
     assert!(m.checked > 1_000, "frames checked: {m:?}");
     assert_eq!(m.restarts, 1, "the Locate restarts the converter: {m:?}");
     assert_eq!(m.ranges, vec![(1_098, 1_115)], "the samples rendered and never presented: {m:?}");
-    let kinds: Vec<_> = m.reports.iter().map(|r| (r.kind, r.ordinal.get())).collect();
-    assert_eq!(kinds, vec![(transit_mix::StampKind::End, 1_114)], "the reports made in them (N6): {m:?}");
+    let kinds: Vec<_> = m.reports.iter().map(|r| (r.kind, r.ordinal.get(), r.unheard)).collect();
+    assert_eq!(kinds, vec![(transit_mix::StampKind::End, 1_114, true)], "the report made in them arrives unheard: {m:?}");
+    let cuts: Vec<_> = m
+        .all
+        .iter()
+        .filter(|r| !r.unheard && matches!(r.kind, transit_mix::StampKind::End | transit_mix::StampKind::Start))
+        .map(|r| (r.kind, r.ordinal.get(), r.at))
+        .collect();
+    assert_eq!(cuts, vec![(transit_mix::StampKind::End, 1_097, 97_097), (transit_mix::StampKind::Start, 1_115, 5_000)], "{m:?}");
 }
 
 /// Measured (N7, clearance item (d)): the converter restart at a re-anchor whose lead the timeline

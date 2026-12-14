@@ -1086,6 +1086,14 @@ impl Audio {
     pub fn faulted(&self) -> bool {
         self.mix.faulted() || self.counters.faulted.load(Ordering::Acquire)
     }
+    /// Output render ordinals below `end` of the current play were given to the device (#614).
+    pub fn write_presented_to(&mut self, end: i64) {
+        self.mix.presented_to(end);
+    }
+    /// The converter restarts: what was rendered past the presentation frontier is discarded (#614).
+    pub fn write_discard_unpresented(&mut self) {
+        self.mix.discard_unpresented();
+    }
     /// The callback's fill succeeded: the write reports it rendered are published (#614).
     pub fn release_write_stamps(&mut self) {
         self.mix.release_write_stamps();

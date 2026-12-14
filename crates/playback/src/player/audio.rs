@@ -552,6 +552,13 @@ impl Audio {
     }
     fn consumed(&mut self, frames: usize) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
+        // The frames just given to the device are presented, whatever happens to the rest of the
+        // block (#614, confirmed writes): the frontier is the render ordinal after the last one.
+        if frames > 0 && self.transport.playing && self.pending > 0 {
+            let step = u64::from(self.sample_rate) * u64::from(self.transport.speed);
+            let block = self.plans.engine().heard_block().ordinal;
+            self.plans.write_presented_to(block.saturating_add(self.read.last_consumed(step)).saturating_add(1));
+        }
         self.transport.consumed(frames, &self.shared)?;
         if self.transport.playing
             && !self.transport.loop_engaged
@@ -601,6 +608,8 @@ impl Audio {
         {
             self.restarts += 1;
         }
+        // What was rendered past the presentation frontier is never presented (#614).
+        self.plans.write_discard_unpresented();
         self.pending = 0;
         self.read.reset();
         self.history.reset();
