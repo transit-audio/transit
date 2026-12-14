@@ -214,6 +214,36 @@ pub(crate) struct StampWriter {
     /// The run every track's reports carry at least: raised at a new play and when every run is
     /// broken from outside ([`MixEngine::break_write_runs`]).
     epoch: u64,
+    /// The report state of each Master and VCA track (they have no strip): its own run, by track
+    /// (review B1 of S4: a run shared between them let one track's Start cut another's run). One
+    /// entry per Master and VCA track of the active plan's session, made with the plan off the
+    /// audio thread and swapped in at its adoption ([`BusRuns`]); the runs begin again at a new
+    /// play.
+    buses: BusRuns,
+}
+
+/// The report state of every Master and VCA track of a session, in the session's order (as many as
+/// the session has, never a fixed number). Made on the control thread with each plan
+/// ([`BusRuns::prepare`]); the audio thread carries the runs over at adoption and swaps the storage
+/// in, and the displaced storage returns in the plan's envelope to be freed off it.
+#[derive(Default)]
+pub(crate) struct BusRuns(Box<[(TrackId, StripRun)]>);
+
+impl BusRuns {
+    /// Control thread (allocates): one entry per Master and VCA track of `s`, in order.
+    pub(crate) fn prepare(s: &Session) -> BusRuns {
+        BusRuns(s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).map(|t| (t.id, StripRun::default())).collect())
+    }
+
+    /// Audio thread, at adoption: each track's state from `old` (by track; bounded by the two
+    /// plans' bus counts, no allocation).
+    fn carry_from(&mut self, old: &BusRuns) {
+        for (id, sr) in self.0.iter_mut() {
+            if let Some((_, o)) = old.0.iter().find(|(o, _)| o == id) {
+                *sr = *o;
+            }
+        }
+    }
 }
 
 impl StampWriter {
@@ -232,6 +262,7 @@ impl StampWriter {
             ends_missed: 0,
             next: 0,
             epoch: 0,
+            buses: BusRuns::default(),
         };
         (writer, WriteStamps { rx, dropped })
     }
@@ -323,6 +354,9 @@ impl StampWriter {
         if !std::mem::replace(&mut self.playing, true) {
             // A new play: every run begins again.
             self.break_runs();
+            for (_, sr) in self.buses.0.iter_mut() {
+                *sr = StripRun::default();
+            }
         }
         let due = std::mem::replace(&mut self.due, false);
         std::mem::swap(&mut self.ends, &mut self.prev);
@@ -352,14 +386,36 @@ impl StampWriter {
             self.lanes(&at, t, delta, (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
-        // reported (A2). They have no strip to keep a run in: each block's reports begin a new run
-        // here (more is cut, nothing continues across a cut it did not see).
-        for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
+        // reported (A2). Each one's run is kept by track: its entry is its place among the
+        // session's Master and VCA tracks (the storage was made from this session).
+        for (j, t) in s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).enumerate() {
+            if t.mixer.writing.is_empty() {
+                continue;
+            }
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
-            let mut sr = StripRun { run: self.fresh() };
-            self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
+            match self.buses.0.get(j).copied().filter(|(id, _)| *id == t.id) {
+                Some((id, mut sr)) => {
+                    self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
+                    self.buses.0[j] = (id, sr);
+                }
+                None => {
+                    // Not the storage of this session (no plan adopted since the ring was made):
+                    // the track keeps no state, and its reports begin a new run at every block
+                    // (more is cut, nothing continues across a cut it did not see).
+                    let mut sr = StripRun { run: self.fresh() };
+                    self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
+                }
+            }
         }
         self.end_unnamed();
+    }
+
+    /// Audio thread, at a plan's adoption: its Master and VCA storage (`next`, made from its
+    /// session) takes each track's state from the current one and replaces it; the displaced
+    /// storage goes back in `next` (freed off the audio thread).
+    pub(crate) fn adopt_buses(&mut self, next: &mut BusRuns) {
+        next.carry_from(&self.buses);
+        std::mem::swap(&mut self.buses, next);
     }
 
     /// A lane the last playing block named and this one does not (a Write track that leaves its mode,
@@ -546,7 +602,10 @@ impl MixEngine {
     /// engine goes to the audio thread. A second call replaces the ring: the earlier consumer
     /// receives nothing more.
     pub fn write_stamps(&mut self) -> WriteStamps {
-        let (writer, reader) = StampWriter::new();
+        let (mut writer, reader) = StampWriter::new();
+        if let Some(p) = self.plan.as_deref() {
+            writer.buses = BusRuns::prepare(&p.session);
+        }
         self.stamps = Some(writer);
         reader
     }

@@ -333,6 +333,10 @@ impl MixEngine {
         // The session's group indexes and resolved fader lanes go with it (ADR 0058 G1), so the
         // displaced table returns in the envelope and is freed off the audio thread.
         std::mem::swap(&mut active.gain_indexes, &mut plan.gain_indexes);
+        // The write stamps' Master and VCA storage likewise.
+        if let Some(w) = self.stamps.as_mut() {
+            w.adopt_buses(&mut plan.bus_runs);
+        }
         fault_point(4);
         // An instrument on a track that became inactive keeps no pending events (F10).
         MixEngine::void_silent_instruments(active);

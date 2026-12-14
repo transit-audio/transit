@@ -749,9 +749,11 @@ impl PlanCompiler {
         {
             let ownership = crate::midi_own::Ownerships::prepare(&session);
             let continuation = crate::continuation::Continuations::prepare(&session);
+            let bus_runs = crate::write_stamp::BusRuns::prepare(&session);
             let plan = PreparedPlan {
                 id,
                 session,
+                bus_runs,
                 tables: None,
                 moves: Box::new([]),
                 attach: Box::new([]),
@@ -783,9 +785,11 @@ impl PlanCompiler {
         let tracks = tables.tracks.clone();
         let ownership = crate::midi_own::Ownerships::prepare(&session);
         let continuation = crate::continuation::Continuations::prepare(&session);
+        let bus_runs = crate::write_stamp::BusRuns::prepare(&session);
         let plan = PreparedPlan {
             id,
             session,
+            bus_runs,
             src_claimed: vec![false; self.active.cells].into_boxed_slice(),
             dst_claimed: vec![false; tables.cells.len()].into_boxed_slice(),
             tables: Some(tables),

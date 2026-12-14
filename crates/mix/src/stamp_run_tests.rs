@@ -115,3 +115,75 @@ fn an_unnamed_lanes_end_the_ring_cannot_hold_breaks_every_run() {
     assert_eq!(rx.dropped(), 1, "counted");
     assert_ne!(w.epoch, epoch, "every run is broken");
 }
+
+/// Each Master and VCA track has its own run. With the master and one or two VCAs writing beside
+/// an audio track across loop wraps (and the floor crossing of the audio track's stage, 960
+/// behind), each track's run changes exactly at its own Starts: never because another bus track's
+/// run began, so no End of one arrives under a run the interface would take as a cut.
+/// Negative control: one run shared by every Master and VCA track (S4's first form).
+#[test]
+fn every_master_and_vca_track_has_its_own_run() {
+    for vcas in [1usize, 2] {
+        let mut r = Rig::new(960);
+        r.looped = Some(8_192);
+        if r.s.tracks.iter().all(|t| t.kind != TrackKind::Master) {
+            r.s.add_track(TrackKind::Master, transit_model::ChannelFormat::Stereo, None);
+        }
+        for _ in 0..vcas {
+            r.s.add_track(TrackKind::Vca, transit_model::ChannelFormat::Stereo, None);
+        }
+        for t in r.s.tracks.iter_mut().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
+            t.mixer.writing = vec![AutoParam::Volume];
+        }
+        let mut got = Vec::new();
+        for _ in 0..40 {
+            r.step();
+            r.block();
+            got.extend(r.drain());
+        }
+        let ids: Vec<TrackId> = r.s.tracks.iter().filter(|t| !t.mixer.writing.is_empty()).map(|t| t.id).collect();
+        assert_eq!(ids.len(), 2 + vcas, "the audio track, the master and {vcas} VCA(s) write");
+        for id in ids {
+            let v: Vec<WriteStamp> = lanes(&got).into_iter().filter(|x| x.track == id).collect();
+            assert!(v.iter().filter(|x| x.kind == StampKind::Start).count() >= 2, "{vcas}: track {id:?} wraps");
+            for w in v.windows(2) {
+                assert_eq!(w[1].run != w[0].run, w[1].kind == StampKind::Start, "{vcas}: track {id:?}: {:?} after {:?}", w[1], w[0]);
+            }
+        }
+    }
+}
+
+/// As many Master and VCA tracks as the session has keep their own runs (main writes every one
+/// from the playhead, with no cap). The master and 70 VCAs write across loop wraps: every one
+/// reports, each one's run changes exactly at its own Starts, and nothing is dropped.
+/// Negative control: the storage capped at 64 tracks (`BusRuns::prepare` taking 64).
+#[test]
+fn every_master_and_vca_track_keeps_its_run_however_many_there_are() {
+    let mut r = Rig::new(0);
+    r.looped = Some(8_192);
+    if r.s.tracks.iter().all(|t| t.kind != TrackKind::Master) {
+        r.s.add_track(TrackKind::Master, transit_model::ChannelFormat::Stereo, None);
+    }
+    for _ in 0..70 {
+        r.s.add_track(TrackKind::Vca, transit_model::ChannelFormat::Stereo, None);
+    }
+    for t in r.s.tracks.iter_mut().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
+        t.mixer.writing = vec![AutoParam::Volume];
+    }
+    let mut got = Vec::new();
+    for _ in 0..40 {
+        r.step();
+        r.block();
+        got.extend(r.drain());
+    }
+    assert_eq!(r.rx.dropped(), 0, "nothing is dropped");
+    let ids: Vec<TrackId> = r.s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).map(|t| t.id).collect();
+    assert_eq!(ids.len(), 71);
+    for id in ids {
+        let v: Vec<WriteStamp> = lanes(&got).into_iter().filter(|x| x.track == id).collect();
+        assert!(v.iter().filter(|x| x.kind == StampKind::Start).count() >= 2, "track {id:?} reports and wraps");
+        for w in v.windows(2) {
+            assert_eq!(w[1].run != w[0].run, w[1].kind == StampKind::Start, "track {id:?}: {:?} after {:?}", w[1], w[0]);
+        }
+    }
+}
