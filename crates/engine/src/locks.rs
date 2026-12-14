@@ -79,6 +79,15 @@ pub fn shift_refusal(s: &Session, tracks: &[TrackId], from: Samples) -> Option<E
     Some(EngineError::Refused(format!("{} has a locked clip this would move", tr.name)))
 }
 
+/// [`shift_refusal`] on track `t`, leaving out the clips in `going` (a Cut removes them).
+pub fn shift_refusal_except(s: &Session, t: TrackId, from: Samples, going: &[ClipId]) -> Option<EngineError> {
+    let tr = s.track(t)?;
+    tr.clips()
+        .iter()
+        .any(|c| crate::edit::locked(c) && c.start >= from && !going.contains(&c.id))
+        .then(|| EngineError::Refused(format!("{} has a locked clip this would move", tr.name)))
+}
+
 /// `ids` split into the clips a command may change and the edit-locked ones it keeps, each kept
 /// clip with its track's name.
 pub fn partition(s: &Session, ids: &[ClipId]) -> (Vec<ClipId>, Vec<(String, ClipId)>) {

@@ -119,7 +119,6 @@ fn cut_of_selected_clips_follows_the_table() {
 /// slides to the start of the span and D, after it, closes up by the four empty or cut thousand
 /// samples around B.
 #[test]
-#[ignore = "#819: a Shuffle Cut of selected clips leaves the gap open"]
 fn cut_of_selected_clips_cuts_only_those_clips() {
     let (s, t, [a, b, c, d]) = four();
     for (mode, left) in [("slip", vec![(b.0, 2000, 1000), (d.0, 6000, 1000)]), ("shuffle", vec![(b.0, 0, 1000), (d.0, 2000, 1000)])] {
@@ -147,7 +146,6 @@ fn four() -> (Session, TrackId, [ClipId; 4]) {
 /// With no unselected clip in the span, Cut of the selected clips gives the timeline and the
 /// clipboard the range Cut gives (the behavior before #819), in each Edit mode.
 #[test]
-#[ignore = "#819: a Shuffle Cut of selected clips leaves the gap open"]
 fn cut_of_a_selection_with_nothing_else_in_its_span_matches_the_range_cut() {
     let (s, t, [a, b, c, _]) = four();
     for mode in ["slip", "shuffle"] {
@@ -167,7 +165,6 @@ fn cut_of_a_selection_with_nothing_else_in_its_span_matches_the_range_cut() {
 /// a selected edit-locked clip stays where it is with the notice, and no gap before it closes, so
 /// nothing moves across it: A's place stays empty, the gap after it closes, D moves up to 4000.
 #[test]
-#[ignore = "#819: a Shuffle Cut of selected clips leaves the gap open"]
 fn a_shuffle_cut_of_selected_clips_never_moves_a_locked_clip() {
     let (mut s, t, [a, _, c, d]) = four();
     s.find_clip_mut(d).unwrap().time_locked = true;

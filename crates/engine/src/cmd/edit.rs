@@ -289,10 +289,16 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
 
 /// Cut or Copy of the clips `named` (the selection): those clips whole, never the span between
 /// them, so an unselected clip between two selected ones stays (#819, the judge's 7.4). They go to
-/// the clipboard where they sit in `range`, which must hold them. A Cut removes them as Delete
-/// does, in every Edit mode (no gap closes), and takes the automation under them along when
-/// automation follows edits. An edit-locked clip among them stays, with the notice (refused when
-/// it is all there is); a time-locked one is the user's to cut.
+/// the clipboard where they sit in `range`, which must hold them. A Cut removes them; the parts of
+/// `range` no staying clip covers on each track (its open spans: [`open_spans`]) are what the Cut
+/// takes away, so with nothing else in the span it gives the range Cut's timeline and clipboard:
+/// - Slip leaves the open spans empty; Shuffle closes them, as the range Cut closes the range, so
+///   an unselected clip in the span slides back with what follows it.
+/// - The automation in the open spans goes along, as the range Cut takes the range's.
+/// - An edit-locked clip among them stays where it is, with the notice (refused when it is all
+///   there is); in Shuffle no open span before it closes, so nothing moves across it. A locked
+///   clip of either kind that the closing would move refuses the Cut whole (the range rule). A
+///   time-locked selected clip is the user's to cut.
 fn cut_copy_clips(e: &mut Engine, id: &str, tracks: &[TrackId], range: transit_time::Range, named: &[ClipId], cut: bool) -> Result<Value> {
     let s = e.session();
     if named.iter().any(|c| s.find_clip(*c).is_some_and(|(_, c)| c.start < range.start || c.end() > range.end)) {
@@ -302,29 +308,46 @@ fn cut_copy_clips(e: &mut Engine, id: &str, tracks: &[TrackId], range: transit_t
     if free.is_empty() && !kept.is_empty() {
         return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
     }
-    // Each track's clips that go, by their span.
-    let spans: Vec<(TrackId, Vec<transit_time::Range>)> = tracks
+    let open: Vec<(TrackId, Vec<transit_time::Range>)> = tracks.iter().map(|t| (*t, open_spans(s, *t, range, &free))).collect();
+    let sh = shuffle(s);
+    // What Shuffle closes on each track: the open spans after the last edit-locked clip kept in it.
+    let closing: Vec<(TrackId, Vec<transit_time::Range>)> = open
         .iter()
-        .map(|t| (*t, s.track(*t).map_or_else(Vec::new, |tr| tr.clips().iter().filter(|c| free.contains(&c.id)).map(Clip::range).collect())))
+        .map(|(t, spans)| {
+            let after = s
+                .track(*t)
+                .map_or(range.start, |tr| tr.clips().iter().filter(|c| kept.iter().any(|k| k.1 == c.id)).map(Clip::end).max().unwrap_or(range.start));
+            (*t, spans.iter().copied().filter(|r| sh && r.start >= after).collect())
+        })
         .collect();
+    if cut
+        && let Some(refused) =
+            closing.iter().find_map(|(t, spans)| spans.first().and_then(|r| crate::locks::shift_refusal_except(s, *t, r.end, &free)))
+    {
+        return Err(refused);
+    }
     let mut cb = Clipboard::of_range(s, range);
-    for (t, under) in &spans {
+    for (t, spans) in &open {
         cb.tracks.push(ops::copy_range(s, *t, range).into_iter().filter(|c| free.contains(&c.id)).collect());
-        cb.automation.push(copy_lanes(s, *t, range, under));
+        cb.automation.push(copy_lanes(s, *t, range, spans));
     }
     cb.markers = copy_markers(s, range);
     if cut {
         let follow = s.edit.automation_follows_edit;
         let s = e.session_mut();
-        for (t, under) in &spans {
+        for ((t, spans), (_, close)) in open.iter().zip(&closing) {
             let Some(tr) = s.track_mut(*t) else { continue };
             for l in tr.automation.iter_mut().filter(|_| follow) {
-                for r in under {
+                for r in spans {
                     l.clear_range(r.start, r.end);
                 }
             }
             if let Some(pl) = tr.playlist_mut() {
                 pl.clips.retain(|c| !free.contains(&c.id));
+            }
+            // Latest first, so each span is still where it was when it closes.
+            for r in close.iter().rev() {
+                ops::clear_range(s, *t, *r, true);
             }
         }
         s.edit.selected_clips.clear();
@@ -338,6 +361,26 @@ fn cut_copy_clips(e: &mut Engine, id: &str, tracks: &[TrackId], range: transit_t
         out["kept_locked"] = true.into();
     }
     Ok(out)
+}
+
+/// The parts of `range` on track `t` that no clip staying after a Cut of `going` covers, in order.
+fn open_spans(s: &Session, t: TrackId, range: transit_time::Range, going: &[ClipId]) -> Vec<transit_time::Range> {
+    let mut staying: Vec<transit_time::Range> = s
+        .track(t)
+        .map_or_else(Vec::new, |tr| tr.clips().iter().filter(|c| !going.contains(&c.id)).filter_map(|c| c.range().intersect(&range)).collect());
+    staying.sort_by_key(|r| r.start);
+    let mut out = Vec::new();
+    let mut at = range.start;
+    for r in staying {
+        if r.start > at {
+            out.push(transit_time::Range::new(at, r.start));
+        }
+        at = at.max(r.end);
+    }
+    if at < range.end {
+        out.push(transit_time::Range::new(at, range.end));
+    }
+    out
 }
 
 /// Track `t`'s automation lanes holding their points inside `spans`, relative to `range.start`.
