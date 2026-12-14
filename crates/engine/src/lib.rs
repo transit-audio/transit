@@ -1194,6 +1194,8 @@ mod lock_invariant_tests;
 #[cfg(test)]
 mod lock_render_tests;
 #[cfg(test)]
+mod lock_sweep_tests;
+#[cfg(test)]
 mod lock_table_tests;
 #[cfg(test)]
 mod locked_destination_tests;
