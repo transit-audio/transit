@@ -183,6 +183,8 @@ pub fn run_with(
     // Before the stops, so the figures are the run's alone.
     let render_stats = render.stats();
     let capture_stats = capture.as_ref().and_then(|(stream, _)| stream.stats());
+    // Native WASAPI opens the input paired with the output: the stream says which one it opened.
+    let paired_input = capture.as_ref().and_then(|(stream, _)| stream.opened_capture()).map(|endpoint| endpoint.name);
     let _ = render.stop();
     if let Some((stream, _)) = &capture {
         let _ = stream.stop();
@@ -190,7 +192,8 @@ pub fn run_with(
     started?;
     Ok(Opened {
         device: render_plan.endpoint.name.clone(),
-        capture_device: capture_plan.as_ref().map(|plan| if duplex_first { render_plan.endpoint.name.clone() } else { plan.endpoint.name.clone() }),
+        capture_device: paired_input
+            .or_else(|| capture_plan.as_ref().map(|plan| if duplex_first { render_plan.endpoint.name.clone() } else { plan.endpoint.name.clone() })),
         render_rate: achieved.format.rate,
         capture_rate: capture.as_ref().map(|(_, a)| a.format.rate),
         render: achieved,

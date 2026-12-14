@@ -200,3 +200,21 @@ fn the_build_commit_is_one_value_in_the_header_the_summary_and_the_version_line(
     assert!(capture.summary().contains(&format!("(build {})", audio_bench::BUILD)));
     assert!(audio_bench::version_line().ends_with(&format!("({})", audio_bench::BUILD)));
 }
+
+/// Where a backend opens the input paired with the output (native WASAPI), the header names that
+/// input, not the output endpoint.
+#[test]
+fn the_header_names_the_input_the_stream_opened_when_it_is_paired() {
+    let mut config = config(0.2);
+    config.request.loopback = true;
+    let fake = audio_bench::fake::backend(&config.request, 64);
+    fake.pair_capture(Some(("paired-id", "Line In (Paired)")));
+    let script = Script { seconds: 0.2, ..config.fake.clone() };
+    let handle = fake.clone();
+    let capture = trace::capture_on(Kind::Fake, &fake, &config.request, 0.2, &trace::Options::default(), &mut || {
+        audio_bench::fake::drive(&handle, &config.request, 64, &script)
+    })
+    .expect("the capture");
+    let text = capture.file_text();
+    assert!(text.lines().any(|l| l == "# input_device=Line In (Paired)"), "{}", &text[..text.len().min(900)]);
+}
