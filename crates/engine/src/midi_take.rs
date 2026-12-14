@@ -689,14 +689,6 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
     if built.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    // Every lap's range, before anything is placed (#819, ADR 0039 S.12). An overdub writes into
-    // the one clip it covers: its own rule, below.
-    for plan in tracks.iter().filter(|p| p.merge_into.is_none()) {
-        let laps = built.iter().filter(|b| b.track == plan.track).map(|b| (plan.track, b.range));
-        if let Some(why) = crate::edit::locked_destination(e.session(), laps) {
-            return Err(format!("{} has a locked clip where this pass recorded", why.track_name));
-        }
-    }
     let mut ids = Vec::new();
     let mut laps = Vec::new();
     for TrackPlan { track, merge_into, duplicate } in tracks {
@@ -1204,7 +1196,8 @@ mod tests {
     }
 
     /// B3 (#819): the MIDI pass latched inside the loop places its second lap over the whole loop,
-    /// over a locked clip before the latch: refused before anything is placed, the take kept.
+    /// over a locked clip before the latch: settle refuses to make it play, the pass is rolled back
+    /// and the take kept.
     #[test]
     fn a_cycle_pass_latched_inside_the_loop_over_a_locked_clip_is_refused() {
         for edit_lock in [false, true] {
@@ -1222,7 +1215,7 @@ mod tests {
             let commands = e.journal.len();
             let ids = place_midi_recording(&mut e, &Recording { midi_journal: Some(journal), ..plan(120_000, None) }, &events, 0);
             assert!(ids.is_empty(), "nothing placed: {ids:?}");
-            assert_eq!(e.journal.len(), commands, "refused before anything ran: no playlist copy was journaled");
+            assert_eq!(e.journal.len(), commands, "no playlist copy was journaled");
             assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
             assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
             assert!(e.messages.iter().any(|m| m.contains("has a locked clip where this pass recorded")), "{:?}", e.messages);

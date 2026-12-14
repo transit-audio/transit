@@ -50,9 +50,9 @@ fn a_take_over_a_locked_clip_is_kept_unplaced_and_the_reason_names_the_lock() {
 }
 
 /// B3 (#819): a cycle pass that latched inside the loop places its later laps over the whole loop.
-/// A locked clip in the loop before the latch is under every lap after the first, so the pass is
-/// refused before anything is placed, and the take is kept unplaced; the playlists, the clip and
-/// the playing playlist stay as they were.
+/// A locked clip in the loop before the latch is under every lap after the first: making those laps
+/// play is a comp edit over it, which settle refuses, so the whole pass is rolled back and the take
+/// is kept unplaced; the playlists, the clip and the playing playlist stay as they were.
 #[test]
 fn a_cycle_pass_latched_inside_the_loop_checks_every_laps_range() {
     for edit_lock in [false, true] {
@@ -71,7 +71,7 @@ fn a_cycle_pass_latched_inside_the_loop_checks_every_laps_range() {
         let journal = e.journal.len();
         assert!(add_recording_take(&mut e, &plan, vec![(t, path.to_path_buf())], true).is_empty());
         assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
-        assert_eq!(e.journal.len(), journal, "refused before anything ran: no playlist copy was journaled");
+        assert_eq!(e.journal.len(), journal, "no playlist copy was journaled");
         assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
         assert!(e.messages.last().is_some_and(|m| m.contains("Gtr has a locked clip where this pass recorded")), "{:?}", e.messages.last());
         std::fs::remove_file(path).unwrap();
