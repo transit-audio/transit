@@ -73,9 +73,10 @@ you hold, or a Latch that is still writing), the writing stops there, what was a
 stays, and the status line says "Automation writing is unavailable on <track> during
 latency-compensated recording." The track keeps its automation mode and writes again after
 recording stops. While recording, moving one of its mixer or device controls in Touch, Latch or
-Write is refused with the same message; a change made in a plug-in's own window is kept (the
-plug-in and the session agree) but not written; a wheel turn, a typed value or switching the track
-to Write is made and not written. Other tracks, buses, playing back existing automation and
+Write is refused with the same message; a change made in a plug-in's own window is saved in the
+session (the plug-in and the session agree) but not written, and where that parameter already has
+automation, the automation takes control again at its next read, as in Read mode; a wheel turn, a
+typed value or switching the track to Write is made and not written. Other tracks, buses, playing back existing automation and
 drawing points are not affected. Writing automation while recording on such a track is planned for
 a later release (#829).
 
