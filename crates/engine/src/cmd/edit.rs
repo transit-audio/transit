@@ -258,10 +258,14 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
     if range.is_empty() {
         return Err(bad(id, "selection is empty"));
     }
+    let kept = if cut { cut_locks(e, p, &tracks, range)? } else { Vec::new() };
+    let kept_ids: Vec<ClipId> = kept.iter().map(|(_, c)| *c).collect();
     let mut cb = Clipboard::of_range(e.session(), range);
     let follow = e.session().edit.automation_follows_edit;
     for t in &tracks {
-        cb.tracks.push(ops::copy_range(e.session(), *t, range));
+        let mut part = ops::copy_range(e.session(), *t, range);
+        part.retain(|c| !kept_ids.contains(&c.id));
+        cb.tracks.push(part);
         let lanes = e
             .session()
             .track(*t)
@@ -300,13 +304,51 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
         let sh = shuffle(e.session());
         let s = e.session_mut();
         for t in &tracks {
+            // A kept edit-locked clip leaves the playlist for the cut and comes back unchanged.
+            let held: Vec<Clip> = s.track_mut(*t).and_then(|tr| tr.playlist_mut()).map_or_else(Vec::new, |pl| {
+                let (held, rest) = std::mem::take(&mut pl.clips).into_iter().partition(|c| kept_ids.contains(&c.id));
+                pl.clips = rest;
+                held
+            });
             cut_track(s, *t, range, sh, follow);
+            if let Some(pl) = s.track_mut(*t).and_then(|tr| tr.playlist_mut()) {
+                pl.clips.extend(held);
+                pl.sort();
+            }
         }
         s.edit.selection = transit_time::Range::point(range.start);
     }
     let n: usize = cb.tracks.iter().map(Vec::len).sum();
     e.clipboard = cb;
-    Ok(json!({"clips": n, "length": range.len()}))
+    let mut out = json!({"clips": n, "length": range.len()});
+    if !kept.is_empty() {
+        out["notice"] = crate::locks::kept_notice(&kept, "cut").into();
+        out["kept_locked"] = true.into();
+    }
+    Ok(out)
+}
+
+/// What a Cut over `range` must leave alone under the lock table (#819). The clips named in
+/// `clips` (the selection) wholly inside the range are the user's to cut, a time-locked one
+/// too; an edit-locked one among them stays whole in place and is returned to be said (refused
+/// when it is all there is, and in Shuffle, which would close the gap under it). Any other
+/// locked clip the range would cut into refuses the Cut whole.
+fn cut_locks(e: &Engine, p: &Value, tracks: &[TrackId], range: transit_time::Range) -> Result<Vec<(String, ClipId)>> {
+    let s = e.session();
+    let named: Vec<ClipId> = if p.get("clips").is_some() { clip_ids_param(e, p) } else { Vec::new() };
+    let inside: Vec<ClipId> =
+        named.into_iter().filter(|id| s.find_clip(*id).is_some_and(|(_, c)| c.start >= range.start && c.end() <= range.end)).collect();
+    let (free, kept) = crate::locks::partition(s, &inside);
+    if free.is_empty() && !kept.is_empty() {
+        return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
+    }
+    if let Some(refused) = crate::locks::range_refusal(s, tracks, range, &crate::locks::set(&inside)) {
+        return Err(refused);
+    }
+    if !kept.is_empty() && shuffle(s) {
+        return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
+    }
+    Ok(kept)
 }
 
 /// Remove `r` from a track, closing the gap in Shuffle mode; automation follows when `follow`.
@@ -370,14 +412,22 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let mut n = 0;
     if range.is_empty() && !ids.is_empty() {
+        // The lock table (#819): a selected time-locked clip is deleted, an edit-locked one stays.
+        let (free, kept) = crate::locks::partition(s, &ids);
+        if free.is_empty() {
+            return Err(crate::locks::edit_locked_refusal(&kept, "delete"));
+        }
         for t in &mut s.tracks {
             if let Some(pl) = t.playlist_mut() {
                 let before = pl.clips.len();
-                pl.clips.retain(|c| !ids.contains(&c.id));
+                pl.clips.retain(|c| !free.contains(&c.id));
                 n += before - pl.clips.len();
             }
         }
         s.edit.selected_clips.clear();
+        if !kept.is_empty() {
+            return Ok(json!({"removed": n, "notice": crate::locks::kept_notice(&kept, "delete"), "kept_locked": true}));
+        }
     } else {
         for t in &tracks {
             n += ops::clear_range(s, *t, range, sh).len();

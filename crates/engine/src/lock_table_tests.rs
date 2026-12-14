@@ -69,7 +69,6 @@ const IN_RANGE: &str = "Gtr has a locked clip in this range";
 const WOULD_MOVE: &str = "Gtr has a locked clip this would move";
 
 #[test]
-#[ignore = "#819: until Delete and Cut of selected clips follow the lock table"]
 fn delete_of_selected_clips_follows_the_table() {
     // Time lock: Delete removes the selected clip.
     let (mut e, t, [c, l, a]) = audio(false);
@@ -94,7 +93,6 @@ fn delete_of_selected_clips_follows_the_table() {
 }
 
 #[test]
-#[ignore = "#819: until Delete and Cut of selected clips follow the lock table"]
 fn cut_of_selected_clips_follows_the_table() {
     let (mut e, t, [c, l, a]) = audio(false);
     e.execute("edit.cut", &json!({"tracks": [t.0], "clips": [c.0, l.0, a.0], "start": 0, "end": 7000})).unwrap();
