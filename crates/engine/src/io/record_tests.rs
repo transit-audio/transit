@@ -54,7 +54,6 @@ fn a_take_over_a_locked_clip_is_kept_unplaced_and_the_reason_names_the_lock() {
 /// refused before anything is placed, and the take is kept unplaced; the playlists, the clip and
 /// the playing playlist stay as they were.
 #[test]
-#[ignore = "#819 B3: fails until the fix"]
 fn a_cycle_pass_latched_inside_the_loop_checks_every_laps_range() {
     for edit_lock in [false, true] {
         let mut e = Engine::default();

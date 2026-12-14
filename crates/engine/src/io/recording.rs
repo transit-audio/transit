@@ -943,6 +943,14 @@ fn place_audio(
     staged: &StagedAudio,
     numbers: &crate::takes::pass::Numbers,
 ) -> std::result::Result<(Vec<transit_model::ClipId>, Vec<i64>, Vec<Said>), String> {
+    // Every lap's range, before anything is placed (#819, ADR 0039 S.12): a cycle pass that latched
+    // inside the loop lays its later laps over the whole loop, where the first lap never was.
+    for StagedTake { track: tid, cut, .. } in &staged.takes {
+        let laps = cut.pieces.iter().map(|p| (*tid, transit_time::Range::new(p.at, p.at.saturating_add(p.len))));
+        if let Some(why) = crate::edit::locked_destination(e.session(), laps) {
+            return Err(format!("{} has a locked clip where this pass recorded", why.track_name));
+        }
+    }
     let mut out = Vec::new();
     let mut laps = Vec::new();
     let mut said = Vec::new();

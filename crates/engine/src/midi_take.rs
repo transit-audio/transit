@@ -689,6 +689,14 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
     if built.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    // Every lap's range, before anything is placed (#819, ADR 0039 S.12). An overdub writes into
+    // the one clip it covers: its own rule, below.
+    for plan in tracks.iter().filter(|p| p.merge_into.is_none()) {
+        let laps = built.iter().filter(|b| b.track == plan.track).map(|b| (plan.track, b.range));
+        if let Some(why) = crate::edit::locked_destination(e.session(), laps) {
+            return Err(format!("{} has a locked clip where this pass recorded", why.track_name));
+        }
+    }
     let mut ids = Vec::new();
     let mut laps = Vec::new();
     for TrackPlan { track, merge_into, duplicate } in tracks {
@@ -1198,7 +1206,6 @@ mod tests {
     /// B3 (#819): the MIDI pass latched inside the loop places its second lap over the whole loop,
     /// over a locked clip before the latch: refused before anything is placed, the take kept.
     #[test]
-    #[ignore = "#819 B3: fails until the fix"]
     fn a_cycle_pass_latched_inside_the_loop_over_a_locked_clip_is_refused() {
         for edit_lock in [false, true] {
             let (mut e, t) = midi_engine();
@@ -1210,7 +1217,9 @@ mod tests {
             e.session_mut().track_mut(t).unwrap().playlists[0].clips.push(l);
             let before = e.session().track(t).unwrap().clone();
             let events = on_track(t, vec![on(0, 60), off(12_000, 60), on(24_000 + 12_000, 62), off(24_000 + 24_000, 62)]);
-            let ids = place_midi_recording(&mut e, &plan(120_000, None), &events, 0);
+            // A refused MIDI pass is kept through its journal, listed as an unplaced take (A.4).
+            let journal = std::path::PathBuf::from(format!("locked-cycle-{edit_lock}.midi-journal"));
+            let ids = place_midi_recording(&mut e, &Recording { midi_journal: Some(journal), ..plan(120_000, None) }, &events, 0);
             assert!(ids.is_empty(), "nothing placed: {ids:?}");
             assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
             assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
