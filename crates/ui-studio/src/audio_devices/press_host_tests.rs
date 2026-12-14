@@ -102,6 +102,44 @@ fn the_press_lead_is_written_only_once_the_plan_naming_it_has_landed() {
     assert_eq!(press_lead(&r), PressLead::Written { frames }, "written once the plan landed");
 }
 
+/// The step 6 host wiring: once the writer has decided (`Recorder::press_decision`), the plan
+/// carries the latch's identity and each audio take's raw lead, so a pressed punch take's plan
+/// agrees with its file's descriptor and completion places it by its pieces, with no "estimated"
+/// note (ADR 0073 amendment 2026-12-13, 4.2 and 4.3).
+#[test]
+fn a_pressed_punch_take_completes_on_the_exact_path_its_plan_matching_its_descriptor() {
+    let (mut r, frames) = punched("press-host-exact");
+    let autosaver = r.t.app.autosaver.as_ref().unwrap();
+    autosaver.set_test_gate(TestGate::Open);
+    autosaver.flush().expect("the held plan write lands");
+    autosaver.set_test_gate(TestGate::Held);
+    wait(&mut r, "the host confirms and the writer writes the lead", |r| !matches!(press_lead(r), PressLead::Holding { .. }));
+    assert_eq!(press_lead(&r), PressLead::Written { frames });
+    let decision = r.t.app.recorder.as_ref().unwrap().press_decision().expect("the writer decided once it wrote the lead");
+    assert_eq!(decision.lead_frames, frames, "the decision names the lead written");
+    r.t.frames(1);
+    let latch_id = transit_engine::take_placement::LatchId { transport: decision.transport, output_frame: decision.latch_output_frame };
+    let plan = r.t.app.take_plan.clone().expect("the pass is still recording");
+    assert_eq!(plan.latch_id, Some(latch_id), "the plan in memory carries the latch's identity once decided");
+    assert!(plan.takes.iter().all(|t| t.press_frames == Some(frames)), "every audio take carries its raw lead: {:?}", plan.takes);
+    let path = plan.takes[0].path.clone();
+    let said = r.t.app.engine.message_pushes();
+    r.cmd("transport.stop", json!({}));
+    pump(&mut r, 15);
+    assert!(r.t.app.take_plan.is_none(), "the pass was placed");
+    let bytes = std::fs::read(&path).expect("the take file");
+    let origin = match transit_audio_io::take_origin::scan(&bytes, bytes.len() as u64).expect("a take header").origin {
+        transit_audio_io::take_origin::Origin::Verified(o) => o,
+        other => panic!("a finalized descriptor: {other:?}"),
+    };
+    assert_eq!((origin.lead_frames, origin.transport, origin.latch_output_frame), (frames, latch_id.transport, latch_id.output_frame));
+    let messages = r.t.app.engine.messages_since(said).to_vec();
+    assert!(!messages.iter().any(|m| m.contains("estimated")), "the take agrees with its plan: nothing estimated is said: {messages:?}");
+    let clips: Vec<_> = r.t.app.engine.session().track(r.take).unwrap().playlists[0].clips.iter().map(|c| (c.start, c.length)).collect();
+    assert_eq!(clips.len(), 1, "one take clip: {clips:?}");
+    assert_eq!(clips[0].0, origin.latch - i64::try_from(frames).unwrap(), "placed from its press: {clips:?}");
+}
+
 #[test]
 fn a_plan_write_that_fails_refuses_the_press_lead_and_says_so() {
     let (mut r, _) = punched("press-host-failing");

@@ -28,6 +28,8 @@ pub(crate) struct PressPass {
     /// The plan without the lead being dropped was queued; its write, until it lands.
     dropping: bool,
     dropping_ticket: Option<transit_engine::autosave::Ticket>,
+    /// The writer's decision is in the plan.
+    decided: bool,
 }
 
 /// What the status line says when the writer dropped a punch's press lead.
@@ -70,8 +72,32 @@ impl StudioApp {
         Some(pieces.pieces.into_iter().map(|(at, len)| LeadPiece { at, len }).collect())
     }
 
+    /// The take writer's decision ([`transit_playback::record::Recorder::press_decision`]) into
+    /// `plan`: the latch's identity and each audio take's raw lead in file frames, so completion,
+    /// recovery and kept-pass placement find the plan agreeing with each take file's descriptor
+    /// (ADR 0073 amendment 2026-12-13, 4.2). Audio only: the MIDI side never reads it. False before
+    /// the writer decided.
+    fn plan_press_decision(&self, plan: &mut transit_engine::io::Recording) -> bool {
+        let Some(d) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::press_decision) else { return false };
+        plan.latch_id = Some(transit_engine::take_placement::LatchId { transport: d.transport, output_frame: d.latch_output_frame });
+        plan.takes.iter_mut().for_each(|t| t.press_frames = Some(d.lead_frames));
+        true
+    }
+
     /// Every frame (and before a pass is placed): move the press lead along.
     pub(crate) fn follow_press_lead(&mut self) {
+        if !self.press_pass.decided
+            && let Some(mut plan) = self.take_plan.take()
+        {
+            let decided = self.plan_press_decision(&mut plan);
+            self.take_plan = Some(plan);
+            if decided {
+                self.press_pass.decided = true;
+                if let Some(root) = self.autosave_dir.clone() {
+                    self.queue_autosave(root);
+                }
+            }
+        }
         let Some(lead) = self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead) else { return };
         match lead {
             PressLead::Holding { .. } | PressLead::Written { .. } if !self.press_pass.planned => {
@@ -152,6 +178,7 @@ impl StudioApp {
     /// After the writer finished (an orderly Stop writes a lead still held): `plan` names the press
     /// lead the take file holds.
     pub(super) fn plan_press_lead(&mut self, plan: &mut transit_engine::io::Recording) {
+        self.plan_press_decision(plan);
         match self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead) {
             Some(PressLead::Written { .. }) => {
                 if plan.takes.iter().any(|t| t.press_lead.is_empty())
