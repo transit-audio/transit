@@ -144,7 +144,11 @@ longest name inside it (a tie goes to the computer name, then the home folder, t
 leave a fragment; a property test with a seeded generator and an oracle with an independent matcher holds that. User names and owners
 match as substrings (missing an identity is worse than damaging a gear name); computer names match whole words (a
 15-character computer name, the Windows limit, also takes the rest of the word), and a letter beside one that lies inside
-another hidden name (a user name, the home folder, another computer name) is no word boundary: "aliceBatcave" hides both. The header has a "Hidden names" line
+another hidden name does not block the match: a user name or the home folder ("aliceBatcave" hides both), or another
+computer name that is itself kept. Computer names are kept by the greatest fixed point: all start kept, and one is dropped
+while a neighbor letter is covered by nothing still kept, so names glued only to each other ("BatcaveRobin") all stay hidden,
+while a plain letter at either end of such a chain ("xBatcaveRobin") keeps the whole chain, and a word made only of
+overlapping copies of one computer name is hidden. The header has a "Hidden names" line
 (`Redaction::hidden_names_line`: the kinds hidden, never the names; the kinds too short to hide; and a sentence when the
 computer's name was not found). The header
 states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
