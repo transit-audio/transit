@@ -471,3 +471,13 @@ bullets = [
   "MIDI Monitor Log to File (#805): a toggle in the MIDI Monitor writes what the window sees to a new file per run, with a header for troubleshooting (version, system, ports with their sync and delay, audio settings, tempo and loop); it stops when turned off, when the window closes, when transit quits and at a size cap, and counts anything it could not keep up with; logs are kept until you delete them (Show in folder; Clear old logs asks first); the log hides the user's name, the home folder and the computer's names, and the header's Hidden names line lists which kinds were hidden, never the names.",
   "Group and VCA Solo (#818): soloing a group plays every track in it, nested groups included, and leaves the members' own Solo buttons as they were; soloing a VCA plays the tracks assigned to it; this includes tracks that send MIDI to external hardware. Muting a group or VCA now also stops its members' MIDI clips from sending new notes to external hardware, even with nothing soloed; notes already sounding end normally. A deactivated track left soloed no longer silences other tracks' external MIDI.",
 ]
+
+[[entries]]
+id = "landing-892c4301"
+kind = "landing"
+date = 2026-12-14T19:39:45Z
+url = "https://github.com/transit-audio/transit/compare/d9f739edf31a35b5501f8d8adb9e6be206e2ed43...892c43019999a2bd0652d3918e049080f62cb258"
+bullets = [
+  "MIDI recovery (#808): recording two MIDI passes and then crashing before autosave caught up no longer loses the first performance; each pass's recovery journal is kept until a save holds its clips.",
+  "Output switch (#808): switching a receiving track to another output of the same instrument now plays the new output; on a VST3 instrument the instrument is briefly silent while it switches its outputs.",
+]
