@@ -224,6 +224,15 @@ fn an_edit_across_a_free_and_an_edit_locked_clip_is_refused_whole() {
     // A heal of the free piece with the edit-locked piece.
     assert_eq!(r.e.execute("edit.heal", &json!({"tracks": [t.0], "start": 47_000, "end": 49_000})), refusal("heal"));
     assert!(*r.e.session() == doc, "the heal changed nothing");
+    // The same crossfade when the free piece reads the end of its file: with no handle to extend
+    // into, its half of the crossfade equals the fade out it would get alone, so only the named
+    // crossfade check tells the two apart.
+    let free = r.e.session().track(t).unwrap().clips().iter().find(|c| c.start == 0).unwrap().id;
+    let c = r.e.session_mut().find_clip_mut(free).unwrap();
+    c.content = transit_model::ClipContent::Audio { source: c.source().unwrap(), offset: LEN / 2, anchor: 0 };
+    let doc = r.e.session().clone();
+    assert_eq!(r.e.execute("edit.fades_create", &json!({"tracks": [t.0], "start": 47_000, "end": 49_000})), refusal("fade"));
+    assert!(*r.e.session() == doc, "the crossfade changed nothing");
     // Transients found in the mix of a track: holding the edit-locked piece out changes where the
     // free piece on the same track would be separated, so the result depends on it.
     let mut r = audio(true);
