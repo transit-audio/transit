@@ -141,9 +141,10 @@ and a space; three characters or more) is replaced like the user name. The profi
 (unless it has no letter). `Redaction::apply` is one pass over the original text (`redaction.rs`): every name's matches
 are found first, overlapping matches merge into one span, and each span is replaced once, by the placeholder of the
 longest name inside it (a tie goes to the computer name, then the home folder, then the user), so no order of names can
-leave a fragment; a property test with a seeded generator and an independent oracle holds that. User names and owners
+leave a fragment; a property test with a seeded generator and an oracle with an independent matcher holds that. User names and owners
 match as substrings (missing an identity is worse than damaging a gear name); computer names match whole words (a
-15-character computer name, the Windows limit, also takes the rest of the word). The header has a "Hidden names" line
+15-character computer name, the Windows limit, also takes the rest of the word), and a letter beside one that lies inside
+another hidden name (a user name, the home folder, another computer name) is no word boundary: "aliceBatcave" hides both. The header has a "Hidden names" line
 (`Redaction::hidden_names_line`: the kinds hidden, never the names; the kinds too short to hide; and a sentence when the
 computer's name was not found). The header
 states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
