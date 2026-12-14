@@ -71,13 +71,18 @@ pub struct LeadPiece {
 pub struct PassPress {
     pub pieces: Vec<LeadPiece>,
     pub len: Samples,
+    /// The press's replay ring evicted an event that arrived at or after the press: MIDI played
+    /// from the press may be missing (ADR 0073 amendment 2026-12-13, part 7.7). Independent of the
+    /// timing's quality. Older plans and journals read it as false.
+    #[serde(default)]
+    pub press_lost: bool,
 }
 
 impl PassPress {
     /// From pieces in lead order: their total is the lead's length.
     pub fn new(pieces: Vec<LeadPiece>) -> PassPress {
         let len = press_lead(&pieces);
-        PassPress { pieces, len }
+        PassPress { pieces, len, press_lost: false }
     }
 
     /// The pieces, when they describe the lead they claim to (their total is `len`).
@@ -105,6 +110,11 @@ pub struct Shift {
 /// What a recovered take says when its punch's press lead was dropped (rule 3.13): it starts at
 /// its punch, and its timing is approximate.
 pub const PRESS_DROPPED_NOTE: &str = "This take's punch starts where recording began: what was played from the Record press was not kept.";
+
+/// What a pass says when its press's replay ring lost MIDI (rule 3.13; amendment 2026-12-13, part
+/// 7.7): a possible loss, independent of the timing's quality.
+pub const PRESS_LOST_NOTE: &str =
+    "Some MIDI played just after the Record press may be missing: more arrived than could be held until recording began.";
 
 /// What a crash-recovered take says when its shift was not written (rule 3.12).
 pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";

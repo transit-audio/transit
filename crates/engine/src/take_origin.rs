@@ -24,6 +24,8 @@ pub(crate) const SHORTENED: &str = "The beginning of this recording was unavaila
 pub(crate) const SHORTENED_ESTIMATED: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept. \
      Its timing was estimated. Check the start and any loop crossings.";
 pub(crate) const LOST: &str = "Recording starts slightly after you pressed Record. The earlier audio was unavailable.";
+/// A pass's MIDI press whose replay ring lost an event (part 7.7; N7 judgment section 3).
+pub(crate) const PRESS_LOST: &str = crate::take_placement::PRESS_LOST_NOTE;
 pub(crate) const UNVERIFIED: &str = "The recording was kept, but its original start could not be verified. Check its position.";
 
 /// What the musician reads for a take file kept but not placed.

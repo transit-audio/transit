@@ -677,6 +677,10 @@ pub fn prepare(
     if estimated {
         said.push(crate::take_origin::ESTIMATED.to_string());
     }
+    // A press whose replay ring lost MIDI says so once per pass, whatever its timing (part 7.7).
+    if plan.press.as_ref().is_some_and(|p| p.press_lost) {
+        said.push(crate::take_origin::PRESS_LOST.to_string());
+    }
     for (track, at, span) in lead_only(events, &cut, shifts, end) {
         let s = e.session();
         let name = s.track(track).map_or_else(String::new, |t| t.name.clone());

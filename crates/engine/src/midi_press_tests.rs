@@ -106,7 +106,7 @@ fn press_pieces_that_disagree_with_their_length_place_the_press_events_linearly_
         press_format: false,
     };
     // Claims 1,000 samples; its pieces total 1,100: not the lead they describe.
-    let bad = PassPress { pieces: vec![LeadPiece { at: 95_000, len: 1_000 }, LeadPiece { at: 48_000, len: 100 }], len: 1_000 };
+    let bad = PassPress { pieces: vec![LeadPiece { at: 95_000, len: 1_000 }, LeadPiece { at: 48_000, len: 100 }], len: 1_000, press_lost: false };
     assert!(bad.pieces().is_empty(), "disagreeing pieces are not used");
     let mut placed = |press: Option<PassPress>| {
         let prepared = prepare(&mut e, &plan(press), &events, &[], 4_800, None, Shifts::default());
@@ -116,4 +116,33 @@ fn press_pieces_that_disagree_with_their_length_place_the_press_events_linearly_
     assert_eq!(placed(Some(bad)), (vec![47_500], true), "linear from the earliest press event, said");
     assert_eq!(placed(Some(PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]))), (vec![47_000], false), "agreeing pieces as they are");
     assert_eq!(placed(None), (vec![48_000], false), "no press: a punch keeps nothing before its latch");
+}
+
+/// N7 ruling 5 and the amendment's part 7.7: a press whose replay ring lost an eligible event says
+/// so once per pass, whatever its timing: alone with agreeing pieces (no "estimated"), beside the
+/// estimate with disagreeing ones, each reason once; a press with no loss says nothing of it. The
+/// flag survives the plan's serialization, and a plan written before it reads as no loss.
+#[test]
+fn a_press_that_lost_midi_says_so_once_whatever_its_timing() {
+    let mut e = crate::Engine::default();
+    e.execute("track.new", &serde_json::json!({"kind": "midi"})).unwrap();
+    let t = e.session().tracks[0].id;
+    let events: Vec<RecEvent> = [on(-500, 60), off(500, 60)].into_iter().map(|ev| RecEvent { track: t, ..ev }).collect();
+    let mut said = |press: PassPress| {
+        let plan = Recording { start: 48_000, count_in: Some(0), punch_in: true, press: Some(press), ..Recording::new(48_000) };
+        let said = prepare(&mut e, &plan, &events, &[], 4_800, None, Shifts::default()).said;
+        let count = |text: &str| said.iter().filter(|s| *s == text).count();
+        (count(crate::take_origin::PRESS_LOST), count(crate::take_origin::ESTIMATED))
+    };
+    let good = PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]);
+    let bad = PassPress { pieces: vec![LeadPiece { at: 47_000, len: 900 }], len: 1_000, press_lost: false };
+    assert_eq!(said(PassPress { press_lost: true, ..good.clone() }), (1, 0), "the loss alone, once; the timing is not estimated");
+    assert_eq!(said(PassPress { press_lost: true, ..bad.clone() }), (1, 1), "both reasons, once each");
+    assert_eq!(said(good.clone()), (0, 0), "no loss, nothing said");
+    assert_eq!(said(bad), (0, 1), "the estimate alone");
+    let lost = PassPress { press_lost: true, ..good };
+    let back: PassPress = serde_json::from_str(&serde_json::to_string(&lost).unwrap()).unwrap();
+    assert_eq!(back, lost, "the loss survives the plan's serialization");
+    let older: PassPress = serde_json::from_str(r#"{"pieces":[{"at":47000,"len":1000}],"len":1000}"#).unwrap();
+    assert!(!older.press_lost, "a plan written before the flag reads as no loss");
 }

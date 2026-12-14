@@ -40,3 +40,20 @@ fn with_a_press_the_journal_keeps_before_the_latch_only_what_was_pressed() {
     assert_eq!(offsets("with", true), vec![-500, 200], "the pressed event kept, the unpressed one before the latch not");
     assert_eq!(offsets("without", false), vec![-500, -300, 200], "without a press nothing changes");
 }
+
+/// The amendment's part 7.7: a press's loss is written in the journal's header and read back with
+/// the recovered pass's plan, so recovery says it as completion does.
+#[test]
+fn a_press_loss_in_the_journal_header_is_read_back_with_the_pass() {
+    let dir = transit_test_support::TestDir::new("press-journal-lost");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let path = dir.join("Song.midijournal");
+    let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
+    let press = PassPress { press_lost: true, ..PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]) };
+    let plan = Recording { count_in: Some(0), press: Some(press.clone()), ..Recording::new(48_000) };
+    let mut w = Writer::new(path.clone());
+    w.append(&Header::new(latch, &plan, None, vec![T]), &[record(9_500, true)], 1).unwrap();
+    w.flush().unwrap();
+    let pass = crate::midi_journal::read_pass(&path, Vec::new()).unwrap();
+    assert_eq!(pass.plan.press, Some(press), "the header's press, its loss included");
+}
