@@ -1270,3 +1270,25 @@ fn automation_between_two_written_stretches_survives_a_lane_not_named_in_it() {
         }
     }
 }
+
+/// ADR 0073 rule 3.10 as amended, item 5: a report carrying another run identity than the lane's
+/// last one breaks the run before it writes, whether or not the cut's End and Start arrived: the
+/// lane's next point starts a new run and clears nothing across the gap, so a point already in the
+/// lane there is kept.
+/// Negative control: `stamps::place` without the run check: the point at 3,000 is cleared (one
+/// run from 1,000 to 5,000).
+#[test]
+fn a_changed_run_breaks_the_lane_before_anything_later_is_written() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 0);
+    set_point(&mut t, a, 3_000, -20.0);
+    let s = move_to(&mut t, a, -1.0);
+    t.app.auto.stamps.deliver(WriteStamp { run: 1, ..WriteStamp::applied(s, a, StampLane::Volume, 1_000) });
+    t.held(1);
+    let s = move_to(&mut t, a, -2.0);
+    // The cut's End and Start were lost: only the run identity says the reads were cut.
+    t.app.auto.stamps.deliver(WriteStamp { run: 2, ..WriteStamp::applied(s, a, StampLane::Volume, 5_000) });
+    t.held(1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(1_000, -1.0), (3_000, -20.0), (5_000, -2.0)], "nothing cleared across the cut");
+    assert_eq!(t.app.pass_spans(a).len(), 2, "two runs");
+}

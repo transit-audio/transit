@@ -49,8 +49,11 @@
 //!   heard position the floor is ordinal 0, the first sample rendered since Play.
 //! - **Lead-in crossing.** A lane whose first reports lay below the floor begins its run at the
 //!   mix's Start report of its read at the floor's ordinal.
-//! - **Runs.** A lane's run breaks only where the mix says its reads jumped (End, Start) and at a
-//!   Touch release; nothing is inferred from positions. A lane released again before its first
+//! - **Runs.** A lane's run breaks only where the mix says its reads jumped (End, Start), where a
+//!   report carries another run identity than the lane's last one (ADR 0073 rule 3.10 as amended,
+//!   item 5: the mix changes it at every cut and after a report it could not deliver, so a lost End
+//!   or Start never lets a later point clear across the gap) and at a Touch release; nothing is
+//!   inferred from positions. A lane released again before its first
 //!   release's report closes each run at its own release report, in order.
 //! - **Stop.** A stopped pass waits for the reports of what the mix played before the Stop reached
 //!   it: until the mix's Stopped report under a step of this pass, or for at most
@@ -159,6 +162,8 @@ pub(crate) struct Stamps {
     /// (ADR 0066 T2).
     maps: HashMap<u64, Arc<TempoMap>>,
     inbox: Vec<WriteStamp>,
+    /// Per lane: the run identity of its last report (rule 3.10 as amended, item 5).
+    runs: HashMap<Key, u64>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
     /// ring's dropped count is `seam_dropped`.
     #[cfg(test)]
@@ -307,6 +312,7 @@ pub(super) fn end(app: &mut StudioApp) {
     st.gliding.clear();
     st.trusted.clear();
     st.maps.clear();
+    st.runs.clear();
     st.waiting = None;
     st.start = None;
     st.floor = 0;
@@ -510,6 +516,12 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
         return;
     }
     let Some((key, lane)) = app.auto.stamps.lanes.get(&(x.track, x.lane)).cloned() else { return };
+    // Another run than the lane's last report's: the mix cut the run (a jump, a report it could not
+    // deliver), whether or not the cut's End and Start arrived. Broken here, before this report
+    // writes: nothing written later clears across the cut (item 5).
+    if app.auto.stamps.runs.insert(key.clone(), x.run).is_some_and(|r| r != x.run) {
+        forget_run(app, &key);
+    }
     if x.kind == StampKind::Applied {
         applied(app, x, key, lane);
         return;
