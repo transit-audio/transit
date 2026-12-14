@@ -1,0 +1,154 @@
+//! `--stamp-trace` on `FakeBackend`: the rows, the header and the trailer of a capture, and the
+//! drop count of a full ring. No device is opened; the fake is pumped in virtual time.
+#![forbid(unsafe_code)]
+
+use audio_bench::session::Request;
+use audio_bench::trace::{self, Collected, Sink};
+use audio_bench::{Config, Kind, fake::Script};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use transit_audio_backend as ab;
+use transit_playback::device_clock::stamp_trace::{COLUMNS, Row};
+
+fn config(seconds: f64) -> Config {
+    Config {
+        kind: Kind::Fake,
+        system: None,
+        request: Request {
+            device: None,
+            in_device: None,
+            rate: 48_000,
+            period: Some(64),
+            loopback: false,
+            mode: ab::Mode::Shared,
+            in_mode: None,
+            out_ch: 1,
+            in_ch: 1,
+        },
+        seconds,
+        fake: Script { seconds: 0.0, jitter_us: 0, gap_at_s: None, burst: false, delay_frames: 0 },
+        out: None,
+        settings: None,
+    }
+}
+
+fn rows_of(text: &str) -> Vec<Row> {
+    text.lines().filter(|l| !l.starts_with('#')).map(|l| Row::parse(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect()
+}
+
+#[test]
+fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() {
+    let capture = trace::run(&config(1.0), trace::RING_ROWS).expect("the fake capture");
+    let text = capture.file_text();
+    let rows = rows_of(&text);
+    // 48000 Hz in blocks of 64 frames: 750 callbacks each way.
+    for direction in [ab::Direction::Input, ab::Direction::Output] {
+        let own: Vec<&Row> = rows.iter().filter(|r| r.direction == direction).collect();
+        assert_eq!(own.len(), 750, "{direction:?}");
+        for (i, row) in own.iter().enumerate() {
+            assert_eq!((row.open, row.index, row.first_frame, row.frames, row.nominal_rate), (0, i as u64, i as u64 * 64, 64, 48_000));
+            assert_eq!(row.stamp.quality, ab::Quality::Arrival);
+        }
+    }
+    assert_eq!(rows.len(), 1500);
+    for wanted in [
+        "# transit_version=",
+        "# backend=fake",
+        "# os_family=",
+        "# output_device=",
+        "# input_device=",
+        "# sample_rate_hz=48000",
+        "# capture_seconds=1",
+    ] {
+        assert!(text.lines().any(|l| l.starts_with(wanted)), "header lacks {wanted}:\n{}", &text[..text.len().min(1200)]);
+    }
+    assert!(text.lines().any(|l| l == format!("# {COLUMNS}")));
+    assert_eq!(text.lines().last(), Some("# trailer: rows_input=750 rows_output=750 dropped_input=0 dropped_output=0"));
+    assert_eq!(capture.collected.dropped, [0, 0]);
+    assert_eq!(capture.collected.max_phase_jump_ns, 0, "the fake stamps arrival as backend time: no phase moves");
+    let summary = capture.summary();
+    assert!(summary.contains("input 750 callbacks, output 750 callbacks, dropped 0"), "{summary}");
+}
+
+#[test]
+fn the_file_names_no_user_machine_or_path() {
+    let capture = trace::run(&config(0.2), trace::RING_ROWS).expect("the fake capture");
+    let text = capture.file_text().to_lowercase();
+    let mut checked = 0;
+    for name in ["USER", "USERNAME", "COMPUTERNAME", "HOSTNAME", "LOGNAME"] {
+        // A value shorter than four characters would match ordinary header words.
+        if let Some(value) = std::env::var(name).ok().filter(|v| v.len() >= 4) {
+            assert!(!text.contains(&value.to_lowercase()), "the file holds the value of ${name}");
+            checked += 1;
+        }
+    }
+    for home in [std::env::var("HOME"), std::env::var("USERPROFILE"), std::env::var("APPDATA")].into_iter().flatten().filter(|v| v.len() >= 4) {
+        assert!(!text.contains(&home.to_lowercase()), "the file holds a home path");
+        checked += 1;
+    }
+    eprintln!("identity values checked: {checked}");
+}
+
+/// A ring that is never drained counts what it could not take, and the trailer says so.
+#[test]
+fn a_full_ring_counts_its_drops_and_the_trailer_reports_them() {
+    let rate = Arc::new(AtomicU32::new(48_000));
+    let (mut input, input_sink) = trace::lane(ab::Direction::Input, 4, Arc::clone(&rate));
+    let (mut output, output_sink) = trace::lane(ab::Direction::Output, 8, rate);
+    let stamp = |i: u64| ab::Stamp {
+        host_callback_ns: 1_000_000 * i,
+        backend_callback_ns: 1_000_000 * i as i64,
+        backend_frame_ns: 0,
+        quality: ab::Quality::Arrival,
+        offset_uncertainty_ns: None,
+    };
+    for i in 0..10 {
+        input.record(stamp(i), 64);
+    }
+    for i in 0..3 {
+        output.record(stamp(i), 64);
+    }
+    let mut sinks: [Sink; 2] = [input_sink, output_sink];
+    let mut collected = Collected::default();
+    assert!(collected.drain(&mut sinks));
+    collected.finish(&sinks);
+    assert_eq!((collected.rows, collected.dropped), ([4, 3], [6, 0]));
+    assert_eq!(collected.trailer(), "# trailer: rows_input=4 rows_output=3 dropped_input=6 dropped_output=0");
+    // The index counts the callbacks the ring dropped; the kept ones are the first four.
+    let kept = rows_of(&collected.text);
+    assert_eq!(kept.iter().filter(|r| r.direction == ab::Direction::Input).map(|r| r.index).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    // A callback after the drain is kept again and carries the true index.
+    input.record(stamp(10), 64);
+    collected.drain(&mut sinks);
+    assert_eq!(rows_of(&collected.text).last().map(|r| (r.index, r.first_frame)), Some((10, 640)));
+}
+
+#[test]
+fn the_phase_jump_is_the_largest_change_between_adjacent_callbacks() {
+    let rate = Arc::new(AtomicU32::new(48_000));
+    let (mut lane, sink) = trace::lane(ab::Direction::Input, 16, Arc::clone(&rate));
+    let (_unused, other) = trace::lane(ab::Direction::Output, 4, rate);
+    let at = |host: u64, backend: i64| ab::Stamp {
+        host_callback_ns: host,
+        backend_callback_ns: backend,
+        backend_frame_ns: backend,
+        quality: ab::Quality::BackendEstimate,
+        offset_uncertainty_ns: None,
+    };
+    // phase = host - backend: 1000, 1000, 3500 (a 2.5 us step), 3400.
+    for stamp in [at(1_000, 0), at(2_000_000 + 1_000, 2_000_000), at(4_000_000 + 3_500, 4_000_000), at(6_000_000 + 3_400, 6_000_000)] {
+        lane.record(stamp, 64);
+    }
+    let mut collected = Collected::default();
+    collected.drain(&mut [sink, other]);
+    assert_eq!(collected.max_phase_jump_ns, 2_500);
+}
+
+#[test]
+fn the_linux_route_is_read_from_the_device_name_only() {
+    assert!(trace::linux_route("hw:CARD=USB,DEV=0").contains("hardware"));
+    assert!(trace::linux_route("plughw:CARD=USB,DEV=0").contains("plug converter"));
+    assert!(trace::linux_route("pipewire").contains("sound-server"));
+    assert!(trace::linux_route("default").contains("default plug"));
+    assert!(trace::linux_route("Focusrite USB ASIO").contains("unknown"));
+}

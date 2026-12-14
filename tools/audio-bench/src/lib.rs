@@ -17,6 +17,7 @@ pub mod placement;
 pub mod probe;
 pub mod report;
 pub mod session;
+pub mod trace;
 
 use transit_audio_backend as ab;
 

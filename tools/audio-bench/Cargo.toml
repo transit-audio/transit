@@ -14,6 +14,7 @@ publish = false
 native-jack = ["transit-playback/native-jack"]
 
 [dependencies]
+rtrb.workspace = true
 serde_json.workspace = true
 transit-audio-backend.workspace = true
 transit-playback.workspace = true
