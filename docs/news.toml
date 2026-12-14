@@ -438,3 +438,13 @@ bullets = [
   "Audio takes before the session start (#442, ADR 0052 slices 8 and 11): an audio take recorded from the count-in is placed where it was recorded, in the pre-count zone before bar 1, every lap of it, instead of cut at bar 1; an audio clip's start trim reaches back to the start of its file, into the zone; moves, pastes and copies of audio stop at the session start, as MIDI's do. Older builds warn when they open such a session.",
   "MIDI input without an instrument (#760): a MIDI or instrument track that is armed or input-monitored keeps its MIDI input open and records even when it has no instrument (loading, replaced, failed or none); ports still open when a track that selects them is armed or monitored and close at the last disarm.",
 ]
+
+[[entries]]
+id = "landing-94bf8655"
+kind = "landing"
+date = 2026-12-14T03:17:20Z
+url = "https://github.com/transit-audio/transit/compare/8633b1b29f7ca0eeae55fffb3cd94b36fe4c0bf2...94bf865513b2fdf764d221a98be33baea234e065"
+bullets = [
+  "Multiband Dynamics starts neutral (#816, first step): a freshly inserted Multiband Dynamics leaves the sound exactly as it was until Depth is raised or a preset is chosen; \"Neutral\" is the first factory preset and \"Over the top\" is still there; a hint under BANDS says no dynamics are applied, and it is hidden while the device is bypassed; moving between untouched and processing fades over 3 ms. Still to come: the corrected upward behavior (the first hit after silence can still be harsh while the device is boosting) and the meters.",
+  "About window: the sentence saying what the update check sends is always shown, with or without an update notice.",
+]
