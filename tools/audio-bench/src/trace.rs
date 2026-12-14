@@ -16,7 +16,9 @@ use transit_audio_backend as ab;
 use transit_playback::device_clock::stamp_trace::{Row, column_header, comment};
 
 /// The measurement time of `--stamp-trace` when `--seconds` is not given.
-pub const DEFAULT_SECONDS: f64 = 30.0;
+pub const DEFAULT_SECONDS: f64 = 60.0;
+/// The longest `--stamp-trace` run: the ring and the text stay small, and a forgotten run ends.
+pub const MAX_SECONDS: f64 = 600.0;
 /// Rows each direction's ring holds: seconds of slack for a stalled drain at small periods.
 pub const RING_ROWS: usize = 16_384;
 

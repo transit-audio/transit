@@ -29,7 +29,7 @@ usage: audio-bench [options]
                          of this settings file (close the app first: it rewrites its audio block when it saves); on asio
                          it is the click loop by sample position, as the app's Calibration Measure stores it
   --stamp-trace <file.csv>  record the stamp of every device callback of the input and the output (one CSV row each, in the
-                         format of the saved ASIO trace) for --seconds (default 30), print one summary line and exit; opens
+                         format of the saved ASIO trace) for --seconds (default 60, at most 600), print one summary line and exit; opens
                          the output beside the input and plays silence; writes no audio and nothing that names you or the machine
   --list-devices         list the devices of --system and exit (opens no stream)
   --buffer <frames>      the same as --period
@@ -245,6 +245,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     if !(seconds.is_finite() && seconds > 0.0) {
         return Err("--seconds must be positive".into());
     }
+    if trace.is_some() && seconds > trace::MAX_SECONDS {
+        return Err(format!("--stamp-trace records at most {} seconds", trace::MAX_SECONDS));
+    }
     if request.period == Some(0) || request.rate == 0 {
         return Err("--period and --rate must be positive".into());
     }
@@ -345,12 +348,14 @@ mod tests {
     }
 
     #[test]
-    fn stamp_trace_takes_a_file_defaults_to_thirty_seconds_and_its_own_options_only() {
+    fn stamp_trace_takes_a_file_defaults_to_sixty_seconds_and_its_own_options_only() {
         let Ok(Command::StampTrace { config, path }) = parse_str("--backend fake --stamp-trace t.csv") else { panic!("did not parse") };
-        assert_eq!((path, config.seconds, config.request.loopback), (PathBuf::from("t.csv"), 30.0, true));
+        assert_eq!((path, config.seconds, config.request.loopback), (PathBuf::from("t.csv"), 60.0, true));
         let Ok(Command::StampTrace { config, .. }) = parse_str("--backend fake --stamp-trace t.csv --seconds 5") else { panic!("did not parse") };
         assert_eq!(config.seconds, 5.0);
         assert!(parse_str("--backend fake --stamp-trace").is_err());
+        assert!(parse_str("--backend fake --stamp-trace t.csv --seconds 600").is_ok());
+        assert!(parse_str("--backend fake --stamp-trace t.csv --seconds 601").unwrap_err().contains("at most 600"));
         assert!(parse_str("--backend fake --stamp-trace t.csv --loopback").is_err());
         assert!(parse_str("--backend fake --stamp-trace t.csv --out x.md").is_err());
     }
