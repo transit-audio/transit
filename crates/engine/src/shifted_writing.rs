@@ -8,10 +8,12 @@
 //! lands, **no automation is written on a track whose take may be shifted**, whatever the lane: the
 //! recording keeps its correct placement and the ride is written in a separate pass.
 //!
-//! - Before Record or a punch-in, a track the pass would record that already writes automation (an
-//!   active write, a Write-mode track, a continuing latch, or a write that ended inside the capture
-//!   interval the take can retain, the press lead included) refuses the recording operation before
-//!   anything changes: [`record_refusal`].
+//! - Record and punch-in proceed (the maintainer's ruling 1 of 2026-12-14: refuse automation
+//!   writing, not recording). A track the pass records whose take may be shifted writes no
+//!   automation for the pass; one already writing at the press (an active write, a Write-mode
+//!   track, a continuing latch, or a write that ended inside the capture interval the take can
+//!   retain, the press lead included: [`conflicts_with_capture`]) has its run ended and is told
+//!   once, at the start: [`writing_unavailable`].
 //! - While a record operation is engaged (pending or running), an operation that would begin writing
 //!   on such a track is refused before its value, gesture, mode, undo history or document changes:
 //!   [`writing_refusal`]. The recording keeps running.
@@ -77,21 +79,27 @@ pub fn conflicts_with_capture(active: bool, last_written: Option<Samples>, press
     active || last_written.is_some_and(|end| end >= press.saturating_sub(press_lead.max(0)) && end <= press)
 }
 
-/// The refusal of a Record (a punch-in while playing included) on a track `track` already writing
-/// the lane named `lane`, when its take may be shifted; `None` when admitted.
-#[must_use]
-pub fn record_refusal(take: ShiftedTake, lane: &str, track: &str) -> Option<String> {
-    refuses_writing(take).then(|| {
-        format!("Can't start recording. {lane} automation is already being written on {track}. Stop writing automation on this track before recording a shifted take.")
-    })
-}
-
 /// The refusal of an operation that would begin writing the lane named `lane` on `track` while a
 /// record operation is engaged, when its take may be shifted; `None` when admitted.
 #[must_use]
 pub fn writing_refusal(take: ShiftedTake, lane: &str, track: &str) -> Option<String> {
     refuses_writing(take)
         .then(|| format!("{lane} automation can't be written on {track} while recording a shifted take. Your recording is still running."))
+}
+
+/// The notice when automation writing is refused on `tracks` (their names) during a recording
+/// whose takes may be shifted (the maintainer's rulings 1 and 3 of 2026-12-14): the recording goes
+/// on; what is unavailable, where, and how to resolve it, in the musician's words.
+#[must_use]
+pub fn writing_unavailable(tracks: &[String]) -> String {
+    let (names, these) = match tracks {
+        [one] => (one.clone(), "this track"),
+        [rest @ .., last] => (format!("{} and {last}", rest.join(", ")), "these tracks"),
+        [] => (String::new(), "these tracks"),
+    };
+    format!(
+        "Automation writing is unavailable on {names} during latency-compensated recording. The recording continues: write automation on {these} after recording stops."
+    )
 }
 
 #[cfg(test)]

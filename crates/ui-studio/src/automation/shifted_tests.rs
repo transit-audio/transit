@@ -9,8 +9,6 @@ use crate::fine::Target;
 use crate::host::lifecycle::TransportPhase;
 use transit_engine::shifted_writing::{ShiftOutlook, ShiftedTake};
 
-const SHIFTED: ShiftedTake = ShiftedTake { outlook: ShiftOutlook::Possible, press_lead: 0 };
-
 fn app() -> StudioApp {
     let engine = transit_engine::Engine::default();
     let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
@@ -83,12 +81,6 @@ fn record(app: &mut StudioApp) {
     }
 }
 
-fn record_text(lane: &str, track: &str) -> String {
-    format!(
-        "Can't start recording. {lane} automation is already being written on {track}. Stop writing automation on this track before recording a shifted take."
-    )
-}
-
 /// A compressor in slot 0 of `t` (a plug-in lane to hold).
 fn compressor(app: &mut StudioApp, t: TrackId) -> Lane {
     app.run("mix.insert", json!({"track": t.0, "slot": 0, "plugin": "compressor"})).unwrap();
@@ -100,120 +92,101 @@ fn param_points(app: &StudioApp, t: TrackId) -> usize {
     app.engine.session().track(t).unwrap().lane(&AutoParam::Plugin { slot: 0, param: "threshold".into() }).map_or(0, |l| l.points.len())
 }
 
-/// The compressor's threshold of `t` moved from a hosted editor for `n` steps (held while it
-/// moves), then let go.
-fn ride(app: &mut StudioApp, t: TrackId, n: usize) {
-    for i in 0..n {
-        app.touch_param(t, 0, "threshold", true);
-        let v = -10.0 - i as f32;
-        app.execute_ui_merged("mix.insert_param", &json!({"track": t.0, "slot": 0, "param": "threshold", "value": v}), "ride").unwrap();
+/// The fader of `t` moved for a few write steps (a Write-mode lane holding still writes no point).
+fn ride_fader(app: &mut StudioApp, t: TrackId) {
+    for i in 0..12 {
+        app.set_value_merged(Target::Fader(t), -12.0 - i as f32, None).unwrap();
         step(app);
     }
-    app.auto.touches.clear();
 }
 
-/// Punching in while a Write-mode ride runs on a track whose take may be shifted is refused before
-/// anything changes: nothing is armed, the transport plays on, the ride keeps writing, the mode is
-/// kept, and the status line says why. The same with a known zero shift is admitted.
-#[test]
-fn a_punch_in_beside_a_running_write_on_a_shifted_track_is_refused_and_the_ride_goes_on() {
-    for shifted in [true, false] {
-        let mut app = app();
-        let t = track(&mut app, true);
-        if shifted {
-            app.set_shifted_take(t, SHIFTED);
-        }
-        app.set_automation_mode(t, AutomationMode::Write).unwrap();
-        play(&mut app);
-        until(&mut app, 200, |a| volume_points(a, t) >= 1);
-        let undo = app.engine.undo_history().len();
-        record(&mut app);
-        if !shifted {
-            assert!(engaged(&app), "a known zero shift records: {}", app.status);
-            continue;
-        }
-        assert_eq!(app.status.to_string(), record_text("Volume", &name(&app, t)));
-        assert!(!engaged(&app) && !app.record_engaged(), "nothing is armed: {:?}", app.lifecycle.phase);
-        assert!(app.is_playing(), "playback goes on");
-        assert_eq!(app.engine.session().track(t).unwrap().mixer.automation_mode, AutomationMode::Write, "the mode is kept");
-        assert_eq!(app.engine.undo_history().len(), undo, "no undo step");
-        let before = volume_points(&app, t);
-        for i in 0..4 {
-            app.set_value_merged(Target::Fader(t), -12.0 - i as f32, None).unwrap();
-            step(&mut app);
-        }
-        assert!(volume_points(&app, t) > before, "the ride goes on");
-        assert!(app.pass_on(t));
-    }
+/// Every lane of `t`, as the document holds it (points included).
+fn lanes(app: &StudioApp, t: TrackId) -> String {
+    format!("{:?}", app.engine.session().track(t).unwrap().automation)
 }
 
-/// From stopped: a Write-mode track would begin writing as Record starts the transport, so Record is
-/// refused; an idle Touch or Latch mode is no conflict and records; a writing track that is not
-/// recorded is no conflict either.
+/// The maintainer's ruling 1 (2026-12-14): Record and punch-in PROCEED on a recorded track whose
+/// take may be shifted, whatever it writes; automation writing on it is refused for the take. For
+/// every case the old branch refused at Record (Write mode from stopped, a running Write ride, a
+/// held plug-in control, a continuing latch, a ride released inside the press lead): the recording
+/// runs; the document's lanes stay exactly as they were at the press (what was written before
+/// stays, nothing after is written, though the ride goes on moving the control); no undo step is
+/// added; the mode is kept; the notice is said once, at the start (none when nothing conflicts).
 #[test]
-fn record_from_stopped_is_refused_only_for_a_recorded_track_that_would_write() {
+fn record_proceeds_and_automation_writing_is_refused_for_the_take() {
     use AutomationMode as M;
-    // (mode of the recorded track, mode of an unrecorded track, refused)
-    let rows =
-        [(M::Write, M::Off, true), (M::Touch, M::Off, false), (M::Latch, M::Off, false), (M::TouchLatch, M::Off, false), (M::Read, M::Write, false)];
-    for (mode, other_mode, refused) in rows {
-        let mut app = app();
-        let t = track(&mut app, true);
-        let other = track(&mut app, false);
-        app.set_shifted_take(t, SHIFTED);
-        app.set_shifted_take(other, SHIFTED);
-        app.set_automation_mode(t, mode).unwrap();
-        app.set_automation_mode(other, other_mode).unwrap();
-        record(&mut app);
-        assert_eq!(!engaged(&app), refused, "{mode:?} beside {other_mode:?}: {} {:?}", app.status, app.lifecycle.phase);
-        if refused {
-            assert_eq!(app.status.to_string(), record_text("Volume", &name(&app, t)));
-        }
-        assert_eq!(app.engine.session().track(t).unwrap().mixer.automation_mode, mode, "the mode is kept");
-    }
-}
-
-/// A Latch that has latched keeps writing after its release: Record is refused while it continues,
-/// naming the lane.
-#[test]
-fn a_continuing_latch_refuses_record() {
-    let mut app = app();
-    let t = track(&mut app, true);
-    app.set_shifted_take(t, SHIFTED);
-    let lane = compressor(&mut app, t);
-    app.set_automation_mode(t, AutomationMode::Latch).unwrap();
-    play(&mut app);
-    ride(&mut app, t, 6);
-    assert!(param_points(&app, t) >= 1, "the latch wrote");
-    record(&mut app);
-    let label = app.names(t, &lane).0;
-    assert_eq!(app.status.to_string(), record_text(&label, &name(&app, t)));
-    assert!(!engaged(&app));
-    assert!(app.is_playing());
-}
-
-/// The capture interval: a Touch ride released before the press still conflicts when the take can
-/// retain input from before the press back to it (its press lead), and not when it cannot.
-#[test]
-fn a_ride_released_inside_the_press_lead_refuses_record() {
-    for (lead, refused) in [(10 * 48_000, true), (0, false)] {
+    // (case, mode, play first, ride before the press, keep holding at the press, press lead, said)
+    let rows = [
+        ("Write mode from stopped", M::Write, false, 0, true, 0, true),
+        ("a running Write ride (punch-in)", M::Write, true, 6, true, 0, true),
+        ("a held plug-in control in Touch (punch-in)", M::Touch, true, 6, true, 0, true),
+        ("a continuing latch (punch-in)", M::Latch, true, 6, false, 0, true),
+        ("a ride released inside the press lead", M::Touch, true, 6, false, 10 * 48_000, true),
+        ("a ride released outside a zero press lead", M::Touch, true, 6, false, 0, false),
+    ];
+    for (case, mode, playing, rides, held, lead, said) in rows {
         let mut app = app();
         let t = track(&mut app, true);
         app.set_shifted_take(t, ShiftedTake { outlook: ShiftOutlook::Possible, press_lead: lead });
-        let lane = compressor(&mut app, t);
-        app.set_automation_mode(t, AutomationMode::Touch).unwrap();
-        play(&mut app);
-        ride(&mut app, t, 6);
+        compressor(&mut app, t);
+        app.set_automation_mode(t, mode).unwrap();
+        if playing {
+            play(&mut app);
+            for i in 0..rides {
+                app.touch_param(t, 0, "threshold", true);
+                let v = -10.0 - i as f32;
+                app.execute_ui_merged("mix.insert_param", &json!({"track": t.0, "slot": 0, "param": "threshold", "value": v}), "ride").unwrap();
+                step(&mut app);
+            }
+            if !held {
+                app.auto.touches.clear();
+                for _ in 0..6 {
+                    step(&mut app);
+                }
+            }
+            assert!(param_points(&app, t) >= 1 || mode == M::Write, "{case}: the ride wrote");
+        }
+        app.status.clear();
+        let notices = app.auto.shift_notices.len();
+        app.run("transport.record", json!({})).unwrap();
+        let at_press = lanes(&app, t);
+        let undo = app.engine.undo_history().len();
+        let want = transit_engine::shifted_writing::writing_unavailable(&[name(&app, t)]);
+        let at_start = app.auto.shift_notices[notices..].to_vec();
+        if said {
+            assert_eq!(at_start, [want.clone()], "{case}: said at the start");
+            assert_eq!(app.status.to_string(), want, "{case}: on the status line");
+        } else {
+            assert!(at_start.is_empty(), "{case}: nothing to say at the start: {at_start:?}");
+        }
+        until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
         for _ in 0..6 {
             step(&mut app);
         }
-        assert!(param_points(&app, t) >= 1, "the touch wrote");
-        assert!(app.writing_lanes(t).is_empty(), "released: no write now");
-        record(&mut app);
-        assert_eq!(!engaged(&app), refused, "press lead {lead}: {}", app.status);
-        if refused {
-            let label = app.names(t, &lane).0;
-            assert_eq!(app.status.to_string(), record_text(&label, &name(&app, t)));
+        // No automation step: the undo history is as it was at the press (the ride below stores
+        // its moved parameter values, which are undo steps of their own and no automation).
+        assert_eq!(app.engine.undo_history().len(), undo, "{case}: no undo step");
+        assert_eq!(lanes(&app, t), at_press, "{case}: the lanes are as they were at the press");
+        // The ride goes on during the take: the control moves, nothing is written.
+        for i in 0..8 {
+            app.touch_param(t, 0, "threshold", true);
+            let v = -30.0 - i as f32;
+            app.execute_ui_merged("mix.insert_param", &json!({"track": t.0, "slot": 0, "param": "threshold", "value": v}), "ride").unwrap();
+            step(&mut app);
+        }
+        assert!(matches!(app.lifecycle.phase, TransportPhase::Recording { .. }), "{case}: the recording runs: {}", app.status);
+        assert_eq!(lanes(&app, t), at_press, "{case}: the lanes are as they were at the press");
+        assert_eq!(app.engine.session().track(t).unwrap().mixer.automation_mode, mode, "{case}: the mode is kept");
+        // Said once in the take: at the start, or when the refusal first takes effect.
+        assert_eq!(app.auto.shift_notices[notices..], [want], "{case}: said once");
+        if case == "Write mode from stopped" {
+            // After the take the mode is still Write, and Write writes again.
+            app.run("transport.stop", json!({})).unwrap();
+            until(&mut app, 400, |a| !a.record_engaged() && !a.is_playing());
+            let before = volume_points(&app, t);
+            play(&mut app);
+            ride_fader(&mut app, t);
+            assert!(volume_points(&app, t) > before, "{case}: Write writes again after the take");
         }
     }
 }
@@ -225,6 +198,13 @@ fn before_activation_the_seam_shifts_nothing() {
     let t = track(&mut app, true);
     assert_eq!(app.shifted_take(t), ShiftedTake { outlook: ShiftOutlook::KnownZero, press_lead: 0 });
     app.set_automation_mode(t, AutomationMode::Write).unwrap();
+    let notices = app.auto.shift_notices.len();
     record(&mut app);
     assert!(engaged(&app), "{}", app.status);
+    // Nothing changes for a musician: Write writes during the take, and nothing is said.
+    until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+    let before = volume_points(&app, t);
+    ride_fader(&mut app, t);
+    assert!(volume_points(&app, t) > before, "Write writes the fader during the take");
+    assert_eq!(app.auto.shift_notices.len(), notices, "nothing is said");
 }

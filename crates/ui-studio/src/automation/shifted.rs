@@ -89,39 +89,88 @@ impl StudioApp {
         v
     }
 
-    /// Record (a punch-in while playing included) is refused, before anything changes, when a
-    /// track the pass records, whose take may be shifted, writes automation now or wrote it inside
-    /// the capture interval its take can retain before the press (its press lead). The text, on the
-    /// status line too; `None` when admitted. The existing write and playback go on.
-    pub(crate) fn shifted_record_refusal(&mut self) -> Option<String> {
+    /// A recording pass was prepared (Record, a punch-in, or the pass a take-safe locate resumes):
+    /// its tracks are taken (what it records, not the live R buttons), and from now until it ends
+    /// automation writing on those whose take may be shifted is refused. The recording itself
+    /// proceeds whatever they write (the maintainer's ruling 1 of 2026-12-14: refuse automation
+    /// writing, not recording). A fresh pass says once, at its start, which of them were writing
+    /// at the press (an open run, Write mode, a held control, a continuing latch) or wrote inside
+    /// the capture interval their take can retain before it (the press lead); their open runs end
+    /// at the write pass's next step ([`Self::end_shifted_run`]). A resumed pass keeps what its
+    /// take was told.
+    pub(crate) fn begin_shifted_pass(&mut self, resumed: bool) {
+        self.auto.shift_pass = self.recording_tracks();
+        if resumed {
+            return;
+        }
+        self.auto.shift_said.clear();
         let press = self.engine.transport.position;
-        for t in self.recording_tracks() {
+        let mut told = Vec::new();
+        for t in self.auto.shift_pass.clone() {
             let take = self.shifted_take(t);
             if !rule::refuses_writing(take) {
                 continue;
             }
-            let active = self.writing_lanes(t);
+            let active = !self.writing_lanes(t).is_empty();
             // The latest write that ended at or before the press: a span ending later in the
             // timeline was written in an earlier lap or before a backward locate.
-            let ended = self
-                .auto
-                .spans
-                .iter()
-                .filter(|((id, _), _)| *id == t)
-                .flat_map(|((_, l), segs)| segs.iter().map(move |(_, end)| (l.clone(), *end)))
-                .filter(|(_, end)| *end <= press)
-                .max_by_key(|(_, end)| *end);
-            if !rule::conflicts_with_capture(!active.is_empty(), ended.as_ref().map(|(_, end)| *end), press, take.press_lead) {
-                continue;
+            let ended = self.auto.spans.iter().filter(|((id, _), _)| *id == t).flat_map(|(_, segs)| segs.iter().map(|(_, end)| *end)).filter(|end| *end <= press).max();
+            if rule::conflicts_with_capture(active, ended, press, take.press_lead) {
+                told.push(t);
             }
-            let lane = active.first().cloned().or_else(|| ended.and_then(|(l, _)| Lane::parse(&l))).unwrap_or(Lane::Volume);
-            let (lane, track) = self.names(t, &lane);
-            let text = rule::record_refusal(take, &lane, &track)?;
-            log::warn!("recording: {text}");
-            self.status.set(&text);
-            return Some(text);
         }
-        None
+        if !told.is_empty() {
+            self.shift_notice(&told);
+        }
+    }
+
+    /// Says that automation writing is unavailable on `tracks` during this recording, and how to
+    /// resolve it, on the status line (the same text shown again is not restarted); the first time
+    /// for a track in this pass it is also logged.
+    pub(crate) fn shift_notice(&mut self, tracks: &[TrackId]) -> String {
+        let s = self.engine.session_arc();
+        let names: Vec<String> = tracks.iter().filter_map(|t| s.track(*t)).map(|t| t.name.clone()).collect();
+        drop(s);
+        let text = rule::writing_unavailable(&names);
+        let fresh: Vec<TrackId> = tracks.iter().copied().filter(|t| !self.auto.shift_said.contains(t)).collect();
+        if !fresh.is_empty() {
+            self.auto.shift_said.extend(fresh);
+            log::info!("recording: {text}");
+            #[cfg(test)]
+            self.auto.shift_notices.push(text.clone());
+        }
+        self.status.set(&text);
+        text
+    }
+
+    /// The write pass's backstop: automation writing on `t` is refused for the rest of the engaged
+    /// pass (a track it records whose take may be shifted).
+    pub(crate) fn shift_refuses(&self, t: TrackId) -> bool {
+        self.record_engaged() && self.refused_take(t)
+    }
+
+    /// Writing `lane` on `t` is refused (see [`Self::shift_refuses`]): a run of it that was open
+    /// ends cleanly where it last wrote, as a Touch release or Stop ends one (no closing point and
+    /// no point after; everything written before stays): the pass forgets where it wrote, a latch
+    /// of it is let go, and a control held on it (a mixer or header drag, a plug-in touch) is
+    /// released. The track's mode is kept, so writing is possible again after the take. Said
+    /// once per pass when it was not said at the start.
+    pub(crate) fn end_shifted_run(&mut self, t: TrackId, lane: &Lane) {
+        let key = (t, lane.id());
+        self.auto.last.remove(&key);
+        self.auto.last_v.remove(&key);
+        self.auto.skipped.remove(&key);
+        self.auto.latched.retain(|k| *k != key);
+        self.auto.touches.retain(|x| !(x.track == t && x.lane == *lane));
+        if self.mixer.gesture.is_some_and(|g| Lane::of_target(g.target) == (t, lane.clone())) {
+            self.mixer.gesture = None;
+        }
+        if *lane == Lane::Volume && matches!(&self.arrange.gesture, Some(crate::arrange::Gesture::Volume { track, .. }) if *track == t) {
+            self.arrange.gesture = None;
+        }
+        if !self.auto.shift_said.contains(&t) {
+            self.shift_notice(&[t]);
+        }
     }
 
     /// An operation that would begin writing `lane` on `t` is refused, before it changes a value, a

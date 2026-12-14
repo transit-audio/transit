@@ -375,6 +375,12 @@ pub struct AutoState {
     /// The tracks the recording pass records, taken when it was prepared (what `arm_recorder`
     /// armed): the refusal beside a take that may be shifted follows these, not the live R buttons.
     pub(crate) shift_pass: Vec<TrackId>,
+    /// The tracks of that pass already told that automation writing is unavailable on them (the
+    /// notice is said once per track and pass, [`StudioApp::shift_notice`]).
+    shift_said: Vec<TrackId>,
+    /// Tests: every notice said for the first time, in order.
+    #[cfg(test)]
+    pub(crate) shift_notices: Vec<String>,
     /// Tests: the double of the shifted-take seam, per track ([`StudioApp::shifted_take`]).
     #[cfg(test)]
     shift_double: HashMap<TrackId, transit_engine::shifted_writing::ShiftedTake>,

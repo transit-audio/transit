@@ -109,7 +109,13 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     let mut wrote = false;
     for (id, lane) in writes {
         let Some(t) = s.track(id) else { continue };
-        if !lane.valid(t) || app.refuse_shifted_write(id, &lane, None) {
+        if !lane.valid(t) {
+            continue;
+        }
+        // Beside a take that may be shifted nothing is written on the track for the rest of the
+        // pass (ADR 0073 Part 4 as amended for v0.8.0; ruling 1 of 2026-12-14).
+        if app.shift_refuses(id) {
+            app.end_shifted_run(id, &lane);
             continue;
         }
         let key = (id, lane.id());
