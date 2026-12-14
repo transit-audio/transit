@@ -115,6 +115,9 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.playlist_select", "Select Playlist", [], None, "{track?, index | name}", has_selection, select_playlist),
         cmd!("track.playlist_delete_unused", "Delete Unused Playlists", [], None, "{track?}", has_selection, |e, p| {
             let tracks = tracks_required(e, "track.playlist_delete_unused", p)?;
+            if let Some(name) = holding_edit_locked(e.session(), &tracks, |(i, t)| i != t.active_playlist) {
+                return Err(EngineError::Refused(format!("{name} has an edit-locked clip: unlock it to delete the playlist")));
+            }
             let s = e.session_mut();
             let mut n = 0;
             for t in tracks {
@@ -602,6 +605,10 @@ fn change_width(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.delete", p)?;
+    // A track's edit-locked clips are not deleted with it (#819, ruling 3a): unlock them first.
+    if let Some(name) = holding_edit_locked(e.session(), &tracks, |_| true) {
+        return Err(EngineError::Refused(format!("{name} has an edit-locked clip: unlock it to delete the track")));
+    }
     let s = e.session_mut();
     // Promote children of deleted folders and repair only routes that used the deleted
     // folder's own bus. Custom outputs remain untouched.
@@ -634,6 +641,13 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         g.members.retain(|t| !tracks.contains(t));
     }
     Ok(json!({"deleted": tracks.len()}))
+}
+
+/// The name of the first of `tracks` with an edit-locked clip on a playlist `which` picks, given
+/// (playlist index, track).
+fn holding_edit_locked(s: &Session, tracks: &[TrackId], which: impl Fn((usize, &Track)) -> bool) -> Option<String> {
+    let held = |t: &Track| t.playlists.iter().enumerate().any(|(i, p)| which((i, t)) && p.clips.iter().any(|c| c.edit_locked));
+    tracks.iter().filter_map(|t| s.track(*t)).find(|t| held(t)).map(|t| t.name.clone())
 }
 
 fn rename(e: &mut Engine, p: &Value) -> Result<Value> {

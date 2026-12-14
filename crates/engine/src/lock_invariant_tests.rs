@@ -133,7 +133,6 @@ fn flatten_or_delete_take_that_would_remove_an_edit_locked_clip_is_refused() {
 
 /// Ruling 3a: a track or playlist that holds an edit-locked clip is not deleted with it.
 #[test]
-#[ignore = "#819 3a: fails until the fix"]
 fn deleting_a_track_or_playlist_that_holds_an_edit_locked_clip_is_refused() {
     let (mut e, t) = three_playlists();
     refuses(&mut e, "track.delete", json!({"tracks": [t.0]}), "Gtr has an edit-locked clip: unlock it to delete the track");
