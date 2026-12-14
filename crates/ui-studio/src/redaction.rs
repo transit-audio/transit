@@ -13,6 +13,8 @@ pub struct Redaction {
     pub aliases: Vec<String>,
     /// Owner names taken from the computer's names ("Alice" from "Alice's MacBook Pro"): replaced like the user name.
     pub owners: Vec<String>,
+    /// macOS only: the system preferences held no computer name (a failed or binary read), whatever the environment gave.
+    pub system_names_missing: bool,
 }
 
 impl Redaction {
@@ -28,8 +30,12 @@ impl Redaction {
         });
         // macOS gives an app no HOSTNAME and has no /etc/hostname: the names live in a system preferences file anyone can
         // read (a plain file read, no process).
-        let names: Vec<String> = host.into_iter().chain(macos_computer_names()).collect();
-        Redaction::from_names(var(&["USERPROFILE", "HOME"]), var(&["USERNAME", "USER", "LOGNAME"]), names)
+        let system = macos_computer_names();
+        let missing = cfg!(target_os = "macos") && system.is_empty();
+        let names: Vec<String> = host.into_iter().chain(system).collect();
+        let mut r = Redaction::from_names(var(&["USERPROFILE", "HOME"]), var(&["USERNAME", "USER", "LOGNAME"]), names);
+        r.system_names_missing = missing;
+        r
     }
 
     /// The redaction for these account and computer names: the first computer name is the host, the others its aliases,
@@ -43,67 +49,151 @@ impl Redaction {
         }
         let mut names = names.into_iter();
         let host = names.next();
-        Redaction { home, user, host, aliases: names.collect(), owners }
+        Redaction { home, user, host, aliases: names.collect(), owners, system_names_missing: false }
     }
 
-    /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
-    /// `<user>`, case-insensitively. A user name shorter than three characters is left alone: it
-    /// would damage ordinary words.
+    /// `text` with every hidden name replaced: the home folder (either slash direction) by `~`, the user name, the owners
+    /// and the profile folder's name by `<user>`, the computer's names by `<computer>`, all case-insensitively for ASCII.
+    ///
+    /// One pass over the ORIGINAL text, so no name is ever matched against text a placeholder has replaced and no order of
+    /// names can leave a fragment: every name's matches are found first, matches that overlap are merged into one span,
+    /// and each span is replaced once. A span takes the placeholder of the longest name inside it; on a tie the computer's
+    /// name wins, then the home folder, then the user (a fixed rule, so the result does not depend on the order the names
+    /// were given in). Text outside every span is copied unchanged.
     pub fn apply(&self, text: &str) -> String {
-        let mut out = text.to_owned();
-        if let Some(home) = self.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() >= 2) {
-            out = replace_ci(&out, home, "~", Word::Any);
-            out = replace_ci(&out, &home.replace('\\', "/"), "~", Word::Any);
-            out = replace_ci(&out, &home.replace('/', "\\"), "~", Word::Any);
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for span in self.spans(text) {
+            out.push_str(&text[at..span.start]);
+            out.push_str(span.label.placeholder());
+            at = span.end;
         }
-        // The computer's names come first, whole words only, so "mac" does not rewrite "Macro Oscillator". They go before
-        // the user and owner names: an owner's name sits inside a computer name ("Alice's Batcave"), and replacing it first
-        // would leave the rest of the computer's name in the file.
-        for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= 3) {
-            // Windows keeps only the first 15 characters of a longer name (the NetBIOS name): the rest of the full name,
-            // which a port can carry, goes with it.
+        out.push_str(&text[at..]);
+        out
+    }
+
+    /// The merged spans of `text` to replace, in order, each with the placeholder it takes.
+    pub(crate) fn spans(&self, text: &str) -> Vec<Span> {
+        // (start, end, name length, label): the longest name decides a merged span's label.
+        let mut found: Vec<(usize, usize, usize, Label)> = Vec::new();
+        for needle in self.needles() {
+            for (start, end) in matches(text, &needle.text, needle.rule) {
+                found.push((start, end, needle.text.len(), needle.label));
+            }
+        }
+        found.sort_by_key(|&(start, end, ..)| (start, end));
+        let mut spans: Vec<Span> = Vec::new();
+        let mut best = (0, Label::User);
+        for (start, end, len, label) in found {
+            let key = (len, label);
+            match spans.last_mut() {
+                Some(last) if start < last.end => {
+                    last.end = last.end.max(end);
+                    if key > best {
+                        best = key;
+                        last.label = label;
+                    }
+                }
+                _ => {
+                    best = key;
+                    spans.push(Span { start, end, label });
+                }
+            }
+        }
+        spans
+    }
+
+    /// Every name this redaction hides, with how it matches and what replaces it.
+    fn needles(&self) -> Vec<Needle> {
+        let mut out = Vec::new();
+        let home = self.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() >= 2);
+        if let Some(home) = home {
+            for variant in [home.to_owned(), home.replace('\\', "/"), home.replace('/', "\\")] {
+                out.push(Needle { text: variant, label: Label::Home, rule: Word::Any });
+            }
+        }
+        // The computer's names match whole words only, so "mac" does not rewrite "Macro Oscillator". Windows keeps only
+        // the first 15 characters of a longer name (the NetBIOS name): a 15-character name also takes the rest of the full
+        // name, which a port can carry.
+        for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= MIN_NAME) {
             let rule = if host.chars().count() == NETBIOS_NAME_LEN { Word::Prefix } else { Word::Whole };
-            out = replace_ci(&out, host, "<computer>", rule);
+            out.push(Needle { text: host.to_owned(), label: Label::Computer, rule });
         }
-        // A user name (and an owner's name read from a computer name, and the profile folder's name, which differs from
-        // the sign-in name on a renamed or Microsoft account) matches anywhere in a word: missing an identity is worse
-        // than damaging a gear name ("art" inside "Arturia" is the price). It also catches a person's name left inside a
-        // computer name the whole-word rule skipped. The longest goes first, so "alicesm" is not cut to "<user>sm" by
-        // "alice".
-        let folder = self.home.as_deref().and_then(|h| h.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next());
-        let mut users: Vec<&str> =
-            self.user.iter().chain(&self.owners).map(String::as_str).chain(folder).map(str::trim).filter(|u| u.len() >= 3).collect();
-        users.sort_by_key(|u| std::cmp::Reverse(u.len()));
-        for user in users {
-            out = replace_ci(&out, user, "<user>", Word::Any);
+        // A user name, an owner's name read from a computer name and the profile folder's name (which differs from the
+        // sign-in name on a renamed or Microsoft account) match anywhere in a word: missing an identity is worse than
+        // damaging a gear name ("art" inside "Arturia" is the price). A folder name without a letter ("123" in a sandboxed
+        // home) is skipped: it would rewrite every number.
+        let folder = home.and_then(|h| h.rsplit(['/', '\\']).next()).filter(|f| f.chars().any(char::is_alphabetic));
+        for user in self.user.iter().chain(&self.owners).map(String::as_str).chain(folder).map(str::trim).filter(|u| u.len() >= MIN_NAME) {
+            out.push(Needle { text: user.to_owned(), label: Label::User, rule: Word::Any });
         }
         out
     }
-}
 
-impl Redaction {
-    /// The header's "Hidden names" line: the kinds of names this redaction hides, never the names.
+    /// The header's "Hidden names" line: the kinds of names this redaction hides (the same ones `apply` hides, under the
+    /// same length limits), never the names; the kinds too short to hide; and a sentence when the computer's name was not
+    /// found.
     pub fn hidden_names_line(&self) -> String {
-        let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
-        let mut kinds: Vec<&str> = Vec::new();
-        if set(&self.user) {
-            kinds.push("user name");
+        let long = |v: &str| v.trim().len() >= MIN_NAME;
+        let (mut hidden, mut short): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+        let mut kind = |present: bool, hides: bool, name: &'static str| {
+            if present {
+                if hides { hidden.push(name) } else { short.push(name) }
+            }
+        };
+        let user = self.user.as_deref().unwrap_or("");
+        kind(!user.trim().is_empty(), long(user), "user name");
+        let home = self.home.as_deref().map_or("", |h| h.trim_end_matches(['/', '\\']));
+        kind(!home.trim().is_empty(), home.len() >= 2, "home folder");
+        let names: Vec<&str> = self.host.iter().chain(&self.aliases).map(String::as_str).filter(|n| !n.trim().is_empty()).collect();
+        kind(!names.is_empty(), names.iter().any(|n| long(n)), "computer name");
+        kind(!self.owners.is_empty(), self.owners.iter().any(|o| long(o)), "owner's name");
+        let mut line = format!("Hidden names: {}.", if hidden.is_empty() { "none".to_owned() } else { hidden.join(", ") });
+        if !short.is_empty() {
+            line += &format!(" Too short to hide: {}.", short.join(", "));
         }
-        if set(&self.home) {
-            kinds.push("home folder");
+        if names.is_empty() || self.system_names_missing {
+            line += " The computer's name was not found: look through the port names for it before you share this log.";
         }
-        if set(&self.host) {
-            kinds.push("computer name");
-        }
-        if !self.owners.is_empty() {
-            kinds.push("owner's name");
-        }
-        let kinds = if kinds.is_empty() { "none".to_owned() } else { kinds.join(", ") };
-        let missing =
-            if set(&self.host) { "" } else { " The computer's name was not found: look through the port names for it before you share this log." };
-        format!("Hidden names: {kinds}.{missing}")
+        line
     }
 }
+
+/// What replaces a hidden name. The order is the tie-break between names of the same length: computer, then home, then user.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Label {
+    User,
+    Home,
+    Computer,
+}
+
+impl Label {
+    pub(crate) fn placeholder(self) -> &'static str {
+        match self {
+            Label::User => "<user>",
+            Label::Home => "~",
+            Label::Computer => "<computer>",
+        }
+    }
+}
+
+/// One stretch of the original text to replace.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub label: Label,
+}
+
+/// A name with how it matches and what replaces it.
+struct Needle {
+    text: String,
+    label: Label,
+    rule: Word,
+}
+
+/// A name shorter than this is left alone: it would damage ordinary words.
+const MIN_NAME: usize = 3;
 
 /// The owner in a computer name of the form "<Owner>'s <device>" (a straight or curly apostrophe).
 pub fn owner_from_computer_name(name: &str) -> Option<String> {
@@ -199,7 +289,7 @@ fn decode_xml_entities(text: &str) -> String {
     out
 }
 
-/// How `replace_ci` bounds a match.
+/// How a name's match is bounded.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Word {
     /// Anywhere, inside words too.
@@ -213,22 +303,23 @@ enum Word {
 /// The longest name a Windows `COMPUTERNAME` holds (the NetBIOS limit).
 const NETBIOS_NAME_LEN: usize = 15;
 
-/// ASCII case-insensitive replace of every `needle` (exact for a non-ASCII needle), bounded as `word` says.
-fn replace_ci(text: &str, needle: &str, with: &str, word: Word) -> String {
+/// Every place `needle` occurs in `text` as `(start, end)` byte offsets, overlapping occurrences included: ASCII needles
+/// match case-insensitively, others exactly, bounded as `word` says.
+fn matches(text: &str, needle: &str, word: Word) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
     if needle.is_empty() {
-        return text.to_owned();
+        return found;
     }
     let (haystack, needle) =
         if needle.is_ascii() { (text.to_ascii_lowercase(), needle.to_ascii_lowercase()) } else { (text.to_owned(), needle.to_owned()) };
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (i, _) in haystack.match_indices(needle.as_str()) {
-        if i < at {
-            continue;
-        }
-        let mut end = i + needle.len();
-        let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-        if word != Word::Any && letter(text[..i].chars().next_back()) {
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let mut from = 0;
+    while let Some(found_at) = haystack[from..].find(needle.as_str()) {
+        let start = from + found_at;
+        let mut end = start + needle.len();
+        // The next search starts one character on, so an occurrence overlapping this one is found too.
+        from = start + haystack[start..].chars().next().map_or(1, char::len_utf8);
+        if word != Word::Any && letter(text[..start].chars().next_back()) {
             continue;
         }
         match word {
@@ -236,10 +327,7 @@ fn replace_ci(text: &str, needle: &str, with: &str, word: Word) -> String {
             Word::Prefix => end += text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>(),
             _ => {}
         }
-        out.push_str(&text[at..i]);
-        out.push_str(with);
-        at = end;
+        found.push((start, end));
     }
-    out.push_str(&text[at..]);
-    out
+    found
 }
