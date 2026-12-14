@@ -210,7 +210,12 @@ pub struct Engine {
     /// Undo steps pushed since creation; unlike the history length it still counts at `history_limit`.
     undo_pushes: u64,
     pub history_limit: usize,
+    /// Commands write it with [`Engine::set_clipboard`], so a refused command leaves it as it was.
     pub clipboard: Clipboard,
+    /// The clipboard as it was before the command running now replaced it ([`Engine::set_clipboard`]).
+    clipboard_before: Option<Clipboard>,
+    /// How many commands are running, one inside another ([`Engine::execute_unspared`]).
+    exec_depth: u32,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
     /// The capabilities a host attached (ADR 0062 section 8); `None`: computed from `transport`.
@@ -338,6 +343,8 @@ impl Engine {
             short_laps: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
+            clipboard_before: None,
+            exec_depth: 0,
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
             capabilities: None,
@@ -965,6 +972,8 @@ impl Engine {
         let dirty = self.dirty;
         self.state_marks.clear();
         self.profile_marks.clear();
+        let outer_clipboard = self.clipboard_before.take();
+        self.exec_depth += 1;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let scoped = mode.filter(|m| *m != before.edit.edit_mode).map(|m| {
                 Arc::make_mut(&mut self.doc).edit.edit_mode = m;
@@ -988,6 +997,8 @@ impl Engine {
                 Ok(value)
             })
         });
+        self.exec_depth -= 1;
+        self.settle_clipboard(outer_clipboard, matches!(result, Ok(Ok(_))));
         let result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1029,6 +1040,28 @@ impl Engine {
                 }
                 Err(e)
             }
+        }
+    }
+
+    /// Put `cb` on the clipboard from inside a command. If the command is refused or fails, the
+    /// clipboard goes back to what it was: a refused command changes nothing (#819).
+    pub(crate) fn set_clipboard(&mut self, cb: Clipboard) {
+        let old = std::mem::replace(&mut self.clipboard, cb);
+        if self.exec_depth > 0 && self.clipboard_before.is_none() {
+            self.clipboard_before = Some(old);
+        }
+    }
+
+    /// After a command ends: when it failed, the clipboard it replaced comes back; when it
+    /// succeeded inside another command, the clipboard to restore stays the outer one's
+    /// (`outer`, the oldest), so a refusal of the outer command still restores it.
+    fn settle_clipboard(&mut self, outer: Option<Clipboard>, ok: bool) {
+        let replaced = self.clipboard_before.take();
+        if !ok && let Some(old) = replaced {
+            self.clipboard = old;
+            self.clipboard_before = outer;
+        } else if self.exec_depth > 0 {
+            self.clipboard_before = outer.or(replaced);
         }
     }
 

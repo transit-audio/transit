@@ -27,7 +27,6 @@ fn frozen_with_a_clipboard() -> (Engine, TrackId, [ClipId; 3]) {
 }
 
 #[test]
-#[ignore = "#819: a refused Cut replaces the clipboard"]
 fn a_refused_cut_leaves_the_clipboard_as_it_was() {
     for named in [false, true] {
         let (mut e, t, [a, ..]) = frozen_with_a_clipboard();
@@ -43,7 +42,6 @@ fn a_refused_cut_leaves_the_clipboard_as_it_was() {
 }
 
 #[test]
-#[ignore = "#819: a refused Cut replaces the clipboard"]
 fn a_refused_cut_of_clip_gain_leaves_the_clipboard_as_it_was() {
     let (mut e, t, [a, ..]) = frozen_with_a_clipboard();
     let held = e.clipboard.clone();

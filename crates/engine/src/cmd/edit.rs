@@ -283,7 +283,7 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
         s.edit.selection = transit_time::Range::point(range.start);
     }
     let n: usize = cb.tracks.iter().map(Vec::len).sum();
-    e.clipboard = cb;
+    e.set_clipboard(cb);
     Ok(json!({"clips": n, "length": range.len()}))
 }
 
@@ -331,7 +331,7 @@ fn cut_copy_clips(e: &mut Engine, id: &str, tracks: &[TrackId], range: transit_t
         s.edit.selection = transit_time::Range::point(range.start);
     }
     let n: usize = cb.tracks.iter().map(Vec::len).sum();
-    e.clipboard = cb;
+    e.set_clipboard(cb);
     let mut out = json!({"clips": n, "length": range.len()});
     if !kept.is_empty() {
         out["notice"] = crate::locks::kept_notice(&kept, "cut").into();
