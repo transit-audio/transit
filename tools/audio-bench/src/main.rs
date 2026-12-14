@@ -72,8 +72,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let interrupt = Arc::new(Interrupt::default());
     let result = parse(args.clone()).and_then(|command| match command {
+        Command::Version => {
+            println!("{}", audio_bench::version_line());
+            Ok(())
+        }
         Command::Help => {
-            println!("{USAGE}");
+            println!("{}
+{USAGE}", audio_bench::version_line());
             Ok(())
         }
         Command::List(system) => list_devices(system.as_deref()).map(|text| print!("{text}")),

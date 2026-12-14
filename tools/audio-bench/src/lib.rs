@@ -21,6 +21,14 @@ pub mod trace;
 
 use transit_audio_backend as ab;
 
+/// The commit this tool was built from (`<short sha> <date>`, or `unknown`), from `build.rs`.
+pub const BUILD: &str = env!("TRANSIT_BUILD");
+
+/// `audio-bench <version> (<commit>)`: the first line of `--help` and the `--version` output.
+pub fn version_line() -> String {
+    format!("audio-bench {} ({BUILD})", env!("CARGO_PKG_VERSION"))
+}
+
 /// Which backend a run measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

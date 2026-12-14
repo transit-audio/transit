@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use transit_audio_backend as ab;
 
 pub const USAGE: &str = "\
-usage: audio-bench [options]
+usage: audio-bench [options]   (--version prints the version and the commit it was built from)
   --backend cpal|wasapi|asio|fake  backend to measure (default cpal; wasapi and asio are the native backends, in every
                          Windows build; asio on 64-bit Windows)
   --backend jack         with --list-devices: the native JACK backend's port groups, or why there are none (Linux,
@@ -85,6 +85,8 @@ pub enum Command {
     },
     List(Option<String>),
     Help,
+    /// `--version`: the version and the commit it was built from.
+    Version,
 }
 
 fn number<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, String> {
@@ -210,6 +212,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             }
             "--fake-burst" => burst = true,
             "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
             other => return Err(format!("unknown option {other}\n{USAGE}")),
         }
     }
@@ -352,6 +355,11 @@ mod tests {
 
     fn parse_str(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_string))
+    }
+
+    #[test]
+    fn version_is_a_command_of_its_own() {
+        assert!(matches!(parse_str("--version"), Ok(Command::Version)));
     }
 
     #[test]

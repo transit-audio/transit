@@ -377,6 +377,7 @@ impl Capture {
             comment("transit audio-bench stamp trace: one row per device callback"),
             comment("Metadata only; no audio. Names the gear and the transit version, never the user or the machine."),
             comment(&format!("transit_version={}", env!("CARGO_PKG_VERSION"))),
+            comment(&format!("build={}", crate::BUILD)),
             comment(&format!("backend={}", self.kind.name())),
             comment(&format!("audio_system={}", self.system)),
             comment(&format!("os_family={}", os_family())),
@@ -419,7 +420,8 @@ impl Capture {
     pub fn summary(&self) -> String {
         let c = &self.collected;
         format!(
-            "stamp trace: input {} callbacks, output {} callbacks, dropped {} (input {}, output {}), stream errors {}, largest adjacent stamp-phase jump {:.3} ms",
+            "stamp trace (build {}): input {} callbacks, output {} callbacks, dropped {} (input {}, output {}), stream errors {}, largest adjacent stamp-phase jump {:.3} ms",
+            crate::BUILD,
             c.rows[INPUT],
             c.rows[OUTPUT],
             c.dropped[INPUT] + c.dropped[OUTPUT],

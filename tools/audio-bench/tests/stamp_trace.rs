@@ -52,7 +52,7 @@ fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() 
     }
     assert_eq!(rows.len(), 1500);
     for wanted in [
-        "# transit_version=",
+        "# transit_version=", "# build=",
         "# backend=fake",
         "# os_family=",
         "# output_device=",
@@ -67,6 +67,7 @@ fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() 
     assert_eq!(capture.collected.dropped, [0, 0]);
     assert_eq!(capture.collected.max_phase_jump_ns, 0, "the fake stamps arrival as backend time: no phase moves");
     let summary = capture.summary();
+    assert!(summary.starts_with("stamp trace (build "), "{summary}");
     assert!(summary.contains("input 750 callbacks, output 750 callbacks, dropped 0"), "{summary}");
 }
 
@@ -188,4 +189,14 @@ fn the_condition_is_written_from_a_fixed_list() {
     for text in ["", "Derek", "idle ", "IDLE"] {
         assert!(text.parse::<trace::Condition>().is_err(), "{text:?}");
     }
+}
+
+/// The commit in the header, the summary line and `--version` come from one place.
+#[test]
+fn the_build_commit_is_one_value_in_the_header_the_summary_and_the_version_line() {
+    let capture = trace::run(&config(0.1), &trace::Options::default()).expect("the fake capture");
+    assert!(!audio_bench::BUILD.is_empty());
+    assert!(capture.file_text().lines().any(|l| l == format!("# build={}", audio_bench::BUILD)));
+    assert!(capture.summary().contains(&format!("(build {})", audio_bench::BUILD)));
+    assert!(audio_bench::version_line().ends_with(&format!("({})", audio_bench::BUILD)));
 }
