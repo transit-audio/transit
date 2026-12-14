@@ -148,6 +148,10 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
     for t in tracks.iter().filter_map(|t| e.session().track(*t)).filter(|t| t.kind == TrackKind::Audio) {
         crate::io::refuse_longer(e.session(), "audiosuite.process", &t.name, "generate on", r.len(), crate::io::render_limit(t.channels()))?;
     }
+    // A locked clip in the range refuses before anything is generated (#819).
+    if let Some(why) = crate::edit::locked_destination(e.session(), tracks.iter().map(|t| (*t, r))) {
+        return Err(why.into());
+    }
     let mut clips = Vec::new();
     for track in tracks {
         let Some(t) = e.session().track(track).filter(|t| t.kind == TrackKind::Audio) else { continue };
@@ -155,6 +159,8 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
         let frames = usize::try_from(r.len()).unwrap_or(0).min(crate::io::render_limit(channels));
         let clip_name = format!("{}-{}", t.name, short(name));
         let mut audio = vec![vec![0.0; frames]; channels];
+        #[cfg(test)]
+        crate::io::PRINTS.with(|n| n.set(n.get() + 1));
         apply(name, params, &mut audio, sr.as_f64() as f32)?;
         let s = e.session_mut();
         let src = crate::io::add_source(s, &clip_name, AudioBuffer { sample_rate: sr.hz(), channels: audio }, None, FileFormat::Wav);

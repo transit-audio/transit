@@ -593,6 +593,13 @@ pub fn render_limit(channels: usize) -> usize {
     transit_mix::MAX_RENDER_SAMPLES / channels.max(1)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Offline renders (track prints, generated audio) started on this thread: tests check that a
+    /// refusal comes before any render (#819).
+    pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Refuses `len` frames of `name` past `max`, where a render would cut the audio short.
 /// Offline mode for hosted plugins while the guard lives: every plugin made for an offline render
 /// samples its parameter curves at creation (see `transit_vst3_host::offline_scope`).
@@ -745,6 +752,12 @@ pub fn bounce_track_range(
     }
     // The track renders through a main mix of at least two channels.
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
+    // A locked clip on the destination refuses the print before anything renders (#819).
+    if let Some(d) = destination
+        && let Some(why) = crate::edit::locked_destination(s, [(d, Range::new(range.start.max(0), range.end))])
+    {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
     let Print { audio, issues: reported, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
