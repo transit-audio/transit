@@ -130,6 +130,43 @@ The strip's gate multiplies its hand-smoothed level: `gain(n) = H(n) · gate64(n
   The mix resolves implied solo once per plan on the control thread in `implied_solo`. External MIDI clip playback checks the current plan's session each block with bounded, allocation-free and lock-free folder and VCA lookups. Stem renders clear solo-safe and explicitly solo only the stem's track in the render copy, leaving implied solo to open its downstream path without opening siblings through a downstream folder.
 
   Ableton Live group tracks and Logic Pro summing stacks support auditioning normally routed groups. Including independently routed members in group Solo and applying folder Mute to external MIDI clip playback are transit's choices.
+
+  **Amended 2026-12-14 (#818, the maintainer's ruling on VCAs).** The maintainer ruled: "Mute takes precedence over solo for members controlled by that VCA, irrespective of their audio routing. A deactivated VCA should cease controlling its members. Preserve its configuration so reactivation restores its control relationships. Verify nested groups, overlapping VCA membership, independent member mute/solo state and hardware MIDI members. Deactivation must not erase independent member state or introduce audio discontinuities." Where they differ, this block supersedes these earlier sentences, which stay readable above: in decision 6's hand gate, "or its VCA is muted" (now: its active VCA, and the rule under solo below); in the 2026-12-13 block, "The strip's own Mute and its directly assigned VCA's Mute close that gate" (now: an active VCA's) and "Audio routed around that strip, including independent sends, remains subject to the gates on its own path" (now also subject to a VCA's Mute under solo, below), and "These Mute checks apply even when nothing is soloed and even when a folder or VCA is inactive" (now: a folder active or inactive, a VCA only while active); and decision 12's VCA bullet (now: an active VCA only). Folder behavior is unchanged: a group's or rack's own Mute stays routing-based in the mix, and an inactive folder's stored Mute still silences its hardware members.
+
+  *The members a VCA controls.* A VCA Master V controls a track T when T's own VCA assignment names V, or when a routing folder enclosing T, found by the membership walk (up to 64 enclosing folders, active or inactive), is assigned to V. Assignment is followed one level: when T or its folder is assigned to a VCA W and W is assigned to V, V does not control T. A track can be controlled by several VCAs at once (its own and its folders'): each applies its own Mute and Solo, the Solos select as a union, and the Mute of any one of them beats a Solo from anywhere. A VCA's level still reaches only the tracks and folders directly assigned to it, as a term of their own faders (decision 4): a member gets its folder's VCA level only through the folder's strip, when its audio passes it.
+
+  *Only an active VCA controls.* An inactive VCA applies nothing: its level adds no term to any fader (the term is 0 dB), its Mute closes no gate and silences no hardware, and its Solo opens nothing. Its assignments, level, Volume lane, Mute and Solo are kept as stored, so reactivating it restores its control exactly. Deactivating or reactivating a VCA writes no other track's stored state: each member's own Mute, Solo, solo-safe, level, VCA assignment and automation are untouched and keep applying throughout. The change reaches the members as a change of their targets, never a step: the level term through decision 7's hand ramp (linear in gain over `N_c` from the smoothed value, as a VCA fader move does), the Mute through decision 6's hand gate (over `N_s`).
+
+  *A VCA's Mute beats Solo, in the mix.* A track directly assigned to an active muted VCA has its gate closed whether or not anything is soloed, as before. A track controlled by an active muted VCA only through an enclosing folder: while any active track is soloed, its hand gate target is 0 unless the track itself is solo-safe; its own Solo, a soloed folder around it, a soloed VCA (the muted one included) and implied solo from another track's downstream path do not open it. With nothing soloed, audio Mute stays routing-based: such a member routed around its folder plays through its own output, as before. The closed gate also closes its pre-fader sends (decision 11). Implied solo's downstream walk is unchanged: a selected track whose gate this rule closes still opens its downstream path, carrying nothing of its own, as a soloed track with its own Mute on does.
+
+  *External MIDI clip playback.* The applicable Mutes of the 2026-12-13 block stand, with each VCA counted only while it is active: the track's own Mute, its directly assigned active VCA's Mute, the stored Mute of each enclosing routing folder examined by the walk (active or inactive), and the Mute of each such folder's directly assigned active VCA. So on hardware an active VCA's Mute already silences every member it controls, irrespective of routing and of Solo; only the inactive VCA changes there. An inactive VCA's Solo opens nothing, as before. Deactivating a muted VCA lets its members' next clip events go out, as an unmute does; reactivating it suppresses their new events, and notes already sounding continue until their release, as for any mute.
+
+  *Stems.* A consolidated stem render clears each track's inactive flag so that no material is lost; it keeps a VCA's inactive flag, since a VCA carries no material, so a member's stem carries an inactive VCA's level no more than playback does.
+
+  The cases (V a VCA Master; G a group on its own bus; A a member of G routed through G's bus; B a member of G whose output goes elsewhere; X a track outside; "hardware" an external MIDI clip-playback member in B's place; "changed" marks a row this amendment changes):
+
+  | Case | Mix | Hardware |
+  |---|---|---|
+  | G on V, V muted, nothing soloed | A silent (G's strip closes), B plays, X plays | member silent |
+  | G on V, V soloed and muted | A silent; B silent (changed: was heard); X out | member silent |
+  | A and B directly on V, V soloed and muted | silent; X out | silent |
+  | G on V, V muted; G soloed (V not) | A silent; B silent (changed); X out | member silent |
+  | G on V, V muted; B's own Solo on | B silent (changed); everything else out | B silent |
+  | G on V, V muted; X soloed; B solo-safe | B plays; A silent; X plays | B silent (its folder's VCA is muted) |
+  | G on V, V muted; X soloed, sending to an aux R in G whose output goes around G | R silent (changed: implied solo does not open it); X plays | n/a |
+  | Nested: G1 holds G2 holds M, M routed around both; G1 (or G2) on V; V soloed and muted | M silent (changed) | M silent |
+  | Overlap: T on V1, inside G on V2, routed around G; V1 soloed, V2 muted | T silent (changed) | T silent |
+  | Overlap as above; V2 soloed, V1 muted | T silent (V1 closes its gate) | T silent |
+  | Overlap as above; V1 soloed only | T plays at V1's level; G's other members out | T sends |
+  | Overlap as above; V2 soloed only | T plays at V1's level (a member of G) | T sends |
+  | A member's own Mute or Solo, any VCA case | applies as stored; never written by a VCA press, deactivation or reactivation | the same |
+  | V inactive, level −6 dB | members at their own level (changed), reached by a 20 ms ramp; reactivated: back to −6 dB by the same ramp | n/a |
+  | V inactive, muted | members open (changed), the gate ramps over 5 ms; reactivated: closed by the same ramp | members send (changed) |
+  | V inactive, soloed | solos nothing | solos nothing |
+  | G on V, V inactive, soloed and muted | G and its members play as if V were absent (changed) | members send (changed) |
+  | V inactive; W on V, T on W | V never controlled T (one level); W's control of T unchanged | the same |
+  | G inactive and muted, no VCA | G carries no audio | members silent (unchanged, the folder rule) |
+  | Consolidated stem of a member of an inactive VCA at −6 dB | the member at its own level (changed) | n/a |
 - **Sends and the gate:** a pre-fader send's gain carries the strip's gate (decision 11; today a muted or soloed-out strip skips every send, pre-fader ones included, `crates/mix/src/routing.rs:137-139`; that meaning stays, now ramped and per sample); a post-fader send reads the already gated signal.
 
 ### 7. Hand moves of continuous controls
