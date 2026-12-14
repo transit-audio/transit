@@ -624,6 +624,7 @@ impl ClockReader {
 mod tests;
 
 pub mod service;
+pub mod stamp_trace;
 
 #[cfg(test)]
 pub(crate) mod stepped;
