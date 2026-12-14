@@ -154,7 +154,7 @@ fn record_proceeds_and_automation_writing_is_refused_for_the_take() {
         let want = transit_engine::shifted_writing::writing_unavailable(&[name(&app, t)]);
         let at_start = app.auto.shift_notices[notices..].to_vec();
         if said {
-            assert_eq!(at_start, [want.clone()], "{case}: said at the start");
+            assert_eq!(at_start, std::slice::from_ref(&want), "{case}: said at the start");
             assert_eq!(app.status.to_string(), want, "{case}: on the status line");
         } else {
             assert!(at_start.is_empty(), "{case}: nothing to say at the start: {at_start:?}");
