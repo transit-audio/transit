@@ -220,7 +220,15 @@ pub(crate) struct StampWriter {
     /// audio thread and swapped in at its adoption ([`BusRuns`]); the runs begin again at a new
     /// play.
     buses: BusRuns,
+    /// The tracks whose runs were broken from outside ([`MixEngine::break_track_runs`]) and have
+    /// not reported since: each one's next report begins a new run. Fixed storage, cleared at a new
+    /// play (which breaks every run).
+    breaks: [Option<TrackId>; TRACK_BREAKS],
 }
+
+/// Tracks whose runs can be broken one by one between two of their reports (fixed storage in the
+/// writer). A break past them breaks every track's run instead: more is cut, nothing continues.
+pub const TRACK_BREAKS: usize = 64;
 
 /// The report state of every Master and VCA track of a session, in the session's order (as many as
 /// the session has, never a fixed number). Made on the control thread with each plan
@@ -263,6 +271,7 @@ impl StampWriter {
             next: 0,
             epoch: 0,
             buses: BusRuns::default(),
+            breaks: [None; TRACK_BREAKS],
         };
         (writer, WriteStamps { rx, dropped })
     }
@@ -336,6 +345,29 @@ impl StampWriter {
         self.epoch = self.fresh();
     }
 
+    /// Audio thread: `track`'s run is broken; its next report begins a new run, and no other
+    /// track's run changes. With no room left to remember it, every track's run is broken.
+    pub(crate) fn break_track(&mut self, track: TrackId) {
+        if self.breaks.contains(&Some(track)) {
+            return;
+        }
+        match self.breaks.iter_mut().find(|b| b.is_none()) {
+            Some(b) => *b = Some(track),
+            None => self.break_runs(),
+        }
+    }
+
+    /// Whether `track`'s run was broken from outside since its last report (the mark is taken).
+    fn take_break(&mut self, track: TrackId) -> bool {
+        match self.breaks.iter_mut().find(|b| **b == Some(track)) {
+            Some(b) => {
+                *b = None;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Audio thread, after every block of `frames` at render position `pos` (first ordinal
     /// `ordinal`) rendered `strips`. For each lane the snapshot names, at its stage's read
     /// positions: the [`StampKind::Applied`] report at the block's first sample when a new step is
@@ -357,6 +389,7 @@ impl StampWriter {
             for (_, sr) in self.buses.0.iter_mut() {
                 *sr = StripRun::default();
             }
+            self.breaks = [None; TRACK_BREAKS];
         }
         let due = std::mem::replace(&mut self.due, false);
         std::mem::swap(&mut self.ends, &mut self.prev);
@@ -382,6 +415,9 @@ impl StampWriter {
             }
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
+            if self.take_break(t.id) {
+                st.stamp_run.run = self.fresh();
+            }
             let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
             self.lanes(&at, t, delta, (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
         }
@@ -395,6 +431,9 @@ impl StampWriter {
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
             match self.buses.0.get(j).copied().filter(|(id, _)| *id == t.id) {
                 Some((id, mut sr)) => {
+                    if self.take_break(t.id) {
+                        sr.run = self.fresh();
+                    }
                     self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
                     self.buses.0[j] = (id, sr);
                 }
@@ -595,6 +634,16 @@ impl MixEngine {
     pub fn break_write_runs(&mut self) {
         if let Some(w) = self.stamps.as_mut() {
             w.break_runs();
+        }
+    }
+
+    /// Audio thread: breaks `track`'s write pass run alone (rule 3.10 as amended, item 5): the next
+    /// report of each of its lanes begins a new run; every other track's run goes on. Nothing is
+    /// reported. (The per-track form of [`MixEngine::break_write_runs`], for a discontinuity that
+    /// only one track's reports crossed.)
+    pub fn break_track_runs(&mut self, track: TrackId) {
+        if let Some(w) = self.stamps.as_mut() {
+            w.break_track(track);
         }
     }
 

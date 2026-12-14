@@ -187,3 +187,35 @@ fn every_master_and_vca_track_keeps_its_run_however_many_there_are() {
         }
     }
 }
+
+/// The latest run among `id`'s reports in `v`.
+fn run_of(v: &[WriteStamp], id: TrackId) -> u64 {
+    v.iter().rev().find(|x| x.track == id).unwrap().run
+}
+
+/// The per-track break beside the global one (a discontinuity that only one track's reports
+/// crossed): [`MixEngine::break_track_runs`] reports nothing and gives that track's next report a
+/// new run, while every other track's run goes on. An audio track and a VCA both report a step at
+/// every block; the audio track's run is broken, then the VCA's.
+/// Negative controls: the break doing nothing (the broken track's run goes on); the break breaking
+/// every track's run (the other track's run changes).
+#[test]
+fn breaking_one_tracks_run_leaves_every_other_run() {
+    let mut r = Rig::new(0);
+    let v = r.s.add_track(TrackKind::Vca, transit_model::ChannelFormat::Stereo, None);
+    r.s.track_mut(v).unwrap().mixer.writing = vec![AutoParam::Volume];
+    r.step();
+    r.block();
+    let mut before = r.drain();
+    let t = r.s.tracks.iter().find(|x| x.kind == TrackKind::Audio).unwrap().id;
+    for (broken, kept) in [(t, v), (v, t)] {
+        r.rig.eng.break_track_runs(broken);
+        assert!(r.drain().is_empty(), "nothing reported");
+        r.step();
+        r.block();
+        let after = r.drain();
+        assert_ne!(run_of(&after, broken), run_of(&before, broken), "{broken:?} begins a new run");
+        assert_eq!(run_of(&after, kept), run_of(&before, kept), "{kept:?}'s run goes on");
+        before = after;
+    }
+}
