@@ -449,12 +449,19 @@ fn every_seed_hides_every_name_whatever_order_they_come_in() {
         let names = names_of(&r);
         prefix_names += usize::from(names.iter().any(|n| n.rule == Rule::Prefix));
         non_ascii += usize::from(names.iter().any(|n| !n.text.is_ascii()));
-        let inside = |a: &Name, b: &Name| a.placeholder != b.placeholder && a.text.to_lowercase().contains(&b.text.to_lowercase());
-        nested += usize::from(names.iter().any(|a| names.iter().any(|b| inside(a, b))));
+        // A user or owner name and a computer name, one strictly inside the other (the home path and its own folder do not
+        // count: that nesting is always there).
+        let people: Vec<&String> = r.user.iter().chain(&r.owners).collect();
+        let computers: Vec<&String> = r.host.iter().chain(&r.aliases).collect();
+        let inside = |a: &str, b: &str| a != b && a.to_lowercase().contains(&b.to_lowercase());
+        nested += usize::from(people.iter().any(|p| computers.iter().any(|c| inside(p, c) || inside(c, p))));
     }
     assert!(spans_seen > SEEDS as usize / 2, "the generator makes cases that match: {spans_seen} spans in {SEEDS} seeds");
+    println!(
+        "generator coverage over {SEEDS} seeds: 15-character computer name {prefix_names}, user and computer names nested {nested}, non-ASCII name {non_ascii}"
+    );
     assert!(prefix_names >= 20, "seeds with a 15-character computer name: {prefix_names}");
-    assert!(nested >= 100, "seeds with names of two kinds inside one another: {nested}");
+    assert!(nested >= 100, "seeds with a user or owner name and a computer name inside one another: {nested}");
     assert!(non_ascii >= 100, "seeds with a non-ASCII name: {non_ascii}");
 }
 
