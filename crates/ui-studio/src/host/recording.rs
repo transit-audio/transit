@@ -304,6 +304,7 @@ impl StudioApp {
     fn arm_recorder(&mut self) -> Result<Vec<transit_engine::io::Take>, String> {
         let midi = self.midi_armed();
         let mut takes = Vec::new();
+        self.midi_ticket = None;
         self.press_pass.format = false;
         let audio = self.audio_armed();
         // The MIDI capture is begun before any ticket of the pass is prepared (N7 judgment 4.A).
@@ -327,6 +328,8 @@ impl StudioApp {
                         self.press_pass.take_pending().map(|p| transit_playback::record::start::Press { fallback: None, ..p })
                     };
                     player.prepare_midi_recording_pressed(midi, latch, press)?;
+                    // The ticket the pass latches by: its journal's header names it (part 7).
+                    self.midi_ticket = player.midi_recording_reader().map(|r| r.ticket().sequence());
                     self.midi_journal = Some(transit_engine::midi_journal::Writer::new(self.midi_journal_path()));
                 }
                 None if !audio => return Err("no audio device is open to record MIDI".into()),
@@ -368,6 +371,12 @@ impl StudioApp {
         // anything is placed (ADR 0073 rule 3.12): 0 until activation.
         let shifts = take.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: 0 }).collect();
         let header = transit_engine::midi_journal::Header::new(latch, &plan, loop_range, take.tracks.clone()).with_shifts(shifts);
+        // The transport identity of the latch, so recovery can tell this pass's journal from another
+        // run's (ADR 0073 amendment 2026-12-13, part 7): the pass's ticket and the latch's frame.
+        let header = match self.midi_ticket {
+            Some(transport) => header.with_latch(transit_engine::take_placement::LatchId { transport, output_frame: point.output_frame }),
+            None => header,
+        };
         let from = journal.consumed().min(take.events.len());
         let records: Vec<_> = take.events[from..].iter().filter_map(journal_record).collect();
         // Render-worker overruns while the pass recorded (ADR 0029) go in as marks, never events.

@@ -288,6 +288,9 @@ pub struct StudioApp {
     midi_live_tick: u32,
     /// The MIDI take journal of the pass under way (crash recovery, K11).
     pub(crate) midi_journal: Option<transit_engine::midi_journal::Writer>,
+    /// The record start's ticket the MIDI pass under way latches by: with the latch's output frame,
+    /// the transport identity its journal's header names (ADR 0073 amendment 2026-12-13, part 7).
+    pub(crate) midi_ticket: Option<u64>,
     /// The journal of a finished pass, until the autosave holds its clips (K13).
     pub(crate) placed_journal: Option<host::PlacedJournal>,
     /// Makes the next Stop see an approximate start, standing in for the recorder's latch.
@@ -516,6 +519,7 @@ impl StudioApp {
             midi_live: None,
             midi_live_tick: 0,
             midi_journal: None,
+            midi_ticket: None,
             placed_journal: None,
             #[cfg(test)]
             test_approximate_start: false,

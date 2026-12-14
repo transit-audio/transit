@@ -199,3 +199,51 @@ fn a_midi_only_punch_carries_its_press_in_host_time_with_or_without_an_audio_inp
         assert_eq!(press.map(|p| p.host_ns), Some(now), "a zero stamp is the admission, never the beginning of the runtime");
     }
 }
+
+/// N7 ruling 2 (ADR 0073 amendment 2026-12-13, part 7): a mixed punch's MIDI journal is written at
+/// the first host frames after its latch, its header naming the pass and the transport identity of
+/// the latch (the shared ticket and the latch's output frame), while the audio writer has not
+/// decided: every plan write is held, so the audio lead stays held and the writer publishes no
+/// decision. The records reach the disk at the journal's own flush (its periodic flush, called here
+/// directly, so no wall clock decides anything); nothing in that path waits for the audio.
+#[test]
+fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_before_the_audio_decides() {
+    use super::press_host_tests::{press_lead, pump, wait};
+    use transit_mix::{Message, NoteId};
+    let mut r = rig(Reference::Heard, true, Clock::Degraded, "press-midi-journal-first");
+    r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
+    pump(&mut r, 10);
+    r.cmd("transport.play", json!({"from": 0}));
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    r.t.app.autosaver.as_ref().expect("Record wrote the plan").set_test_gate(transit_engine::autosave::TestGate::Held);
+    wait(&mut r, "the pass latches", |r| r.t.app.player.as_ref().unwrap().midi_recording_latch().is_some());
+    let latch = r.t.app.player.as_ref().unwrap().midi_recording_latch().unwrap();
+    let player = r.t.app.player.as_ref().unwrap();
+    player.inject_midi_capture(keys_event(&r, latch.output_frame - 100, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 50, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
+    // The first host frames after the latch: no input block, so the audio side cannot move.
+    r.t.frames(3);
+    let recorder = r.t.app.recorder.as_ref().expect("the pass is recording");
+    assert!(recorder.press_decision().is_none(), "the audio writer has not decided");
+    // Not decided: the writer has not begun its lead, or holds it (no plan write lands).
+    assert!(
+        matches!(press_lead(&r), transit_playback::record::press::PressLead::None | transit_playback::record::press::PressLead::Holding { .. }),
+        "the audio lead is undecided: {:?}",
+        press_lead(&r)
+    );
+    let journal = r.t.app.midi_journal.as_mut().expect("the pass's journal");
+    assert!(journal.started(), "the journal's header was written before the audio decided");
+    journal.flush().expect("the journal flushes");
+    let path = journal.path().to_path_buf();
+    let read = transit_engine::midi_journal::read(&path).expect("the journal reads from disk");
+    let ticket = r.t.app.player.as_ref().unwrap().midi_recording_reader().unwrap().ticket().sequence();
+    let audio_ticket = r.t.app.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader).unwrap().ticket().sequence();
+    assert_eq!(ticket, audio_ticket, "one ticket for the pass");
+    assert_eq!(read.header.pass_id, r.t.app.pass_id, "the header names the pass");
+    let latch_id = transit_engine::take_placement::LatchId { transport: ticket, output_frame: latch.output_frame };
+    assert_eq!(read.header.latch_id, Some(latch_id), "the header names the latch's transport identity");
+    let frames: Vec<u64> = read.records.iter().map(|rec| rec.frame).collect();
+    assert_eq!(frames, vec![latch.output_frame - 100, latch.output_frame + 50], "the records on disk");
+    assert!(r.t.app.recorder.as_ref().unwrap().press_decision().is_none(), "still undecided after the journal reached the disk");
+}

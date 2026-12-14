@@ -19,7 +19,7 @@ const FRAMES_PER_BLOCK: usize = 100;
 
 /// `n` duplex blocks as the harness runs them, without its per-block flush of the autosaver (a
 /// flush would end a held write), the host's frame after each.
-fn pump(r: &mut Rig, n: usize) {
+pub(super) fn pump(r: &mut Rig, n: usize) {
     for _ in 0..n {
         let (value, block) = (signal(r.block), r.block);
         let driver = &r.driver;
@@ -40,7 +40,7 @@ fn pump(r: &mut Rig, n: usize) {
     }
 }
 
-fn press_lead(r: &Rig) -> PressLead {
+pub(super) fn press_lead(r: &Rig) -> PressLead {
     r.t.app.recorder.as_ref().expect("the pass is still recording").press_lead()
 }
 
@@ -51,7 +51,7 @@ fn planned(r: &Rig) -> bool {
 
 /// Host frames, a block every [`FRAMES_PER_BLOCK`], until `done`: the take writer and the
 /// autosaver are threads; the shared stall guard only ends a hung wait, it decides nothing.
-fn wait(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
+pub(super) fn wait(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
     let mut frames = 0;
     transit_rt::testing::stall::until(what, || {
         frames += 1;
