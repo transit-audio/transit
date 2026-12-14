@@ -200,7 +200,14 @@ const SPARED: &[&str] = &[
     "edit.paste_clip_effects",
     "edit.tce_to_timeline",
     "edit.trim_to_file_boundaries",
+    "edit.trim_to_fill_selection",
+    "event.change_duration",
+    "event.change_velocity",
+    "event.flatten_performance",
+    "event.quantize",
     "event.remove_duplicate_notes",
+    "event.restore_performance",
+    "event.transpose",
 ];
 
 /// Commands that move the clips they are given in time, each on its own (ruling 7f): a locked clip

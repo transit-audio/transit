@@ -154,7 +154,6 @@ fn a_mixed_range_edit_applies_to_the_free_clips_and_an_edit_locked_one_alone_is_
 
 /// The commands that name clips.
 #[test]
-#[ignore = "#819: fails until the clip commands apply to the free clips of a mixed selection"]
 fn a_mixed_clip_edit_applies_to_the_free_clips_and_an_edit_locked_one_alone_is_refused() {
     check(independent().into_iter().filter(|r| matches!(r.3, Targets::Clips)).collect());
 }
