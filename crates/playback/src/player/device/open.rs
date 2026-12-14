@@ -201,6 +201,7 @@ impl Player {
             capture: RefCell::new(None),
             carried_table: RefCell::new(None),
             midi_pass: RefCell::new(None),
+            midi_capture_begun: Cell::new(None),
             state: None,
             #[cfg(feature = "test-hooks")]
             test_output: RefCell::new(None),

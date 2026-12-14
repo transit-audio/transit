@@ -645,3 +645,7 @@ fn placement_matches_the_baseline() {
 /// The press lead through the host, on this rig (ADR 0073 rules 3.12 and 3.13; the S5 lane's tests).
 #[path = "press_host_tests.rs"]
 mod press_host_tests;
+
+/// N7 through the host, on this rig.
+#[path = "press_midi_host_tests.rs"]
+mod press_midi_host_tests;

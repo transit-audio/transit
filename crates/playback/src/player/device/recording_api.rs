@@ -88,12 +88,31 @@ impl Player {
         }
         result
     }
-    /// Prepare a MIDI recording pass of `tracks` (armed instrument tracks): clear the capture and
-    /// share the record-start latch of the audio take prepared for the same pass (`audio`), else
-    /// issue a latch of its own. The latch is applied by the audio thread with Play, so the pass
-    /// starts at the same sample as any audio take.
+    /// Begin the capture of the next MIDI pass of `tracks`: clear it and arm its snapshot for the
+    /// streams those tracks take (ADR 0069 section 4.3, S1). Called before any record-start ticket
+    /// of the pass is prepared (N7 judgment 4.A), so a press replayed into the capture by a callback
+    /// between the ticket's publication and [`Player::prepare_midi_recording`] is never cleared.
+    pub fn begin_midi_capture(&self, tracks: &[TrackId]) -> Result<(), String> {
+        self.owner().map_err(|error| error.to_string())?;
+        let issued = self.record_start.try_borrow().map_err(|_| PlayerError::Busy.to_string())?.as_ref().map(record::start::Control::issued);
+        let issued = issued.ok_or_else(|| PlayerError::Faulted.to_string())?;
+        let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
+        let streams: Vec<u64> = self.snapshot_routes(tracks).iter().map(|route| route.stream).collect();
+        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass(&streams);
+        self.midi_capture_begun.set(Some(issued));
+        Ok(())
+    }
+    /// Prepare a MIDI recording pass of `tracks` (armed instrument tracks) on the capture
+    /// [`Player::begin_midi_capture`] began, without clearing it: share the record-start latch of
+    /// the audio take prepared for the same pass (`audio`), else issue a latch of its own. The
+    /// latch is applied by the audio thread with Play, so the pass starts at the same sample as any
+    /// audio take. Refused when the capture was not begun before the pass's ticket was prepared.
     pub fn prepare_midi_recording(&self, tracks: Vec<TrackId>, audio: Option<record::start::Reader>) -> Result<(), String> {
         self.owner().map_err(|error| error.to_string())?;
+        let begun = self.midi_capture_begun.take().ok_or("the MIDI capture of the pass was not begun")?;
+        if audio.as_ref().is_some_and(|reader| reader.ticket().sequence() <= begun) {
+            return Err("the MIDI capture of the pass was begun after its record start was prepared".into());
+        }
         let reader = match audio {
             Some(reader) => reader,
             None => {
@@ -102,11 +121,9 @@ impl Player {
                 control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
             }
         };
-        let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
-        // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1).
+        // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1):
+        // the same routes the capture was begun with, on Main in the same frame.
         let routes = self.snapshot_routes(&tracks);
-        let streams: Vec<u64> = routes.iter().map(|route| route.stream).collect();
-        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass(&streams);
         *self.midi_pass.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())? = Some(MidiPass { reader, tracks, routes });
         Ok(())
     }

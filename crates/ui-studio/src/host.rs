@@ -44,6 +44,8 @@ pub(crate) mod heard;
 mod heard_tests;
 pub mod lifecycle;
 #[cfg(test)]
+mod midi_capture_order_tests;
+#[cfg(test)]
 mod natural_end_retained_tests;
 #[cfg(test)]
 mod pause_tests;

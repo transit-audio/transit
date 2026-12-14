@@ -306,6 +306,12 @@ impl StudioApp {
         let mut takes = Vec::new();
         self.press_pass.format = false;
         let audio = self.audio_armed();
+        // The MIDI capture is begun before any ticket of the pass is prepared (N7 judgment 4.A).
+        if !midi.is_empty()
+            && let Some(player) = &self.player
+        {
+            player.begin_midi_capture(&midi)?;
+        }
         if audio || midi.is_empty() {
             takes = self.arm_audio_takes()?;
         }

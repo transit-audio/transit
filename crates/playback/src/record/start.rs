@@ -284,6 +284,11 @@ impl Control {
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
     }
 
+    /// The sequence of the last ticket issued (0 before any): a ticket prepared later has a greater one.
+    pub fn issued(&self) -> u64 {
+        self.next
+    }
+
     /// The handle a duplex device's input callback publishes its position through.
     pub fn input_progress(&self) -> InputProgress {
         InputProgress { shared: Arc::clone(&self.shared) }
