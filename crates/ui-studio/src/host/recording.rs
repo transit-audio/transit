@@ -582,6 +582,12 @@ impl StudioApp {
     /// reported, the journal handed on. `count_in`: the count-in the pass phase carried (B10), for
     /// the plan fallback. Callers: `finish_recording`, the Player port.
     pub(super) fn place_pass(&mut self, count_in: Option<CountIn>) {
+        // The MIDI pass's press evidence is frozen into the plan while its reader is alive, before
+        // the audio is finalized and the MIDI pass is taken (N7 judgment 4.C): a Stop before any
+        // live journal update still journals and places the press.
+        if let (Some(take), Some(plan)) = (self.player.as_ref().and_then(Player::midi_recording_snapshot), self.take_plan.clone()) {
+            self.plan_midi_press(&take, &plan);
+        }
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.

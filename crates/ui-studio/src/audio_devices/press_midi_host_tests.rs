@@ -50,6 +50,99 @@ fn midi_only_press(tag: &str, arrival: Option<u64>, no_input: bool) -> (Option<t
     (press, now, audio)
 }
 
+/// `n` duplex blocks as [`Rig::run`] calls them back, with NO host frame after them: no live
+/// journal update, no observation of the pass. The validated clocks still observe each block.
+fn blocks_without_frames(r: &mut Rig, n: usize) {
+    for _ in 0..n {
+        let (value, block, clock) = (signal(r.block), r.block, r.clock);
+        if let Some((host, _)) = &r.host {
+            host.set(T0 + u64::try_from(block_ns(block)).unwrap_or(0) + 1_000_000);
+        }
+        let driver = &r.driver;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                if clock == Clock::Validated {
+                    transit_playback::Player::present_device_free_by_frame(Some(T0 + 2_000_000));
+                }
+                let data = [value; 512];
+                let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+                let source = &mut ab::fake::SliceSource { data: &data, channels: 2 };
+                assert!(driver.pump_capture(256, stamp(clock, block, false), format, source));
+                let mut out = [0.0f32; 512];
+                driver.pump_render(256, stamp(clock, block, true), &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+            })
+            .join()
+            .unwrap();
+        });
+        r.block += 1;
+        r.wait_for_the_clocks();
+    }
+}
+
+/// A captured event on the Keys track at device frame `frame`, `press` its membership flag.
+fn keys_event(r: &Rig, frame: u64, message: transit_mix::Message, press: bool) -> transit_playback::midi_capture::CapturedEvent {
+    transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track: r.keys.expect("a MIDI rig"),
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press,
+    }
+}
+
+/// N7 judgment 4.C: a MIDI-only punch stopped before any host frame followed its latch (so no live
+/// journal update ever ran) keeps its press lead: the pass's press evidence is frozen before the
+/// pass's reader goes, so the journal's header and the placed clip carry the press, and a note
+/// played between the press and the latch is placed before the latch.
+#[test]
+fn a_midi_punch_stopped_before_its_first_live_journal_update_keeps_its_press_lead() {
+    let mut r = rig(Reference::Heard, true, Clock::Validated, "press-midi-quick-stop");
+    r.cmd("mix.record_arm", json!({"tracks": [r.take.0], "value": false}));
+    r.run(30);
+    r.cmd("transport.play", json!({"from": 0}));
+    r.run(10);
+    r.cmd("transport.record", json!({}));
+    // Blocks with no host frame until the pass latched: a bound the rig reaches in a few blocks.
+    let mut latch = None;
+    for _ in 0..20 {
+        blocks_without_frames(&mut r, 1);
+        latch = r.t.app.player.as_ref().unwrap().midi_recording_latch();
+        if latch.is_some() {
+            break;
+        }
+    }
+    let latch = latch.expect("the MIDI pass latched within 20 blocks");
+    use transit_mix::{Message, NoteId};
+    let player = r.t.app.player.as_ref().unwrap();
+    player.inject_midi_capture(keys_event(&r, latch.output_frame - 200, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 300, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
+    r.cmd("transport.stop", json!({}));
+    // The journal as Stop left it, before any later frame hands it on.
+    let name = r.t.app.engine.session().name.clone();
+    let folder = r.dir.join("Autosave").join(transit_engine::io::sanitize_name(&name)).join("Audio Files");
+    // The journal's name carries a time: the one journal of the folder.
+    let path = std::fs::read_dir(&folder)
+        .expect("the pass's folder")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().is_some_and(|x| x == transit_engine::midi_journal::EXTENSION))
+        .expect("Stop wrote the journal");
+    let journal = transit_engine::midi_journal::read(&path).expect("the journal reads");
+    let press = journal.header.press.clone().expect("the journal's header carries the press");
+    assert!(press.len > 200, "the lead reaches back past the note played before the latch: {press:?}");
+    r.run(5);
+    let keys = r.keys.unwrap();
+    let clips: Vec<_> = r.t.app.engine.session().track(keys).unwrap().playlists.iter().flat_map(|p| p.clips.clone()).collect();
+    assert_eq!(clips.len(), 1, "one MIDI clip placed");
+    assert_eq!(clips[0].start, latch.position.sample - press.len, "the clip starts at the press");
+    let transit_model::ClipContent::Midi { sequence } = &clips[0].content else { panic!("a MIDI clip") };
+    assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
+    r.cmd("transport.stop", json!({}));
+    r.run(5);
+}
+
 /// N7 ruling 4: a MIDI-only punch carries its press in the host clock domain: the interface's
 /// admission (host time now), a mapped controller's arrival, a zero controller stamp falling back
 /// to the admission; no input-clock fallback frame (MIDI needs none); with no audio input open
