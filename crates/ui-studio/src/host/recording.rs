@@ -644,10 +644,9 @@ impl StudioApp {
             press_format: false,
             midi_expected: false,
         });
-        // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
-        if audio {
-            self.plan_press_lead(&mut plan);
-        }
+        // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13), and why it
+        // was dropped when it was.
+        let dropped = if audio { self.plan_press_lead(&mut plan) } else { None };
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
             .is_some()
@@ -782,6 +781,13 @@ impl StudioApp {
             let resuming = matches!(self.lifecycle.phase, lifecycle::TransportPhase::StopPending { then: lifecycle::AfterStop::Resume(_) })
                 || self.midi_transport.sim_resume.is_some();
             self.midi_transport.record_pass_pushes = (one_step && resuming).then(|| self.engine.undo_pushes());
+        }
+        // A dropped audio lead, once in the pass's report: which audio, and whether the pass's MIDI
+        // kept its press (N7 judgment section 3).
+        if let (Some(why), None) = (dropped, &pass.refused) {
+            let notice = super::press::dropped_text(why, &self.take_track_names(&plan), midi.is_some() && plan.press.is_some());
+            log::warn!("recording: {notice}");
+            report = append_note(&report, ". ", &notice);
         }
         if audio && approximate {
             self.telemetry.approximate_takes += 1;

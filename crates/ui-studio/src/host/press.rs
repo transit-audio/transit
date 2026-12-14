@@ -35,9 +35,11 @@ pub(crate) struct PressPass {
     pub(super) format: bool,
 }
 
-/// What the status line says when the writer dropped a punch's press lead.
-pub(crate) fn dropped_text(why: transit_playback::record::press::DropReason) -> String {
-    format!("The take starts at the punch: what you played from the Record press was not kept ({}).", why.reason())
+/// What the pass says when the writer dropped its audio press lead (N7 judgment section 3: one
+/// combined report per pass, each reason once): the audio on `tracks` starts at the punch, why, and,
+/// when the pass's MIDI kept its press, that it did.
+pub(crate) fn dropped_text(why: transit_playback::record::press::DropReason, tracks: &[String], midi_kept: bool) -> String {
+    transit_engine::take_placement::press_dropped_note(tracks, Some(why.reason()), midi_kept)
 }
 
 impl PressPass {
@@ -63,6 +65,28 @@ impl StudioApp {
                 None => self.recorder.as_ref().and_then(|r| r.press(arrival)),
             };
         }
+    }
+
+    /// The pass's audio tracks by name, once each, in plan order.
+    pub(super) fn take_track_names(&self, plan: &transit_engine::io::Recording) -> Vec<String> {
+        let s = self.engine.session();
+        let mut names: Vec<String> = Vec::new();
+        for t in &plan.takes {
+            if let Some(track) = s.track(t.track)
+                && !names.contains(&track.name)
+            {
+                names.push(track.name.clone());
+            }
+        }
+        names
+    }
+
+    /// What the live status says when the writer dropped the audio lead: the pass's audio tracks,
+    /// and whether its MIDI pass kept its press.
+    fn dropped_notice(&self, why: transit_playback::record::press::DropReason) -> String {
+        let tracks = self.take_plan.as_ref().map(|p| self.take_track_names(p)).unwrap_or_default();
+        let midi_kept = self.player.as_ref().and_then(transit_playback::Player::midi_recording_reader).is_some_and(|r| r.press().is_some());
+        dropped_text(why, &tracks, midi_kept)
     }
 
     /// The press lead's pieces, once the writer kept it and the latch carried its history.
@@ -168,8 +192,9 @@ impl StudioApp {
             }
             PressLead::Dropped(why) if !self.press_pass.said => {
                 self.press_pass.said = true;
-                log::warn!("recording: {}", dropped_text(why));
-                self.status.set(dropped_text(why));
+                let notice = self.dropped_notice(why);
+                log::warn!("recording: {notice}");
+                self.status.set(notice);
                 // The take file holds no lead: the plan names none and says it was dropped.
                 if let Some(plan) = self.take_plan.as_mut() {
                     plan.takes.iter_mut().for_each(|t| {
@@ -186,8 +211,8 @@ impl StudioApp {
     }
 
     /// After the writer finished (an orderly Stop writes a lead still held): `plan` names the press
-    /// lead the take file holds.
-    pub(super) fn plan_press_lead(&mut self, plan: &mut transit_engine::io::Recording) {
+    /// lead the take file holds. Returns why the lead was dropped, for the pass's report to say once.
+    pub(super) fn plan_press_lead(&mut self, plan: &mut transit_engine::io::Recording) -> Option<transit_playback::record::press::DropReason> {
         self.plan_press_decision(plan);
         match self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead) {
             Some(PressLead::Written { .. }) => {
@@ -202,13 +227,11 @@ impl StudioApp {
                     t.press_lead.clear();
                     t.press_dropped = true;
                 });
-                if !self.press_pass.said {
-                    self.press_pass.said = true;
-                    self.status.set(dropped_text(why));
-                }
+                return Some(why);
             }
             _ => plan.takes.iter_mut().for_each(|t| t.press_lead.clear()),
         }
+        None
     }
 }
 

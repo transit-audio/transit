@@ -649,3 +649,7 @@ mod press_host_tests;
 /// N7 through the host, on this rig.
 #[path = "press_midi_host_tests.rs"]
 mod press_midi_host_tests;
+
+/// N7's failure isolation and combined report through the host, on this rig.
+#[path = "press_isolation_host_tests.rs"]
+mod press_isolation_host_tests;
