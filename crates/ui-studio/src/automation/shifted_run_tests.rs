@@ -241,6 +241,52 @@ fn the_forced_end_releases_every_held_control_and_latch() {
     }
 }
 
+/// Review task line 2: a punch-out while playing on a Write track. Nothing is written inside the
+/// take, record ending included; once the take is placed Write writes again in the same play pass, its first point at the
+/// first write step after placement.
+#[test]
+fn write_resumes_after_a_punch_out_while_playing_and_nothing_is_written_inside_the_take() {
+    let (mut app, t) = app_with(AutomationMode::Write);
+    play(&mut app);
+    for i in 0..12 {
+        app.set_value_merged(Target::Fader(t), -6.0 - i as f32, None).unwrap();
+        step(&mut app);
+    }
+    let before = points(&app, t, "volume");
+    assert!(!before.is_empty(), "Write wrote before the press");
+    let press = app.engine.transport.position;
+    press_record(&mut app);
+    for i in 0..30 {
+        app.set_value_merged(Target::Fader(t), -20.0 - (i % 10) as f32, None).unwrap();
+        step(&mut app);
+    }
+    app.run("transport.record", json!({})).unwrap();
+    let mut resumed = None;
+    let mut ending = false;
+    for i in 0..400 {
+        ending |= matches!(app.lifecycle.phase, TransportPhase::RecordEnding { .. });
+        if resumed.is_none() && app.lifecycle.phase == TransportPhase::Playing && !app.record_engaged() {
+            resumed = Some(app.engine.transport.position);
+        }
+        if resumed.is_some_and(|r| app.engine.transport.position > r + 4 * 2_400) {
+            break;
+        }
+        app.set_value_merged(Target::Fader(t), -30.0 - (i % 10) as f32, None).unwrap();
+        step(&mut app);
+    }
+    let resumed = resumed.expect("the take is placed while playing");
+    assert!(ending, "the punch-out went through record ending (the take being placed)");
+    assert!(app.is_playing());
+    let after = points(&app, t, "volume");
+    assert_eq!(within(&after, press, resumed), within(&before, press, resumed), "nothing is written inside the take");
+    let first = after.iter().map(|p| p.0).find(|at| *at >= resumed);
+    let step_s = app.engine.session().sample_rate.samples(WRITE_STEP_S);
+    assert!(
+        first.is_some_and(|at| at < resumed + step_s + 512),
+        "Write writes again from the first write step after placement ({resumed}): {first:?}"
+    );
+}
+
 /// With the seam at a known zero shift (production before activation) the run boundary changes
 /// nothing: a Write track's released Pan run is kept across the press as today, and Write goes on
 /// writing during the take.
