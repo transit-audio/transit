@@ -472,7 +472,6 @@ pub(crate) struct Scope {
 /// sound), the descriptive metadata (name, color and rating: rulings 1a to 1c), and the lock flags
 /// when the edit is a lock toggle. The fields are listed without `..`, so a field added to [`Clip`]
 /// has to be decided here.
-
 pub(crate) fn same(a: &Clip, b: &Clip, scope: Scope) -> bool {
     let Clip {
         id,
