@@ -301,6 +301,11 @@ impl StudioApp {
     /// and Touch lets go that long after the last value.
     pub(crate) fn apply_edits(&mut self, edits: Vec<(transit_model::TrackId, usize, String, f32)>) {
         for (t, slot, param, value) in edits {
+            // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4):
+            // the session keeps its value.
+            if self.refuse_shifted_param(t, slot, &param) {
+                continue;
+            }
             // A hosted plug-in re-reports a value it already has (a keep-alive, a rounded echo):
             // only a changed value is a touch, or the held lane would fill with identical points.
             let unchanged = crate::automation::Lane::of_param(t, slot, &param).is_some_and(|(track, lane)| {

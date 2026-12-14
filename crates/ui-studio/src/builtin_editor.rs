@@ -115,6 +115,10 @@ impl StudioApp {
     /// Writes one built-in parameter: merged into the gesture in progress.
     pub(crate) fn set_builtin_param(&mut self, key: (TrackId, usize), param: &str, value: f32) {
         let (t, slot) = key;
+        // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4).
+        if self.refuse_shifted_param(t, slot, param) {
+            return;
+        }
         self.builtin_editor.gesture = true;
         self.touch_param(t, slot, param, false);
         let r = if slot == transit_mix::INSTRUMENT_SLOT {

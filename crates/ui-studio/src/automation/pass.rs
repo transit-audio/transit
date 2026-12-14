@@ -109,7 +109,7 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     let mut wrote = false;
     for (id, lane) in writes {
         let Some(t) = s.track(id) else { continue };
-        if !lane.valid(t) {
+        if !lane.valid(t) || app.refuse_shifted_write(id, &lane, None) {
             continue;
         }
         let key = (id, lane.id());

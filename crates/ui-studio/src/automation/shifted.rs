@@ -39,6 +39,12 @@ impl StudioApp {
             .collect()
     }
 
+    /// The take `t` records, when its writing is refused: a recording track whose take may be
+    /// shifted.
+    fn refused_take(&self, t: TrackId) -> bool {
+        self.recording_tracks().contains(&t) && rule::refuses_writing(self.shifted_take(t))
+    }
+
     /// The lane's header name and the track's name, for a notice.
     fn names(&mut self, t: TrackId, lane: &Lane) -> (String, String) {
         let s = self.engine.session_arc();
@@ -114,8 +120,56 @@ impl StudioApp {
         }
         None
     }
+
+    /// An operation that would begin writing `lane` on `t` is refused, before it changes a value, a
+    /// gesture, a mode, the undo history or the document, while a record operation is engaged
+    /// (pending or running) and `t` records a take that may be shifted, when `t`'s mode writes
+    /// (`mode`: the mode the operation would give it, else the track's). The notice is on the
+    /// status line; the recording keeps running. Returns whether it was refused.
+    pub(crate) fn refuse_shifted_write(&mut self, t: TrackId, lane: &Lane, mode: Option<AutomationMode>) -> bool {
+        use AutomationMode as M;
+        if !self.record_engaged() || !self.refused_take(t) {
+            return false;
+        }
+        let mode = mode.or_else(|| self.engine.session().track(t).map(|x| x.mixer.automation_mode));
+        if !matches!(mode, Some(M::Write | M::Touch | M::Latch | M::TouchLatch)) {
+            return false;
+        }
+        let take = self.shifted_take(t);
+        let (lane, track) = self.names(t, lane);
+        let Some(text) = rule::writing_refusal(take, &lane, &track) else { return false };
+        self.status.set(&text);
+        true
+    }
+
+    /// [`Self::refuse_shifted_write`] for a plug-in parameter (`slot` the insert, or the
+    /// instrument's slot): a panel, an editor, a preset recall or a mapped controller.
+    pub(crate) fn refuse_shifted_param(&mut self, t: TrackId, slot: usize, param: &str) -> bool {
+        Lane::of_param(t, slot, param).is_some_and(|(t, lane)| self.refuse_shifted_write(t, &lane, None))
+    }
+
+    /// `mix.automation_mode` to Write would begin writing Volume on a refused track at once: the
+    /// command is refused whole, before the mode changes. Touch, Latch and the others are idle
+    /// modes and pass.
+    pub(crate) fn refuse_shifted_mode(&mut self, params: &Value) -> Option<String> {
+        let mode = params.get("mode").and_then(Value::as_str).and_then(AutomationMode::from_id);
+        if mode != Some(AutomationMode::Write) {
+            return None;
+        }
+        let tracks: Vec<TrackId> = params.get("tracks")?.as_array()?.iter().filter_map(Value::as_u64).map(TrackId).collect();
+        for t in tracks {
+            if self.refuse_shifted_write(t, &Lane::Volume, Some(AutomationMode::Write)) {
+                return Some(self.status.last_text());
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
 #[path = "shifted_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shifted_entry_tests.rs"]
+mod entry_tests;

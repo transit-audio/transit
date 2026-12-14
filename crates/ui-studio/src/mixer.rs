@@ -49,6 +49,8 @@ mod short;
 mod strip;
 
 use channel::strip;
+#[cfg(test)]
+pub(crate) use controls::begin_drag;
 use controls::{Exact, Readout, control, readout};
 pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};

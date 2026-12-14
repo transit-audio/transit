@@ -101,6 +101,12 @@ impl StudioApp {
     /// Set a control (dB, or balance for a knob) as part of a merged gesture: `key` is the
     /// gesture's merge key, by default the control's own drag key.
     pub fn set_value_merged(&mut self, t: Target, v: f32, key: Option<&str>) -> Result<Value, String> {
+        // A move of a writing track's control beside a take that may be shifted is refused before
+        // it changes anything (ADR 0073 Part 4 as amended for v0.8.0).
+        let (track, lane) = crate::automation::Lane::of_target(t);
+        if self.refuse_shifted_write(track, &lane, None) {
+            return Err(self.status.last_text());
+        }
         let r = self.set_value_keyed(t, v, key);
         // The touched control's own commands belong to a running pass.
         crate::automation::note_pass_edit(self);
