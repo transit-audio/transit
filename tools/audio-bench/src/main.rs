@@ -7,14 +7,20 @@ use std::sync::Arc;
 /// The MIDI modes' Ctrl+C handler. It only sets flags: the first press stops the run, which
 /// releases the note; a further press ends the process at once only while no note-on is
 /// outstanding ([`Interrupt::ctrl_c`]).
-fn install_ctrl_c(interrupt: &Arc<Interrupt>) -> Result<(), String> {
+fn install_ctrl_c(interrupt: &Arc<Interrupt>, midi: bool) -> Result<(), String> {
     let handler = Arc::clone(interrupt);
     ctrlc::set_handler(move || {
         if handler.ctrl_c() {
             std::process::exit(130);
         }
     })
-    .map_err(|e| format!("the Ctrl+C handler could not be installed, so a note could be left sounding: {e}"))
+    .map_err(|e| {
+        if midi {
+            format!("the Ctrl+C handler could not be installed, so a note could be left sounding: {e}")
+        } else {
+            format!("Ctrl+C could not be handled ({e}); run again from a terminal that passes it on")
+        }
+    })
 }
 
 /// Print a MIDI mode's report lines and the command, and write its JSON where asked.
@@ -39,7 +45,7 @@ fn midi_roundtrip(
     args: &[String],
     interrupt: &Arc<Interrupt>,
 ) -> Result<(), String> {
-    install_ctrl_c(interrupt)?;
+    install_ctrl_c(interrupt, true)?;
     let report = run_midi_roundtrip(config, midi, interrupt)?;
     finish(report.lines(), |command| report.json(command, &report::today(), &report::machine()), midi.json.as_deref(), args)
 }
@@ -51,7 +57,7 @@ fn placement(
     args: &[String],
     interrupt: &Arc<Interrupt>,
 ) -> Result<(), String> {
-    install_ctrl_c(interrupt)?;
+    install_ctrl_c(interrupt, true)?;
     let report = run_placement(config, options, interrupt)?;
     finish(report.lines(), |command| report.json(command, &report::today(), &report::machine()), options.json.as_deref(), args)
 }
@@ -63,7 +69,7 @@ fn stamp_trace(
     condition: audio_bench::trace::Condition,
     interrupt: &Arc<Interrupt>,
 ) -> Result<(), String> {
-    install_ctrl_c(interrupt)?;
+    install_ctrl_c(interrupt, false)?;
     let capture =
         audio_bench::trace::run(config, &audio_bench::trace::Options { condition, interrupt: Some(Arc::clone(interrupt)), ..Default::default() })?;
     std::fs::write(path, capture.file_text()).map_err(|e| format!("{}: {e}", path.display()))?;
