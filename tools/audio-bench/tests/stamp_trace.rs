@@ -249,7 +249,7 @@ fn run_line(line: &str) -> trace::Capture {
     trace::run(&Config { seconds: 0.2, ..config }, &trace::Options { condition, ..Default::default() }).expect("the fake capture")
 }
 
-/// `--stamp-trace` with nothing else takes the device's own settings; the header says so.
+/// `--stamp-trace` with nothing else takes transit's default rate and the driver's period; the header says so.
 #[test]
 fn a_capture_without_settings_uses_the_defaults_and_says_so() {
     let capture = run_line("--backend fake --stamp-trace t.csv");
@@ -257,7 +257,7 @@ fn a_capture_without_settings_uses_the_defaults_and_says_so() {
     let rows = rows_of(&text);
     assert!(rows.iter().all(|r| r.nominal_rate == trace::FAKE_DEFAULT_RATE && r.frames == 64), "the fake's reported defaults");
     for wanted in [
-        "# sample_rate_hz=48000 (rate_source=default)",
+        "# sample_rate_hz=48000 (rate_source=transit-default)",
         "# requested_period_frames=driver default (period_source=default)",
         "# mode=Shared (mode_source=default)",
         "# device_source: output=default input=default",
@@ -285,4 +285,73 @@ fn asio_without_a_driver_name_says_which_flag_to_add() {
     let error = trace::run(&config, &trace::Options::default()).unwrap_err();
     assert!(error.contains("--device") && error.contains("--list-devices --system ASIO"), "{error}");
     assert_eq!(error.lines().count(), 1, "one line");
+}
+
+/// The fake of a device that runs at `own` Hz and opens at `supported` (a real device's plan).
+fn device(own: u32, supported: &[u32]) -> ab::fake::FakeBackend {
+    let format = ab::Format::new(own, 2, ab::SampleFormat::F32);
+    let attempt =
+        ab::OpenRequest { format, period: ab::Period::Frames(64), mode: ab::Mode::Shared, origin: ab::HostOrigin::default(), calibration: None };
+    ab::fake::FakeBackend::new(format).with_attempts(vec![attempt]).with_capture(2, false).with_device_rates(own, supported)
+}
+
+/// A capture of `fake` for one tenth of a second; `rate` 0 is "not given", as the CLI passes it.
+fn capture_of(fake: &ab::fake::FakeBackend, rate: u32) -> trace::Capture {
+    let mut config = config(0.1);
+    (config.request.loopback, config.request.rate, config.request.period) = (true, rate, None);
+    let handle = fake.clone();
+    let script = Script { seconds: 0.1, ..config.fake.clone() };
+    let capture = trace::capture_on(Kind::Fake, fake, &config.request, 0.1, &trace::Options::default(), &mut || {
+        // The blocks are paced at the rate the output opened at.
+        let opened = handle.opens().iter().find(|(d, _)| *d == ab::Direction::Output).map_or(48_000, |(_, o)| o.format.rate);
+        audio_bench::fake::drive(&handle, &Request { rate: opened, period: Some(64), ..config.request.clone() }, 64, &script)
+    });
+    capture.expect("the fake capture")
+}
+
+fn header_line(capture: &trace::Capture, wanted: &str) -> bool {
+    capture.file_text().lines().any(|l| l == wanted)
+}
+
+/// Without `--rate` the capture asks for 48000 first, whatever the device's own rate is (the fake's
+/// plans honor the wish, so a substituted 48000 can no longer hide a wrong default).
+#[test]
+fn without_a_rate_the_capture_asks_for_48000_first_and_the_header_says_so() {
+    let capture = capture_of(&device(44_100, &[44_100, 48_000, 96_000]), 0);
+    assert_eq!((capture.opened.render_rate, capture.opened.capture_rate), (48_000, Some(48_000)));
+    assert!(header_line(&capture, "# sample_rate_hz=48000 (rate_source=transit-default)"));
+    assert!(rows_of(&capture.file_text()).iter().all(|r| r.nominal_rate == 48_000));
+}
+
+/// A device that cannot open 48000 runs at its own rate, and the header says `device`.
+#[test]
+fn a_device_without_48000_runs_at_its_own_rate_and_the_header_says_device() {
+    let capture = capture_of(&device(44_100, &[44_100]), 0);
+    assert_eq!((capture.opened.render_rate, capture.opened.capture_rate), (44_100, Some(44_100)));
+    assert!(header_line(&capture, "# sample_rate_hz=44100 (rate_source=device)"));
+    assert!(rows_of(&capture.file_text()).iter().all(|r| r.nominal_rate == 44_100));
+}
+
+/// `--rate` is asked as given; the header says `given`, or `given-fallback` when the device opened another.
+#[test]
+fn a_given_rate_is_asked_and_the_header_says_whether_it_opened() {
+    let both = device(48_000, &[44_100, 48_000]);
+    let capture = capture_of(&both, 44_100);
+    assert_eq!(capture.opened.render_rate, 44_100);
+    assert!(header_line(&capture, "# sample_rate_hz=44100 (rate_source=given)"));
+    let capture = capture_of(&both, 96_000);
+    assert_eq!(capture.opened.render_rate, 48_000);
+    assert!(header_line(&capture, "# sample_rate_hz=48000 (rate_source=given-fallback)"));
+}
+
+/// The input is asked at the rate the output opened at, as the product does; the other modes still
+/// plan the input first, at the requested rate.
+#[test]
+fn the_input_follows_the_output_rate_in_a_capture_and_not_in_the_other_modes() {
+    let split = || device(44_100, &[44_100]).with_input_rates(&[44_100, 48_000]);
+    let capture = capture_of(&split(), 0);
+    assert_eq!((capture.opened.render_rate, capture.opened.capture_rate), (44_100, Some(44_100)), "the input follows the output");
+    let request = Request { rate: 48_000, loopback: true, period: Some(64), ..config(0.1).request };
+    let other = audio_bench::session::run_with(&split(), &request, &trace::Recorder::new(8), &mut || Ok(())).expect("the other modes' open");
+    assert_eq!((other.render_rate, other.capture_rate), (44_100, Some(48_000)), "the other modes plan the input at the requested rate");
 }

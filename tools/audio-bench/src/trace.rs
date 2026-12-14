@@ -20,8 +20,11 @@ use transit_playback::device_clock::stamp_trace::{Row, column_header, comment};
 pub const DEFAULT_SECONDS: f64 = 60.0;
 /// The longest `--stamp-trace` run: the ring and the text stay small, and a forgotten run ends.
 pub const MAX_SECONDS: f64 = 600.0;
+/// The rate a capture asks for when `--rate` is not given: what transit asks for a new session
+/// (the session rate first; a device that cannot open it runs at its own rate).
+pub const DEFAULT_RATE: u32 = 48_000;
 /// The rate of the fake backend when `--stamp-trace` is given none.
-pub const FAKE_DEFAULT_RATE: u32 = 48_000;
+pub const FAKE_DEFAULT_RATE: u32 = DEFAULT_RATE;
 /// Rows each direction's ring holds: seconds of slack for a stalled drain at small periods.
 pub const RING_ROWS: usize = 16_384;
 
@@ -266,7 +269,8 @@ pub struct Capture {
     pub requested_period: Option<u32>,
     pub seconds: f64,
     pub condition: Condition,
-    /// What the run asked of the backend; a rate of 0 or no period is the device's own.
+    /// What the run asked of the backend; a rate of 0 is "not given" (the capture asked for
+    /// [`DEFAULT_RATE`]), no period is the driver's own.
     pub request: Request,
     pub collected: Collected,
 }
@@ -284,7 +288,10 @@ pub fn capture_on(
     let recorder = Recorder::new(options.capacity);
     let stop = Arc::new(AtomicBool::new(false));
     let mut drain: Option<std::thread::JoinHandle<(Collected, [Sink; 2])>> = None;
-    let started = session::run_with(backend, request, &recorder, &mut || {
+    // Not given: what transit asks for a new session; every backend falls back to the device's own
+    // rate when it cannot open it. The input then asks for the rate the output opened, as the product does.
+    let asked = Request { rate: if request.rate == 0 { DEFAULT_RATE } else { request.rate }, ..request.clone() };
+    let started = session::run_with_input(backend, &asked, true, &recorder, &mut || {
         let mut sinks = recorder.take_sinks()?;
         let stop = Arc::clone(&stop);
         drain = Some(std::thread::spawn(move || {
@@ -341,17 +348,13 @@ pub fn wait_or_interrupt(time: std::time::Duration, interrupt: Option<&Interrupt
 /// `--stamp-trace`: open the chosen backend as every other mode does and record for
 /// `config.seconds`.
 pub fn run(config: &Config, options: &Options) -> Result<Capture, String> {
-    run_resolved(config, options).map(|mut capture| {
-        // The header says whether the rate was given: the fake's own default is not.
-        capture.request.rate = config.request.rate;
-        capture
-    })
+    run_resolved(config, options)
 }
 
 fn run_resolved(config: &Config, options: &Options) -> Result<Capture, String> {
     let seconds = config.seconds;
     // One capture records both directions: the output opens beside the input.
-    let mut request = Request { loopback: true, ..config.request.clone() };
+    let request = Request { loopback: true, ..config.request.clone() };
     let interrupt = options.interrupt.clone();
     let sleep = move || {
         wait_or_interrupt(std::time::Duration::from_secs_f64(seconds), interrupt.as_deref());
@@ -359,15 +362,13 @@ fn run_resolved(config: &Config, options: &Options) -> Result<Capture, String> {
     };
     match config.kind {
         Kind::Fake => {
-            // The fake's own defaults.
-            if request.rate == 0 {
-                request.rate = FAKE_DEFAULT_RATE;
-            }
+            // The fake's own defaults; `request` keeps a rate of 0 for the header.
+            let fake_request = Request { rate: if request.rate == 0 { FAKE_DEFAULT_RATE } else { request.rate }, ..request.clone() };
             let period = request.period.unwrap_or(crate::FAKE_DEFAULT_PERIOD);
-            let backend = fake::backend(&request, period);
+            let backend = fake::backend(&fake_request, period);
             let script = fake::Script { seconds, ..config.fake.clone() };
             let handle = backend.clone();
-            capture_on(config.kind, &backend, &request, seconds, options, &mut || fake::drive(&handle, &request, period, &script))
+            capture_on(config.kind, &backend, &request, seconds, options, &mut || fake::drive(&handle, &fake_request, period, &script))
         }
         Kind::Asio => {
             if request.device.is_none() {
@@ -412,6 +413,18 @@ fn period_text(achieved: Option<&ab::Achieved>) -> String {
 }
 
 impl Capture {
+    /// Where the rate came from: `given` (`--rate`, opened as asked), `given-fallback` (`--rate`, but
+    /// the device opened another), `transit-default` ([`DEFAULT_RATE`], opened as asked) or `device`
+    /// (no `--rate`, and the device could not open [`DEFAULT_RATE`], so it ran at its own).
+    pub fn rate_source(&self) -> &'static str {
+        match (self.request.rate, self.opened.render_rate) {
+            (0, rate) if rate == DEFAULT_RATE => "transit-default",
+            (0, _) => "device",
+            (asked, rate) if asked == rate => "given",
+            _ => "given-fallback",
+        }
+    }
+
     /// The `#` header: the version, the backend, the devices as the driver names them, the format
     /// and the run. No audio, no user, machine or path.
     pub fn header(&self) -> Vec<String> {
@@ -430,7 +443,7 @@ impl Capture {
         lines.push(comment(&format!("output_device={}", self.opened.device)));
         lines.push(comment(&format!("input_device={}", self.opened.capture_device.as_deref().unwrap_or("none"))));
         let source = |given: bool| if given { "given" } else { "default" };
-        lines.push(comment(&format!("sample_rate_hz={} (rate_source={})", self.opened.render_rate, source(self.request.rate != 0))));
+        lines.push(comment(&format!("sample_rate_hz={} (rate_source={})", self.opened.render_rate, self.rate_source())));
         lines.push(comment(&format!("mode={:?} (mode_source={})", self.request.mode, source(self.request.mode != ab::Mode::Shared))));
         lines.push(comment(&format!(
             "device_source: output={} input={}",

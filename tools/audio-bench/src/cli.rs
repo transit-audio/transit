@@ -19,7 +19,7 @@ usage: audio-bench [options]   (--version prints the version and the commit it w
   --in-mode shared|exclusive  mode of the capture stream when it differs from --mode (the calibration stays keyed on --mode)
   --period <frames>      requested period: 32, 64, 128, ... (default: the driver's); with --backend asio the buffer size
                          asked of createBuffers, snapped to the driver's steps (the table shows what it granted)
-  --rate <Hz>            sample rate (default 48000; with --stamp-trace the device's own current rate)
+  --rate <Hz>            sample rate (default 48000, transit's default; a device that cannot open it runs at its own rate)
   --seconds <N>          measurement time (default 20)
   --loopback             output-to-input cable: measure the round trip
   --out-ch <n>           1-based output channel of the cable (default 1)
@@ -339,7 +339,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     if let Some(path) = trace {
         // Without --backend: the platform's own (native WASAPI on Windows, cpal elsewhere). Without
-        // --rate: rate 0, the device's current rate; without --period: the driver's own period.
+        // --rate: rate 0, "not given": the capture asks for 48000 and the device's own rate is the fall-back;
+        // without --period: the driver's own period.
         if !backend_given {
             kind = if cfg!(windows) { Kind::Wasapi } else { Kind::Cpal };
         }
@@ -372,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn stamp_trace_without_flags_asks_for_the_devices_own_rate_and_the_platform_backend() {
+    fn stamp_trace_without_flags_leaves_the_rate_not_given_and_takes_the_platform_backend() {
         let Ok(Command::StampTrace { config, .. }) = parse_str("--stamp-trace t.csv") else { panic!("did not parse") };
         assert_eq!((config.request.rate, config.request.period), (0, None));
         assert_eq!(config.kind, if cfg!(windows) { Kind::Wasapi } else { Kind::Cpal });

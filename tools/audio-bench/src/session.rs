@@ -111,10 +111,25 @@ pub fn run(
     run_with(backend, request, &Probe { shared, loopback: request.loopback }, drive)
 }
 
-/// [`run`] with any [`Callbacks`].
+/// [`run`] with any [`Callbacks`]. The input is planned with the requested rate, before the output opens.
 pub fn run_with(
     backend: &dyn ab::Backend,
     request: &Request,
+    callbacks: &dyn Callbacks,
+    drive: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Opened, String> {
+    run_with_input(backend, request, false, callbacks, drive)
+}
+
+/// [`run_with`] where, with `input_follows_output`, the input is planned AFTER the output opened and
+/// asks for the rate the output opened at, as the product does (the input opens at the output's rate:
+/// `Player::open_input`). A device where the output fell back to its own rate then gets an input at
+/// that rate, not at the one the output could not open. A duplex backend (ASIO) plans its input first
+/// either way: both streams are one device.
+pub fn run_with_input(
+    backend: &dyn ab::Backend,
+    request: &Request,
+    input_follows_output: bool,
     callbacks: &dyn Callbacks,
     drive: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Opened, String> {
@@ -125,26 +140,27 @@ pub fn run_with(
     let render_plan = backend
         .plan_render(&ab::OutputWish {
             device: request.device.clone(),
-            // Rate 0 asks for the device's own current rate (`--stamp-trace` without `--rate`).
-            rates: if request.rate == 0 { Vec::new() } else { vec![request.rate] },
+            rates: vec![request.rate],
             channels: request.out_ch.max(2),
             period: request.period,
         })
         .map_err(|e| format!("output: {e}"))?;
     let render_plan = in_mode(render_plan, request.mode);
-    let capture_plan = request
-        .loopback
-        .then(|| {
-            backend
-                .plan_capture(&ab::InputWish {
-                    device: request.in_device.clone().or_else(|| request.device.clone()),
-                    rate: (request.rate != 0).then_some(request.rate),
-                    period: request.period,
-                })
-                .map_err(|e| format!("input: {e}"))
-                .map(|plan| in_mode(plan, request.in_mode.unwrap_or(request.mode)))
-        })
-        .transpose()?;
+    let plan_input = |rate: u32| -> Result<ab::Plan, String> {
+        backend
+            .plan_capture(&ab::InputWish {
+                device: request.in_device.clone().or_else(|| request.device.clone()),
+                rate: Some(rate),
+                period: request.period,
+            })
+            .map_err(|e| format!("input: {e}"))
+            .map(|plan| in_mode(plan, request.in_mode.unwrap_or(request.mode)))
+    };
+    // A duplex backend (ASIO) needs the input built first, on the output's own device. The native WASAPI
+    // backend pairs an input with the output only when none is named: `--in-device` opens that input itself.
+    let named_input = request.in_device.is_some() && backend.system() == "WASAPI";
+    let duplex_first = request.loopback && !named_input && backend.capture_with_render(&render_plan.endpoint);
+    let mut capture_plan = (request.loopback && (duplex_first || !input_follows_output)).then(|| plan_input(request.rate)).transpose()?;
     let open_capture = |plan: &ab::Plan| -> Result<(Box<dyn ab::Stream>, ab::Achieved), String> {
         let (stream, achieved) =
             open_first(&plan.attempts, |attempt| backend.open_capture(&plan.endpoint, attempt, callbacks.capture(in_index), callbacks.error(false)))
@@ -155,10 +171,6 @@ pub fn run_with(
         callbacks.capture_opened(&achieved)?;
         Ok((stream, achieved))
     };
-    // A duplex backend (ASIO) needs the input built first, on the output's own device. The native WASAPI
-    // backend pairs an input with the output only when none is named: `--in-device` opens that input itself.
-    let named_input = request.in_device.is_some() && backend.system() == "WASAPI";
-    let duplex_first = capture_plan.is_some() && !named_input && backend.capture_with_render(&render_plan.endpoint);
     let mut capture = None;
     if let (true, Some(plan)) = (duplex_first, &capture_plan) {
         capture = Some(open_capture(&ab::Plan { endpoint: render_plan.endpoint.clone(), attempts: plan.attempts.clone() })?);
@@ -171,6 +183,9 @@ pub fn run_with(
         return Err(format!("the output opened with {} channels; --out-ch {} does not exist", achieved.format.channels, request.out_ch));
     }
     callbacks.render_opened(&achieved)?;
+    if request.loopback && capture_plan.is_none() {
+        capture_plan = Some(plan_input(achieved.format.rate)?);
+    }
     if let (None, Some(plan)) = (&capture, &capture_plan) {
         capture = Some(open_capture(plan)?);
     }
