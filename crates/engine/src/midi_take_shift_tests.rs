@@ -188,3 +188,17 @@ fn a_midi_pass_wholly_in_its_lead_is_placed_by_stop_and_said() {
     let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).collect();
     assert_eq!(said, [&format!("The take on Keys contains only 0.01 s of material placed before the record start. It was kept at {where_}.")]);
 }
+
+/// The review's case (a) of the pass end (R1 finding 1): the end counts as captured, so an event
+/// captured at the end (here 5,000) is not the pass's even though its shifted position (2,600) lies
+/// inside it: membership is a capture fact. The note before it is placed at 600 since the latch.
+/// Negative control: the filter after `shifted` (on placed offsets) admits pitch 62.
+#[test]
+fn boundary_a_an_event_captured_at_the_end_is_left_out_though_placed_inside_it() {
+    let (tempo, sr) = tempo();
+    let events = [on(3_000, 60), off(4_000, 60), on(5_000, 62), off(5_500, 62)];
+    let shifts = [TrackShift { track: T, shift: 2_400 }];
+    let built = build_shifted(&tempo, sr, &events, &cut(96_000, 5_000, 0), None, 5_000, Shifts(&shifts)).0;
+    assert_eq!(built.len(), 1);
+    assert_eq!(notes(&built[0]), vec![(60, 24, 40)], "600 to 1,600 since the latch; nothing of pitch 62");
+}

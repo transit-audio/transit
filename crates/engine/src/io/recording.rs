@@ -115,6 +115,15 @@ pub struct Recording {
     /// recovery reads). Every track of the pass is cut into laps through it, so audio and MIDI
     /// decide from the same end whether the transport wrapped (#567); without it, the end is
     /// worked out from the plan's take files and journal ([`pass_end`]).
+    ///
+    /// Its coordinates (ADR 0073 rules 3.3 and 3.5), the same from Stop and from recovery: samples
+    /// since the latch with every MIDI term AS CAPTURED, unshifted (an event's `offset + 1`, the
+    /// clock of `RecEvent::offset` and of Stop), so whether an event belongs to the pass is a
+    /// capture fact decided on its unshifted offset (`midi_take::build_takes`, #808), and a MIDI
+    /// track's laps run through its placed end `end - s` as its held notes end at `stop - s`. The
+    /// audio term counts from the take's origin (`max(0, takes_end - audio_lead)`, rule 3.3), never
+    /// more than the take's capture extent, and the audio is cut at `end + audio_lead`. The shift is
+    /// applied in one place, the MIDI builder; at shift 0 every term is as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Samples>,
     /// The count-in the pass played before its latch, in session samples: `Some(0)` for a pass
@@ -173,11 +182,9 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
             crate::midi_journal::Reading::Complete(j) | crate::midi_journal::Reading::CutOff(j) => Some(j),
             crate::midi_journal::Reading::Malformed(_) | crate::midi_journal::Reading::ReadError(_) => None,
         })
-        .and_then(|j| {
-            // Each event where it is placed (rule 3.5): its offset less its track's shift.
-            let shifts = crate::take_placement::Shifts(&j.header.shifts);
-            j.events().iter().map(|ev| ev.offset.saturating_sub(shifts.of(ev.track).samples).saturating_add(1)).max()
-        });
+        // Each event where it was captured, unshifted, as Stop's `played` term counts it (see
+        // `Recording::end`): `build_takes` places the end by each track's shift itself.
+        .and_then(|j| j.events().iter().map(|ev| ev.offset.saturating_add(1)).max());
     audio.into_iter().chain(midi).max()
 }
 

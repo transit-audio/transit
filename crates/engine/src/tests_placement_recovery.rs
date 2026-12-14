@@ -237,3 +237,59 @@ fn recovery_places_a_take_that_holds_only_its_lead_as_completion_does() {
     assert!(want.contains(&"audio 42000 4800 0".to_string()), "placed whole where it was played: {want:?}");
     let _ = std::fs::remove_dir_all(&s.dir);
 }
+
+/// Completion and crash recovery of the scene, each as a musician sees it ([`seen`]).
+fn placed_both(tag: &str, shift: Option<Samples>) -> (Vec<String>, Vec<String>) {
+    let s = scene(tag, shift);
+    let p = plan(&s, shift);
+    let mut live = Engine::default();
+    *live.session_mut() = s.e.session().clone();
+    let pass = crate::midi_journal::read_pass(&s.journal, p.takes.clone()).unwrap();
+    let midi = crate::io::MidiPass { shifts: Shifts(&pass.shifts), plan: &p, events: &pass.events, stop: pass.stop, wrap: None, held: &[] };
+    let placed = crate::io::place_pass(&mut live, &p, vec![(s.audio, s.take.clone())], true, Some(midi));
+    assert!(placed.refused.is_none(), "{:?}", placed.refused);
+    let w = Autosaver::new(s.root.clone());
+    w.write(s.e.session_arc(), None, Some(p));
+    drop(w);
+    let mut left = leftovers(&s.root);
+    let mut recovered = Engine::default();
+    let rec = recover(&mut recovered, &left.remove(0)).unwrap();
+    assert!(rec.refused.is_none(), "{rec:?}");
+    let both = (seen(&live, s.audio, s.midi), seen(&recovered, s.audio, s.midi));
+    let _ = std::fs::remove_dir_all(&s.dir);
+    both
+}
+
+/// The review's case (c) of the pass end (R1 finding 1), asserted on each path on its own, never
+/// only against the other: at a shift of 2,400 the journal's note 64 (on 10,000, off 12,000) is
+/// placed at 7,600 since the latch with its release (tick 304, 80 ticks long), and note 60 at
+/// -1,000 is hidden lead; at no shift both sound where played. Before the fix the recovered end
+/// counted the journal where placed (12,000 - 2,400 + 1 = 9,601) while the pass-end filter reads
+/// offsets as captured, so both paths dropped note 64 alike. Negative control: `pass_end`'s MIDI
+/// term less the shift again drops note 64 from both.
+#[test]
+fn a_shifted_take_keeps_its_last_note_and_release_on_completion_and_recovery() {
+    for (tag, shift, midi) in [
+        ("abs-none", None, "midi 48000 [(60, 56, 20), (64, 400, 80)]"),
+        ("abs-zero", Some(0), "midi 48000 [(60, 56, 20), (64, 400, 80)]"),
+        ("abs-2400", Some(2_400), "midi 48000 [(60, -40, 20), (64, 304, 80)]"),
+    ] {
+        let (completed, recovered) = placed_both(tag, shift);
+        assert!(completed.contains(&midi.to_string()), "completion, shift {shift:?}: {completed:?}");
+        assert!(recovered.contains(&midi.to_string()), "recovery, shift {shift:?}: {recovered:?}");
+    }
+}
+
+/// The pass end recovery finds (R1 finding 1, case (c)) counts each journaled MIDI event where it
+/// was captured, `offset + 1` unshifted, as Stop's `played` term does, so no event of the journal
+/// lies at or past it: 12,001 at a shift of 2,400 as at none; the audio term (2,400 from the take's
+/// origin) is smaller. Negative control: the term less the shift gives 9,601.
+#[test]
+fn the_recovered_pass_end_counts_the_journal_as_captured() {
+    for shift in [None, Some(2_400)] {
+        let s = scene(&format!("end-{}", shift.unwrap_or(0)), shift);
+        let p = plan(&s, shift);
+        assert_eq!(crate::io::pass_end(&s.e, &p), Some(12_001), "shift {shift:?}");
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+}
