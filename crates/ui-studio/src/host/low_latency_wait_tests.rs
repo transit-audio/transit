@@ -2,7 +2,9 @@
 //! while a start, Locate, Record or record-off is tracked, a Stop is owed or a real-time render
 //! runs, the command records the preference and shows it pending, publishes nothing, and so never
 //! supersedes the plan a pending request awaits; the frame step's session sync publishes it once
-//! `sync_allowed()` holds. A capture for a save in that window does not publish it either. On the
+//! `sync_allowed()` holds. A capture for a save in that window does not publish it either. While a
+//! record operation is under way (`record_engaged`) the option is refused instead (ADR 0073 rule
+//! 3.7): the pending-Record case is a refusal test. On the
 //! base the command published at once: the pending start and Record were refused ("the session
 //! changed under it") and the Player held the new limit while the request was still tracked.
 //! Commands, the device-free Player and its seams only, on stepped blocks.
@@ -105,24 +107,50 @@ fn a_low_latency_change_waits_for_a_tracked_locate() {
 }
 
 /// RecordPending: a Record of an armed MIDI track whose precondition published the arm and whose
-/// plan is not yet prepared. The option waits; the pass records; the option applies once the
-/// Record's receipt retires. (Base: the Record was refused with the superseded sentence.)
+/// plan is not yet prepared. A Record under way is `record_engaged`, where the option does not
+/// wait but is refused (ADR 0073 rule 3.7; ADR 0062's ruling: "the wait applies only outside
+/// `record_engaged`"): the command errs with the reason, the reason is on the status line, nothing
+/// is recorded, nothing is pending or published, and the Record is not superseded. The same while
+/// Recording. After the pass the change is accepted and applies. (Before S0 this test expected the
+/// change to wait and apply during the take; that expectation is what rule 3.7 forbids.)
 #[test]
-fn a_low_latency_change_waits_for_a_pending_record() {
-    let dir = transit_test_support::TestDir::new("low-latency-waits-record");
+fn a_low_latency_change_is_refused_for_a_pending_record() {
+    let refused = crate::low_latency::REFUSED_RECORDING;
+    let dir = transit_test_support::TestDir::new("low-latency-refused-record");
     let mut app = app();
     app.autosave_dir = Some(dir.join("Autosave"));
     let t = app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
     app.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
     assert_eq!(app.run("transport.record", json!({})).unwrap()["transport"], "submitted");
     assert!(super::testing::record_tracked(&app));
-    turn_on_while_waiting(&mut app);
+    assert!(app.record_engaged() && !app.sync_allowed(), "RecordPending: {:?}", app.lifecycle.phase);
+    let held = (app.ui.low_latency, app.ui.low_latency_limit_ms, app.low_latency.revision, app.low_latency.published);
+    let unchanged = |app: &StudioApp, why: &str| {
+        assert_eq!(
+            (app.ui.low_latency, app.ui.low_latency_limit_ms, app.low_latency.revision, app.low_latency.published),
+            held,
+            "{why}: nothing recorded"
+        );
+        assert_eq!(player(app).requested_low_latency(), None, "{why}: nothing published");
+    };
+    // `pending` also follows the Record's own plan publication; the refusal leaves it as it was.
+    let pending = app.low_latency.pending;
+    assert_eq!(app.run("options.low_latency", json!({"value": true})), Err(refused.to_string()), "refused while the Record is pending");
+    assert_eq!(app.low_latency.pending, pending, "the refusal changes nothing pending");
+    assert_eq!(app.status, refused, "the reason is on the status line");
+    unchanged(&app, "RecordPending");
     until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
-    assert_ne!(app.status, SUPERSEDED);
-    applied_once_allowed(&mut app);
+    assert_ne!(app.status, SUPERSEDED, "the Record was not superseded");
+    assert_eq!(app.run("options.low_latency", json!({"value": true})), Err(refused.to_string()), "refused while recording");
+    for _ in 0..5 {
+        step(&mut app);
+        unchanged(&app, "Recording");
+    }
     assert!(matches!(app.lifecycle.phase, TransportPhase::Recording { .. }), "still recording: {:?}", app.lifecycle.phase);
     app.run("transport.stop", json!({})).unwrap();
-    until(&mut app, 40, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    until(&mut app, 400, |a| !a.record_engaged() && !a.finalizing() && a.lifecycle.phase == TransportPhase::Stopped);
+    assert_eq!(app.run("options.low_latency", json!({"value": true})).unwrap(), json!({"value": true, "limit_ms": 0.0}), "accepted after the pass");
+    applied_once_allowed(&mut app);
 }
 
 /// An owed Stop (the Player refused it without faulting): the option waits until the Stop is
