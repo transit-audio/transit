@@ -193,6 +193,12 @@ impl Redaction {
         // macOS gives an app no HOSTNAME and has no /etc/hostname: the names live in a system preferences file anyone can
         // read (a plain file read, no process).
         let names: Vec<String> = host.into_iter().chain(macos_computer_names()).collect();
+        Redaction::from_names(var(&["USERPROFILE", "HOME"]), var(&["USERNAME", "USER", "LOGNAME"]), names)
+    }
+
+    /// The redaction for these account and computer names: the first computer name is the host, the others its aliases,
+    /// and the owners found in them ("Alice" from "Alice's MacBook Pro") are replaced like the user name.
+    pub fn from_names(home: Option<String>, user: Option<String>, names: Vec<String>) -> Redaction {
         let mut owners: Vec<String> = Vec::new();
         for owner in names.iter().filter_map(|n| owner_from_computer_name(n)) {
             if !owners.contains(&owner) {
@@ -201,7 +207,7 @@ impl Redaction {
         }
         let mut names = names.into_iter();
         let host = names.next();
-        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]), host, aliases: names.collect(), owners }
+        Redaction { home, user, host, aliases: names.collect(), owners }
     }
 
     /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
@@ -214,15 +220,17 @@ impl Redaction {
             out = replace_ci(&out, &home.replace('\\', "/"), "~", false);
             out = replace_ci(&out, &home.replace('/', "\\"), "~", false);
         }
-        // A user name (and an owner's name read from a computer name) matches anywhere in a word: missing an identity is
-        // worse than damaging a gear name ("art" inside "Arturia" is the price).
-        for user in self.user.iter().chain(&self.owners).map(|u| u.trim()).filter(|u| u.len() >= 3) {
-            out = replace_ci(&out, user, "<user>", false);
-        }
-        // A computer name matches whole words only, so "mac" does not rewrite "Macro Oscillator". The owner inside it is
-        // still hidden by the rule above.
+        // The computer's names come first, whole words only, so "mac" does not rewrite "Macro Oscillator". They go before
+        // the user and owner names: an owner's name sits inside a computer name ("Alice's Batcave"), and replacing it first
+        // would leave the rest of the computer's name in the file.
         for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= 3) {
             out = replace_ci(&out, host, "<computer>", true);
+        }
+        // A user name (and an owner's name read from a computer name) matches anywhere in a word: missing an identity is
+        // worse than damaging a gear name ("art" inside "Arturia" is the price). It also catches a person's name left
+        // inside a computer name the whole-word rule skipped.
+        for user in self.user.iter().chain(&self.owners).map(|u| u.trim()).filter(|u| u.len() >= 3) {
+            out = replace_ci(&out, user, "<user>", false);
         }
         out
     }
@@ -1204,6 +1212,19 @@ mod tests {
         // A user name keeps the substring rule: missing an identity is worse than damaging a gear name.
         let user = Redaction { user: Some("art".into()), ..Redaction::default() };
         assert_eq!(user.apply("Arturia KeyStep"), "<user>uria KeyStep");
+    }
+
+    #[test]
+    fn a_macs_computer_names_and_its_owner_are_all_hidden_whatever_order_they_come_in() {
+        // Built the way `from_env` builds it on a Mac: the computer names and the owner found in them, together.
+        let r = Redaction::from_names(None, None, vec!["Alice\u{2019}s Batcave".into(), "Alices-Batcave".into()]);
+        assert_eq!(r.owners, ["Alice"]);
+        let out = r.apply("Alice\u{2019}s Batcave Bluetooth, Alices-Batcave.local, Alice's iPad, ALICE iPhone");
+        assert_eq!(out, "<computer> Bluetooth, <computer>.local, <user>'s iPad, <user> iPhone");
+        assert!(!out.to_lowercase().contains("batcave"), "{out}");
+        // Control: the owner's name alone, without the computer names, leaves the machine's own name in place.
+        let owner_only = Redaction { owners: vec!["Alice".into()], ..Redaction::default() };
+        assert!(owner_only.apply("Alices-Batcave.local").to_lowercase().contains("batcave"));
     }
 
     #[test]
