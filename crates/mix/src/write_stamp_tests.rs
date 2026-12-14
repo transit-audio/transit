@@ -142,3 +142,33 @@ fn every_report_names_the_tempo_map_it_was_rendered_under() {
     assert!(!played.is_empty() && played.iter().all(|x| x.map == fp), "{played:?}");
     assert!(stopped.iter().all(|x| x.map == 0), "{stopped:?}");
 }
+
+/// The floor crossing of a lane with no stage lag (ADR 0058 P.8: the lane's first read at the floor
+/// is reported when its earlier reads lay below it), where the floor falls exactly on a block
+/// boundary: Play from 0, blocks of 512, the floor at render ordinal 1,024 (and, beside it, at
+/// 1,000, inside a block). The reads 0 to 1,023 lie below the floor; the first read at it starts
+/// the write: one Start at 1,024 (at 1,000), none other. Reachable when a pass begins at a heard
+/// sample that falls on a block boundary with no latency between the mix and the stage.
+/// Negative control: the crossing at a block's first sample taken only for a lagging stage
+/// (`delta > 0`, as before): no Start at 1,024.
+#[test]
+fn a_floor_on_a_block_boundary_starts_the_write_with_no_stage_lag() {
+    use crate::read_pos::History;
+    for floor in [1_024i64, 1_000] {
+        let (mut w, mut r) = StampWriter::new();
+        let busses = BusTable::default();
+        let mut s = named(3, &[AutoParam::Volume]);
+        s.write_floor = floor;
+        let mut h = History::default();
+        for b in 0..4 {
+            let pos = 512 * b;
+            let ordinal = h.begin(pos, 512, true);
+            w.report(ReportAt { session: &s, busses: &busses, history: &h, ordinal, pos, frames: 512, stopped: false }, std::iter::empty());
+        }
+        let mut got = Vec::new();
+        r.drain(&mut got);
+        let starts: Vec<(StampKind, i64, bool)> =
+            got.iter().filter(|x| matches!(x.kind, StampKind::Start | StampKind::End)).map(|x| (x.kind, x.ordinal, x.lead_in)).collect();
+        assert_eq!(starts, vec![(StampKind::Start, floor, false)], "floor {floor}");
+    }
+}

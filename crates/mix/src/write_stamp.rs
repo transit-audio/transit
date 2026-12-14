@@ -301,8 +301,9 @@ impl StampWriter {
         // of played audio (render ordinal 0; with H2, the floor's ordinal)").
         let floor = at.session.write_floor;
         // The read at the floor, when the block's reads reach it from below. (At the block's first
-        // sample only when there were reads below it before: a stage behind latency.)
-        let cross = ((k < floor && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && delta > 0))
+        // sample only when there were reads below it before: a stage behind latency, or a floor on
+        // a block boundary after earlier blocks of the play, render ordinal 0 being its first.)
+        let cross = ((k < floor && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && (delta > 0 || k > 0)))
             .then(|| usize::try_from(floor.saturating_sub(k)).unwrap_or(usize::MAX));
         let land = glide.lands(at.frames);
         let serial = self.serial;
