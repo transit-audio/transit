@@ -767,14 +767,15 @@ pub fn any_solo(s: &Session) -> bool {
 }
 
 /// Whether the mix silences `t` on its external MIDI output (ADR 0058 decision 6 as amended
-/// 2026-12-13, #818): a mute beats solo, and the mutes that reach a hardware track are its own, a
-/// muted group (or a group on a muted VCA) around it at any depth and its VCA's; with a solo in
+/// 2026-12-13 and 2026-12-14, #818): a mute beats solo, and the mutes that reach a hardware track
+/// are its own, a muted group (or a group on an active muted VCA) around it at any depth and its
+/// active VCA's (an inactive VCA controls nothing); with a solo in
 /// force (`any_solo`, [`any_solo`]) a track that is not soloed, not solo safe, not inside a soloed
 /// group and not on a soloed VCA is silent. A silenced track still ends its notes, but sends no
 /// other event and contributes nothing to a chase. The walks allocate nothing.
 #[must_use]
 pub fn external_silent(s: &Session, t: &Track, any_solo: bool) -> bool {
-    let muted = t.mixer.mute || s.inside_muted_folder(t) || s.vca_of(t).is_some_and(|v| v.mixer.mute);
+    let muted = t.mixer.mute || s.inside_muted_folder(t) || s.active_vca_of(t).is_some_and(|v| v.mixer.mute);
     muted || (any_solo && !t.mixer.solo && !t.mixer.solo_safe && !s.inside_soloed_folder(t) && !s.on_soloed_vca(t))
 }
 

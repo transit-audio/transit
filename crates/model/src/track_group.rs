@@ -96,19 +96,20 @@ impl Session {
     /// assigned to another VCA is not followed. Allocation-free (the external MIDI path asks it).
     #[must_use]
     pub fn on_soloed_vca(&self, t: &Track) -> bool {
-        self.vca_of(t).is_some_and(|v| v.mixer.solo && !v.inactive)
+        self.active_vca_of(t).is_some_and(|v| v.mixer.solo)
     }
 
     /// Whether `t` sits inside a routing folder that is muted, by its own stored mute or by the mute
-    /// of the VCA Master it is directly assigned to (a group or a rack, at any depth up to 64
-    /// folders above `t`, active or not). The mix needs no such walk: either mute closes the
+    /// of the active VCA Master it is directly assigned to (a group or a rack, at any depth up to 64
+    /// folders above `t`, the folder active or not; an inactive VCA controls nothing, amended
+    /// 2026-12-14). The mix needs no such walk: either mute closes the
     /// folder's own strip, which silences the members routed through it. The external MIDI path has
     /// no strip to close, so it asks this (#818): a muted group, or a group on a muted VCA, silences
     /// its hardware members too, so a VCA that is soloed and muted cannot open hardware through the
     /// folder it silences. Allocation-free and lock-free (the external MIDI path asks it per block).
     #[must_use]
     pub fn inside_muted_folder(&self, t: &Track) -> bool {
-        self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.vca_of(folder).is_some_and(|v| v.mixer.mute))
+        self.any_enclosing_folder(t, |folder| folder.mixer.mute || self.active_vca_of(folder).is_some_and(|v| v.mixer.mute))
     }
 
     /// Whether `t` sits inside a routing folder (a group or a rack, at any depth up to 64 folders
@@ -120,7 +121,7 @@ impl Session {
     /// directly). Allocation-free.
     #[must_use]
     pub fn in_folder_on_muted_vca(&self, t: &Track) -> bool {
-        self.any_enclosing_folder(t, |folder| self.vca_of(folder).is_some_and(|v| v.mixer.mute && !v.inactive))
+        self.any_enclosing_folder(t, |folder| self.active_vca_of(folder).is_some_and(|v| v.mixer.mute))
     }
 
     /// The VCA Master `t` is assigned to (`mixer.vca` naming a track of kind VCA), if any. One level:
@@ -129,6 +130,15 @@ impl Session {
     pub fn vca_of(&self, t: &Track) -> Option<&Track> {
         let v = t.mixer.vca?;
         self.tracks.iter().find(|x| x.id.0 == v && x.kind == TrackKind::Vca)
+    }
+
+    /// The VCA Master `t` is assigned to while that VCA is active: the one that controls `t`. An
+    /// inactive VCA controls nothing, its level, Mute and Solo apply to no member, while its
+    /// assignments and stored values are kept, so reactivating it restores its control (ADR 0058
+    /// decision 6, amended 2026-12-14). One level, as [`Self::vca_of`]. Allocation-free.
+    #[must_use]
+    pub fn active_vca_of(&self, t: &Track) -> Option<&Track> {
+        self.vca_of(t).filter(|v| !v.inactive)
     }
 
     /// Whether a routing folder above `t` (up to 64 folders, looking only at folders) satisfies
@@ -327,6 +337,11 @@ mod tests {
         s.track_mut(b).unwrap().mixer.vca = Some(v1.0);
         s.track_mut(v1).unwrap().mixer.vca = Some(v2.0);
         assert_eq!(s.vca_of(s.track(b).unwrap()).map(|v| v.id), Some(v1), "its own VCA, not the VCA's VCA");
+        s.track_mut(v1).unwrap().inactive = true;
+        assert_eq!(s.vca_of(s.track(b).unwrap()).map(|v| v.id), Some(v1), "an inactive VCA keeps its assignment");
+        assert!(s.active_vca_of(s.track(b).unwrap()).is_none(), "and controls nothing");
+        s.track_mut(v1).unwrap().inactive = false;
+        assert_eq!(s.active_vca_of(s.track(b).unwrap()).map(|v| v.id), Some(v1), "reactivated, it controls again");
         s.track_mut(b).unwrap().mixer.vca = Some(other.0);
         assert!(s.vca_of(s.track(b).unwrap()).is_none(), "an id that names no VCA");
         // A folder on a muted VCA mutes its hardware members as the folder's own mute does.
@@ -335,6 +350,8 @@ mod tests {
         s.track_mut(inner).unwrap().mixer.vca = Some(v2.0);
         s.track_mut(v2).unwrap().mixer.mute = true;
         assert!(muted(&s, b), "the enclosing group's VCA is muted");
+        s.track_mut(v2).unwrap().inactive = true;
+        assert!(!muted(&s, b), "an inactive VCA's stored mute does not apply");
     }
 
     /// The VCA ruling under #818: a track on an active soloed VCA, and a track inside a group on one.

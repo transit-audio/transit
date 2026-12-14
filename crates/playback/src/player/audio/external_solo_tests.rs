@@ -138,7 +138,7 @@ fn a_track_on_a_soloed_vca_sends_and_one_off_it_does_not() {
 /// open hardware through the very folder it silences. A track outside the group is not reached.
 #[test]
 fn a_muted_vca_on_a_group_silences_the_groups_hardware_members() {
-    let (mut s, g, _, outside) = session();
+    let (mut s, g, inside, outside) = session();
     let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
     s.track_mut(g).unwrap().mixer.vca = Some(vca.0);
     s.track_mut(vca).unwrap().mixer.mute = true;
@@ -147,13 +147,14 @@ fn a_muted_vca_on_a_group_silences_the_groups_hardware_members() {
     assert!(sent(&s).is_empty(), "the VCA soloed and muted: its group's member stays silent, the outside track is soloed out");
     s.track_mut(vca).unwrap().inactive = true;
     s.track_mut(vca).unwrap().mixer.solo = false;
-    assert_eq!(sent(&s), [outside.0], "an inactive VCA's stored mute still applies");
+    assert_eq!(sent(&s), [inside.0, outside.0], "an inactive VCA controls nothing: its stored mute does not apply (ruling of 2026-12-14)");
 }
 
-/// An inactive group's stored mute, and an inactive VCA's stored mute, still silence the hardware
-/// member: deactivating a muted group or VCA never starts an external instrument (#818 ruling).
+/// An inactive group's stored mute still silences the hardware member: deactivating a muted group
+/// never starts an external instrument (#818 ruling). An inactive VCA controls nothing, so its
+/// stored mute does not (the maintainer's ruling of 2026-12-14).
 #[test]
-fn an_inactive_muted_group_or_vca_still_silences_the_hardware_member() {
+fn an_inactive_muted_group_still_silences_the_hardware_member_and_an_inactive_muted_vca_does_not() {
     let (s, g, inside, outside) = session();
     let mut x = s.clone();
     x.track_mut(g).unwrap().mixer.mute = true;
@@ -164,7 +165,7 @@ fn an_inactive_muted_group_or_vca_still_silences_the_hardware_member() {
     y.track_mut(inside).unwrap().mixer.vca = Some(vca.0);
     y.track_mut(vca).unwrap().mixer.mute = true;
     y.track_mut(vca).unwrap().inactive = true;
-    assert_eq!(sent(&y), [outside.0], "an inactive muted VCA");
+    assert_eq!(sent(&y), [inside.0, outside.0], "an inactive muted VCA controls nothing");
 }
 
 /// A mute edit while an external note and the sustain pedal are held: no new note-on goes out after
@@ -211,6 +212,51 @@ fn a_group_mute_during_a_held_note_sends_no_new_notes_and_leaves_nothing_stuck()
     assert_eq!(offs, [(48_000, 60)], "note 60 ends once, at its own end: {got:?}");
     let pedals: Vec<(u64, u8)> = got.iter().filter(|(_, b)| b[0] & 0xF0 == 0xB0 && b[1] == 64).map(|(t, b)| (*t, b[2])).collect();
     assert_eq!(pedals, [(0, 127), (36_000, 0)], "the pedal goes down before the mute and still lifts after it: {got:?}");
+}
+
+/// The maintainer's VCA ruling of 2026-12-14 on hardware members (ADR 0058 decision 6, amended
+/// 2026-12-14). A VCA's Mute beats every Solo for each member it controls, nested or overlapping:
+/// `In` is on `V1` and inside `G`, which sits in `Outer`, which is on `V2`. An inactive VCA controls
+/// nothing: its stored Mute silences no member, its own or its folder's, and reactivating it restores
+/// its control.
+#[test]
+fn a_vcas_mute_beats_solo_for_nested_and_overlapping_hardware_members_and_an_inactive_vca_controls_nothing() {
+    let (mut s, g, inside, outside) = session();
+    let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Outer"));
+    s.track_mut(g).unwrap().folder = Some(outer);
+    let v1 = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V1"));
+    let v2 = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("V2"));
+    s.track_mut(inside).unwrap().mixer.vca = Some(v1.0);
+    s.track_mut(outer).unwrap().mixer.vca = Some(v2.0);
+    let set = |s: &Session, solo: &[TrackId], mute: &[TrackId], off: &[TrackId]| {
+        let mut x = s.clone();
+        for t in solo {
+            x.track_mut(*t).unwrap().mixer.solo = true;
+        }
+        for t in mute {
+            x.track_mut(*t).unwrap().mixer.mute = true;
+        }
+        for t in off {
+            x.track_mut(*t).unwrap().inactive = true;
+        }
+        x
+    };
+    assert!(sent(&set(&s, &[v1], &[v2], &[])).is_empty(), "V1 soloed, the outer folder's V2 muted");
+    assert!(sent(&set(&s, &[v2], &[v1], &[])).is_empty(), "V2 soloed, its own V1 muted");
+    assert!(sent(&set(&s, &[v2], &[v2], &[])).is_empty(), "V2 soloed and muted");
+    assert!(sent(&set(&s, &[inside], &[v2], &[])).is_empty(), "its own Solo, V2 muted");
+    assert_eq!(sent(&set(&s, &[v1], &[], &[])), [inside.0], "V1 soloed alone");
+    assert_eq!(sent(&set(&s, &[v2], &[], &[])), [inside.0], "V2 soloed alone");
+    // Inactive: each VCA's stored Mute (and Solo) stops applying; the member's own state stands.
+    let both = [inside.0, outside.0];
+    assert_eq!(sent(&set(&s, &[], &[v1], &[v1])), both, "its own VCA inactive and muted");
+    assert_eq!(sent(&set(&s, &[], &[v2], &[v2])), both, "the outer folder's VCA inactive and muted");
+    assert_eq!(sent(&set(&s, &[v2], &[v2], &[v2])), both, "V2 inactive, soloed and muted");
+    assert_eq!(sent(&set(&s, &[], &[v1, inside], &[v1])), [outside.0], "V1 inactive: the member's own Mute still applies");
+    // Reactivated: control is back exactly as stored.
+    let mut back = set(&s, &[], &[v1], &[v1]);
+    back.track_mut(v1).unwrap().inactive = false;
+    assert_eq!(sent(&back), [outside.0], "V1 active again and muted");
 }
 
 /// Confirmation-round regressions (#818): an outer group's muted VCA silences a hardware member two

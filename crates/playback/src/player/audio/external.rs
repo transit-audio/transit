@@ -360,7 +360,7 @@ impl External {
                 continue;
             }
             let host = block.host_for(track.external_instrument().is_some());
-            // ADR 0058 decision 6 as amended 2026-12-13 (#818), one rule with the chase's.
+            // ADR 0058 decision 6 as amended 2026-12-13 and 2026-12-14 (#818), one rule with the chase's.
             let silent = transit_mix::external_silent(session, track, any_solo);
             let (out, held, pending) = (&mut self.out, &mut self.held, &mut self.chase);
             // A kind playback sends is not chased after it (ADR 0071 C2).
