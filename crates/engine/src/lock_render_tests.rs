@@ -46,3 +46,18 @@ fn a_generated_clip_over_a_locked_clip_is_refused_before_anything_is_generated()
     assert_eq!(crate::io::PRINTS.with(std::cell::Cell::get), runs, "nothing was generated");
     assert!(*e.session() == before);
 }
+
+/// A generator over a range is not a clip edit: an edit-locked clip in the selection does not
+/// turn it into a process of the selected clips.
+#[test]
+fn a_generator_over_a_range_ignores_edit_locked_clips_in_the_selection() {
+    let (mut e, vox, print) = rig();
+    let s = e.session_mut();
+    let l = s.track(print).unwrap().clips()[0].id;
+    let a = s.track(vox).unwrap().clips()[0].id;
+    s.find_clip_mut(l).unwrap().edit_locked = true;
+    s.edit.selected_clips = vec![a, l];
+    e.execute("audiosuite.process", &json!({"process": "signal_generator", "tracks": [vox.0], "start": 100_000, "end": 102_000})).unwrap();
+    let starts: Vec<i64> = e.session().track(vox).unwrap().clips().iter().map(|c| c.start).collect();
+    assert_eq!(starts, vec![0, 100_000], "the generated clip lands in the range; the selected clip is untouched");
+}

@@ -93,8 +93,9 @@ pub fn kept_notice(kept: &[(String, ClipId)], verb: &str) -> String {
 
 /// Commands that change the clips they are given (by `clips`, `clip` or the selection) one by
 /// one: an edit-locked clip among them is left out, and with none left the command is refused.
+/// Not `audiosuite.process`: without clips named it may generate over a range, and naming the
+/// selection's clips would turn that into a process of them; the backstop covers it whole.
 const SPARED: &[&str] = &[
-    "audiosuite.process",
     "clip.clear_loop",
     "clip.color",
     "clip.conform_to_tempo",
