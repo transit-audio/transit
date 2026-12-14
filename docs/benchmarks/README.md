@@ -348,54 +348,67 @@ Safety is the round trip's: one guard releases the note on every path, and the s
 ## Recording a stamp trace
 
 `--stamp-trace <file.csv>` records what the audio driver reports for every callback, so recording-start
-placement can be qualified against real driver timing (gate 2 of the v0.8.0 release) instead of
-against the saved Focusrite trace alone. It opens the input and the output the way every other mode does
-(the output plays silence), writes one CSV row per callback and per direction, prints one summary line and
-exits by itself after `--seconds` (default 30 here). Run it with the interface idle: no loopback cable is needed.
+placement can be qualified against real driver timing (gate 2 of the v0.8.0 release) instead of against the
+saved Focusrite trace alone. It needs no cable and no session. With no other option it uses the platform's
+own backend, the default input and output device, and the device's own current sample rate and buffer size
+(the header says which values were defaults and which you gave), runs 60 seconds (`--seconds`, at most 600),
+and ends by itself. It opens the input and the output the way every other mode does; the output plays
+silence and the input is the subject. `--stamp-trace` is in `audio-bench` from transit v0.8.0 or later, or
+from a build of main (`cargo build --release -p audio-bench`); a maintainer may also hand out a binary.
 
-The file is the format of the saved trace in `crates/playback/src/device_clock/tests/focusrite_asio_trace.csv`
-(its six columns first, then `callback_index`, `first_frame`, `nominal_rate`, `quality` and
-`offset_uncertainty_ns`), so the same reader reads it. `#` header lines give the transit version, the backend,
-the device names as the driver reports them, the sample rate, the period, the capture duration and the OS
-family (on Linux also the audio route, read from the device name: an ALSA hardware device, or a plug that
-a sound server may serve). A `# trailer:` line gives the rows and the dropped rows per direction. The file
-holds **no audio** and **no identity**: not the user name, the machine name, the home folder or the path you
-gave `--stamp-trace`. The callbacks only push one fixed-size row into a ring that a second thread drains; a
-full ring counts the row as dropped and never waits. The file is written when the run ends, so let it finish
-(a run cut short with Ctrl+C leaves no file).
+What is in the file. The saved trace's six columns first (`crates/playback/src/device_clock/tests/focusrite_asio_trace.csv`),
+then `callback_index`, `first_frame`, `nominal_rate`, `quality` and `offset_uncertainty_ns`, so the same
+reader reads it. `#` header lines give the transit version and build commit, the backend, the output and
+input device names as the driver reports them, the rate, the period, the condition, how to read the rows,
+and on Linux the audio route read from the output device name. The trailer gives the rows, the dropped rows,
+the stream errors and whether Ctrl+C ended the run, per direction where it applies. A stream error mid-run
+(an unplugged interface) still writes the file; Ctrl+C ends the run early and still writes it. The file holds
+no audio. A row with `frames=0` is a callback that delivered no frames; a replay skips it. Rows are in
+callback order within a direction, not in time order across the two.
 
-The summary line is the quick check: both directions should show a few thousand callbacks (30 seconds at
-a 64-frame period is about 22,500 each), `dropped 0` and a stamp-phase jump of a few milliseconds at most
-(the largest change of host time minus backend time between adjacent callbacks). A direction with no
-callbacks ends the run with an error.
+Privacy. The file does not contain your user name, machine name, home folder or the path you give. Device
+names are the one exception: some systems name a device after its owner (Bluetooth headphones, a renamed
+Windows endpoint, "<Name>'s AirPods"). Before you post a file, open it in a text editor, read the two lines
+starting `# output_device=` and `# input_device=`, and replace a personal name with the device model. From
+the terminal paste only the line starting `stamp trace`; the other lines show the file path.
 
-Commands (close other audio programs first; build once with `cargo build --release -p audio-bench`, or use
-the `audio-bench` binary of a release archive; `cargo xtask audio-bench <options>` runs the same options).
-Names come from `--list-devices`:
+One command per backend (close other audio programs first; `trace.csv` is any file name):
 
 ```
-# Linux, ALSA hardware device directly
-audio-bench --backend cpal --device "hw:CARD=<card>,DEV=0" --period 64 --stamp-trace trace-alsa.csv
-# Linux, through the sound server (PipeWire or PulseAudio plug)
-audio-bench --backend cpal --device pipewire --period 64 --stamp-trace trace-server.csv
-# Windows, ASIO driver (the driver's registry name)
-audio-bench.exe --backend asio --device "<driver registry name>" --period 64 --stamp-trace trace-asio.csv
-# Windows, WASAPI (the output and input endpoints; add --mode exclusive to hold the device)
-audio-bench.exe --backend wasapi --device "<output endpoint>" --in-device "<input endpoint>" --period 64 --stamp-trace trace-wasapi.csv
-# macOS (CoreAudio through cpal)
-audio-bench --backend cpal --device "<device name>" --period 64 --stamp-trace trace-coreaudio.csv
+# Linux, through the sound server (PipeWire or PulseAudio, via the ALSA default device): the first run to do
+./audio-bench --stamp-trace trace.csv
+# Linux, ALSA hardware directly: list the cards, pick yours, capture (the card must be free: a sound
+# server that holds it answers "device busy"; add --in-device "hw:..." when you record from a separate input)
+./audio-bench --list-devices
+./audio-bench --device "hw:CARD=<card>,DEV=0" --stamp-trace trace-alsa.csv
+# Windows, WASAPI (the default endpoints; add --device "<output>" and --in-device "<input>" only for other ones;
+# leave --in-device off when the input and output are one interface: that is the paired path the app uses)
+.udio-bench.exe --stamp-trace trace.csv
+# Windows, ASIO: list the driver names, then capture on one
+.udio-bench.exe --list-devices --system ASIO
+.udio-bench.exe --backend asio --device "<driver name>" --stamp-trace trace-asio.csv
+# macOS, Core Audio
+./audio-bench --stamp-trace trace.csv
 ```
 
-Run 30 seconds for each condition worth having, and name the file for it:
+Success is one line at the end, for example `stamp trace (build abcd1234 2026-12-14): input 2812 callbacks,
+output 2812 callbacks, dropped 0 (input 0, output 0), stream errors 0, largest adjacent stamp-phase jump
+0.4 ms`. Both directions should show thousands of callbacks, `dropped 0` and `stream errors 0`; a direction
+with none ends with an error after the file is written. The stamp-phase jump is the largest change of host
+time minus backend time between adjacent callbacks.
 
-- **Idle**: nothing else running.
-- **Under CPU load**: a CPU-heavy program running on every core (a video encode, a compile).
-- **While another application plays audio**: a music player or a browser video through the same device.
-- **After a device change**, if it is safe for you: unplug and replug the interface, or change its sample
-  rate in the driver's panel, then run again with `--rate` set to the new rate.
+Which runs are worth having. Start with the settings you normally record with (leave `--rate` and `--period`
+off, or pass the values you use: `--rate 44100 --period 256`). Label each run with `--condition`:
 
-Attach the files to the issue the maintainers name. Nothing else needs to go with them: the header says
-which gear and which transit version made the trace.
+- `idle`: nothing else running (the default).
+- `load --period 64` (or 128): a CPU-heavy program on every core; the small buffer provokes dropouts.
+- `idle --period 2048` (or 4096), once: the large buffer, where callbacks are sparse.
+- `xrun`: the same, when you can make the system glitch on purpose.
+- `device-change`: unplug and replug the interface, or change its sample rate, then start the run within two
+  seconds of the device reappearing (pass `--rate` with the new rate). A run started during the unplug
+  also gives a file, marked with the stream error count.
+
+Name each file for its condition and attach it to the issue or thread the maintainers name.
 
 ## Call for testers
 
