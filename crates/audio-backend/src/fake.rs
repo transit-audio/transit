@@ -97,6 +97,8 @@ pub struct FakeBackend {
     /// The device's own rate and the rates it opens, as a real device plans them
     /// ([`Self::with_device_rates`]); `None` plans the attempts as given, whatever the wish.
     device_rates: Option<(u32, Vec<u32>)>,
+    /// The rates the input opens at where they differ from the output's ([`Self::with_input_rates`]).
+    input_rates: Option<Vec<u32>>,
 }
 
 impl FakeBackend {
@@ -117,6 +119,7 @@ impl FakeBackend {
             loopback_format: None,
             jack_like: false,
             device_rates: None,
+            input_rates: None,
         }
     }
     /// One more input device `name` with `channels` inputs that a duplex open records from when
@@ -240,9 +243,16 @@ impl FakeBackend {
         self.device_rates = Some((device_rate, supported.to_vec()));
         self
     }
+    /// The input supports `supported` where the output supports others (the device's own rate
+    /// stays [`Self::with_device_rates`]'s).
+    pub fn with_input_rates(mut self, supported: &[u32]) -> Self {
+        self.input_rates = Some(supported.to_vec());
+        self
+    }
     /// The rate a plan opens at for the wished `rates` (in order), under [`Self::with_device_rates`].
-    fn planned_rate(&self, rates: impl IntoIterator<Item = u32>) -> Option<u32> {
+    fn planned_rate(&self, rates: impl IntoIterator<Item = u32>, input: bool) -> Option<u32> {
         let (own, supported) = self.device_rates.as_ref()?;
+        let supported = self.input_rates.as_ref().filter(|_| input).unwrap_or(supported);
         Some(rates.into_iter().find(|rate| supported.contains(rate)).unwrap_or(*own))
     }
     /// Plan these requests, in order, instead of one.
@@ -401,7 +411,7 @@ impl Backend for FakeBackend {
     }
     fn plan_render(&self, wish: &OutputWish) -> Result<Plan, String> {
         let mut attempts = self.attempts.clone();
-        if let Some(rate) = self.planned_rate(wish.rates.iter().copied()) {
+        if let Some(rate) = self.planned_rate(wish.rates.iter().copied(), false) {
             for attempt in &mut attempts {
                 attempt.format.rate = rate;
             }
@@ -409,7 +419,7 @@ impl Backend for FakeBackend {
         Ok(Plan { endpoint: self.endpoint(Direction::Output), attempts })
     }
     fn plan_capture(&self, wish: &InputWish) -> Result<Plan, String> {
-        let rate = self.planned_rate(wish.rate);
+        let rate = self.planned_rate(wish.rate, true);
         let format = self.capture_format(&self.endpoint(Direction::Input), rate)?;
         let request = OpenRequest { format, ..self.attempts.first().copied().ok_or("no input")? };
         Ok(Plan { endpoint: self.endpoint(Direction::Input), attempts: vec![request] })
@@ -671,6 +681,8 @@ mod tests {
         assert_eq!(rates(&device, &[]), (44_100, 44_100));
         let only_44 = fake().with_capture(2, false).with_device_rates(44_100, &[44_100]);
         assert_eq!(rates(&only_44, &[48_000]), (44_100, 44_100));
+        let split = fake().with_capture(2, false).with_device_rates(44_100, &[44_100]).with_input_rates(&[44_100, 48_000]);
+        assert_eq!(rates(&split, &[48_000]), (44_100, 48_000), "the input has its own rates");
         assert_eq!(rates(&fake().with_capture(2, false), &[96_000]), (48_000, 48_000), "no device rates: the wish is not read");
     }
 
