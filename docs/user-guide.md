@@ -143,8 +143,7 @@ drag stops at a locked clip.
 An edit lock protects a clip on its own playlist, not the track's choice of playlist: you can
 select, create or duplicate a playlist without unlocking anything, and the locked clip stays as it
 is on the playlist it belongs to. A copy of a locked clip, on a duplicated playlist or anywhere
-else, is locked the same way and keeps its clip effects. Copy to New Playlist says that the new
-playlist is now playing.
+else, is locked the same way; a duplicated playlist's clips keep their clip effects.
 
 A recording pass that would land on a locked clip, in any of its loop passes, is not placed: the
 take is kept in the unplaced takes and the status line says "Gtr has a locked clip where this pass
