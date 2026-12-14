@@ -70,3 +70,31 @@ fn a_track_inside_a_soloed_group_sends_and_one_outside_does_not() {
     inactive.track_mut(outside).unwrap().mixer.solo = true;
     assert_eq!(sent(&inactive), [outside.0], "an inactive group's solo solos nothing");
 }
+
+/// A mute beats solo on the external MIDI path as in the mix: the member's own mute, a muted group
+/// around it at any depth, and its VCA's mute each silence its hardware notes, whether or not the
+/// group is soloed. A muted group does not reach a track outside it.
+#[test]
+fn a_member_mute_a_group_mute_at_any_depth_and_a_vca_mute_silence_the_hardware_member() {
+    let (mut s, g, inside, outside) = session();
+    // An outer group around G: the member sits two folders down.
+    let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Outer"));
+    s.track_mut(g).unwrap().folder = Some(outer);
+    let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
+    s.track_mut(inside).unwrap().mixer.vca = Some(vca.0);
+    type Edit = fn(&mut Session, [TrackId; 4]);
+    let mutes: [(&str, Edit); 3] = [
+        ("G muted", |s, [g, ..]| s.track_mut(g).unwrap().mixer.mute = true),
+        ("the outer group muted", |s, [_, outer, ..]| s.track_mut(outer).unwrap().mixer.mute = true),
+        ("its VCA muted", |s, [.., vca, _]| s.track_mut(vca).unwrap().mixer.mute = true),
+    ];
+    for (what, mute) in mutes {
+        for solo in [false, true] {
+            let mut x = s.clone();
+            mute(&mut x, [g, outer, vca, inside]);
+            x.track_mut(g).unwrap().mixer.solo = solo;
+            let want: &[u64] = if solo { &[] } else { &[outside.0] };
+            assert_eq!(sent(&x), want, "{what}, G soloed: {solo}");
+        }
+    }
+}

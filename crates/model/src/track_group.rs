@@ -86,12 +86,36 @@ impl Session {
     /// Allocation-free and lock-free: the external MIDI path asks it per block on the audio thread.
     #[must_use]
     pub fn inside_soloed_folder(&self, t: &Track) -> bool {
+        self.any_enclosing_folder(t, |folder| folder.mixer.solo && !folder.inactive)
+    }
+
+    /// Whether `t` sits inside a routing folder whose mute is on (a group or a rack, at any depth
+    /// up to 64 folders above `t`, active or not). The mix needs no such walk: a folder's mute closes
+    /// the folder's own strip, which silences the members routed through it. The external MIDI path
+    /// has no strip to close, so it asks this (#818): a muted group silences its hardware members
+    /// too. Allocation-free and lock-free (the external MIDI path asks it per block).
+    #[must_use]
+    pub fn inside_muted_folder(&self, t: &Track) -> bool {
+        self.any_enclosing_folder(t, |folder| folder.mixer.mute)
+    }
+
+    /// The VCA Master `t` is assigned to (`mixer.vca` naming a track of kind VCA), if any. One level:
+    /// the mix applies a member's own VCA's level and mute, never a VCA's VCA.
+    #[must_use]
+    pub fn vca_of(&self, t: &Track) -> Option<&Track> {
+        let v = t.mixer.vca?;
+        self.tracks.iter().find(|x| x.id.0 == v && x.kind == TrackKind::Vca)
+    }
+
+    /// Whether a routing folder above `t` (up to 64 folders, looking only at folders) satisfies
+    /// `hit`. A chain that loops back on itself ends at the bound. Allocation-free.
+    fn any_enclosing_folder(&self, t: &Track, hit: impl Fn(&Track) -> bool) -> bool {
         let mut cur = t.folder.filter(|f| *f != t.id);
         for _ in 0..MAX_DEPTH {
             let Some(f) = cur else { return false };
             match self.track(f) {
                 Some(folder) if folder.is_folder() => {
-                    if folder.mixer.solo && !folder.inactive {
+                    if hit(folder) {
                         return true;
                     }
                     cur = folder.folder.filter(|x| *x != f);
@@ -249,6 +273,38 @@ mod tests {
         s.track_mut(outside).unwrap().folder = Some(a);
         solo(&mut s, a, true);
         assert!(!s.inside_soloed_folder(s.track(outside).unwrap()), "a soloed audio track holds nothing");
+    }
+
+    /// #818 review: the external MIDI path's mutes. A muted folder at any depth above a track,
+    /// active or not; not a muted non-folder parent; a member's own VCA, one level only.
+    #[test]
+    fn a_track_inside_a_muted_folder_and_its_vca() {
+        let mut s = Session::default();
+        let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+        let inner = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Guitars"));
+        let b = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some("Gtr"));
+        let other = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Click"));
+        let v1 = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA 1"));
+        let v2 = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA 2"));
+        for (t, f) in [(inner, outer), (b, inner)] {
+            s.track_mut(t).unwrap().folder = Some(f);
+        }
+        let muted = |s: &Session, t: TrackId| s.inside_muted_folder(s.track(t).unwrap());
+        assert!(!muted(&s, b));
+        s.track_mut(outer).unwrap().mixer.mute = true;
+        s.track_mut(outer).unwrap().inactive = true;
+        assert!(muted(&s, b) && muted(&s, inner), "a muted folder two levels up, inactive or not");
+        assert!(!muted(&s, outer) && !muted(&s, other), "not the folder itself, not a track outside");
+        s.track_mut(outer).unwrap().mixer.mute = false;
+        s.track_mut(other).unwrap().mixer.mute = true;
+        s.track_mut(b).unwrap().folder = Some(other);
+        assert!(!muted(&s, b), "a muted parent that is not a folder is not a group");
+        assert!(s.vca_of(s.track(b).unwrap()).is_none());
+        s.track_mut(b).unwrap().mixer.vca = Some(v1.0);
+        s.track_mut(v1).unwrap().mixer.vca = Some(v2.0);
+        assert_eq!(s.vca_of(s.track(b).unwrap()).map(|v| v.id), Some(v1), "its own VCA, not the VCA's VCA");
+        s.track_mut(b).unwrap().mixer.vca = Some(other.0);
+        assert!(s.vca_of(s.track(b).unwrap()).is_none(), "an id that names no VCA");
     }
 
     #[test]

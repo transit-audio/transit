@@ -225,9 +225,12 @@ impl External {
                 continue;
             }
             let host = block.host_for(track.external_instrument().is_some());
-            // A track inside a soloed group plays (#818; ADR 0058 decision 6 as amended 2026-12-13):
-            // the group's Solo is its members'. The walk up the folders allocates nothing.
-            let silent = track.mixer.mute || (any_solo && !track.mixer.solo && !track.mixer.solo_safe && !session.inside_soloed_folder(track));
+            // ADR 0058 decision 6 as amended 2026-12-13 (#818): a mute beats solo, and the mutes that
+            // reach a hardware track are its own, a muted group around it at any depth (the mix closes
+            // that group's strip; here there is no strip, so the walk asks) and its VCA's. A track inside
+            // a soloed group plays: the group's Solo is its members'. The walks allocate nothing.
+            let muted = track.mixer.mute || session.inside_muted_folder(track) || session.vca_of(track).is_some_and(|v| v.mixer.mute);
+            let silent = muted || (any_solo && !track.mixer.solo && !track.mixer.solo_safe && !session.inside_soloed_folder(track));
             let (out, held) = (&mut self.out, &mut self.held);
             let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
