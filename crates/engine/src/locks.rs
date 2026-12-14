@@ -38,6 +38,31 @@
 //!    part of it may keep covering that part, or less; a new clip, a clip grown or moved over it,
 //!    or a covering clip unmuted, breaks the invariant.
 //!
+//! # Mixed selections
+//!
+//! Independent edits apply to the clips they may change and keep the edit-locked ones, in one undo
+//! step, with "Kept N edit-locked clip(s) on {tracks}: unlock it/them to {verb} it/them"; with only
+//! edit-locked clips they are refused. An edit whose result for the free clips depends on the
+//! locked ones (a coordinated edit) is refused whole: applying it to part of them would give a
+//! different result from the one asked for.
+//!
+//! | Command | Mixed selection | Why |
+//! |---|---|---|
+//! | Delete and Cut of selected clips | applied to the rest | each clip goes on its own (`cmd::edit`) |
+//! | clip gain, clip effects, mute, loop, warp, pitch, conform, split to mono, TCE, trim to file, remove duplicate notes ([`SPARED`]) | applied to the rest | one clip at a time ([`spare_locked`]) |
+//! | Transpose, Quantize, Change Velocity, Change Duration, Flatten and Restore Performance, Trim to Fill ([`SPARED`]) | applied to the rest | one clip at a time |
+//! | rename, color, rating | applied to every clip | not protected (rulings 1a to 1c) |
+//! | moves, nudge, shift, space, quantize to grid ([`MOVERS`]) | applied to the rest, either lock kept | each clip moves on its own (ruling 7f) |
+//! | a move of clips sharing a group with a locked one | refused whole | the group's alignment (ruling 1e) |
+//! | Separate, Separate on Grid, Separate at Transients, Trim to Selection, Trim Start/End to Insertion, Create and Delete Fades, Fade to Start/End, Heal ([`sparing`]) | applied to the rest | run twice when an edit-locked clip changed |
+//! | a crossfade between a free and an edit-locked clip ([`crossfade_refusal`]) | refused whole | the crossfade is one edit of both |
+//! | Heal of a free piece with an edit-locked one, transients found in a mix that holds an edit-locked clip ([`sparing`]'s second run differs) | refused whole | coordinated |
+//! | group, ungroup, regroup, ungroup all | refused whole | a group is a relationship (ruling 1d) |
+//! | Process in place (`audiosuite.process`) | refused whole by the invariant | (to change: one clip at a time) |
+//! | Consolidate, Strip Silence, the range edits | refused whole | a range edit that would cut a locked clip ([`range_refusal`]) |
+//! | Split Notes (Select/Split Notes with split) | refused whole | its new tracks gather the notes of every clip together |
+//! | the `midi.*` note and controller edits, scale mode, chord add | one clip each | no mixed selection can occur |
+//!
 //! What the lock does not hold, in the rule's own words (#819, the playlist ruling): Edit Lock
 //! protects a clip on its own track and playlist, including its contents, placement, boundaries,
 //! clip-owned settings and protection against new overlapping playback on that playlist. It does
