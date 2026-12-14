@@ -67,6 +67,16 @@ pub struct Header {
     /// press lead as Stop does. Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press: Option<crate::take_placement::PassPress>,
+    /// The pass's identity (ADR 0039 amendment 2026-12-08, O.4.1), so recovery can tell this
+    /// pass's journal from another's (ADR 0073 amendment 2026-12-13, part 7). `None` in a journal
+    /// written before it existed. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_id: Option<transit_model::PassId>,
+    /// The transport identity of the latch the journal's offsets count from: the record start's
+    /// ticket and the latch's output-device frame, as a take file's origin carries them (part 7).
+    /// `None` in a journal written before it existed. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latch_id: Option<crate::take_placement::LatchId>,
 }
 
 /// The device and session side of a [`Header`].
@@ -96,7 +106,14 @@ impl Header {
             punch_in: plan.punch_in,
             shifts: Vec::new(),
             press: plan.press.clone(),
+            pass_id: plan.pass_id,
+            latch_id: None,
         }
+    }
+
+    /// The header with the transport identity of its latch (part 7).
+    pub fn with_latch(self, latch_id: crate::take_placement::LatchId) -> Header {
+        Header { latch_id: Some(latch_id), ..self }
     }
 
     /// The header with each armed track's latched shift (ADR 0073 rule 3.12).
@@ -568,11 +585,12 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         cycle: h.loop_range,
         end: None,
         count_in: h.count_in,
-        pass_id: None,
+        // The pass and the latch the journal names (ADR 0073 amendment 2026-12-13, part 7).
+        pass_id: h.pass_id,
         punch_in: h.punch_in,
         press: h.press.clone(),
         press_format: false,
-        latch_id: None,
+        latch_id: h.latch_id,
     };
     let held = journal.snapshot.clone();
     Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone() })
