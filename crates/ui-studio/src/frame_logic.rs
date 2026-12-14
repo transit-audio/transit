@@ -20,13 +20,6 @@ impl StudioApp {
             return Err(crate::closing::REFUSED.into());
         }
         self.before_height_command(id);
-        // No automation writing beside a take that may be shifted (ADR 0073 Part 4 as amended for
-        // v0.8.0): a change to Write is refused before the mode changes, by menu, command or control.
-        if id == "mix.automation_mode"
-            && let Some(text) = self.refuse_shifted_mode(&params)
-        {
-            return Err(text);
-        }
         if matches!(id, "transport.stop" | "transport.pause") {
             if !self.midi_transport.dispatching
                 && let Some(player) = &self.player

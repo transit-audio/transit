@@ -4,16 +4,15 @@
 //! through `gesture_lane`, `auto.touches` or a Write-mode track):
 //!
 //! - the mixer's drag start (`mixer::controls::begin_drag`: fader, pan, send level and send pan);
-//! - a mixer control's value (`set_value_merged`: the drag's steps, the wheel, keys, and MIDI Learn's
-//!   Volume, Pan and Send mappings);
+//! - a drag step of a held mixer control (`set_value_merged`; a value that is no touch, a wheel
+//!   notch, a typed value, a reset or a MIDI Learn mixer move, is made and writes nothing, below);
 //! - the track header's volume drag start (`arrange::tracks::begin_header_volume`);
 //! - a built-in plug-in panel's control (`set_builtin_param`);
 //! - the device editors' controls (`instrument_editor::set_together` and `set_many`);
 //! - a preset recall (`apply_preset`);
 //! - (a hosted plug-in editor's edits, `apply_edits`, are taken without writing: ruling 2, below);
 //! - a MIDI Learn mapping of a plug-in parameter (`mapped_param_move`);
-//! - a change to Write by the mode menu (`set_automation_mode`) or by a command or the control
-//!   channel (`run("mix.automation_mode")`).
+//! - (a change to Write by any route is made and writes nothing: the write pass refuses it, below).
 //!
 //! Not entry points on this path: a rack macro move and a mute click are not touches, so the pass
 //! does not write them; drawing points is editing, not writing.
@@ -128,14 +127,6 @@ fn entries() -> Vec<(&'static str, Entry, Lane)> {
             threshold(),
         ),
         ("MIDI Learn plug-in mapping", |a, t| a.mapped_param_move(t, 0, "threshold", 0.2, "k"), threshold()),
-        ("Write by the mode menu", |a, t| assert!(a.set_automation_mode(t, AutomationMode::Write).is_err()), Lane::Volume),
-        (
-            "Write by a command or the control channel",
-            |a, t| {
-                assert!(a.run("mix.automation_mode", json!({"tracks": [t.0], "mode": "write"})).is_err());
-            },
-            Lane::Volume,
-        ),
     ]
 }
 
@@ -238,6 +229,39 @@ fn a_mixer_value_that_is_no_touch_moves_the_control_and_writes_nothing() {
         assert!(track.automation.iter().all(|l| l.points.is_empty()), "{mode:?}: nothing is written");
         assert!(app.auto.touches.is_empty() && app.mixer.gesture.is_none(), "{mode:?}: no touch");
         assert!(app.auto.shift_notices.is_empty(), "{mode:?}: nothing is said: {:?}", app.auto.shift_notices);
+    }
+}
+
+/// Review task line 1, decided by ruling 1 of 2026-12-14: a change to Write during such a recording
+/// is the musician's own and writes nothing by itself, so it is made, by every route (the mode
+/// menu; the command with numeric tracks, track names, a single track, or the selection); nothing
+/// is written on the track (the write pass refuses it) and the musician is told once.
+#[test]
+fn a_change_to_write_by_any_route_is_made_writes_nothing_and_is_told_once() {
+    for form in ["menu", "tracks by id", "tracks by name", "track", "selection"] {
+        let (mut app, t, _) = recording_app(AutomationMode::Touch, SHIFTED);
+        let name = app.engine.session().track(t).unwrap().name.clone();
+        let r = match form {
+            "menu" => app.set_automation_mode(t, AutomationMode::Write),
+            "tracks by id" => app.run("mix.automation_mode", json!({"tracks": [t.0], "mode": "write"})),
+            "tracks by name" => app.run("mix.automation_mode", json!({"tracks": [name.clone()], "mode": "write"})),
+            "track" => app.run("mix.automation_mode", json!({"track": t.0, "mode": "write"})),
+            _ => {
+                app.run("edit.select", json!({"tracks": [t.0], "exact": true})).unwrap();
+                app.run("mix.automation_mode", json!({"mode": "write"}))
+            }
+        };
+        assert!(r.is_ok(), "{form}: {r:?}");
+        assert_eq!(app.engine.session().track(t).unwrap().mixer.automation_mode, AutomationMode::Write, "{form}: the mode is made");
+        for _ in 0..12 {
+            app.set_value_merged(Target::Pan(t), 0.25, None).unwrap();
+            step(&mut app);
+        }
+        assert!(recording(&app), "{form}: the recording keeps running");
+        let track = app.engine.session().track(t).unwrap();
+        assert!(track.automation.iter().all(|l| l.points.is_empty()), "{form}: nothing is written");
+        let want = transit_engine::shifted_writing::writing_unavailable(&[name]);
+        assert_eq!(app.auto.shift_notices, [want], "{form}: told once");
     }
 }
 

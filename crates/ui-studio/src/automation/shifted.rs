@@ -216,23 +216,6 @@ impl StudioApp {
     pub(crate) fn refuse_shifted_param(&mut self, t: TrackId, slot: usize, param: &str) -> bool {
         Lane::of_param(t, slot, param).is_some_and(|(t, _)| self.refuse_shifted_write(t, None))
     }
-
-    /// `mix.automation_mode` to Write would begin writing Volume on a refused track at once: the
-    /// command is refused whole, before the mode changes. Touch, Latch and the others are idle
-    /// modes and pass.
-    pub(crate) fn refuse_shifted_mode(&mut self, params: &Value) -> Option<String> {
-        let mode = params.get("mode").and_then(Value::as_str).and_then(AutomationMode::from_id);
-        if mode != Some(AutomationMode::Write) {
-            return None;
-        }
-        let tracks: Vec<TrackId> = params.get("tracks")?.as_array()?.iter().filter_map(Value::as_u64).map(TrackId).collect();
-        for t in tracks {
-            if self.refuse_shifted_write(t, Some(AutomationMode::Write)) {
-                return Some(self.status.last_text());
-            }
-        }
-        None
-    }
 }
 
 #[cfg(test)]
