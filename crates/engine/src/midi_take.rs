@@ -258,6 +258,23 @@ fn press_taken(mine: Vec<&RecEvent>, press: &[crate::take_placement::LeadPiece],
     (Taken { lead, events, hidden: Vec::new() }, segments)
 }
 
+/// The pieces a pass's press lead is placed through (ADR 0073 rule 3.13): its own when they agree
+/// with the lead length they claim. Otherwise (the take-origin amendment's part 7.3: missing or
+/// inconsistent mapping gives marked linear placement of retained eligible events) one linear
+/// piece from the earliest event before the latch (the host and the journal keep only press-lead
+/// events there), so every one keeps its own stamp, with `true`: the timing is estimated and said.
+/// No press, an Autopunch pass, or no event before the latch: none, unsaid.
+fn press_pieces(press: Option<&crate::take_placement::PassPress>, events: &[RecEvent], cut: &Cut) -> (Vec<crate::take_placement::LeadPiece>, bool) {
+    let Some(press) = press.filter(|_| cut.punch.is_none()) else { return (Vec::new(), false) };
+    if !press.pieces().is_empty() {
+        return (press.pieces().to_vec(), false);
+    }
+    match events.iter().map(|e| e.offset).min().filter(|first| *first < 0) {
+        Some(first) => (vec![crate::take_placement::LeadPiece { at: cut.start.saturating_add(first), len: first.saturating_neg() }], true),
+        None => (Vec::new(), false),
+    }
+}
+
 /// One track's take where it is placed (ADR 0073 rule 3.5): every event at `o - s`, after
 /// [`taken`] decided on `o` unshifted what is kept, dropped or a pickup. With a pickup the first
 /// stretch starts where the count-in start is placed; without one it starts at the latch, and
@@ -644,10 +661,10 @@ pub fn prepare(
 ) -> PreparedMidi {
     let cut = Cut { start: plan.start, pass: plan.pass, punch: plan.punch, stop, count_in: plan.count_in };
     let end = midi_pass_end(e, plan, events, stop);
+    let (press, estimated) = press_pieces(plan.press.as_ref(), events, &cut);
     let (mut built, merged) = {
         let s = e.session();
-        let press = plan.press.as_ref().map_or(&[][..], crate::take_placement::PassPress::pieces);
-        let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s), shifts, press);
+        let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s), shifts, &press);
         let (built, ends): (Vec<Built>, Vec<Samples>) = takes.into_iter().unzip();
         (built, (merged, unplayable, ends))
     };
@@ -657,6 +674,9 @@ pub fn prepare(
     crate::punch_edges::entry(&mut built, plan, events, held);
     // Said once the pass is placed, never for a refused one (#25).
     let mut said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
+    if estimated {
+        said.push(crate::take_origin::ESTIMATED.to_string());
+    }
     for (track, at, span) in lead_only(events, &cut, shifts, end) {
         let s = e.session();
         let name = s.track(track).map_or_else(String::new, |t| t.name.clone());

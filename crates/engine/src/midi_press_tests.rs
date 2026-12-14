@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::take_placement::LeadPiece;
+use crate::take_placement::{LeadPiece, PassPress};
 
 const T: TrackId = TrackId(1);
 
@@ -75,4 +75,45 @@ fn a_midi_lead_piece_in_the_lap_before_is_its_own_take_numbered_as_the_audio() {
     let audio_lap_at = |at: Samples| audio.iter().find(|p| p.at == at).map(|p| p.lap as usize);
     assert_eq!(audio_lap_at(95_000), Some(lead.0), "the lead's take: audio {audio:?}, MIDI {clips:?}");
     assert_eq!(audio_lap_at(48_000), Some(lap0.0), "lap 0: audio {audio:?}, MIDI {clips:?}");
+}
+
+/// Review N5 and the amendment's part 7.3: a pass whose press pieces disagree with the lead length
+/// they claim (`PassPress::pieces` gives none) keeps its press events, placed linearly at their
+/// own stamps from the earliest of them, and says the timing was estimated; pieces that agree are
+/// used as they are, unsaid; without a press nothing before the latch is kept.
+#[test]
+fn press_pieces_that_disagree_with_their_length_place_the_press_events_linearly_and_say_so() {
+    let mut e = crate::Engine::default();
+    e.execute("track.new", &serde_json::json!({"kind": "midi"})).unwrap();
+    let t = e.session().tracks[0].id;
+    let events: Vec<RecEvent> =
+        [on(-500, 60), off(500, 60), on(1_000, 62), off(2_000, 62)].into_iter().map(|ev| RecEvent { track: t, ..ev }).collect();
+    let plan = |press: Option<PassPress>| Recording {
+        start: 48_000,
+        pass: None,
+        punch: None,
+        rate: 48_000,
+        takes: Vec::new(),
+        midi_journal: None,
+        midi_placed: false,
+        cycle: None,
+        end: None,
+        count_in: Some(0),
+        pass_id: None,
+        punch_in: true,
+        press,
+        latch_id: None,
+        press_format: false,
+    };
+    // Claims 1,000 samples; its pieces total 1,100: not the lead they describe.
+    let bad = PassPress { pieces: vec![LeadPiece { at: 95_000, len: 1_000 }, LeadPiece { at: 48_000, len: 100 }], len: 1_000 };
+    assert!(bad.pieces().is_empty(), "disagreeing pieces are not used");
+    let mut placed = |press: Option<PassPress>| {
+        let prepared = prepare(&mut e, &plan(press), &events, &[], 4_800, None, Shifts::default());
+        let starts: Vec<Samples> = prepared.built.iter().map(|b| b.range.start).collect();
+        (starts, prepared.said.iter().any(|s| s == crate::take_origin::ESTIMATED))
+    };
+    assert_eq!(placed(Some(bad)), (vec![47_500], true), "linear from the earliest press event, said");
+    assert_eq!(placed(Some(PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]))), (vec![47_000], false), "agreeing pieces as they are");
+    assert_eq!(placed(None), (vec![48_000], false), "no press: a punch keeps nothing before its latch");
 }
