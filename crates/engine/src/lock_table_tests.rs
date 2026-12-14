@@ -314,12 +314,7 @@ fn property_edits_of_an_edit_locked_clip_are_refused_and_a_mixed_selection_keeps
     assert_eq!(v["notice"], "Kept 1 edit-locked clip on Gtr: unlock it to change it");
     let gain = |e: &Engine, id: ClipId| e.session().find_clip(id).unwrap().1.gain_db;
     assert_eq!((gain(&e, c), gain(&e, l)), (-3.0, 0.0));
-    for (id, p) in [
-        ("clip.gain", json!({"clips": [l.0], "db": -6.0})),
-        ("clip.rename", json!({"clips": [l.0], "name": "Lead"})),
-        ("clip.color", json!({"clips": [l.0], "color": [10, 20, 30]})),
-        ("edit.mute_clips", json!({"clips": [l.0]})),
-    ] {
+    for (id, p) in [("clip.gain", json!({"clips": [l.0], "db": -6.0})), ("edit.mute_clips", json!({"clips": [l.0]}))] {
         refuses(&mut e, t, id, p, EDIT_LOCKED);
     }
     // A time-locked clip takes them all.

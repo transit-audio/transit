@@ -3,7 +3,7 @@
 //! playlists, either is refused (any error) or leaves the locks intact by an oracle written here
 //! apart from the engine's own check (`locks.rs`):
 //! - every edit-locked clip is still on the playlist of the same name on its track, its JSON equal
-//!   but for the take number, its settings outside the clip unchanged, and no unmuted clip
+//!   but for the take number and its name, color and rating, its settings outside the clip unchanged, and no unmuted clip
 //!   overlaps it on its playlist that did not overlap it before (which playlist plays is the
 //!   track's choice, not the clip's);
 //! - every time-locked clip still there keeps its material where it was (start less source offset)
@@ -97,9 +97,13 @@ fn locate(s: &Session, id: ClipId) -> Option<(String, bool, Clip)> {
         .find_map(|t| t.playlists.iter().enumerate().find_map(|(i, p)| p.clip(id).map(|c| (p.name.clone(), i == t.active_playlist, c.clone()))))
 }
 
+/// The clip as JSON without what the edit lock does not hold: its take number and its descriptive
+/// metadata (name, color, rating: rulings 1a to 1c).
 fn json_of(c: &Clip) -> Value {
     let mut v = serde_json::to_value(c).unwrap();
-    v.as_object_mut().unwrap().remove("take");
+    for k in ["take", "name", "color", "rating"] {
+        v.as_object_mut().unwrap().remove(k);
+    }
     v
 }
 
