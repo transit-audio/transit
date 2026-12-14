@@ -244,6 +244,10 @@ pub(super) struct Audio {
     /// represent restarts the converter, [`Transport::re_anchor`]).
     #[cfg(test)]
     restarts: u64,
+    /// Test seam: the next fill fails after it rendered (a fault the callback reports), so what it
+    /// rendered was never presented.
+    #[cfg(test)]
+    fail_next_fill: bool,
     /// The External Instrument Measure (control arms it; this thread sends its notes through
     /// the MIDI output ring and records the return).
     ext_probe: Option<Arc<crate::external_probe::ExtProbe>>,
@@ -382,6 +386,8 @@ impl Audio {
                 probe_aligned: false,
                 #[cfg(test)]
                 restarts: 0,
+                #[cfg(test)]
+                fail_next_fill: false,
                 ext_probe: None,
                 render_tap: None,
                 preview: None,

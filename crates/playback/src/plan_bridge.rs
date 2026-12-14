@@ -561,6 +561,9 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
     let strip_faults = mix.strip_faults();
     let measurement = mix.render_measurement_reader().map(std::sync::Mutex::new);
     let write_stamps = std::sync::Mutex::new(mix.write_stamps());
+    // This engine's presentation is confirmed by the Player's callback: its write reports are held
+    // until the fill that rendered them succeeded (ADR 0058 P.8, #614).
+    mix.confirm_write_stamps(true);
     (
         Control {
             compiler: PlanCompiler::new(target, limits),
@@ -814,6 +817,12 @@ impl Control {
     /// The write stamps this engine dropped because its ring was full (limit L9; never reset).
     pub fn write_stamps_dropped(&self) -> u64 {
         self.write_stamps.lock().map_or(0, |r| r.dropped())
+    }
+
+    /// The write reports this engine omitted because their presentation could not be established
+    /// (#614; never reset).
+    pub fn write_stamps_omitted(&self) -> u64 {
+        self.write_stamps.lock().map_or(0, |r| r.omitted())
     }
 
     /// The ids of the tracks whose strips a render worker has held past
@@ -1076,6 +1085,14 @@ impl Audio {
     }
     pub fn faulted(&self) -> bool {
         self.mix.faulted() || self.counters.faulted.load(Ordering::Acquire)
+    }
+    /// The callback's fill succeeded: the write reports it rendered are published (#614).
+    pub fn release_write_stamps(&mut self) {
+        self.mix.release_write_stamps();
+    }
+    /// The callback's fill failed: the write reports it rendered are omitted and counted (#614).
+    pub fn write_fill_failed(&mut self) {
+        self.mix.write_fill_failed();
     }
     pub fn set_processing(&mut self, monitor_only: bool, recording: bool, editors_open: bool) {
         self.mix.monitor_only = monitor_only;

@@ -238,6 +238,17 @@ impl Audio {
         if !was_faulted && error.is_none() && (self.faulted || self.plans.faulted()) {
             error = Some(self.transport.timeline_fault.map_or(RenderError::HandlerFault, RenderError::Timeline));
         }
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_fill) && error.is_none() {
+            error = Some(RenderError::HandlerFault);
+        }
+        // A write report is published only after the fill that rendered it succeeded (the #614
+        // judgment's C1 fast path): a failed fill presented nothing, so its reports are omitted.
+        if was_faulted || error.is_some() {
+            self.plans.write_fill_failed();
+        } else {
+            self.plans.release_write_stamps();
+        }
         if was_faulted || error.is_some() {
             if let Some(publisher) = &mut self.transport.applied {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.

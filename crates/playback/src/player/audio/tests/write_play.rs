@@ -79,3 +79,54 @@ fn a_stop_and_a_play_in_one_callback_end_the_old_run_and_begin_a_new_one() {
     assert!(reference[stop..].iter().any(|x| x.kind == StampKind::Applied && x.serial == 2 && x.at >= 5_000), "the new play reports: {reference:?}");
     assert_eq!(described(&one), described(&reference), "one callback or two, the same automation: {one:?}");
 }
+
+/// The C1 fast path of the confirmed writes (#614): a write report is published only after the
+/// fill that rendered it succeeded. At 48 kHz, equal rates, a step is published and the callback
+/// that renders its Applied fails after rendering (a fault the callback reports): nothing that
+/// callback rendered was presented, so its report is never published and it is counted as
+/// omitted. In the reference, the same callback succeeds and the Applied is published at its end.
+/// Negative control: reports published as they are rendered (`confirm_write_stamps(false)` at the
+/// bridge): the failed fill's Applied is published.
+#[test]
+fn a_report_rendered_in_a_failed_fill_is_never_published() {
+    use transit_model::{AutoParam, AutomationMode, ChannelFormat, TrackKind};
+    let run = |fail: bool| {
+        let mut session = Session::default();
+        session.edit.click = false;
+        let t = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        {
+            let m = &mut session.track_mut(t).unwrap().mixer;
+            m.automation_mode = AutomationMode::Write;
+            m.writing = vec![AutoParam::Volume];
+        }
+        session.write_serial = 1;
+        let (mut control, mut audio, _shared) = fixture_rates(48_000, 48_000, Arc::new(session.clone()), 1);
+        callback(&mut audio, 64);
+        control.service(&mut make);
+        control.send_action(Command::Play { from: 96_000, end: None, looped: None }, true).unwrap();
+        let mut stamps = Vec::new();
+        for _ in 0..4 {
+            callback(&mut audio, 128);
+            control.service(&mut make);
+        }
+        control.sessions.bridge.take_write_stamps(&mut stamps);
+        stamps.clear();
+        session.write_serial = 2;
+        control.request(Arc::new(session.clone()), None).unwrap();
+        control.service(&mut make);
+        audio.fail_next_fill = fail;
+        let mut buffer = vec![0.0f32; 256];
+        let failed = audio.fill(&mut buffer, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).is_err();
+        assert_eq!(failed, fail);
+        control.sessions.bridge.take_write_stamps(&mut stamps);
+        let omitted = control.sessions.bridge.write_stamps_omitted();
+        control.retire(audio.plans, audio.actions);
+        (described(&stamps), omitted)
+    };
+    let (ok, none) = run(false);
+    assert_eq!(ok.iter().filter(|x| x.0 == transit_mix::StampKind::Applied).count(), 1, "the reference publishes the step: {ok:?}");
+    assert_eq!(none, 0);
+    let (failed, omitted) = run(true);
+    assert_eq!(failed, vec![], "nothing the failed fill rendered is published");
+    assert!(omitted >= 1, "omitted and counted: {omitted}");
+}

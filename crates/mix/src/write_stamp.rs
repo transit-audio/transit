@@ -221,6 +221,7 @@ impl WriteStamp {
 pub struct WriteStamps {
     rx: rtrb::Consumer<WriteStamp>,
     dropped: Arc<AtomicU64>,
+    omitted: Arc<AtomicU64>,
 }
 
 impl WriteStamps {
@@ -235,6 +236,13 @@ impl WriteStamps {
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Reports omitted so far because their presentation could not be established (a failed fill,
+    /// [`confirm`]); never reset.
+    #[must_use]
+    pub fn omitted(&self) -> u64 {
+        self.omitted.load(Ordering::Relaxed)
     }
 }
 
@@ -274,6 +282,8 @@ pub(crate) struct StampWriter {
     /// not reported since: each one's next report begins a new run. Fixed storage, cleared at a new
     /// play (which breaks every run).
     breaks: [Option<TrackId>; TRACK_BREAKS],
+    /// The reports held until their presentation is confirmed ([`confirm`]).
+    confirm: confirm::Confirm,
 }
 
 /// Tracks whose runs can be broken one by one between two of their reports (fixed storage in the
@@ -309,6 +319,7 @@ impl StampWriter {
     pub(crate) fn new() -> (StampWriter, WriteStamps) {
         let (tx, rx) = rtrb::RingBuffer::new(WRITE_STAMPS);
         let dropped = Arc::new(AtomicU64::new(0));
+        let omitted = Arc::new(AtomicU64::new(0));
         let writer = StampWriter {
             tx,
             dropped: Arc::clone(&dropped),
@@ -323,8 +334,9 @@ impl StampWriter {
             play: 0,
             buses: BusRuns::default(),
             breaks: [None; TRACK_BREAKS],
+            confirm: confirm::Confirm::new(Arc::clone(&omitted)),
         };
-        (writer, WriteStamps { rx, dropped })
+        (writer, WriteStamps { rx, dropped, omitted })
     }
 
     /// Audio thread, at adoption: the adopted snapshot's step number. A new nonzero number is due a
@@ -337,9 +349,10 @@ impl StampWriter {
         }
     }
 
-    /// Pushes `x`; a report the ring cannot hold is counted (P.8, L9). Whether it went.
+    /// Pushes `x` (into the held store while a Player confirms presentation, [`confirm`]); a report
+    /// the ring or the store cannot hold is counted (P.8, L9). Whether it went.
     fn push(&mut self, x: WriteStamp) -> bool {
-        let ok = self.tx.push(x).is_ok();
+        let ok = if self.confirm.on { self.confirm.hold(x) } else { self.tx.push(x).is_ok() };
         if !ok {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
@@ -763,6 +776,9 @@ impl MixEngine {
         reader
     }
 }
+
+#[path = "write_confirm.rs"]
+pub(crate) mod confirm;
 
 #[cfg(test)]
 #[path = "write_stamp_tests.rs"]
