@@ -105,14 +105,37 @@ session.
 ## Locked clips
 
 **Clip > Time Lock/Unlock** (Ctrl+Alt+L) and **Clip > Edit Lock/Unlock** (Cmd+L) protect a clip.
-Either lock keeps the clip where it is: dragging, nudging or shifting a selection leaves it in
-place, Shuffle stops at it, and nothing placed over it cuts it. A time-locked clip also keeps its
-position in samples when the tempo changes; an edit-locked clip also refuses edits to itself, such
-as a trim or a loop drag. A move, copy, paste, duplicate, repeat, drop from the browser, import or
-render that would land on a locked clip is refused whole, nothing changes, and the status line
-names the track ("Gtr has a locked clip where this would land"); while you drag, the clips that
-would land are hatched before you let go. An overwriting loop drag stops at a locked clip. Cut,
-Clear and Cut Time over a range remove what is in the range, locked clips included.
+Yes means the operation is allowed:
+
+| Operation | Time lock | Edit lock |
+|---|---|---|
+| Move it (drag, nudge, shift) | No | No |
+| Trim it, keeping its material in place | Yes | No |
+| A range edit that splits or shortens it | No | No |
+| Delete, Cut or Clear it when it is selected | Yes | No |
+| Edit its contents (MIDI notes, gain, fades, loop) or its name, color or mute | Yes | No |
+| Have another clip placed over it | No | No |
+| Shift it with Cut Time or Insert Time | No | No |
+
+Separate splits a time-locked clip and both pieces keep the lock; it is refused on an edit-locked
+clip. A time-locked clip keeps its position in samples when the tempo changes; an edit-locked clip
+that is not also time-locked moves with its bars. A copy of a locked clip is locked too. To change
+what a lock protects, unlock the clip first: there is no override.
+
+An operation that would break a lock is refused whole: nothing changes and the status line says
+why, naming the track: "Gtr has a locked clip where this would land" (a move, copy, paste,
+duplicate, repeat, drop from the browser, import, bounce or render landing on it), "Gtr has a
+locked clip in this range" (Cut, Clear, Insert Silence, Strip Silence or Cut Time over it), "Gtr has
+a locked clip this would move" (Cut Time or Insert Time before it), or "Gtr has an edit-locked clip:
+unlock it to change it". With a selection of locked and unlocked clips, Delete, Cut and clip edits
+apply to the others, the edit-locked clips stay, and the status line says how many were kept and
+on which tracks. While you drag, the clips that would land on a locked clip are hatched, and so is
+the clip in the way. An overwriting loop drag stops at a locked clip.
+
+A recording pass that would land on a locked clip is not placed: the take is kept in the unplaced
+takes and the status line says "Gtr has a locked clip where this pass recorded". A MIDI overdub
+into an edit-locked clip is refused the same way; a time-locked clip takes it. Deleting a track or
+a playlist removes its clips, locked or not.
 
 ## Piano roll
 
