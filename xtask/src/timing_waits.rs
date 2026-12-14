@@ -48,8 +48,6 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
         "frames_until",
         "the ASIO listing thread finishes (it must run off the UI thread); 5 s, the caller asserts",
     ),
-    ("crates/ui-studio/src/browser_tests.rs", "settle", "the browser's background readers answer; gives up after 5 s without asserting"),
-    ("crates/ui-studio/src/browser_tests.rs", "settle_imports", "the import threads commit or drop; 10 s, asserts"),
     ("crates/ui-studio/src/emergency_tests.rs", "child", "a child process loads the VST3 fixture on a real host thread before its emergency exit"),
     ("crates/ui-studio/src/emergency_tests.rs", "run_child", "a child process's exit is the subject"),
     ("crates/ui-studio/src/host/reconnect_tests.rs", "settle", "the VST3 fixture's instances are made on the plug-in host thread; 20 s guard"),
