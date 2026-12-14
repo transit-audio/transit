@@ -207,8 +207,16 @@ fn installed_plugins_smoke() {
     if std::env::var_os("TRANSIT_VST3_SMOKE").is_none() {
         return;
     }
-    // The one test that means to scan the machine's plug-in folders opts in (#365).
+    // The one test that means to scan the machine's plug-in folders opts in (#365), and the test
+    // default comes back when it ends, pass or fail, for every other test of this binary.
+    struct OptIn;
+    impl Drop for OptIn {
+        fn drop(&mut self) {
+            transit_vst3_host::set_scan_extra_dirs_only(true);
+        }
+    }
     transit_vst3_host::set_scan_extra_dirs_only(false);
+    let _restore = OptIn;
     if let Some(root) = std::env::var_os("TRANSIT_VST3_SMOKE_ROOT") {
         let root = std::path::PathBuf::from(root);
         let (defaults, extra) = transit_vst3_host::search_dirs();
