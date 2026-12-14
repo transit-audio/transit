@@ -333,6 +333,11 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
     assert!(audio.poll_with(|| Some(now)).map.is_none());
 }
 
+mod contract;
+mod contract_displaced;
+mod contract_dropouts;
+mod contract_duplex;
+mod contract_startup;
 mod displaced;
 mod displaced_rig_tests;
 mod displaced_stream;

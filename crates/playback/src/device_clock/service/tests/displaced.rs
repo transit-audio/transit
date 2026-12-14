@@ -220,7 +220,8 @@ impl Case {
         self.opened + self.line(frame) + self.lost_before(frame)
     }
     /// The oracle: the device frame truly captured at host time `host` (nearest), from the true
-    /// line alone. `None` before the stream began or inside a dropout (no frame was captured then).
+    /// line alone. `None` before the stream began, inside a dropout, or after the stream's last
+    /// block (no frame was captured then).
     pub(super) fn truth(&self, host: u64) -> Option<u64> {
         if host < self.opened {
             return None;
@@ -242,8 +243,12 @@ impl Case {
         let (num, den) = self.line_scale.unwrap_or((1, 1));
         let elapsed = u128::from(host - self.opened - lost);
         let unit = NS * u128::from(num);
-        let frame = (2 * elapsed * u128::from(self.rate) * u128::from(den) + unit) / (2 * unit);
-        Some(self.base_frame + frame as u64)
+        let frame = ((2 * elapsed * u128::from(self.rate) * u128::from(den) + unit) / (2 * unit)) as u64;
+        // A stream that stopped delivering never captured the frames after its last block.
+        if self.callbacks.is_some_and(|n| frame >= self.first_frame(n)) {
+            return None;
+        }
+        Some(self.base_frame + frame)
     }
     /// The placement limit: 2 ms at the input rate, rounded up, plus one frame of rounding.
     pub(super) fn limit(&self) -> u64 {
