@@ -49,6 +49,7 @@ fn plan(track: TrackId, path: &Path, start: Samples, press: Vec<LeadPiece>) -> R
         rate: 48_000,
         pass_id: Some(transit_model::PassId::from_bits(PASS)),
         press_format: true,
+        midi_expected: false,
         latch_id: Some(LatchId { transport: 7, output_frame: 123_456 }),
         ..Recording::new(start)
     }

@@ -239,6 +239,9 @@ impl StudioApp {
             // The takes carry the take-origin chunk: a file of this pass without a verified origin
             // never takes legacy semantics (ADR 0073 amendment 2026-12-13, part 4.3).
             press_format: self.press_pass.format,
+            // The pass records MIDI: recovery never reads a plan naming no journal as "no MIDI"
+            // (ADR 0073 amendment 2026-12-13, part 7.8).
+            midi_expected: self.midi_journal.is_some(),
         });
     }
 
@@ -639,6 +642,7 @@ impl StudioApp {
             press: None,
             latch_id: None,
             press_format: false,
+            midi_expected: false,
         });
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {

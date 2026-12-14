@@ -873,7 +873,23 @@ enum Midi {
 /// reads back its complete records. With the clips already in the autosave, the journal transit
 /// wrote is deleted: they are placed.
 fn journal_pass(left: &Leftover) -> Midi {
-    let Some(journal) = left.midi_journal.as_deref() else { return Midi::None };
+    let found;
+    let journal = match left.midi_journal.as_deref() {
+        Some(journal) => journal,
+        None if left.midi_placed => return Midi::None,
+        // A pass that expected MIDI and whose plan names no journal yet (its header was written
+        // after the plan on disk): the journal naming the pass, never "no MIDI" (part 7.8).
+        None => match expected_journal(left) {
+            Expected::Found(path) => {
+                found = path;
+                &found
+            }
+            Expected::None => return Midi::None,
+            Expected::Several(n) => {
+                return Midi::Unavailable { why: format!("{n} MIDI journals name its pass, so which one it recorded cannot be told"), listed: None };
+            }
+        },
+    };
     let trusted = trusted_journal(left, journal);
     if left.midi_placed {
         match trusted {
@@ -899,6 +915,41 @@ fn journal_pass(left: &Leftover) -> Midi {
     match crate::midi_journal::read_pass(journal, takes) {
         Ok(pass) => Midi::Pass(Box::new(pass)),
         Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
+    }
+}
+
+/// What [`expected_journal`] found.
+enum Expected {
+    /// The plan does not expect MIDI (or names no pass), or no journal names the pass: no journal
+    /// was written (the pass had not latched its MIDI).
+    None,
+    Found(PathBuf),
+    /// More than one journal names the pass.
+    Several(usize),
+}
+
+/// The MIDI journal of `left`'s pass when its plan expects MIDI but names no journal: the one
+/// journal in the folders transit records into whose header names the pass's identity (ADR 0073
+/// amendment 2026-12-13, part 7.8). At most [`crate::orphan_takes::MOST_ENTRIES`] entries of each
+/// folder are read.
+fn expected_journal(left: &Leftover) -> Expected {
+    let Some(pass) = plan_of(&left.dir).filter(|p| p.midi_expected).and_then(|p| p.pass_id) else { return Expected::None };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in take_folders(left) {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for path in entries.flatten().take(crate::orphan_takes::MOST_ENTRIES).map(|e| e.path()) {
+            if trusted_journal(left, &path).is_err() || found.contains(&path) {
+                continue;
+            }
+            if crate::midi_journal::read(&path).is_ok_and(|j| j.header.pass_id == Some(pass)) {
+                found.push(path);
+            }
+        }
+    }
+    match found.len() {
+        0 => Expected::None,
+        1 => Expected::Found(found.remove(0)),
+        n => Expected::Several(n),
     }
 }
 

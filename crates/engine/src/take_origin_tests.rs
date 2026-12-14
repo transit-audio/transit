@@ -21,6 +21,7 @@ fn plan() -> Recording {
         takes: vec![take],
         pass_id: Some(PassId::from_bits(PASS)),
         press_format: true,
+        midi_expected: false,
         latch_id: Some(LatchId { transport: 7, output_frame: 123_456 }),
         ..Recording::new(48_000)
     }

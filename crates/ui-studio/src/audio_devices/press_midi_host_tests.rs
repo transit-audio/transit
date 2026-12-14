@@ -247,3 +247,85 @@ fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_before_the_audio_dec
     assert_eq!(frames, vec![latch.output_frame - 100, latch.output_frame + 50], "the records on disk");
     assert!(r.t.app.recorder.as_ref().unwrap().press_decision().is_none(), "still undecided after the journal reached the disk");
 }
+
+/// The amendment's part 7.8 (N7 judgment section 2, the second durability gap): a MIDI-only punch
+/// whose plan on disk names no journal (the plan write that would name it never landed: every
+/// plan write after the prepared one is held, then the process dies) still has its MIDI recovered:
+/// the prepared plan says the pass expects MIDI, and recovery finds the journal by the pass's
+/// identity in its header. A journal of another pass beside it is not taken.
+#[test]
+fn a_pass_expecting_midi_is_recovered_from_its_journal_when_its_plan_names_none() {
+    use transit_mix::{Message, NoteId};
+    let mut r = rig(Reference::Heard, true, Clock::Validated, "press-midi-expected");
+    r.cmd("mix.record_arm", json!({"tracks": [r.take.0], "value": false}));
+    r.run(30);
+    r.cmd("transport.play", json!({"from": 0}));
+    r.run(10);
+    r.cmd("transport.record", json!({}));
+    let autosaver = r.t.app.autosaver.as_ref().expect("Record wrote the plan");
+    autosaver.flush().expect("the prepared plan lands");
+    autosaver.set_test_gate(transit_engine::autosave::TestGate::Held);
+    let mut latch = None;
+    for _ in 0..20 {
+        blocks_without_frames(&mut r, 1);
+        latch = r.t.app.player.as_ref().unwrap().midi_recording_latch();
+        if latch.is_some() {
+            break;
+        }
+    }
+    let latch = latch.expect("the MIDI pass latched within 20 blocks");
+    let player = r.t.app.player.as_ref().unwrap();
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 100, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, false));
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 300, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
+    // The first host frame after the latch writes the journal's header and takes the records.
+    r.t.frames(1);
+    let journal = r.t.app.midi_journal.as_mut().expect("the pass's journal");
+    assert!(journal.started(), "the journal's header is written");
+    journal.flush().expect("the journal flushes");
+    let folder = journal.path().parent().unwrap().to_path_buf();
+    // Another pass's journal in the same folder, two notes, its name sorting first.
+    let other = transit_model::PassId::from_bits(0x0073_0005_0000_0000_0000_0000_0000_0099);
+    let plan = transit_engine::io::Recording { count_in: Some(0), pass_id: Some(other), ..transit_engine::io::Recording::new(latch.position.sample) };
+    let mid = transit_engine::midi_journal::Latch {
+        output_frame: latch.output_frame,
+        position: latch.position.sample,
+        device_rate: 48_000,
+        session_rate: 48_000,
+    };
+    let mut stray = transit_engine::midi_journal::Writer::new(folder.join(format!("0-stray.{}", transit_engine::midi_journal::EXTENSION)));
+    let keys = r.keys.unwrap();
+    let rec = |frame, msg| transit_engine::midi_journal::Record {
+        frame,
+        track: keys,
+        channel: 0,
+        approximate: false,
+        msg,
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
+    use transit_engine::midi_take::Msg;
+    let notes = [
+        rec(latch.output_frame + 10, Msg::NoteOn { pitch: 40, velocity: 90 }),
+        rec(latch.output_frame + 20, Msg::NoteOff { pitch: 40, velocity: 0 }),
+        rec(latch.output_frame + 30, Msg::NoteOn { pitch: 41, velocity: 90 }),
+        rec(latch.output_frame + 40, Msg::NoteOff { pitch: 41, velocity: 0 }),
+    ];
+    stray.append(&transit_engine::midi_journal::Header::new(mid, &plan, None, vec![keys]), &notes, notes.len()).unwrap();
+    stray.flush().unwrap();
+    drop(stray);
+    // The crash: the held plan write (the one naming the journal) never lands.
+    drop(r.t.app.autosaver.take());
+    let left = transit_engine::autosave::leftovers(&r.dir.join("Autosave"));
+    assert_eq!(left.len(), 1, "one interrupted session");
+    let on_disk: transit_engine::io::Recording = serde_json::from_str(&std::fs::read_to_string(left[0].dir.join("recording.json")).unwrap()).unwrap();
+    assert!(on_disk.midi_journal.is_none() && on_disk.midi_expected, "the plan on disk expects MIDI and names no journal: {on_disk:?}");
+    let mut e = transit_engine::Engine::default();
+    let rec = transit_engine::autosave::recover(&mut e, &left[0]).expect("recovers");
+    assert!(rec.refused.is_none(), "nothing refused: {:?}", rec.refused);
+    let clips: Vec<_> = e.session().track(keys).unwrap().playlists.iter().flat_map(|p| p.clips.clone()).collect();
+    assert_eq!(clips.len(), 1, "the pass's MIDI is recovered: {:?}", rec.midi.as_ref().map(|m| m.clips.len()));
+    let transit_model::ClipContent::Midi { sequence } = &clips[0].content else { panic!("a MIDI clip") };
+    let keys_played: Vec<u8> = sequence.notes.iter().map(|n| n.pitch).collect();
+    assert_eq!(keys_played, vec![60], "its own journal's note, not the other pass's");
+}

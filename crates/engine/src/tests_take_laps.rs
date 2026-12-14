@@ -49,6 +49,7 @@ fn plan(start: Samples, pass: Option<Samples>, cycle: Option<Range>) -> Recordin
         press: None,
         latch_id: None,
         press_format: false,
+        midi_expected: false,
     }
 }
 

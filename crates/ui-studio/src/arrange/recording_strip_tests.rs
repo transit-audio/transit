@@ -70,6 +70,7 @@ impl Rig {
             press: None,
             latch_id: None,
             press_format: false,
+            midi_expected: false,
         });
         crate::host::testing::set_guard_recording(app, true);
         app.start_play(at, None, Some(LOOP));

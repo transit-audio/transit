@@ -155,6 +155,12 @@ pub struct Recording {
     /// another transport run or latch does not match them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latch_id: Option<crate::take_placement::LatchId>,
+    /// The pass records MIDI (ADR 0073 amendment 2026-12-13, part 7.8): set at preparation, apart
+    /// from `midi_journal`, which names the journal only once its header is written. A plan of a
+    /// pass expecting MIDI that names no journal is never read as a pass without MIDI: recovery
+    /// looks for the journal that names the pass. `false` in a plan an older build wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub midi_expected: bool,
 }
 
 impl Recording {
@@ -175,6 +181,7 @@ impl Recording {
             punch_in: false,
             press: None,
             press_format: false,
+            midi_expected: false,
             latch_id: None,
         }
     }
