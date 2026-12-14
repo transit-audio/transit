@@ -1469,3 +1469,4 @@ mod pre_count;
 mod preview;
 mod record_off;
 mod speed;
+mod write_play;

@@ -215,6 +215,21 @@ impl StampWriter {
         }
     }
 
+    /// A stopped block, or a reset that ends the play ([`MixEngine::reset`]): at the first after
+    /// playing, the last playing block's Ends and one Stopped; the next playing block begins a new
+    /// play.
+    pub(crate) fn stopped(&mut self) {
+        self.due = false;
+        if std::mem::replace(&mut self.playing, false) {
+            for k in 0..self.ends.len() {
+                let x = self.ends[k];
+                self.push(x);
+            }
+            self.ends.clear();
+            self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, 0));
+        }
+    }
+
     /// Audio thread, after every block of `frames` at render position `pos` (first ordinal
     /// `ordinal`) rendered `strips`. For each lane the snapshot names, at its stage's read
     /// positions: the [`StampKind::Applied`] report at the block's first sample when a new step is
@@ -227,15 +242,7 @@ impl StampWriter {
             return;
         }
         if at.stopped {
-            self.due = false;
-            if std::mem::replace(&mut self.playing, false) {
-                for k in 0..self.ends.len() {
-                    let x = self.ends[k];
-                    self.push(x);
-                }
-                self.ends.clear();
-                self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, 0));
-            }
+            self.stopped();
             return;
         }
         self.playing = true;

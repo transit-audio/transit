@@ -1077,6 +1077,12 @@ impl MixEngine {
     pub fn reset(&mut self) {
         // The render ordinal starts again at 0 and no source position is kept (#614, P.4).
         self.history.clear();
+        // The play ends here, not at a later stopped block (#614, P.8): its runs end at their last
+        // reads and the Stopped report follows, so a Play applied in the same callback, with no
+        // stopped block between, begins a new write.
+        if let Some(w) = self.stamps.as_mut() {
+            w.stopped();
+        }
         if let Some(plan) = self.plan.as_deref_mut() {
             render_pool::panic_checkpoint(&mut plan.tables.strips, self.pool.as_ref());
         }
