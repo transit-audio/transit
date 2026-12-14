@@ -1,0 +1,190 @@
+//! The maintainer's VCA ruling of 2026-12-14 (#818; ADR 0058 decision 6, amended 2026-12-14),
+//! through the commands the mixer and the track list run: a VCA's Mute beats Solo for every member
+//! it controls whatever their routing; deactivating a VCA (`track.make_inactive`) ends its control
+//! without writing any member's state, and reactivating it, or Undo, restores that control exactly.
+//! What is heard is rendered and compared bit for bit with the session the rule says it equals.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use serde_json::json;
+use std::path::PathBuf;
+use transit_audio_io::{AudioBuffer, FileFormat};
+use transit_engine::Engine;
+use transit_model::{AutoParam, AutomationLane, ChannelFormat, Clip, Route, Session, Track, TrackId, TrackKind};
+use transit_time::Range;
+
+const LEN: usize = 4800;
+
+/// A stereo audio track playing `level` on both channels for `LEN` samples into the main mix.
+fn dc(s: &mut Session, name: &str, level: f32) -> TrackId {
+    let src =
+        transit_engine::io::add_source(s, name, AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; LEN]; 2] }, None, FileFormat::Wav);
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+    let clip = s.new_clip_id();
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, name, src, 0, 0, LEN as i64));
+    t
+}
+
+/// `Alpha` (0.5) and `Beta` (0.125) grouped by the commands into `Group 1`; Beta's output moved to
+/// the main mix (around the group) by `track.output`; `Outside` (0.25); a VCA `V` made by
+/// `track.new` and assigned to the group by `track.vca`. Returns the engine and the ids.
+fn rig() -> (Engine, [TrackId; 5]) {
+    let mut s = Session::default();
+    let a = dc(&mut s, "Alpha", 0.5);
+    let b = dc(&mut s, "Beta", 0.125);
+    let x = dc(&mut s, "Outside", 0.25);
+    let mut e = Engine::new(s);
+    let r = e.execute("track.new", &json!({"kind": "folder", "name": "Group 1"})).unwrap();
+    let g = TrackId(r["tracks"][0].as_u64().unwrap());
+    e.execute("track.move_to_folder", &json!({"tracks": [a.0, b.0], "folder": g.0})).unwrap();
+    e.execute("track.output", &json!({"tracks": [b.0], "output": "main"})).unwrap();
+    assert_eq!(e.session().track(b).unwrap().mixer.output, Route::Main, "Beta goes around the group");
+    assert_eq!(e.session().track(b).unwrap().folder, Some(g), "and is still its member");
+    let r = e.execute("track.new", &json!({"kind": "vca", "name": "VCA 1"})).unwrap();
+    let v = TrackId(r["tracks"][0].as_u64().unwrap());
+    e.execute("track.vca", &json!({"tracks": [g.0], "vca": v.0})).unwrap();
+    (e, [a, b, x, g, v])
+}
+
+fn bounce(s: &Session) -> Vec<Vec<f32>> {
+    transit_mix::render_range(s, Range::new(0, LEN as i64), 512)
+}
+
+fn same(what: &str, got: &[Vec<f32>], want: &[Vec<f32>]) {
+    assert_eq!(got.len(), want.len(), "{what}: channels");
+    for (c, (g, w)) in got.iter().zip(want).enumerate() {
+        if let Some(n) = g.iter().zip(w).position(|(p, q)| p.to_bits() != q.to_bits()) {
+            panic!("{what}: channel {c} sample {n}: got {}, want {} (sample 2000: got {}, want {})", g[n], w[n], g[2000], w[2000]);
+        }
+    }
+}
+
+fn run(e: &mut Engine, cmd: &str, args: serde_json::Value) {
+    e.execute(cmd, &args).unwrap_or_else(|err| panic!("{cmd}: {err}"));
+}
+
+/// The VCA's S and M pressed by the commands: Beta, routed around the group, is silent with the
+/// group's strip; no member's own Solo or Mute is written; releasing both restores the mix.
+#[test]
+fn a_vcas_solo_and_mute_from_the_commands_silence_a_member_routed_around_its_group() {
+    let (mut e, [a, b, x, _, v]) = rig();
+    let before = bounce(e.session());
+    let mut plain = e.session().clone();
+    plain.track_mut(a).unwrap().mixer.mute = true;
+    run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true}));
+    same("V muted, nothing soloed: Beta and Outside play by routing", &bounce(e.session()), &bounce(&plain));
+    run(&mut e, "mix.solo", json!({"tracks": [v.0], "value": true}));
+    let got = bounce(e.session());
+    assert!(got.iter().flatten().all(|s| s.to_bits() == 0), "V soloed and muted: silence, peak {}", got[0][2000]);
+    let own = |e: &Engine, t: TrackId| (e.session().track(t).unwrap().mixer.solo, e.session().track(t).unwrap().mixer.mute);
+    for t in [a, b, x] {
+        assert_eq!(own(&e, t), (false, false), "no member's own Solo or Mute is written");
+    }
+    run(&mut e, "mix.solo", json!({"tracks": [v.0], "value": false}));
+    run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": false}));
+    same("released", &bounce(e.session()), &before);
+}
+
+/// Every track but `v`, as stored.
+fn others(s: &Session, v: TrackId) -> Vec<Track> {
+    s.tracks.iter().filter(|t| t.id != v).cloned().collect()
+}
+
+/// Deactivating a VCA at -6 dB, muted, with Alpha also assigned to it directly: every member plays
+/// as with no VCA at all; no other track's stored state changes (each member's own Mute, Solo,
+/// solo-safe, level, VCA assignment and Volume lane); the VCA keeps its own configuration; Undo,
+/// Redo and reactivating restore exactly what was heard and stored.
+#[test]
+fn deactivating_a_vca_ends_its_control_and_reactivating_or_undo_restores_it_without_touching_any_member() {
+    let (mut e, [a, b, x, _, v]) = rig();
+    run(&mut e, "track.vca", json!({"tracks": [a.0], "vca": v.0}));
+    run(&mut e, "mix.volume", json!({"tracks": [v.0], "db": -6.0}));
+    // The members' own state, set by their own commands (and a Volume lane on Alpha): Outside
+    // solo-safe, Alpha at -3 dB, Beta's own Mute on.
+    run(&mut e, "mix.solo_safe", json!({"tracks": [x.0], "value": true}));
+    run(&mut e, "mix.volume", json!({"tracks": [a.0], "db": -3.0}));
+    let mut lane = AutomationLane::new(AutoParam::Volume);
+    let point = |at: i64, value: f32| transit_model::AutomationPoint { at, value };
+    lane.points = vec![point(0, -3.0), point(LEN as i64, -9.0)];
+    e.session_mut().track_mut(a).unwrap().automation.push(lane);
+    run(&mut e, "mix.mute", json!({"tracks": [b.0], "value": true}));
+    let level_only = bounce(e.session());
+    let mut unassigned = e.session().clone();
+    for t in &mut unassigned.tracks {
+        if t.mixer.vca == Some(v.0) {
+            t.mixer.vca = None;
+        }
+    }
+    let free = bounce(&unassigned);
+    assert!(level_only[0][100] < free[0][100] - 0.1, "V's -6 dB applies while it is active: {} against {}", level_only[0][100], free[0][100]);
+    run(&mut e, "mix.mute", json!({"tracks": [v.0], "value": true}));
+    let active = bounce(e.session());
+    unassigned.track_mut(a).unwrap().mixer.mute = true;
+    same("V muted: Alpha (on V) and the group's strip closed; Beta's own Mute; Outside plays", &active, &bounce(&unassigned));
+    let (stored, vca) = (others(e.session(), v), e.session().track(v).unwrap().clone());
+    run(&mut e, "track.make_inactive", json!({"tracks": [v.0], "inactive": true}));
+    assert_eq!(others(e.session(), v), stored, "deactivating writes no other track");
+    let mut kept = vca.clone();
+    kept.inactive = true;
+    assert_eq!(e.session().track(v).unwrap(), &kept, "the VCA keeps its level, Mute and assignments");
+    same("V inactive: as with no VCA", &bounce(e.session()), &free);
+    run(&mut e, "edit.undo", json!({}));
+    assert_eq!(others(e.session(), v), stored, "Undo writes no other track");
+    assert_eq!(e.session().track(v).unwrap(), &vca, "Undo restores the VCA");
+    same("undone", &bounce(e.session()), &active);
+    run(&mut e, "edit.redo", json!({}));
+    assert_eq!(others(e.session(), v), stored, "Redo writes no other track");
+    same("redone", &bounce(e.session()), &free);
+    run(&mut e, "track.make_inactive", json!({"tracks": [v.0], "inactive": false}));
+    assert_eq!(others(e.session(), v), stored, "reactivating writes no other track");
+    assert_eq!(e.session().track(v).unwrap(), &vca, "reactivated: the VCA as it was");
+    same("reactivated", &bounce(e.session()), &active);
+}
+
+fn scratch(name: &str) -> transit_test_support::TestDir {
+    transit_test_support::TestDir::created(name)
+}
+
+fn by_name(result: &serde_json::Value, name: &str) -> PathBuf {
+    let files: Vec<PathBuf> = result["files"].as_array().unwrap().iter().map(|v| PathBuf::from(v.as_str().unwrap())).collect();
+    files.iter().find(|p| p.file_name().unwrap().to_string_lossy().contains(name)).cloned().unwrap_or_else(|| panic!("a stem for {name}: {files:?}"))
+}
+
+fn left_at(path: &std::path::Path, n: usize) -> f32 {
+    let (_, audio) = transit_audio_io::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+    audio.channels[0][n]
+}
+
+/// A member's stem does not carry an inactive VCA's level on any stem path: the consolidated
+/// bounce clears every track's inactive flag to keep material, but a VCA has none.
+#[test]
+fn a_members_stem_ignores_an_inactive_vca_on_every_stem_path() {
+    let (mut e, [a, ..]) = rig();
+    run(&mut e, "track.vca", json!({"tracks": [a.0], "vca": null}));
+    let r = e.execute("track.new", &json!({"kind": "vca", "name": "VCA 2"})).unwrap();
+    let w = TrackId(r["tracks"][0].as_u64().unwrap());
+    run(&mut e, "track.vca", json!({"tracks": [a.0], "vca": w.0}));
+    run(&mut e, "mix.volume", json!({"tracks": [w.0], "db": -6.0}));
+    run(&mut e, "track.make_inactive", json!({"tracks": [w.0], "inactive": true}));
+    let check = |what: &str, alpha: f32| {
+        assert!((alpha - 0.5).abs() < 1e-4, "{what}: Alpha's stem is {alpha}, want 0.5 (the inactive VCA's -6 dB not applied)")
+    };
+    let dir = scratch("vca-inactive-stems");
+    let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "start": 0, "end": LEN});
+    let r = e.execute("file.bounce_stems", &args).unwrap();
+    check("file.bounce_stems", left_at(&by_name(&r, "Alpha"), 2000));
+    let dir = scratch("vca-inactive-consolidated");
+    let args = json!({"dir": dir.to_string_lossy(), "format": "wav", "bit_depth": "32f", "dither": false});
+    let r = e.execute("file.bounce_consolidated", &args).unwrap();
+    check("file.bounce_consolidated", left_at(&by_name(&r, "Alpha"), 2000));
+    let dir = scratch("vca-inactive-dawproject");
+    let path = dir.join("vca.dawproject");
+    e.execute("file.export_dawproject", &json!({"path": path.to_string_lossy()})).unwrap();
+    let s = e.session();
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    use std::io::Read as _;
+    let i = s.track_index(a).unwrap();
+    let mut bytes = Vec::new();
+    archive.by_name(&format!("audio/track-{i}.wav")).unwrap().read_to_end(&mut bytes).unwrap();
+    check("file.export_dawproject", transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels[0][2000]);
+}
