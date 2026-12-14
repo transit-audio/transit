@@ -118,6 +118,9 @@ fn signal(block: u32) -> f32 {
     f32::from(u8::try_from(block % 255).unwrap_or(0) + 1) / 256.0
 }
 
+/// The pass identity every fixture's pass takes (see [`rig`]).
+const PASS_ID: u128 = 0x0073_0005_0000_0000_0000_0000_0000_0001;
+
 /// The host time of the first block's callbacks on a validated clock.
 const T0: u64 = 1_000_000_000;
 
@@ -226,6 +229,10 @@ fn rig(reference: Reference, midi: bool, clock: Clock, tag: &str) -> Rig {
     }
     let armed: Vec<u64> = std::iter::once(take.0).chain(keys.map(|k| k.0)).collect();
     t.app.run("mix.record_arm", json!({"tracks": armed, "value": true})).unwrap();
+    // A fixed pass identity for the fixture's pass: a punch take's file carries it in its origin
+    // descriptor (ADR 0073 amendment 2026-12-13, part 2), so the file's bytes, which the snapshot
+    // hashes whole, do not depend on a random mint.
+    t.app.test_pass_ids.push_back(Ok(transit_model::PassId::from_bits(PASS_ID)));
     Rig { t, driver, dir, clock, take, keys, block: 0, trace: Vec::new(), out: [Vec::new(), Vec::new()], host }
 }
 
