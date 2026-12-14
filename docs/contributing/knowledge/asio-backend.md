@@ -22,7 +22,7 @@ uses it (no feature since ADR 0046) for Audio system ASIO; see [In the app](#in-
 One dedicated thread, `transit-asio-host`, owns the driver object and makes every `IASIO` call:
 
 - **Why.** Drivers register as `ThreadingModel=Apartment` in-process COM servers, so the object belongs
-  to the STA that created it, and the SDK expects every call on the thread that called `init`. Drivers
+  to the STA that created it, and every call is expected on the thread that called `init`. Drivers
   post messages to the `sysRef` window and open panels on the calling thread, so that thread needs a
   window and a message pump.
 - **Startup.** `CoInitializeEx(COINIT_APARTMENTTHREADED)`, then a hidden message-only window
@@ -75,7 +75,7 @@ functions (`com::fake`), on the real host thread.
 - `AsioBackend::load(name)` keeps a driver loaded and initialized with no buffers: `channels`,
   `latencies`, `buffer_size`, `sample_rate`, `can_sample_rate`, `set_sample_rate`, `control_panel`,
   `refresh`, and `close` (or drop).
-- Errors: `ASE_NotPresent` is `DeviceNotAvailable`; other `ASIOError`s are `Other` with the SDK text and
+- Errors: `ASE_NotPresent` is `DeviceNotAvailable`; other `ASIOError`s are `Other` with the error's text and
   code; `init` false is `DeviceNotAvailable` with the driver's `getErrorMessage`; `CoCreateInstance`
   failures are `Other` with the HRESULT and the DLL path.
 - 32-bit sample types: the `ASIOSTInt32LSB16/18/20/24` data sits at the **least** significant end of the
@@ -114,7 +114,7 @@ Code: `src/session.rs` (host thread), `src/callback.rs` (driver thread, `unsafe`
   and a drop wait (up to 2 s, then a warning) until no buffer switch is inside that direction's
   callback: the switch marks a direction in flight before it reads whether the direction runs, the
   control side changes the state before it reads the mark, both `SeqCst`, so one of them sees the
-  other. The last stream's `stop` is the driver's `stop`, which the SDK makes synchronous.
+  other. The last stream's `stop` is the driver's `stop`, which is synchronous.
 - **Stop from inside a callback** (slice d2). `stop` called inside a driver callback (a render or
   capture callback stopping its own stream, an error callback) or on the host thread cannot wait
   for the host, and the driver's `stop` must not run inside its own buffer switch. The direction
@@ -153,7 +153,7 @@ process makes that sufficient; a second install fails). The callbacks:
   and the user callbacks;
 - call only `outputReady` (after the outputs are filled, when the driver answered `ASE_OK` to it after
   `createBuffers`) and `getSamplePosition` (the `bufferSwitch` path) on the driver object, the two
-  calls the SDK makes from inside the buffer switch;
+  driver calls a host makes from inside the buffer switch;
 - run the user callbacks under `catch_unwind`: a panic is reported once as `StreamError::Other`, the
   callback is not called again and its outputs play silence.
 
@@ -187,7 +187,7 @@ request. An error that arrives on a driver thread is delivered to the owner's er
   `(QPC, Instant)` pair the stream captured at its own `start()` (`origin_pair`/`relative_ns`, as in
   `transit-audio-wasapi`).
 - **Frame time:** render presents its first frame `getLatencies` output frames after the buffer switch;
-  capture captured its first frame `getLatencies` input frames before it (the SDK's latencies count from
+  capture captured its first frame `getLatencies` input frames before it (ASIO latencies count from
   the buffer switch and include the buffer). Under a calibration the capture frame time is the callback
   plus the output figure minus the measured loop, and the input figure is not used: see
   [Loopback calibration](#loopback-calibration-20-k31).
