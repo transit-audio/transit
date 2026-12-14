@@ -196,15 +196,19 @@ fn a_declared_punch_pass_whose_take_file_has_no_verified_origin_is_kept_unplaced
         assert!(plan.press_format, "{kind:?}: a pressed punch with an origin declares the take-origin format");
         // The plan naming the lead lands (no host frame runs after it, so the writer still holds
         // and nothing has decided: the plan names no latch); then the process dies. The writer,
-        // holding the lead, writes nothing to the file meanwhile (`kill_writer_for_test` does not
-        // end a held lead: the interim hold, gone at step 7).
+        // holding the lead, writes no audio meanwhile (`kill_writer_for_test` does not end a held
+        // lead: the interim hold, gone at step 7), but it still rewrites its header once a second
+        // of wall-clock time through its open handle: the damaged file replaces the take by a
+        // rename, so that rewrite lands on the replaced file, never on the one recovery reads.
         let autosaver = r.t.app.autosaver.take().unwrap();
         autosaver.set_test_gate(TestGate::Open);
         autosaver.flush().expect("the plan lands");
         drop(autosaver);
         let path = plan.takes[0].path.clone();
         let bytes = damaged(kind);
-        std::fs::write(&path, &bytes).unwrap();
+        let staged = path.with_extension("damaged");
+        std::fs::write(&staged, &bytes).unwrap();
+        std::fs::rename(&staged, &path).unwrap();
         let left = transit_engine::autosave::leftovers(&r.dir.join("Autosave"));
         assert_eq!(left.len(), 1, "{kind:?}: one interrupted session");
         let on_disk: transit_engine::io::Recording =
