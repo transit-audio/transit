@@ -221,3 +221,42 @@ fn at_a_converted_rate_unmapped_stretches_are_placed_in_session_samples() {
         }
     }
 }
+
+/// Review N10: the rounding correction is never skipped. Swept at converted rates, both directions:
+/// a lead mapped in a lap before (from a fractional position) and in a short last segment of `k` frames that runs into the
+/// latch (its start presenting a fractional position), so the last piece can be a single sample
+/// when the correction would take one away. The pieces always sum to `Q(lead)`, none is empty, and
+/// each keeps its end: the correction cuts pieces at their start, from the last one back.
+#[test]
+fn the_rounding_correction_is_never_skipped_when_the_last_piece_is_too_short() {
+    let mut short_last = 0;
+    for (session, device) in [(44_100u64, 48_000u64), (48_000, 44_100)] {
+        let q = |n: u64| ((n * session + device / 2) / device) as i64;
+        let (latch, latch_sample) = (100_000u64, 500_000i64);
+        for lead in 2..200u64 {
+            for (k, phase) in (1..=3u64.min(lead - 1)).flat_map(|k| [0, device / 2, device - 1].map(|p| (k, p))) {
+                let start =
+                    crate::timeline_map::Position::from_parts(i128::from(latch_sample) * i128::from(device) - i128::from(k * session), device)
+                        .unwrap();
+                let last = LeadSegment {
+                    first_output: latch - k,
+                    end_output: latch + 64,
+                    session: start,
+                    rate_num: session,
+                    rate_den: device,
+                    playing: true,
+                };
+                let mut early = segment(latch - lead, latch - k, 90_000, session, device);
+                early.session = crate::timeline_map::Position::from_parts(90_000 * i128::from(device) + i128::from(phase), device).unwrap();
+                let unclamped = lead_pieces(&[early, last], latch, latch_sample, lead, 0);
+                let sum: i64 = unclamped.pieces.iter().map(|p| p.1).sum();
+                assert_eq!(sum, q(lead), "{session} under {device}, lead {lead}, last {k}, phase {phase}: {unclamped:?}");
+                assert!(unclamped.pieces.iter().all(|p| p.1 > 0), "no empty piece: {unclamped:?}");
+                if unclamped.pieces.len() == 1 || unclamped.pieces.last().is_some_and(|p| p.0 + p.1 != latch_sample) {
+                    short_last += 1;
+                }
+            }
+        }
+    }
+    assert!(short_last > 0, "the sweep reaches a last piece the correction removes");
+}

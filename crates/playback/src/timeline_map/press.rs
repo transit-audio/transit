@@ -219,12 +219,26 @@ pub fn lead_pieces(segments: &[LeadSegment], latch: u64, latch_sample: i64, lead
     if let Some((num, den)) = rate {
         let wanted = (i128::from(lead) * i128::from(num) + i128::from(den / 2)).div_euclid(i128::from(den.max(1)));
         let have: i128 = out.pieces.iter().map(|p| i128::from(p.1)).sum();
-        let delta = i64::try_from(wanted - have).unwrap_or(0);
-        if let Some(last) = out.pieces.last_mut()
-            && last.1 + delta > 0
+        let mut delta = i64::try_from(wanted - have).unwrap_or(0);
+        // A gain lengthens the last piece at its start. A loss shortens pieces at their start from
+        // the last one back, a piece it empties leaving the list, so no piece moves its end and
+        // none is extended (review N10: never skipped).
+        if delta > 0
+            && let Some(last) = out.pieces.last_mut()
         {
             last.0 -= delta;
             last.1 += delta;
+        }
+        while delta < 0
+            && let Some(last) = out.pieces.last_mut()
+        {
+            let cut = (-delta).min(last.1);
+            last.0 += cut;
+            last.1 -= cut;
+            delta += cut;
+            if last.1 == 0 {
+                out.pieces.pop();
+            }
         }
     }
     out
