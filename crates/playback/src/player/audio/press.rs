@@ -104,6 +104,9 @@ pub(super) struct PressMidi {
     recent: Box<[Option<Recent>]>,
     next: usize,
     filled: usize,
+    /// The latest arrival among the entries the ring evicted since it was last replayed: an entry
+    /// a press at or before it may have lost (N7 judgment 4, replay capacity).
+    evicted: Option<u64>,
     /// The ticket whose press was replayed.
     replayed: Option<start::Ticket>,
     /// The press time of the pass pending or recording, when it has one.
@@ -119,6 +122,7 @@ impl PressMidi {
             recent: vec![None; RECENT].into_boxed_slice(),
             next: 0,
             filled: 0,
+            evicted: None,
             replayed: None,
             window: None,
             #[cfg(test)]
@@ -128,19 +132,15 @@ impl PressMidi {
 
     /// Before a MIDI service: the press time whose later arrivals are press lead, `None` without a
     /// pressed pass. A press first seen pending replays the ring into `capture`, and says when the
-    /// ring may have lost an event of the press (it was full and its oldest event is not older
-    /// than the press).
+    /// ring lost an event that may be the press's: it evicted an entry that arrived at or after the
+    /// press (whatever the arrival order; a full ring alone, or its oldest entry, proves nothing).
     pub(super) fn begin(&mut self, publisher: &start::Publisher, recording: bool, capture: Option<&mut crate::midi_capture::Sink>) -> Option<u64> {
         match publisher.pending_press() {
             Some((ticket, press)) => {
                 self.window = Some(press);
                 if self.replayed != Some(ticket) {
                     self.replayed = Some(ticket);
-                    let oldest = (0..self.filled)
-                        .filter_map(|k| self.recent.get((self.next + RECENT - self.filled + k) % RECENT).copied().flatten())
-                        .map(|r| r.arrival)
-                        .next();
-                    if self.filled == RECENT && oldest.is_some_and(|a| a >= press) {
+                    if self.evicted.is_some_and(|a| a >= press) {
                         publisher.mark_press_lost(ticket);
                     }
                     if let Some(capture) = capture {
@@ -163,6 +163,7 @@ impl PressMidi {
                         }
                     }
                     self.filled = 0;
+                    self.evicted = None;
                 }
             }
             None if !recording => self.window = None,
@@ -183,6 +184,12 @@ impl PressMidi {
     /// A live event no capture took: kept for a press that may yet be seen.
     pub(super) fn remember(&mut self, arrival: u64, event: crate::midi_capture::CapturedEvent) {
         if let Some(slot) = self.recent.get_mut(self.next) {
+            // A full ring overwrites its oldest entry: remember the latest arrival it evicts.
+            if self.filled == RECENT
+                && let Some(old) = slot
+            {
+                self.evicted = Some(self.evicted.map_or(old.arrival, |a| a.max(old.arrival)));
+            }
             *slot = Some(Recent { arrival, event });
         }
         self.next = (self.next + 1) % RECENT;
@@ -193,3 +200,7 @@ impl PressMidi {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "press_ring_tests.rs"]
+mod ring_tests;
