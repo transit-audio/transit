@@ -202,3 +202,24 @@ fn boundary_a_an_event_captured_at_the_end_is_left_out_though_placed_inside_it()
     assert_eq!(built.len(), 1);
     assert_eq!(notes(&built[0]), vec![(60, 24, 40)], "600 to 1,600 since the latch; nothing of pitch 62");
 }
+
+/// The laps of a cycle pass end where the track's Stop is placed (R1 finding 1, the laps): over the
+/// loop 48,000 to 96,000, latched at its start, a shift of 2,400 places Stop (97,000 captured) at
+/// 94,600, before the wrap, so the pass has two laps and the note still held at Stop (on at 60,000,
+/// placed 57,600) is not carried into a third. Each lap's extent is asserted: both lie over the
+/// loop. At no shift the same pass ran past the wrap and has three laps. Negative control: laps cut
+/// through the end as captured (no `- s`) give a third lap holding pitch 62.
+#[test]
+fn a_shifted_cycle_pass_has_its_laps_through_its_placed_end() {
+    let w = Range::new(48_000, 96_000);
+    let events = [on(3_000, 60), off(5_000, 60), on(60_000, 62)];
+    let c = cut(48_000, 97_000, 0);
+    let laps = |built: &[Built]| built.iter().map(|b| (b.pass, b.range)).collect::<Vec<_>>();
+    let shifted = build_with(&events, &c, Some(w), 2_400);
+    assert_eq!(laps(&shifted), vec![(0, w), (1, w)], "two laps over the loop");
+    // 600 to 2,600 since the latch; pitch 62 from 57,600 (tick 384) to the lap's end (96,000).
+    assert_eq!(notes(&shifted[0]), vec![(60, 24, 80)]);
+    assert_eq!(notes(&shifted[1]), vec![(62, 384, 1_536)]);
+    let today = build_with(&events, &c, Some(w), 0);
+    assert_eq!(laps(&today), vec![(0, w), (1, w), (2, w)], "no shift: Stop past the wrap");
+}

@@ -288,7 +288,8 @@ fn lead_only(events: &[RecEvent], cut: &Cut, shifts: Shifts<'_>) -> Vec<(TrackId
 /// With `track_of`, the session the take is placed in: what its tracks hold bounds the extent and
 /// decides the clip an overdub's events end up in ([`bound_end`], [`overdub_end`]). With each
 /// track's placement shift (ADR 0073 rule 3.5; `shifts` empty: every track at 0, as before), held
-/// notes end at Stop where it is placed, `stop - s`.
+/// notes end at Stop where it is placed, `stop - s`. `end` counts as captured ([`Recording::end`]):
+/// membership is decided on unshifted offsets, and each track's laps run through `end - s`.
 fn build_takes(
     tempo: &TempoMap,
     sr: SampleRate,
@@ -315,11 +316,12 @@ fn build_takes(
         // unshifted, as what is kept, dropped or a pickup is (ADR 0073 rule 3.5).
         let taken = Taken { events: taken.events.into_iter().filter(|e| e.offset < end).collect(), ..taken };
         let Taken { lead, events: mine, hidden } = shifted(taken, shift);
-        let cut = &Cut { stop: cut.stop.saturating_sub(shift), ..*cut };
+        // Stop and the end where they are placed (`end` counts as captured: `Recording::end`).
+        let (cut, placed_end) = (&Cut { stop: cut.stop.saturating_sub(shift), ..*cut }, end.saturating_sub(shift));
         let mine: Vec<&RecEvent> = mine.iter().collect();
         let last = mine.last().map_or(0, |e| e.offset);
-        // Laps as an audio take of the same pass is cut (#567).
-        let segments: Vec<Segment> = if let Some(cut_laps) = crate::take_laps::laps(cut.start, cut.pass, wrap, lead, last, end) {
+        // Laps as an audio take of the same pass is cut (#567), through the track's placed end.
+        let segments: Vec<Segment> = if let Some(cut_laps) = crate::take_laps::laps(cut.start, cut.pass, wrap, lead, last, placed_end) {
             merged = merged.max(cut_laps.merged);
             cut_laps
                 .laps
