@@ -324,10 +324,12 @@ fn commit_import(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("prepared at {rate} Hz; the session is now {session_rate} Hz: re-import")));
     }
     let before = e.session_arc();
-    let prepared = e.imports.take(id)?;
+    // Read, not taken: a refused placement (a locked clip there, #819) leaves the job staged.
+    let prepared = e.imports.peek(id)?;
     let file = prepared.name.clone();
     let path = prepared.path.clone();
     let r = crate::io::place_prepared(e, prepared, track, at, name)?;
+    e.imports.take(id)?;
     let shown = name.unwrap_or(&file);
     let stem = std::path::Path::new(shown).file_stem().and_then(|x| x.to_str()).unwrap_or(shown);
     e.push_undo(&format!("Import {stem}"), before);

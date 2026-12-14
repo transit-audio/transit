@@ -399,3 +399,26 @@ fn a_caller_away_longer_than_the_limit_loses_nothing_when_it_returns() {
     assert_eq!(e.imports.progress(a).unwrap()["state"], "done");
     assert_eq!(e.imports.progress(b).unwrap()["state"], "expired", "100 ms after the return is the TTL");
 }
+
+/// A commit that would land on a locked clip is refused and leaves the job staged, so it can be
+/// committed somewhere else (#819).
+#[test]
+fn a_commit_refused_by_a_locked_clip_keeps_the_import_for_another_place() {
+    let d = Dir::new("locked");
+    let (mut e, track) = engine_with_track();
+    let t = transit_model::TrackId(track);
+    let s = e.session_mut();
+    let lock = s.new_clip_id();
+    let mut clip = transit_model::Clip::audio(lock, "Locked", transit_model::SourceId(99), 0, 1_000, 1_000);
+    clip.time_locked = true;
+    s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips.push(clip);
+    let path = d.file("tone.wav", &wav(2, 48_000, 24_000));
+    let id = prepare(&mut e, &path);
+    let (v, _) = wait(&mut e, id);
+    assert_eq!(v["state"], "done", "{v}");
+    let err = e.execute("file.commit_import", &json!({"id": id, "track": track, "at": 0})).unwrap_err();
+    assert_eq!(err.to_string(), "Audio 1 has a locked clip where this would land");
+    assert_eq!(e.session().sources.len(), 0, "nothing was added");
+    let r = e.execute("file.commit_import", &json!({"id": id, "track": track, "at": 96_000})).unwrap();
+    assert_eq!(r["track"], track, "the same job lands elsewhere");
+}
