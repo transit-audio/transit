@@ -345,5 +345,8 @@ mod displaced;
 mod displaced_rig_tests;
 mod displaced_stream;
 mod displaced_sweep;
+mod observed_feed;
+mod observed_history;
+mod observed_trace;
 mod output_unchanged;
 mod placement_isolation;

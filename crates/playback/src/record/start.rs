@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use transit_mix::EngineEpoch;
 
 pub(crate) mod mapping;
+// No production caller until the clock worker is wired to it (the switch of authority): the narrowest
+// allowance, on this module only, until then.
+#[allow(dead_code, unused_imports)]
+pub(crate) mod observed;
 #[cfg(test)]
 mod stage_tests;
 

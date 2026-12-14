@@ -1,0 +1,29 @@
+//! A recording start placed from an input generation's OBSERVED timing (ADR 0076, the accepted
+//! design "record start observed placement", S-D: declared breaks only).
+//!
+//! The clock worker keeps every observation of an input generation from its first callback in a
+//! fixed-capacity history, independently of the clock fitter. Admission, the comparisons that
+//! find changes of the stamps' level, the uncertain intervals they produce and the decision of a
+//! start's frame are pure functions over that history: no thread, no lock, no allocation after
+//! [`History::new`], bounded work per call.
+//!
+//! Nothing in production calls this module yet: the clock worker is wired to it by a later change
+//! (the dormant tap, then the switch of authority). Until then it is exercised by tests only.
+//!
+//! Split by concern: [`history`] (storage, admission, search keys).
+
+mod history;
+#[cfg(test)]
+mod history_tests;
+
+pub(crate) use history::{Admission, Class, Entry, Found, History};
+
+/// Entries kept per input generation (one boxed slice, allocated in [`History::new`]): 2.73 s at
+/// 16 frames and 192 kHz. A start whose evidence has been evicted is refused (`Capacity`).
+pub(crate) const CAPACITY: usize = 32_768;
+/// Estimated stamps may step back by this much without an admission failure: the fitter's
+/// `MAX_ESTIMATE_BACKSTEP_NS` (`device_clock.rs`), restated here rather than imported so the
+/// placement history never depends on the fitter's policy.
+pub(crate) const MAX_ESTIMATE_BACKSTEP_NS: i128 = 2_000_000;
+/// The nominal rates an input generation may run at.
+pub(crate) const RATES: std::ops::RangeInclusive<u32> = 8_000..=768_000;

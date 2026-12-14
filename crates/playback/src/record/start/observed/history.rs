@@ -1,0 +1,346 @@
+//! An input generation's observation history: the fixed-capacity ring, admission, the
+//! non-evidence classes and the search keys (design section a line 2, section f).
+use super::{CAPACITY, MAX_ESTIMATE_BACKSTEP_NS, RATES};
+use crate::device_clock::{ClockKey, Observation, Quality};
+
+/// What an entry of the history is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// An admitted observation with valid timing: the only class that supports a placement.
+    Evidence,
+    /// An `Invalid` stamp without a declaration: an evidence boundary.
+    Unusable,
+    /// An `Invalid` stamp that declares a reset of acquisition: a segment boundary and the start
+    /// of a new history scope.
+    Declared,
+    /// Frames the stream counted but never published (an ordinal hole): an evidence boundary.
+    Hole,
+    /// An observation that failed admission: an evidence boundary.
+    Failed,
+}
+
+/// One entry of the ring: an admitted observation, or a non-evidence entry whose `host_ns` carries
+/// the previous admitted host time and whose `first_frame` is its own ordinal when sane, else the
+/// previous end, so both search keys are non-decreasing over the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub first_frame: u64,
+    pub host_ns: u64,
+    pub backend_callback_ns: i64,
+    pub backend_frame_ns: i64,
+    pub frames: u32,
+    pub uncertainty_us: u32,
+    pub quality: Quality,
+    pub class: Class,
+}
+
+impl Entry {
+    const EMPTY: Entry = Entry {
+        first_frame: 0,
+        host_ns: 0,
+        backend_callback_ns: 0,
+        backend_frame_ns: 0,
+        frames: 0,
+        uncertainty_us: 0,
+        quality: Quality::Invalid,
+        class: Class::Unusable,
+    };
+    fn marker(first_frame: u64, frames: u32, host_ns: u64, class: Class) -> Self {
+        Self { first_frame, frames, host_ns, class, ..Self::EMPTY }
+    }
+    /// The exclusive end of this entry's frames (saturating: a hole wider than `u32` frames ends at
+    /// the next entry's first frame, which the search keys use instead).
+    pub(crate) fn end(&self) -> u64 {
+        self.first_frame.saturating_add(u64::from(self.frames))
+    }
+    pub(crate) fn is_evidence(&self) -> bool {
+        self.class == Class::Evidence
+    }
+}
+
+/// Which comparison found an uncertain interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    FourPoint,
+    Dense,
+    Veto,
+    Admission,
+    Dispatch,
+}
+
+/// An uncertain interval: frames `[start_frame, end_frame)`, with host times for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Interval {
+    pub start_frame: u64,
+    pub end_frame: u64,
+    pub start_host: u64,
+    pub end_host: u64,
+    pub found_by: Found,
+}
+
+/// What admission did with one observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// Stored as evidence.
+    Admitted,
+    /// An `Invalid` stamp without a declaration.
+    Unusable,
+    /// An `Invalid` stamp that declares a reset: a new history scope.
+    Declared,
+    /// Failed a chronology or ordinal test; the backend chronology reference is kept.
+    Failed,
+    /// Failed because its backend callback time stepped back beyond the tolerance: rejected, and
+    /// the backend chronology reference restarts for the next observation (chronology recovery).
+    Recovered,
+    /// Another generation's observation, or a block without frames: not stored.
+    Ignored,
+}
+
+/// The backend chronology reference of the current history scope.
+#[derive(Clone, Copy, Debug)]
+struct Backend {
+    callback_ns: i64,
+    frame_ns: i64,
+    quality: Quality,
+}
+
+/// The observation history of one input generation. Allocated once by its owner; `push` never
+/// allocates.
+pub(crate) struct History {
+    key: ClockKey,
+    rate: u32,
+    entries: Box<[Entry]>,
+    /// Entries ever stored; entry `seq` lives at `seq % CAPACITY` while `seq >= oldest()`.
+    pushed: u64,
+    /// The sequence of the last declared break (0: the generation's start).
+    scope_start: u64,
+    /// The last admitted host callback time (generation-wide: host stamps strictly increase).
+    host: Option<u64>,
+    /// The exclusive end of the newest entry's frames.
+    next_frame: Option<u64>,
+    /// The backend chronology reference: restarts at a declared break and on a callback backstep.
+    backend: Option<Backend>,
+    /// The open run of consecutive admission failures: its first frame and host key.
+    failures: Option<(u64, u64)>,
+    /// The paired capture time of the generation's first admitted observation, in ns.
+    first_capture_ns: Option<i128>,
+    seen_frames: bool,
+    ignored: u64,
+    /// Intervals found so far and the newest one (the store that keeps them comes with the
+    /// comparisons; admission reports its coalesced failures here).
+    found: u64,
+    last_found: Option<Interval>,
+}
+
+impl History {
+    /// Allocates the ring once. A rate outside 8 kHz to 768 kHz admits nothing.
+    pub(crate) fn new(key: ClockKey, rate: u32) -> Self {
+        Self {
+            key,
+            rate,
+            entries: vec![Entry::EMPTY; CAPACITY].into_boxed_slice(),
+            pushed: 0,
+            scope_start: 0,
+            host: None,
+            next_frame: None,
+            backend: None,
+            failures: None,
+            first_capture_ns: None,
+            seen_frames: false,
+            ignored: 0,
+            found: 0,
+            last_found: None,
+        }
+    }
+
+    pub(crate) fn key(&self) -> ClockKey {
+        self.key
+    }
+    pub(crate) fn rate(&self) -> u32 {
+        self.rate
+    }
+    /// Entries ever stored (the next entry's sequence).
+    pub(crate) fn pushed(&self) -> u64 {
+        self.pushed
+    }
+    /// The oldest sequence still in the ring.
+    pub(crate) fn oldest(&self) -> u64 {
+        self.pushed.saturating_sub(CAPACITY as u64)
+    }
+    /// The sequence of the current history scope's declared break (0: the generation's start).
+    pub(crate) fn scope_start(&self) -> u64 {
+        self.scope_start
+    }
+    /// Whether any observation with frames has arrived (for `NoAudio` against `NoTiming`).
+    pub(crate) fn seen_frames(&self) -> bool {
+        self.seen_frames
+    }
+    /// The paired capture time of the generation's first admitted observation, in ns.
+    pub(crate) fn first_capture_ns(&self) -> Option<i128> {
+        self.first_capture_ns
+    }
+    /// Observations of another generation or without frames, never stored.
+    pub(crate) fn ignored(&self) -> u64 {
+        self.ignored
+    }
+    /// How many intervals have been found, and the newest.
+    pub(crate) fn found(&self) -> (u64, Option<Interval>) {
+        (self.found, self.last_found)
+    }
+    /// Entry `seq`, unless it was never stored or has been evicted.
+    pub(crate) fn entry(&self, seq: u64) -> Option<&Entry> {
+        if seq < self.oldest() || seq >= self.pushed {
+            return None;
+        }
+        self.entries.get((seq % CAPACITY as u64) as usize)
+    }
+
+    /// Admit one drained observation: constant work (at most two entries stored).
+    pub(crate) fn push(&mut self, o: Observation) -> Admission {
+        if o.key != self.key || o.frames == 0 {
+            self.ignored = self.ignored.saturating_add(1);
+            return Admission::Ignored;
+        }
+        self.seen_frames = true;
+        let end = o.first_frame.checked_add(u64::from(o.frames));
+        let sane = end.is_some() && self.next_frame.is_none_or(|next| o.first_frame >= next);
+        if let Some(next) = self.next_frame.filter(|&next| sane && o.first_frame > next) {
+            let frames = u32::try_from(o.first_frame - next).unwrap_or(u32::MAX);
+            let host = self.host.unwrap_or(0);
+            self.store(Entry::marker(next, frames, host, Class::Hole));
+        }
+        let first = if sane { o.first_frame } else { self.next_frame.unwrap_or(o.first_frame) };
+        let carried = self.host.unwrap_or(0);
+        let stamp = o.stamp;
+        if stamp.quality == Quality::Invalid {
+            if stamp.discontinuity {
+                // A declared reset ends any open failure run inside the scope it closes.
+                self.close_failures(first, carried);
+                self.scope_start = self.pushed;
+                self.backend = None;
+                self.store(Entry::marker(first, o.frames, carried, Class::Declared));
+                return Admission::Declared;
+            }
+            self.store(Entry::marker(first, o.frames, carried, Class::Unusable));
+            return Admission::Unusable;
+        }
+        match self.chronology(&o, sane) {
+            Ok(()) => {
+                self.close_failures(o.first_frame, stamp.host_callback_ns);
+                if self.first_capture_ns.is_none() {
+                    let paired = i128::from(stamp.host_callback_ns) + i128::from(stamp.backend_frame_ns) - i128::from(stamp.backend_callback_ns);
+                    self.first_capture_ns = Some(paired);
+                }
+                self.host = Some(stamp.host_callback_ns);
+                self.backend = Some(Backend { callback_ns: stamp.backend_callback_ns, frame_ns: stamp.backend_frame_ns, quality: stamp.quality });
+                let uncertainty_us = stamp.offset_uncertainty_ns.map_or(u32::MAX, |ns| u32::try_from(ns / 1_000).unwrap_or(u32::MAX));
+                self.store(Entry {
+                    first_frame: o.first_frame,
+                    host_ns: stamp.host_callback_ns,
+                    backend_callback_ns: stamp.backend_callback_ns,
+                    backend_frame_ns: stamp.backend_frame_ns,
+                    frames: o.frames,
+                    uncertainty_us,
+                    quality: stamp.quality,
+                    class: Class::Evidence,
+                });
+                Admission::Admitted
+            }
+            Err(recovered) => {
+                if self.failures.is_none() {
+                    self.failures = Some((first, carried));
+                }
+                if recovered {
+                    self.backend = None;
+                }
+                self.store(Entry { quality: stamp.quality, ..Entry::marker(first, o.frames, carried, Class::Failed) });
+                if recovered { Admission::Recovered } else { Admission::Failed }
+            }
+        }
+    }
+
+    /// The admission tests of a valid stamp. `Err(true)` is a backend callback backstep beyond the
+    /// tolerance: chronology recovery restarts the backend reference.
+    fn chronology(&self, o: &Observation, sane: bool) -> Result<(), bool> {
+        let stamp = o.stamp;
+        if !sane || o.nominal_rate != self.rate || !RATES.contains(&o.nominal_rate) || stamp.backend_frame_ns > stamp.backend_callback_ns {
+            return Err(false);
+        }
+        if self.host.is_some_and(|host| stamp.host_callback_ns <= host) {
+            return Err(false);
+        }
+        let Some(previous) = self.backend else {
+            return Ok(());
+        };
+        let estimated = stamp.quality == Quality::BackendEstimate && previous.quality == Quality::BackendEstimate;
+        let tolerance = if estimated { MAX_ESTIMATE_BACKSTEP_NS } else { 0 };
+        let callback_backstep = i128::from(previous.callback_ns) - i128::from(stamp.backend_callback_ns);
+        let frame_backstep = i128::from(previous.frame_ns) - i128::from(stamp.backend_frame_ns);
+        if callback_backstep > tolerance {
+            return Err(true);
+        }
+        if frame_backstep > tolerance {
+            return Err(false);
+        }
+        Ok(())
+    }
+
+    /// Close the open run of admission failures at `frame` (the first readmitted observation or a
+    /// declared break): one coalesced interval.
+    fn close_failures(&mut self, frame: u64, host: u64) {
+        if let Some((start_frame, start_host)) = self.failures.take() {
+            self.report(Interval { start_frame, end_frame: frame, start_host, end_host: host, found_by: Found::Admission });
+        }
+    }
+
+    fn report(&mut self, interval: Interval) {
+        self.found = self.found.saturating_add(1);
+        self.last_found = Some(interval);
+    }
+
+    fn store(&mut self, entry: Entry) {
+        let slot = (self.pushed % CAPACITY as u64) as usize;
+        if let Some(place) = self.entries.get_mut(slot) {
+            *place = entry;
+        }
+        self.pushed = self.pushed.saturating_add(1);
+        self.next_frame = Some(self.next_frame.map_or(entry.end(), |next| next.max(entry.end())));
+    }
+
+    /// The first EVIDENCE entry with a host time at or after `t`: a binary search over the
+    /// non-decreasing host keys, then forward over non-evidence entries.
+    pub(crate) fn first_at_or_after(&self, t: u64) -> Option<u64> {
+        let mut seq = self.partition(|e| e.host_ns < t);
+        while seq < self.pushed {
+            if self.entry(seq).is_some_and(Entry::is_evidence) {
+                return Some(seq);
+            }
+            seq += 1;
+        }
+        None
+    }
+
+    /// The entry whose frames hold `frame`, by a binary search over the non-decreasing first
+    /// frames.
+    pub(crate) fn containing(&self, frame: u64) -> Option<u64> {
+        let after = self.partition(|e| e.first_frame <= frame);
+        let seq = after.checked_sub(1).filter(|&seq| seq >= self.oldest())?;
+        let entry = self.entry(seq)?;
+        let end = self.entry(seq + 1).map_or(entry.end(), |next| next.first_frame.max(entry.end()));
+        (frame < end).then_some(seq)
+    }
+
+    /// The first sequence in the ring whose entry fails `below` (keys are non-decreasing).
+    fn partition(&self, below: impl Fn(&Entry) -> bool) -> u64 {
+        let (mut low, mut high) = (self.oldest(), self.pushed);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.entry(middle).is_some_and(&below) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+}
