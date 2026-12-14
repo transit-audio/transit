@@ -148,6 +148,7 @@ fn the_ordinary_track_shortcut_equals_the_general_calculation() {
                     let rows = general::take();
                     assert_eq!(rows.len(), 4, "one row a block");
                     for g in &rows {
+                        assert_eq!(g.track, a, "the writing track's rows only");
                         assert_eq!(g.shortcut, g.general, "{pdc} {before} {other} {chain}: {g:?}");
                         blocks += 1;
                     }
