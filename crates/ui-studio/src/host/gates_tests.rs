@@ -17,6 +17,8 @@ mod audit_tests;
 mod low_latency_tests;
 #[path = "gates_pass_number_tests.rs"]
 mod pass_number_tests;
+#[path = "gates_press_midi_tests.rs"]
+mod press_midi_tests;
 #[path = "gates_punch_out_tests.rs"]
 mod punch_out_tests;
 #[path = "gates_punch_state_tests.rs"]
