@@ -6,7 +6,7 @@ use transit_audio_backend as ab;
 
 pub const USAGE: &str = "\
 usage: audio-bench [options]   (--version prints the version and the commit it was built from)
-  --backend cpal|wasapi|asio|fake  backend to measure (default cpal; wasapi and asio are the native backends, in every
+  --backend cpal|wasapi|asio|fake  backend to measure (default cpal, but native WASAPI with --stamp-trace on Windows; wasapi and asio are the native backends, in every
                          Windows build; asio on 64-bit Windows)
   --backend jack         with --list-devices: the native JACK backend's port groups, or why there are none (Linux,
                          built with --features native-jack; it never starts a server; measuring comes later)
@@ -19,7 +19,7 @@ usage: audio-bench [options]   (--version prints the version and the commit it w
   --in-mode shared|exclusive  mode of the capture stream when it differs from --mode (the calibration stays keyed on --mode)
   --period <frames>      requested period: 32, 64, 128, ... (default: the driver's); with --backend asio the buffer size
                          asked of createBuffers, snapped to the driver's steps (the table shows what it granted)
-  --rate <Hz>            sample rate (default 48000)
+  --rate <Hz>            sample rate (default 48000; with --stamp-trace the device's own current rate)
   --seconds <N>          measurement time (default 20)
   --loopback             output-to-input cable: measure the round trip
   --out-ch <n>           1-based output channel of the cable (default 1)
@@ -113,6 +113,7 @@ fn pattern_list(value: Option<String>) -> Result<Vec<u32>, String> {
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let mut args = args.into_iter();
     let mut kind = Kind::Cpal;
+    let (mut backend_given, mut rate_given) = (false, false);
     let mut system = None;
     let mut request = session::Request {
         device: None,
@@ -140,6 +141,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         let mut value = || args.next();
         match flag.as_str() {
             "--backend" => {
+                backend_given = true;
                 let named = value();
                 jack = named.as_deref() == Some("jack");
                 kind = match named.as_deref() {
@@ -189,7 +191,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--pattern-spacing-ms" => spacing = Some(number(&flag, value())?),
             "--lead-ms" => lead = Some(number(&flag, value())?),
             "--json" => json = Some(PathBuf::from(value().ok_or("--json needs a path")?)),
-            "--rate" => request.rate = number(&flag, value())?,
+            "--rate" => {
+                request.rate = number(&flag, value())?;
+                rate_given = true;
+            }
             "--seconds" => {
                 seconds = number(&flag, value())?;
                 seconds_given = true;
@@ -333,13 +338,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Ok(Command::MidiRoundTrip { config, midi: midi_roundtrip::Options { port, settings, json } });
     }
     if let Some(path) = trace {
-        let request = session::Request { loopback: true, ..request };
+        // Without --backend: the platform's own (native WASAPI on Windows, cpal elsewhere). Without
+        // --rate: rate 0, the device's current rate; without --period: the driver's own period.
+        if !backend_given {
+            kind = if cfg!(windows) { Kind::Wasapi } else { Kind::Cpal };
+        }
+        let request = session::Request { loopback: true, rate: if rate_given { request.rate } else { 0 }, ..request };
         let mut script = fake::Script::new(seconds);
         script.delay_frames = delay.unwrap_or(script.delay_frames);
         script.jitter_us = jitter.unwrap_or(script.jitter_us);
         script.gap_at_s = gap.unwrap_or(script.gap_at_s);
         script.burst = burst;
-        return Ok(Command::StampTrace { config: Config { kind, system, request, seconds, fake: script, out, settings }, path, condition: condition.unwrap_or_default() });
+        return Ok(Command::StampTrace {
+            config: Config { kind, system, request, seconds, fake: script, out, settings },
+            path,
+            condition: condition.unwrap_or_default(),
+        });
     }
     let mut script = fake::Script::new(seconds);
     script.delay_frames = delay.unwrap_or(script.delay_frames);
@@ -355,6 +369,17 @@ mod tests {
 
     fn parse_str(line: &str) -> Result<Command, String> {
         parse(line.split_whitespace().map(str::to_string))
+    }
+
+    #[test]
+    fn stamp_trace_without_flags_asks_for_the_devices_own_rate_and_the_platform_backend() {
+        let Ok(Command::StampTrace { config, .. }) = parse_str("--stamp-trace t.csv") else { panic!("did not parse") };
+        assert_eq!((config.request.rate, config.request.period), (0, None));
+        assert_eq!(config.kind, if cfg!(windows) { Kind::Wasapi } else { Kind::Cpal });
+        let Ok(Command::StampTrace { config, .. }) = parse_str("--stamp-trace t.csv --backend asio --rate 44100") else { panic!("did not parse") };
+        assert_eq!((config.kind, config.request.rate), (Kind::Asio, 44_100));
+        let Ok(Command::Run(config)) = parse_str("--backend fake") else { panic!("did not parse") };
+        assert_eq!(config.request.rate, 48_000, "the other modes keep their default rate");
     }
 
     #[test]

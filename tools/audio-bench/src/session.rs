@@ -125,7 +125,8 @@ pub fn run_with(
     let render_plan = backend
         .plan_render(&ab::OutputWish {
             device: request.device.clone(),
-            rates: vec![request.rate],
+            // Rate 0 asks for the device's own current rate (`--stamp-trace` without `--rate`).
+            rates: if request.rate == 0 { Vec::new() } else { vec![request.rate] },
             channels: request.out_ch.max(2),
             period: request.period,
         })
@@ -137,7 +138,7 @@ pub fn run_with(
             backend
                 .plan_capture(&ab::InputWish {
                     device: request.in_device.clone().or_else(|| request.device.clone()),
-                    rate: Some(request.rate),
+                    rate: (request.rate != 0).then_some(request.rate),
                     period: request.period,
                 })
                 .map_err(|e| format!("input: {e}"))

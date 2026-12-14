@@ -52,7 +52,8 @@ fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() 
     }
     assert_eq!(rows.len(), 1500);
     for wanted in [
-        "# transit_version=", "# build=",
+        "# transit_version=",
+        "# build=",
         "# backend=fake",
         "# os_family=",
         "# output_device=",
@@ -174,10 +175,7 @@ fn a_stream_error_mid_run_still_writes_the_rows_and_marks_the_trailer() {
     let rows = rows_of(&text);
     assert_eq!(rows.len(), 2 * 375, "the rows captured before the fault are all there");
     assert_eq!(capture.collected.stream_errors, 2);
-    assert_eq!(
-        text.lines().last(),
-        Some("# trailer: rows_input=375 rows_output=375 dropped_input=0 dropped_output=0 stream_errors=2 interrupted=0")
-    );
+    assert_eq!(text.lines().last(), Some("# trailer: rows_input=375 rows_output=375 dropped_input=0 dropped_output=0 stream_errors=2 interrupted=0"));
     assert!(capture.summary().contains("stream errors 2"));
 }
 
@@ -217,4 +215,74 @@ fn the_header_names_the_input_the_stream_opened_when_it_is_paired() {
     .expect("the capture");
     let text = capture.file_text();
     assert!(text.lines().any(|l| l == "# input_device=Line In (Paired)"), "{}", &text[..text.len().min(900)]);
+}
+
+#[test]
+fn the_header_says_how_to_read_the_rows() {
+    let capture = trace::run(&config(0.1), &trace::Options::default()).expect("the fake capture");
+    let text = capture.file_text();
+    for wanted in ["not in time order", "Uncalibrated", "The output plays silence", "frames=0"] {
+        assert!(text.lines().any(|l| l.starts_with('#') && l.contains(wanted)), "header lacks {wanted}");
+    }
+}
+
+/// Ctrl+C ends the wait and the file is still written, marked in the trailer and the summary.
+#[test]
+fn an_interrupted_capture_still_writes_the_file_and_says_so() {
+    use audio_bench::midi_roundtrip::Interrupt;
+    let interrupt = Arc::new(Interrupt::default());
+    // An hour: a wait that ignored the interrupt would not return.
+    assert!(!interrupt.stopped());
+    interrupt.ctrl_c();
+    assert!(trace::wait_or_interrupt(std::time::Duration::from_secs(3600), Some(&interrupt)));
+    assert!(!trace::wait_or_interrupt(std::time::Duration::ZERO, None));
+    let options = trace::Options { interrupt: Some(interrupt), ..Default::default() };
+    let capture = trace::run(&config(0.2), &options).expect("the fake capture");
+    assert!(capture.collected.interrupted);
+    assert!(capture.file_text().lines().last().is_some_and(|l| l.ends_with("interrupted=1")));
+    assert!(capture.summary().contains("ended early by Ctrl+C"));
+}
+
+fn run_line(line: &str) -> trace::Capture {
+    let args = line.split_whitespace().map(str::to_string);
+    let Ok(audio_bench::cli::Command::StampTrace { config, condition, .. }) = audio_bench::cli::parse(args) else { panic!("did not parse: {line}") };
+    trace::run(&Config { seconds: 0.2, ..config }, &trace::Options { condition, ..Default::default() }).expect("the fake capture")
+}
+
+/// `--stamp-trace` with nothing else takes the device's own settings; the header says so.
+#[test]
+fn a_capture_without_settings_uses_the_defaults_and_says_so() {
+    let capture = run_line("--backend fake --stamp-trace t.csv");
+    let text = capture.file_text();
+    let rows = rows_of(&text);
+    assert!(rows.iter().all(|r| r.nominal_rate == trace::FAKE_DEFAULT_RATE && r.frames == 64), "the fake's reported defaults");
+    for wanted in [
+        "# sample_rate_hz=48000 (rate_source=default)",
+        "# requested_period_frames=driver default (period_source=default)",
+        "# mode=Shared (mode_source=default)",
+        "# device_source: output=default input=default",
+        "# condition=idle",
+    ] {
+        assert!(text.lines().any(|l| l == wanted), "header lacks {wanted}");
+    }
+}
+
+#[test]
+fn explicit_flags_override_the_defaults_and_the_header_says_given() {
+    let capture = run_line("--backend fake --stamp-trace t.csv --rate 44100 --period 128 --condition load");
+    let text = capture.file_text();
+    let rows = rows_of(&text);
+    assert!(rows.iter().all(|r| r.nominal_rate == 44_100 && r.frames == 128));
+    for wanted in ["# sample_rate_hz=44100 (rate_source=given)", "# requested_period_frames=128 (period_source=given)", "# condition=load"] {
+        assert!(text.lines().any(|l| l == wanted), "header lacks {wanted}");
+    }
+}
+
+#[test]
+fn asio_without_a_driver_name_says_which_flag_to_add() {
+    let args = "--backend asio --stamp-trace t.csv".split_whitespace().map(str::to_string);
+    let Ok(audio_bench::cli::Command::StampTrace { config, .. }) = audio_bench::cli::parse(args) else { panic!("did not parse") };
+    let error = trace::run(&config, &trace::Options::default()).unwrap_err();
+    assert!(error.contains("--device") && error.contains("--list-devices --system ASIO"), "{error}");
+    assert_eq!(error.lines().count(), 1, "one line");
 }

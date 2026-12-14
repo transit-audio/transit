@@ -57,8 +57,15 @@ fn placement(
 }
 
 /// `--stamp-trace`: record, write the file, print the one summary line.
-fn stamp_trace(config: &audio_bench::Config, path: &std::path::Path, condition: audio_bench::trace::Condition) -> Result<(), String> {
-    let capture = audio_bench::trace::run(config, &audio_bench::trace::Options { condition, ..Default::default() })?;
+fn stamp_trace(
+    config: &audio_bench::Config,
+    path: &std::path::Path,
+    condition: audio_bench::trace::Condition,
+    interrupt: &Arc<Interrupt>,
+) -> Result<(), String> {
+    install_ctrl_c(interrupt)?;
+    let capture =
+        audio_bench::trace::run(config, &audio_bench::trace::Options { condition, interrupt: Some(Arc::clone(interrupt)), ..Default::default() })?;
     std::fs::write(path, capture.file_text()).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("{}", capture.summary());
     eprintln!("wrote {}", path.display());
@@ -77,12 +84,15 @@ fn main() -> ExitCode {
             Ok(())
         }
         Command::Help => {
-            println!("{}
-{USAGE}", audio_bench::version_line());
+            println!(
+                "{}
+{USAGE}",
+                audio_bench::version_line()
+            );
             Ok(())
         }
         Command::List(system) => list_devices(system.as_deref()).map(|text| print!("{text}")),
-        Command::StampTrace { config, path, condition } => stamp_trace(&config, &path, condition),
+        Command::StampTrace { config, path, condition } => stamp_trace(&config, &path, condition, &interrupt),
         Command::MidiRoundTrip { config, midi } => midi_roundtrip(&config, &midi, &args, &interrupt),
         Command::Placement { config, placement: options } => placement(&config, &options, &args, &interrupt),
         Command::Run(config) => {

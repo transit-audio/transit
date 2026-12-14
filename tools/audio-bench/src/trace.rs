@@ -8,6 +8,7 @@
 //! because its header names devices the driver reports only when it opens. The file holds no
 //! audio and nothing that names the user or the machine.
 
+use crate::midi_roundtrip::Interrupt;
 use crate::session::{Callbacks, Opened, Request};
 use crate::{Config, Kind, asio_backend, cpal_backend, fake, resolve_asio_device, session, wasapi_backend};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -19,6 +20,8 @@ use transit_playback::device_clock::stamp_trace::{Row, column_header, comment};
 pub const DEFAULT_SECONDS: f64 = 60.0;
 /// The longest `--stamp-trace` run: the ring and the text stay small, and a forgotten run ends.
 pub const MAX_SECONDS: f64 = 600.0;
+/// The rate of the fake backend when `--stamp-trace` is given none.
+pub const FAKE_DEFAULT_RATE: u32 = 48_000;
 /// Rows each direction's ring holds: seconds of slack for a stalled drain at small periods.
 pub const RING_ROWS: usize = 16_384;
 
@@ -54,16 +57,18 @@ impl std::str::FromStr for Condition {
 }
 
 /// How one capture runs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Rows each direction's ring holds.
     pub capacity: usize,
     pub condition: Condition,
+    /// Ctrl+C: ends the wait early; the file is still written.
+    pub interrupt: Option<Arc<Interrupt>>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { capacity: RING_ROWS, condition: Condition::default() }
+        Self { capacity: RING_ROWS, condition: Condition::default(), interrupt: None }
     }
 }
 
@@ -261,6 +266,8 @@ pub struct Capture {
     pub requested_period: Option<u32>,
     pub seconds: f64,
     pub condition: Condition,
+    /// What the run asked of the backend; a rate of 0 or no period is the device's own.
+    pub request: Request,
     pub collected: Collected,
 }
 
@@ -303,6 +310,7 @@ pub fn capture_on(
     let (mut collected, sinks) = drained.ok_or("the streams never started")?;
     collected.finish(&sinks);
     collected.stream_errors = recorder.errors.load(Ordering::Relaxed);
+    collected.interrupted = options.interrupt.as_ref().is_some_and(|i| i.stopped());
     Ok(Capture {
         kind,
         system: ab::Backend::system(backend).to_string(),
@@ -310,22 +318,51 @@ pub fn capture_on(
         requested_period: request.period,
         seconds,
         condition: options.condition,
+        request: request.clone(),
         collected,
     })
+}
+
+/// Wait `time`, or until `interrupt` (Ctrl+C) asks to stop; whether it did.
+pub fn wait_or_interrupt(time: std::time::Duration, interrupt: Option<&Interrupt>) -> bool {
+    let end = std::time::Instant::now() + time;
+    loop {
+        if interrupt.is_some_and(Interrupt::stopped) {
+            return true;
+        }
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(50)));
+    }
 }
 
 /// `--stamp-trace`: open the chosen backend as every other mode does and record for
 /// `config.seconds`.
 pub fn run(config: &Config, options: &Options) -> Result<Capture, String> {
+    run_resolved(config, options).map(|mut capture| {
+        // The header says whether the rate was given: the fake's own default is not.
+        capture.request.rate = config.request.rate;
+        capture
+    })
+}
+
+fn run_resolved(config: &Config, options: &Options) -> Result<Capture, String> {
     let seconds = config.seconds;
     // One capture records both directions: the output opens beside the input.
-    let request = Request { loopback: true, ..config.request.clone() };
+    let mut request = Request { loopback: true, ..config.request.clone() };
+    let interrupt = options.interrupt.clone();
     let sleep = move || {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
+        wait_or_interrupt(std::time::Duration::from_secs_f64(seconds), interrupt.as_deref());
         Ok(())
     };
     match config.kind {
         Kind::Fake => {
+            // The fake's own defaults.
+            if request.rate == 0 {
+                request.rate = FAKE_DEFAULT_RATE;
+            }
             let period = request.period.unwrap_or(crate::FAKE_DEFAULT_PERIOD);
             let backend = fake::backend(&request, period);
             let script = fake::Script { seconds, ..config.fake.clone() };
@@ -333,6 +370,11 @@ pub fn run(config: &Config, options: &Options) -> Result<Capture, String> {
             capture_on(config.kind, &backend, &request, seconds, options, &mut || fake::drive(&handle, &request, period, &script))
         }
         Kind::Asio => {
+            if request.device.is_none() {
+                return Err(
+                    "--backend asio needs --device \"<driver name>\" (list the drivers with: audio-bench --list-devices --system ASIO)".into()
+                );
+            }
             let backend = asio_backend()?;
             let request = resolve_asio_device(&request)?;
             capture_on(config.kind, backend.as_ref(), &request, seconds, options, &mut { sleep })
@@ -387,10 +429,18 @@ impl Capture {
         }
         lines.push(comment(&format!("output_device={}", self.opened.device)));
         lines.push(comment(&format!("input_device={}", self.opened.capture_device.as_deref().unwrap_or("none"))));
-        lines.push(comment(&format!("sample_rate_hz={}", self.opened.render_rate)));
+        let source = |given: bool| if given { "given" } else { "default" };
+        lines.push(comment(&format!("sample_rate_hz={} (rate_source={})", self.opened.render_rate, source(self.request.rate != 0))));
+        lines.push(comment(&format!("mode={:?} (mode_source={})", self.request.mode, source(self.request.mode != ab::Mode::Shared))));
         lines.push(comment(&format!(
-            "requested_period_frames={}",
-            self.requested_period.map_or_else(|| "driver default".to_string(), |p| p.to_string())
+            "device_source: output={} input={}",
+            source(self.request.device.is_some()),
+            source(self.request.in_device.is_some() || self.request.device.is_some())
+        )));
+        lines.push(comment(&format!(
+            "requested_period_frames={} (period_source={})",
+            self.requested_period.map_or_else(|| "driver default".to_string(), |p| p.to_string()),
+            source(self.requested_period.is_some())
         )));
         lines.push(comment(&format!(
             "output_period_frames={} input_period_frames={}",
@@ -399,6 +449,13 @@ impl Capture {
         )));
         lines.push(comment(&format!("capture_seconds={}", self.seconds)));
         lines.push(comment(&format!("condition={}", self.condition.name())));
+        lines.push(comment("Rows are in callback order within a direction; across the two directions they are not in time order."));
+        lines.push(comment(
+            "Uncalibrated: no loopback calibration is applied, so ASIO and paired WASAPI show BackendEstimate where the product may show Measured.",
+        ));
+        lines.push(comment(
+            "The output plays silence; the input is the subject. A row with frames=0 is a callback that delivered no frames: a replay skips it (it leaves the ordinal unchanged).",
+        ));
         lines.push(comment(
             "Times are nanoseconds. Backend times are signed offsets from the stream's first callback; host times are from the process start.",
         ));
@@ -420,7 +477,8 @@ impl Capture {
     pub fn summary(&self) -> String {
         let c = &self.collected;
         format!(
-            "stamp trace (build {}): input {} callbacks, output {} callbacks, dropped {} (input {}, output {}), stream errors {}, largest adjacent stamp-phase jump {:.3} ms",
+            "stamp trace{} (build {}): input {} callbacks, output {} callbacks, dropped {} (input {}, output {}), stream errors {}, largest adjacent stamp-phase jump {:.3} ms",
+            if c.interrupted { " (ended early by Ctrl+C)" } else { "" },
             crate::BUILD,
             c.rows[INPUT],
             c.rows[OUTPUT],
