@@ -1082,37 +1082,46 @@ fn midi_step_entry_keeps_working_with_the_window_unfocused() {
 fn a_control_released_behind_a_dialog_acts_on_its_next_single_press() {
     use transit_engine::step_input::{StepBinding, StepControl};
     use transit_playback::PlayedMidi as P;
-    let rows: [(&str, u8); 2] = [("the default pedal (CC 64, Tie-Rest)", 64), ("a CC bound to Rest", 20)];
-    for (name, cc) in rows {
+    let rows: [(&str, StepBinding); 3] = [
+        ("the default pedal (CC 64, Tie-Rest)", StepBinding::Cc(64)),
+        ("a CC bound to Rest", StepBinding::Cc(20)),
+        ("a note bound to Rest", StepBinding::Note(21)),
+    ];
+    // The same message as the player's queue would carry it.
+    let played = |binding: StepBinding, value: u8| match binding {
+        StepBinding::Cc(cc) => P::Control { cc, value },
+        StepBinding::Note(pitch) => P::Note(transit_playback::PlayedNote { pitch, velocity: value, on: value > 0 }),
+    };
+    for (name, binding) in rows {
         for os_dialog in [false, true] {
             let mut t = T::open();
             t.step_on();
             t.app.ui.keys.step_hold.enabled = true;
             t.app.keys.active = true;
-            if cc == 20 {
-                t.app.ui.keys.step_bindings.learn(StepControl::Rest, StepBinding::Cc(20));
+            if binding != StepBinding::Cc(64) {
+                t.app.ui.keys.step_bindings.learn(StepControl::Rest, binding);
             }
             let cursor = t.app.keys.step.cursor;
             t.app.keys.step_pin = Some(0);
-            t.app.step_message_at(StepBinding::Cc(cc), 127, 0);
+            t.app.step_message_at(binding, 127, 0);
             t.app.keys.step_pin = Some(100);
             if os_dialog {
                 // The release is played while the OS dialog blocks the UI thread.
                 t.app.services.pick_open = Some(Box::new(|_, _| None));
                 assert!(t.app.os_pick_open("session.open", None).is_none());
-                t.app.keys.step_test_played = vec![(P::Control { cc, value: 0 }, 50)];
+                t.app.keys.step_test_played = vec![(played(binding, 0), 50)];
                 t.frames(2);
             } else {
                 t.app.about.open = true;
                 t.frames(3);
-                t.app.step_message_at(StepBinding::Cc(cc), 0, 100);
+                t.app.step_message_at(binding, 0, 100);
                 t.app.about.open = false;
                 t.frames(3);
             }
             assert_eq!(t.app.keys.step.cursor, cursor, "{name}: nothing is written while it is let go");
             // One press, held, repeats rests.
             t.app.keys.step_pin = Some(1000);
-            t.app.step_message_at(StepBinding::Cc(cc), 127, 1000);
+            t.app.step_message_at(binding, 127, 1000);
             t.app.keys.step_pin = Some(1800);
             t.frames(2);
             assert_ne!(t.app.keys.step.cursor, cursor, "{name} (os dialog {os_dialog}): the first press after the dialog acts");
