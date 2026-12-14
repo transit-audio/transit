@@ -271,4 +271,4 @@ The release has one Windows download (zip and MSI). It carries the native ASIO b
 host, which compiled against the Steinberg SDK, has been removed.
 
 Because the zip and MSI ship the native ASIO backend, `README-WINDOWS.txt` in the zip carries the
-required notice: "ASIO is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries."
+ASIO trademark line used in the README, the About window and the site (#737): "ASIO is a registered trademark of Steinberg Media Technologies GmbH."
