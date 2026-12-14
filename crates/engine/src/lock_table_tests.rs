@@ -269,6 +269,37 @@ fn the_edit_lock_holds_for_commands_that_do_not_filter_a_selection() {
     refuses(&mut e, t, "edit.fades_create", json!({"tracks": [t.0], "start": 900, "end": 1100}), EDIT_LOCKED);
 }
 
+/// A comp edit (Choose Take) cuts the clips under the take's range and swaps them between
+/// playlists: refused over an edit-locked clip, and over a time-locked one it splits it in
+/// place, both pieces keep the lock, and nothing is lost.
+#[test]
+fn a_comp_edit_follows_the_table() {
+    for edit_lock in [false, true] {
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let (l, take) = (s.new_clip_id(), s.new_clip_id());
+        let mut lc = Clip::audio(l, "L", SourceId(1), 0, 0, 1000);
+        (lc.edit_locked, lc.time_locked) = (edit_lock, !edit_lock);
+        let tr = s.track_mut(t).unwrap();
+        tr.playlists[0].clips.push(lc);
+        tr.playlists.push(transit_model::Playlist::new("Gtr.02"));
+        tr.playlists[1].clips.push(Clip::audio(take, "T", SourceId(2), 0, 200, 400));
+        let mut e = Engine::new(s);
+        let p = json!({"track": t.0, "clip": take.0});
+        if edit_lock {
+            refuses(&mut e, t, "takes.set_active", p, EDIT_LOCKED);
+            continue;
+        }
+        e.execute("takes.set_active", &p).unwrap();
+        let tr = e.session().track(t).unwrap();
+        let all: Vec<(i64, i64, bool)> =
+            tr.playlists.iter().flat_map(|p| p.clips.iter()).filter(|c| c.id != take).map(|c| (c.start, c.length, c.time_locked)).collect();
+        let total: i64 = all.iter().map(|x| x.1).sum();
+        assert_eq!(total, 1000, "every sample of the locked clip is still on the track: {all:?}");
+        assert!(all.iter().all(|x| x.2), "every piece keeps the time lock: {all:?}");
+    }
+}
+
 #[test]
 fn unlocking_undo_tempo_changes_and_track_deletion_still_work() {
     let (mut e, _, [_, l, _]) = audio(true);
