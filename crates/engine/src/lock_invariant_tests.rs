@@ -193,16 +193,50 @@ mod backstop {
     }
 
     #[test]
-    fn its_playlist_starting_or_stopping_to_play_breaks_it() {
+    fn switching_or_duplicating_the_playing_playlist_keeps_it() {
+        // The playlist ruling: the track's choice of playlist is not the clip's.
         let before = doc();
         let mut after = before.clone();
         after.tracks[0].active_playlist = 1;
-        assert!(violates(&before, &after), "the edit-locked clip's playlist now plays");
+        assert!(!violates(&before, &after), "its playlist starts playing");
+        let mut after = before.clone();
+        after.tracks[0].playlists.push(Playlist::new("Gtr.04"));
+        after.tracks[0].active_playlist = 3;
+        assert!(!violates(&before, &after), "a new empty playlist plays");
+        // Duplicate Playlist: the copy plays, the original stays whole where it was.
         let mut before = doc();
         before.tracks[0].active_playlist = 1;
         let mut after = before.clone();
-        after.tracks[0].active_playlist = 0;
-        assert!(violates(&before, &after), "the edit-locked clip's playlist no longer plays");
+        let mut copy = after.tracks[0].playlists[1].clone();
+        copy.name = "Gtr.04".into();
+        copy.clips.iter_mut().zip(10..).for_each(|(c, id)| c.id = ClipId(id));
+        after.tracks[0].playlists.push(copy);
+        after.tracks[0].active_playlist = 3;
+        assert!(!violates(&before, &after), "its playlist stops playing");
+    }
+
+    /// B2's shape, as `activate_clip` left it before the comp check: the locked clip, unchanged,
+    /// moved onto the take's playlist and the take onto the playing one. Caught by (i).
+    #[test]
+    fn a_comp_swap_that_moves_it_to_the_takes_playlist_breaks_it() {
+        let mut before = doc();
+        before.tracks[0].active_playlist = 1;
+        let mut after = before.clone();
+        let l = pl(&mut after, 1).clips.remove(0);
+        let n = pl(&mut after, 2).clips.remove(0);
+        pl(&mut after, 1).clips.insert(0, n);
+        pl(&mut after, 2).clips.push(l);
+        assert!(violates(&before, &after));
+    }
+
+    /// B3's shape: a lap placed over it on its own (playing) playlist. Caught by (iii).
+    #[test]
+    fn a_lap_landing_over_it_on_its_playlist_breaks_it() {
+        let mut before = doc();
+        before.tracks[0].active_playlist = 1;
+        let mut after = before.clone();
+        pl(&mut after, 1).clips.push(Clip::audio(ClipId(9), "lap", SourceId(2), 0, 0, 4_000));
+        assert!(violates(&before, &after));
     }
 
     #[test]

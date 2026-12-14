@@ -3,8 +3,9 @@
 //! playlists, either is refused (any error) or leaves the locks intact by an oracle written here
 //! apart from the engine's own check (`locks.rs`):
 //! - every edit-locked clip is still on the playlist of the same name on its track, its JSON equal
-//!   but for the take number, its settings outside the clip unchanged, its playlist playing exactly
-//!   when it did (or an identical edit-locked copy plays in its place), and no unmuted clip overlaps it that did not overlap it before;
+//!   but for the take number, its settings outside the clip unchanged, and no unmuted clip
+//!   overlaps it on its playlist that did not overlap it before (which playlist plays is the
+//!   track's choice, not the clip's);
 //! - every time-locked clip still there keeps its material where it was (start less source offset)
 //!   on the playlist it was on (unless a render gave it a new source).
 //!
@@ -127,17 +128,8 @@ fn broken(before: &Session, after: &Session) -> Option<String> {
         let was = locate(before, b.id).unwrap();
         if b.edit_locked {
             let Some(now) = locate(after, b.id) else { return Some(format!("edit-locked {} on {} is gone", b.name, bt.name)) };
-            // Duplicate Playlist: an identical edit-locked copy plays in its place.
-            let stand_in = || {
-                after
-                    .tracks
-                    .iter()
-                    .filter_map(|t| t.playlist())
-                    .flat_map(|p| p.clips.iter())
-                    .any(|c| c.id != b.id && c.edit_locked && json_of(&Clip { id: b.id, ..c.clone() }) == json_of(b))
-            };
-            if now.0 != was.0 || (now.1 != was.1 && !(was.1 && stand_in())) {
-                return Some(format!("edit-locked {} moved from {:?} to {:?}", b.name, (&was.0, was.1), (&now.0, now.1)));
+            if now.0 != was.0 {
+                return Some(format!("edit-locked {} moved from playlist {} to {}", b.name, was.0, now.0));
             }
             if json_of(&now.2) != json_of(b) {
                 return Some(format!("edit-locked {} changed: {} -> {}", b.name, json_of(b), json_of(&now.2)));

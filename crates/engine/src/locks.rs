@@ -25,15 +25,27 @@
 //!    clip as the retime places it from the old clip ([`crate::retime::followed`]: it follows its
 //!    bars, notes, fades, envelope, sync point and loop included); a split, a trim or anything
 //!    else the edit did to it is a change.
-//! 3. What plays in its span on its playlist is unchanged by the edit. Its playlist plays after
-//!    the edit exactly when it played before (or, when it stops playing, an edit-locked copy of
-//!    it, equal in every field but its id, plays in its place: Duplicate Playlist); and nothing
-//!    new is heard over it. The mix plays
-//!    every unmuted clip of the active playlist that overlaps the playhead, summed (audio) or
-//!    merged (MIDI events), so another clip covers it wherever their ranges overlap and the other
-//!    clip is unmuted ([`heard`]); layer order changes nothing that is heard. A clip that already
-//!    covered part of it may keep covering that part, or less; a new clip, a clip grown or moved
-//!    over it, or a covering clip unmuted, breaks the invariant.
+//! 3. Nothing new is heard over it on its playlist, active or not. The mix plays every unmuted
+//!    clip of the active playlist that overlaps the playhead, summed (audio) or merged (MIDI
+//!    events), so another clip covers it wherever their ranges overlap and the other clip is
+//!    unmuted ([`heard`]); layer order changes nothing that is heard. A clip that already covered
+//!    part of it may keep covering that part, or less; a new clip, a clip grown or moved over it,
+//!    or a covering clip unmuted, breaks the invariant.
+//!
+//! What the lock does not hold, in the rule's own words (#819, the playlist ruling): Edit Lock
+//! protects a clip on its own track and playlist, including its contents, placement, boundaries,
+//! clip-owned settings and protection against new overlapping playback on that playlist. It does
+//! not lock the track's choice of active playlist.
+//!
+//! A musician may explicitly select, create or duplicate a playlist without unlocking any clip.
+//! Switching may start or stop playback of protected clips. Their original playlist membership,
+//! material, settings and lock states must remain unchanged. Copies inherit both lock states.
+//! When a copy command also activates its destination, report that change.
+//!
+//! This permission does not authorize comp substitution, recording over protected material,
+//! movement between playlists, deletion, or any other prohibited edit. Choosing a take that
+//! exchanges material between playlists remains a comp edit, regardless of how the take is
+//! identified.
 //!
 //! The exemptions are exactly: the lock toggles themselves (their own flags may change), and
 //! ordinary Undo and Redo. Nothing is exempt for a container: a track, playlist or take that holds
@@ -233,11 +245,6 @@ impl Ctx<'_> {
         let Some(j) = self.map.get(i).copied().flatten() else { return false };
         let Some(pa) = self.ta.playlists.get(j) else { return false };
         let Some(now) = pa.clip(l.id) else { return false };
-        // (iii) Its playlist plays after the edit exactly when it played before, or an identical
-        // edit-locked copy of it plays in its place (Duplicate Playlist makes the copy play).
-        if (i == self.tb.active_playlist) != (j == self.ta.active_playlist) && !(i == self.tb.active_playlist && self.stand_in(now)) {
-            return false;
-        }
         // (ii) The clip as it was, or as the tempo map's conversion places it.
         if !self.candidates(l).iter().any(|c| same(c, now, self.toggle)) {
             return false;
@@ -255,14 +262,6 @@ impl Ctx<'_> {
                     .any(|c| heard(c).and_then(|r| r.intersect(&now.range())).is_some_and(|w| w.start <= over.start && over.end <= w.end))
             })
         })
-    }
-
-    /// Whether the playlist that plays after the edit holds an edit-locked copy of `now`: the
-    /// same clip in every field but its id, so the same performance plays in its span.
-    fn stand_in(&self, now: &Clip) -> bool {
-        self.ta
-            .playlist()
-            .is_some_and(|p| p.clips.iter().any(|c| c.id != now.id && c.edit_locked && same(&Clip { id: now.id, ..c.clone() }, now, false)))
     }
 
     /// What a clip may be after the edit when nothing changed it: itself, and under a tempo-map
