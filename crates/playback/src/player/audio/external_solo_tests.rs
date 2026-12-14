@@ -212,3 +212,25 @@ fn a_group_mute_during_a_held_note_sends_no_new_notes_and_leaves_nothing_stuck()
     let pedals: Vec<(u64, u8)> = got.iter().filter(|(_, b)| b[0] & 0xF0 == 0xB0 && b[1] == 64).map(|(t, b)| (*t, b[2])).collect();
     assert_eq!(pedals, [(0, 127), (36_000, 0)], "the pedal goes down before the mute and still lifts after it: {got:?}");
 }
+
+/// Confirmation-round regressions (#818): an outer group's muted VCA silences a hardware member two
+/// folders down; a group on an unmuted VCA whose own VCA is muted still sends, because VCA
+/// assignments resolve one level, for mute as for level and solo.
+#[test]
+fn an_outer_groups_muted_vca_reaches_down_and_a_vcas_vca_does_not() {
+    let (mut s, g, _, outside) = session();
+    let outer = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Outer"));
+    s.track_mut(g).unwrap().folder = Some(outer);
+    let inner_vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("Inner VCA"));
+    let outer_vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("Outer VCA"));
+    let mut deep = s.clone();
+    deep.track_mut(outer).unwrap().mixer.vca = Some(outer_vca.0);
+    deep.track_mut(outer_vca).unwrap().mixer.mute = true;
+    assert_eq!(sent(&deep), [outside.0], "only the outer group is on the muted VCA: the member two folders down is silent");
+    let mut chained = s.clone();
+    chained.track_mut(g).unwrap().mixer.vca = Some(inner_vca.0);
+    chained.track_mut(inner_vca).unwrap().mixer.vca = Some(outer_vca.0);
+    chained.track_mut(outer_vca).unwrap().mixer.mute = true;
+    let (_, _, inside, _) = session();
+    assert_eq!(sent(&chained), [inside.0, outside.0], "G's own VCA is unmuted; its VCA's VCA is not followed");
+}
