@@ -164,7 +164,7 @@ The callback thread joins MMCSS "Pro Audio" at its first buffer switch after eac
 
 `asioMessage`: `kAsioSelectorSupported` (1 for the selectors below), `kAsioEngineVersion` 2,
 `kAsioSupportsTimeInfo` 1 (so drivers call `bufferSwitchTimeInfo`), `kAsioSupportsTimeCode` 0,
-`kAsioBufferSizeChange` 0 (the SDK: "not yet supported ... use kAsioResetRequest instead"),
+`kAsioBufferSizeChange` 0 (a driver that changes its buffer size is expected to send `kAsioResetRequest`),
 `kAsioResetRequest` (counted in `resets`; each open stream gets `StreamError::ResetRequested` once, and
 the app reopens the device, [Reset handling](#reset-handling-slice-d1)),
 `kAsioResyncRequest` (counted in `resets`; the stamps re-anchor at the next callback),
