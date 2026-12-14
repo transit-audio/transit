@@ -146,3 +146,30 @@ fn a_press_that_lost_midi_says_so_once_whatever_its_timing() {
     let older: PassPress = serde_json::from_str(r#"{"pieces":[{"at":47000,"len":1000}],"len":1000}"#).unwrap();
     assert!(!older.press_lost, "a plan written before the flag reads as no loss");
 }
+
+/// N7 ruling 3 and rule 4.4's anchor: a press event earlier than the lead's mapped interval (a
+/// press interval shorter than what the press retained) is never dropped: the unmapped part runs
+/// linearly back from the first mapped frame, and the timing is said to be estimated, once.
+#[test]
+fn a_press_event_before_the_mapped_interval_is_placed_linearly_before_it() {
+    let mut e = crate::Engine::default();
+    e.execute("track.new", &serde_json::json!({"kind": "midi"})).unwrap();
+    let t = e.session().tracks[0].id;
+    let events: Vec<RecEvent> = [on(-500, 60), off(500, 60)].into_iter().map(|ev| RecEvent { track: t, ..ev }).collect();
+    let press = PassPress::new(vec![LeadPiece { at: 47_800, len: 200 }]);
+    let plan = Recording { start: 48_000, count_in: Some(0), punch_in: true, press: Some(press), ..Recording::new(48_000) };
+    let prepared = prepare(&mut e, &plan, &events, &[], 4_800, None, Shifts::default());
+    let starts: Vec<Samples> = prepared.built.iter().map(|b| b.range.start).collect();
+    assert_eq!(starts, vec![47_500], "the clip starts at the earliest press event, 300 before the mapped piece");
+    let s = e.session();
+    let notes: Vec<Samples> = prepared
+        .built
+        .iter()
+        .flat_map(|b| {
+            let base = s.tempo.samples_to_ticks(b.range.start, s.sample_rate);
+            b.sequence.notes.iter().map(move |n| s.tempo.tick_to_samples(base + n.start, s.sample_rate)).collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(notes, vec![47_500], "the note is kept where it was played");
+    assert_eq!(prepared.said.iter().filter(|m| *m == crate::take_origin::ESTIMATED).count(), 1, "the estimate said once");
+}

@@ -12,7 +12,7 @@ use super::*;
 /// ([`crate::press_lead::visible`]), so the audio and MIDI takes of one pass carry one numbering.
 pub(super) fn press_taken(mine: Vec<&RecEvent>, press: &[crate::take_placement::LeadPiece], cut: &Cut, shift: Samples) -> (Taken, Vec<Segment>) {
     let total = crate::take_placement::press_lead(press);
-    let mut events: Vec<RecEvent> = mine.into_iter().copied().filter(|e| e.offset >= -total).collect();
+    let mut events: Vec<RecEvent> = mine.into_iter().copied().collect();
     events.sort_by_key(|e| e.offset);
     let joined = press.last().filter(|last| last.at + last.len.max(0) + shift.max(0) == cut.start);
     let apart = if joined.is_some() { press.len() - 1 } else { press.len() };
@@ -43,10 +43,21 @@ pub(super) fn press_pieces(
     cut: &Cut,
 ) -> (Vec<crate::take_placement::LeadPiece>, bool) {
     let Some(press) = press.filter(|_| cut.punch.is_none()) else { return (Vec::new(), false) };
+    let earliest = events.iter().map(|e| e.offset).min();
     if !press.pieces().is_empty() {
-        return (press.pieces().to_vec(), false);
+        let mut pieces = press.pieces().to_vec();
+        // An event before the mapped interval (N7 ruling 3; rule 4.4's anchor): the unmapped part
+        // runs linearly back from the first mapped frame, estimated; nothing is dropped.
+        let before = earliest.map_or(0, |first| first.saturating_neg() - press.len);
+        if before > 0
+            && let Some(first) = pieces.first_mut()
+        {
+            *first = crate::take_placement::LeadPiece { at: first.at - before, len: first.len + before };
+            return (pieces, true);
+        }
+        return (pieces, false);
     }
-    match events.iter().map(|e| e.offset).min().filter(|first| *first < 0) {
+    match earliest.filter(|first| *first < 0) {
         Some(first) => (vec![crate::take_placement::LeadPiece { at: cut.start.saturating_add(first), len: first.saturating_neg() }], true),
         None => (Vec::new(), false),
     }
