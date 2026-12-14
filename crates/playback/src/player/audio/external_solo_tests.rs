@@ -149,3 +149,66 @@ fn a_muted_vca_on_a_group_silences_the_groups_hardware_members() {
     s.track_mut(vca).unwrap().mixer.solo = false;
     assert_eq!(sent(&s), [outside.0], "an inactive VCA's stored mute still applies");
 }
+
+/// An inactive group's stored mute, and an inactive VCA's stored mute, still silence the hardware
+/// member: deactivating a muted group or VCA never starts an external instrument (#818 ruling).
+#[test]
+fn an_inactive_muted_group_or_vca_still_silences_the_hardware_member() {
+    let (s, g, inside, outside) = session();
+    let mut x = s.clone();
+    x.track_mut(g).unwrap().mixer.mute = true;
+    x.track_mut(g).unwrap().inactive = true;
+    assert_eq!(sent(&x), [outside.0], "an inactive muted group");
+    let mut y = s.clone();
+    let vca = y.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
+    y.track_mut(inside).unwrap().mixer.vca = Some(vca.0);
+    y.track_mut(vca).unwrap().mixer.mute = true;
+    y.track_mut(vca).unwrap().inactive = true;
+    assert_eq!(sent(&y), [outside.0], "an inactive muted VCA");
+}
+
+/// A mute edit while an external note and the sustain pedal are held: no new note-on goes out after
+/// the mute, the held note still ends at its own end (one note-off), and the pedal still lifts (a
+/// release passes a mute), so nothing is left stuck on the hardware.
+#[test]
+fn a_group_mute_during_a_held_note_sends_no_new_notes_and_leaves_nothing_stuck() {
+    use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+    let q = transit_time::TICKS_PER_QUARTER;
+    let (mut s, g, inside, _) = session();
+    let note = |pitch: u8, start: i64, length: i64| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length };
+    let pedal = |tick: i64, value: i32| CtrlEvent { tick, channel: 0, kind: CtrlKind::Cc(64), value };
+    let seq = Sequence { notes: vec![note(60, 0, 2 * q), note(62, q, q / 2)].into(), ctrls: vec![pedal(0, 127), pedal(3 * q / 2, 0)] };
+    s.track_mut(inside).unwrap().playlist_mut().unwrap().clips[0] = Clip::midi(ClipId(1), "phrase", 0, 4 * 24_000, seq);
+    let mut muted = s.clone();
+    muted.track_mut(g).unwrap().mixer.mute = true;
+    let (out, mut rx) = crate::player::midi_out::test_ring(4096);
+    let mut external = External::new(out);
+    let mut got: Vec<(u64, [u8; 3])> = Vec::new();
+    let mut pos = 0i64;
+    while pos < 4 * 24_000 {
+        // The mute is adopted as a new plan at sample 12288, while note 60 and the pedal are held.
+        let (sess, plan) = if pos < 12_288 { (&s, 1) } else { (&muted, 2) };
+        let block = Block {
+            playing: true,
+            position: pos,
+            frames: 512,
+            host_ns: Some(1_000_000_000 + pos as u64 * 1_000),
+            delay_ns: 0,
+            ns_per_frame: 1_000.0,
+            plan: PlanGeneration::from_raw(plan),
+        };
+        external.block(sess, block);
+        while let Ok(e) = rx.pop() {
+            if e.kind == Kind::Message && e.track == inside.0 {
+                got.push(((e.at_ns - 1_000_000_000) / 1_000, e.bytes));
+            }
+        }
+        pos += 512;
+    }
+    let ons: Vec<u8> = got.iter().filter(|(_, b)| b[0] & 0xF0 == 0x90 && b[2] > 0).map(|(_, b)| b[1]).collect();
+    assert_eq!(ons, [60], "only the note started before the mute: {got:?}");
+    let offs: Vec<(u64, u8)> = got.iter().filter(|(_, b)| b[0] & 0xF0 == 0x80).map(|(t, b)| (*t, b[1])).collect();
+    assert_eq!(offs, [(48_000, 60)], "note 60 ends once, at its own end: {got:?}");
+    let pedals: Vec<(u64, u8)> = got.iter().filter(|(_, b)| b[0] & 0xF0 == 0xB0 && b[1] == 64).map(|(t, b)| (*t, b[2])).collect();
+    assert_eq!(pedals, [(0, 127), (36_000, 0)], "the pedal goes down before the mute and still lifts after it: {got:?}");
+}
