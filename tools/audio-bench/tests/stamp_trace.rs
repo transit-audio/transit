@@ -63,7 +63,7 @@ fn a_one_second_fake_capture_writes_every_callback_the_header_and_the_trailer() 
         assert!(text.lines().any(|l| l.starts_with(wanted)), "header lacks {wanted}:\n{}", &text[..text.len().min(1200)]);
     }
     assert!(text.lines().any(|l| l == format!("# {COLUMNS}")));
-    assert_eq!(text.lines().last(), Some("# trailer: rows_input=750 rows_output=750 dropped_input=0 dropped_output=0"));
+    assert_eq!(text.lines().last(), Some("# trailer: rows_input=750 rows_output=750 dropped_input=0 dropped_output=0 stream_errors=0 interrupted=0"));
     assert_eq!(capture.collected.dropped, [0, 0]);
     assert_eq!(capture.collected.max_phase_jump_ns, 0, "the fake stamps arrival as backend time: no phase moves");
     let summary = capture.summary();
@@ -113,7 +113,7 @@ fn a_full_ring_counts_its_drops_and_the_trailer_reports_them() {
     assert!(collected.drain(&mut sinks));
     collected.finish(&sinks);
     assert_eq!((collected.rows, collected.dropped), ([4, 3], [6, 0]));
-    assert_eq!(collected.trailer(), "# trailer: rows_input=4 rows_output=3 dropped_input=6 dropped_output=0");
+    assert_eq!(collected.trailer(), "# trailer: rows_input=4 rows_output=3 dropped_input=6 dropped_output=0 stream_errors=0 interrupted=0");
     // The index counts the callbacks the ring dropped; the kept ones are the first four.
     let kept = rows_of(&collected.text);
     assert_eq!(kept.iter().filter(|r| r.direction == ab::Direction::Input).map(|r| r.index).collect::<Vec<_>>(), [0, 1, 2, 3]);
@@ -151,4 +151,31 @@ fn the_linux_route_is_read_from_the_device_name_only() {
     assert!(trace::linux_route("pipewire").contains("sound-server"));
     assert!(trace::linux_route("default").contains("default plug"));
     assert!(trace::linux_route("Focusrite USB ASIO").contains("unknown"));
+}
+
+/// A stream fault in the middle of a run (an unplugged interface) still gives the file: the rows
+/// captured so far, and a trailer that says the stream faulted.
+#[test]
+fn a_stream_error_mid_run_still_writes_the_rows_and_marks_the_trailer() {
+    let mut config = config(1.0);
+    config.request.loopback = true;
+    let fake = audio_bench::fake::backend(&config.request, 64);
+    let script = Script { seconds: 0.5, ..config.fake.clone() };
+    let handle = fake.clone();
+    let capture = trace::capture_on(Kind::Fake, &fake, &config.request, 1.0, trace::RING_ROWS, &mut || {
+        audio_bench::fake::drive(&handle, &config.request, 64, &script)?;
+        assert!(handle.inject_error(ab::Direction::Input, ab::StreamError::DeviceNotAvailable));
+        assert!(handle.inject_error(ab::Direction::Output, ab::StreamError::DeviceNotAvailable));
+        Ok(())
+    })
+    .expect("the capture still ends Ok");
+    let text = capture.file_text();
+    let rows = rows_of(&text);
+    assert_eq!(rows.len(), 2 * 375, "the rows captured before the fault are all there");
+    assert_eq!(capture.collected.stream_errors, 2);
+    assert_eq!(
+        text.lines().last(),
+        Some("# trailer: rows_input=375 rows_output=375 dropped_input=0 dropped_output=0 stream_errors=2 interrupted=0")
+    );
+    assert!(capture.summary().contains("stream errors 2"));
 }

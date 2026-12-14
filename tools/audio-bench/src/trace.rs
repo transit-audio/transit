@@ -79,6 +79,10 @@ pub struct Collected {
     pub text: String,
     pub rows: [u64; 2],
     pub dropped: [u64; 2],
+    /// Faults the backend reported to the streams' error callbacks during the run.
+    pub stream_errors: u64,
+    /// Whether Ctrl+C ended the run before its time was up.
+    pub interrupted: bool,
     /// The largest change of `host_callback_ns - backend_callback_ns` between adjacent callbacks
     /// of one direction, nanoseconds (valid stamps only).
     pub max_phase_jump_ns: u64,
@@ -125,8 +129,13 @@ impl Collected {
     /// The trailer comment line: what a reader checks before trusting the rows.
     pub fn trailer(&self) -> String {
         comment(&format!(
-            "trailer: rows_input={} rows_output={} dropped_input={} dropped_output={}",
-            self.rows[INPUT], self.rows[OUTPUT], self.dropped[INPUT], self.dropped[OUTPUT]
+            "trailer: rows_input={} rows_output={} dropped_input={} dropped_output={} stream_errors={} interrupted={}",
+            self.rows[INPUT],
+            self.rows[OUTPUT],
+            self.dropped[INPUT],
+            self.dropped[OUTPUT],
+            self.stream_errors,
+            u8::from(self.interrupted)
         ))
     }
 }
@@ -204,7 +213,6 @@ pub struct Capture {
     pub opened: Opened,
     pub requested_period: Option<u32>,
     pub seconds: f64,
-    pub errors: u64,
     pub collected: Collected,
 }
 
@@ -246,13 +254,13 @@ pub fn capture_on(
     let opened = started?;
     let (mut collected, sinks) = drained.ok_or("the streams never started")?;
     collected.finish(&sinks);
+    collected.stream_errors = recorder.errors.load(Ordering::Relaxed);
     Ok(Capture {
         kind,
         system: ab::Backend::system(backend).to_string(),
         opened,
         requested_period: request.period,
         seconds,
-        errors: recorder.errors.load(Ordering::Relaxed),
         collected,
     })
 }
@@ -367,7 +375,7 @@ impl Capture {
             c.dropped[INPUT] + c.dropped[OUTPUT],
             c.dropped[INPUT],
             c.dropped[OUTPUT],
-            self.errors,
+            c.stream_errors,
             c.max_phase_jump_ns as f64 / 1e6
         )
     }
