@@ -160,7 +160,6 @@ fn a_shuffle_paste_that_replaces_a_selection_over_a_locked_clip_is_refused() {
 }
 
 #[test]
-#[ignore = "#819: until the edit lock is enforced"]
 fn trims_follow_the_table() {
     // Time lock: a trim that keeps the material in place is allowed, at either edge.
     let (mut e, t, [_, l, _]) = audio(false);
@@ -179,7 +178,6 @@ fn trims_follow_the_table() {
 }
 
 #[test]
-#[ignore = "#819: until the edit lock is enforced"]
 fn separate_follows_the_table() {
     let (mut e, t, [_, l, _]) = audio(false);
     e.execute("edit.separate", &json!({"tracks": [t.0], "at": 3000})).unwrap();
@@ -199,7 +197,6 @@ fn separate_follows_the_table() {
 }
 
 #[test]
-#[ignore = "#819: until the edit lock is enforced"]
 fn content_edits_follow_the_table() {
     let keys = "Keys has an edit-locked clip: unlock it to change it";
     for edit_lock in [false, true] {
@@ -248,7 +245,6 @@ fn content_edits_follow_the_table() {
 }
 
 #[test]
-#[ignore = "#819: until the edit lock is enforced"]
 fn property_edits_of_an_edit_locked_clip_are_refused_and_a_mixed_selection_keeps_it() {
     let (mut e, t, [c, l, _]) = audio(true);
     let v = e.execute("clip.gain", &json!({"clips": [c.0, l.0], "db": -3.0})).unwrap();
@@ -271,7 +267,6 @@ fn property_edits_of_an_edit_locked_clip_are_refused_and_a_mixed_selection_keeps
 }
 
 #[test]
-#[ignore = "#819: until the edit lock is enforced"]
 fn the_edit_lock_holds_for_commands_that_do_not_filter_a_selection() {
     // A crossfade drawn across C and L would change L's start fade.
     let (mut e, t, _) = audio(true);
@@ -280,7 +275,7 @@ fn the_edit_lock_holds_for_commands_that_do_not_filter_a_selection() {
 
 #[test]
 fn unlocking_undo_tempo_changes_and_track_deletion_still_work() {
-    let (mut e, t, [_, l, _]) = audio(true);
+    let (mut e, _, [_, l, _]) = audio(true);
     e.execute("clip.edit_lock", &json!({"clips": [l.0]})).unwrap();
     e.execute("clip.gain", &json!({"clips": [l.0], "db": -6.0})).unwrap();
     e.run("edit.undo").unwrap();

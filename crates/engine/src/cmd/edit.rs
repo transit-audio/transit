@@ -1020,6 +1020,17 @@ fn trim_clip(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad("edit.trim_clip", "pass `start` and/or `end`"));
     }
     let sh = shuffle(e.session());
+    // The lock table (#819): an edit-locked clip is never trimmed; a time-locked one is, but not
+    // by a Shuffle start trim, which slides its material under the kept start.
+    if let Some((t, c)) = e.session().find_clip(id) {
+        let name = e.session().track(t).map(|t| t.name.clone()).unwrap_or_default();
+        if c.edit_locked {
+            return Err(crate::locks::edit_locked_refusal(&[(name, id)], "change"));
+        }
+        if c.time_locked && sh && start.is_some() {
+            return Err(EngineError::Refused(format!("{name} has a time-locked clip: a Shuffle trim would move its material")));
+        }
+    }
     let c = ops::trim_clip(e.session_mut(), id, start, end, sh).ok_or_else(|| bad("edit.trim_clip", "no such clip, or it is edit-locked"))?;
     Ok(json!({"start": c.start, "end": c.end()}))
 }

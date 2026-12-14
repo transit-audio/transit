@@ -24,6 +24,7 @@ pub mod inspect;
 pub mod io;
 pub mod kept;
 pub mod kept_pass;
+pub mod locks;
 pub mod midi_journal;
 pub mod midi_take;
 mod midi_undo;
@@ -939,7 +940,19 @@ impl Engine {
         self.execute_scoped(id, params, Some(mode))
     }
 
+    /// [`Engine::execute_unspared`], with the edit-locked clips of a selection left out of a
+    /// command that changes clips one by one, and the result's `notice` saying so (#819).
     fn execute_scoped(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
+        let Some((params, notice)) = locks::spare_edit_locked(self, id, params)? else { return self.execute_unspared(id, params, mode) };
+        let mut v = self.execute_unspared(id, &params, mode)?;
+        if let Some(o) = v.as_object_mut() {
+            o.insert("notice".into(), notice.into());
+            o.insert("kept_locked".into(), true.into());
+        }
+        Ok(v)
+    }
+
+    fn execute_unspared(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         self.check_enabled(spec, params)?;
         if spec.view {
@@ -1023,6 +1036,10 @@ impl Engine {
         // reported on open. Ordinary edits may introduce neither loops nor insert conflicts.
         if Arc::ptr_eq(before, &self.doc) || !Arc::ptr_eq(saved, &self.saved) {
             return Ok(());
+        }
+        // The edit lock (#819): no command changes or removes an edit-locked clip.
+        if let Some(refused) = locks::edit_lock_violation(id, before, &self.doc) {
+            return Err(refused);
         }
         // ADR 0066 rule 1.10: the map is held while a take is engaged or a real-time render runs.
         if let Some(refused) = self.tempo_change_refused(before, &self.doc) {
