@@ -16,7 +16,7 @@ fn migrate(s: &mut Session, track: TrackId, base: usize, stack: &TakeStack) -> R
     // the preceding lap around it, using the same lossless cut/join operations as recording.
     for take in &stack.takes {
         for (_, clip) in &take.clips {
-            super::activate_clip(s, track, *clip)?;
+            super::activate_clip(s, track, *clip).map_err(|r| r.to_string())?;
         }
     }
     Ok(())

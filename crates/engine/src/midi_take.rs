@@ -760,7 +760,8 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
         }
         // The track plays what it played before the passes, with the newest pass on top (#25).
         if merge_into.is_none() {
-            crate::takes::settle_new_takes(e.session_mut(), track, base, &new);
+            crate::takes::settle_new_takes(e.session_mut(), track, base, &new)
+                .map_err(|_| format!("{name} has a locked clip where this pass recorded"))?;
         }
     }
     Ok((ids, laps))

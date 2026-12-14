@@ -95,7 +95,6 @@ fn comp(active: Vec<Clip>, take: Vec<Clip>) -> (Engine, TrackId) {
 /// unchanged, onto the take's playlist; the take then played over it. Either lock refuses the
 /// comp edit whole, with the comp wording (ruling 4).
 #[test]
-#[ignore = "#819 B2: fails until the fix"]
 fn a_comp_edit_over_a_locked_clip_wholly_inside_the_take_is_refused() {
     for edit_lock in [false, true] {
         let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 200, 400);
@@ -123,7 +122,6 @@ fn three_playlists() -> (Engine, TrackId) {
 /// B4 and ruling 3b: Flatten and Delete Take removed an edit-locked clip from a playlist that
 /// stays, because another playlist of the track was dropped in the same edit.
 #[test]
-#[ignore = "#819 B4: fails until the fix"]
 fn flatten_or_delete_take_that_would_remove_an_edit_locked_clip_is_refused() {
     let deleted = "Gtr has an edit-locked clip: unlock it to delete it";
     let (mut e, t) = three_playlists();

@@ -329,7 +329,7 @@ fn place(s: &mut Session, t: TrackId, plan: &Plan, numbers: &crate::takes::pass:
     sequence.sort();
     crate::edit::try_place_clip(s, t, Clip::midi(id, name, plan.range.start, plan.range.len(), sequence))?;
     if plan.overlap || numbers.take(0).is_some() {
-        crate::takes::settle_new_takes(s, t, previous, &[(id, numbers.take(0))]);
+        crate::takes::settle_new_takes(s, t, previous, &[(id, numbers.take(0))]).map_err(|r| EngineError::Refused(r.to_string()))?;
     }
     Ok(id)
 }

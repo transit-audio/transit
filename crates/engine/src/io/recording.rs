@@ -984,7 +984,7 @@ fn place_audio(
         // The track plays what it played before the passes, with the newest pass on top (#25).
         let new: Vec<(transit_model::ClipId, Option<u32>)> =
             out[first..].iter().zip(&laps[first..]).map(|(id, lap)| (*id, numbers.take(*lap))).collect();
-        crate::takes::settle_new_takes(s, tid, base, &new);
+        crate::takes::settle_new_takes(s, tid, base, &new).map_err(|_| format!("{track_name} has a locked clip where this pass recorded"))?;
         if merged > 0 {
             said.push(Said::Warn(crate::take_laps::over_limit_note(merged)));
         }
