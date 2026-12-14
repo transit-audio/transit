@@ -101,12 +101,15 @@ impl StudioApp {
                 continue;
             }
             let active = self.writing_lanes(t);
+            // The latest write that ended at or before the press: a span ending later in the
+            // timeline was written in an earlier lap or before a backward locate.
             let ended = self
                 .auto
                 .spans
                 .iter()
                 .filter(|((id, _), _)| *id == t)
                 .flat_map(|((_, l), segs)| segs.iter().map(move |(_, end)| (l.clone(), *end)))
+                .filter(|(_, end)| *end <= press)
                 .max_by_key(|(_, end)| *end);
             if !rule::conflicts_with_capture(!active.is_empty(), ended.as_ref().map(|(_, end)| *end), press, take.press_lead) {
                 continue;

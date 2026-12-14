@@ -41,7 +41,8 @@ fn the_two_messages_name_the_lane_and_the_track() {
 }
 
 /// The capture interval: an active write always conflicts; a write that ended conflicts only
-/// inside the press lead before the press (its edge included); no write never conflicts.
+/// inside the press lead before the press, `[press - press_lead, press]` (both edges included); no
+/// write never conflicts.
 #[test]
 fn a_write_conflicts_inside_the_retained_capture_interval_only() {
     let press = 48_000;
@@ -57,6 +58,11 @@ fn a_write_conflicts_inside_the_retained_capture_interval_only() {
         (false, Some(30_000), 9_600, false),
         (false, Some(10), 96_000, true),
         (false, Some(47_000), -5, false),
+        // Upper edge: a write that ended later in the timeline than the press (written in an
+        // earlier lap of a loop, or before a backward locate) is outside the interval.
+        (false, Some(48_000), 9_600, true),
+        (false, Some(48_001), 9_600, false),
+        (false, Some(60_000), 96_000, false),
     ];
     for (active, last, lead, want) in rows {
         assert_eq!(conflicts_with_capture(active, last, press, lead), want, "active {active}, last {last:?}, lead {lead}");

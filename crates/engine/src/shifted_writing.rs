@@ -70,10 +70,11 @@ pub fn refuses_writing(take: ShiftedTake) -> bool {
 /// Whether a track's writing conflicts with a Record pressed at `press` (session samples): it
 /// writes now (`active`: an open run, a Write-mode track, a held control or a continuing latch), or
 /// its last write ended at `last_written` inside the interval the take can retain before the press
-/// (`[press - press_lead, press]`).
+/// (`[press - press_lead, press]`, both edges included: a write that ended later in the timeline
+/// than the press, in an earlier lap of a loop or before a backward locate, is outside it).
 #[must_use]
 pub fn conflicts_with_capture(active: bool, last_written: Option<Samples>, press: Samples, press_lead: Samples) -> bool {
-    active || last_written.is_some_and(|end| end >= press.saturating_sub(press_lead.max(0)))
+    active || last_written.is_some_and(|end| end >= press.saturating_sub(press_lead.max(0)) && end <= press)
 }
 
 /// The refusal of a Record (a punch-in while playing included) on a track `track` already writing
