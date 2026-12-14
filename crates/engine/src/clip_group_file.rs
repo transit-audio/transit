@@ -315,7 +315,7 @@ mod tests {
         let audio = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![hot.clone()] };
         let src = crate::io::add_source(s, "Hot", audio, None, transit_audio_io::FileFormat::Wav);
         let id = s.new_clip_id();
-        crate::edit::place_clip(s, t, Clip::audio(id, "Hot", src, 0, 0, 6));
+        assert!(crate::edit::place_clip(s, t, Clip::audio(id, "Hot", src, 0, 0, 6)));
         assert_eq!(e.execute("file.export_clip_groups", &json!({"path": path, "clips": [id.0]})).unwrap()["clips"], 1);
         let r = e.execute("file.import_clip_groups", &json!({"path": path, "at": 48_000})).unwrap();
         let placed = transit_model::ClipId(r["clips"][0].as_u64().unwrap());
@@ -342,7 +342,7 @@ mod tests {
         let n = |pitch, start| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length: 480 };
         // A start trim left a note before the clip's edge (ADR 0052 decision 17).
         let seq = Sequence { notes: vec![n(72, -960), n(60, 0)].into(), ctrls: Vec::new() };
-        crate::edit::place_clip(s, t, Clip::midi(id, "Trimmed", 48_000, 96_000, seq));
+        assert!(crate::edit::place_clip(s, t, Clip::midi(id, "Trimmed", 48_000, 96_000, seq)));
         assert_eq!(e.execute("file.export_clip_groups", &json!({"path": path, "clips": [id.0]})).unwrap()["clips"], 1);
         let text = std::fs::read_to_string(&path).unwrap();
         let file: super::GroupFile = serde_json::from_str(&text).unwrap();
@@ -427,7 +427,7 @@ mod tests {
         let id = s.new_clip_id();
         let mut c = Clip::audio(id, "Ramp", src, 100, 0, 400);
         c.stretch = 2.0;
-        crate::edit::place_clip(s, t, c);
+        assert!(crate::edit::place_clip(s, t, c));
         s.edit.selected_tracks = vec![t];
         let plain = dir.join("plain.tclips").to_string_lossy().into_owned();
         e.execute("file.export_clip_groups", &json!({"path": plain, "clips": [id.0]})).unwrap();

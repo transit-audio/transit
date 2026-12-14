@@ -21,7 +21,7 @@ fn with_overs() -> Engine {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
     let src = add_source(s, "Hot", AudioBuffer { sample_rate: 48_000, channels: overs() }, None, FileFormat::Wav);
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(id, "Hot", src, 0, 0, 6));
+    assert!(crate::edit::place_clip(s, t, Clip::audio(id, "Hot", src, 0, 0, 6)));
     e
 }
 

@@ -9,7 +9,7 @@ fn a_failed_playlist_duplicate_keeps_the_file_and_old_clips_issue_10() {
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let source = add_source(e.session_mut(), "Original", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 480]] }, None, FileFormat::Wav);
     let clip = e.session_mut().new_clip_id();
-    crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480));
+    assert!(crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480)));
     let tr = e.session_mut().track_mut(t).unwrap();
     tr.freeze = Some(transit_model::Frozen { source, start: 0, length: 480, hash: tr.freeze_hash(), revision: 1, latency: 0 });
     let before = e.session_arc();
@@ -470,8 +470,8 @@ fn cycle_recording_keeps_the_rest_of_the_track_playing_and_the_clip_under_the_lo
     let s = e.session_mut();
     let source = add_source(s, "Old", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 4_000]] }, None, FileFormat::Wav);
     let (under, later) = (s.new_clip_id(), s.new_clip_id());
-    crate::edit::place_clip(s, gtr, Clip::audio(under, "Under", source, 0, 900, 600));
-    crate::edit::place_clip(s, gtr, Clip::audio(later, "Later", source, 0, 3_000, 500));
+    assert!(crate::edit::place_clip(s, gtr, Clip::audio(under, "Under", source, 0, 900, 600)));
+    assert!(crate::edit::place_clip(s, gtr, Clip::audio(later, "Later", source, 0, 3_000, 500)));
     let undo = e.undo_history().len();
     let plan = Recording {
         start: 1_000,

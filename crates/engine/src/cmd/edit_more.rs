@@ -951,7 +951,7 @@ mod tests {
         let mut ids = Vec::new();
         for (st, len) in starts {
             let id = s.new_clip_id();
-            ops::place_clip(&mut s, t, Clip::audio(id, "c", SourceId(1), 0, *st, *len));
+            assert!(ops::place_clip(&mut s, t, Clip::audio(id, "c", SourceId(1), 0, *st, *len)));
             ids.push(id);
         }
         s.edit.selected_tracks = vec![t];
@@ -1132,7 +1132,7 @@ mod tests {
         let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
         let src = crate::io::add_source(&mut s, "tone", buf, None, transit_audio_io::FileFormat::Wav);
         let id = s.new_clip_id();
-        ops::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 24_000));
+        assert!(ops::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 24_000)));
         s.edit.selected_tracks = vec![t];
         s.edit.selected_clips = vec![id];
         s.edit.timeline_selection = Range::new(1000, 31_000);

@@ -260,7 +260,7 @@ fn old_clip(e: &mut Engine, t: TrackId, start: i64, len: i64, pitch: u8) -> Clip
     seq.notes.push(Note { pitch, velocity: 90, release_velocity: 64, channel: 0, start: 0, length: Q });
     let s = e.session_mut();
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(id, "old", start, len, seq));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(id, "old", start, len, seq)));
     id
 }
 

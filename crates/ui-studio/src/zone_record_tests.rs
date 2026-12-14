@@ -23,7 +23,7 @@ fn app(zone: Option<Samples>) -> StudioApp {
         let id = s.new_clip_id();
         let mut seq = Sequence::default();
         seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: Q });
-        transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "zone", start, BAR, seq));
+        assert!(transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "zone", start, BAR, seq)));
     }
     let mut app = StudioApp::new(transit_engine::Engine::new(s), None, Services::default());
     app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();

@@ -108,7 +108,7 @@ fn step_entry_starts_at_the_published_playhead() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 4 * BAR, transit_midi::Sequence::default()));
+    assert!(transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 4 * BAR, transit_midi::Sequence::default())));
     let mut app = app_with(transit_engine::Engine::new(s));
     play(&mut app);
     let published = app.engine.transport.position;

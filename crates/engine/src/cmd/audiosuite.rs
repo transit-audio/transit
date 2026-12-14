@@ -206,7 +206,7 @@ mod tests {
         let mut c = Clip::audio(id, "tone", src, 0, 0, 64);
         c.gain_db = -6.0;
         c.gain_env = vec![(0, 0.0), (32, -12.0)];
-        crate::edit::place_clip(&mut s, t, c);
+        assert!(crate::edit::place_clip(&mut s, t, c));
         s.edit.selected_clips = vec![id];
         (crate::Engine::new(s), id)
     }

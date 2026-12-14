@@ -1288,7 +1288,7 @@ mod tests {
             let id = s.new_clip_id();
             let mut clip = Clip::midi(id, "Keys", at(start), at(end) - at(start), seq);
             clip.muted = muted;
-            ops::place_clip(s, t, clip);
+            assert!(ops::place_clip(s, t, clip));
         }
         e.execute("edit.select", &json!({"tracks": [t.0], "start": at(2), "end": at(10)})).unwrap();
         e.execute("edit.consolidate", &json!({})).unwrap();
@@ -1309,7 +1309,7 @@ mod tests {
         let mut ids = Vec::new();
         for &(start, len, off) in clips {
             let id = s.new_clip_id();
-            ops::place_clip(&mut s, t, Clip::audio(id, "c", src, off, start, len));
+            assert!(ops::place_clip(&mut s, t, Clip::audio(id, "c", src, off, start, len)));
             ids.push(id);
         }
         (Engine::new(s), t, ids)

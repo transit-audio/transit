@@ -48,7 +48,7 @@ fn session() -> (Session, TrackId) {
 /// An audio clip of the file on `t`: `offset` frames in, at `start`, `length` long.
 fn audio(s: &mut Session, t: TrackId, offset: Samples, start: Samples, length: Samples) -> ClipId {
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(id, "take", SourceId(7), offset, start, length));
+    assert!(crate::edit::place_clip(s, t, Clip::audio(id, "take", SourceId(7), offset, start, length)));
     id
 }
 
@@ -56,7 +56,7 @@ fn audio(s: &mut Session, t: TrackId, offset: Samples, start: Samples, length: S
 fn midi(s: &mut Session, start: Samples, length: Samples) -> ClipId {
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(id, "m", start, length, Sequence::default()));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(id, "m", start, length, Sequence::default())));
     id
 }
 

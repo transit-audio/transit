@@ -16,7 +16,7 @@ fn session_with_audio() -> Session {
     let tone: Vec<f32> = (0..24_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
     let src = crate::io::add_source(&mut s, "tone", AudioBuffer { sample_rate: 48_000, channels: vec![tone] }, None, FileFormat::Wav);
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 24_000));
+    assert!(crate::edit::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 24_000)));
     s.edit.selected_tracks = vec![t];
     s
 }
@@ -126,7 +126,7 @@ fn copied_midi_is_values_and_pastes_into_a_new_session() {
     let mut seq = Sequence::default();
     seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: TICKS_PER_QUARTER as _ });
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 24_000, seq));
+    assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 24_000, seq)));
     s.edit.selected_tracks = vec![t];
     let mut e = Engine::new(s);
     copy_all(&mut e);
@@ -148,7 +148,7 @@ fn grouped_midi() -> Session {
     let id = s.new_clip_id();
     let mut clip = Clip::midi(id, "m", 0, 24_000, seq);
     (clip.group, clip.loop_id, clip.take) = (Some(7), Some(9), Some(2));
-    crate::edit::place_clip(&mut s, t, clip);
+    assert!(crate::edit::place_clip(&mut s, t, clip));
     s.edit.selected_tracks = vec![t];
     s
 }

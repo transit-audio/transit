@@ -19,7 +19,7 @@ fn app(zone: Option<Samples>) -> (StudioApp, ClipId) {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "m", zone.unwrap_or(0), BAR, Sequence::default()));
+    assert!(transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "m", zone.unwrap_or(0), BAR, Sequence::default())));
     (StudioApp::new(transit_engine::Engine::new(s), None, Services::default()), id)
 }
 

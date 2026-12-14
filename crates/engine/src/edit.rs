@@ -284,6 +284,7 @@ pub fn try_place_clip(s: &mut Session, track: TrackId, clip: Clip) -> Result<(),
 
 /// [`try_place_clip`] for a caller with no refusal to report (a fresh track, a fixture): whether
 /// the clip was placed. A command reports the refusal through [`try_place_clip`] instead.
+#[must_use = "a placement over a locked clip is refused: check it, or use try_place_clip and report it"]
 pub fn place_clip(s: &mut Session, track: TrackId, clip: Clip) -> bool {
     try_place_clip(s, track, clip).is_ok()
 }
@@ -1109,6 +1110,9 @@ pub fn delete_fades(s: &mut Session, track: TrackId, range: Range) -> usize {
 }
 
 #[cfg(test)]
+// The #819 regression test places a copy and then checks the locked clip itself; it stays as it
+// was written, so `place_clip`'s result may go unused here.
+#[allow(unused_must_use)]
 mod tests {
     use super::*;
     use transit_model::{ChannelFormat, Source, SourceId, TrackKind};

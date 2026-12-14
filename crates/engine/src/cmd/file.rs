@@ -783,7 +783,7 @@ mod tests {
         let buf = AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
         let src = crate::io::add_source(e.session_mut(), "tone", buf, None, transit_audio_io::FileFormat::Wav);
         let id = e.session_mut().new_clip_id();
-        crate::edit::place_clip(e.session_mut(), track, transit_model::Clip::audio(id, "tone", src, 0, 0, 4_800));
+        assert!(crate::edit::place_clip(e.session_mut(), track, transit_model::Clip::audio(id, "tone", src, 0, 0, 4_800)));
         e.session_mut().edit.selected_tracks = vec![track];
         (e, track.0)
     }
@@ -794,7 +794,11 @@ mod tests {
         let first = e.session().tracks[0].clips()[0].id;
         let src = e.session().tracks[0].clips()[0].source().unwrap();
         let second = e.session_mut().new_clip_id();
-        crate::edit::place_clip(e.session_mut(), transit_model::TrackId(track), transit_model::Clip::audio(second, "tone", src, 0, 10_000, 4_800));
+        assert!(crate::edit::place_clip(
+            e.session_mut(),
+            transit_model::TrackId(track),
+            transit_model::Clip::audio(second, "tone", src, 0, 10_000, 4_800)
+        ));
         for id in [first, second] {
             e.session_mut().find_clip_mut(id).unwrap().name = "Take".into();
         }
@@ -838,8 +842,8 @@ mod tests {
         drum_seq.ctrls.push(CtrlEvent { tick: 20, channel: 9, kind: CtrlKind::Cc(11), value: 40 });
         let a = s.new_clip_id();
         let b = s.new_clip_id();
-        crate::edit::place_clip(&mut s, keys, Clip::midi(a, "Keys", 0, 48_000, keys_seq));
-        crate::edit::place_clip(&mut s, drums, Clip::midi(b, "Drums", 0, 48_000, drum_seq));
+        assert!(crate::edit::place_clip(&mut s, keys, Clip::midi(a, "Keys", 0, 48_000, keys_seq)));
+        assert!(crate::edit::place_clip(&mut s, drums, Clip::midi(b, "Drums", 0, 48_000, drum_seq)));
         Engine::new(s)
     }
 

@@ -612,7 +612,7 @@ mod tests {
         let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
         let src = crate::io::add_source(&mut s, "Tone", buf, None, transit_audio_io::FileFormat::Wav);
         let cid = s.new_clip_id();
-        crate::edit::place_clip(&mut s, t, Clip::audio(cid, "Clip", src, 0, 0, clip_len));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::audio(cid, "Clip", src, 0, 0, clip_len)));
         let mut e = crate::Engine::new(s);
         e.execute("track.elastic", &json!({"track": t.0, "algorithm": "polyphonic"})).unwrap();
         (e, t, cid)

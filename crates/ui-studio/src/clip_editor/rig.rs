@@ -42,7 +42,7 @@ impl R {
         let track = s.add_track(TrackKind::Audio, if channels == 1 { ChannelFormat::Mono } else { ChannelFormat::Stereo }, Some("Drums"));
         let source = add_source(&mut s, "breaks_120.wav", ramp(channels, 4 * BAR as usize));
         let clip = s.new_clip_id();
-        transit_engine::edit::place_clip(&mut s, track, Clip::audio(clip, "breaks_120", source, offset, start, length));
+        assert!(transit_engine::edit::place_clip(&mut s, track, Clip::audio(clip, "breaks_120", source, offset, start, length)));
         R::with(s, track, clip, source)
     }
 

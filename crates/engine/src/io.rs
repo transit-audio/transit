@@ -584,7 +584,7 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
     crate::edit::clear_range(s, t, r, false);
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()));
+    crate::edit::try_place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()))?;
     Ok(true)
 }
 
@@ -1029,7 +1029,7 @@ mod strip_tests {
         let src = add_source(s, "tone", tone, None, FileFormat::Wav);
         for at in starts {
             let id = s.new_clip_id();
-            crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length));
+            assert!(crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length)));
         }
         (e, t)
     }

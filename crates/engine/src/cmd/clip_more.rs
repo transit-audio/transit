@@ -295,7 +295,7 @@ mod tests {
         let mut ids = Vec::new();
         for (st, len, off) in clips {
             let id = s.new_clip_id();
-            crate::edit::place_clip(&mut s, t, Clip::audio(id, "c", SourceId(9), *off, *st, *len));
+            assert!(crate::edit::place_clip(&mut s, t, Clip::audio(id, "c", SourceId(9), *off, *st, *len)));
             ids.push(id);
         }
         s.edit.selected_tracks = vec![t];
@@ -318,7 +318,7 @@ mod tests {
         let id = s.new_clip_id();
         let mut seq = transit_midi::Sequence::default();
         seq.notes.push(transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 240 });
-        crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 100, seq));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 100, seq)));
         s.edit.selected_tracks = vec![t];
         (Engine::new(s), t, id)
     }
@@ -525,7 +525,7 @@ mod tests {
         let id = s.new_clip_id();
         let mut c = Clip::audio(id, "tone", src, 0, 0, 18_000);
         c.stretch = 1.5;
-        crate::edit::place_clip(&mut s, t, c);
+        assert!(crate::edit::place_clip(&mut s, t, c));
         s.edit.selected_clips = vec![id];
         s.edit.selected_tracks = vec![t];
         let mut e = Engine::new(s);
@@ -556,7 +556,7 @@ mod tests {
                 let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
                 let src = crate::io::add_source(&mut s, "tone", buf, None, transit_audio_io::FileFormat::Wav);
                 let id = s.new_clip_id();
-                crate::edit::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 9_600));
+                assert!(crate::edit::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 9_600)));
                 s.edit.selected_clips = vec![id];
                 let mut e = Engine::new(s);
                 e.execute("clip.gain", &json!({"clip": id.0, "db": -6.0})).unwrap();
@@ -587,7 +587,7 @@ mod tests {
         let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
         let src = crate::io::add_source(&mut s, "tone", buf, None, transit_audio_io::FileFormat::Wav);
         let id = s.new_clip_id();
-        crate::edit::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 9_600));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 9_600)));
         s.edit.selected_clips = vec![id];
         let mut e = Engine::new(s);
         e.execute("clip.elastic_properties", &json!({"clip": id.0, "ratio": 0.5})).unwrap();
