@@ -159,8 +159,11 @@ fn kept_kind_notice(kept: &[(String, ClipId)], kind: &str, verb: &str) -> String
 /// the group commands (ruling 1d): a group is a relationship, so leaving the edit-locked clip out
 /// would silently form a smaller group than the one asked for; the backstop refuses them whole.
 const SPARED: &[&str] = &[
-    "clip.clear_loop",
+    // The descriptive metadata commands, while [`METADATA_ALLOWED`] is false.
     "clip.color",
+    "clip.rating",
+    "clip.rename",
+    "clip.clear_loop",
     "clip.conform_to_tempo",
     "clip.effects_bypass",
     "clip.effects_render",
@@ -173,10 +176,8 @@ const SPARED: &[&str] = &[
     "clip.gain_render",
     "clip.identify_sync_point",
     "clip.loop",
-    "clip.rating",
     "clip.remove_pitch_shift",
     "clip.remove_warp",
-    "clip.rename",
     "clip.set_loop",
     "clip.split_to_mono",
     "clip.unloop",
@@ -191,6 +192,21 @@ const SPARED: &[&str] = &[
     "event.remove_duplicate_notes",
 ];
 
+/// Rename, color and rating: descriptive metadata that changes neither material, place nor sound
+/// (rulings 1a to 1c, the maintainer's choice, not yet made). Refused under an edit lock while this
+/// is false. Allowing them is this one change: they then leave the selection filter
+/// ([`spare_locked`]) and the backstop ignores the name, color and rating fields for them
+/// ([`same`]).
+const METADATA_ALLOWED: bool = false;
+
+/// The descriptive metadata commands ([`METADATA_ALLOWED`]).
+const METADATA: &[&str] = &["clip.color", "clip.rating", "clip.rename"];
+
+/// Whether command `id` may change an edit-locked clip's descriptive metadata.
+fn metadata_allowed(id: &str, allowed: bool) -> bool {
+    allowed && METADATA.contains(&id)
+}
+
 /// Commands that move the clips they are given in time, each on its own (ruling 7f): a locked clip
 /// (either lock) among them stays where it is and the result says so; with none left to move the
 /// command is refused. A move whose clips share a clip group with a locked one is a coordinated
@@ -203,7 +219,7 @@ const MOVERS: &[&str] = &["clip.quantize_to_grid", "edit.move_clips", "edit.nudg
 /// one.
 pub(crate) fn spare_locked(e: &Engine, id: &str, p: &Value) -> Result<Option<(Value, String)>> {
     let mover = MOVERS.contains(&id);
-    if !mover && !SPARED.contains(&id) {
+    if metadata_allowed(id, METADATA_ALLOWED) || (!mover && !SPARED.contains(&id)) {
         return Ok(None);
     }
     let s = e.session();
@@ -252,9 +268,10 @@ pub(crate) fn edit_lock_violation(id: &str, before: &Session, after: &Session, b
     };
     let conv = (before.tempo != after.tempo).then(|| crate::retime::Conversion::new(&before.tempo, &after.tempo, after.sample_rate));
     let toggle = LOCK_TOGGLES.contains(&id);
+    let metadata = metadata_allowed(id, METADATA_ALLOWED);
     for tb in before.tracks.iter().filter(|t| t.playlists.iter().any(|p| p.clips.iter().any(|c| c.edit_locked))) {
         let ok = after.track(tb.id).is_some_and(|ta| {
-            let ctx = Ctx { before, after, tb, ta, map: align(tb, ta), conv: conv.as_ref().filter(|_| ta.ticks_timebase), toggle };
+            let ctx = Ctx { before, after, tb, ta, map: align(tb, ta), conv: conv.as_ref().filter(|_| ta.ticks_timebase), toggle, metadata };
             tb.playlists.iter().enumerate().all(|(i, p)| p.clips.iter().filter(|c| c.edit_locked).all(|l| ctx.holds(i, l)))
         });
         if !ok {
@@ -275,6 +292,8 @@ struct Ctx<'a> {
     /// The tempo-map conversion the edit applied, on a track whose clips follow the bars.
     conv: Option<&'a crate::retime::Conversion>,
     toggle: bool,
+    /// The edit may change the descriptive metadata ([`METADATA_ALLOWED`]).
+    metadata: bool,
 }
 
 impl Ctx<'_> {
@@ -284,7 +303,7 @@ impl Ctx<'_> {
         let Some(pa) = self.ta.playlists.get(j) else { return false };
         let Some(now) = pa.clip(l.id) else { return false };
         // (ii) The clip as it was, or as the tempo map's conversion places it.
-        if !self.candidates(l).iter().any(|c| same(c, now, self.toggle)) {
+        if !self.candidates(l).iter().any(|c| same(c, now, Scope { toggle: self.toggle, metadata: self.metadata })) {
             return false;
         }
         if owned(self.before, l.id) != owned(self.after, l.id) {
@@ -388,7 +407,15 @@ pub fn copy_owned(s: &mut Session, from: ClipId, to: ClipId) {
 /// derived label the take commands write and clear: it changes neither material, place nor
 /// sound), and the lock flags when the edit is a lock toggle. The fields are listed without `..`,
 /// so a field added to [`Clip`] has to be decided here.
-fn same(a: &Clip, b: &Clip, toggle: bool) -> bool {
+/// What [`same`] lets differ: the lock flags (a lock toggle), and the name, color and rating
+/// ([`METADATA_ALLOWED`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Scope {
+    pub toggle: bool,
+    pub metadata: bool,
+}
+
+pub(crate) fn same(a: &Clip, b: &Clip, scope: Scope) -> bool {
     let Clip {
         id,
         name,
@@ -414,7 +441,7 @@ fn same(a: &Clip, b: &Clip, toggle: bool) -> bool {
         whole_fades,
     } = a;
     *id == b.id
-        && *name == b.name
+        && (scope.metadata || *name == b.name)
         && *start == b.start
         && *length == b.length
         && *content == b.content
@@ -424,10 +451,10 @@ fn same(a: &Clip, b: &Clip, toggle: bool) -> bool {
         && *fade_in == b.fade_in
         && *fade_out == b.fade_out
         && *muted == b.muted
-        && (toggle || (*edit_locked == b.edit_locked && *time_locked == b.time_locked))
-        && *rating == b.rating
+        && (scope.toggle || (*edit_locked == b.edit_locked && *time_locked == b.time_locked))
+        && (scope.metadata || *rating == b.rating)
         && *sync_point == b.sync_point
-        && *color == b.color
+        && (scope.metadata || *color == b.color)
         && *stretch == b.stretch
         && *group == b.group
         && *loop_id == b.loop_id

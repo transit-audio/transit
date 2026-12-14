@@ -92,3 +92,23 @@ fn a_heal_that_would_drop_or_spread_a_time_lock_is_refused() {
     let mut e = Engine::new(s);
     refuses(&mut e, "edit.heal", json!({"tracks": [t.0], "start": 0, "end": 2000}), "Gtr has a time-locked clip: unlock it to heal it");
 }
+
+/// 1a to 1c are not ruled yet: rename, color and rating stay refused under an edit lock, and
+/// allowing them is one constant: with it set, the backstop lets exactly those three fields differ.
+#[test]
+fn descriptive_metadata_stays_refused_and_allowing_it_is_one_switch() {
+    let (mut e, _, [_, l, _, _]) = gtr();
+    for (id, p) in [
+        ("clip.rename", json!({"clips": [l.0], "name": "Keeper"})),
+        ("clip.color", json!({"clips": [l.0], "color": [1, 2, 3]})),
+        ("clip.rating", json!({"clips": [l.0], "rating": 5})),
+    ] {
+        refuses(&mut e, id, p, EDIT_LOCKED);
+    }
+    let a = e.session().find_clip(l).unwrap().1.clone();
+    let b = Clip { name: "Keeper".into(), color: Some([1, 2, 3]), rating: 5, ..a.clone() };
+    let allowed = crate::locks::Scope { metadata: true, ..Default::default() };
+    assert!(!crate::locks::same(&a, &b, crate::locks::Scope::default()));
+    assert!(crate::locks::same(&a, &b, allowed));
+    assert!(!crate::locks::same(&a, &Clip { gain_db: -1.0, ..b }, allowed), "only those three fields");
+}
