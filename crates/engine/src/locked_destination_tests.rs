@@ -221,33 +221,3 @@ fn a_refused_multi_clip_move_leaves_the_undo_history_as_it_was() {
     e.run("edit.redo").unwrap();
     assert_eq!(spans(e.session(), t), moved);
 }
-
-/// Explicit removal is not a placement and is NOT changed by #819: Cut, Clear, Cut Time and Slip's
-/// Insert Silence over a range that covers a locked clip remove what is in the range, lock or
-/// not, and Clear of a selected locked clip removes it. This pins today's behavior until the
-/// decision listed on the issue; it is not a ruling.
-#[test]
-fn explicit_cut_clear_and_delete_still_remove_locked_material_today() {
-    use serde_json::json;
-    let ranges = |e: &crate::Engine, t: TrackId| e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.length)).collect::<Vec<_>>();
-    let cut_out = vec![(0, 1000), (1000, 1000), (3000, 2000), (6000, 1000)];
-    for edit_lock in [false, true] {
-        let cases: Vec<(&str, serde_json::Value, Vec<(i64, i64)>)> = vec![
-            ("edit.cut", json!({"start": 2000, "end": 3000}), cut_out.clone()),
-            ("edit.clear", json!({"start": 2000, "end": 3000}), cut_out.clone()),
-            ("edit.insert_silence", json!({"start": 2000, "end": 3000}), cut_out.clone()),
-            // Later material closes up, the locked clip's tail with it.
-            ("event.cut_time", json!({"start": 2000, "end": 3000}), vec![(0, 1000), (1000, 1000), (2000, 2000), (5000, 1000)]),
-        ];
-        for (id, mut p, want) in cases {
-            let (mut e, t, _) = engine(edit_lock);
-            e.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
-            p["tracks"] = json!([t.0]);
-            e.execute(id, &p).unwrap_or_else(|err| panic!("{id}: {err}"));
-            assert_eq!(ranges(&e, t), want, "{id} (edit lock {edit_lock})");
-        }
-        let (mut e, t, [_, l, _]) = engine(edit_lock);
-        e.execute("edit.clear", &json!({"tracks": [t.0], "clips": [l.0], "start": 0, "end": 0})).unwrap();
-        assert_eq!(ranges(&e, t), vec![(0, 1000), (6000, 1000)], "a selected locked clip is cleared (edit lock {edit_lock})");
-    }
-}

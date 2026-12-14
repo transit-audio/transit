@@ -1173,6 +1173,8 @@ mod hidden_edge_activation_tests;
 #[cfg(test)]
 mod hidden_edge_tests;
 #[cfg(test)]
+mod lock_table_tests;
+#[cfg(test)]
 mod locked_destination_tests;
 #[cfg(test)]
 mod loop_edit_tests;
