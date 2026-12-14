@@ -318,3 +318,32 @@ fn redaction_also_replaces_the_computers_other_names() {
     let r = Redaction { host: Some("Studiobox".into()), aliases: vec!["Alice's Studio".into(), "pc".into()], ..Redaction::default() };
     assert_eq!(r.apply("studiobox, alice's studio, pc"), "<computer>, <computer>, pc");
 }
+
+/// The header's "Hidden names" line: the kinds of names hidden, never the names, and a warning when the computer's name
+/// was not found, so a reader can check a log before sharing it.
+fn hidden_names_line(redaction: Redaction) -> (String, String) {
+    let dir = TestDir::created("midi-log-hidden");
+    let log = Logger::start(&dir, facts(), Options { redaction, ..Options::default() }).unwrap();
+    let path = log.path().to_path_buf();
+    log.finish("turned off");
+    let text = read(&path);
+    let line = text.lines().find(|l| l.starts_with("Hidden names:")).unwrap_or_else(|| panic!("no Hidden names line: {text}")).to_owned();
+    (line, text)
+}
+
+#[test]
+fn the_header_lists_the_kinds_of_names_it_hid_and_never_the_names() {
+    let all = Redaction::from_names(Some("/home/zqxuser".into()), Some("zqxuser".into()), vec!["Zqxfirst's Studio".into(), "zqx-studio".into()]);
+    let (line, text) = hidden_names_line(all);
+    assert_eq!(line, "Hidden names: user name, home folder, computer name, owner's name.");
+    assert!(!text.to_lowercase().contains("zqx"), "no name in the header: {text}");
+    // The computer's name was not found (macOS without the preferences file): the line says so.
+    let (line, _) = hidden_names_line(Redaction::from_names(Some("/home/zqxuser".into()), Some("zqxuser".into()), Vec::new()));
+    assert_eq!(
+        line,
+        "Hidden names: user name, home folder. The computer's name was not found: look through the port names for it before you share this log."
+    );
+    // Nothing set to hide (a test run): the line says that too.
+    let (line, _) = hidden_names_line(Redaction::default());
+    assert!(line.starts_with("Hidden names: none"), "{line}");
+}

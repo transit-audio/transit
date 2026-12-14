@@ -245,6 +245,30 @@ impl Redaction {
     }
 }
 
+impl Redaction {
+    /// The header's "Hidden names" line: the kinds of names this redaction hides, never the names.
+    pub fn hidden_names_line(&self) -> String {
+        let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+        let mut kinds: Vec<&str> = Vec::new();
+        if set(&self.user) {
+            kinds.push("user name");
+        }
+        if set(&self.home) {
+            kinds.push("home folder");
+        }
+        if set(&self.host) {
+            kinds.push("computer name");
+        }
+        if !self.owners.is_empty() {
+            kinds.push("owner's name");
+        }
+        let kinds = if kinds.is_empty() { "none".to_owned() } else { kinds.join(", ") };
+        let missing =
+            if set(&self.host) { "" } else { " The computer's name was not found: look through the port names for it before you share this log." };
+        format!("Hidden names: {kinds}.{missing}")
+    }
+}
+
 /// The owner in a computer name of the form "<Owner>'s <device>" (a straight or curly apostrophe).
 pub fn owner_from_computer_name(name: &str) -> Option<String> {
     let at = ["'s ", "\u{2019}s "].iter().filter_map(|m| name.find(m)).min()?;
@@ -264,11 +288,11 @@ fn macos_computer_names() -> Vec<String> {
             Ok(_) => {
                 let names = plist_computer_names(&String::from_utf8_lossy(&bytes));
                 if names.is_empty() {
-                    log::debug!("{PATH} was read but holds no computer name (a binary plist?): the computer name is not redacted in logs");
+                    log::warn!("{PATH} was read but holds no computer name (a binary plist?): the computer name is not redacted in logs");
                 }
                 return names;
             }
-            Err(e) => log::debug!("{PATH} could not be read ({e}): the computer name is not redacted in logs"),
+            Err(e) => log::warn!("{PATH} could not be read ({e}): the computer name is not redacted in logs"),
         }
     }
     Vec::new()

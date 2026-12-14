@@ -171,6 +171,14 @@ pub fn header_text(f: &Facts) -> String {
     o
 }
 
+/// The header as the file carries it: the facts, redacted, with the "Hidden names" line right under the title (it holds
+/// kinds, never names, so it is added after the redaction).
+pub fn full_header(f: &Facts, redaction: &Redaction) -> String {
+    let mut header = redaction.apply(&header_text(f));
+    header.insert_str(header.find('\n').map_or(0, |i| i + 1), &format!("{}\n", redaction.hidden_names_line()));
+    header
+}
+
 /// What a run needs beyond its facts; tests change the cap, the queue and the writer's start.
 pub struct Options {
     pub cap: u64,
@@ -253,7 +261,7 @@ impl Logger {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::sync_channel::<Msg>(options.queue.max(1));
         let writer = Writer { out: BufWriter::new(out), shared: Arc::clone(&shared), cap: options.cap, stopped: false, noted: (0, 0, 0) };
-        let header = options.redaction.apply(&header_text(&facts));
+        let header = full_header(&facts, &options.redaction);
         let join = std::thread::Builder::new()
             .name("transit-midi-log".into())
             .spawn(move || writer.run(&rx, &header, options.hold))

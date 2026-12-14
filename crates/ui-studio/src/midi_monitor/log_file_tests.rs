@@ -132,7 +132,7 @@ fn each_run_makes_a_new_file_and_never_appends() {
 #[test]
 fn the_size_cap_stops_logging_and_the_file_says_so() {
     let dir = TestDir::created("midi-log-cap");
-    let header = header_text(&facts()).len() as u64;
+    let header = full_header(&facts(), &crate::diagnostics::Redaction::default()).len() as u64;
     let line = "line 0123456789012345678901234567890123456789".to_owned(); // 46 bytes with the newline
     let cap = header + 5 * 46 + 10;
     let log = Logger::start(&dir, facts(), Options { cap, ..Options::default() }).unwrap();
