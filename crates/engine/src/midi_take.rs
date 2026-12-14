@@ -1219,8 +1219,10 @@ mod tests {
             let events = on_track(t, vec![on(0, 60), off(12_000, 60), on(24_000 + 12_000, 62), off(24_000 + 24_000, 62)]);
             // A refused MIDI pass is kept through its journal, listed as an unplaced take (A.4).
             let journal = std::path::PathBuf::from(format!("locked-cycle-{edit_lock}.midi-journal"));
+            let commands = e.journal.len();
             let ids = place_midi_recording(&mut e, &Recording { midi_journal: Some(journal), ..plan(120_000, None) }, &events, 0);
             assert!(ids.is_empty(), "nothing placed: {ids:?}");
+            assert_eq!(e.journal.len(), commands, "refused before anything ran: no playlist copy was journaled");
             assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
             assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
             assert!(e.messages.iter().any(|m| m.contains("has a locked clip where this pass recorded")), "{:?}", e.messages);

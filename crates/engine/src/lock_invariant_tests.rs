@@ -104,6 +104,18 @@ fn a_comp_edit_over_a_locked_clip_wholly_inside_the_take_is_refused() {
     }
 }
 
+/// B3's second line: a recording's new take that cannot be made to play over a locked clip
+/// refuses the pass instead of staying silently on its own playlist.
+#[test]
+fn settling_a_new_take_over_a_locked_clip_is_refused() {
+    let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 200, 400);
+    l.time_locked = true;
+    let (e, t) = comp(vec![l], vec![Clip::audio(ClipId(2), "T", SourceId(2), 0, 0, 1_000)]);
+    let mut s = e.session().clone();
+    let r = crate::takes::settle_new_takes(&mut s, t, 0, &[(ClipId(2), Some(2))]);
+    assert_eq!(r, Err(crate::takes::Refusal::Locked(COMP.into())));
+}
+
 /// Track "Gtr", three playlists: Gtr (active) A [0, 1000) and K [5000, 6000); Gtr.02 the
 /// edit-locked L [0, 1000) and M [5000, 6000); Gtr.03 N [0, 1000). Stack 0 is {A, L, N}.
 fn three_playlists() -> (Engine, TrackId) {

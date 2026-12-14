@@ -68,8 +68,10 @@ fn a_cycle_pass_latched_inside_the_loop_checks_every_laps_range() {
         // Loop [0, 4800), latched at 2400: lap 0 is [2400, 4800), lap 1 the whole loop.
         write_take(&path, 7_200);
         let plan = Recording { cycle: Some(Range::new(0, 4_800)), ..Recording::new(2_400) };
+        let journal = e.journal.len();
         assert!(add_recording_take(&mut e, &plan, vec![(t, path.to_path_buf())], true).is_empty());
         assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
+        assert_eq!(e.journal.len(), journal, "refused before anything ran: no playlist copy was journaled");
         assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
         assert!(e.messages.last().is_some_and(|m| m.contains("Gtr has a locked clip where this pass recorded")), "{:?}", e.messages.last());
         std::fs::remove_file(path).unwrap();
