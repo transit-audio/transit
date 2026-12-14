@@ -66,3 +66,32 @@ fn a_copy_onto_a_locked_clip_is_hatched_and_refused() {
     assert_eq!(spans(&r.app, r.t), before, "no copy");
     assert_eq!(r.app.status.last_text(), notice(&r));
 }
+
+/// Delete and Cut of a selection that holds an edit-locked clip (#819): the others go, the locked
+/// clip stays, and the status line says what was kept. A time-locked clip is deleted with them.
+#[test]
+fn delete_and_cut_of_a_selection_keep_an_edit_locked_clip_and_say_so() {
+    for cut in [false, true] {
+        let mut r = copy_rig();
+        let a = ClipId(clips_on(&r.app, r.t)[0].0);
+        let bar = 4 * r.beat;
+        let c = r.app.run("midi.new_clip", json!({"tracks": [r.t.0], "start": bar, "end": 2 * bar})).unwrap();
+        let b = ClipId(c["clip"].as_u64().unwrap());
+        r.app.run("clip.edit_lock", json!({"clips": [b.0]})).unwrap();
+        r.app.run("edit.select", json!({"clips": [a.0, b.0]})).unwrap();
+        frames(&mut r.app, &r.ctx, 2, &mut r.time);
+        let verb = if cut { r.app.copy_selected(true) } else { r.app.delete_selected() };
+        verb.unwrap();
+        assert_eq!(spans(&r.app, r.t), vec![(bar, 2 * bar)], "only the edit-locked clip is left");
+        let name = r.app.engine.session().track(r.t).unwrap().name.clone();
+        let word = if cut { "cut" } else { "delete" };
+        assert_eq!(r.app.status.last_text(), format!("Kept 1 edit-locked clip on {name}: unlock it to {word} it"));
+    }
+    // A time-locked clip in the selection is deleted like the others.
+    let mut r = copy_rig();
+    let a = ClipId(clips_on(&r.app, r.t)[0].0);
+    r.app.run("clip.time_lock", json!({"clips": [a.0]})).unwrap();
+    r.app.run("edit.select", json!({"clips": [a.0]})).unwrap();
+    r.app.delete_selected().unwrap();
+    assert!(spans(&r.app, r.t).is_empty());
+}
