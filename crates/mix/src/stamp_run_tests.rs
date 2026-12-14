@@ -85,7 +85,7 @@ fn breaking_the_runs_from_outside_reports_nothing_and_breaks_every_run() {
 #[test]
 fn an_end_the_stop_storage_could_not_keep_is_counted() {
     let (mut w, mut rx) = StampWriter::new();
-    let x = WriteStamp::new(StampKind::End, 1, TrackId(1), StampLane::Volume, 0, 0);
+    let x = WriteStamp::new(StampKind::End, 1, TrackId(1), StampLane::Volume, 0, SourceOrd::PLAY_START);
     for _ in 0..WRITE_STAMPS + 2 {
         w.cache_end(1, x);
     }
@@ -105,7 +105,7 @@ fn an_end_the_stop_storage_could_not_keep_is_counted() {
 #[test]
 fn an_unnamed_lanes_end_the_ring_cannot_hold_breaks_every_run() {
     let (mut w, rx) = StampWriter::new();
-    let x = WriteStamp::new(StampKind::End, 1, TrackId(1), StampLane::Volume, 0, 0);
+    let x = WriteStamp::new(StampKind::End, 1, TrackId(1), StampLane::Volume, 0, SourceOrd::PLAY_START);
     for _ in 0..WRITE_STAMPS {
         assert!(w.push(x));
     }

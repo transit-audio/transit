@@ -836,7 +836,15 @@ impl MixEngine {
         // took effect, where the reads jump, and where they ended at a stop, from the quantities
         // this block's stages used.
         if let Some(w) = self.stamps.as_mut() {
-            let at = crate::write_stamp::ReportAt { session: s, busses, history: &self.history, ordinal, pos, frames, stopped: self.monitor_only };
+            let at = crate::write_stamp::ReportAt {
+                session: s,
+                busses,
+                history: &self.history,
+                ordinal: crate::stamp_ord::AppliedOrd::new(ordinal),
+                pos,
+                frames,
+                stopped: self.monitor_only,
+            };
             w.report(at, p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()));
         }
     }

@@ -57,7 +57,7 @@ fn stop_then_play(stopped_block: bool) -> Vec<transit_mix::WriteStamp> {
 
 /// What a report says to the interface: its kind, lane, position, ordinal and lead-in flag.
 fn described(v: &[transit_mix::WriteStamp]) -> Vec<(transit_mix::StampKind, i64, i64, bool)> {
-    v.iter().map(|x| (x.kind, x.at, x.ordinal, x.lead_in)).collect()
+    v.iter().map(|x| (x.kind, x.at, x.ordinal.get(), x.lead_in)).collect()
 }
 
 /// The old play's write ends at its last read (an End at the last position played before the Stop,

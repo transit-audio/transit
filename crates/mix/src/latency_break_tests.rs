@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering as O;
 
 /// The cuts of a stream: kind, source ordinal, lead-in.
 fn cuts(v: &[WriteStamp]) -> Vec<(StampKind, i64, bool)> {
-    v.iter().filter(|x| matches!(x.kind, StampKind::End | StampKind::Start)).map(|x| (x.kind, x.ordinal, x.lead_in)).collect()
+    v.iter().filter(|x| matches!(x.kind, StampKind::End | StampKind::Start)).map(|x| (x.kind, x.ordinal.get(), x.lead_in)).collect()
 }
 
 /// A stage offset change during a pass cuts the run where the stage's source ordinals stop
@@ -137,10 +137,10 @@ fn a_latency_breaks_end_carries_the_old_runs_evidence() {
     r.run_to(4_608);
     let got = r.drain();
     let ends: Vec<(StampLane, i64, u64, u64, f32)> =
-        got.iter().filter(|x| x.kind == StampKind::End).map(|x| (x.lane, x.ordinal, x.map, x.serial, x.glide_db)).collect();
+        got.iter().filter(|x| x.kind == StampKind::End).map(|x| (x.lane, x.ordinal.get(), x.map, x.serial, x.glide_db)).collect();
     assert_eq!(ends, vec![(StampLane::Volume, 3_135, map0, serial0, 0.0)]);
     let map1 = r.s.tempo.fingerprint();
     assert_ne!(map0, map1, "the map changed");
-    let starts: Vec<(StampLane, i64, u64)> = got.iter().filter(|x| x.kind == StampKind::Start).map(|x| (x.lane, x.ordinal, x.map)).collect();
+    let starts: Vec<(StampLane, i64, u64)> = got.iter().filter(|x| x.kind == StampKind::Start).map(|x| (x.lane, x.ordinal.get(), x.map)).collect();
     assert_eq!(starts, vec![(StampLane::Volume, 3_136 - 240, map1), (StampLane::Trim, 3_136 - 240, map1)]);
 }

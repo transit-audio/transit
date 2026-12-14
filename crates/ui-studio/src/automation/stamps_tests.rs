@@ -13,7 +13,7 @@
 
 use super::*;
 use crate::automation::stamps::{DROPPED_NOTE, STOP_WAIT_FRAMES};
-use transit_mix::{StampKind, StampLane, WriteStamp};
+use transit_mix::{SourceOrd, StampKind, StampLane, WriteStamp};
 
 impl T {
     /// `n` frames, the clock running (`advance`: write steps fall in them) or held, with `touch`'s
@@ -81,7 +81,7 @@ fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
 /// A report of `kind` for `a`'s Volume under the published step.
 fn report_kind(t: &mut T, a: TrackId, kind: StampKind, at: i64, lead_in: bool) {
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, if lead_in { -1 } else { 0 }));
+    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(if lead_in { -1 } else { 0 })));
     t.held(1);
 }
 
@@ -469,12 +469,12 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     assert!(t.app.auto.stamps.is_waiting(), "the pass waits for the mix");
     report(&mut t, a, s, 20_000);
     report_kind(&mut t, a, StampKind::End, 40_000, false);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, 0, a, StampLane::Volume, 0, 0));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, 0, a, StampLane::Volume, 0, SourceOrd::new(0)));
     t.held(1);
     // Stopped under step 0: not a step of this pass.
     assert!(t.app.auto.stamps.is_waiting(), "a Stopped report of another pass ends nothing");
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, serial, a, StampLane::Volume, 0, 0));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, serial, a, StampLane::Volume, 0, SourceOrd::new(0)));
     t.held(1);
     assert!(!t.app.auto.stamps.is_waiting(), "this pass's Stopped report ends the wait");
     assert_eq!(
@@ -496,7 +496,7 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     assert!(!t.app.auto.stamps.is_waiting(), "the bound ends the wait");
     // Play again at once: the earlier pass's Stopped report arrives late, during the new pass.
     t.key("Space");
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, old, a, StampLane::Volume, 0, 0));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, old, a, StampLane::Volume, 0, SourceOrd::new(0)));
     t.held(1);
     move_to(&mut t, a, -3.0);
     t.app.run("transport.stop", json!({})).unwrap();
@@ -707,7 +707,7 @@ fn a_moves_glide_is_written_from_where_it_started_to_where_it_landed() {
     report_named(&mut t, 10_000);
     t.frames(10);
     let glide = |t: &mut T, kind: StampKind, serial: u64, at: i64, db: f32| {
-        t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, 0).with_glide(db));
+        t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(0)).with_glide(db));
         t.held(1);
     };
     let s1 = move_to(&mut t, a, -6.0);
@@ -805,7 +805,7 @@ fn a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at() {
     t.app.run("transport.stop", json!({})).unwrap();
     t.held(1);
     let serial = t.app.engine.session().write_serial;
-    deliver(&mut t, WriteStamp::new(StampKind::End, serial, a, StampLane::Volume, 144_000, 0), &new);
+    deliver(&mut t, WriteStamp::new(StampKind::End, serial, a, StampLane::Volume, 144_000, SourceOrd::new(0)), &new);
     t.held(STOP_WAIT_FRAMES as usize + 1);
     assert_eq!(
         t.points(a, &AutoParam::Volume),
@@ -838,7 +838,10 @@ fn a_jump_reported_under_the_old_map_after_a_tempo_edit_lands_on_its_beat() {
     t.held(1);
     let serial = t.app.engine.session().write_serial;
     for (kind, at) in [(StampKind::End, 47_999), (StampKind::Start, 0)] {
-        t.app.auto.stamps.deliver(WriteStamp { map: old.fingerprint(), ..WriteStamp::new(kind, serial, a, StampLane::Volume, at, 0) });
+        t.app
+            .auto
+            .stamps
+            .deliver(WriteStamp { map: old.fingerprint(), ..WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(0)) });
     }
     t.held(1);
     let pts = t.points(a, &AutoParam::Volume);
@@ -992,7 +995,7 @@ fn heard_pass(t: &mut T, a: TrackId, from: i64, heard: i64, ordinal: i64) {
 /// A report of `kind` for `a`'s Volume under the published step, at `at` with render ordinal `k`.
 fn report_at(t: &mut T, a: TrackId, kind: StampKind, at: i64, k: i64) {
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, k));
+    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(k)));
     t.held(1);
 }
 
@@ -1018,11 +1021,11 @@ fn the_write_pass_floor_is_the_heard_position() {
     assert_eq!(t.app.auto.stamps.pass_floor(), 47_000, "with the ordinal of its sample");
     assert_eq!(t.app.engine.session().write_floor, 47_000, "the mix floors at the same ordinal");
     let s = move_to(&mut t, a, -3.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 94_900, 46_900));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 94_900, SourceOrd::new(46_900)));
     t.held(1);
     assert!(t.points(a, &AutoParam::Volume).is_empty(), "a read below the floor is not written");
     let s = move_to(&mut t, a, -5.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 48_400, 48_400));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 48_400, SourceOrd::new(48_400)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(48_400, -5.0)], "the read after the wrap, where it falls; nothing at 95,000");
     // The pass ends: the floor goes with it.
@@ -1034,7 +1037,7 @@ fn the_write_pass_floor_is_the_heard_position() {
     let a = t.with_lane();
     heard_pass(&mut t, a, 48_000, 95_000, 47_000);
     let s = move_to(&mut t, a, -4.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 95_000, 47_000));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 95_000, SourceOrd::new(47_000)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(95_000, -4.0)], "the floor's own read");
     // A pass begun in a Locate's lead-in.
@@ -1042,10 +1045,10 @@ fn the_write_pass_floor_is_the_heard_position() {
     let a = t.with_lane();
     heard_pass(&mut t, a, 20_000, 20_000, 10_000);
     let s = move_to(&mut t, a, -3.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 59_000, 9_000));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 59_000, SourceOrd::new(9_000)));
     t.held(1);
     let s = move_to(&mut t, a, -6.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 20_100, 10_100));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 20_100, SourceOrd::new(10_100)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(20_100, -6.0)], "the lead-in's move is dropped, the first after the Locate written");
 }
@@ -1071,7 +1074,7 @@ fn the_stretch_before_a_lanes_first_stamp_keeps_prior_automation() {
     let bits = |v: &[(i64, f32)]| v.iter().map(|(at, x)| (*at, x.to_bits())).collect::<Vec<_>>();
     let prior = t.points(a, &AutoParam::Volume);
     let s = move_to(&mut t, a, -12.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 102_000, 7_000));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 102_000, SourceOrd::new(7_000)));
     t.held(1);
     let pts = t.points(a, &AutoParam::Volume);
     let before: Vec<(i64, f32)> = pts.iter().copied().filter(|p| p.0 < 102_000).collect();
@@ -1144,10 +1147,10 @@ fn a_grab_writes_from_the_origin_the_stage_took_over_at() {
         assert_eq!(grab.shown_db, -10.0, "the value the control showed");
         let serial = *t.app.auto.stamps.pending_for(a).last().expect("the step's point waits for its report");
         let origin = -11.392f32;
-        let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, 10_000);
+        let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000));
         t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
         t.app.auto.stamps.deliver(WriteStamp { grab: grab.id, origin_db: origin, ..took });
-        t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, 10_000));
+        t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000)));
         t.held(1);
         let m = &t.app.engine.session().track(a).unwrap().mixer;
         assert!((m.volume_db - (origin + d)).abs() < 1e-6, "d {d}: the control follows the acquired value: {}", m.volume_db);
@@ -1181,7 +1184,7 @@ fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
     let serial = *t.app.auto.stamps.pending_for(a).last().unwrap();
     crate::automation::grab::end(&mut t.app, a);
     assert!(t.app.engine.session().track(a).unwrap().mixer.grab.is_some(), "named until its Took");
-    let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, 10_000);
+    let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000));
     t.app.auto.stamps.deliver(WriteStamp { grab: id, origin_db: origin, ..took });
     t.held(1);
     let m = &t.app.engine.session().track(a).unwrap().mixer;
@@ -1195,12 +1198,12 @@ fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
     t.steps(2, false, Some(a));
     let id = t.app.engine.session().track(a).unwrap().mixer.grab.unwrap().id;
     let serial = *t.app.auto.stamps.pending_for(a).last().unwrap();
-    let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, 10_000);
+    let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000));
     t.app.auto.stamps.deliver(WriteStamp { grab: id, origin_db: origin, ..took });
     t.held(1);
     crate::automation::grab::end(&mut t.app, a);
     t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, 10_000));
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000)));
     t.held(1);
     let pts = t.points(a, &AutoParam::Volume);
     let written = pts.iter().find(|p| p.0 == 50_000).map(|p| p.1);

@@ -31,6 +31,7 @@
 //! 0072 section 4.2; 0 before the heard position) is flagged `lead_in`.
 
 use super::*;
+use crate::stamp_ord::{AppliedOrd, SourceOrd};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The reports the ring holds before the interface reads them (P.8).
@@ -106,7 +107,7 @@ pub struct WriteStamp {
     pub lead_in: bool,
     /// The render ordinal of the audio read at `at` (P.4's `k` less the stage's offset; 0 is the
     /// first sample rendered since Play).
-    pub ordinal: i64,
+    pub ordinal: SourceOrd,
     /// Where the fader stage's hand glide stood at `at`, in dB from its target (0 when no glide
     /// runs; for an Applied report that starts a glide, the value just before it: the glide's
     /// start). Fader stage lanes only; 0 for Mute, a master and a VCA.
@@ -138,10 +139,10 @@ struct LastRead {
     /// The play it was reported in ([`StampWriter`]'s play identity).
     play: u64,
     at: Samples,
-    ordinal: i64,
+    ordinal: SourceOrd,
     /// The render ordinal just after its block: the next block continues the render when it starts
     /// there.
-    next: i64,
+    next: AppliedOrd,
     /// The step in force, the tempo map's identity, where the fader stage's glide stood (dB from
     /// its target then), and the lanes the run wrote, in order.
     serial: u64,
@@ -173,20 +174,33 @@ pub(crate) struct StripRun {
 impl WriteStamp {
     /// A report of `kind` with no glide, `lead_in` from `ordinal`.
     #[must_use]
-    pub fn new(kind: StampKind, serial: u64, track: TrackId, lane: StampLane, at: Samples, ordinal: i64) -> WriteStamp {
-        WriteStamp { serial, track, lane, at, kind, lead_in: ordinal < 0, ordinal, glide_db: 0.0, map: 0, grab: 0, origin_db: 0.0, run: 0 }
+    pub fn new(kind: StampKind, serial: u64, track: TrackId, lane: StampLane, at: Samples, ordinal: SourceOrd) -> WriteStamp {
+        WriteStamp {
+            serial,
+            track,
+            lane,
+            at,
+            kind,
+            lead_in: ordinal < SourceOrd::PLAY_START,
+            ordinal,
+            glide_db: 0.0,
+            map: 0,
+            grab: 0,
+            origin_db: 0.0,
+            run: 0,
+        }
     }
 
     /// An [`StampKind::Applied`] report outside the lead-in.
     #[must_use]
     pub fn applied(serial: u64, track: TrackId, lane: StampLane, at: Samples) -> WriteStamp {
-        WriteStamp::new(StampKind::Applied, serial, track, lane, at, 0)
+        WriteStamp::new(StampKind::Applied, serial, track, lane, at, SourceOrd::PLAY_START)
     }
 
     /// The same report flagged against the pass's floor ordinal `floor` (ADR 0072 section 4.2): a
     /// read below it is `lead_in` (never written).
     #[must_use]
-    pub fn floored(self, floor: i64) -> WriteStamp {
+    pub fn floored(self, floor: SourceOrd) -> WriteStamp {
         WriteStamp { lead_in: self.ordinal < floor, ..self }
     }
 
@@ -372,7 +386,7 @@ impl StampWriter {
             self.prev.clear();
             // The Ends that did not fit are reports lost here (item 5).
             self.dropped.fetch_add(std::mem::take(&mut self.ends_missed), Ordering::Relaxed);
-            self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, 0));
+            self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, SourceOrd::PLAY_START));
         }
     }
 
@@ -442,10 +456,10 @@ impl StampWriter {
                 continue;
             };
             // A relative grab took its origin in this block: the interface rebases the gesture on it.
-            if st.grab.id != 0 && st.grab.ordinal == at.ordinal {
+            if st.grab.id != 0 && st.grab.ordinal == at.ordinal.get() {
                 let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
-                let k = at.ordinal.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
-                let x = WriteStamp::new(StampKind::Took, self.serial, t.id, StampLane::Volume, st.grab.at, k).floored(s.write_floor);
+                let k = SourceOrd::at_stage(at.ordinal, delta);
+                let x = WriteStamp::new(StampKind::Took, self.serial, t.id, StampLane::Volume, st.grab.at, k).floored(floor_of(s));
                 self.push(WriteStamp { grab: st.grab.id, origin_db: st.grab.origin as f32, ..x });
             }
             if t.mixer.writing.is_empty() {
@@ -546,25 +560,29 @@ impl StampWriter {
         // read them.
         let (history, offset) = src;
         let pos = at.pos.saturating_add(offset);
-        let reads = Reads::new(history, at.ordinal, pos, delta, false);
-        let k = at.ordinal.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
-        let ord = |i: usize| k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+        // The render ordinal the history and its readers take (they count render samples without
+        // naming the coordinate).
+        let r0 = at.ordinal.get();
+        let reads = Reads::new(history, r0, pos, delta, false);
+        let k = SourceOrd::at_stage(at.ordinal, delta);
+        let ord = |i: usize| k.plus(i64::try_from(i).unwrap_or(i64::MAX));
         // The read just before the block, for a jump at its first sample.
-        let before = Reads::new(history, at.ordinal, pos, delta.saturating_add(1), false).at(0);
+        let before = Reads::new(history, r0, pos, delta.saturating_add(1), false).at(0);
         // The pass's floor: the render ordinal of the heard sample where the pass began (ADR 0072
         // section 4.2; 0, the first sample rendered since Play, before the heard position). A read
         // below it is flagged; the lane's first read at it is reported (P.8: "the lane's first read
         // of played audio (render ordinal 0; with H2, the floor's ordinal)").
-        let floor = at.session.write_floor;
+        let floor = floor_of(at.session);
         // The read at the floor, when the block's reads reach it from below. (At the block's first
         // sample only when there were reads below it before: a stage behind latency, or a floor on
         // a block boundary after earlier blocks of the play, render ordinal 0 being its first.)
-        let cross = ((k < floor && k.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && (delta > 0 || k > 0)))
-            .then(|| usize::try_from(floor.saturating_sub(k)).unwrap_or(usize::MAX));
+        let first = k > SourceOrd::PLAY_START;
+        let cross = ((k < floor && k.plus(i64::try_from(at.frames).unwrap_or(i64::MAX)) > floor) || (k == floor && (delta > 0 || first)))
+            .then(|| usize::try_from(floor.since(k)).unwrap_or(usize::MAX));
         let land = glide.lands(at.frames);
         let serial = self.serial;
         // Every report through the shared path (item 5); a Start begins a new run.
-        let push = |w: &mut Self, run: &mut u64, kind: StampKind, x: Samples, o: i64, g: f32| {
+        let push = |w: &mut Self, run: &mut u64, kind: StampKind, x: Samples, o: SourceOrd, g: f32| {
             if kind == StampKind::Start {
                 *run = w.fresh();
             }
@@ -581,10 +599,10 @@ impl StampWriter {
         // stage offset change reads samples again or skips them), the old run ends at that read,
         // with the old run's evidence, and the new one starts at its first read, or at the floor
         // crossing where its first read lies below the floor (one Start on the floor, not two).
-        if let Some(l) = sr.last.filter(|l| l.play == self.play && l.next == at.ordinal && l.ordinal.saturating_add(1) != k) {
+        if let Some(l) = sr.last.filter(|l| l.play == self.play && l.next == at.ordinal && l.ordinal.plus(1) != k) {
             self.end_last(&mut run, t, l, floor);
             let x0 = reads.at(0);
-            let crossing = k == floor && (delta > 0 || k > 0);
+            let crossing = k == floor && (delta > 0 || first);
             if !crossing && k >= floor {
                 push(self, &mut run, StampKind::Start, x0, k, glide.db(0));
             }
@@ -595,7 +613,7 @@ impl StampWriter {
             if x != prev.saturating_add(1) {
                 // At the block's first sample the glide's place before it is the previous block's.
                 let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
-                push(self, &mut run, StampKind::End, prev, ord(i).saturating_sub(1), g);
+                push(self, &mut run, StampKind::End, prev, ord(i).plus(-1), g);
                 push(self, &mut run, StampKind::Start, x, ord(i), glide.db(i));
             }
             // A crossing at the block's first sample comes before a due step's Applied, so the
@@ -634,14 +652,14 @@ impl StampWriter {
             self.cache_end(run, WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map));
         }
         sr.run = run;
-        let next = at.ordinal.saturating_add(i64::try_from(at.frames).unwrap_or(i64::MAX));
+        let next = at.ordinal.plus(i64::try_from(at.frames).unwrap_or(i64::MAX));
         sr.last = Some(LastRead { play: self.play, at: last, ordinal: ord(li), next, serial, map, glide_db: glide.db(li), lanes: named_lanes(t) });
     }
 
     /// The End of every lane the old run of `t` wrote at the read its last block reported last
     /// (`l`), in the run `run`: where a mapping that changed at a block boundary ended. It carries
     /// the old block's step, map and glide, never the new block's.
-    fn end_last(&mut self, run: &mut u64, t: &Track, l: LastRead, floor: i64) {
+    fn end_last(&mut self, run: &mut u64, t: &Track, l: LastRead, floor: SourceOrd) {
         for lane in l.lanes.into_iter().flatten() {
             let g = if lane == StampLane::Mute { 0.0 } else { l.glide_db };
             let x = WriteStamp::new(StampKind::End, l.serial, t.id, lane, l.at, l.ordinal).with_glide(g).floored(floor).mapped(l.map);
@@ -693,12 +711,20 @@ fn ratio_db(h: f64, t: f64) -> f32 {
     if h > 0.0 && t > 0.0 { (20.0 * (h / t).log10()) as f32 } else { 0.0 }
 }
 
+/// The pass's floor (`Session::write_floor`, ADR 0072 section 4.2): the render ordinal of the heard
+/// sample where the pass began, which a report's source ordinal is compared with (no take shift
+/// moves a report on this path).
+fn floor_of(s: &Session) -> SourceOrd {
+    SourceOrd::new(s.write_floor)
+}
+
 /// What a report reads of the block just rendered.
 pub(crate) struct ReportAt<'a> {
     pub(crate) session: &'a Session,
     pub(crate) busses: &'a BusTable,
     pub(crate) history: &'a crate::read_pos::History,
-    pub(crate) ordinal: i64,
+    /// The render ordinal of the block's first sample: where its stages applied their values.
+    pub(crate) ordinal: AppliedOrd,
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) stopped: bool,

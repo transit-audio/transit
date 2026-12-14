@@ -653,7 +653,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
 /// below the heard sample's where the pass began (or the mix flagged it so). Ordinals count every
 /// rendered sample across wraps and Locates, so after them every report is written where it falls.
 fn below_floor(app: &StudioApp, x: &WriteStamp) -> bool {
-    x.lead_in || x.ordinal < app.auto.stamps.floor
+    x.lead_in || x.ordinal.get() < app.auto.stamps.floor
 }
 
 /// The one place a report's position becomes a position in the document's tempo map (ADR 0058

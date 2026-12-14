@@ -173,7 +173,10 @@ fn a_samples_timebase_ride_runs_on_through_a_tempo_re_anchor() {
             }
             let view = |v: &[WriteStamp]| v.iter().map(|x| (x.kind, x.at, x.ordinal)).collect::<Vec<_>>();
             assert_eq!(view(&stamps), view(&plain_stamps), "{ctx}: the reports run on as with no edit");
-            assert!(!stamps.iter().any(|x| x.kind == StampKind::Start && !x.lead_in && x.ordinal > 0), "{ctx}: no pair at the re-anchor: {stamps:?}");
+            assert!(
+                !stamps.iter().any(|x| x.kind == StampKind::Start && !x.lead_in && x.ordinal.get() > 0),
+                "{ctx}: no pair at the re-anchor: {stamps:?}"
+            );
         }
     }
 }

@@ -19,7 +19,7 @@ fn named_as(kind: TrackKind, lanes: &[AutoParam]) -> Session {
 }
 
 fn at<'a>(s: &'a Session, busses: &'a BusTable, pos: Samples, stopped: bool) -> ReportAt<'a> {
-    ReportAt { session: s, busses, history: &crate::read_pos::EMPTY, ordinal: 0, pos, frames: 64, stopped }
+    ReportAt { session: s, busses, history: &crate::read_pos::EMPTY, ordinal: crate::stamp_ord::AppliedOrd::new(0), pos, frames: 64, stopped }
 }
 
 /// P.14.10 and L9: a ring filled past 1,024 unconsumed reports keeps the first 1,024, drops the
@@ -103,7 +103,10 @@ fn a_jump_and_a_stop_report_where_the_reads_ended() {
     let mut h = History::default();
     let block = |w: &mut StampWriter, h: &mut History, pos: Samples, stopped: bool| {
         let ordinal = h.begin(pos, 64, !stopped);
-        w.report(ReportAt { session: &s, busses: &busses, history: h, ordinal, pos, frames: 64, stopped }, std::iter::empty());
+        w.report(
+            ReportAt { session: &s, busses: &busses, history: h, ordinal: crate::stamp_ord::AppliedOrd::new(ordinal), pos, frames: 64, stopped },
+            std::iter::empty(),
+        );
     };
     block(&mut w, &mut h, 900, true);
     w.adopted(3);
@@ -170,12 +173,23 @@ fn a_floor_on_a_block_boundary_starts_the_write_with_no_stage_lag() {
         for b in 0..4 {
             let pos = 512 * b;
             let ordinal = h.begin(pos, 512, true);
-            w.report(ReportAt { session: &s, busses: &busses, history: &h, ordinal, pos, frames: 512, stopped: false }, std::iter::empty());
+            w.report(
+                ReportAt {
+                    session: &s,
+                    busses: &busses,
+                    history: &h,
+                    ordinal: crate::stamp_ord::AppliedOrd::new(ordinal),
+                    pos,
+                    frames: 512,
+                    stopped: false,
+                },
+                std::iter::empty(),
+            );
         }
         let mut got = Vec::new();
         r.drain(&mut got);
         let starts: Vec<(StampKind, i64, bool)> =
-            got.iter().filter(|x| matches!(x.kind, StampKind::Start | StampKind::End)).map(|x| (x.kind, x.ordinal, x.lead_in)).collect();
+            got.iter().filter(|x| matches!(x.kind, StampKind::Start | StampKind::End)).map(|x| (x.kind, x.ordinal.get(), x.lead_in)).collect();
         assert_eq!(starts, vec![(StampKind::Start, floor, false)], "floor {floor}");
     }
 }
@@ -201,7 +215,18 @@ fn a_lane_that_stops_being_named_ends_at_its_last_read() {
         let mut pos = 1_000;
         for (sess, playing) in plan {
             let ordinal = h.begin(pos, 64, playing);
-            w.report(ReportAt { session: sess, busses: &busses, history: &h, ordinal, pos, frames: 64, stopped: !playing }, std::iter::empty());
+            w.report(
+                ReportAt {
+                    session: sess,
+                    busses: &busses,
+                    history: &h,
+                    ordinal: crate::stamp_ord::AppliedOrd::new(ordinal),
+                    pos,
+                    frames: 64,
+                    stopped: !playing,
+                },
+                std::iter::empty(),
+            );
             pos += 64;
         }
         let mut got = Vec::new();
@@ -278,8 +303,8 @@ fn a_crossing_at_a_blocks_first_sample_starts_the_run_before_a_due_applied() {
     r.drain();
     r.step();
     r.block();
-    let v: Vec<WriteStamp> = r.drain().into_iter().filter(|x| x.ordinal == 64).collect();
-    let got: Vec<(StampKind, i64, bool)> = v.iter().map(|x| (x.kind, x.ordinal, x.lead_in)).collect();
+    let v: Vec<WriteStamp> = r.drain().into_iter().filter(|x| x.ordinal.get() == 64).collect();
+    let got: Vec<(StampKind, i64, bool)> = v.iter().map(|x| (x.kind, x.ordinal.get(), x.lead_in)).collect();
     assert_eq!(got, vec![(StampKind::Start, 64, false), (StampKind::Applied, 64, false)]);
     assert_eq!(v[0].run, v[1].run, "one run");
 }

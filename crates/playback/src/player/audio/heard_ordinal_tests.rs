@@ -378,7 +378,7 @@ fn discards(from: i64, locate: Option<i64>) -> Discards {
     ranges.extend_from_slice(&check.skipped);
     let reports = stamps
         .into_iter()
-        .filter(|s| s.kind != transit_mix::StampKind::Stopped && ranges.iter().any(|(a, b)| (*a..*b).contains(&s.ordinal)))
+        .filter(|s| s.kind != transit_mix::StampKind::Stopped && ranges.iter().any(|(a, b)| (*a..*b).contains(&s.ordinal.get())))
         .collect();
     let out = Discards { ranges, reports, restarts: audio.restarts - restarts, advanced, checked: check.checked };
     control.retire(audio.plans, audio.actions);
@@ -397,7 +397,7 @@ fn a_locate_at_a_converted_rate_with_a_block_pending_measured() {
     assert!(m.checked > 1_000, "frames checked: {m:?}");
     assert_eq!(m.restarts, 1, "the Locate restarts the converter: {m:?}");
     assert_eq!(m.ranges, vec![(1_098, 1_115)], "the samples rendered and never presented: {m:?}");
-    let kinds: Vec<_> = m.reports.iter().map(|r| (r.kind, r.ordinal)).collect();
+    let kinds: Vec<_> = m.reports.iter().map(|r| (r.kind, r.ordinal.get())).collect();
     assert_eq!(kinds, vec![(transit_mix::StampKind::End, 1_114)], "the reports made in them (N6): {m:?}");
 }
 
