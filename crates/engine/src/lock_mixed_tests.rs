@@ -122,6 +122,7 @@ fn independent() -> Vec<Row> {
         ("edit.fade_to_start", a, json!({}), Tracks, "fade"),
         ("edit.fade_to_end", a, json!({}), Tracks, "fade"),
         ("edit.heal", p, json!({"start": 47_000, "end": 49_000}), Tracks, "heal"),
+        ("audiosuite.process", a, json!({"process": "invert"}), Clips, "process"),
         ("edit.trim_to_fill_selection", a, json!({"start": 24_000, "end": 72_000}), Clips, "change"),
         ("event.transpose", m, json!({"semitones": 2}), Clips, "change"),
         ("event.quantize", m, json!({}), Clips, "change"),

@@ -45,6 +45,13 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad("audiosuite.process", "select audio clips first"));
     }
+    // An edit-locked clip is left out before anything renders: its lock alone decides (#819). What
+    // only the render can tell (a longer result landing on a locked neighbor) is checked when it
+    // is placed.
+    let (ids, kept) = crate::locks::partition(e.session(), &ids);
+    if ids.is_empty() {
+        return Err(crate::locks::edit_locked_refusal(&kept, "process"));
+    }
     let sr = e.session().sample_rate;
     let ratio = f64::from(get("ratio", 1.0).clamp(0.25, 4.0));
     let semitones = get("semitones", 0.0).clamp(-24.0, 24.0);
@@ -138,7 +145,8 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         crate::edit::try_place_clip(s, track, nc)?;
         done += 1;
     }
-    Ok(json!({"processed": done, "process": name}))
+    let notice = (!kept.is_empty()).then(|| crate::locks::kept_notice(&kept, "process"));
+    Ok(crate::locks::with_notice(json!({"processed": done, "process": name}), notice))
 }
 
 /// Fill `r` on each selected audio track with a new clip from the generator `name`, over

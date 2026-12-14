@@ -58,7 +58,7 @@
 //! | a crossfade between a free and an edit-locked clip ([`crossfade_refusal`]) | refused whole | the crossfade is one edit of both |
 //! | Heal of a free piece with an edit-locked one, transients found in a mix that holds an edit-locked clip ([`sparing`]'s second run differs) | refused whole | coordinated |
 //! | group, ungroup, regroup, ungroup all | refused whole | a group is a relationship (ruling 1d) |
-//! | Process in place (`audiosuite.process`) | refused whole by the invariant | (to change: one clip at a time) |
+//! | Process in place (`audiosuite.process`) | applied to the rest; edit-locked clips alone refused before anything renders | one clip at a time; a longer result landing on a locked neighbor is known only after rendering and refused when placed |
 //! | Consolidate, Strip Silence, the range edits | refused whole | a range edit that would cut a locked clip ([`range_refusal`]) |
 //! | Split Notes (Select/Split Notes with split) | refused whole | its new tracks gather the notes of every clip together |
 //! | the `midi.*` note and controller edits, scale mode, chord add | one clip each | no mixed selection can occur |
