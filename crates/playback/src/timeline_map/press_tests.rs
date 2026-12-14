@@ -180,3 +180,44 @@ fn at_a_converted_rate_the_pieces_sum_to_the_converted_lead_and_end_at_the_take(
         }
     }
 }
+
+/// A playing segment of output frames `[first, end)` presenting session sample `at` at `first`,
+/// at `session` samples per `device` frames.
+fn segment(first: u64, end: u64, at: i64, session: u64, device: u64) -> LeadSegment {
+    let position = crate::timeline_map::Position::from_parts(i128::from(at) * i128::from(device), device).unwrap();
+    LeadSegment { first_output: first, end_output: end, session: position, rate_num: session, rate_den: device, playing: true }
+}
+
+/// Review N1 (amendment 2.4): at a converted rate, the parts of a lead no segment maps are placed
+/// in session samples, not raw device frames, and the whole still comes to `Q(lead)`, ending at
+/// the latch: a trailing unmapped stretch after a mapped piece, and a lead nothing maps (placed
+/// linearly before the latch by the rate of the segment the latch lies in), both directions.
+#[test]
+fn at_a_converted_rate_unmapped_stretches_are_placed_in_session_samples() {
+    for (session, device) in [(44_100u64, 48_000u64), (48_000, 44_100)] {
+        let q = |n: u64| ((n * session + device / 2) / device) as i64;
+        let (latch, latch_sample, lead) = (100_000u64, 500_000i64, 1_000u64);
+        // The segment the latch lies in, mapping nothing of the lead.
+        let after = segment(latch, latch + 4_096, latch_sample, session, device);
+        let none = lead_pieces(&[after], latch, latch_sample, lead, 0);
+        assert!(none.approximate);
+        assert_eq!(none.pieces, vec![(latch_sample - q(lead), q(lead))], "{session} under {device}: nothing mapped");
+        // The first 600 frames of the lead mapped somewhere else (a lap before), the last 400 not.
+        let early = segment(latch - 1_000, latch - 400, 90_000, session, device);
+        let some = lead_pieces(&[early, after], latch, latch_sample, lead, 0);
+        assert!(some.approximate);
+        let sum: i64 = some.pieces.iter().map(|p| p.1).sum();
+        assert_eq!(sum, q(lead), "{session} under {device}: a trailing unmapped stretch: {some:?}");
+        assert_eq!(some.pieces[0].0, 90_000, "{session} under {device}: the mapped piece where it was mapped: {some:?}");
+        // Amendment 8.3's lengths, the first three fifths mapped: the sum is `Q(lead)` on the
+        // approximate path too (the rounding correction applies to it).
+        for lead in [147u64, 1_000, 1_919, 4_410] {
+            let mapped = lead * 3 / 5;
+            let early = segment(latch - lead, latch - lead + mapped, 90_000, session, device);
+            let some = lead_pieces(&[early, after], latch, latch_sample, lead, 0);
+            let sum: i64 = some.pieces.iter().map(|p| p.1).sum();
+            assert_eq!(sum, q(lead), "{session} under {device}, lead {lead}: {some:?}");
+            assert!(some.approximate);
+        }
+    }
+}

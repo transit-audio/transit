@@ -148,6 +148,14 @@ pub struct Pieces {
 pub fn lead_pieces(segments: &[LeadSegment], latch: u64, latch_sample: i64, lead: u64, shift: u64) -> Pieces {
     let to = latch.saturating_sub(shift);
     let from = to.saturating_sub(lead);
+    // The rate of the segment the latch lies in (else the last one begun before it): what an
+    // unmapped stretch is converted by when no mapped segment reaches the latch (review N1).
+    let at_latch =
+        segments.iter().filter(|s| s.first_output <= latch).max_by_key(|s| (s.end_output >= latch, s.first_output)).map(|s| (s.rate_num, s.rate_den));
+    // `n` device frames in session samples at `rate`, the nearest, halves up (`Q`, amendment 2.4).
+    let q = |n: u64, (num, den): (u64, u64)| {
+        i64::try_from((i128::from(n) * i128::from(num) + i128::from(den / 2)).div_euclid(i128::from(den.max(1)))).unwrap_or(i64::MAX)
+    };
     let mut sorted: Vec<&LeadSegment> = segments.iter().filter(|s| s.end_output > from && s.first_output < to).collect();
     sorted.sort_by_key(|s| s.first_output);
     let mut out = Pieces { pieces: Vec::new(), approximate: false };
@@ -191,19 +199,24 @@ pub fn lead_pieces(segments: &[LeadSegment], latch: u64, latch_sample: i64, lead
         cursor = b;
         latch_rate = Some((s.rate_num, s.rate_den));
     }
+    let rate = latch_rate.or(at_latch);
     if cursor < to {
         out.approximate = true;
+        // Unmapped frames in session samples by the latch's rate; raw frames only when no segment
+        // gives a rate at all (still approximate).
+        let conv = |n: u64| rate.map_or(frames(n), |r| q(n, r));
         match out.pieces.last().copied() {
-            Some((at, len)) => push(&mut out.pieces, at + len, frames(to - cursor)),
+            Some((at, len)) => push(&mut out.pieces, at + len, conv(to - cursor)),
             // Nothing of the range is mapped: the whole lead linearly before the latch.
-            None => push(&mut out.pieces, latch_sample.saturating_sub(frames(shift)).saturating_sub(frames(lead)), frames(lead)),
+            None => push(&mut out.pieces, latch_sample.saturating_sub(conv(shift)).saturating_sub(conv(lead)), conv(lead)),
         }
     }
     // The lead's length in the file at the session rate is `Q(lead)`, the nearest session sample
     // (halves up), the rule the record gives stamps; the pieces' floors can fall a sample short or
     // over at a converted rate. The last piece, which ends where the take begins, takes the
     // difference at its start, so the join with the take is exact and nothing is gained or lost.
-    if let Some((num, den)) = latch_rate.filter(|_| !out.approximate) {
+    // Approximate placements too (review N1): the file holds `Q(lead)` whatever mapped it.
+    if let Some((num, den)) = rate {
         let wanted = (i128::from(lead) * i128::from(num) + i128::from(den / 2)).div_euclid(i128::from(den.max(1)));
         let have: i128 = out.pieces.iter().map(|p| i128::from(p.1)).sum();
         let delta = i64::try_from(wanted - have).unwrap_or(0);
