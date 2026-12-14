@@ -46,3 +46,20 @@ fn without_a_press_lead_the_clips_are_unchanged() {
     let laps = vec![piece(0, 48_000, 100, 0), piece(100, 0, 48_000, 1)];
     assert_eq!(visible(laps.clone(), &[], 0), laps);
 }
+
+/// N7 ruling 1 (shared lap identities), the judgment's counterexample: loop [48,000, 96,000),
+/// press at 95,000, latch at 48,100, the audio history reaching back only 100 samples. The pass's
+/// common mapping (the MIDI press interval) has a piece at 95,000 in the lap before, a take of its
+/// own numbered 0; the shortened audio take holds only the 100 samples at 48,000, joined to its
+/// latch lap, which keeps the pass's number 1, never its own surviving count's 0. A take whose lead
+/// is the whole common one numbers as before.
+#[test]
+fn a_shortened_audio_lead_keeps_the_passs_lap_numbers() {
+    let common = [lead(95_000, 1_000), lead(48_000, 100)];
+    let laps = vec![piece(100, 48_100, 47_900, 0)];
+    let clips = visible_common(laps, &[lead(48_000, 100)], &common, 0, Samples::MAX);
+    assert_eq!(clips, vec![piece(0, 48_000, 48_000, 1)], "the latch lap is the pass's lap 1");
+    let laps = vec![piece(1_100, 48_100, 47_900, 0)];
+    let full = visible_common(laps, &common, &common, 0, Samples::MAX);
+    assert_eq!(full, vec![piece(0, 95_000, 1_000, 0), piece(1_000, 48_000, 48_000, 1)], "the whole lead: unchanged numbering");
+}

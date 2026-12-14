@@ -31,11 +31,28 @@ pub(crate) fn visible(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples) -
     visible_in(pieces, press, shift, Samples::MAX)
 }
 
+/// [`visible_in`] numbered by the pass's common press mapping `common` (N7 ruling 1: audio and MIDI
+/// keep one lap numbering): a take whose lead is shorter than the pass's (a shortened history)
+/// keeps the pass's lap indices.
+pub(crate) fn visible_common(pieces: Vec<Piece>, press: &[LeadPiece], common: &[LeadPiece], shift: Samples, frames: Samples) -> Vec<Piece> {
+    // The take's lead is a suffix of the pass's (the same latch end, its beginning possibly cut by
+    // the history): the pass's pieces before it number first.
+    let end = |p: &[LeadPiece]| p.last().map(|l| l.at + l.len.max(0));
+    let extra = if common.len() > press.len() && end(common) == end(press) { (common.len() - press.len()) as i64 } else { 0 };
+    numbered(pieces, press, shift, frames, extra)
+}
+
 /// [`visible`] for a file of `frames` samples: a file that holds only part of its lead (a crash
 /// while the lead was being written) is placed with what it holds, each piece cut at the file's
 /// end, never reported empty (rule 3.3 as corrected); with no take after it, the piece that would
 /// have joined the take's first clip is a clip of its own where it was played.
+#[cfg(test)]
 pub(crate) fn visible_in(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples, frames: Samples) -> Vec<Piece> {
+    numbered(pieces, press, shift, frames, 0)
+}
+
+/// [`visible_in`] with `extra` laps of the pass before the take's own lead pieces.
+fn numbered(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples, frames: Samples, extra: i64) -> Vec<Piece> {
     if press.is_empty() {
         return pieces;
     }
@@ -56,7 +73,7 @@ pub(crate) fn visible_in(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples
         let mut out = Vec::new();
         for (k, p) in press.iter().enumerate() {
             if p.len > 0 {
-                out.push(Piece { offset, at: p.at, len: p.len, lap: k as i64 });
+                out.push(Piece { offset, at: p.at, len: p.len, lap: k as i64 + extra });
             }
             offset += p.len;
         }
@@ -82,9 +99,9 @@ pub(crate) fn visible_in(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples
         .take(apart)
         .enumerate()
         .filter(|(_, (p, _))| p.len > 0)
-        .map(|(k, (p, &offset))| Piece { offset, at: p.at, len: p.len, lap: k as i64 })
+        .map(|(k, (p, &offset))| Piece { offset, at: p.at, len: p.len, lap: k as i64 + extra })
         .collect();
-    let laps_before = apart as i64;
+    let laps_before = apart as i64 + extra;
     for (i, mut piece) in pieces.into_iter().enumerate() {
         if Some(i) == first
             && let Some(offset) = joined

@@ -122,3 +122,31 @@ fn a_file_holding_only_part_of_its_press_lead_is_placed_with_what_it_holds() {
     clips.sort();
     assert_eq!(clips, vec![(0, 95_000, 1_000), (1_000, 48_000, 50)]);
 }
+
+/// N7 ruling 1, the judgment's counterexample through placement: cycle [48,000, 96,000), press at
+/// 95,000, latch at 48,100, and the audio history reaching back only 100 samples. The pass's
+/// common press mapping (its MIDI interval) has the lap-before piece at 95,000: lap 0 of the pass,
+/// whatever medium holds it. The shortened audio take holds only the 100 samples at 48,000, so its
+/// clips are the pass's laps 1 and 2, numbered as the MIDI take's latch lap and the lap after.
+#[test]
+fn a_shortened_audio_take_keeps_the_passs_lap_numbers_beside_its_midi_press() {
+    let dir = transit_test_support::TestDir::new("press-lead-shortened-laps");
+    let path = dir.join("Audio Files/Gtr_01.wav");
+    write_take(&path, 96_000);
+    let mut e = Engine::default();
+    let gtr = armed(&mut e, "Gtr");
+    let lead = vec![crate::take_placement::LeadPiece { at: 48_000, len: 100 }];
+    let common = crate::take_placement::PassPress::new(vec![
+        crate::take_placement::LeadPiece { at: 95_000, len: 1_000 },
+        crate::take_placement::LeadPiece { at: 48_000, len: 100 },
+    ]);
+    let recording = Recording { cycle: Some(Range::new(48_000, 96_000)), press: Some(common), ..plan(48_100, gtr, &path, lead) };
+    let ids = add_recording_take(&mut e, &recording, vec![(gtr, path.clone())], false);
+    let t = e.session().track(gtr).unwrap();
+    let numbered: Vec<(Samples, Samples, Option<u32>)> = ids
+        .iter()
+        .filter_map(|id| t.playlists.iter().flat_map(|p| p.clips.iter()).find(|c| c.id == *id))
+        .map(|c| (c.source_offset(), c.start, c.take))
+        .collect();
+    assert_eq!(numbered, vec![(0, 48_000, Some(2)), (48_000, 48_000, Some(3))], "the pass's laps 1 and 2 (lap 0 is the MIDI lap-before piece)");
+}
