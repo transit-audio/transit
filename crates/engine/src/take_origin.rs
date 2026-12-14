@@ -132,7 +132,7 @@ const HEADER_BYTES: usize = 64 * 1024;
 /// then read, or reported unreadable, as any take file is).
 pub(crate) fn origin_of(path: &Path) -> Origin {
     use std::io::Read;
-    let Ok(f) = std::fs::File::open(path) else { return Origin::Absent };
+    let Ok(f) = crate::io::open_file(path) else { return Origin::Absent };
     let len = f.metadata().map_or(0, |m| m.len());
     let mut head = Vec::with_capacity(HEADER_BYTES);
     if f.take(HEADER_BYTES as u64).read_to_end(&mut head).is_err() {
