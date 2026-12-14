@@ -1,7 +1,9 @@
 //! N7 (ADR 0073 rule 3.13, amendment 2026-12-13 part 7) for a MIDI-only pass with no audio device
 //! at all, through the attached host on the device-free Player (the helpers of `gates_tests.rs`;
 //! no recorder, no input, no driver): a punch in on the fly carries its press through Stop and
-//! placement.
+//! placement; the judgment's capture-table rows for the MIDI-only path: consecutive punches and a
+//! cancel then a rearm each take their own press and inherit no loss; a stopped start, a count-in,
+//! an Autopunch pass and a resumed pass carry none.
 use super::*;
 use transit_model::TrackId;
 
@@ -72,4 +74,80 @@ fn a_midi_only_punch_with_no_audio_device_is_placed_from_its_press() {
     let report = app.pass_report.clone().unwrap_or_default();
     assert!(!report.contains("not recorded"), "{report}");
     assert!(app.recorder.is_none(), "no audio device was opened");
+}
+
+/// The judgment's row "cancel, rearm and consecutive punches" (MIDI-only, host level): a first
+/// punch whose press lost MIDI; a punch out on the fly and a second punch: the second takes its own
+/// press time and inherits no loss, so its report says none; a third punch cancelled by Stop at once
+/// (before any block latches it) places nothing, and a rearm after it takes its own press.
+#[test]
+fn consecutive_and_cancelled_midi_only_punches_take_their_own_press_and_inherit_no_loss() {
+    let (mut app, t, _dir) = playing_armed();
+    let (first, latch) = punch(&mut app, true);
+    player(&app).inject_midi_capture(event(latch.output_frame + 10, t, 60, true, false));
+    steps(&mut app, 4);
+    // Punch out on the fly: playback continues, the pass is placed.
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Playing && a.take_plan.is_none());
+    let report = app.pass_report.clone().unwrap_or_default();
+    assert_eq!(report.matches("may be missing").count(), 1, "the first pass's loss said once: {report}");
+    steps(&mut app, 3);
+    let (second, latch) = punch(&mut app, false);
+    assert!(second.host_ns > first.host_ns, "the second punch's own press: {first:?} then {second:?}");
+    assert!(!player(&app).midi_recording_reader().unwrap().press_lost(), "no loss inherited by the second pass");
+    player(&app).inject_midi_capture(event(latch.output_frame + 10, t, 62, true, false));
+    steps(&mut app, 4);
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Playing && a.take_plan.is_none());
+    let report = app.pass_report.clone().unwrap_or_default();
+    assert!(!report.contains("may be missing"), "the second pass inherits no loss: {report}");
+    assert_eq!(midi_clips(&app, t).len(), 2, "both passes placed");
+    // Cancel: Record, then Stop before any block ran.
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    let cancelled = player(&app).midi_recording_reader().unwrap().press().expect("pressed");
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    assert_eq!(midi_clips(&app, t).len(), 2, "the cancelled pass placed nothing");
+    // Rearm: Play, Record.
+    cmd(&mut app, "transport.play", json!({})).unwrap();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Playing);
+    steps(&mut app, 3);
+    let (rearmed, _) = punch(&mut app, false);
+    assert!(rearmed.host_ns > cancelled.host_ns, "the rearmed punch's own press: {cancelled:?} then {rearmed:?}");
+    assert!(!player(&app).midi_recording_reader().unwrap().press_lost(), "nothing inherited");
+}
+
+/// The judgment's row "stopped start, count-in, Autopunch and resume" (MIDI-only): none of these
+/// passes is a punch in on the fly, so none carries a press.
+#[test]
+fn a_stopped_start_a_count_in_an_autopunch_and_a_resumed_midi_pass_carry_no_press() {
+    let press = |app: &StudioApp| player(app).midi_recording_reader().and_then(|r| r.press());
+    // A stopped start.
+    let (mut app, _dir) = armed();
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    assert_eq!(press(&app), None, "a start from stop");
+    until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+    // An Autopunch pass: the host's plan given a punch range while it records (as the placement
+    // harness does); the pass is still the start from stop's.
+    if let Some(plan) = app.take_plan.as_mut() {
+        plan.punch = Some(transit_time::Range::new(24_000, 48_000));
+    }
+    steps(&mut app, 3);
+    assert_eq!(press(&app), None, "an Autopunch pass");
+    // A resumed pass: a take-safe locate while recording.
+    cmd(&mut app, "transport.locate", json!({"at": 96_000})).unwrap();
+    until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }) && a.take_plan.is_some());
+    assert!(player(&app).midi_recording_prepared(), "the resumed pass is prepared");
+    assert_eq!(press(&app), None, "a resumed pass");
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    until(&mut app, 400, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    // A count-in start.
+    let (mut app, _dir) = armed();
+    app.ui.count_in = true;
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    assert!(
+        app.count_in_state().is_some() || app.sim_count_in.is_some() || app.take_plan.as_ref().is_some_and(|p| p.count_in.is_some_and(|c| c > 0)),
+        "a count-in"
+    );
+    assert_eq!(press(&app), None, "a count-in start");
 }
