@@ -345,6 +345,58 @@ How to read it:
 
 Safety is the round trip's: one guard releases the note on every path, and the same Ctrl+C rules.
 
+## Recording a stamp trace
+
+`--stamp-trace <file.csv>` records what the audio driver reports for every callback, so recording-start
+placement can be qualified against real driver timing (gate 2 of the v0.8.0 release) instead of
+against the saved Focusrite trace alone. It opens the input and the output the way every other mode does
+(the output plays silence), writes one CSV row per callback and per direction, prints one summary line and
+exits by itself after `--seconds` (default 30 here). Run it with the interface idle: no loopback cable is needed.
+
+The file is the format of the saved trace in `crates/playback/src/device_clock/tests/focusrite_asio_trace.csv`
+(its six columns first, then `callback_index`, `first_frame`, `nominal_rate`, `quality` and
+`offset_uncertainty_ns`), so the same reader reads it. `#` header lines give the transit version, the backend,
+the device names as the driver reports them, the sample rate, the period, the capture duration and the OS
+family (on Linux also the audio route, read from the device name: an ALSA hardware device, or a plug that
+a sound server may serve). A `# trailer:` line gives the rows and the dropped rows per direction. The file
+holds **no audio** and **no identity**: not the user name, the machine name, the home folder or the path you
+gave `--stamp-trace`. The callbacks only push one fixed-size row into a ring that a second thread drains; a
+full ring counts the row as dropped and never waits. The file is written when the run ends, so let it finish
+(a run cut short with Ctrl+C leaves no file).
+
+The summary line is the quick check: both directions should show a few thousand callbacks (30 seconds at
+a 64-frame period is about 22,500 each), `dropped 0` and a stamp-phase jump of a few milliseconds at most
+(the largest change of host time minus backend time between adjacent callbacks). A direction with no
+callbacks ends the run with an error.
+
+Commands (close other audio programs first; build once with `cargo build --release -p audio-bench`, or use
+the `audio-bench` binary of a release archive; `cargo xtask audio-bench <options>` runs the same options).
+Names come from `--list-devices`:
+
+```
+# Linux, ALSA hardware device directly
+audio-bench --backend cpal --device "hw:CARD=<card>,DEV=0" --period 64 --stamp-trace trace-alsa.csv
+# Linux, through the sound server (PipeWire or PulseAudio plug)
+audio-bench --backend cpal --device pipewire --period 64 --stamp-trace trace-server.csv
+# Windows, ASIO driver (the driver's registry name)
+audio-bench.exe --backend asio --device "<driver registry name>" --period 64 --stamp-trace trace-asio.csv
+# Windows, WASAPI (the output and input endpoints; add --mode exclusive to hold the device)
+audio-bench.exe --backend wasapi --device "<output endpoint>" --in-device "<input endpoint>" --period 64 --stamp-trace trace-wasapi.csv
+# macOS (CoreAudio through cpal)
+audio-bench --backend cpal --device "<device name>" --period 64 --stamp-trace trace-coreaudio.csv
+```
+
+Run 30 seconds for each condition worth having, and name the file for it:
+
+- **Idle**: nothing else running.
+- **Under CPU load**: a CPU-heavy program running on every core (a video encode, a compile).
+- **While another application plays audio**: a music player or a browser video through the same device.
+- **After a device change**, if it is safe for you: unplug and replug the interface, or change its sample
+  rate in the driver's panel, then run again with `--rate` set to the new rate.
+
+Attach the files to the issue the maintainers name. Nothing else needs to go with them: the header says
+which gear and which transit version made the trace.
+
 ## Call for testers
 
 Hardware numbers from other machines are the most useful addition to this folder. See
