@@ -137,11 +137,15 @@ name comes from the environment, `/etc/hostname`, or on macOS (no `HOSTNAME`, no
 three names in the system preferences file, read once when a log starts (path and XML form not yet confirmed on a
 Mac; `plist_computer_names`, read capped at 1 MiB, a `warn` line in transit.log when nothing is found, no helper
 process). The owner in a computer name of the form "<Owner>'s <model>" (a straight or curly apostrophe followed by `s`
-and a space; three characters or more) is replaced like the user name, after the computer names themselves. The
-profile folder's name counts as a user name. User names and owners match as substrings (missing an identity is worse
-than damaging a gear name); computer names match whole words (a 15-character Windows name also takes the rest of the
-word). The header has a "Hidden names" line (`Redaction::hidden_names_line`: the kinds hidden, never the names, and a
-sentence when the computer's name was not found). The header
+and a space; three characters or more) is replaced like the user name. The profile folder's name counts as a user name
+(unless it has no letter). `Redaction::apply` is one pass over the original text (`redaction.rs`): every name's matches
+are found first, overlapping matches merge into one span, and each span is replaced once, by the placeholder of the
+longest name inside it (a tie goes to the computer name, then the home folder, then the user), so no order of names can
+leave a fragment; a property test with a seeded generator and an independent oracle holds that. User names and owners
+match as substrings (missing an identity is worse than damaging a gear name); computer names match whole words (a
+15-character computer name, the Windows limit, also takes the rest of the word). The header has a "Hidden names" line
+(`Redaction::hidden_names_line`: the kinds hidden, never the names; the kinds too short to hide; and a sentence when the
+computer's name was not found). The header
 states the filters, time column, `host_ns`, Middle C and SysEx rules and names the audio device.
 
 **Retention (maintainer, 2026-12-12).** Logs are deliberate, individually capped captures: nothing
