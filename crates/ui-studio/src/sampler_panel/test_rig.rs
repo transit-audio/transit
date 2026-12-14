@@ -172,14 +172,18 @@ impl T {
         self.settle_imports();
     }
 
-    /// Runs frames until the arrangement's queued imports are committed (or 10 s).
+    /// Runs frames until the arrangement's queued imports are committed or dropped. Only the
+    /// engine's import workers finishing ends the wait; the shared stall bound
+    /// (`transit_rt::testing::stall`, minutes) is a deadlock guard, never a deadline a slow disk or
+    /// a starved worker can run out.
     pub fn settle_imports(&mut self) {
-        let t0 = std::time::Instant::now();
-        while self.app.imports.active() && t0.elapsed().as_secs() < 10 {
+        transit_rt::testing::stall::until("the import workers finish and every queued import is placed or dropped", || {
+            if !self.app.imports.active() {
+                return true;
+            }
             self.frames(6);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        assert!(!self.app.imports.active(), "imports never finished: {}", self.app.status);
+            false
+        });
     }
 
     /// Drops `path` with no pointer motion in the drop's frame (egui's pointer stays where it last
