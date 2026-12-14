@@ -187,7 +187,7 @@ fn a_converted_rate_lead_agrees_at_its_q() {
     p.rate = 44_100;
     p.takes[0].press_frames = Some(1_919);
     p.takes[0].press_lead = vec![LeadPiece { at: 48_000 - 2_089, len: 2_089 }];
-    assert_eq!(placed(run(&p, Origin::Verified(o))).approximate, false);
+    assert!(!placed(run(&p, Origin::Verified(o))).approximate);
     p.takes[0].press_lead = vec![LeadPiece { at: 48_000 - 1_919, len: 1_919 }];
     let est = placed(run(&p, Origin::Verified(o)));
     assert_eq!((est.press_lead, est.approximate), (linear(48_000, 2_089), true), "raw frames are not session samples");
