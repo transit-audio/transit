@@ -27,6 +27,7 @@ pub mod kept_pass;
 pub mod midi_journal;
 pub mod midi_take;
 mod midi_undo;
+pub(crate) mod orphan_takes;
 pub mod path_latency;
 mod plugin_hosts;
 pub mod presets;

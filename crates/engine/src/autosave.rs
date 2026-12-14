@@ -562,12 +562,19 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
+    // Interrupted take files nothing accounts for, found whether the plan is readable or not,
+    // before anything of the pass is placed or listed (ADR 0073 amendment 2026-12-13, 4.6).
+    let accounted = crate::orphan_takes::accounted(&s, left.origin.as_deref(), plan.as_ref(), left.dir.parent(), &left.dir);
+    let orphans = crate::orphan_takes::discover(&take_folders(left), &accounted);
+    let pass_id = plan.as_ref().and_then(|p| p.pass_id);
     // Checked before any work for the pass (O.4.3, amended 2026-12-08 (2)).
     if let Some(why) = plan.as_ref().and_then(|p| Some(crate::io::inconsistent_listing(&s, p, p.pass_id?)).flatten()) {
         // No take file is repaired or read for the pass, nothing is placed; the entries stay listed.
         home_relative(&mut s, left.origin.as_deref());
         install(e, s, left.origin.clone());
         let refused = crate::io::unreadable_kept(e, &why, crate::io::MidiOutcome::Refused).refused;
+        // Nothing is listed for a pass whose listing is not consistent: found files are only said.
+        crate::orphan_takes::keep(e, orphans, None);
         return Ok(Recovery { missing, midi: Ok(crate::midi_journal::Recovered { refused: refused.clone(), ..no_midi() }), refused });
     }
     let unfinished = plan.map(|plan| {
@@ -589,6 +596,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
                  or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing"
             );
             let kept = crate::io::keep_pass(e, &plan, takes, guidance, listed.as_deref());
+            crate::orphan_takes::keep(e, orphans, pass_id);
             let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
             return Ok(Recovery { missing, midi, refused: Some(status) });
         }
@@ -596,6 +604,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let before = e.session_arc();
     // Placed as Stop places it: material under the take stays as the previous take (#25).
     let placed = crate::io::place_pass(e, &plan, takes, true, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
+    crate::orphan_takes::keep(e, orphans, pass_id);
     // A journal cut off by the crash: its complete records were placed, and it is said (O.5.2).
     if let (Some(n), None) = (pass.as_ref().and_then(|p| p.cut_off), &placed.refused) {
         e.warn(crate::midi_journal::cut_off_note(n));
@@ -816,7 +825,7 @@ fn is_take_header(head: &[u8], expected: &[u8]) -> bool {
 }
 
 /// The recording plan in `dir`.
-fn plan_of(dir: &Path) -> Option<Recording> {
+pub(crate) fn plan_of(dir: &Path) -> Option<Recording> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDING)).ok()?).ok()
 }
 
@@ -967,7 +976,7 @@ pub fn discard(left: &Leftover) {
 /// How many folders below the autosave root [`unshared_journal`] searches through, and how many
 /// folders it reads at most: a root beyond either keeps the journal.
 const SEARCH_DEPTH: usize = 16;
-const SEARCH_FOLDERS: usize = 10_000;
+pub(crate) const SEARCH_FOLDERS: usize = 10_000;
 
 /// `journal` (named by `left`'s plan) lies in `left`'s own folder, or no other folder under the
 /// autosave root names it in its plan. The root is searched through its whole tree, folder by
@@ -1083,6 +1092,9 @@ mod tests;
 #[path = "tests_autosave_journal.rs"]
 mod tests_journal;
 
+#[cfg(test)]
+#[path = "tests_orphan_takes.rs"]
+mod tests_orphan_takes;
 #[cfg(test)]
 #[path = "tests_placement_recovery.rs"]
 mod tests_placement_recovery;
