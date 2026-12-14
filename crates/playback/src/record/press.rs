@@ -112,11 +112,21 @@ pub(super) struct LeadShared {
     frames: AtomicU64,
     why: AtomicU8,
     orderly: AtomicBool,
+    /// The writer's finalized decision ([`PressDecision`]): its fields, then `decided` (Release).
+    decided: AtomicBool,
+    decision: [AtomicU64; 5],
 }
 
 impl LeadShared {
     pub(super) fn new() -> LeadShared {
-        LeadShared { state: AtomicU8::new(NONE), frames: AtomicU64::new(0), why: AtomicU8::new(0), orderly: AtomicBool::new(false) }
+        LeadShared {
+            state: AtomicU8::new(NONE),
+            frames: AtomicU64::new(0),
+            why: AtomicU8::new(0),
+            orderly: AtomicBool::new(false),
+            decided: AtomicBool::new(false),
+            decision: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
     }
 
     /// Control thread, at arm, before the writer starts.
@@ -124,7 +134,29 @@ impl LeadShared {
         self.state.store(NONE, Ordering::Relaxed);
         self.frames.store(0, Ordering::Relaxed);
         self.why.store(0, Ordering::Relaxed);
+        self.decided.store(false, Ordering::Relaxed);
         self.orderly.store(false, Ordering::Release);
+    }
+
+    /// The writer's finalized decision, once it has published one (see [`super::Recorder::press_decision`]).
+    pub(super) fn decision(&self) -> Option<PressDecision> {
+        if !self.decided.load(Ordering::Acquire) {
+            return None;
+        }
+        let [flags, lead_frames, latch, transport, latch_output_frame] = self.decision.each_ref().map(|w| w.load(Ordering::Relaxed));
+        Some(PressDecision { flags: flags as u16, lead_frames, latch: latch as i64, transport, latch_output_frame })
+    }
+
+    /// Writer: publish the decision, once per pass (after its descriptors are written).
+    fn decide(&self, d: &PressDecision) {
+        if self.decided.load(Ordering::Relaxed) {
+            return;
+        }
+        let words = [u64::from(d.flags), d.lead_frames, d.latch as u64, d.transport, d.latch_output_frame];
+        for (slot, word) in self.decision.iter().zip(words) {
+            slot.store(word, Ordering::Relaxed);
+        }
+        self.decided.store(true, Ordering::Release);
     }
 
     pub(super) fn report(&self) -> PressLead {
@@ -260,7 +292,7 @@ impl Lead {
         let Some(press) = press else {
             log::warn!("recording: the press of this punch could not be placed on the input; the take starts at its latch and is approximate");
             reader.mark_approximate();
-            publish(takes, &decide(flags::PRESS_LOST, 0));
+            publish(shared, takes, &decide(flags::PRESS_LOST, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         };
@@ -271,7 +303,7 @@ impl Lead {
                 reader.mark_approximate();
                 flag = flags::PRESS_LOST;
             }
-            publish(takes, &decide(flag, 0));
+            publish(shared, takes, &decide(flag, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         }
@@ -304,7 +336,7 @@ impl Lead {
         };
         if from >= latch {
             // Shortened past the latch: nothing of the press is kept.
-            publish(takes, &decide(flags::PRESS_LOST, 0));
+            publish(shared, takes, &decide(flags::PRESS_LOST, 0));
             self.phase = Phase::Done;
             return Decision::Start(latch);
         }
@@ -344,7 +376,7 @@ impl Lead {
         match shared.lead.state.load(Ordering::Acquire) {
             CONFIRMED => {
                 if let Phase::Holding { history, decision, .. } = std::mem::take(&mut self.phase) {
-                    publish(takes, &decision);
+                    publish(shared, takes, &decision);
                     let data: Vec<f32> = history.iter().map(|x| shared.losses.finite(*x)).collect();
                     if !data.is_empty() {
                         takes.iter_mut().for_each(|take| take.write(&data, channels));
@@ -368,7 +400,7 @@ impl Lead {
         log::warn!("recording: the press lead was dropped ({}); the take starts at its latch and is approximate", why.reason());
         if let Phase::Holding { decision, .. } = &self.phase {
             let lost = (decision.flags & flags::DEGRADED_CLOCK) | flags::FINALIZED | flags::PRESS_LOST;
-            publish(takes, &PressDecision { flags: lost, lead_frames: 0, ..*decision });
+            publish(shared, takes, &PressDecision { flags: lost, lead_frames: 0, ..*decision });
         }
         shared.lead.drop_lead(why);
         reader.mark_approximate();
@@ -377,9 +409,11 @@ impl Lead {
     }
 }
 
-/// Write the finalized descriptor into each punch take of the pass, before any of its audio.
-fn publish(takes: &mut [TakeWriter], decision: &PressDecision) {
+/// Write the finalized descriptor into each punch take of the pass, before any of its audio; then
+/// publish the decision for the host.
+fn publish(shared: &Shared, takes: &mut [TakeWriter], decision: &PressDecision) {
     for take in takes.iter_mut() {
         take.publish(decision);
     }
+    shared.lead.decide(decision);
 }

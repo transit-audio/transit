@@ -290,3 +290,34 @@ fn a_punch_takes_audio_is_the_same_bytes_with_and_without_the_chunk_riff_and_rf6
         }
     }
 }
+
+/// The writer's finalized decision is published once, after its descriptors are written, for the
+/// host to read (audio only: the MIDI journal never waits for it, the N7 judgment's ruling 2); none
+/// while the lead is held, none after the next arm's reset.
+#[test]
+fn the_writers_finalized_decision_is_published_once_decided() {
+    use super::press_writer::{BLOCK, clocked_start, frames, gate, pumped};
+    let (_fake, recorder) = pumped(40, 12);
+    let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
+    let press = arm - 500;
+    let (reader, input_start) = clocked_start(latch, press);
+    let (_path, _writes, take) = recorded("decision", vec![0], Some(0), None);
+    let mut takes = vec![take];
+    let mut gate = gate(&reader, input_start);
+    let fifo = frames(arm..arm + 12 * BLOCK);
+    let held = BLOCK as usize * 4;
+    gate.write(&recorder.shared, &mut takes, &fifo[..held], 1).unwrap();
+    assert_eq!(recorder.press_decision(), None, "held: not decided yet");
+    assert!(recorder.confirm_press_lead());
+    gate.write(&recorder.shared, &mut takes, &fifo[held..], 1).unwrap();
+    let decided = press::PressDecision {
+        flags: flags::FINALIZED,
+        lead_frames: latch - press,
+        latch: 0,
+        transport: reader.ticket().sequence(),
+        latch_output_frame: 9_000,
+    };
+    assert_eq!(recorder.press_decision(), Some(decided));
+    recorder.shared.lead.reset();
+    assert_eq!(recorder.press_decision(), None, "a new arm starts undecided");
+}

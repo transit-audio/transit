@@ -813,6 +813,14 @@ impl Recorder {
         }
     }
 
+    /// The take writer's finalized decision on this pass's press lead, once it has written it into
+    /// its punch takes' descriptors (ADR 0073 amendment 2026-12-13, part 2.6); None before, and for
+    /// a pass without a press. It governs the pass's audio only: the MIDI journal never waits for
+    /// it.
+    pub fn press_decision(&self) -> Option<press::PressDecision> {
+        self.shared.lead.decision()
+    }
+
     /// What became of this pass's press lead (ADR 0073 rule 3.13).
     pub fn press_lead(&self) -> press::PressLead {
         self.shared.lead.report()
