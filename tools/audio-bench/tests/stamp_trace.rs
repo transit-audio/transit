@@ -355,3 +355,15 @@ fn the_input_follows_the_output_rate_in_a_capture_and_not_in_the_other_modes() {
     let other = audio_bench::session::run_with(&split(), &request, &trace::Recorder::new(8), &mut || Ok(())).expect("the other modes' open");
     assert_eq!((other.render_rate, other.capture_rate), (44_100, Some(48_000)), "the other modes plan the input at the requested rate");
 }
+
+/// The header gives the input's rate beside the output's, so an input that opened at another rate is
+/// not hidden by `sample_rate_hz`.
+#[test]
+fn the_header_gives_the_inputs_own_rate_when_it_differs_from_the_outputs() {
+    let capture = capture_of(&device(44_100, &[44_100, 48_000]).with_input_rates(&[44_100]), 0);
+    assert_eq!((capture.opened.render_rate, capture.opened.capture_rate), (48_000, Some(44_100)));
+    assert!(header_line(&capture, "# sample_rate_hz=48000 (rate_source=transit-default)"));
+    assert!(header_line(&capture, "# input_sample_rate_hz=44100"));
+    let same = capture_of(&device(48_000, &[48_000]), 0);
+    assert!(header_line(&same, "# input_sample_rate_hz=48000"));
+}

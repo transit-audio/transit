@@ -444,6 +444,8 @@ impl Capture {
         lines.push(comment(&format!("input_device={}", self.opened.capture_device.as_deref().unwrap_or("none"))));
         let source = |given: bool| if given { "given" } else { "default" };
         lines.push(comment(&format!("sample_rate_hz={} (rate_source={})", self.opened.render_rate, self.rate_source())));
+        lines
+            .push(comment(&format!("input_sample_rate_hz={}", self.opened.capture_rate.map_or_else(|| "none".to_string(), |rate| rate.to_string()))));
         lines.push(comment(&format!("mode={:?} (mode_source={})", self.request.mode, source(self.request.mode != ab::Mode::Shared))));
         lines.push(comment(&format!(
             "device_source: output={} input={}",
