@@ -93,13 +93,20 @@ fn keys_event(r: &Rig, frame: u64, message: transit_mix::Message, press: bool) -
     }
 }
 
-/// N7 judgment 4.C: a MIDI-only punch stopped before any host frame followed its latch (so no live
-/// journal update ever ran) keeps its press lead: the pass's press evidence is frozen before the
-/// pass's reader goes, so the journal's header and the placed clip carry the press, and a note
-/// played between the press and the latch is placed before the latch.
-#[test]
-fn a_midi_punch_stopped_before_its_first_live_journal_update_keeps_its_press_lead() {
-    let mut r = rig(Reference::Heard, true, Clock::Validated, "press-midi-quick-stop");
+/// What a MIDI-only punch stopped right after its latch left: the press its journal's header
+/// carries, the placed clips on Keys, the latch, and the pass's report.
+struct QuickStop {
+    press: transit_engine::take_placement::PassPress,
+    clips: Vec<transit_model::Clip>,
+    latch: transit_playback::record::start::Point,
+    report: String,
+}
+
+/// A MIDI-only punch on the validated rig, pumped with no host frame from Record until its latch
+/// (so no live journal update runs), a note pressed 200 frames before the latch and released 300
+/// after it, `before_stop` run on the live pass, then Stop.
+fn quick_stop(tag: &str, before_stop: impl FnOnce(&Rig)) -> QuickStop {
+    let mut r = rig(Reference::Heard, true, Clock::Validated, tag);
     r.cmd("mix.record_arm", json!({"tracks": [r.take.0], "value": false}));
     r.run(30);
     r.cmd("transport.play", json!({"from": 0}));
@@ -119,6 +126,7 @@ fn a_midi_punch_stopped_before_its_first_live_journal_update_keeps_its_press_lea
     let player = r.t.app.player.as_ref().unwrap();
     player.inject_midi_capture(keys_event(&r, latch.output_frame - 200, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
     player.inject_midi_capture(keys_event(&r, latch.output_frame + 300, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
+    before_stop(&r);
     r.cmd("transport.stop", json!({}));
     // The journal as Stop left it, before any later frame hands it on.
     let name = r.t.app.engine.session().name.clone();
@@ -131,16 +139,45 @@ fn a_midi_punch_stopped_before_its_first_live_journal_update_keeps_its_press_lea
         .expect("Stop wrote the journal");
     let journal = transit_engine::midi_journal::read(&path).expect("the journal reads");
     let press = journal.header.press.clone().expect("the journal's header carries the press");
-    assert!(press.len > 200, "the lead reaches back past the note played before the latch: {press:?}");
+    let report = r.t.app.pass_report.clone().unwrap_or_default();
     r.run(5);
     let keys = r.keys.unwrap();
-    let clips: Vec<_> = r.t.app.engine.session().track(keys).unwrap().playlists.iter().flat_map(|p| p.clips.clone()).collect();
-    assert_eq!(clips.len(), 1, "one MIDI clip placed");
-    assert_eq!(clips[0].start, latch.position.sample - press.len, "the clip starts at the press");
-    let transit_model::ClipContent::Midi { sequence } = &clips[0].content else { panic!("a MIDI clip") };
-    assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
+    let clips = r.t.app.engine.session().track(keys).unwrap().playlists.iter().flat_map(|p| p.clips.clone()).collect();
     r.cmd("transport.stop", json!({}));
     r.run(5);
+    QuickStop { press, clips, latch, report }
+}
+
+/// N7 judgment 4.C: a MIDI-only punch stopped before any host frame followed its latch (so no live
+/// journal update ever ran) keeps its press lead: the pass's press evidence is frozen before the
+/// pass's reader goes, so the journal's header and the placed clip carry the press, and a note
+/// played between the press and the latch is placed before the latch.
+#[test]
+fn a_midi_punch_stopped_before_its_first_live_journal_update_keeps_its_press_lead() {
+    let q = quick_stop("press-midi-quick-stop", |_| {});
+    assert!(q.press.len > 200, "the lead reaches back past the note played before the latch: {:?}", q.press);
+    assert_eq!(q.clips.len(), 1, "one MIDI clip placed");
+    assert_eq!(q.clips[0].start, q.latch.position.sample - q.press.len, "the clip starts at the press");
+    let transit_model::ClipContent::Midi { sequence } = &q.clips[0].content else { panic!("a MIDI clip") };
+    assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
+}
+
+/// N7 ruling 5 and the amendment's part 7.7: a press whose replay ring lost MIDI is persisted in
+/// the journal's header and said once in the pass's report, as a possible loss, never as estimated
+/// timing (the validated clock maps the press); without a loss nothing of it is said.
+#[test]
+fn a_midi_press_that_lost_events_is_persisted_and_said_once_without_an_estimate() {
+    let lost = quick_stop("press-midi-lost", |r| {
+        r.t.app.player.as_ref().unwrap().midi_recording_reader().unwrap().mark_press_lost_for_test();
+    });
+    assert!(lost.press.press_lost, "the journal's header carries the loss");
+    let says = |q: &QuickStop, text: &str| q.report.matches(text).count();
+    let (loss, estimate) = ("may be missing", "estimated");
+    assert_eq!((says(&lost, loss), says(&lost, estimate)), (1, 0), "the loss once, no estimate: {}", lost.report);
+    assert_eq!(lost.clips.len(), 1, "the pass is placed: {}", lost.report);
+    let kept = quick_stop("press-midi-not-lost", |_| {});
+    assert!(!kept.press.press_lost);
+    assert_eq!((says(&kept, loss), says(&kept, estimate)), (0, 0), "nothing of a loss: {}", kept.report);
 }
 
 /// N7 ruling 4: a MIDI-only punch carries its press in the host clock domain: the interface's

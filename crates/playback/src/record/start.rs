@@ -551,6 +551,16 @@ impl Reader {
         self.mark_approximate();
     }
 
+    /// Tests: as the audio thread's replay ring marks an eviction of the press's MIDI
+    /// ([`Publisher::mark_press_lost`]), for a host test that cannot service a thousand live events.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn mark_press_lost_for_test(&self) {
+        if self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence {
+            self.shared.press_lost.store(true, Ordering::Release);
+        }
+    }
+
     /// The audio thread may have lost MIDI events of this ticket's press.
     pub fn press_lost(&self) -> bool {
         self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence && self.shared.press_lost.load(Ordering::Acquire)

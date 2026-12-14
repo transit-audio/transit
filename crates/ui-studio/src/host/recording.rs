@@ -831,6 +831,10 @@ impl StudioApp {
             }
         }
         let short: Vec<String> = said.iter().filter(|m| m.starts_with(SHORT_LAP_NOTE)).map(|m| m.trim_end_matches('.').to_string()).collect();
+        // A press whose replay ring lost MIDI, once per pass (N7 ruling 5; part 7.7).
+        if said.iter().any(|m| m == transit_engine::take_placement::PRESS_LOST_NOTE) {
+            notes.push(transit_engine::take_placement::PRESS_LOST_NOTE.trim_end_matches('.').to_string());
+        }
         if files > 2 || u64::try_from(short.len()).unwrap_or(u64::MAX) != files {
             notes.push(format!("{SHORT_LAP_NOTE}: {files} take files keep such a lap (see the log)"));
         } else {

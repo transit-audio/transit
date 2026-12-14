@@ -223,8 +223,9 @@ impl StudioApp {
     /// The MIDI side's press lead (ADR 0073 rule 3.13), once the pass latched: its pieces through
     /// the transport history from the press's output frame to the latch, into the pass's plan and
     /// returned with `plan` for the journal's header. Without a valid output map at the press, the
-    /// lead runs linearly from the earliest press event and the pass is marked approximate; so is a
-    /// pass whose capture may have lost press events (`press_lost`).
+    /// lead runs linearly from the earliest press event and the pass is marked approximate. A press
+    /// whose replay ring lost events carries `press_lost`: a possible loss, said once with the
+    /// pass, independent of the timing's quality (N7 ruling 5; amendment 2026-12-13, part 7.7).
     pub(super) fn plan_midi_press(
         &mut self,
         take: &transit_playback::MidiTake,
@@ -238,7 +239,7 @@ impl StudioApp {
         let Some(reader) = self.player.as_ref().and_then(transit_playback::Player::midi_recording_reader) else { return plan };
         let (Some(_), Some(point)) = (reader.press(), take.start) else { return plan };
         let Some(history) = reader.press_history() else { return plan };
-        let mut approximate = reader.press_lost();
+        let mut approximate = false;
         let lead = match history.press_output {
             Some(frame) => point.output_frame.saturating_sub(frame),
             None => {
@@ -248,10 +249,13 @@ impl StudioApp {
         };
         let pieces = transit_playback::timeline_map::press::lead_pieces(&history.segments, point.output_frame, point.position.sample, lead, 0);
         if pieces.approximate || approximate {
-            log::warn!("recording: the MIDI press lead is placed approximately (no output clock at the press, or press events lost)");
+            log::warn!("recording: the MIDI press lead is placed approximately (no output clock at the press)");
             reader.mark_press_approximate();
         }
-        let press = transit_engine::take_placement::PassPress::new(pieces.pieces.into_iter().map(|(at, len)| LeadPiece { at, len }).collect());
+        let press = transit_engine::take_placement::PassPress {
+            press_lost: reader.press_lost(),
+            ..transit_engine::take_placement::PassPress::new(pieces.pieces.into_iter().map(|(at, len)| LeadPiece { at, len }).collect())
+        };
         if let Some(p) = self.take_plan.as_mut() {
             p.press = Some(press.clone());
         }
