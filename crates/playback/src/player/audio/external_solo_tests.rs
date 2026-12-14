@@ -109,3 +109,26 @@ fn a_member_mute_a_group_mute_at_any_depth_and_a_vca_mute_silence_the_hardware_m
         }
     }
 }
+
+/// A VCA's Solo plays its assigned tracks on the external MIDI path too, without writing their own
+/// solos; a mute still beats it; an inactive VCA's solo solos nothing; a group on a soloed VCA plays
+/// its members.
+#[test]
+fn a_track_on_a_soloed_vca_sends_and_one_off_it_does_not() {
+    let (mut s, g, inside, outside) = session();
+    let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
+    s.track_mut(outside).unwrap().mixer.vca = Some(vca.0);
+    s.track_mut(vca).unwrap().mixer.solo = true;
+    assert_eq!(sent(&s), [outside.0], "the VCA's track plays, the other is soloed out");
+    assert!(!s.track(outside).unwrap().mixer.solo, "its own solo is not set");
+    let mut muted = s.clone();
+    muted.track_mut(outside).unwrap().mixer.mute = true;
+    assert!(sent(&muted).is_empty(), "its own mute beats the VCA's solo");
+    let mut off = s.clone();
+    off.track_mut(vca).unwrap().inactive = true;
+    assert_eq!(sent(&off), [inside.0, outside.0], "an inactive VCA's solo solos nothing");
+    let mut on_group = s.clone();
+    on_group.track_mut(outside).unwrap().mixer.vca = None;
+    on_group.track_mut(g).unwrap().mixer.vca = Some(vca.0);
+    assert_eq!(sent(&on_group), [inside.0], "a group on the soloed VCA plays its member");
+}
