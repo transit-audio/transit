@@ -301,7 +301,7 @@ fn a_comp_edit_follows_the_table() {
 }
 
 #[test]
-fn unlocking_undo_tempo_changes_and_track_deletion_still_work() {
+fn unlocking_undo_and_tempo_changes_still_work() {
     let (mut e, _, [_, l, _]) = audio(true);
     e.execute("clip.edit_lock", &json!({"clips": [l.0]})).unwrap();
     e.execute("clip.gain", &json!({"clips": [l.0], "db": -6.0})).unwrap();
@@ -312,7 +312,4 @@ fn unlocking_undo_tempo_changes_and_track_deletion_still_work() {
     // A tempo change moves an edit-locked MIDI clip with its bars (it is not time-locked).
     let (mut e, _, _) = midi(true);
     e.execute("event.tempo", &json!({"bpm": 60, "at": 0})).unwrap();
-    // Deleting the track takes its clips with it.
-    let (mut e, t, _) = audio(true);
-    e.execute("track.delete", &json!({"tracks": [t.0]})).unwrap();
 }

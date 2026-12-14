@@ -26,7 +26,6 @@ const COMP: &str = "Gtr has a locked clip in the comp edit";
 /// B1, the review's first path: Beat Detective with Separate and Set Tempo split an edit-locked
 /// audio clip, because the tempo change waived the left piece's new length.
 #[test]
-#[ignore = "#819 B1: fails until the fix"]
 fn beat_detective_with_separate_and_set_tempo_does_not_split_an_edit_locked_clip() {
     let mut e = crate::demo::demo_engine();
     let kick = e.session().track_by_name("Kick").unwrap().clone();
@@ -49,7 +48,6 @@ fn ticks_audio(clips: Vec<Clip>) -> (Engine, TrackId) {
 /// B1, the judge's example: two adjacent one-bar audio clips at 120 BPM, the first edit-locked;
 /// at 240 BPM the second starts half way into the first, and the retime would trim the first.
 #[test]
-#[ignore = "#819 B1: fails until the fix"]
 fn a_tempo_change_that_would_trim_an_edit_locked_clip_against_its_neighbor_is_refused_whole() {
     let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 0, 96_000);
     l.edit_locked = true;
@@ -68,7 +66,6 @@ fn a_tempo_change_that_would_trim_an_edit_locked_clip_against_its_neighbor_is_re
 /// B1's false refusal: a tempo change moves an edit-locked MIDI clip with its bars, fades, gain
 /// breakpoints and sync point included (a faithful conversion, ruling 7a).
 #[test]
-#[ignore = "#819 B1: fails until the fix"]
 fn a_tempo_change_moves_an_edit_locked_midi_clip_with_its_fades_envelope_and_sync_point() {
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
@@ -78,7 +75,10 @@ fn a_tempo_change_moves_an_edit_locked_midi_clip_with_its_fades_envelope_and_syn
     let mut e = Engine::new(s);
     e.execute("event.tempo", &json!({"bpm": 60, "at": 0})).unwrap();
     let m = e.session().track(t).unwrap().clips()[0].clone();
-    assert_eq!((m.start, m.length, m.fade_in.len, m.fade_out.len, m.sync_point, m.gain_env), (96_000, 192_000, 9_600, 9_600, 9_600, vec![(19_200, -3.0)]));
+    assert_eq!(
+        (m.start, m.length, m.fade_in.len, m.fade_out.len, m.sync_point, m.gain_env),
+        (96_000, 192_000, 9_600, 9_600, 9_600, vec![(19_200, -3.0)])
+    );
 }
 
 /// Track "Gtr": the active playlist holds `active`, a second playlist "Gtr.02" holds `take`.
@@ -160,7 +160,6 @@ mod backstop {
     }
 
     #[test]
-    #[ignore = "#819 invariant: fails until the fix"]
     fn a_locked_clip_moved_unchanged_to_another_playlist_breaks_it() {
         let before = doc();
         let mut after = before.clone();
@@ -185,7 +184,6 @@ mod backstop {
     }
 
     #[test]
-    #[ignore = "#819 invariant: fails until the fix"]
     fn its_playlist_starting_or_stopping_to_play_breaks_it() {
         let before = doc();
         let mut after = before.clone();
@@ -199,7 +197,6 @@ mod backstop {
     }
 
     #[test]
-    #[ignore = "#819 invariant: fails until the fix"]
     fn a_clip_newly_heard_over_it_breaks_it_and_one_already_there_does_not() {
         let before = doc();
         // A new clip over L on its playlist.
@@ -229,7 +226,6 @@ mod backstop {
     }
 
     #[test]
-    #[ignore = "#819 invariant: fails until the fix"]
     fn every_field_its_track_and_its_own_settings_are_compared() {
         let before = doc();
         let mut after = before.clone();

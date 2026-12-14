@@ -11,11 +11,38 @@
 //!
 //! A time-locked clip may be trimmed, separated (both pieces keep the lock), deleted and have
 //! its contents edited; it is never moved, overwritten, or cut into by a range edit.
+//!
+//! # The edit-lock invariant
+//!
+//! [`edit_lock_violation`] checks it after every edit, comparing the document before and after.
+//! For every clip that was edit-locked before the edit:
+//!
+//! 1. It still exists, on the same track and the same playlist ([`align`]: playlists have no id).
+//!    Deleting its track or playlist, flattening or deleting its take, or moving it to another
+//!    playlist breaks this.
+//! 2. It is the same clip: every field equal ([`same`]), and the settings it owns outside the
+//!    clip ([`owned`]) too. When the tempo map changed, the one other permitted result is the
+//!    clip as the retime places it from the old clip ([`crate::retime::followed`]: it follows its
+//!    bars, notes, fades, envelope, sync point and loop included); a split, a trim or anything
+//!    else the edit did to it is a change.
+//! 3. What plays in its span on its playlist is unchanged by the edit. Its playlist plays after
+//!    the edit exactly when it played before (or, when it stops playing, an edit-locked copy of
+//!    it, equal in every field but its id, plays in its place: Duplicate Playlist); and nothing
+//!    new is heard over it. The mix plays
+//!    every unmuted clip of the active playlist that overlaps the playhead, summed (audio) or
+//!    merged (MIDI events), so another clip covers it wherever their ranges overlap and the other
+//!    clip is unmuted ([`heard`]); layer order changes nothing that is heard. A clip that already
+//!    covered part of it may keep covering that part, or less; a new clip, a clip grown or moved
+//!    over it, or a covering clip unmuted, breaks the invariant.
+//!
+//! The exemptions are exactly: the lock toggles themselves (their own flags may change), and
+//! ordinary Undo and Redo. Nothing is exempt for a container: a track, playlist or take that holds
+//! an edit-locked clip is not deleted until the clip is unlocked.
 
 use crate::{Engine, EngineError, Result};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
-use transit_model::{Clip, ClipId, Session, TrackId};
+use std::collections::HashSet;
+use transit_model::{Clip, ClipId, Session, Track, TrackId};
 use transit_time::{Range, Samples};
 
 /// The first of `tracks` holding a locked clip (either lock) that a range edit over `range`
@@ -153,45 +180,195 @@ pub(crate) fn spare_edit_locked(e: &Engine, id: &str, p: &Value) -> Result<Optio
     Ok(Some((q, kept_notice(&kept, "change"))))
 }
 
-/// Commands that change an edit-locked clip by design: the lock toggles themselves, and undo and
-/// redo, which move between states the user already made.
-const AUTHORIZED: &[&str] = &["clip.edit_lock", "edit.undo", "edit.redo"];
+/// Commands that move between states the user already made: Undo and Redo (ruling 7c). A jump
+/// through Edit > Undo History is a run of Undo steps.
+const HISTORY: &[&str] = &["edit.undo", "edit.redo"];
 
-/// The backstop: an edit-locked clip of `before` that `after` changed or removed, as the refusal
-/// naming its track. A clip is matched by id on any playlist of any track, and compared without
-/// its lock flags and its take number (derived, never the user's). Not a change: a tempo-map
-/// change moving a clip that is not time-locked with its bars (start, length and loop follow the
-/// map), and the clip leaving with its whole track or playlist (a track or playlist deletion).
-pub(crate) fn edit_lock_violation(id: &str, before: &Session, after: &Session, _base: Option<&Session>) -> Option<EngineError> {
-    if AUTHORIZED.contains(&id) {
+/// The lock toggles themselves: they change the lock flags of the clips they name, nothing else.
+const LOCK_TOGGLES: &[&str] = &["clip.edit_lock", "clip.time_lock"];
+
+/// The backstop, as an invariant over the document before and after an edit `id` (see the module
+/// docs, "The edit-lock invariant"): the first edit-locked clip it breaks, as the refusal naming
+/// its track. `base` is the start of a tempo gesture (`Engine::execute_merged`), which every step
+/// of the gesture converts from: when the map changed, the clips are compared with it instead of
+/// with the previous step's result.
+pub(crate) fn edit_lock_violation(id: &str, before: &Session, after: &Session, base: Option<&Session>) -> Option<EngineError> {
+    if HISTORY.contains(&id) {
         return None;
     }
-    let locked: Vec<(&transit_model::Track, &Clip)> = before
-        .tracks
-        .iter()
-        .flat_map(|t| t.playlists.iter().flat_map(move |p| p.clips.iter().filter(|c| c.edit_locked).map(move |c| (t, c))))
-        .collect();
-    if locked.is_empty() {
-        return None;
-    }
-    let now: HashMap<ClipId, &Clip> = after.tracks.iter().flat_map(|t| t.playlists.iter().flat_map(|p| p.clips.iter())).map(|c| (c.id, c)).collect();
-    let retimed = before.tempo != after.tempo;
-    let changed = |t: &transit_model::Track, c: &Clip| match now.get(&c.id) {
-        Some(n) => !same(c, n, retimed),
-        None => after.track(t.id).is_some_and(|a| a.playlists.len() >= t.playlists.len()),
+    let before = match base {
+        Some(b) if before.tempo != after.tempo => b,
+        _ => before,
     };
-    let (t, _) = locked.into_iter().find(|(t, c)| changed(t, c))?;
-    Some(edit_locked_refusal(&[(t.name.clone(), ClipId(0))], "change"))
+    let conv = (before.tempo != after.tempo).then(|| crate::retime::Conversion::new(&before.tempo, &after.tempo, after.sample_rate));
+    let toggle = LOCK_TOGGLES.contains(&id);
+    for tb in before.tracks.iter().filter(|t| t.playlists.iter().any(|p| p.clips.iter().any(|c| c.edit_locked))) {
+        let ok = after.track(tb.id).is_some_and(|ta| {
+            let ctx = Ctx { before, after, tb, ta, map: align(tb, ta), conv: conv.as_ref().filter(|_| ta.ticks_timebase), toggle };
+            tb.playlists.iter().enumerate().all(|(i, p)| p.clips.iter().filter(|c| c.edit_locked).all(|l| ctx.holds(i, l)))
+        });
+        if !ok {
+            return Some(edit_locked_refusal(&[(tb.name.clone(), ClipId(0))], "change"));
+        }
+    }
+    None
 }
 
-/// `a` and `b` are the same clip for the edit lock (see [`edit_lock_violation`]).
-fn same(a: &Clip, b: &Clip, retimed: bool) -> bool {
-    let mut b = b.clone();
-    (b.edit_locked, b.time_locked, b.take) = (a.edit_locked, a.time_locked, a.take);
-    if retimed && !a.time_locked {
-        (b.start, b.length, b.looping) = (a.start, a.length, a.looping);
+/// One track's edit-locked clips, before and after an edit.
+struct Ctx<'a> {
+    before: &'a Session,
+    after: &'a Session,
+    tb: &'a Track,
+    ta: &'a Track,
+    /// Each playlist of `tb`: where it is in `ta`, `None` when it is gone ([`align`]).
+    map: Vec<Option<usize>>,
+    /// The tempo-map conversion the edit applied, on a track whose clips follow the bars.
+    conv: Option<&'a crate::retime::Conversion>,
+    toggle: bool,
+}
+
+impl Ctx<'_> {
+    /// Whether the edit-locked clip `l`, on the playlist at `i` before the edit, is intact.
+    fn holds(&self, i: usize, l: &Clip) -> bool {
+        let Some(j) = self.map.get(i).copied().flatten() else { return false };
+        let Some(pa) = self.ta.playlists.get(j) else { return false };
+        let Some(now) = pa.clip(l.id) else { return false };
+        // (iii) Its playlist plays after the edit exactly when it played before, or an identical
+        // edit-locked copy of it plays in its place (Duplicate Playlist makes the copy play).
+        if (i == self.tb.active_playlist) != (j == self.ta.active_playlist) && !(i == self.tb.active_playlist && self.stand_in(now)) {
+            return false;
+        }
+        // (ii) The clip as it was, or as the tempo map's conversion places it.
+        if !self.candidates(l).iter().any(|c| same(c, now, self.toggle)) {
+            return false;
+        }
+        if owned(self.before, l.id) != owned(self.after, l.id) {
+            return false;
+        }
+        // (iii) Nothing is heard over it that was not heard there before.
+        let Some(pb) = self.tb.playlists.get(i) else { return false };
+        pa.clips.iter().filter(|x| x.id != l.id).all(|x| {
+            let Some(over) = heard(x).and_then(|r| r.intersect(&now.range())) else { return true };
+            pb.clip(x.id).is_some_and(|was| {
+                self.candidates(was)
+                    .iter()
+                    .any(|c| heard(c).and_then(|r| r.intersect(&now.range())).is_some_and(|w| w.start <= over.start && over.end <= w.end))
+            })
+        })
     }
-    *a == b
+
+    /// Whether the playlist that plays after the edit holds an edit-locked copy of `now`: the
+    /// same clip in every field but its id, so the same performance plays in its span.
+    fn stand_in(&self, now: &Clip) -> bool {
+        self.ta
+            .playlist()
+            .is_some_and(|p| p.clips.iter().any(|c| c.id != now.id && c.edit_locked && same(&Clip { id: now.id, ..c.clone() }, now, false)))
+    }
+
+    /// What a clip may be after the edit when nothing changed it: itself, and under a tempo-map
+    /// change, also the clip its retime would place (it follows its bars; [`crate::retime`]).
+    fn candidates<'c>(&self, c: &'c Clip) -> Vec<std::borrow::Cow<'c, Clip>> {
+        let mut out = vec![std::borrow::Cow::Borrowed(c)];
+        if let Some(conv) = self.conv.filter(|_| !c.time_locked)
+            && let Some(moved) = crate::retime::followed(c, conv)
+        {
+            out.push(std::borrow::Cow::Owned(moved));
+        }
+        out
+    }
+}
+
+/// Where a clip is heard on its playlist: its range, unless it is muted. The mix plays every
+/// unmuted clip of the active playlist that overlaps the playhead, summed (transit-mix
+/// `render_audio_clips`, and every MIDI clip's events merged), so a clip covers another wherever
+/// their ranges overlap; layer order decides nothing that is heard.
+fn heard(c: &Clip) -> Option<Range> {
+    (!c.muted).then(|| c.range())
+}
+
+/// Each playlist of `before`: its index in `after`, or `None` when it is gone. Playlists have no
+/// id. Every command appends playlists or removes them, and none reorders or renames one, so the
+/// playlists that stay keep their order: each is matched in order to the next one of `after` with
+/// its name that shares a clip with it (or is empty, or it was).
+fn align(before: &Track, after: &Track) -> Vec<Option<usize>> {
+    let mut next = 0;
+    before
+        .playlists
+        .iter()
+        .map(|p| {
+            let found = (next..after.playlists.len()).find(|&k| {
+                after
+                    .playlists
+                    .get(k)
+                    .is_some_and(|q| q.name == p.name && (p.clips.is_empty() || q.clips.is_empty() || p.clips.iter().any(|c| q.clip(c.id).is_some())))
+            })?;
+            next = found + 1;
+            Some(found)
+        })
+        .collect()
+}
+
+/// The settings a clip owns that are stored outside it, by its id: clip effects
+/// (`clip_fx.<id>.*`, `clip_fx.bypass.<id>`) and elastic settings (`elastic.<id>.*`).
+fn owned(s: &Session, id: ClipId) -> Vec<(&str, Option<f64>)> {
+    let mut out = Vec::new();
+    for pre in [format!("clip_fx.{}.", id.0), format!("elastic.{}.", id.0)] {
+        let from = (std::ops::Bound::Included(pre.as_str()), std::ops::Bound::Unbounded);
+        out.extend(s.edit.values.range::<str, _>(from).take_while(|(k, _)| k.starts_with(&pre)).map(|(k, v)| (k.as_str(), Some(*v))));
+    }
+    out.extend(s.edit.flags.get(&format!("clip_fx.bypass.{}", id.0)).map(|k| (k.as_str(), None)));
+    out
+}
+
+/// `a` and `b` are the same clip for the edit lock: every field equal, except the take number (a
+/// derived label the take commands write and clear: it changes neither material, place nor
+/// sound), and the lock flags when the edit is a lock toggle. The fields are listed without `..`,
+/// so a field added to [`Clip`] has to be decided here.
+fn same(a: &Clip, b: &Clip, toggle: bool) -> bool {
+    let Clip {
+        id,
+        name,
+        start,
+        length,
+        content,
+        scale_mode,
+        gain_db,
+        gain_env,
+        fade_in,
+        fade_out,
+        muted,
+        edit_locked,
+        time_locked,
+        rating,
+        sync_point,
+        color,
+        stretch,
+        group,
+        loop_id,
+        looping,
+        take: _,
+        whole_fades,
+    } = a;
+    *id == b.id
+        && *name == b.name
+        && *start == b.start
+        && *length == b.length
+        && *content == b.content
+        && *scale_mode == b.scale_mode
+        && *gain_db == b.gain_db
+        && *gain_env == b.gain_env
+        && *fade_in == b.fade_in
+        && *fade_out == b.fade_out
+        && *muted == b.muted
+        && (toggle || (*edit_locked == b.edit_locked && *time_locked == b.time_locked))
+        && *rating == b.rating
+        && *sync_point == b.sync_point
+        && *color == b.color
+        && *stretch == b.stretch
+        && *group == b.group
+        && *loop_id == b.loop_id
+        && *looping == b.looping
+        && *whole_fades == b.whole_fades
 }
 
 /// Clip ids as a set, for [`range_refusal`]'s `spared`.
