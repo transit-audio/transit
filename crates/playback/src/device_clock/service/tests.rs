@@ -332,3 +332,7 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
     assert!(woke, "stop must wake the parked native worker");
     assert!(audio.poll_with(|| Some(now)).map.is_none());
 }
+
+mod displaced;
+mod displaced_rig_tests;
+mod displaced_stream;

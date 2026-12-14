@@ -1,0 +1,254 @@
+//! The stepped stream that drives the clock worker's own [`Pump::step`] with a [`Case`]'s callbacks,
+//! and the take a start is latched on. Everything is stepped: host time is the rig's, never a
+//! wall clock.
+use super::displaced::{Cadence, Case};
+use super::*;
+use crate::device_clock::{ClockFitter, ClockKey, Direction, Observations, Observer, Reader, SharedCounts};
+use crate::record::start;
+use std::sync::atomic::Ordering as AtomicOrdering;
+
+/// The worker's park period.
+pub(super) const TICK: u64 = 5_000_000;
+const SLOW_TICK: u64 = 50_000_000;
+/// The publication lane of [`Cadence::Every50MsOverflow`].
+const SMALL_LANE: usize = 4;
+/// How long [`Stream::resolve`] runs a start at most: well past the one-second wait.
+pub(super) const RESOLVE_NS: u64 = 3_000_000_000;
+
+/// What a start's placement published, read through the take's own reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Exact(u64),
+    Approximate(u64),
+    /// Refused, with the reader's error text.
+    Refused(&'static str),
+    Pending,
+}
+
+impl Outcome {
+    pub(super) fn frame(self) -> Option<u64> {
+        match self {
+            Self::Exact(frame) | Self::Approximate(frame) => Some(frame),
+            Self::Refused(_) | Self::Pending => None,
+        }
+    }
+}
+
+pub(super) struct Take {
+    _control: start::Control,
+    publisher: start::Publisher,
+    pub start: start::Reader,
+    pub reader: mapping::InputStart,
+}
+
+impl Take {
+    /// Latch the start at output host time `host` (zero: the output had no map), carrying the
+    /// duplex input ordinal `ordinal` when the shape publishes one.
+    pub(super) fn latch(&mut self, host: u64, ordinal: Option<u64>) {
+        let point =
+            start::Point { host_ns: host, output_frame: 0, position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 } };
+        assert!(self.publisher.start_placed(self.start.ticket(), point, ordinal, host == 0));
+    }
+    pub(super) fn outcome(&self) -> Outcome {
+        match self.reader.frame() {
+            Ok(None) => Outcome::Pending,
+            Ok(Some(frame)) if self.start.fallback().is_some_and(|f| f.approximate) => Outcome::Approximate(frame),
+            Ok(Some(frame)) => Outcome::Exact(frame),
+            Err(error) => Outcome::Refused(error),
+        }
+    }
+}
+
+pub(super) struct Stream {
+    observer: Observer,
+    pub pump: Pump,
+    placements: rtrb::Producer<mapping::Mapping>,
+    pub key: ClockKey,
+    pub case: Case,
+    /// Callbacks delivered so far (published or lost).
+    pub delivered: u64,
+    /// Callbacks whose observation was lost from publication (injected or lane overflow).
+    pub lost: Vec<u64>,
+    /// Worker steps taken.
+    pub steps: u64,
+    pub now: u64,
+    next_tick: u64,
+    /// The next listed time of [`Cadence::Steps`].
+    listed: usize,
+    last_due: u64,
+}
+
+impl Stream {
+    pub(super) fn open(case: &Case) -> Self {
+        Self::open_generation(case, 834)
+    }
+    /// Open `case`'s stream as input generation `generation` (a reopened device is a new one).
+    pub(super) fn open_generation(case: &Case, generation: u64) -> Self {
+        let key = ClockKey { generation, domain: 834, direction: Direction::Input };
+        let capacity = if case.cadence == Cadence::Every50MsOverflow { SMALL_LANE } else { crate::device_clock::OBSERVATIONS };
+        let (send, receive) = rtrb::RingBuffer::new(capacity);
+        let counts = Arc::new(SharedCounts::default());
+        let observer = Observer { key, rate: case.rate as u32, next_frame: case.base_frame, faulted: false, send, counts: Arc::clone(&counts) };
+        let observations = Observations { receive, counts };
+        let reader = ClockReader { inner: Box::new(Reader { observations, fitter: ClockFitter::new(key), origin: HostOrigin::default() }) };
+        let (pump, _, _, placements) = prepare(reader);
+        let now = case.opened;
+        Self {
+            observer,
+            pump,
+            placements,
+            key,
+            case: case.clone(),
+            delivered: 0,
+            lost: Vec::new(),
+            steps: 0,
+            now,
+            next_tick: now + TICK,
+            listed: 0,
+            last_due: 0,
+        }
+    }
+    pub(super) fn arm(&mut self) -> Take {
+        let (mut control, publisher) = start::pair(transit_mix::EngineEpoch(1));
+        let start = control.prepare().unwrap();
+        let (placement, reader) = mapping::pair(start.clone(), self.key);
+        let reader = reader.with_lifetime(Arc::clone(&self.pump.state.finished));
+        assert!(self.placements.push(placement).is_ok());
+        Take { _control: control, publisher, start, reader }
+    }
+    /// The duplex input ordinal a latch now would carry: the input's next frame, as its callback
+    /// publishes it, when the shape publishes one.
+    pub(super) fn ordinal(&self) -> Option<u64> {
+        self.case.shape.publishes_ordinal().then(|| self.observer.next_frame())
+    }
+    /// The input's next device frame (what its callback would publish).
+    pub(super) fn next_frame(&self) -> u64 {
+        self.observer.next_frame()
+    }
+    fn next_due(&self) -> Option<u64> {
+        if self.case.callbacks.is_some_and(|n| self.delivered >= n) {
+            return None;
+        }
+        Some(self.case.stamp(self.delivered).0)
+    }
+    /// Deliver the next callback without a worker step. Its observation is published, or lost
+    /// (injected, or the lane is full): the ordinal advances either way, as on a device.
+    fn deliver(&mut self) -> u64 {
+        let callback = self.delivered;
+        let (due, stamp) = self.case.stamp(callback);
+        assert!(due >= self.last_due, "the rig delivers callbacks in order ({callback} at {due})");
+        self.last_due = due;
+        let frames = self.case.frames(callback);
+        if self.case.dropped.is_some_and(|dropped| dropped(callback)) {
+            self.observer.next_frame += frames;
+            self.observer.counts.dropped.fetch_add(1, AtomicOrdering::Relaxed);
+            self.lost.push(callback);
+        } else if !self.observer.record(frames as usize, stamp) {
+            self.lost.push(callback);
+        }
+        self.delivered += 1;
+        self.now = self.now.max(due);
+        due
+    }
+    pub(super) fn step(&mut self, now: u64) {
+        self.now = self.now.max(now);
+        self.steps += 1;
+        assert!(self.pump.step(|| Some(now)));
+    }
+    /// The next time the worker services on its own schedule (not after a delivery).
+    fn next_timed_step(&self, stream_ended: bool) -> Option<u64> {
+        match &self.case.cadence {
+            Cadence::Every5Ms | Cadence::Every50MsOverflow => Some(self.next_tick),
+            Cadence::EveryCallback | Cadence::EveryThird => stream_ended.then_some(self.next_tick),
+            Cadence::Steps(times) => Some(times.get(self.listed).copied().unwrap_or(self.next_tick)),
+        }
+    }
+    fn tick_period(&self) -> u64 {
+        if self.case.cadence == Cadence::Every50MsOverflow { SLOW_TICK } else { TICK }
+    }
+    /// Run one event (a delivery or a worker step) at or before `until`; false when none is due.
+    fn advance(&mut self, until: u64) -> bool {
+        let due = self.next_due();
+        let timed = self.next_timed_step(due.is_none());
+        match (due, timed) {
+            (Some(due), timed) if due <= until && timed.is_none_or(|t| due <= t) => {
+                self.deliver();
+                let step = match self.case.cadence {
+                    Cadence::EveryCallback => true,
+                    Cadence::EveryThird => self.delivered.is_multiple_of(3),
+                    _ => false,
+                };
+                if step {
+                    self.step(due);
+                }
+                true
+            }
+            (_, Some(t)) if t <= until => {
+                match &self.case.cadence {
+                    Cadence::Steps(times) if self.listed < times.len() => self.listed += 1,
+                    _ => {}
+                }
+                self.next_tick = t + self.tick_period();
+                self.step(t);
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Run the stream and its worker to host time `until`.
+    pub(super) fn run_until(&mut self, until: u64) {
+        while self.advance(until) {}
+        self.now = self.now.max(until);
+    }
+    /// Run until `take` resolves, at most `limit` ns of host time; the outcome and the host time of
+    /// the event that resolved it.
+    pub(super) fn resolve(&mut self, take: &Take, limit: u64) -> (Outcome, Option<u64>) {
+        let end = self.now + limit;
+        loop {
+            let outcome = take.outcome();
+            if outcome != Outcome::Pending {
+                return (outcome, Some(self.now));
+            }
+            if !self.advance(end) {
+                return (take.outcome(), None);
+            }
+        }
+    }
+    pub(super) fn fitter(&self) -> &ClockFitter {
+        &self.pump.reader.inner.fitter
+    }
+}
+
+/// A start recorded on a case's stream.
+pub(super) struct Run {
+    pub outcome: Outcome,
+    /// The host time of the event that resolved the start.
+    pub resolved_at: Option<u64>,
+    /// The oracle's frame.
+    pub truth: Option<u64>,
+    /// The ordinal the latch carried.
+    pub ordinal: Option<u64>,
+    pub stream: Stream,
+}
+
+/// Open the case's stream, arm a take, latch at `case.at()` with the shape's ordinal and run until
+/// it resolves.
+pub(super) fn record(case: &Case) -> Run {
+    record_at(case, case.at())
+}
+
+/// As [`record`], the stream run to `latch_at` and the start latched there with host time `t`.
+pub(super) fn record_latched(case: &Case, latch_at: u64, t: u64) -> Run {
+    let mut stream = Stream::open(case);
+    let mut take = stream.arm();
+    stream.run_until(latch_at);
+    let ordinal = stream.ordinal();
+    take.latch(t, ordinal);
+    let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
+    Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }
+}
+
+/// As [`record`], with the start latched at host time `t` (reached by the stream first).
+pub(super) fn record_at(case: &Case, t: u64) -> Run {
+    record_latched(case, t, t)
+}
