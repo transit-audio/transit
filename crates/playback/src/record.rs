@@ -772,9 +772,10 @@ impl Recorder {
 
     /// The press of a punch in on the fly admitted now (ADR 0073 definition 1.6 and rule 3.13):
     /// host time now, or `arrival` (a mapped controller's arrival time), and the input's newest
-    /// committed frame for the degraded fallback. None without an input clock.
+    /// committed frame for the degraded fallback. None without an input clock. An arrival of 0 is
+    /// an event without a host stamp: the press is then the admission's (review N9).
     pub fn press(&self, arrival: Option<u64>) -> Option<start::Press> {
-        let host_ns = arrival.or_else(|| self.clock.as_ref().and_then(crate::device_clock::MaintainedClock::now_ns))?;
+        let host_ns = arrival.filter(|&a| a != 0).or_else(|| self.clock.as_ref().and_then(crate::device_clock::MaintainedClock::now_ns))?;
         let fallback =
             self.shared.history.committed().and_then(|c| Some(start::PressFallback { generation: c.generation, frame: c.end.checked_sub(1)? }));
         Some(start::Press { host_ns, fallback })

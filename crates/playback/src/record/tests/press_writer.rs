@@ -289,3 +289,14 @@ fn history_frames_pass_the_finite_filter_and_are_counted() {
         "the NaN is counted"
     );
 }
+
+/// Review N9: a controller arrival of 0 is an event without a host stamp, not a press at host time
+/// zero (which would make the whole replay ring press lead): the press falls back to its admission
+/// time, here none (a recorder without an input clock), never to 0.
+#[test]
+fn an_unstamped_controller_arrival_is_not_a_press_at_host_time_zero() {
+    let r = Recorder::detached("in");
+    assert_eq!(r.press(Some(5)).map(|p| p.host_ns), Some(5), "a stamped arrival is the press");
+    assert_ne!(r.press(Some(0)).map(|p| p.host_ns), Some(0), "an unstamped arrival is not a press at host time 0");
+    assert_eq!(r.press(Some(0)), r.press(None), "it is the press admission gives");
+}
