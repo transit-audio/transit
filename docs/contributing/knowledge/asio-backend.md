@@ -3,7 +3,8 @@
 Code: `crates/audio-asio` (`transit-audio-asio`). Decision: the draft native-ASIO amendment to
 [ADR 0016](../../adr/0016-native-wasapi-backend.md) (not yet accepted); unsafe policy:
 [ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md) and [`unsafe.md`](unsafe.md). 64-bit Windows
-only; the crate is empty elsewhere. No ASIO SDK, C++, bindgen or LLVM in its build.
+only; the crate is empty elsewhere. No ASIO SDK, C++, bindgen or LLVM in its build. Provenance:
+[`asio-provenance.md`](asio-provenance.md).
 
 ## Building
 
@@ -46,12 +47,14 @@ One dedicated thread, `transit-asio-host`, owns the driver object and makes ever
 
 Hand-written `#[repr(C)]` structures and the 24-slot `IASIO` vtable (`IUnknown`'s three, then the 21
 ASIO methods of `iasiodrv.h`, `extern "C"` with `this` first: on x64 and ARM64 that is the C++
-`thiscall`). Layouts follow `asio.h` under `#pragma pack(push,4)` (Windows), so `ASIODriverInfo`,
+`thiscall`). Layouts correspond to the published `asio.h` declarations under `#pragma pack(push,4)` (Windows), so `ASIODriverInfo`,
 `ASIOBufferInfo`, `ASIOTimeCode`, `AsioTimeInfo` and `ASIOCallbacks` are `packed(4)`; `ASIOSampleRate` is
 a `double` (`asiosys.h`), `ASIOSamples`/`ASIOTimeStamp` are `{hi, lo}`. Compile-time `size_of` and
 `offset_of` assertions pin every field and vtable slot: `ASIODriverInfo` 172 (`sysRef` at 164),
 `ASIOChannelInfo` 52, `ASIOClockSource` 48, `ASIOBufferInfo` 24, `ASIOTimeCode` 84, `AsioTimeInfo` 48,
 `ASIOTime` 148, `ASIOCallbacks` 32, vtable 24 pointers (`init` slot 3, `outputReady` slot 23).
+During development the layouts were cross-checked against the layout tests of cpal's `asio-sys`
+bindings, which bindgen generates from Steinberg's headers ([provenance](asio-provenance.md)).
 
 Drivers are created with `CoCreateInstanceEx(CLSID, CLSCTX_INPROC_SERVER)` and one `MULTI_QI` whose IID
 is the CLSID (the ASIO convention). `Driver` wraps the raw pointer, is neither `Send` nor `Sync`, and
