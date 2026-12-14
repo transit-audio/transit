@@ -243,7 +243,7 @@ mod placed {
     fn existing(e: &mut Engine, t: TrackId, start: Samples, len: Samples, notes: Vec<Note>) -> ClipId {
         let s = e.session_mut();
         let id = s.new_clip_id();
-        crate::edit::place_clip(s, t, Clip::midi(id, "old", start, len, Sequence { notes: notes.into(), ctrls: Vec::new() }));
+        assert!(crate::edit::place_clip(s, t, Clip::midi(id, "old", start, len, Sequence { notes: notes.into(), ctrls: Vec::new() })));
         id
     }
     fn note(pitch: u8, start: i64) -> Note {
