@@ -370,6 +370,8 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         monitor,
         // A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11): live hand state.
         grab,
+        // The write pass reports' run: written by the report after the render, never read by it.
+        stamp_run: _,
     } = st;
     // The clip-effect chains, sorted by clip id: the table holds nothing else.
     let ClipFxTable(chains) = clip_fx;

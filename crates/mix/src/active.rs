@@ -99,6 +99,8 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
     // adoption (ADR 0058 grab rule, as amended): a fresh state would take a second origin from the
     // lane further on.
     new.grab = old.grab;
+    // And the write pass's run (ADR 0073 rule 3.10 as amended, item 5): an adoption is no cut.
+    new.stamp_run = old.stamp_run;
     // The delays before keyed inserts continue from the old lines' history, insert by insert.
     for k in new.key_in.iter_mut() {
         if let Some(o) = old.key_in.iter().find(|o| o.slot == k.slot) {
@@ -831,7 +833,7 @@ impl MixEngine {
         // this block's stages used.
         if let Some(w) = self.stamps.as_mut() {
             let at = crate::write_stamp::ReportAt { session: s, busses, history: &self.history, ordinal, pos, frames, stopped: self.monitor_only };
-            w.report(at, p1.iter().chain(auxes.iter()).chain(others.iter()));
+            w.report(at, p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()));
         }
     }
 }

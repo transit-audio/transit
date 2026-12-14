@@ -1,0 +1,117 @@
+//! ADR 0073 rule 3.10 as amended 2026-12-13, item 5, the run identity and the losses: every report
+//! carries its track's run; the mix changes it where a run begins (a Start, a new play), after a
+//! report it could not deliver, and when told so from outside; every End a Stop owes and could not
+//! keep is counted.
+#![allow(clippy::unwrap_used)]
+
+use super::stamp_rig::Rig;
+use super::*;
+
+/// The reports of one track, without the Stopped ones.
+fn lanes(v: &[WriteStamp]) -> Vec<WriteStamp> {
+    v.iter().copied().filter(|x| x.kind != StampKind::Stopped).collect()
+}
+
+/// Every run begins at a Start: over a loop with wraps, consecutive reports share a run except
+/// where the later one is a Start; a new play begins a new run; no report has run 0.
+/// Negative control: no new run at a Start (`lanes`' push without `fresh`).
+#[test]
+fn a_run_begins_at_every_start_and_at_a_new_play() {
+    let mut r = Rig::new(0);
+    r.looped = Some(8_192);
+    let mut got = Vec::new();
+    for _ in 0..40 {
+        r.step();
+        r.block();
+        got.extend(r.drain());
+    }
+    r.stopped_block();
+    let first_play = lanes(&got).len();
+    got.extend(r.drain());
+    for _ in 0..4 {
+        r.step();
+        r.block();
+        got.extend(r.drain());
+    }
+    let v = lanes(&got);
+    assert!(v.iter().all(|x| x.run != 0), "every report names its run");
+    assert!(v.iter().filter(|x| x.kind == StampKind::Start).count() >= 2, "the loop wraps");
+    for (j, w) in v.windows(2).enumerate() {
+        let new_play = j + 1 == first_play + 1;
+        let changes = w[1].run != w[0].run;
+        let want = w[1].kind == StampKind::Start || new_play;
+        assert_eq!(changes, want, "report {}: {:?} after {:?}", j + 1, w[1], w[0]);
+    }
+}
+
+/// A report the ring cannot hold is counted and breaks its track's run: the first report delivered
+/// after the loss names another run than the last one delivered before it.
+/// Negative control: `StampWriter::emit` without the new run on a failed push.
+#[test]
+fn a_report_the_ring_cannot_hold_breaks_its_run() {
+    let mut r = Rig::sized(0, 64);
+    for _ in 0..WRITE_STAMPS + 40 {
+        r.step();
+        r.block();
+    }
+    let before = r.drain();
+    assert_eq!(before.len(), WRITE_STAMPS, "the ring filled");
+    assert!(r.rx.dropped() >= 40, "the losses are counted: {}", r.rx.dropped());
+    r.step();
+    r.block();
+    let after = r.drain();
+    assert_ne!(after[0].run, before[WRITE_STAMPS - 1].run, "the run is broken across the loss");
+}
+
+/// [`MixEngine::break_write_runs`] reports nothing and breaks every track's run.
+/// Negative control: `StampWriter::break_runs` doing nothing.
+#[test]
+fn breaking_the_runs_from_outside_reports_nothing_and_breaks_every_run() {
+    let mut r = Rig::new(0);
+    r.step();
+    r.block();
+    let a = r.drain();
+    r.rig.eng.break_write_runs();
+    assert!(r.drain().is_empty(), "nothing reported");
+    r.step();
+    r.block();
+    let b = r.drain();
+    assert_ne!(a.last().unwrap().run, b[0].run, "the next report begins a new run");
+}
+
+/// Item 5: an End a Stop owes that did not fit the preallocated Stop-end storage is counted as
+/// dropped at the Stop (where it would have gone), beside any the ring could not hold.
+/// Negative control: the old guard (an End that does not fit is skipped silently): 1 counted.
+#[test]
+fn an_end_the_stop_storage_could_not_keep_is_counted() {
+    let (mut w, mut rx) = StampWriter::new();
+    let x = WriteStamp::new(StampKind::End, 1, TrackId(1), StampLane::Volume, 0, 0);
+    for _ in 0..WRITE_STAMPS + 2 {
+        w.cache_end(1, x);
+    }
+    w.playing = true;
+    w.stopped();
+    let mut v = Vec::new();
+    rx.drain(&mut v);
+    assert_eq!(v.len(), WRITE_STAMPS, "the kept Ends filled the ring");
+    // Two Ends that did not fit, and the Stopped report the full ring could not hold.
+    assert_eq!(rx.dropped(), 3);
+}
+
+/// #826's closure (a lane that stops being named ends at its cached End) through the shared path:
+/// an End the ring cannot hold is counted and breaks every run, so nothing a lane writes later
+/// continues a run across the lost cut.
+/// Negative control: the failed push ignored (the base's closure): the epoch stays.
+#[test]
+fn an_unnamed_lanes_end_the_ring_cannot_hold_breaks_every_run() {
+    let (mut w, rx) = StampWriter::new();
+    let x = WriteStamp::new(StampKind::End, 1, TrackId(1), StampLane::Volume, 0, 0);
+    for _ in 0..WRITE_STAMPS {
+        assert!(w.push(x));
+    }
+    w.prev.push(x);
+    let epoch = w.epoch;
+    w.end_unnamed();
+    assert_eq!(rx.dropped(), 1, "counted");
+    assert_ne!(w.epoch, epoch, "every run is broken");
+}

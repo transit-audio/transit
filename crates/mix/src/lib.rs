@@ -777,6 +777,9 @@ struct Strip {
     monitor: MonitorGate,
     /// A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11, the grab rule).
     grab: crate::fader::GrabState,
+    /// The write pass reports' run (ADR 0073 rule 3.10 as amended, item 5): carried across
+    /// adoptions with the strip.
+    stamp_run: write_stamp::StripRun,
 }
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
@@ -870,6 +873,7 @@ impl Strip {
             touch: TouchRamps::default(),
             monitor: MonitorGate::default(),
             grab: crate::fader::GrabState::default(),
+            stamp_run: write_stamp::StripRun::default(),
         }
     }
 }

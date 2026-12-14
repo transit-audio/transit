@@ -119,13 +119,28 @@ pub struct WriteStamp {
     /// A [`StampKind::Took`] report's grab and origin (dB); 0 otherwise.
     pub grab: u64,
     pub origin_db: f32,
+    /// The run of reads the report belongs to (ADR 0073 rule 3.10 as amended, item 5: "a persistent
+    /// run identity"). Reports of one track with equal `run` are one unbroken run of its stage's
+    /// reads. The mix changes it wherever a run begins (a jump's Start, the floor crossing, a new
+    /// play), after a report of the track it could not deliver, and when told so from outside
+    /// ([`MixEngine::break_write_runs`]). A lane whose report carries another `run` than its last
+    /// one is broken before anything later is written, whether or not the cut's End and Start
+    /// arrived. 0 for a report made without a block (tests, Took, Stopped).
+    pub run: u64,
+}
+
+/// A track's report state across blocks (rule 3.10 as amended, item 5): the run its reports belong
+/// to. Kept in the strip (it goes on across plan adoptions with it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StripRun {
+    run: u64,
 }
 
 impl WriteStamp {
     /// A report of `kind` with no glide, `lead_in` from `ordinal`.
     #[must_use]
     pub fn new(kind: StampKind, serial: u64, track: TrackId, lane: StampLane, at: Samples, ordinal: i64) -> WriteStamp {
-        WriteStamp { serial, track, lane, at, kind, lead_in: ordinal < 0, ordinal, glide_db: 0.0, map: 0, grab: 0, origin_db: 0.0 }
+        WriteStamp { serial, track, lane, at, kind, lead_in: ordinal < 0, ordinal, glide_db: 0.0, map: 0, grab: 0, origin_db: 0.0, run: 0 }
     }
 
     /// An [`StampKind::Applied`] report outside the lead-in.
@@ -191,6 +206,14 @@ pub(crate) struct StampWriter {
     /// The playing block before that one's last reads: a lane it names that the next block does not
     /// ends at its entry here (preallocated; swapped with `ends` each block).
     prev: Vec<WriteStamp>,
+    /// The last playing block's End reports that did not fit `ends`: counted as dropped at Stop,
+    /// where they would have gone (item 5: "overflow of A1's Stop-end storage").
+    ends_missed: u64,
+    /// The last run identity given (ids only grow, so no run is ever named twice).
+    next: u64,
+    /// The run every track's reports carry at least: raised at a new play and when every run is
+    /// broken from outside ([`MixEngine::break_write_runs`]).
+    epoch: u64,
 }
 
 impl StampWriter {
@@ -206,6 +229,9 @@ impl StampWriter {
             due: false,
             ends: Vec::with_capacity(WRITE_STAMPS),
             prev: Vec::with_capacity(WRITE_STAMPS),
+            ends_missed: 0,
+            next: 0,
+            epoch: 0,
         };
         (writer, WriteStamps { rx, dropped })
     }
@@ -220,9 +246,38 @@ impl StampWriter {
         }
     }
 
-    fn push(&mut self, x: WriteStamp) {
-        if self.tx.push(x).is_err() {
+    /// Pushes `x`; a report the ring cannot hold is counted (P.8, L9). Whether it went.
+    fn push(&mut self, x: WriteStamp) -> bool {
+        let ok = self.tx.push(x).is_ok();
+        if !ok {
             self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    /// A new run identity, above every one given.
+    fn fresh(&mut self) -> u64 {
+        self.next = self.next.wrapping_add(1);
+        self.next
+    }
+
+    /// The one place a track's report leaves (rule 3.10 as amended, item 5): it carries the track's
+    /// run (`run`); a report the ring cannot hold is counted and breaks the run, so no later report
+    /// of the track continues it.
+    fn emit(&mut self, run: &mut u64, x: WriteStamp) {
+        if !self.push(WriteStamp { run: (*run).max(self.epoch), ..x }) {
+            *run = self.fresh();
+        }
+    }
+
+    /// Keeps `x` (of the run `run`) as a lane's End report for a Stop at the next block; one that
+    /// does not fit is counted as dropped if the Stop comes.
+    fn cache_end(&mut self, run: u64, x: WriteStamp) {
+        if self.ends.len() < self.ends.capacity() {
+            let x = WriteStamp { run: run.max(self.epoch), ..x };
+            self.ends.push(x);
+        } else {
+            self.ends_missed += 1;
         }
     }
 
@@ -238,8 +293,16 @@ impl StampWriter {
             }
             self.ends.clear();
             self.prev.clear();
+            // The Ends that did not fit are reports lost here (item 5).
+            self.dropped.fetch_add(std::mem::take(&mut self.ends_missed), Ordering::Relaxed);
             self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, 0));
         }
+    }
+
+    /// Audio thread: every track's run is broken; the next report of every lane begins a new run
+    /// (rule 3.10 as amended, item 5). Nothing is reported.
+    pub(crate) fn break_runs(&mut self) {
+        self.epoch = self.fresh();
     }
 
     /// Audio thread, after every block of `frames` at render position `pos` (first ordinal
@@ -249,7 +312,7 @@ impl StampWriter {
     /// first stopped block after playing, the last reads of the last playing block as
     /// [`StampKind::End`] and one [`StampKind::Stopped`]. Stopped otherwise, nothing (P.8:
     /// "Stopped, nothing is written").
-    pub(crate) fn report<'a>(&mut self, at: ReportAt<'_>, strips: impl Iterator<Item = &'a Strip>) {
+    pub(crate) fn report<'a>(&mut self, at: ReportAt<'_>, strips: impl Iterator<Item = &'a mut Strip>) {
         if at.frames == 0 {
             return;
         }
@@ -257,10 +320,14 @@ impl StampWriter {
             self.stopped();
             return;
         }
-        self.playing = true;
+        if !std::mem::replace(&mut self.playing, true) {
+            // A new play: every run begins again.
+            self.break_runs();
+        }
         let due = std::mem::replace(&mut self.due, false);
         std::mem::swap(&mut self.ends, &mut self.prev);
         self.ends.clear();
+        self.ends_missed = 0;
         let s = at.session;
         // The map the block was rendered under (ADR 0066 T2): every report carries its identity,
         // hashed at most once per block, at the first writing track (none when no track writes).
@@ -281,13 +348,16 @@ impl StampWriter {
             }
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
-            self.lanes(&at, t, crate::strip::fader_offset(t, st, at.busses, s, false), (st.cont.src.history(), st.cont.offset), due, glide, map);
+            let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
+            self.lanes(&at, t, delta, (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
         }
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
-        // reported (A2).
+        // reported (A2). They have no strip to keep a run in: each block's reports begin a new run
+        // here (more is cut, nothing continues across a cut it did not see).
         for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
-            self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map);
+            let mut sr = StripRun { run: self.fresh() };
+            self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map, &mut sr);
         }
         self.end_unnamed();
     }
@@ -297,16 +367,19 @@ impl StampWriter {
     /// its last read was: its cached End goes out now, once, since the cache is replaced by this
     /// block's. The interface closes the lane's hold there, so what the lane's old automation holds
     /// in the interval it is not named in survives, and a later write begins a new run (#826).
-    /// (A full cache names nothing reliably: nothing is ended then.) No allocation: the two caches
+    /// Each End carries the run it closes (cached with it). A full cache names nothing reliably, and
+    /// an End the ring cannot hold is lost: every run is broken then, so nothing written later
+    /// continues a run across a cut that was not delivered (item 5). No allocation: the two caches
     /// are preallocated and swapped; the work is bounded by the cache's size.
     fn end_unnamed(&mut self) {
         if self.ends.len() >= self.ends.capacity() {
+            self.break_runs();
             return;
         }
         for i in 0..self.prev.len() {
             let x = self.prev[i];
-            if !self.ends.iter().any(|y| y.track == x.track && y.lane == x.lane) {
-                self.push(x);
+            if !self.ends.iter().any(|y| y.track == x.track && y.lane == x.lane) && !self.push(x) {
+                self.break_runs();
             }
         }
     }
@@ -316,7 +389,17 @@ impl StampWriter {
     /// report of a due step; where the reads cross from lead-in to ordinal 0, Start; where the glide
     /// lands, GlideEnd.
     #[allow(clippy::too_many_arguments)]
-    fn lanes(&mut self, at: &ReportAt<'_>, t: &Track, delta: usize, src: (&crate::read_pos::History, Samples), due: bool, glide: Glide, map: u64) {
+    fn lanes(
+        &mut self,
+        at: &ReportAt<'_>,
+        t: &Track,
+        delta: usize,
+        src: (&crate::read_pos::History, Samples),
+        due: bool,
+        glide: Glide,
+        map: u64,
+        sr: &mut StripRun,
+    ) {
         use crate::read_pos::Reads;
         // The stage's reads of the source positions (`src`: a strip's own history and its
         // continuation offset; the mix's render positions for the master and a VCA), as the fader
@@ -340,12 +423,17 @@ impl StampWriter {
             .then(|| usize::try_from(floor.saturating_sub(k)).unwrap_or(usize::MAX));
         let land = glide.lands(at.frames);
         let serial = self.serial;
-        let push = |w: &mut Self, kind: StampKind, x: Samples, o: i64, g: f32| {
+        // Every report through the shared path (item 5); a Start begins a new run.
+        let push = |w: &mut Self, run: &mut u64, kind: StampKind, x: Samples, o: i64, g: f32| {
+            if kind == StampKind::Start {
+                *run = w.fresh();
+            }
             for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
                 let g = if lane == StampLane::Mute { 0.0 } else { g };
-                w.push(WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map));
+                w.emit(run, WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map));
             }
         };
+        let mut run = sr.run;
         let mut i = 0;
         let mut prev = before;
         loop {
@@ -353,11 +441,11 @@ impl StampWriter {
             if x != prev.saturating_add(1) {
                 // At the block's first sample the glide's place before it is the previous block's.
                 let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
-                push(self, StampKind::End, prev, ord(i).saturating_sub(1), g);
-                push(self, StampKind::Start, x, ord(i), glide.db(i));
+                push(self, &mut run, StampKind::End, prev, ord(i).saturating_sub(1), g);
+                push(self, &mut run, StampKind::Start, x, ord(i), glide.db(i));
             }
             if i == 0 && due {
-                push(self, StampKind::Applied, x, ord(0), glide.start_db());
+                push(self, &mut run, StampKind::Applied, x, ord(0), glide.start_db());
             }
             // The crossing and the landing inside this segment, in sample order.
             let mut inside = [
@@ -371,7 +459,7 @@ impl StampWriter {
                 inside.swap(0, 1);
             }
             for (c, kind) in inside.into_iter().flatten() {
-                push(self, kind, reads.at(c), ord(c), if kind == StampKind::GlideEnd { 0.0 } else { glide.db(c) });
+                push(self, &mut run, kind, reads.at(c), ord(c), if kind == StampKind::GlideEnd { 0.0 } else { glide.db(c) });
             }
             if end >= at.frames {
                 break;
@@ -382,11 +470,10 @@ impl StampWriter {
         let li = at.frames - 1;
         let last = reads.at(li);
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
-            if self.ends.len() < self.ends.capacity() {
-                let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
-                self.ends.push(WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map));
-            }
+            let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
+            self.cache_end(run, WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map));
         }
+        sr.run = run;
     }
 }
 
@@ -445,6 +532,16 @@ pub(crate) struct ReportAt<'a> {
 }
 
 impl MixEngine {
+    /// Audio thread: breaks every track's write pass run (rule 3.10 as amended, item 5): the next
+    /// report of every lane begins a new run, so nothing written after it continues a run across
+    /// a discontinuity the mix did not render (the Player discarding rendered samples). Nothing is
+    /// reported.
+    pub fn break_write_runs(&mut self) {
+        if let Some(w) = self.stamps.as_mut() {
+            w.break_runs();
+        }
+    }
+
     /// The consumer of this engine's write stamps (P.8), made on the control thread before the
     /// engine goes to the audio thread. A second call replaces the ring: the earlier consumer
     /// receives nothing more.
@@ -458,3 +555,11 @@ impl MixEngine {
 #[cfg(test)]
 #[path = "write_stamp_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stamp_rig.rs"]
+mod stamp_rig;
+
+#[cfg(test)]
+#[path = "stamp_run_tests.rs"]
+mod stamp_run_tests;
