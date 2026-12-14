@@ -53,8 +53,8 @@ pub(crate) struct TrackGain {
     pub(crate) pan: [Option<LaneIx>; 2],
     pub(crate) sends: [SendLanes; SEND_SLOTS],
     /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658 and 2026-12-13 for #818): the
-    /// track sits inside an active soloed routing folder or lies on the downstream audio path of an
-    /// active soloed track or of such a folder's member, so solo does not close its gate. The fader's
+    /// track sits inside an active soloed routing folder, is on an active soloed VCA, or lies on the downstream audio path of an
+    /// active soloed track or of such a folder's or VCA's member, so solo does not close its gate. The fader's
     /// gate reads it; see [`implied_solo`] for the rule.
     pub(crate) implied_solo: bool,
 }
@@ -220,8 +220,10 @@ pub(super) fn build(s: &Session) -> GainIndexes {
 /// Per track of `s`: whether implied solo hears it. The solo rule (ADR 0058 decision 6, as amended
 /// 2026-12-10 for #658 and 2026-12-13 for #818): while any active track is soloed, a strip is heard
 /// when it is soloed, is solo-safe, sits inside an active soloed routing folder (a group or a rack,
-/// at any depth: `Session::inside_soloed_folder`), or lies on the downstream audio path of an
-/// active track that is soloed or inside such a folder: every aux and routing folder that track's
+/// at any depth: `Session::inside_soloed_folder`), is assigned to an active soloed VCA Master (one
+/// level: `Session::on_soloed_vca`; a group on such a VCA is soloed by it), or lies on the
+/// downstream audio path of an active track that is soloed, inside such a folder or on such a VCA:
+/// every aux and routing folder that track's
 /// audio reaches by its output and its sends (pre- and post-fader), through bus inputs, at any
 /// depth, as the render plays it (`RouteGraph::downstream`: keys and MIDI routes carry no audio,
 /// loop edges the render drops are skipped, the walk ends at an inactive track). Every other strip
@@ -237,7 +239,7 @@ pub(crate) fn implied_solo(s: &Session) -> Vec<bool> {
     if !s.tracks.iter().enumerate().any(|(i, _)| active_solo(i)) {
         return vec![false; s.tracks.len()];
     }
-    let inside: Vec<bool> = s.tracks.iter().map(|t| !t.inactive && s.inside_soloed_folder(t)).collect();
+    let inside: Vec<bool> = s.tracks.iter().map(|t| !t.inactive && (s.inside_soloed_folder(t) || s.on_soloed_vca(t))).collect();
     let from = |i: usize| active_solo(i) || inside.get(i).copied().unwrap_or(false);
     let mut heard = s.route_graph().downstream(from, |i| s.tracks.get(i).is_some_and(|t| !t.inactive));
     for (h, i) in heard.iter_mut().zip(&inside) {

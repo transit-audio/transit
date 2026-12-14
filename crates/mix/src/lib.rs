@@ -125,6 +125,8 @@ mod send_tests;
 mod solo_group_tests;
 #[cfg(test)]
 mod solo_tests;
+#[cfg(test)]
+mod solo_vca_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
 mod meter_rms;

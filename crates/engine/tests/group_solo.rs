@@ -153,3 +153,22 @@ fn a_members_stem_carries_that_member_alone_through_its_group_on_every_stem_path
     let (alpha, beta) = (stem(a), stem(b));
     check("file.export_dawproject", alpha, beta);
 }
+
+/// A VCA Master's Solo, pressed by the command its S runs, plays its assigned track and writes no
+/// other track's solo (the VCA ruling under #818): Alpha through its group; Beta and Outside out.
+#[test]
+fn a_vcas_solo_plays_its_track_and_writes_only_the_vcas_own_solo() {
+    let (mut e, [a, b, x, _]) = grouped();
+    let r = e.execute("track.new", &json!({"kind": "vca", "name": "VCA 1"})).unwrap();
+    let v = TrackId(r["tracks"][0].as_u64().unwrap());
+    e.execute("track.vca", &json!({"tracks": [a.0], "vca": v.0})).unwrap();
+    let mut want = e.session().clone();
+    want.track_mut(b).unwrap().mixer.mute = true;
+    want.track_mut(x).unwrap().mixer.mute = true;
+    let want = bounce(&want);
+    assert!((want[0][2000] - 0.5).abs() < 1e-3, "Alpha alone through the group: {}", want[0][2000]);
+    e.execute("mix.solo", &json!({"tracks": [v.0], "value": true})).unwrap();
+    let soloed: Vec<TrackId> = e.session().tracks.iter().filter(|t| t.mixer.solo).map(|t| t.id).collect();
+    assert_eq!(soloed, [v], "only the VCA's own solo is set");
+    same("the VCA soloed", &bounce(e.session()), &want);
+}

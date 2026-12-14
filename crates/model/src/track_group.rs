@@ -77,16 +77,26 @@ impl Session {
             .collect()
     }
 
-    /// Whether `t` sits inside a routing folder whose own solo is on while it is active: a plain
-    /// group or a rack (ADR 0034), at any depth up to 64 folders above `t`, looking only at
-    /// folders. A group header's Solo plays every track inside it (#818; ADR 0058 decision 6 as
+    /// Whether `t` sits inside a routing folder whose own solo is on while it is active (or which
+    /// is on an active soloed VCA, [`Self::on_soloed_vca`]): a plain group or a rack (ADR 0034), at
+    /// any depth up to 64 folders above `t`, looking only at folders. A group header's Solo plays every track inside it (#818; ADR 0058 decision 6 as
     /// amended 2026-12-13), whatever each member's own solo button says, which this leaves alone.
     /// A chain that loops back on itself (a hostile file) ends at the same 64-folder bound.
     ///
     /// Allocation-free and lock-free: the external MIDI path asks it per block on the audio thread.
     #[must_use]
     pub fn inside_soloed_folder(&self, t: &Track) -> bool {
-        self.any_enclosing_folder(t, |folder| folder.mixer.solo && !folder.inactive)
+        self.any_enclosing_folder(t, |folder| !folder.inactive && (folder.mixer.solo || self.on_soloed_vca(folder)))
+    }
+
+    /// Whether `t` is assigned to an active VCA Master whose Solo is on. A VCA's Solo plays the
+    /// tracks assigned to it as if each were soloed (#818 review ruling; ADR 0058 decision 6 as
+    /// amended 2026-12-13), without writing their own solo buttons; a group assigned to it is
+    /// soloed by it, so the group plays its members. One level, as the VCA's level and mute: a VCA
+    /// assigned to another VCA is not followed. Allocation-free (the external MIDI path asks it).
+    #[must_use]
+    pub fn on_soloed_vca(&self, t: &Track) -> bool {
+        self.vca_of(t).is_some_and(|v| v.mixer.solo && !v.inactive)
     }
 
     /// Whether `t` sits inside a routing folder whose mute is on (a group or a rack, at any depth
@@ -305,6 +315,32 @@ mod tests {
         assert_eq!(s.vca_of(s.track(b).unwrap()).map(|v| v.id), Some(v1), "its own VCA, not the VCA's VCA");
         s.track_mut(b).unwrap().mixer.vca = Some(other.0);
         assert!(s.vca_of(s.track(b).unwrap()).is_none(), "an id that names no VCA");
+    }
+
+    /// The VCA ruling under #818: a track on an active soloed VCA, and a track inside a group on one.
+    #[test]
+    fn a_track_on_a_soloed_vca_and_inside_a_group_on_one() {
+        let mut s = Session::default();
+        let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+        let a = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+        let b = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Click"));
+        let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("VCA"));
+        let outer = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("Outer"));
+        s.track_mut(a).unwrap().folder = Some(g);
+        s.track_mut(b).unwrap().mixer.vca = Some(v.0);
+        s.track_mut(v).unwrap().mixer.solo = true;
+        let on = |s: &Session, t: TrackId| s.on_soloed_vca(s.track(t).unwrap());
+        let inside = |s: &Session, t: TrackId| s.inside_soloed_folder(s.track(t).unwrap());
+        assert!(on(&s, b) && !on(&s, a) && !inside(&s, a));
+        s.track_mut(g).unwrap().mixer.vca = Some(v.0);
+        assert!(inside(&s, a), "a group on the soloed VCA plays its member");
+        s.track_mut(v).unwrap().inactive = true;
+        assert!(!on(&s, b) && !inside(&s, a), "an inactive VCA's solo solos nothing");
+        s.track_mut(v).unwrap().inactive = false;
+        s.track_mut(v).unwrap().mixer.solo = false;
+        s.track_mut(v).unwrap().mixer.vca = Some(outer.0);
+        s.track_mut(outer).unwrap().mixer.solo = true;
+        assert!(!on(&s, b), "a VCA's VCA is not followed");
     }
 
     #[test]
