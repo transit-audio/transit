@@ -27,6 +27,28 @@ fn a_failed_playlist_duplicate_keeps_the_file_and_old_clips_issue_10() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// A take that would land on a locked clip is not placed (#819): the clip stays whole, the take
+/// is kept as an unplaced take, and the reason names the lock.
+#[test]
+fn a_take_over_a_locked_clip_is_kept_unplaced_and_the_reason_names_the_lock() {
+    for edit_lock in [false, true] {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let source = add_source(e.session_mut(), "Old", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 480]] }, None, FileFormat::Wav);
+        let clip = e.session_mut().new_clip_id();
+        let mut l = Clip::audio(clip, "Locked", source, 0, 0, 480);
+        (l.edit_locked, l.time_locked) = (edit_lock, !edit_lock);
+        e.session_mut().track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips.push(l.clone());
+        let path = transit_test_support::TestDir::file(&format!("locked-take-{edit_lock}"), "wav");
+        write_take(&path, 480);
+        assert!(add_recording_take(&mut e, &Recording::new(0), vec![(t, path.to_path_buf())], true).is_empty());
+        assert_eq!(e.session().track(t).unwrap().clips(), &[l][..], "the locked clip is as it was");
+        assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
+        assert!(e.messages.last().is_some_and(|m| m.contains("Gtr has a locked clip where this pass recorded")), "{:?}", e.messages.last());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 /// Removes the directory on drop, so a failed assertion leaks nothing.
 struct TempDir(transit_test_support::TestDir);
 

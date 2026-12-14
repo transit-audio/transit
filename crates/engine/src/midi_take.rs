@@ -723,6 +723,11 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
                 if !s.track(track).is_some_and(|t| t.clips().iter().any(|c| c.id == id)) {
                     return Err(overdub_gone(&name));
                 }
+                // An overdub writes into the clip: never into an edit-locked one (#819, S.12); a
+                // time-locked clip takes it.
+                if s.find_clip(id).is_some_and(|(_, c)| c.edit_locked) {
+                    return Err(format!("{name} has a locked clip where this pass recorded"));
+                }
                 merge(s, id, b, &tempo, sr);
                 // S3's `e` for a merged piece is where it ends as recorded, "min(p1, the pass's
                 // end)" (ADR 0069 4.3), never the extent added to play its last event (#808).
@@ -734,7 +739,10 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
                 let cid = s.new_clip_id();
                 let n = s.track(track).map_or(0, |t| t.playlists.iter().map(|p| p.clips.len()).sum::<usize>()) + 1;
                 let clip_name = format!("{}_{n:02}", crate::io::sanitize_name(&name));
-                crate::edit::place_clip(s, track, Clip::midi(cid, clip_name, b.range.start, b.range.len(), b.sequence.clone()));
+                // A locked clip under the take refuses the pass (#819, ADR 0039 S.12's reason).
+                if crate::edit::try_place_clip(s, track, Clip::midi(cid, clip_name, b.range.start, b.range.len(), b.sequence.clone())).is_err() {
+                    return Err(format!("{name} has a locked clip where this pass recorded"));
+                }
                 if !s.track(track).is_some_and(|t| t.clips().iter().any(|c| c.id == cid)) {
                     return Err(format!("the MIDI clip could not be placed on {name}"));
                 }
@@ -1065,6 +1073,30 @@ mod tests {
         assert_eq!(e.undo_history().len(), undo + 1);
         e.undo();
         assert_eq!(notes_of(&e, first).len(), 2, "undo takes only the overdub back");
+    }
+
+    /// An overdub never writes into an edit-locked clip (#819, ADR 0039 S.12): the pass is not
+    /// placed and the reason names the lock. A time-locked clip takes the overdub.
+    #[test]
+    fn an_overdub_into_an_edit_locked_clip_is_refused_and_a_time_locked_one_takes_it() {
+        for edit_lock in [false, true] {
+            let (mut e, t) = midi_engine();
+            let first = place_midi_recording(&mut e, &plan(0, None), &two_notes(t), 192_000)[0];
+            let name = e.session().track(t).unwrap().name.clone();
+            let c = e.session_mut().find_clip_mut(first).unwrap();
+            (c.edit_locked, c.time_locked) = (edit_lock, !edit_lock);
+            let mark = e.message_pushes();
+            let ids = place_midi_recording(&mut e, &plan(48_000, None), &two_notes(t), 96_000);
+            if edit_lock {
+                assert!(ids.is_empty(), "not placed");
+                assert_eq!(notes_of(&e, first).len(), 2, "the edit-locked clip keeps its notes");
+                let said = format!("{name} has a locked clip where this pass recorded");
+                assert!(e.messages_since(mark).iter().any(|m| m.contains(&said)), "{:?}", e.messages_since(mark));
+            } else {
+                assert_eq!(ids, vec![first]);
+                assert_eq!(notes_of(&e, first).len(), 4, "a time-locked clip takes the overdub");
+            }
+        }
     }
 
     #[test]
