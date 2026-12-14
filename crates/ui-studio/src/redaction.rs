@@ -1,0 +1,245 @@
+//! What the diagnostics report and the MIDI Monitor log hide: the user name, the home folder and the computer's names
+//! ([`Redaction`]), and where those names come from (the environment, `/etc/hostname`, and on macOS the system
+//! preferences file).
+
+/// What the finished text hides: the home folder, the user name and the computer's name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Redaction {
+    pub home: Option<String>,
+    pub user: Option<String>,
+    /// The computer's host name (`<computer>`).
+    pub host: Option<String>,
+    /// The other names the computer goes by (macOS keeps three: the computer, host and local host names).
+    pub aliases: Vec<String>,
+    /// Owner names taken from the computer's names ("Alice" from "Alice's MacBook Pro"): replaced like the user name.
+    pub owners: Vec<String>,
+}
+
+impl Redaction {
+    /// From the environment of this process.
+    pub fn from_env() -> Redaction {
+        let var = |names: &[&str]| names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty());
+        let host = var(&["COMPUTERNAME", "HOSTNAME"]).or_else(|| {
+            ["/etc/hostname", "/proc/sys/kernel/hostname"]
+                .iter()
+                .find_map(|f| std::fs::read_to_string(f).ok())
+                .map(|h| h.trim().to_owned())
+                .filter(|h| !h.is_empty())
+        });
+        // macOS gives an app no HOSTNAME and has no /etc/hostname: the names live in a system preferences file anyone can
+        // read (a plain file read, no process).
+        let names: Vec<String> = host.into_iter().chain(macos_computer_names()).collect();
+        Redaction::from_names(var(&["USERPROFILE", "HOME"]), var(&["USERNAME", "USER", "LOGNAME"]), names)
+    }
+
+    /// The redaction for these account and computer names: the first computer name is the host, the others its aliases,
+    /// and the owners found in them ("Alice" from "Alice's MacBook Pro") are replaced like the user name.
+    pub fn from_names(home: Option<String>, user: Option<String>, names: Vec<String>) -> Redaction {
+        let mut owners: Vec<String> = Vec::new();
+        for owner in names.iter().filter_map(|n| owner_from_computer_name(n)) {
+            if !owners.contains(&owner) {
+                owners.push(owner);
+            }
+        }
+        let mut names = names.into_iter();
+        let host = names.next();
+        Redaction { home, user, host, aliases: names.collect(), owners }
+    }
+
+    /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
+    /// `<user>`, case-insensitively. A user name shorter than three characters is left alone: it
+    /// would damage ordinary words.
+    pub fn apply(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        if let Some(home) = self.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() >= 2) {
+            out = replace_ci(&out, home, "~", Word::Any);
+            out = replace_ci(&out, &home.replace('\\', "/"), "~", Word::Any);
+            out = replace_ci(&out, &home.replace('/', "\\"), "~", Word::Any);
+        }
+        // The computer's names come first, whole words only, so "mac" does not rewrite "Macro Oscillator". They go before
+        // the user and owner names: an owner's name sits inside a computer name ("Alice's Batcave"), and replacing it first
+        // would leave the rest of the computer's name in the file.
+        for host in self.host.iter().chain(&self.aliases).map(|h| h.trim()).filter(|h| h.len() >= 3) {
+            // Windows keeps only the first 15 characters of a longer name (the NetBIOS name): the rest of the full name,
+            // which a port can carry, goes with it.
+            let rule = if host.chars().count() == NETBIOS_NAME_LEN { Word::Prefix } else { Word::Whole };
+            out = replace_ci(&out, host, "<computer>", rule);
+        }
+        // A user name (and an owner's name read from a computer name, and the profile folder's name, which differs from
+        // the sign-in name on a renamed or Microsoft account) matches anywhere in a word: missing an identity is worse
+        // than damaging a gear name ("art" inside "Arturia" is the price). It also catches a person's name left inside a
+        // computer name the whole-word rule skipped. The longest goes first, so "alicesm" is not cut to "<user>sm" by
+        // "alice".
+        let folder = self.home.as_deref().and_then(|h| h.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next());
+        let mut users: Vec<&str> =
+            self.user.iter().chain(&self.owners).map(String::as_str).chain(folder).map(str::trim).filter(|u| u.len() >= 3).collect();
+        users.sort_by_key(|u| std::cmp::Reverse(u.len()));
+        for user in users {
+            out = replace_ci(&out, user, "<user>", Word::Any);
+        }
+        out
+    }
+}
+
+impl Redaction {
+    /// The header's "Hidden names" line: the kinds of names this redaction hides, never the names.
+    pub fn hidden_names_line(&self) -> String {
+        let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+        let mut kinds: Vec<&str> = Vec::new();
+        if set(&self.user) {
+            kinds.push("user name");
+        }
+        if set(&self.home) {
+            kinds.push("home folder");
+        }
+        if set(&self.host) {
+            kinds.push("computer name");
+        }
+        if !self.owners.is_empty() {
+            kinds.push("owner's name");
+        }
+        let kinds = if kinds.is_empty() { "none".to_owned() } else { kinds.join(", ") };
+        let missing =
+            if set(&self.host) { "" } else { " The computer's name was not found: look through the port names for it before you share this log." };
+        format!("Hidden names: {kinds}.{missing}")
+    }
+}
+
+/// The owner in a computer name of the form "<Owner>'s <device>" (a straight or curly apostrophe).
+pub fn owner_from_computer_name(name: &str) -> Option<String> {
+    let at = ["'s ", "\u{2019}s "].iter().filter_map(|m| name.find(m)).min()?;
+    let owner = name[..at].trim();
+    (owner.chars().count() >= 3).then(|| owner.to_owned())
+}
+
+/// The computer's names from the macOS system preferences file; none on another system.
+fn macos_computer_names() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Read;
+        const PATH: &str = "/Library/Preferences/SystemConfiguration/preferences.plist";
+        // The file is tens of kilobytes; a megabyte bounds a surprise. A binary plist reads as lossy text and finds nothing.
+        let mut bytes = Vec::new();
+        match std::fs::File::open(PATH).and_then(|f| f.take(1 << 20).read_to_end(&mut bytes)) {
+            Ok(_) => {
+                let names = plist_computer_names(&String::from_utf8_lossy(&bytes));
+                if names.is_empty() {
+                    log::warn!("{PATH} was read but holds no computer name (a binary plist?): the computer name is not redacted in logs");
+                }
+                return names;
+            }
+            Err(e) => log::warn!("{PATH} could not be read ({e}): the computer name is not redacted in logs"),
+        }
+    }
+    Vec::new()
+}
+
+/// The computer's names in a macOS `preferences.plist` (`ComputerName`, then `HostName`, then `LocalHostName`), with the XML entities and numeric character references decoded. An empty or missing value is skipped.
+pub fn plist_computer_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for key in ["ComputerName", "HostName", "LocalHostName"] {
+        let marker = format!("<key>{key}</key>");
+        let mut rest = text;
+        while let Some((_, after)) = rest.split_once(marker.as_str()) {
+            rest = after;
+            let Some((between, tail)) = after.split_once("<string>") else { break };
+            // The value must be this key's own: only whitespace sits between the key and its string.
+            if !between.trim().is_empty() {
+                continue;
+            }
+            let Some((value, _)) = tail.split_once("</string>") else { break };
+            let value = decode_xml_entities(value);
+            let value = value.trim();
+            if !value.is_empty() && !names.iter().any(|n: &String| n == value) {
+                names.push(value.to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// `text` with the five XML entities and numeric character references (`&#8217;`, `&#x2019;`) decoded in one pass; a
+/// reference it cannot read stays as written.
+fn decode_xml_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let decoded = rest.find(';').filter(|&end| end <= 10).and_then(|end| {
+            let body = &rest[1..end];
+            let c = match body {
+                "amp" => Some('&'),
+                "apos" => Some('\''),
+                "quot" => Some('"'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                _ => body
+                    .strip_prefix('#')
+                    .and_then(|n| match n.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                        None => n.parse().ok(),
+                    })
+                    .and_then(char::from_u32),
+            };
+            c.map(|c| (c, end + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// How `replace_ci` bounds a match.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// Anywhere, inside words too.
+    Any,
+    /// Only where the characters on both sides are not letters or digits.
+    Whole,
+    /// Starting a word, and taking the letters and digits that follow it too (the rest of a longer name).
+    Prefix,
+}
+
+/// The longest name a Windows `COMPUTERNAME` holds (the NetBIOS limit).
+const NETBIOS_NAME_LEN: usize = 15;
+
+/// ASCII case-insensitive replace of every `needle` (exact for a non-ASCII needle), bounded as `word` says.
+fn replace_ci(text: &str, needle: &str, with: &str, word: Word) -> String {
+    if needle.is_empty() {
+        return text.to_owned();
+    }
+    let (haystack, needle) =
+        if needle.is_ascii() { (text.to_ascii_lowercase(), needle.to_ascii_lowercase()) } else { (text.to_owned(), needle.to_owned()) };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (i, _) in haystack.match_indices(needle.as_str()) {
+        if i < at {
+            continue;
+        }
+        let mut end = i + needle.len();
+        let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        if word != Word::Any && letter(text[..i].chars().next_back()) {
+            continue;
+        }
+        match word {
+            Word::Whole if letter(text[end..].chars().next()) => continue,
+            Word::Prefix => end += text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>(),
+            _ => {}
+        }
+        out.push_str(&text[at..i]);
+        out.push_str(with);
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
