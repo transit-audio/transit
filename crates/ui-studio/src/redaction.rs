@@ -77,39 +77,60 @@ impl Redaction {
         // (start, end, name length, label): the longest name decides a merged span's label.
         let mut found: Vec<(usize, usize, usize, Label)> = Vec::new();
         let needles = self.needles();
-        // Names that match anywhere in a word (the home folder, the user, the owners) need no boundary: they are found
-        // first. A computer name next to one of them, or next to another computer name that is itself hidden, has a word
-        // boundary there, because the letters beside it are hidden names too ("alice" and "Batcave" in "aliceBatcave"):
-        // left standing, it would sit alone in the log. So the computer names are accepted in rounds, each round counting
-        // what the earlier ones hid. A round only adds matches, so at most as many rounds run as there are candidate
-        // matches, and every match is found in the ORIGINAL text.
-        let mut hidden: Vec<(usize, usize)> = Vec::new();
+        // `cover[b]` counts the hidden matches over byte `b`. Names that match anywhere in a word (the home folder, the
+        // user, the owners) need no boundary: they are found first and cover their bytes for good.
+        let mut cover = vec![0u32; text.len()];
         for needle in needles.iter().filter(|n| n.rule == Word::Any) {
             for (start, end) in raw_matches(text, &needle.text) {
                 found.push((start, end, needle.text.len(), needle.label));
-                hidden.push((start, end));
+                cover[start..end].iter_mut().for_each(|c| *c += 1);
             }
         }
-        let mut pending: Vec<(usize, usize, &Needle)> = Vec::new();
-        for needle in needles.iter().filter(|n| n.rule != Word::Any) {
-            pending.extend(raw_matches(text, &needle.text).into_iter().map(|(start, end)| (start, end, needle)));
+        // A computer name needs a word boundary, but a letter or digit beside it that lies inside a hidden match is no
+        // blocker: it is a hidden name too ("alice" and "Batcave" in "aliceBatcave"), and left standing the computer name
+        // would sit alone in the log. Computer names beside each other count for each other, so they are kept by the
+        // GREATEST fixed point: every candidate starts kept, and one is dropped while a neighbor letter is covered by
+        // nothing that is still kept; a plain letter at either end of a chain drops the chain, but names glued only to
+        // each other all stay. Dropping only removes cover, so at most as many rounds run as there are candidates, the
+        // result does not depend on the order candidates are visited, and every match is found in the ORIGINAL text.
+        struct Candidate<'a> {
+            start: usize,
+            end: usize,
+            needle: &'a Needle,
+            /// The byte of a letter or digit beside the match that must be covered, on each side.
+            left: Option<usize>,
+            right: Option<usize>,
         }
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for needle in needles.iter().filter(|n| n.rule != Word::Any) {
+            for (start, end) in raw_matches(text, &needle.text) {
+                let before = text[..start].chars().next_back().filter(|c| c.is_alphanumeric()).map(|c| start - c.len_utf8());
+                let after = text[end..].chars().next().filter(|c| c.is_alphanumeric()).map(|_| end);
+                // The rest of a longer name goes with a Prefix name: the letters and digits that follow it.
+                let (end, right) = match needle.rule {
+                    Word::Prefix => (end + text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>(), None),
+                    _ => (end, after),
+                };
+                cover[start..end].iter_mut().for_each(|c| *c += 1);
+                candidates.push(Candidate { start, end, needle, left: before, right });
+            }
+        }
+        let mut kept = vec![true; candidates.len()];
         loop {
-            let before = pending.len();
-            let mut kept = Vec::new();
-            for (start, end, needle) in pending {
-                match bounded(text, start, end, needle.rule, &hidden) {
-                    Some(end) => {
-                        found.push((start, end, needle.text.len(), needle.label));
-                        hidden.push((start, end));
-                    }
-                    None => kept.push((start, end, needle)),
+            let mut dropped = false;
+            for (k, c) in candidates.iter().enumerate() {
+                if kept[k] && [c.left, c.right].into_iter().flatten().any(|at| cover[at] == 0) {
+                    kept[k] = false;
+                    cover[c.start..c.end].iter_mut().for_each(|n| *n -= 1);
+                    dropped = true;
                 }
             }
-            pending = kept;
-            if pending.len() == before || pending.is_empty() {
+            if !dropped {
                 break;
             }
+        }
+        for (c, _) in candidates.iter().zip(&kept).filter(|(_, kept)| **kept) {
+            found.push((c.start, c.end, c.needle.text.len(), c.needle.label));
         }
         found.sort_by_key(|&(start, end, ..)| (start, end));
         let mut spans: Vec<Span> = Vec::new();
@@ -350,20 +371,4 @@ fn raw_matches(text: &str, needle: &str) -> Vec<(usize, usize)> {
         found.push((start, start + needle.len()));
     }
     found
-}
-
-/// The end of the match `start..end` of a name under `word`, or `None` when its word boundaries are not met. A letter or
-/// digit beside it blocks it, unless that character lies inside one of `hidden`.
-fn bounded(text: &str, start: usize, end: usize, word: Word, hidden: &[(usize, usize)]) -> Option<usize> {
-    let letter = |c: Option<char>, at: usize| c.is_some_and(char::is_alphanumeric) && !hidden.iter().any(|&(s, e)| s <= at && at < e);
-    let before = text[..start].chars().next_back();
-    if word != Word::Any && letter(before, start - before.map_or(0, char::len_utf8)) {
-        return None;
-    }
-    match word {
-        Word::Whole if letter(text[end..].chars().next(), end) => None,
-        // The rest of a longer name goes with it: the letters and digits that follow.
-        Word::Prefix => Some(end + text[end..].chars().take_while(|c| c.is_alphanumeric()).map(char::len_utf8).sum::<usize>()),
-        _ => Some(end),
-    }
 }

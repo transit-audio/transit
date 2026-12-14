@@ -30,6 +30,32 @@ fn a_computer_name_glued_to_a_user_name_hides_too() {
 }
 
 #[test]
+fn computer_names_glued_only_to_each_other_are_all_hidden() {
+    let r = Redaction::from_names(None, None, vec!["Batcave".into(), "Robin".into()]);
+    assert_eq!(r.apply("BatcaveBatcave"), "<computer><computer>");
+    assert_eq!(r.apply("BatcaveRobin, RobinBatcave"), "<computer><computer>, <computer><computer>");
+    assert_eq!(r.apply("RobinBatcaveRobin"), "<computer><computer><computer>");
+}
+
+#[test]
+fn a_chain_of_computer_names_with_a_plain_letter_at_one_end_is_kept_whole() {
+    // Batcave's left neighbor x is a plain letter, so Batcave is dropped; then Robin's left neighbor (Batcave's e) is no
+    // longer covered, so Robin is dropped too; the plain letter at either end drops the whole chain.
+    let r = Redaction::from_names(None, None, vec!["Batcave".into(), "Robin".into()]);
+    assert_eq!(r.apply("xBatcaveRobin, RobinBatcavex, xBatcave, Batcavex"), "xBatcaveRobin, RobinBatcavex, xBatcave, Batcavex");
+    // A hidden user name beside the chain is a boundary, a plain letter on the far side is not.
+    let user = Redaction::from_names(None, Some("alice".into()), vec!["Batcave".into()]);
+    assert_eq!(user.apply("aliceBatcavex"), "<user>Batcavex");
+}
+
+#[test]
+fn a_word_made_only_of_the_computer_name_is_hidden() {
+    // The one other outcome the greatest fixed point changes: overlapping occurrences of one name cover each other.
+    let r = Redaction::from_names(None, None, vec!["aaa".into()]);
+    assert_eq!(r.apply("aaaaaa, aaab"), "<computer>, aaab");
+}
+
+#[test]
 fn a_computer_alias_that_contains_the_first_name_hides_whole() {
     let r = Redaction::from_names(None, None, vec!["Batcave".into(), "batcave.smith-family.net".into()]);
     let out = r.apply("batcave.smith-family.net, Batcave");
@@ -114,13 +140,17 @@ fn names_of(r: &Redaction) -> Vec<Name> {
 }
 
 /// Every occurrence of each name in `text`, as (name index, start, end) byte spans, found by comparing characters one at
-/// a time. A name matched anywhere in a word is found as it stands. A computer name needs word boundaries, and a letter
-/// beside it that lies inside an occurrence already found is no blocker (it is a hidden name too): they are accepted in
-/// rounds until none more is.
+/// a time. A name matched anywhere in a word is found as it stands. A computer name is a candidate wherever its letters
+/// match; it needs a word boundary on each side (Prefix names: on the left), and a letter or digit beside it is no
+/// blocker when it lies inside a hidden occurrence: an anywhere-name's, or another candidate that is itself kept. The
+/// candidates are kept by the GREATEST fixed point: all start kept, and one is dropped while a neighbor letter stays
+/// uncovered, until none is dropped. Two computer names glued only to each other therefore both stay hidden, and a plain
+/// letter at either end of a chain drops the whole chain.
 fn all_occurrences(text: &str, names: &[Name]) -> Vec<(usize, usize, usize)> {
     let cs: Vec<(usize, char)> = text.char_indices().collect();
-    let mut accepted: Vec<(usize, usize, usize)> = Vec::new();
-    let mut pending: Vec<(usize, usize)> = Vec::new();
+    let mut hidden: Vec<(usize, usize, usize)> = Vec::new();
+    // (name index, start byte, end byte, left neighbor, right neighbor to test), neighbors as char indices.
+    let mut candidates: Vec<(usize, usize, usize, Option<usize>, Option<usize>)> = Vec::new();
     for (ni, name) in names.iter().enumerate() {
         let nc: Vec<char> = name.text.chars().collect();
         let ascii = name.text.is_ascii();
@@ -131,45 +161,46 @@ fn all_occurrences(text: &str, names: &[Name]) -> Vec<(usize, usize, usize)> {
             if !(0..nc.len()).all(|k| if ascii { cs[i + k].1.eq_ignore_ascii_case(&nc[k]) } else { cs[i + k].1 == nc[k] }) {
                 continue;
             }
+            let mut after = i + nc.len();
             if name.rule == Rule::Any {
-                accepted.push((ni, cs[i].0, cs.get(i + nc.len()).map_or(text.len(), |c| c.0)));
-            } else {
-                pending.push((ni, i));
-            }
-        }
-    }
-    loop {
-        let mut changed = false;
-        let mut still = Vec::new();
-        for &(ni, i) in &pending {
-            let n = names[ni].text.chars().count();
-            let blocked = |idx: Option<usize>| {
-                idx.and_then(|k| cs.get(k)).is_some_and(|c| c.1.is_alphanumeric() && !accepted.iter().any(|a| a.1 <= c.0 && c.0 < a.2))
-            };
-            let before = i.checked_sub(1);
-            let mut after = i + n;
-            let ok = match names[ni].rule {
-                Rule::Whole => !blocked(before) && !blocked(Some(after)),
-                _ => !blocked(before),
-            };
-            if !ok {
-                still.push((ni, i));
+                hidden.push((ni, cs[i].0, cs.get(after).map_or(text.len(), |c| c.0)));
                 continue;
             }
-            if names[ni].rule == Rule::Prefix {
+            let right = if name.rule == Rule::Whole { Some(after) } else { None };
+            if name.rule == Rule::Prefix {
                 while cs.get(after).is_some_and(|c| c.1.is_alphanumeric()) {
                     after += 1;
                 }
             }
-            accepted.push((ni, cs[i].0, cs.get(after).map_or(text.len(), |c| c.0)));
-            changed = true;
+            candidates.push((ni, cs[i].0, cs.get(after).map_or(text.len(), |c| c.0), i.checked_sub(1), right));
         }
-        pending = still;
-        if !changed || pending.is_empty() {
+    }
+    let mut alive = vec![true; candidates.len()];
+    loop {
+        let mut dropped = false;
+        for k in 0..candidates.len() {
+            if !alive[k] {
+                continue;
+            }
+            let covered = |pos: usize| {
+                hidden.iter().any(|h| h.1 <= pos && pos < h.2) || candidates.iter().zip(&alive).any(|(c, &a)| a && c.1 <= pos && pos < c.2)
+            };
+            let blocked = |idx: Option<usize>| idx.and_then(|j| cs.get(j)).is_some_and(|c| c.1.is_alphanumeric() && !covered(c.0));
+            if blocked(candidates[k].3) || blocked(candidates[k].4) {
+                alive[k] = false;
+                dropped = true;
+            }
+        }
+        if !dropped {
             break;
         }
     }
-    accepted
+    for (c, a) in candidates.iter().zip(&alive) {
+        if *a {
+            hidden.push((c.0, c.1, c.2));
+        }
+    }
+    hidden
 }
 
 /// The occurrences of one name alone.
@@ -328,7 +359,11 @@ fn check(seed: u64, redact: &dyn Fn(&Redaction, &str) -> String) -> Verdict {
     if bare != kept {
         return Err(format!("seed {seed}: a fragment of a name survives: {out:?} keeps {bare:?}, not {kept:?} (from {text:?})"));
     }
-    // (a2) The plain check on the output: no name of 3 bytes or more occurs in it under its own match rule.
+    // (a2) The plain check on the output, apart from the spans: no name of 3 bytes or more occurs in it under its own match
+    // rule. That means: a name matched anywhere in a word does not occur at all; a computer name does not occur with word
+    // boundaries on every side its rule tests, where a letter lying inside another surviving occurrence is no blocker (the
+    // greatest fixed point, as in `all_occurrences`). A computer name glued to a plain letter does not occur by that rule:
+    // that is the accepted whole-word trade-off, the one outcome this check cannot see.
     if let Some(&(ni, ..)) = all_occurrences(&out, &names).first() {
         return Err(format!("seed {seed}: {:?} still occurs in the output {out:?} (from {text:?})", names[ni].text));
     }
