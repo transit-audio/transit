@@ -83,11 +83,14 @@ fn entries() -> Vec<(&'static str, Entry, Lane)> {
         ("mixer fader drag start", |a, t| assert!(!crate::mixer::begin_drag(a, Target::Fader(t), 100.0)), Lane::Volume),
         ("mixer pan drag start", |a, t| assert!(!crate::mixer::begin_drag(a, Target::Pan(t), 100.0)), Lane::Pan),
         (
-            "mixer fader value (drag step, wheel, keys, MIDI Learn Volume)",
-            |a, t| assert!(a.set_value_merged(Target::Fader(t), -20.0, None).is_err()),
+            "mixer fader drag step of a held control",
+            |a, t| {
+                a.mixer.gesture = Some(crate::mixer::MixGesture { target: Target::Fader(t), raw: 0.5, height: 100.0 });
+                assert!(a.set_value_merged(Target::Fader(t), -20.0, None).is_err());
+                a.mixer.gesture = None;
+            },
             Lane::Volume,
         ),
-        ("mixer pan value (MIDI Learn Pan)", |a, t| assert!(a.set_value_merged(Target::Pan(t), 0.5, None).is_err()), Lane::Pan),
         ("track header volume drag start", |a, t| assert!(!crate::arrange::begin_header_volume(a, t, 0.0)), Lane::Volume),
         ("built-in panel control", |a, t| a.set_builtin_param((t, 0), "threshold", -30.0), threshold()),
         (
@@ -213,6 +216,29 @@ fn the_refusal_follows_the_takes_the_pass_records_not_the_live_r_buttons() {
     assert!(!crate::mixer::begin_drag(&mut app, Target::Fader(t), 100.0), "disarmed during the take: still refused");
     app.mixer.gesture = None;
     assert!(crate::mixer::begin_drag(&mut app, Target::Fader(other), 100.0), "armed during the take: not in this pass");
+}
+
+/// Review task line 5: a mixer value that is no touch (a wheel notch, a typed value, a reset, a MIDI
+/// Learn Volume, Pan or Send move) is not written by the pass in Touch or Latch, so it is not
+/// refused: the control moves as it does today, nothing is written and nothing is said.
+#[test]
+fn a_mixer_value_that_is_no_touch_moves_the_control_and_writes_nothing() {
+    for mode in [AutomationMode::Touch, AutomationMode::Latch] {
+        let (mut app, t, _) = recording_app(mode, SHIFTED);
+        app.set_value_merged(Target::Fader(t), -20.0, None).unwrap();
+        app.set_value(Target::Pan(t), 0.5).unwrap();
+        app.reset_control(Target::Fader(t));
+        app.set_value_merged(Target::Fader(t), -24.0, Some("wheel")).unwrap();
+        assert_eq!(app.engine.session().track(t).unwrap().mixer.volume_db, -24.0, "{mode:?}");
+        for _ in 0..6 {
+            step(&mut app);
+        }
+        assert!(recording(&app));
+        let track = app.engine.session().track(t).unwrap();
+        assert!(track.automation.iter().all(|l| l.points.is_empty()), "{mode:?}: nothing is written");
+        assert!(app.auto.touches.is_empty() && app.mixer.gesture.is_none(), "{mode:?}: no touch");
+        assert!(app.auto.shift_notices.is_empty(), "{mode:?}: nothing is said: {:?}", app.auto.shift_notices);
+    }
 }
 
 /// What stays available during the same recording: an idle mode change, a Read-mode track, an
