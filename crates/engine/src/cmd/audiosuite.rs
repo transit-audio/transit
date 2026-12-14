@@ -67,6 +67,8 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         crate::io::refuse_longer(e.session(), "audiosuite.process", &clip.name, "process", clip.length, most.min(crate::io::render_limit(channels)))?;
         let reads = crate::io::DiskReads::refuse(e.session(), "audiosuite.process", Some(&[track]), clip.range())?;
         let _offline = crate::io::offline();
+        #[cfg(test)]
+        crate::io::PRINTS.with(|n| n.set(n.get() + 1));
         let mut audio = transit_mix::render_clips(e.session(), track, clip.range());
         // Render without the clip's own fades: re-render a copy without fades so they stay editable.
         let mut tmp = e.session().clone();

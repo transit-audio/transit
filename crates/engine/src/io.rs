@@ -595,7 +595,7 @@ pub fn render_limit(channels: usize) -> usize {
 
 #[cfg(test)]
 thread_local! {
-    /// Offline renders (track prints, generated audio) started on this thread: tests check that a
+    /// Offline renders (track prints, generated audio, process in place) started on this thread: tests check that a
     /// refusal comes before any render (#819).
     pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

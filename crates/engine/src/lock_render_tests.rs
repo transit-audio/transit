@@ -1,5 +1,6 @@
 //! A placement refused by a locked clip (#819) is refused before anything renders: a bounce onto
-//! a destination track and a generated clip check the destination first.
+//! a destination track and a generated clip check the destination first, and a process in place
+//! leaves an edit-locked clip out before anything renders.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -24,6 +25,32 @@ fn rig() -> (Engine, TrackId, TrackId) {
 }
 
 const NOTICE: &str = "Print has a locked clip where this would land";
+
+/// Process in place of an edit-locked clip alone is refused before anything renders (nothing
+/// rendered); with a free clip beside it, only the free clip renders and the result says the
+/// edit-locked one was kept. Its lock alone decides, so no render is needed to know it.
+#[test]
+#[ignore = "#819: fails until process in place leaves edit-locked clips out before rendering"]
+fn a_process_in_place_leaves_edit_locked_clips_out_before_rendering() {
+    let (mut e, vox, _) = rig();
+    let s = e.session_mut();
+    let src = s.track(vox).unwrap().clips()[0].source().unwrap();
+    let f = s.new_clip_id();
+    s.track_mut(vox).and_then(|t| t.playlist_mut()).unwrap().clips.push(Clip::audio(f, "f", src, 0, 96_000, 48_000));
+    let a = s.track(vox).unwrap().clips()[0].clone();
+    s.find_clip_mut(a.id).unwrap().edit_locked = true;
+    let doc = e.session().clone();
+    let renders = crate::io::PRINTS.with(std::cell::Cell::get);
+    let r = e.execute("audiosuite.process", &json!({"process": "invert", "clips": [a.id.0]}));
+    assert_eq!(r, Err(EngineError::Refused("Vox has an edit-locked clip: unlock it to process it".into())));
+    assert_eq!(crate::io::PRINTS.with(std::cell::Cell::get), renders, "nothing rendered");
+    assert!(*e.session() == doc, "nothing changed");
+    let v = e.execute("audiosuite.process", &json!({"process": "invert", "clips": [a.id.0, f.0]})).unwrap();
+    assert_eq!(v["notice"], "Kept 1 edit-locked clip on Vox: unlock it to process it");
+    assert_eq!(crate::io::PRINTS.with(std::cell::Cell::get), renders + 1, "only the free clip rendered");
+    assert_eq!(e.session().find_clip(a.id).unwrap().1, &a, "the edit-locked clip is unchanged");
+    assert_ne!(e.session().find_clip(f).unwrap().1.source(), Some(src), "the free clip was processed");
+}
 
 #[test]
 fn a_bounce_onto_a_locked_clip_is_refused_before_anything_renders() {
