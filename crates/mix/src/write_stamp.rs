@@ -188,6 +188,9 @@ pub(crate) struct StampWriter {
     /// The last playing block's last read of every named lane: its [`StampKind::End`] reports if the
     /// next block is stopped (preallocated; the history is gone by then).
     ends: Vec<WriteStamp>,
+    /// The playing block before that one's last reads: a lane it names that the next block does not
+    /// ends at its entry here (preallocated; swapped with `ends` each block).
+    prev: Vec<WriteStamp>,
 }
 
 impl StampWriter {
@@ -195,7 +198,15 @@ impl StampWriter {
     pub(crate) fn new() -> (StampWriter, WriteStamps) {
         let (tx, rx) = rtrb::RingBuffer::new(WRITE_STAMPS);
         let dropped = Arc::new(AtomicU64::new(0));
-        let writer = StampWriter { tx, dropped: Arc::clone(&dropped), playing: false, serial: 0, due: false, ends: Vec::with_capacity(WRITE_STAMPS) };
+        let writer = StampWriter {
+            tx,
+            dropped: Arc::clone(&dropped),
+            playing: false,
+            serial: 0,
+            due: false,
+            ends: Vec::with_capacity(WRITE_STAMPS),
+            prev: Vec::with_capacity(WRITE_STAMPS),
+        };
         (writer, WriteStamps { rx, dropped })
     }
 
@@ -226,6 +237,7 @@ impl StampWriter {
                 self.push(x);
             }
             self.ends.clear();
+            self.prev.clear();
             self.push(WriteStamp::new(StampKind::Stopped, self.serial, TrackId(0), StampLane::Volume, 0, 0));
         }
     }
@@ -247,6 +259,7 @@ impl StampWriter {
         }
         self.playing = true;
         let due = std::mem::replace(&mut self.due, false);
+        std::mem::swap(&mut self.ends, &mut self.prev);
         self.ends.clear();
         let s = at.session;
         // The map the block was rendered under (ADR 0066 T2): every report carries its identity,
@@ -275,6 +288,26 @@ impl StampWriter {
         for t in s.tracks.iter().filter(|t| !t.mixer.writing.is_empty() && matches!(t.kind, TrackKind::Master | TrackKind::Vca)) {
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
             self.lanes(&at, t, 0, (at.history, 0), due, Glide::NONE, map);
+        }
+        self.end_unnamed();
+    }
+
+    /// A lane the last playing block named and this one does not (a Write track that leaves its mode,
+    /// a lane a track stops writing, a released Touch lane that has reported its release) ends where
+    /// its last read was: its cached End goes out now, once, since the cache is replaced by this
+    /// block's. The interface closes the lane's hold there, so what the lane's old automation holds
+    /// in the interval it is not named in survives, and a later write begins a new run (#826).
+    /// (A full cache names nothing reliably: nothing is ended then.) No allocation: the two caches
+    /// are preallocated and swapped; the work is bounded by the cache's size.
+    fn end_unnamed(&mut self) {
+        if self.ends.len() >= self.ends.capacity() {
+            return;
+        }
+        for i in 0..self.prev.len() {
+            let x = self.prev[i];
+            if !self.ends.iter().any(|y| y.track == x.track && y.lane == x.lane) {
+                self.push(x);
+            }
         }
     }
 

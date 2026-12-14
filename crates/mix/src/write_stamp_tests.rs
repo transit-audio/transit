@@ -1,10 +1,17 @@
 use super::*;
 
 fn named(serial: u64, lanes: &[AutoParam]) -> Session {
-    let mut s = Session::default();
-    // A VCA: its lanes read at offset 0 with no strip of its own.
-    let t = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, Some("A"));
+    let mut s = named_as(TrackKind::Vca, lanes);
     s.write_serial = serial;
+    s
+}
+
+/// A session whose one track of `kind` (a VCA or the master: lanes read at offset 0 with no strip
+/// of its own) names `lanes`, under step 3.
+fn named_as(kind: TrackKind, lanes: &[AutoParam]) -> Session {
+    let mut s = Session::default();
+    let t = s.add_track(kind, ChannelFormat::Stereo, Some("A"));
+    s.write_serial = 3;
     if let Some(tr) = s.track_mut(t) {
         tr.mixer.writing = lanes.to_vec();
     }
@@ -171,4 +178,86 @@ fn a_floor_on_a_block_boundary_starts_the_write_with_no_stage_lag() {
             got.iter().filter(|x| matches!(x.kind, StampKind::Start | StampKind::End)).map(|x| (x.kind, x.ordinal, x.lead_in)).collect();
         assert_eq!(starts, vec![(StampKind::Start, floor, false)], "floor {floor}");
     }
+}
+
+/// Defect A of the S4 review, the mix's half (#826): a lane that stops being named ends its write
+/// where its last read was, once, at the first block that no longer names it; it is not ended again
+/// when it is named again, and a still-named lane gets nothing extra. A Master and a VCA track each,
+/// with a single lane dropped while the track keeps writing another, and a whole track dropped.
+/// Negative control: no End for a lane the block does not name (the cached Ends only at Stop).
+#[test]
+fn a_lane_that_stops_being_named_ends_at_its_last_read() {
+    use crate::read_pos::History;
+    for master in [false, true] {
+        let kind = if master { TrackKind::Master } else { TrackKind::Vca };
+        let (full, one, none) = (named_as(kind, &[AutoParam::Volume, AutoParam::Mute]), named_as(kind, &[AutoParam::Volume]), named_as(kind, &[]));
+        let (mut w, mut r) = StampWriter::new();
+        let busses = BusTable::default();
+        let mut h = History::default();
+        // Blocks of 64 from 1,000: both lanes, both, then Volume only (Mute dropped), Volume only,
+        // nothing (the whole track dropped), nothing, both again, then a stopped block.
+        let plan: [(&Session, bool); 8] =
+            [(&full, true), (&full, true), (&one, true), (&one, true), (&none, true), (&none, true), (&full, true), (&full, false)];
+        let mut pos = 1_000;
+        for (sess, playing) in plan {
+            let ordinal = h.begin(pos, 64, playing);
+            w.report(ReportAt { session: sess, busses: &busses, history: &h, ordinal, pos, frames: 64, stopped: !playing }, std::iter::empty());
+            pos += 64;
+        }
+        let mut got = Vec::new();
+        r.drain(&mut got);
+        let ends: Vec<(StampLane, Samples)> = got.iter().filter(|x| x.kind == StampKind::End).map(|x| (x.lane, x.at)).collect();
+        // Mute dropped at block 2 (its last read: block 1's last sample, 1,127); Volume dropped at
+        // block 4 (last read 1,255, block 3's); both ended again at the Stop (the last playing
+        // block's last read, 1,447), in the order the lanes are named.
+        assert_eq!(
+            ends,
+            vec![(StampLane::Mute, 1_127), (StampLane::Volume, 1_255), (StampLane::Volume, 1_447), (StampLane::Mute, 1_447)],
+            "master {master}: {got:?}"
+        );
+        assert_eq!(got.iter().filter(|x| x.kind == StampKind::Stopped).count(), 1);
+    }
+}
+
+/// The same through a real engine and an audio strip (#826): a track writing Volume and Mute that
+/// has Mute dropped (the single lane), then the whole track dropped, then named again, with the
+/// reads running on at their own pace. One End each, at the last read before the block that no
+/// longer names the lane; a lane still named reports nothing extra.
+/// Negative control: as the test above.
+#[test]
+fn an_audio_strip_lane_that_stops_being_named_ends_at_its_last_read() {
+    use crate::tests::{PlanRig, add_dc_track};
+    const B: usize = 256;
+    let mut s = Session::default();
+    s.edit.click = false;
+    let t = add_dc_track(&mut s, 0.5, 100_000);
+    s.track_mut(t).unwrap().mixer.writing = vec![AutoParam::Volume, AutoParam::Mute];
+    s.write_serial = 1;
+    let mut rig = PlanRig::new(B);
+    rig.publish(&s);
+    let mut rx = rig.eng.write_stamps();
+    let mut pos = 0i64;
+    let mut run = |rig: &mut PlanRig, n: usize| {
+        for _ in 0..n {
+            rig.render(pos);
+            pos += B as i64;
+        }
+    };
+    run(&mut rig, 2);
+    s.track_mut(t).unwrap().mixer.writing = vec![AutoParam::Volume];
+    s.write_serial = 2;
+    rig.publish(&s);
+    run(&mut rig, 2);
+    s.track_mut(t).unwrap().mixer.writing.clear();
+    s.write_serial = 3;
+    rig.publish(&s);
+    run(&mut rig, 2);
+    s.track_mut(t).unwrap().mixer.writing = vec![AutoParam::Volume];
+    s.write_serial = 4;
+    rig.publish(&s);
+    run(&mut rig, 1);
+    let mut got = Vec::new();
+    rx.drain(&mut got);
+    let ends: Vec<(StampLane, Samples)> = got.iter().filter(|x| x.kind == StampKind::End).map(|x| (x.lane, x.at)).collect();
+    assert_eq!(ends, vec![(StampLane::Mute, 511), (StampLane::Volume, 1_023)], "{got:?}");
 }

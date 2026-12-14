@@ -564,6 +564,11 @@ fn a_touch_held_still_then_released_writes_its_hold_to_the_release() {
     assert!(pts.contains(&(340_000, v)), "the release report is the run's last point: {pts:?}");
     assert!(!pts.iter().any(|p| p.0 == 150_000 || p.0 == 250_000), "the old points under the hold are replaced: {pts:?}");
     assert!(pts.contains(&(400_000, -1.0)), "after the release the lane is as it was: {pts:?}");
+    // The release report named the lane for the last time; the mix then ends it where it last read
+    // (#826's End for a lane that stops being named): a closed run has nothing to end, so the
+    // released lane writes nothing extra.
+    report_kind(&mut t, a, StampKind::End, 341_000, false);
+    assert_eq!(t.points(a, &AutoParam::Volume), pts, "the End after the release writes nothing");
 }
 
 /// C5 across a loop wrap: a Touch hold that a wrap interrupts is closed at the End report, starts
@@ -1230,4 +1235,38 @@ fn undo_keeps_no_stale_grab_and_the_pass_floor() {
     assert_eq!(t.app.engine.session().write_floor, floor, "the running pass's floor is kept");
     t.app.run("mix.volume", json!({"tracks": [a.0], "db": -3.0})).unwrap();
     assert_eq!(t.app.engine.session().track(a).unwrap().mixer.grab, None, "an absolute move takes no displacement");
+}
+
+/// #826, the interface's half: a Write lane that is not named for a stretch (the track left Write
+/// and came back in the same pass, or one lane was dropped) keeps the automation it had in that
+/// stretch. The mix ends the lane's write at its last read when the lane stops being named (End,
+/// `end_unnamed`); the hold closes there and the lane's next report begins a new run, so the old
+/// point inside the gap survives. Without that End (what the mix reported before the fix) the run
+/// stayed open across the gap and the next write cleared the old points inside it.
+///
+/// Negative control: in `stamps::place`, ignore End (the gap is cleared again).
+#[test]
+fn automation_between_two_written_stretches_survives_a_lane_not_named_in_it() {
+    for end_reported in [true, false] {
+        let mut t = T::new();
+        let a = stamped_pass(&mut t, 0);
+        report_named(&mut t, 10_000);
+        set_point(&mut t, a, 30_000, -20.0);
+        t.frames(20);
+        if end_reported {
+            report_kind(&mut t, a, StampKind::End, 14_999, false);
+        }
+        // The lane is named again from 60,000 and the pass runs to Stop at 70,000.
+        report_named(&mut t, 60_000);
+        t.app.run("transport.stop", json!({})).unwrap();
+        t.held(1);
+        report_kind(&mut t, a, StampKind::End, 70_000, false);
+        t.held(STOP_WAIT_FRAMES as usize + 1);
+        let pts = t.points(a, &AutoParam::Volume);
+        if end_reported {
+            assert_eq!(pts, vec![(10_000, 0.0), (14_999, 0.0), (30_000, -20.0), (60_000, 0.0), (70_000, 0.0)], "the gap keeps its point");
+        } else {
+            assert!(!pts.iter().any(|p| p.0 == 30_000), "without the End the run spans the gap and clears it: {pts:?}");
+        }
+    }
 }
