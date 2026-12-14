@@ -102,6 +102,8 @@ mod frozen_state_tests;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod grab_adoption_tests;
 mod graph;
 #[cfg(test)]
 mod grid_end_tests;

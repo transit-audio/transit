@@ -95,6 +95,10 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
     new.touch = old.touch;
     // A monitoring switch in the same publish ramps from where the old strip's gate was (#730).
     new.monitor = old.monitor;
+    // A relative grab's origin goes on through the gesture, including across a delayed snapshot's
+    // adoption (ADR 0058 grab rule, as amended): a fresh state would take a second origin from the
+    // lane further on.
+    new.grab = old.grab;
     // The delays before keyed inserts continue from the old lines' history, insert by insert.
     for k in new.key_in.iter_mut() {
         if let Some(o) = old.key_in.iter().find(|o| o.slot == k.slot) {

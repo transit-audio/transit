@@ -15,7 +15,7 @@ const BLOCK: usize = 256;
 /// A pass-through insert whose reported latency the test sets between blocks; it fails (writes a
 /// non-finite sample, which the strip contains by silencing it and counting its figure 0) while
 /// its figure is `FAIL`.
-struct Latent(Arc<AtomicUsize>);
+pub(crate) struct Latent(pub(crate) Arc<AtomicUsize>);
 
 const FAIL: usize = usize::MAX;
 
