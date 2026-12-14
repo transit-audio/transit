@@ -1190,6 +1190,8 @@ mod hidden_edge_activation_tests;
 #[cfg(test)]
 mod hidden_edge_tests;
 #[cfg(test)]
+mod lock_invariant_tests;
+#[cfg(test)]
 mod lock_render_tests;
 #[cfg(test)]
 mod lock_table_tests;

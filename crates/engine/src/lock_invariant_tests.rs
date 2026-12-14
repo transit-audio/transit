@@ -1,0 +1,260 @@
+//! The edit-lock invariant (#819, round 3): the review's four holes (B1 to B4) and the
+//! container rulings (3a, 3b), each from the review's or the judge's own example. Every
+//! refusal leaves the document as it was and adds no undo step.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::{Engine, EngineError};
+use serde_json::{Value, json};
+use transit_model::{ChannelFormat, Clip, ClipId, Playlist, Session, SourceId, TrackId, TrackKind};
+
+fn refused(text: &str) -> Result<Value, EngineError> {
+    Err(EngineError::Refused(text.into()))
+}
+
+/// Runs `id` expecting the refusal `text`; nothing changes and no undo step is added.
+fn refuses(e: &mut Engine, id: &str, p: Value, text: &str) {
+    let (doc, undo) = (e.session().clone(), e.undo_history());
+    assert_eq!(e.execute(id, &p), refused(text), "{id} {p}");
+    assert!(*e.session() == doc, "{id}: the document changed");
+    assert_eq!(e.undo_history(), undo, "{id}: an undo step was added");
+}
+
+const GTR: &str = "Gtr has an edit-locked clip: unlock it to change it";
+const COMP: &str = "Gtr has a locked clip in the comp edit";
+
+/// B1, the review's first path: Beat Detective with Separate and Set Tempo split an edit-locked
+/// audio clip, because the tempo change waived the left piece's new length.
+#[test]
+#[ignore = "#819 B1: fails until the fix"]
+fn beat_detective_with_separate_and_set_tempo_does_not_split_an_edit_locked_clip() {
+    let mut e = crate::demo::demo_engine();
+    let kick = e.session().track_by_name("Kick").unwrap().clone();
+    let c = kick.clips()[0].clone();
+    e.execute("clip.edit_lock", &json!({"clips": [c.id.0]})).unwrap();
+    let p = json!({"tracks": [kick.id.0], "start": c.start, "end": c.start + 48_000 * 8, "separate": true, "set_tempo": true});
+    refuses(&mut e, "event.beat_detective", p, "Kick has an edit-locked clip: unlock it to change it");
+}
+
+/// An audio track whose clips follow the bars, holding `clips` on its one playlist.
+fn ticks_audio(clips: Vec<Clip>) -> (Engine, TrackId) {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+    let tr = s.track_mut(t).unwrap();
+    tr.ticks_timebase = true;
+    tr.playlists[0].clips = clips;
+    (Engine::new(s), t)
+}
+
+/// B1, the judge's example: two adjacent one-bar audio clips at 120 BPM, the first edit-locked;
+/// at 240 BPM the second starts half way into the first, and the retime would trim the first.
+#[test]
+#[ignore = "#819 B1: fails until the fix"]
+fn a_tempo_change_that_would_trim_an_edit_locked_clip_against_its_neighbor_is_refused_whole() {
+    let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 0, 96_000);
+    l.edit_locked = true;
+    let (mut e, _) = ticks_audio(vec![l, Clip::audio(ClipId(2), "N", SourceId(1), 0, 96_000, 96_000)]);
+    refuses(&mut e, "event.tempo", json!({"bpm": 240, "at": 0}), GTR);
+    // The review's example: the edit-locked clip moves later under a slower tempo and runs into a
+    // time-locked clip, which keeps its samples.
+    let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 40_000, 48_000);
+    l.edit_locked = true;
+    let mut t = Clip::audio(ClipId(2), "T", SourceId(1), 0, 96_000, 48_000);
+    t.time_locked = true;
+    let (mut e, _) = ticks_audio(vec![l, t]);
+    refuses(&mut e, "event.tempo", json!({"bpm": 60, "at": 0}), GTR);
+}
+
+/// B1's false refusal: a tempo change moves an edit-locked MIDI clip with its bars, fades, gain
+/// breakpoints and sync point included (a faithful conversion, ruling 7a).
+#[test]
+#[ignore = "#819 B1: fails until the fix"]
+fn a_tempo_change_moves_an_edit_locked_midi_clip_with_its_fades_envelope_and_sync_point() {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
+    let mut m = Clip::midi(ClipId(1), "M", 48_000, 96_000, transit_midi::Sequence::default());
+    (m.fade_in.len, m.fade_out.len, m.sync_point, m.gain_env, m.edit_locked) = (4_800, 4_800, 4_800, vec![(9_600, -3.0)], true);
+    s.track_mut(t).unwrap().playlists[0].clips.push(m);
+    let mut e = Engine::new(s);
+    e.execute("event.tempo", &json!({"bpm": 60, "at": 0})).unwrap();
+    let m = e.session().track(t).unwrap().clips()[0].clone();
+    assert_eq!((m.start, m.length, m.fade_in.len, m.fade_out.len, m.sync_point, m.gain_env), (96_000, 192_000, 9_600, 9_600, 9_600, vec![(19_200, -3.0)]));
+}
+
+/// Track "Gtr": the active playlist holds `active`, a second playlist "Gtr.02" holds `take`.
+fn comp(active: Vec<Clip>, take: Vec<Clip>) -> (Engine, TrackId) {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+    let tr = s.track_mut(t).unwrap();
+    tr.playlists[0].clips = active;
+    tr.playlists.push(Playlist { name: "Gtr.02".into(), clips: take });
+    (Engine::new(s), t)
+}
+
+/// B2: a take chosen over a locked clip that lies wholly inside the take's range moved the clip,
+/// unchanged, onto the take's playlist; the take then played over it. Either lock refuses the
+/// comp edit whole, with the comp wording (ruling 4).
+#[test]
+#[ignore = "#819 B2: fails until the fix"]
+fn a_comp_edit_over_a_locked_clip_wholly_inside_the_take_is_refused() {
+    for edit_lock in [false, true] {
+        let mut l = Clip::audio(ClipId(1), "L", SourceId(1), 0, 200, 400);
+        (l.edit_locked, l.time_locked) = (edit_lock, !edit_lock);
+        let (mut e, t) = comp(vec![l], vec![Clip::audio(ClipId(2), "T", SourceId(2), 0, 0, 1_000)]);
+        refuses(&mut e, "takes.set_active", json!({"track": t.0, "clip": 2}), COMP);
+    }
+}
+
+/// Track "Gtr", three playlists: Gtr (active) A [0, 1000) and K [5000, 6000); Gtr.02 the
+/// edit-locked L [0, 1000) and M [5000, 6000); Gtr.03 N [0, 1000). Stack 0 is {A, L, N}.
+fn three_playlists() -> (Engine, TrackId) {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+    let audio = |id: u64, at: i64| Clip::audio(ClipId(id), format!("c{id}"), SourceId(1), 0, at, 1_000);
+    let mut l = audio(3, 0);
+    l.edit_locked = true;
+    let tr = s.track_mut(t).unwrap();
+    tr.playlists[0].clips = vec![audio(1, 0), audio(2, 5_000)];
+    tr.playlists.push(Playlist { name: "Gtr.02".into(), clips: vec![l, audio(4, 5_000)] });
+    tr.playlists.push(Playlist { name: "Gtr.03".into(), clips: vec![audio(5, 0)] });
+    (Engine::new(s), t)
+}
+
+/// B4 and ruling 3b: Flatten and Delete Take removed an edit-locked clip from a playlist that
+/// stays, because another playlist of the track was dropped in the same edit.
+#[test]
+#[ignore = "#819 B4: fails until the fix"]
+fn flatten_or_delete_take_that_would_remove_an_edit_locked_clip_is_refused() {
+    let deleted = "Gtr has an edit-locked clip: unlock it to delete it";
+    let (mut e, t) = three_playlists();
+    refuses(&mut e, "takes.flatten", json!({"tracks": [t.0], "stack": 0}), deleted);
+    let stacks = e.session().track(t).unwrap().take_stacks();
+    let number = stacks[0].takes.iter().find(|k| k.clips.iter().any(|(_, c)| *c == ClipId(3))).unwrap().number;
+    refuses(&mut e, "takes.delete", json!({"track": t.0, "take": number, "stack": 0}), deleted);
+}
+
+/// Ruling 3a: a track or playlist that holds an edit-locked clip is not deleted with it.
+#[test]
+#[ignore = "#819 3a: fails until the fix"]
+fn deleting_a_track_or_playlist_that_holds_an_edit_locked_clip_is_refused() {
+    let (mut e, t) = three_playlists();
+    refuses(&mut e, "track.delete", json!({"tracks": [t.0]}), "Gtr has an edit-locked clip: unlock it to delete the track");
+    refuses(&mut e, "track.playlist_delete_unused", json!({"tracks": [t.0]}), "Gtr has an edit-locked clip: unlock it to delete the playlist");
+}
+
+/// The invariant itself, on documents built by hand: what a future command might do.
+mod backstop {
+    use super::*;
+    use crate::locks::edit_lock_violation;
+
+    fn violates(before: &Session, after: &Session) -> bool {
+        edit_lock_violation("test.edit", before, after, None).is_some()
+    }
+
+    fn doc() -> Session {
+        three_playlists().0.session().clone()
+    }
+
+    fn pl(s: &mut Session, i: usize) -> &mut Playlist {
+        &mut s.tracks[0].playlists[i]
+    }
+
+    #[test]
+    #[ignore = "#819 invariant: fails until the fix"]
+    fn a_locked_clip_moved_unchanged_to_another_playlist_breaks_it() {
+        let before = doc();
+        let mut after = before.clone();
+        let l = pl(&mut after, 1).clips.remove(0);
+        pl(&mut after, 2).clips.insert(0, l);
+        assert!(violates(&before, &after));
+    }
+
+    #[test]
+    fn a_playlist_removed_before_the_locked_clips_own_keeps_it() {
+        let before = doc();
+        let mut after = before.clone();
+        // Gtr.02 holds L; removing Gtr.03 (after it) and then the first (when not active) shifts it.
+        after.tracks[0].playlists.remove(2);
+        assert!(!violates(&before, &after));
+        let mut before = doc();
+        before.tracks[0].active_playlist = 2;
+        let mut after = before.clone();
+        after.tracks[0].playlists.remove(0);
+        after.tracks[0].active_playlist = 1;
+        assert!(!violates(&before, &after), "Gtr.02 is now at index 0, still inactive");
+    }
+
+    #[test]
+    #[ignore = "#819 invariant: fails until the fix"]
+    fn its_playlist_starting_or_stopping_to_play_breaks_it() {
+        let before = doc();
+        let mut after = before.clone();
+        after.tracks[0].active_playlist = 1;
+        assert!(violates(&before, &after), "the edit-locked clip's playlist now plays");
+        let mut before = doc();
+        before.tracks[0].active_playlist = 1;
+        let mut after = before.clone();
+        after.tracks[0].active_playlist = 0;
+        assert!(violates(&before, &after), "the edit-locked clip's playlist no longer plays");
+    }
+
+    #[test]
+    #[ignore = "#819 invariant: fails until the fix"]
+    fn a_clip_newly_heard_over_it_breaks_it_and_one_already_there_does_not() {
+        let before = doc();
+        // A new clip over L on its playlist.
+        let mut after = before.clone();
+        pl(&mut after, 1).clips.push(Clip::audio(ClipId(9), "X", SourceId(1), 0, 500, 1_000));
+        assert!(violates(&before, &after));
+        // An existing neighbor that grows over it.
+        let mut after = before.clone();
+        let m = pl(&mut after, 1).clips.iter_mut().find(|c| c.id == ClipId(4)).unwrap();
+        (m.start, m.length) = (900, 5_100);
+        assert!(violates(&before, &after));
+        // A muted clip over it that is unmuted.
+        let mut before = doc();
+        let mut x = Clip::audio(ClipId(9), "X", SourceId(1), 0, 500, 1_000);
+        x.muted = true;
+        pl(&mut before, 1).clips.push(x);
+        let mut after = before.clone();
+        pl(&mut after, 1).clips.iter_mut().find(|c| c.id == ClipId(9)).unwrap().muted = false;
+        assert!(violates(&before, &after));
+        // An overlapping neighbor already heard there may shrink, or change its own gain.
+        let mut before = doc();
+        pl(&mut before, 1).clips.push(Clip::audio(ClipId(9), "X", SourceId(1), 0, 500, 1_000));
+        let mut after = before.clone();
+        let x = pl(&mut after, 1).clips.iter_mut().find(|c| c.id == ClipId(9)).unwrap();
+        (x.start, x.length, x.gain_db) = (700, 800, -6.0);
+        assert!(!violates(&before, &after));
+    }
+
+    #[test]
+    #[ignore = "#819 invariant: fails until the fix"]
+    fn every_field_its_track_and_its_own_settings_are_compared() {
+        let before = doc();
+        let mut after = before.clone();
+        after.tracks.clear();
+        assert!(violates(&before, &after), "the track is gone");
+        let mut after = before.clone();
+        pl(&mut after, 1).clips[0].time_locked = true;
+        assert!(violates(&before, &after), "a lock flag changed by an ordinary command");
+        assert!(edit_lock_violation("clip.time_lock", &before, &after, None).is_none(), "the lock toggle itself");
+        let mut after = before.clone();
+        after.edit.values.insert("clip_fx.3.gain".into(), -3.0);
+        assert!(violates(&before, &after), "a clip effect stored outside the clip");
+        let mut after = before.clone();
+        after.edit.set_flag("clip_fx.bypass.3", true);
+        assert!(violates(&before, &after), "a clip effect bypass stored outside the clip");
+        let mut after = before.clone();
+        after.edit.values.insert("elastic.3.ratio".into(), 2.0);
+        assert!(violates(&before, &after), "an elastic setting stored outside the clip");
+        let mut after = before.clone();
+        after.edit.values.insert("elastic.31.ratio".into(), 2.0);
+        assert!(!violates(&before, &after), "another clip's setting");
+        for id in ["edit.undo", "edit.redo"] {
+            let mut after = before.clone();
+            after.tracks.clear();
+            assert!(edit_lock_violation(id, &before, &after, None).is_none(), "{id} moves through the history");
+        }
+    }
+}

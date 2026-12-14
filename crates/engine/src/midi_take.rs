@@ -1194,6 +1194,29 @@ mod tests {
         assert_eq!(notes_of(&e, ids[2]), vec![(64, TICKS_PER_QUARTER / 4, TICKS_PER_QUARTER / 4)]);
     }
 
+    /// B3 (#819): the MIDI pass latched inside the loop places its second lap over the whole loop,
+    /// over a locked clip before the latch: refused before anything is placed, the take kept.
+    #[test]
+    #[ignore = "#819 B3: fails until the fix"]
+    fn a_cycle_pass_latched_inside_the_loop_over_a_locked_clip_is_refused() {
+        for edit_lock in [false, true] {
+            let (mut e, t) = midi_engine();
+            e.session_mut().edit.loop_playback = true;
+            e.session_mut().edit.loop_range = Range::new(96_000, 144_000);
+            let id = e.session_mut().new_clip_id();
+            let mut l = Clip::midi(id, "Locked", 96_000, 12_000, transit_midi::Sequence::default());
+            (l.edit_locked, l.time_locked) = (edit_lock, !edit_lock);
+            e.session_mut().track_mut(t).unwrap().playlists[0].clips.push(l);
+            let before = e.session().track(t).unwrap().clone();
+            let events = on_track(t, vec![on(0, 60), off(12_000, 60), on(24_000 + 12_000, 62), off(24_000 + 24_000, 62)]);
+            let ids = place_midi_recording(&mut e, &plan(120_000, None), &events, 0);
+            assert!(ids.is_empty(), "nothing placed: {ids:?}");
+            assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
+            assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
+            assert!(e.messages.iter().any(|m| m.contains("has a locked clip where this pass recorded")), "{:?}", e.messages);
+        }
+    }
+
     /// Record on the fly with the playhead before the loop: the player wraps at the loop end all
     /// the same, so the second lap's notes belong at the loop start, not past the loop end.
     #[test]

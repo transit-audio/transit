@@ -49,6 +49,34 @@ fn a_take_over_a_locked_clip_is_kept_unplaced_and_the_reason_names_the_lock() {
     }
 }
 
+/// B3 (#819): a cycle pass that latched inside the loop places its later laps over the whole loop.
+/// A locked clip in the loop before the latch is under every lap after the first, so the pass is
+/// refused before anything is placed, and the take is kept unplaced; the playlists, the clip and
+/// the playing playlist stay as they were.
+#[test]
+#[ignore = "#819 B3: fails until the fix"]
+fn a_cycle_pass_latched_inside_the_loop_checks_every_laps_range() {
+    for edit_lock in [false, true] {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let source = add_source(e.session_mut(), "Old", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 1_000]] }, None, FileFormat::Wav);
+        let clip = e.session_mut().new_clip_id();
+        let mut l = Clip::audio(clip, "Locked", source, 0, 0, 1_000);
+        (l.edit_locked, l.time_locked) = (edit_lock, !edit_lock);
+        e.session_mut().track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips.push(l);
+        let before = e.session().track(t).unwrap().clone();
+        let path = transit_test_support::TestDir::file(&format!("locked-cycle-{edit_lock}"), "wav");
+        // Loop [0, 4800), latched at 2400: lap 0 is [2400, 4800), lap 1 the whole loop.
+        write_take(&path, 7_200);
+        let plan = Recording { cycle: Some(Range::new(0, 4_800)), ..Recording::new(2_400) };
+        assert!(add_recording_take(&mut e, &plan, vec![(t, path.to_path_buf())], true).is_empty());
+        assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
+        assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
+        assert!(e.messages.last().is_some_and(|m| m.contains("Gtr has a locked clip where this pass recorded")), "{:?}", e.messages.last());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 /// Removes the directory on drop, so a failed assertion leaks nothing.
 struct TempDir(transit_test_support::TestDir);
 
