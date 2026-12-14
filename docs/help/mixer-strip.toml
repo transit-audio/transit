@@ -98,7 +98,7 @@ text = "Adds an effect to the end of this track's chain."
 [[entry]]
 id = "mixer_strip.inactive"
 name = "Inactive"
-text = "This track is inactive: its plug-ins and instrument are stopped. Click the tag to Make Active. Mute stays as it was."
+text = "This track is inactive: its plug-ins and instrument are stopped. Click the tag to Make Active. Mute stays as it was. An inactive VCA applies nothing to its tracks (level, Mute, Solo) until it is active again."
 
 [[entry]]
 id = "mixer_strip.rack"
