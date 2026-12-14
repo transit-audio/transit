@@ -651,7 +651,7 @@ mod group_bar_tests;
 /// it beside a take that may be shifted is refused (ADR 0073 Part 4 as amended for v0.8.0), before
 /// anything changes. Returns whether it began.
 pub(crate) fn begin_header_volume(app: &mut StudioApp, track: TrackId, db: f32) -> bool {
-    if app.refuse_shifted_write(track, &crate::automation::Lane::Volume, None) {
+    if app.refuse_shifted_write(track, None) {
         return false;
     }
     app.arrange.gesture = Some(Gesture::Volume { track, start_db: db });

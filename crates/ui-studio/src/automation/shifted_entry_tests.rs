@@ -146,9 +146,12 @@ fn every_entry_point_that_begins_writing_is_refused_before_it_changes_anything()
         let doc = app.engine.session_arc();
         let undo = app.engine.undo_history().len();
         entry(&mut app, t);
-        let (label, track) = app.names(t, &lane);
-        let want = transit_engine::shifted_writing::writing_refusal(SHIFTED, &label, &track).unwrap();
+        let _ = lane;
+        let name = app.engine.session().track(t).unwrap().name.clone();
+        // The one musician-facing text (ruling 3 of 2026-12-14), said once for the event.
+        let want = transit_engine::shifted_writing::writing_unavailable(&[name]);
         assert_eq!(app.status.to_string(), want, "{what}");
+        assert_eq!(app.auto.shift_notices, [want], "{what}: said once");
         assert!(std::sync::Arc::ptr_eq(&doc, &app.engine.session_arc()), "{what}: the document is untouched");
         assert_eq!(app.engine.undo_history().len(), undo, "{what}: no undo step");
         assert!(app.auto.touches.is_empty(), "{what}: no touch");
@@ -236,5 +239,5 @@ fn idle_modes_unaffected_tracks_and_known_zero_shifts_stay_available() {
     app.set_value_merged(Target::Fader(t), -20.0, None).unwrap();
     app.set_builtin_param((t, 0), "threshold", -30.0);
     assert!(app.set_automation_mode(t, AutomationMode::Write).is_ok());
-    assert!(!app.status.to_string().contains("shifted take"), "{}", app.status);
+    assert!(!app.status.to_string().contains("unavailable"), "{}", app.status);
 }

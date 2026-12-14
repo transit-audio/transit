@@ -232,8 +232,8 @@ pub(super) fn control(app: &mut StudioApp, ui: &Ui, resp: &egui::Response, t: Ta
 /// taken, unless writing it beside a take that may be shifted is refused (ADR 0073 Part 4 as amended
 /// for v0.8.0), before anything changes. Returns whether it began.
 pub(crate) fn begin_drag(app: &mut StudioApp, t: Target, height: f32) -> bool {
-    let (track, lane) = crate::automation::Lane::of_target(t);
-    if app.refuse_shifted_write(track, &lane, None) {
+    let (track, _) = crate::automation::Lane::of_target(t);
+    if app.refuse_shifted_write(track, None) {
         return false;
     }
     // A write pass (slice 7) holds one undo step for the pass and the drags in it.

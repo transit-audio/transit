@@ -16,7 +16,7 @@
 //!   once, at the start: [`writing_unavailable`].
 //! - While a record operation is engaged (pending or running), an operation that would begin writing
 //!   on such a track is refused before its value, gesture, mode, undo history or document changes:
-//!   [`writing_refusal`]. The recording keeps running.
+//!   the same [`writing_unavailable`] text, one message per event. The recording keeps running.
 //! - A track whose shift is known to be zero, a track the pass does not record, a bus and ordinary
 //!   playback are unrestricted. An idle Touch or Latch mode is no conflict: only an actual writing
 //!   operation is.
@@ -77,14 +77,6 @@ pub fn refuses_writing(take: ShiftedTake) -> bool {
 #[must_use]
 pub fn conflicts_with_capture(active: bool, last_written: Option<Samples>, press: Samples, press_lead: Samples) -> bool {
     active || last_written.is_some_and(|end| end >= press.saturating_sub(press_lead.max(0)) && end <= press)
-}
-
-/// The refusal of an operation that would begin writing the lane named `lane` on `track` while a
-/// record operation is engaged, when its take may be shifted; `None` when admitted.
-#[must_use]
-pub fn writing_refusal(take: ShiftedTake, lane: &str, track: &str) -> Option<String> {
-    refuses_writing(take)
-        .then(|| format!("{lane} automation can't be written on {track} while recording a shifted take. Your recording is still running."))
 }
 
 /// The notice when automation writing is refused on `tracks` (their names) during a recording

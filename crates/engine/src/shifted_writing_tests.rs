@@ -17,19 +17,6 @@ fn writing_is_refused_exactly_when_the_take_may_be_shifted() {
     assert!(!refuses_writing(ShiftedTake::default()));
 }
 
-/// The refusal of a write names the lane and the track, only when refused.
-#[test]
-fn the_write_refusal_names_the_lane_and_the_track() {
-    for lane in ["Volume", "Pan", "Mute", "Trim", "Send 1 Level", "Cutoff"] {
-        let shifted = take(ShiftOutlook::Possible);
-        assert_eq!(
-            writing_refusal(shifted, lane, "Vocals").as_deref(),
-            Some(format!("{lane} automation can't be written on Vocals while recording a shifted take. Your recording is still running.").as_str())
-        );
-        assert_eq!(writing_refusal(take(ShiftOutlook::Latched(0)), lane, "Vocals"), None);
-    }
-}
-
 /// The capture interval: an active write always conflicts; a write that ended conflicts only
 /// inside the press lead before the press, `[press - press_lead, press]` (both edges included); no
 /// write never conflicts.

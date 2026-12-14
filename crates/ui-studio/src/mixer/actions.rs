@@ -103,8 +103,8 @@ impl StudioApp {
     pub fn set_value_merged(&mut self, t: Target, v: f32, key: Option<&str>) -> Result<Value, String> {
         // A move of a writing track's control beside a take that may be shifted is refused before
         // it changes anything (ADR 0073 Part 4 as amended for v0.8.0).
-        let (track, lane) = crate::automation::Lane::of_target(t);
-        if self.refuse_shifted_write(track, &lane, None) {
+        let (track, _) = crate::automation::Lane::of_target(t);
+        if self.refuse_shifted_write(track, None) {
             return Err(self.status.last_text());
         }
         let r = self.set_value_keyed(t, v, key);
