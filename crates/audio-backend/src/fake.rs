@@ -94,6 +94,9 @@ pub struct FakeBackend {
     /// as JACK's one client: a chosen input that is not there then opens no input (ADR 0015,
     /// amendment for #431, rule 4). Without, the trait's default.
     jack_like: bool,
+    /// The device's own rate and the rates it opens, as a real device plans them
+    /// ([`Self::with_device_rates`]); `None` plans the attempts as given, whatever the wish.
+    device_rates: Option<(u32, Vec<u32>)>,
 }
 
 impl FakeBackend {
@@ -113,6 +116,7 @@ impl FakeBackend {
             fixed_buffer: None,
             loopback_format: None,
             jack_like: false,
+            device_rates: None,
         }
     }
     /// One more input device `name` with `channels` inputs that a duplex open records from when
@@ -228,6 +232,18 @@ impl FakeBackend {
     pub fn with_latency(mut self, latency: Duration) -> Self {
         self.latency = Some(latency);
         self
+    }
+    /// The device opens at `supported` rates and runs at `device_rate` otherwise: the first wished
+    /// rate it supports is planned, else its own, as the real backends do. Without this the plans
+    /// ignore the wish.
+    pub fn with_device_rates(mut self, device_rate: u32, supported: &[u32]) -> Self {
+        self.device_rates = Some((device_rate, supported.to_vec()));
+        self
+    }
+    /// The rate a plan opens at for the wished `rates` (in order), under [`Self::with_device_rates`].
+    fn planned_rate(&self, rates: impl IntoIterator<Item = u32>) -> Option<u32> {
+        let (own, supported) = self.device_rates.as_ref()?;
+        Some(rates.into_iter().find(|rate| supported.contains(rate)).unwrap_or(*own))
     }
     /// Plan these requests, in order, instead of one.
     pub fn with_attempts(mut self, attempts: Vec<OpenRequest>) -> Self {
@@ -383,11 +399,18 @@ impl Backend for FakeBackend {
         (self.strict && name != self.name)
             .then(|| format!("no {} device named \"{name}\" is installed; the installed ones are: \"{}\"", self.system, self.name))
     }
-    fn plan_render(&self, _wish: &OutputWish) -> Result<Plan, String> {
-        Ok(Plan { endpoint: self.endpoint(Direction::Output), attempts: self.attempts.clone() })
+    fn plan_render(&self, wish: &OutputWish) -> Result<Plan, String> {
+        let mut attempts = self.attempts.clone();
+        if let Some(rate) = self.planned_rate(wish.rates.iter().copied()) {
+            for attempt in &mut attempts {
+                attempt.format.rate = rate;
+            }
+        }
+        Ok(Plan { endpoint: self.endpoint(Direction::Output), attempts })
     }
-    fn plan_capture(&self, _wish: &InputWish) -> Result<Plan, String> {
-        let format = self.capture_format(&self.endpoint(Direction::Input), None)?;
+    fn plan_capture(&self, wish: &InputWish) -> Result<Plan, String> {
+        let rate = self.planned_rate(wish.rate);
+        let format = self.capture_format(&self.endpoint(Direction::Input), rate)?;
         let request = OpenRequest { format, ..self.attempts.first().copied().ok_or("no input")? };
         Ok(Plan { endpoint: self.endpoint(Direction::Input), attempts: vec![request] })
     }
@@ -631,6 +654,24 @@ mod tests {
 
     fn fake() -> FakeBackend {
         FakeBackend::new(Format::new(48_000, 2, SampleFormat::F32))
+    }
+
+    /// A device with its own rate plans the first wished rate it supports, else its own, in both
+    /// directions; without `with_device_rates` the wish is ignored.
+    #[test]
+    fn a_device_plans_the_first_wished_rate_it_supports_else_its_own() {
+        let rates = |fake: &FakeBackend, wished: &[u32]| {
+            let out = fake.plan_render(&OutputWish { rates: wished.to_vec(), channels: 2, ..Default::default() }).unwrap();
+            let input = fake.plan_capture(&InputWish { rate: wished.first().copied(), ..Default::default() }).unwrap();
+            (out.attempts[0].format.rate, input.attempts[0].format.rate)
+        };
+        let device = fake().with_capture(2, false).with_device_rates(44_100, &[44_100, 48_000, 96_000]);
+        assert_eq!(rates(&device, &[48_000]), (48_000, 48_000));
+        assert_eq!(rates(&device, &[88_200, 96_000]), (96_000, 44_100));
+        assert_eq!(rates(&device, &[]), (44_100, 44_100));
+        let only_44 = fake().with_capture(2, false).with_device_rates(44_100, &[44_100]);
+        assert_eq!(rates(&only_44, &[48_000]), (44_100, 44_100));
+        assert_eq!(rates(&fake().with_capture(2, false), &[96_000]), (48_000, 48_000), "no device rates: the wish is not read");
     }
 
     /// A capture stream reports the endpoint paired at its open, as native WASAPI does; a render
