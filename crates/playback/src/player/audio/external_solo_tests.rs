@@ -65,10 +65,21 @@ fn a_track_inside_a_soloed_group_sends_and_one_outside_does_not() {
     let mut muted = soloed.clone();
     muted.track_mut(inside).unwrap().mixer.mute = true;
     assert!(sent(&muted).is_empty(), "a mute beats the group's solo");
+    // An inactive group's solo solos nothing: with nothing else soloed both play, as in the mix,
+    // which counts only active tracks' solos.
     let mut inactive = soloed.clone();
     inactive.track_mut(g).unwrap().inactive = true;
+    assert_eq!(sent(&inactive), [inside.0, outside.0], "an inactive group's solo solos nothing");
+    // With another track soloed as well, the inactive group's member stays soloed out.
     inactive.track_mut(outside).unwrap().mixer.solo = true;
-    assert_eq!(sent(&inactive), [outside.0], "an inactive group's solo solos nothing");
+    assert_eq!(sent(&inactive), [outside.0], "an inactive group's solo does not open its member");
+    // An inactive soloed track that is not a group: the same.
+    let mut gone = s.clone();
+    gone.track_mut(g).unwrap().folder = None;
+    gone.track_mut(g).unwrap().kind = TrackKind::Audio;
+    gone.track_mut(g).unwrap().mixer.solo = true;
+    gone.track_mut(g).unwrap().inactive = true;
+    assert_eq!(sent(&gone), [inside.0, outside.0], "an inactive soloed track solos nothing");
 }
 
 /// A mute beats solo on the external MIDI path as in the mix: the member's own mute, a muted group

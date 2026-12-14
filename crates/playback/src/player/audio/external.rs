@@ -219,7 +219,8 @@ impl External {
         let frame = self.played;
         self.played = self.played.saturating_add(block.frames as u64);
         let chase = jump || !self.was_playing;
-        let any_solo = session.tracks.iter().any(|t| t.mixer.solo);
+        // As the mix counts it: an inactive track's solo solos nothing (ADR 0058 decision 6).
+        let any_solo = session.tracks.iter().any(|t| t.mixer.solo && !t.inactive);
         for track in &session.tracks {
             if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
                 continue;
