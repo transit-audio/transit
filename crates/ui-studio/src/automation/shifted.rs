@@ -185,6 +185,19 @@ impl StudioApp {
         }
     }
 
+    /// Every run of `t` ends where it last wrote, on every lane and in every mode (the write pass,
+    /// after its lanes, on a track whose writing is refused): the pass forgets where each run wrote,
+    /// its still holds and its latches, so the next write on any lane starts a new run (no `from`)
+    /// and never spans the refused interval. It writes nothing and deletes nothing: these maps are
+    /// the pass's memory, not the document, exactly what Stop or a locate clears. Held controls are
+    /// released by [`Self::end_shifted_run`] for the lanes the pass visits; the notice is said there.
+    pub(crate) fn forget_shifted_runs(&mut self, t: TrackId) {
+        self.auto.last.retain(|k, _| k.0 != t);
+        self.auto.last_v.retain(|k, _| k.0 != t);
+        self.auto.skipped.retain(|k, _| k.0 != t);
+        self.auto.latched.retain(|k| k.0 != t);
+    }
+
     /// An operation that would begin writing automation on `t` is refused, before it changes a
     /// value, a gesture, a mode, the undo history or the document, while a record operation is
     /// engaged (pending or running) and `t` records a take that may be shifted, when `t`'s mode
@@ -232,3 +245,7 @@ mod tests;
 #[cfg(test)]
 #[path = "shifted_entry_tests.rs"]
 mod entry_tests;
+
+#[cfg(test)]
+#[path = "shifted_run_tests.rs"]
+mod run_tests;

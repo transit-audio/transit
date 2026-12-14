@@ -159,6 +159,14 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             app.auto.last.insert(key, pos);
         }
     }
+    // Every other run on such a track ends here too, whatever its lane and mode (a Write track's
+    // released Pan, send or plug-in lane is not visited above): no later grab may write across the
+    // refused interval from a place the run kept (ADR 0073 amendment 2026-12-14, section 3.2).
+    for t in app.auto.shift_pass.clone() {
+        if app.shift_refuses(t) {
+            app.forget_shifted_runs(t);
+        }
+    }
     if wrote {
         app.auto.pass_mark = app.engine.revision;
     }
