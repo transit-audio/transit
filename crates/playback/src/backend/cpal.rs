@@ -629,6 +629,7 @@ impl Stamper {
             // Pinned CPAL does not expose the validity flags or calibrated ADC/DAC offset.
             quality: if valid { ab::Quality::BackendEstimate } else { ab::Quality::Invalid },
             offset_uncertainty_ns: None,
+            discontinuity: false,
         }
     }
 }

@@ -27,6 +27,7 @@ fn block(key: ClockKey, k: u64, delay: u64, late_ns: u64) -> Observation {
             backend_frame_ns: (callback - ns(delay)) as i64,
             quality: Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     }
 }

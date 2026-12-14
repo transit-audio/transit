@@ -101,6 +101,8 @@ fn invalid_declared_and_patterned_callbacks_carry_their_stamps() {
     assert_eq!(quality(3), crate::device_clock::Quality::Invalid);
     assert_eq!(quality(5), crate::device_clock::Quality::Invalid);
     assert_eq!(quality(4), crate::device_clock::Quality::BackendEstimate);
+    // Only the declaring callback carries the declaration.
+    assert!(case.stamp(5).1.discontinuity && !case.stamp(3).1.discontinuity && !case.stamp(4).1.discontinuity);
     let clean = Case::new(256, 48_000, 0, &[]);
     assert_eq!(case.stamp(2).1.backend_frame_ns - clean.stamp(2).1.backend_frame_ns, -2_500_000);
     assert_eq!(case.stamp(7).1.backend_frame_ns - clean.stamp(7).1.backend_frame_ns, 2_500_000);

@@ -185,6 +185,7 @@ fn recording_map() -> (crate::device_clock::ClockKey, crate::device_clock::Clock
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }
@@ -669,6 +670,7 @@ fn a_start_past_the_input_maps_projection_waits_for_the_next_input_block() {
             backend_frame_ns: ns(k * BLOCK) as i64,
             quality: Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     };
     let mut fitter = ClockFitter::new(key);

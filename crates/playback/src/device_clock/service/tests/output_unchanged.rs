@@ -19,6 +19,7 @@ fn stamp(i: u64, gap: u64, presentation: u64) -> (u64, Stamp) {
         backend_frame_ns: (callback + presentation) as i64,
         quality: Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     };
     (callback, stamp)
 }

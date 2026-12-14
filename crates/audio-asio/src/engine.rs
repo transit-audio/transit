@@ -612,7 +612,7 @@ fn stamp(
     };
     let frame = frame_of(callback);
     let (callback, frame, host) = held.hold(callback, frame, host, capture);
-    Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns }
+    Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns, discontinuity: false }
 }
 
 #[cfg(test)]

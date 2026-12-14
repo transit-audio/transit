@@ -27,6 +27,7 @@ fn offer(observer: &mut Observer) -> u64 {
             backend_frame_ns: host as i64,
             quality: Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     ));
     host
@@ -165,6 +166,7 @@ fn an_unread_valid_snapshot_is_replaced_by_new_invalid_observations() {
             backend_frame_ns: 0,
             quality: Quality::Invalid,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     ));
     assert!(pump.step(|| Some(now + 5_000_000)));
@@ -274,6 +276,7 @@ fn callbacks_slower_than_four_worker_periods_still_get_recent_maps() {
                     backend_frame_ns: callback_at as i64,
                     quality: Quality::BackendEstimate,
                     offset_uncertainty_ns: None,
+                    discontinuity: false,
                 }
             ));
         }

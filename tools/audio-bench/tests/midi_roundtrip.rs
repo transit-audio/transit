@@ -182,6 +182,7 @@ impl Rig {
             backend_frame_ns: frame,
             quality: ab::Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         };
         let mut render = vec![0.0f32; period as usize * 2];
         assert!(self.audio.pump_render_at(

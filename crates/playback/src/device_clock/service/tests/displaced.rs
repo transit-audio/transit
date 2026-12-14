@@ -304,6 +304,7 @@ impl Case {
             backend_frame_ns: self.backend_ns(self.true_ns(first), capture),
             quality: if invalid || self.declares(callback) { Quality::Invalid } else { Quality::BackendEstimate },
             offset_uncertainty_ns: None,
+            discontinuity: self.declares(callback),
         };
         (due, stamp)
     }

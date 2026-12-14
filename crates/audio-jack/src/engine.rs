@@ -434,7 +434,14 @@ impl<C> EngineSide<C> {
         // Slice 2: the frame times are the callback time (port latencies are slice 3).
         let (callback, frame, host) = self.held.hold(callback, callback, host);
         let quality = if std::mem::take(&mut self.invalidate) { Quality::Invalid } else { quality };
-        Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns: None }
+        Stamp {
+            host_callback_ns: host,
+            backend_callback_ns: callback,
+            backend_frame_ns: frame,
+            quality,
+            offset_uncertainty_ns: None,
+            discontinuity: false,
+        }
     }
 }
 
