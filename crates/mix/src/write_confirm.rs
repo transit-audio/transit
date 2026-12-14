@@ -22,6 +22,18 @@
 //!   read at `q = to`, made from the evidence the writer keeps per block ([`Evidence`]). A proven
 //!   discard is no omission: nothing is counted or announced.
 //!
+//! - Unproven (C3 steps 4 and 6): a writing track whose path to Main changed, or has not settled,
+//!   or does not reach Main at all ([`settle`]), cannot prove the presentation of its reports
+//!   whose output had not been presented when that happened. Each such stretch of the track's
+//!   source ordinals is an [`Unsure`] interval: its reports are delivered `unheard` (the old
+//!   automation stays), the run is broken with a real End at the track's last presented read
+//!   before it and a real Start at its first read on the settled path after it, and the omission
+//!   is counted once per stretch, by reason (`unsettled`, `unrouted`).
+//!
+//! The held store releases each track's reports in the order of their source ordinals: a report is
+//! held at its output ordinal or, when the track's delay after the stage fell, after the track's
+//! last held report (its `order`), so a governing value is never delivered behind a later one.
+//!
 //! A fill that fails publishes none of the held reports: they are omitted and counted
 //! ([`MixEngine::write_fill_failed`]). A store that is full takes nothing more: the report is counted
 //! as dropped and breaks its run, as a full ring does. Evidence a cut needs that is no longer kept
@@ -38,6 +50,8 @@ pub const EVIDENCE: usize = 2048;
 pub const SEGMENTS: usize = 8;
 /// Discarded intervals kept at once.
 pub const DISCARDS: usize = 32;
+/// Unproven intervals kept at once (past them, every later report of the play is unproven).
+pub const UNSURE: usize = 64;
 
 /// The read segments of one block: where each starts (sample) and its first read position.
 #[derive(Clone, Copy, Debug, Default)]
@@ -88,6 +102,9 @@ pub(super) struct Evidence {
     pub(super) floor: SourceOrd,
     pub(super) run: u64,
     pub(super) lanes: Lanes,
+    /// When it was kept (set when it is kept): the newest of two blocks reading the same source
+    /// ordinal is the later.
+    pub(super) seq: u64,
 }
 
 impl Evidence {
@@ -100,6 +117,12 @@ impl Evidence {
     fn covers(&self, q: i64) -> bool {
         let q0 = self.q0();
         q >= q0 && q < q0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
+    }
+
+    /// Whether its reads cover source ordinal `k`.
+    fn reads(&self, k: i64) -> bool {
+        let k0 = self.k0.get();
+        k >= k0 && k < k0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
     }
 
     /// The report of `kind` for each of its lanes at output ordinal `q` (inside it), when its read
@@ -123,14 +146,42 @@ enum Mark {
     /// the evidence when it is released.
     CutEnd,
     CutStart,
+    /// The cut before an unproven stretch (an End at the track's last presented read) and after
+    /// it (a Start at its first settled read), made from the evidence of the block reading the
+    /// report's source ordinal when it is released.
+    UnsureEnd,
+    UnsureStart,
 }
 
 #[derive(Clone, Copy)]
 struct Held {
     x: WriteStamp,
     play: u64,
+    /// The output ordinal it is decided at.
     q: i64,
+    /// Where it is released among the held entries of its play: `q`, or later, so each track's
+    /// entries go out in the order of their source ordinals.
+    order: i64,
     mark: Mark,
+}
+
+/// Why a writing track's stretch is unproven.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Reason {
+    /// Its path to Main changed or has not settled.
+    Unsettled,
+    /// Its output does not reach Main.
+    Unrouted,
+}
+
+/// A stretch `[from, to)` of a track's source ordinals in a play whose presentation could not be
+/// established (`to` is `i64::MAX` while it is open).
+#[derive(Clone, Copy, Default)]
+struct Unsure {
+    play: u64,
+    track: TrackId,
+    from: i64,
+    to: i64,
 }
 
 /// A discarded interval of output ordinals of one play.
@@ -162,11 +213,21 @@ pub(crate) struct Confirm {
     /// A cut could not be made (evidence no longer kept, a store full): every report released after
     /// it carries at least this run, so nothing continues a run across it.
     floor_run: u64,
+    /// The unproven stretches of the writing tracks, and past the table's room the output ordinal of
+    /// the play from which every report is unproven.
+    unsure: [Unsure; UNSURE],
+    nu: usize,
+    muted: Option<(u64, i64)>,
+    /// Omissions by reason (one per unproven stretch).
+    unsettled: Arc<AtomicU64>,
+    unrouted: Arc<AtomicU64>,
+    /// The next evidence's `seq`.
+    seq: u64,
 }
 
 impl Confirm {
     /// The stores (control thread: allocates).
-    pub(super) fn new(omitted: Arc<AtomicU64>) -> Confirm {
+    pub(super) fn new(omitted: Arc<AtomicU64>, unsettled: Arc<AtomicU64>, unrouted: Arc<AtomicU64>) -> Confirm {
         Confirm {
             on: false,
             held: Vec::with_capacity(HELD),
@@ -179,23 +240,107 @@ impl Confirm {
             evidence: Vec::with_capacity(EVIDENCE),
             next_ev: 0,
             floor_run: 0,
+            unsure: [Unsure::default(); UNSURE],
+            nu: 0,
+            muted: None,
+            unsettled,
+            unrouted,
+            seq: 0,
         }
     }
 
-    /// Holds `x` in order of play and output ordinal (after any held entry at the same place);
-    /// false when the store is full (nothing is published early).
+    /// Holds `x` in order of play and output ordinal (after any held entry at the same place), and
+    /// never before an earlier held report of its track; false when the store is full (nothing is
+    /// published early). The Stopped report goes after every held report of the play.
     pub(super) fn hold(&mut self, x: WriteStamp) -> bool {
-        let q = if x.kind == StampKind::Stopped { self.rendered } else { x.output.get() };
-        self.insert(Held { x, play: self.play, q, mark: Mark::Report })
+        let play = self.play;
+        let (q, order) = if x.kind == StampKind::Stopped {
+            let last = self.held.iter().rev().find(|e| e.play == play).map_or(i64::MIN, |e| e.order);
+            (self.rendered, self.rendered.max(last))
+        } else {
+            let q = x.output.get();
+            (q, q.max(self.last_order(play, x.track)))
+        };
+        self.insert(Held { x, play, q, order, mark: Mark::Report })
+    }
+
+    /// The release place of the last held report of `track` in `play` (`i64::MIN`: none).
+    fn last_order(&self, play: u64, track: TrackId) -> i64 {
+        self.held.iter().rev().find(|e| e.play == play && e.mark == Mark::Report && e.x.track == track).map_or(i64::MIN, |e| e.order)
     }
 
     fn insert(&mut self, h: Held) -> bool {
         if self.held.len() >= self.held.capacity() {
             return false;
         }
-        let at = self.held.iter().rposition(|e| (e.play, e.q) <= (h.play, h.q)).map_or(0, |i| i + 1);
+        let at = self.held.iter().rposition(|e| (e.play, e.order) <= (h.play, h.order)).map_or(0, |i| i + 1);
         self.held.insert(at, h);
         true
+    }
+
+    /// Holds an unproven stretch's cut `h` (its track and source ordinal in `h.x`) just before the
+    /// first held report of its track reading at or after that ordinal, or after the track's last.
+    fn insert_at_source(&mut self, mut h: Held) -> bool {
+        if self.held.len() >= self.held.capacity() {
+            return false;
+        }
+        let k = h.x.ordinal.get();
+        let first = self.held.iter().position(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && e.x.ordinal.get() >= k);
+        match first {
+            Some(i) => {
+                h.order = self.held[i].order;
+                self.held.insert(i, h);
+                true
+            }
+            None => {
+                h.order = h.q.max(self.last_order(h.play, h.x.track));
+                self.insert(h)
+            }
+        }
+    }
+
+    /// Opens an unproven stretch of `track` from source ordinal `from` in the current play; past the
+    /// table's room, every report of the play from the presentation frontier on is unproven.
+    pub(super) fn open(&mut self, track: TrackId, from: i64) {
+        if self.nu < UNSURE {
+            self.unsure[self.nu] = Unsure { play: self.play, track, from, to: i64::MAX };
+            self.nu += 1;
+        } else if self.muted.is_none() {
+            self.muted = Some((self.play, self.presented));
+        }
+    }
+
+    /// Closes `track`'s open stretch of the current play at source ordinal `to`.
+    pub(super) fn close(&mut self, track: TrackId, to: i64) {
+        let play = self.play;
+        if let Some(u) = self.unsure[..self.nu].iter_mut().find(|u| u.play == play && u.track == track && u.to == i64::MAX) {
+            u.to = to.max(u.from);
+        }
+    }
+
+    /// The cut End before an unproven stretch, at source ordinal `k` (output ordinal `q`).
+    pub(super) fn hold_cut(&mut self, track: TrackId, k: i64, q: i64, start: bool) -> bool {
+        let x = WriteStamp::new(if start { StampKind::Start } else { StampKind::End }, 0, track, StampLane::Volume, 0, SourceOrd::new(k));
+        let mark = if start { Mark::UnsureStart } else { Mark::UnsureEnd };
+        self.insert_at_source(Held { x, play: self.play, q, order: q, mark })
+    }
+
+    /// Counts one omission for `reason`.
+    pub(super) fn count(&self, reason: Reason) {
+        let c = if reason == Reason::Unsettled { &self.unsettled } else { &self.unrouted };
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The presentation frontier of the current play.
+    pub(super) fn frontier(&self) -> i64 {
+        self.presented
+    }
+
+    /// Whether the report of `track` at source ordinal `k` (output ordinal `q`) of `play` is
+    /// unproven.
+    fn unproven(&self, play: u64, track: TrackId, k: i64, q: i64) -> bool {
+        self.muted.is_some_and(|(p, from)| p == play && q >= from)
+            || self.unsure[..self.nu].iter().any(|u| u.play == play && u.track == track && k >= u.from && k < u.to)
     }
 
     /// A block's evidence (the oldest is replaced when the ring is full).
@@ -203,7 +348,8 @@ impl Confirm {
         if !self.on {
             return;
         }
-        let ev = Evidence { play: self.play, ..ev };
+        self.seq += 1;
+        let ev = Evidence { play: self.play, seq: self.seq, ..ev };
         if self.evidence.len() < self.evidence.capacity() {
             self.evidence.push(ev);
         } else {
@@ -248,10 +394,10 @@ impl Confirm {
             }
             let lane = ev.lanes[0].unwrap_or(StampLane::Volume);
             let x = WriteStamp { output: OutputOrd::new(from - 1), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
-            ok &= self.insert(Held { x, play: self.play, q: from - 1, mark: Mark::CutEnd });
+            ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd });
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..x };
-                ok &= self.insert(Held { x, play: self.play, q: to, mark: Mark::CutStart });
+                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart });
             }
         }
         ok
@@ -265,6 +411,11 @@ impl Confirm {
     /// The kept evidence of `track` in `play` covering output ordinal `q`.
     fn evidence_at(&self, play: u64, track: TrackId, q: i64) -> Option<Evidence> {
         self.evidence.iter().find(|e| e.play == play && e.track == track && e.covers(q)).copied()
+    }
+
+    /// The newest kept evidence of `track` in `play` reading source ordinal `k`.
+    fn evidence_reading(&self, play: u64, track: TrackId, k: i64) -> Option<Evidence> {
+        self.evidence.iter().filter(|e| e.play == play && e.track == track && e.reads(k)).max_by_key(|e| e.seq).copied()
     }
 }
 
@@ -295,7 +446,7 @@ impl StampWriter {
 
     /// A cut that could not be held or made: every run is broken from here on, and the loss is
     /// counted as an omission.
-    fn lost(&mut self) {
+    pub(super) fn lost(&mut self) {
         self.confirm.omitted.fetch_add(1, Ordering::Relaxed);
         self.break_runs();
         self.confirm.floor_run = self.epoch;
@@ -308,16 +459,21 @@ impl StampWriter {
         while n < self.confirm.held.len() {
             let h = self.confirm.held[n];
             let gone = self.confirm.discarded(h.play, h.q);
-            if !(gone || h.play < self.confirm.play || h.q < self.confirm.presented) {
+            let unsure = h.mark == Mark::Report && h.x.kind != StampKind::Stopped && self.confirm.unproven(h.play, h.x.track, h.x.ordinal.get(), h.q);
+            if !(gone || unsure || h.play < self.confirm.play || h.q < self.confirm.presented) {
                 break;
             }
             n += 1;
             match h.mark {
                 Mark::Report => {
-                    let unheard = gone && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
+                    let unheard = (gone || unsure) && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
                     self.publish(WriteStamp { unheard, ..h.x });
                 }
                 Mark::CutEnd | Mark::CutStart => self.cut(h, n),
+                // A cut whose own read was discarded is never heard: the stretch's reports stay
+                // unheard and the run is already broken.
+                Mark::UnsureEnd | Mark::UnsureStart if !gone => self.cut_at_source(h),
+                Mark::UnsureEnd | Mark::UnsureStart => {}
             }
         }
         self.confirm.held.drain(..n);
@@ -332,6 +488,43 @@ impl StampWriter {
             }
         }
         self.confirm.nd = k;
+        // So is an unproven stretch of an ended play with nothing of its track held.
+        let (held, mut k) = (&self.confirm.held, 0);
+        for j in 0..self.confirm.nu {
+            let u = self.confirm.unsure[j];
+            if u.play == self.confirm.play || held.iter().any(|h| h.play == u.play && h.x.track == u.track) {
+                self.confirm.unsure[k] = u;
+                k += 1;
+            }
+        }
+        self.confirm.nu = k;
+        if self.confirm.muted.is_some_and(|(p, _)| p != self.confirm.play && !held.iter().any(|h| h.play == p)) {
+            self.confirm.muted = None;
+        }
+    }
+
+    /// An unproven stretch's cut, from the newest evidence reading its source ordinal, for every
+    /// lane the block wrote. Evidence no longer kept for its End: every run is broken and the loss
+    /// counted.
+    fn cut_at_source(&mut self, h: Held) {
+        let kind = if h.mark == Mark::UnsureEnd { StampKind::End } else { StampKind::Start };
+        let k = h.x.ordinal.get();
+        let Some(ev) = self.confirm.evidence_reading(h.play, h.x.track, k) else {
+            if kind == StampKind::End {
+                self.lost();
+            }
+            return;
+        };
+        let q = k.saturating_add(ev.after);
+        for lane in ev.lanes.into_iter().flatten() {
+            match ev.report(kind, q, lane) {
+                Some(x) => self.publish(x),
+                None => {
+                    self.lost();
+                    return;
+                }
+            }
+        }
     }
 
     /// One report to the ring; one it cannot hold is counted and breaks every run.
@@ -365,6 +558,9 @@ impl StampWriter {
         };
         for lane in ev.lanes.into_iter().flatten() {
             match ev.report(kind, h.q, lane) {
+                // A discard's cut inside an unproven stretch of its track: the stretch keeps its
+                // old automation, so no point is cut into it.
+                Some(x) if self.confirm.unproven(h.play, x.track, x.ordinal.get(), h.q) => {}
                 Some(x) => self.publish(x),
                 None => {
                     self.lost();

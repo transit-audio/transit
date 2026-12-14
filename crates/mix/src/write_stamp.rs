@@ -242,6 +242,8 @@ pub struct WriteStamps {
     rx: rtrb::Consumer<WriteStamp>,
     dropped: Arc<AtomicU64>,
     omitted: Arc<AtomicU64>,
+    unsettled: Arc<AtomicU64>,
+    unrouted: Arc<AtomicU64>,
 }
 
 impl WriteStamps {
@@ -263,6 +265,20 @@ impl WriteStamps {
     #[must_use]
     pub fn omitted(&self) -> u64 {
         self.omitted.load(Ordering::Relaxed)
+    }
+
+    /// Omissions so far because a writing track's path to Main changed or had not settled
+    /// ([`confirm`]: one per unproven stretch); never reset.
+    #[must_use]
+    pub fn unsettled(&self) -> u64 {
+        self.unsettled.load(Ordering::Relaxed)
+    }
+
+    /// Omissions so far because a writing track's output does not reach Main (one per play);
+    /// never reset.
+    #[must_use]
+    pub fn unrouted(&self) -> u64 {
+        self.unrouted.load(Ordering::Relaxed)
     }
 }
 
@@ -315,9 +331,10 @@ pub const TRACK_BREAKS: usize = 64;
 /// ([`BusRuns::prepare`]); the audio thread carries the runs over at adoption and swaps the storage
 /// in, and the displaced storage returns in the plan's envelope to be freed off it. Beside each
 /// entry, the block's delay from its stage to Main output (`D_after`): a master's from the inserts
-/// of the masters after it, a VCA's through its least delayed member (rewritten every block).
+/// of the masters after it, a VCA's through its least delayed member (rewritten every block). Last,
+/// every track's path state ([`settle`]), by its index in the session.
 #[derive(Default)]
-pub(crate) struct BusRuns(Box<[(TrackId, StripRun)]>, Box<[i64]>);
+pub(crate) struct BusRuns(Box<[(TrackId, StripRun)]>, Box<[i64]>, Box<[settle::Path]>);
 
 impl BusRuns {
     /// Control thread (allocates): one entry per Master and VCA track of `s`, in order.
@@ -325,7 +342,8 @@ impl BusRuns {
         let runs: Box<[(TrackId, StripRun)]> =
             s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).map(|t| (t.id, StripRun::default())).collect();
         let after = vec![0; runs.len()].into_boxed_slice();
-        BusRuns(runs, after)
+        let paths = s.tracks.iter().map(|t| settle::Path::of(t.id)).collect();
+        BusRuns(runs, after, paths)
     }
 
     /// Audio thread: the delay after the stage of `track` this block, from its current figure
@@ -346,6 +364,11 @@ impl BusRuns {
                 *sr = *o;
             }
         }
+        for p in self.2.iter_mut() {
+            if let Some(o) = old.2.iter().find(|o| o.id == p.id) {
+                *p = *o;
+            }
+        }
     }
 }
 
@@ -355,6 +378,7 @@ impl StampWriter {
         let (tx, rx) = rtrb::RingBuffer::new(WRITE_STAMPS);
         let dropped = Arc::new(AtomicU64::new(0));
         let omitted = Arc::new(AtomicU64::new(0));
+        let (unsettled, unrouted) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
         let writer = StampWriter {
             tx,
             dropped: Arc::clone(&dropped),
@@ -369,9 +393,9 @@ impl StampWriter {
             play: 0,
             buses: BusRuns::default(),
             breaks: [None; TRACK_BREAKS],
-            confirm: confirm::Confirm::new(Arc::clone(&omitted)),
+            confirm: confirm::Confirm::new(Arc::clone(&omitted), Arc::clone(&unsettled), Arc::clone(&unrouted)),
         };
-        (writer, WriteStamps { rx, dropped, omitted })
+        (writer, WriteStamps { rx, dropped, omitted, unsettled, unrouted })
     }
 
     /// Audio thread, at adoption: the adopted snapshot's step number. A new nonzero number is due a
@@ -505,9 +529,11 @@ impl StampWriter {
         // master's chain and a VCA's least delayed member, gathered over the strips (bounded by
         // the strips and the session's Master and VCA tracks; no allocation).
         self.buses.1.fill(i64::MAX);
+        self.buses.begin_paths(self.play);
         let mut chains = 0i64;
         for st in strips {
-            let Some(t) = s.tracks.get(usize::from(st.track)) else { continue };
+            let i = usize::from(st.track);
+            let Some(t) = s.tracks.get(i) else { continue };
             match t.kind {
                 TrackKind::Master => {
                     if !t.inactive {
@@ -520,10 +546,11 @@ impl StampWriter {
                 TrackKind::Vca => continue,
                 _ => {}
             }
-            // A VCA member: the VCA's lane acts at its fader, which reaches Main `A − Δ` later.
-            if let Some(v) = t.mixer.vca.filter(|_| !t.inactive) {
-                let d = main_after(&at).saturating_sub(i64::try_from(crate::strip::fader_offset(t, st, at.busses, s, false)).unwrap_or(i64::MAX));
-                self.buses.set_after(TrackId(v), |a| a.min(d));
+            // Its output edge as the routing pass left it, and its fader offset (a VCA member's lane
+            // acts at its fader, which reaches Main `A − Δ` later): settled after the pass.
+            if !t.inactive {
+                let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
+                self.buses.note_edge(i, t, st, &at, delta);
             }
             // A relative grab took its origin in this block: the interface rebases the gesture on it.
             if st.grab.id != 0 && st.grab.ordinal == at.ordinal.get() {
@@ -547,14 +574,19 @@ impl StampWriter {
             #[cfg(test)]
             general::note(t, st, &at, delta, main_after(&at));
             self.lanes(&at, t, (delta, main_after(&at)), (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
+            self.buses.note_writing(i, t.id, SourceOrd::at_stage(at.ordinal, delta).get());
         }
+        // Each VCA through its steady members, then each writing strip's path decides its unproven
+        // stretches (every strip's edge is known now).
+        self.settle_vcas(s, main_after(&at));
+        self.settle_strips(s, main_after(&at));
         // A master's level stage and a VCA's own lanes read at offset 0 (P.9); their glides are not
         // reported (A2). Each one's run is kept by track: its entry is its place among the
         // session's Master and VCA tracks (the storage was made from this session).
         // The inserts of the masters up to and including the one at hand (masters process Main in
         // track order; a master's level stage follows its own inserts).
         let mut through = 0i64;
-        for (j, t) in s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).enumerate() {
+        for (j, (i, t)) in s.tracks.iter().enumerate().filter(|(_, t)| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).enumerate() {
             let figure = self.buses.1.get(j).copied().filter(|a| *a != i64::MAX && self.buses.0.get(j).is_some_and(|e| e.0 == t.id));
             let after = if t.kind == TrackKind::Master {
                 through = through.saturating_add(figure.unwrap_or(0));
@@ -578,6 +610,7 @@ impl StampWriter {
                     }
                     self.lanes(&at, t, (0, after), (at.history, 0), due, Glide::NONE, map, &mut sr);
                     self.buses.0[j] = (id, sr);
+                    self.settle_bus(i, t, figure.is_some(), at.ordinal.get(), after);
                 }
                 None => {
                     // Not the storage of this session (no plan adopted since the ring was made):
@@ -760,6 +793,7 @@ impl StampWriter {
             floor,
             run: run.max(self.epoch),
             lanes: named_lanes(t),
+            seq: 0,
         };
         self.confirm.note(ev);
     }
@@ -849,6 +883,9 @@ pub(crate) struct ReportAt<'a> {
     /// compensation `A` (Main's arrival plus the master inserts) with delay compensation on, the
     /// master chain's latency `M` with it off (ADR 0072 rule 2.16).
     pub(crate) latency: usize,
+    /// Main's arrival this block: what a strip's output edge into Main is delayed to (less the
+    /// strip's own latency) once it has settled.
+    pub(crate) main_arrival: usize,
 }
 
 impl MixEngine {
@@ -929,6 +966,9 @@ pub(crate) mod general {
 #[path = "write_confirm.rs"]
 pub(crate) mod confirm;
 
+#[path = "write_settle.rs"]
+pub(crate) mod settle;
+
 #[cfg(test)]
 #[path = "write_stamp_tests.rs"]
 mod tests;
@@ -948,3 +988,7 @@ mod latency_break_tests;
 #[cfg(test)]
 #[path = "write_after_tests.rs"]
 mod write_after_tests;
+
+#[cfg(test)]
+#[path = "write_settle_tests.rs"]
+mod write_settle_tests;

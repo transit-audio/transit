@@ -28,6 +28,7 @@ fn at<'a>(s: &'a Session, busses: &'a BusTable, pos: Samples, stopped: bool) -> 
         frames: 64,
         stopped,
         latency: 0,
+        main_arrival: 0,
     }
 }
 
@@ -122,6 +123,7 @@ fn a_jump_and_a_stop_report_where_the_reads_ended() {
                 frames: 64,
                 stopped,
                 latency: 0,
+                main_arrival: 0,
             },
             std::iter::empty(),
         );
@@ -201,6 +203,7 @@ fn a_floor_on_a_block_boundary_starts_the_write_with_no_stage_lag() {
                     frames: 512,
                     stopped: false,
                     latency: 0,
+                    main_arrival: 0,
                 },
                 std::iter::empty(),
             );
@@ -244,6 +247,7 @@ fn a_lane_that_stops_being_named_ends_at_its_last_read() {
                     frames: 64,
                     stopped: !playing,
                     latency: 0,
+                    main_arrival: 0,
                 },
                 std::iter::empty(),
             );
