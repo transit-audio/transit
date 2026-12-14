@@ -1295,3 +1295,30 @@ fn a_changed_run_breaks_the_lane_before_anything_later_is_written() {
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(1_000, -1.0), (3_000, -20.0), (5_000, -2.0)], "nothing cleared across the cut");
     assert_eq!(t.app.pass_spans(a).len(), 2, "two runs");
 }
+
+/// The confirmed writes (#614): a report the Player never presented arrives `unheard` and carries
+/// governing state only. Between a cut End at the last heard read (1,097) and a Start at the first
+/// heard read after the hole (1,115), an unheard Applied (a move made in the hole) writes no point:
+/// the old point inside the hole is kept, and the move's value governs the Start. An unheard
+/// GlideEnd ends the glide with no point.
+/// Negative control: `below_floor` ignoring `unheard`: the hole's Applied is written at 1,100.
+#[test]
+fn an_unheard_report_keeps_its_value_and_writes_no_point() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 0);
+    set_point(&mut t, a, 1_105, -20.0);
+    let s = move_to(&mut t, a, -1.0);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 1_000, SourceOrd::new(1_000)));
+    t.held(1);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::End, s, a, StampLane::Volume, 1_097, SourceOrd::new(1_097)));
+    t.held(1);
+    let s = move_to(&mut t, a, -5.0);
+    t.app
+        .auto
+        .stamps
+        .deliver(WriteStamp { unheard: true, ..WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 1_100, SourceOrd::new(1_100)) });
+    t.held(1);
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Start, s, a, StampLane::Volume, 1_115, SourceOrd::new(1_115)));
+    t.held(1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(1_000, -1.0), (1_097, -1.0), (1_105, -20.0), (1_115, -5.0)], "the hole keeps its old point");
+}

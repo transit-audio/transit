@@ -128,6 +128,12 @@ pub struct WriteStamp {
     /// one is broken before anything later is written, whether or not the cut's End and Start
     /// arrived. 0 for a report made without a block (tests, Took, Stopped).
     pub run: u64,
+    /// The application was never presented (the converter discarded its output occurrence, or a
+    /// Stop cleared it before it was heard): the report carries governing state only. The interface
+    /// keeps its value, glide and release bookkeeping and writes no point for it; a cut End before
+    /// it and a Start after it, at real reads, bound the unheard stretch, which keeps its previous
+    /// automation. False for every report a Player confirmed and for a report made without one.
+    pub unheard: bool,
 }
 
 /// What a track's last playing block reported last: the read itself and what it was made under,
@@ -188,6 +194,7 @@ impl WriteStamp {
             grab: 0,
             origin_db: 0.0,
             run: 0,
+            unheard: false,
         }
     }
 
