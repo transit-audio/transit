@@ -132,19 +132,39 @@ repeat, drop from the browser, import, bounce or render landing on it), "Gtr has
 this range" (Cut, Clear, Insert Silence, Strip Silence or Cut Time over it), "Gtr has a locked clip
 this would move" (Cut Time or Insert Time before it), "Gtr has a locked clip in the comp edit"
 (choosing a take over it, or choosing a locked take), or "Gtr has an edit-locked clip: unlock it to
-change it". With a selection of locked and unlocked clips, Delete, Cut and clip property edits
-(gain, mute, effects and the like) apply to the others, the edit-locked clips stay, and the status
-line says how many were kept and on which tracks; moves, nudges, spacing and quantize to grid do
-the same with clips under either lock ("Kept 1 locked clip on Gtr: unlock it to move it"), unless
-the clips moved share a group with a locked one, which refuses the move. Other edits of a mixed
-selection (MIDI note edits, fades, Separate, trims) are refused whole. While you drag, the clips
-that would land on a locked clip are hatched, and so is the clip in the way. An overwriting loop
-drag stops at a locked clip.
+change it".
+
+With a selection of locked and unlocked clips, an edit that changes each clip on its own applies
+to the others and the edit-locked clips stay as they are: Delete, Cut, clip gain, mute and effects,
+MIDI note edits (Transpose, Quantize, velocity, duration, Flatten and Restore Performance),
+Separate, the trims, fades, Heal and process in place. It is one undo step, and the status line
+says how many clips were kept and on which tracks ("Kept 1 edit-locked clip on Gtr: unlock it to
+separate it"). Moves, nudges, spacing and quantize to grid do the same with clips under either lock
+("Kept 1 locked clip on Gtr: unlock it to move it"). With only locked clips selected, the edit is
+refused. An edit made across clips together is refused whole when one of them is edit-locked,
+because applying it to the others alone would give a different result from the one asked for: a
+crossfade between a locked and an unlocked clip, a Heal joining them, Separate at Transients when
+the transients come from a mix that holds an edit-locked clip, a move of clips that share a group
+with a locked one, and grouping, ungrouping or regrouping. A process in place of edit-locked clips
+alone is refused before anything is rendered.
+
+The edit lock protects musical content, position and playback behavior, not descriptive metadata:
+renaming, recoloring and rating apply to every clip, locked or not.
+
+Cut and Copy of selected clips take only those clips, whole, never another clip between them. In
+Slip mode a Cut leaves the gaps empty; in Shuffle mode it closes them as a range Cut does, keeping a
+selected edit-locked clip in its place, and it is refused when closing the gaps would move a locked
+clip ("Gtr has a locked clip this would move").
+
+While you drag, the clips that would land on a locked clip are hatched, and so is the clip in the
+way. An overwriting loop drag stops at a locked clip.
 
 An edit lock protects a clip on its own playlist, not the track's choice of playlist: you can
 select, create or duplicate a playlist without unlocking anything, and the locked clip stays as it
 is on the playlist it belongs to. A copy of a locked clip, on a duplicated playlist or anywhere
-else, is locked the same way; a duplicated playlist's clips keep their clip effects.
+else, is locked the same way. A duplicated playlist's clips, and the clips Copy to New Playlist
+makes, keep their clip effects and their other clip settings (elastic and conform settings, the
+performance Restore Performance goes back to).
 
 A recording pass that would land on a locked clip, in any of its loop passes, is not placed: the
 take is kept in the unplaced takes and the status line says "Gtr has a locked clip where this pass
