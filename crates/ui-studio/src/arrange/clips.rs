@@ -169,7 +169,13 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
         let hatch = refused.as_ref().and_then(|_| crate::widgets::hatch::paint(&p, rect));
         layout.drag_ghosts.push(drag_ghosts::DragGhost { rect: r4(rect), hatch, ..g });
     }
-    layout.drag_refused = refused;
+    // The locked clip that blocks the drop is hatched too, so the refusal shows where it comes from.
+    if let Some(why) = &refused
+        && let Some(r) = layout.clips.iter().find(|c| c.id == why.clip.0).map(|c| c.rect)
+    {
+        layout.drag_blocker = crate::widgets::hatch::paint(&p, Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3])));
+    }
+    layout.drag_refused = refused.map(|why| why.to_string());
 }
 
 #[allow(clippy::too_many_arguments)]

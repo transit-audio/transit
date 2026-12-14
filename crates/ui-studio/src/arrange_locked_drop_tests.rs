@@ -24,7 +24,7 @@ fn notice(r: &CopyRig) -> String {
 #[test]
 fn a_move_onto_a_locked_clip_is_hatched_before_release_and_refused_on_it() {
     let mut r = copy_rig();
-    let _b = locked_b(&mut r);
+    let b = locked_b(&mut r);
     let before = spans(&r.app, r.t);
     let bar_px = 4.0 * r.px_per_beat;
     let onto = (r.grab.0 + bar_px, r.grab.1);
@@ -32,6 +32,8 @@ fn a_move_onto_a_locked_clip_is_hatched_before_release_and_refused_on_it() {
     let layout = r.app.arrange.layout.clone();
     assert_eq!(layout.drag_refused.as_deref(), Some(notice(&r).as_str()));
     assert!(!layout.drag_ghosts.is_empty() && layout.drag_ghosts.iter().all(|g| g.hatch.is_some()), "{:?}", layout.drag_ghosts);
+    let b = layout.clips.iter().find(|c| c.id == b.0).unwrap().rect;
+    assert_eq!(layout.drag_blocker.as_ref().map(|h| h.rect), Some(b), "the locked clip in the way is hatched");
     release_at(&mut r.app, &r.ctx, &mut r.time, onto, egui::Modifiers::NONE);
     assert_eq!(spans(&r.app, r.t), before, "nothing moved");
     assert_eq!(r.app.status.last_text(), notice(&r));
@@ -45,6 +47,7 @@ fn a_move_clear_of_the_locked_clip_is_not_hatched_and_lands() {
     let past = (r.grab.0 + 8.0 * r.px_per_beat, r.grab.1);
     hold_drag(&mut r.app, &r.ctx, &mut r.time, r.grab, past, egui::Modifiers::NONE);
     assert!(r.app.arrange.layout.drag_refused.is_none());
+    assert!(r.app.arrange.layout.drag_blocker.is_none());
     assert!(r.app.arrange.layout.drag_ghosts.iter().all(|g| g.hatch.is_none()));
     release_at(&mut r.app, &r.ctx, &mut r.time, past, egui::Modifiers::NONE);
     assert_eq!(spans(&r.app, r.t), vec![(4 * r.beat, 8 * r.beat), (8 * r.beat, 12 * r.beat)], "B stays, A lands after it");

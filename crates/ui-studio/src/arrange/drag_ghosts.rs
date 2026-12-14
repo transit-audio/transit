@@ -51,16 +51,23 @@ pub(super) fn members(app: &StudioApp, preview: (ClipId, TrackId, Samples, Sampl
 /// for the move the drop commits (`edit::move_refusal`, so a locked member that stays put is no
 /// obstacle); a copy checks where the copies land. `preview` is the dragged clip's landing
 /// (track, start) and whether it copies.
-pub(super) fn refusal(app: &StudioApp, clip: ClipId, dest: TrackId, a: Samples, copy: bool, ghosts: &[DragGhost]) -> Option<String> {
+pub(super) fn refusal(
+    app: &StudioApp,
+    clip: ClipId,
+    dest: TrackId,
+    a: Samples,
+    copy: bool,
+    ghosts: &[DragGhost],
+) -> Option<transit_engine::edit::LockedDestination> {
     let Some(Gesture::Clip { kind: super::DragKind::Move, .. }) = app.arrange.gesture else { return None };
     let s = app.engine.session();
     if copy {
         let lands = ghosts.iter().map(|g| (TrackId(g.track), Range::new(g.start, g.end)));
-        return transit_engine::edit::locked_destination(s, lands).map(|why| why.to_string());
+        return transit_engine::edit::locked_destination(s, lands);
     }
     let (from, c) = s.find_clip(clip)?;
     let set = copy_drag::drag_set(app, clip);
     // One clip may change track (`commit_drag`); a track that cannot take it is refused for that.
     let to = if set.len() == 1 && dest != from { transit_engine::edit::destinations(s, &set, from, dest)? } else { Vec::new() };
-    transit_engine::edit::move_refusal(s, &set, a - c.start, &to).map(|why| why.to_string())
+    transit_engine::edit::move_refusal(s, &set, a - c.start, &to)
 }

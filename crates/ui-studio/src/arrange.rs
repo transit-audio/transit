@@ -292,6 +292,8 @@ pub struct Layout {
     /// Why the move or copy drag in progress would be refused on release (#819), its ghosts
     /// hatched: the engine's notice, which the status line shows if the drop is made anyway.
     pub drag_refused: Option<String>,
+    /// The hatch over the locked clip that blocks that drop, as drawn.
+    pub drag_blocker: Option<crate::widgets::hatch::HatchLayout>,
     /// The open mark on the clip the audio editor shows (ADR 0067 decision 8), as drawn.
     pub open_mark: Option<R4>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
