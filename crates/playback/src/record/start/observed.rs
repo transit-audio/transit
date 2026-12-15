@@ -7,8 +7,9 @@
 //! start's frame are pure functions over that history: no thread, no lock, no allocation after
 //! [`History::new`], bounded work per call.
 //!
-//! Nothing in production calls this module yet: the clock worker is wired to it by a later change
-//! (the dormant tap, then the switch of authority). Until then it is exercised by tests only.
+//! The clock worker keeps the history (`device_clock/service.rs`, `Pump`) and the start's mapping
+//! (`mapping.rs`) places every recording start through [`Start`]: placement has its authority from
+//! observed input timing.
 //!
 //! Split by concern: [`history`] (storage, admission, search keys), [`phase`] (exact phase
 //! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`dense`] (the dense
@@ -35,15 +36,23 @@ mod store;
 mod store_tests;
 mod veto;
 
-pub(crate) use compare::{Cleared, Comparisons, Group, Outcome, Split, Stretch};
-pub(crate) use decide::{Approximation, Capacity, Cause, Decision, K, Refusal, W_NS, WAIT_NS, Wait, decide, frame_of};
-pub(crate) use dense::{DenseResult, DenseSide, SIDE, dense};
-pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
-pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};
-pub(crate) use place::{Basis, Ordinal, OrdinalCheck, Placement, Start};
+pub(crate) use decide::{Refusal, W_NS, WAIT_NS};
+pub(crate) use dense::SIDE;
+pub(crate) use history::{Class, Found, History};
+pub(crate) use place::{Basis, Ordinal, Placement, Start};
+// The rest of the module's surface is read by its tests and the rig's fixtures only.
+#[cfg(test)]
+pub(crate) use compare::{Group, Outcome, Split};
+#[cfg(test)]
+pub(crate) use decide::{Capacity, Cause, Decision};
+#[cfg(test)]
+pub(crate) use history::{Admission, Entry};
+#[cfg(test)]
+pub(crate) use place::OrdinalCheck;
+#[cfg(test)]
 pub(crate) use settle::Settling;
-pub(crate) use store::{RECORDS, Record, Store};
-pub(crate) use veto::Veto;
+#[cfg(test)]
+pub(crate) use store::Record;
 
 /// Entries kept per input generation (one boxed slice, allocated in [`History::new`]): 2.73 s at
 /// 16 frames and 192 kHz. A start whose evidence has been evicted is refused (`Capacity`).

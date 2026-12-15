@@ -191,6 +191,7 @@ pub(crate) struct Comparisons {
 }
 
 impl History {
+    #[cfg(test)]
     pub(crate) fn comparisons(&self) -> &Comparisons {
         &self.cmp
     }

@@ -14,10 +14,10 @@ use super::displaced::Case;
 use super::displaced_stream::{Outcome, Run, TICK};
 use Reason::*;
 
-/// Off while a recording start is placed by the input clock map. The commit that gives placement
-/// its authority from observed input timing turns it on: every row then asserts its requirement,
-/// including the reasons and decision times below.
-pub(super) const PLACEMENT_FROM_OBSERVATIONS: bool = false;
+/// On: a recording start is placed from observed input timing (the clock worker's history, the
+/// observed decision, then the eligible duplex ordinal after the history check), never by the input
+/// clock map. Every row asserts its requirement, including the reasons and decision times below.
+pub(super) const PLACEMENT_FROM_OBSERVATIONS: bool = true;
 
 /// A refusal's reason (the design's section a, line 13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,105 +89,9 @@ pub(super) const fn refused(reason: Reason) -> Required {
 }
 
 /// The rows main fails by assertion (main's outcome for each is in the result note's ledger).
-pub(super) const EXPECTED_RED: &[&str] = &[
-    "#587 literal, continued",
-    "#587 literal, continued, duplex",
-    "#587 literal, nothing after",
-    "#587 literal, nothing after, duplex",
-    "#587 literal, nothing after, paired-WASAPI shape",
-    "#810 5.8 ms control",
-    "#810 fresh open 1024, alternating",
-    "#810 fresh open 4096, bursty",
-    "#810 gap-after-one",
-    "#810 gap-after-three",
-    "#810 gap-after-two",
-    "A-gap-return",
-    "ALSA backend time restart, 500 ms after",
-    "ALSA backend time restart, in the rejected block",
-    "B-skew",
-    "B1 dropout",
-    "B2 biased alternation",
-    "B2 ramp",
-    "B2 sawtooth",
-    "B3 large",
-    "B3 small",
-    "B4 age-out, decided before the return",
-    "B4 age-out, return already admitted",
-    "B4 capacity",
-    "B4 pinning",
-    "C plateau",
-    "C-drift",
-    "C-step",
-    "Common -20 ms",
-    "Concealed gap",
-    "Containing block dropped",
-    "Containing block invalid",
-    "Deadline-edge reversal, F1 small plateau, 14 in the deadline's step",
-    "Deadline-edge reversal, F1 small plateau, 14 one step after",
-    "Dense clean gaps, 2.1 ms, 100 ms later",
-    "Dense clean gaps, 2.1 ms, at the resumption",
-    "Dense clean gaps, 20 ms, 100 ms later",
-    "Dense clean gaps, 20 ms, at the resumption",
-    "Dip during the hold",
-    "Displaced before Invalid at 12",
-    "Dropped then displaced",
-    "Drops around a transition",
-    "E5-hole",
-    "E5-invalid",
-    "F1 reversal before commitment",
-    "F1 reversal before commitment, worker every 50 ms",
-    "F1 small plateau",
-    "F2 transition across an unsupported group",
-    "F3a abrupt step",
-    "F3b dropout, latch at resumption",
-    "F4 asymmetric startup",
-    "F5b never returning",
-    "F5b, later latch",
-    "F5c host recovers, backend does not",
-    "F6a paired WASAPI, capture stall",
-    "F6d zero T, eligible, never admitted",
-    "F6f ordinal beyond the admitted block, never admitted",
-    "F6g nonzero T, refused, ordinal never admitted",
-    "F7 host-only persistent step",
-    "Five displaced",
-    "Full-fit bypass",
-    "Gap with latency change",
-    "Hard reset",
-    "Healthy ±1.5 at 256",
-    "Healthy ±1.5 at 4096",
-    "Interval counterexample",
-    "Invalid then displaced",
-    "Latch inside a dropout",
-    "Late return at 13",
-    "Late return at 14, drained with 14",
-    "Late small return at 13",
-    "Long unestablished start",
-    "Nested transitions, middle of 11",
-    "Nested transitions, middle of 16",
-    "Original four displaced",
-    "Original four displaced, paired-WASAPI shape",
-    "R2 long plateau",
-    "R2 plateau reversing",
-    "R3 early",
-    "R3 early, later latch",
-    "R3 settling reset",
-    "R3 settling reset, later latch",
-    "Reset then displaced",
-    "Round-4 A, 1024",
-    "Round-4 A, 4096",
-    "Round-4 B",
-    "Round-4 B, second form",
-    "Singleton alternation",
-    "Singleton step control",
-    "T2 actual bursty",
-    "T2 undeclared",
-    "Three displaced",
-    "Two carrying pairs",
-    // The ordinal ruling's controls (main places each by its ordinal, unchecked).
-    "All invalid, eligible duplex, zero T, declared break before the ordinal",
-    "All invalid, eligible duplex, zero T, hole before the ordinal",
-    "All invalid, paired WASAPI, zero T",
-];
+/// The rows main failed by assertion while the map placed starts (main's outcome for each is in the
+/// result note's ledger): none once placement is observed.
+pub(super) const EXPECTED_RED: &[&str] = &[];
 
 /// Rows of the design's fixture table that this rig cannot express before the switch, with the
 /// commit that expresses them.
@@ -255,6 +159,7 @@ pub(super) fn row_at(name: &'static str, run: &Run, truth: Option<u64>, required
         run.outcome, run.truth, run.resolved_at, run.ordinal, run.stream.lost, run.stream.cross_checked, run.stream.commit_checked
     );
     assert_eq!(run.truth, truth, "{name}: the rig's true line disagrees with the row's truth");
+    published_is_the_shadow(name, run);
     let verdict = meets(required, run.outcome).and_then(|()| pending_timing_tightening(at, run.resolved_at));
     if PLACEMENT_FROM_OBSERVATIONS || !EXPECTED_RED.contains(&name) {
         if let Err(error) = verdict {
@@ -264,6 +169,26 @@ pub(super) fn row_at(name: &'static str, run: &Run, truth: Option<u64>, required
         assert!(verdict.is_err(), "{name} is listed EXPECTED_RED but meets its requirement on this tree ({:?}): take it off the list", run.outcome);
     }
     super::contract_observed::check(name, run, required, at);
+}
+
+/// THE PUBLISHED CROSS-CHECK: what the take's reader published (the pump's own mapping, through
+/// the production path) is the placement the module-level shadow committed on the same drains, at
+/// the same step: the frame, the approximate basis, or the refusal's own text.
+fn published_is_the_shadow(name: &str, run: &Run) {
+    use crate::record::start::mapping::{REFUSED, refusal_text};
+    use crate::record::start::observed::Placement;
+    let placed = run.stream.shadow.placed;
+    let same = match (run.outcome, placed) {
+        (Outcome::Pending, None) => true,
+        (Outcome::Exact(got), Some((Placement::Exact(frame), _))) => got == frame,
+        (Outcome::Approximate(got), Some((Placement::Approximate { frame, .. }, _))) => got == frame,
+        (Outcome::Refused(text), Some((Placement::Refused(refusal), _))) => refusal_text(REFUSED + refusal.index()) == Some(text),
+        _ => false,
+    };
+    assert!(same, "{name}: published {:?}, the shadow placed {placed:?}", run.outcome);
+    if let Some((_, at)) = placed {
+        assert_eq!(run.resolved_at, Some(at), "{name}: published at another step than the shadow placed");
+    }
 }
 
 /// `n` milliseconds in ns.
@@ -277,15 +202,11 @@ pub(super) fn base(latch: u64) -> Case {
 }
 
 #[test]
-fn the_placement_switch_is_off_and_lists_its_expected_red_and_inexpressible_rows() {
+fn the_placement_switch_is_on_and_lists_no_expected_red_rows() {
     let switch = PLACEMENT_FROM_OBSERVATIONS;
-    assert!(!switch, "the switch turns on only with observed placement");
-    let mut names: Vec<&str> = EXPECTED_RED.to_vec();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), EXPECTED_RED.len(), "each expected-red row is listed once");
-    // 93 of the 139 design rows, and three of the ordinal ruling's five duplex rows.
-    assert_eq!(EXPECTED_RED.len(), 96, "expected-red rows on main");
+    assert!(switch, "placement is observed");
+    // The 93 design rows and the ordinal ruling's three controls main failed are green now.
+    assert!(EXPECTED_RED.is_empty(), "no row is expected red");
     assert_eq!(NOT_YET_EXPRESSIBLE.len(), 11, "rows owed to later commits");
     // Every reason has its own text (evicted and dropped share one, told apart by the sub-code),
     // none of them main's single refusal text.

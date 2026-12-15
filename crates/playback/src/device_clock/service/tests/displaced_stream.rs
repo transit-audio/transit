@@ -36,7 +36,7 @@ impl Outcome {
 }
 
 pub(super) struct Take {
-    _control: start::Control,
+    control: start::Control,
     publisher: start::Publisher,
     pub start: start::Reader,
     pub reader: mapping::InputStart,
@@ -182,12 +182,27 @@ impl Stream {
         let (placement, reader) = mapping::pair(start.clone(), self.key);
         let reader = reader.with_lifetime(Arc::clone(&self.pump.state.finished));
         assert!(self.placements.push(placement).is_ok());
-        Take { _control: control, publisher, start, reader }
+        Take { control, publisher, start, reader }
     }
     /// The duplex input ordinal a latch now would carry: the input's next frame, as its callback
-    /// publishes it, when the shape publishes one.
+    /// publishes it, where the production rule publishes one (`Recorder::build` gives an input
+    /// whose capture does not precede its render no input progress).
     pub(super) fn ordinal(&self) -> Option<u64> {
-        self.case.shape.publishes_ordinal().then(|| self.observer.next_frame())
+        self.case.shape.capture_precedes_render().then(|| self.observer.next_frame())
+    }
+    /// Latch `take` and the shadow at host time `t` with the ordinal the latch carried, kept only
+    /// where the production rule makes it eligible. Beside an eligible ordinal the input's position
+    /// is published first, as a duplex input callback publishes it (its next frame and its newest
+    /// block's length), so the production latch records the same originating block as the shadow.
+    pub(super) fn latch(&mut self, take: &mut Take, t: u64, ordinal: Option<u64>) {
+        let eligible = ordinal.filter(|_| self.case.shape.capture_precedes_render());
+        if eligible.is_some()
+            && let Some(newest) = self.delivered.checked_sub(1)
+        {
+            take.control.input_progress().publish(self.observer.next_frame(), self.case.frames(newest));
+        }
+        take.latch(t, eligible);
+        self.latch_shadow(t, ordinal);
     }
     /// The input's next device frame (what its callback would publish).
     pub(super) fn next_frame(&self) -> u64 {
@@ -365,8 +380,7 @@ pub(super) fn record_latched(case: &Case, latch_at: u64, t: u64) -> Run {
     let mut take = stream.arm();
     stream.run_until(latch_at);
     let ordinal = stream.ordinal();
-    take.latch(t, ordinal);
-    stream.latch_shadow(t, ordinal);
+    stream.latch(&mut take, t, ordinal);
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
     stream.settle_shadow(RESOLVE_NS);
     Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }

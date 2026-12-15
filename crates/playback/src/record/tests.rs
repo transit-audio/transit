@@ -110,10 +110,11 @@ fn mapping_failure_between_write_and_stop_check_reports_failure() {
     let gate = WriterStart::new(reader, start::History::new(1, 24), input_start);
     FINALIZE_HOOK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
-            // No current map: the placement waits its bounded time (#587), then fails, as it saw
-            // no validated map to fall back to.
-            assert!(!mapping.service(None, Some(now)));
-            assert!(mapping.service(None, Some(now + start::mapping::WAIT_NS)));
+            // The input observed nothing: the placement waits its bounded time, then is refused
+            // with its reason (no audio delivered), never placed.
+            let empty = start::observed::History::new(key, 48_000);
+            assert!(!mapping.service(Some(&empty), Some(now)));
+            assert!(mapping.service(Some(&empty), Some(now + start::mapping::WAIT_NS)));
         }))
     });
     let ((takes, error), unplaced) = write_pass(&shared, takes, 1, Some(gate));
@@ -123,6 +124,7 @@ fn mapping_failure_between_write_and_stop_check_reports_failure() {
     // Refused during Stop: never a silent success. The captured audio is kept unplaced, and the
     // result says so (option (b)).
     let unplaced = unplaced.expect("input mapping failed during Stop, but no refusal was returned");
+    assert_eq!(unplaced.reason, start::INPUT_SILENT, "the refusal's own reason");
     let kept = transit_model::refused_start_file(&path);
     assert!(unplaced.at_stop && unplaced.lost.is_empty(), "{unplaced:?}");
     assert_eq!(unplaced.kept, vec![(TrackId(1), kept.clone())]);
@@ -159,7 +161,7 @@ fn writer_delay_overflow_and_input_partitions_preserve_boundary() {
             position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 },
         };
         assert!(publisher.start(reader.ticket(), point));
-        assert!(mapping.service(Some(map), Some(now)));
+        assert!(mapping.service(Some(&recording_history(key)), Some(now)));
         shared.stop_capture();
         let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
         assert!(error.is_none(), "{error:?}");
@@ -202,6 +204,12 @@ fn recording_map() -> (crate::device_clock::ClockKey, crate::device_clock::Clock
     (key, map, now)
 }
 
+/// The observation history the clock worker would hold for [`recording_map`]'s stream: the same
+/// line (frame `f` captured at 1 s plus `f`'s duration), in 192-frame blocks to 124 ms.
+fn recording_history(key: crate::device_clock::ClockKey) -> start::observed::History {
+    start::observed::History::clean_for_test(key, 48_000, 192, 1_000_000_000, 31 * 192)
+}
+
 #[test]
 fn applied_record_boundary_trims_real_wav_channels_across_input_order_and_partitions() {
     let (key, map, now) = recording_map();
@@ -229,7 +237,7 @@ fn applied_record_boundary_trims_real_wav_channels_across_input_order_and_partit
                     assert!(publisher.start(ticket, point));
                     // Supply the deterministic device-clock snapshot at the
                     // exact placement seam; all WAV/history work stays real.
-                    assert!(mapping.service(Some(map), Some(now)));
+                    assert!(mapping.service(Some(&recording_history(key)), Some(now)));
                 }
                 gate.write(&shared, &mut takes, &data[offset * 2..(offset + frames) * 2], 2).unwrap();
                 if index < published_after {
@@ -239,7 +247,7 @@ fn applied_record_boundary_trims_real_wav_channels_across_input_order_and_partit
             }
             if published_after == parts.len() {
                 assert!(publisher.start(ticket, point));
-                assert!(mapping.service(Some(map), Some(now)));
+                assert!(mapping.service(Some(&recording_history(key)), Some(now)));
             }
             control.cancel(); // Stop retains the applied boundary for final drain.
             gate.write(&shared, &mut takes, &[], 2).unwrap();
@@ -295,7 +303,7 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
         });
         let reached = waiting.recv_timeout(transit_rt::testing::stall::bound());
         if success {
-            assert!(mapping.service(Some(map), Some(now)));
+            assert!(mapping.service(Some(&recording_history(key)), Some(now)));
         }
         drop(mapping); // Failure/shutdown must also end finalization.
         let _ = release.send(());
@@ -661,8 +669,8 @@ fn a_take_sums_itself_up_for_drawing_while_it_records() {
 /// #429, at a 2048-frame period with a 32-channel input on a separate device (cpal ALSA). The start
 /// is the output's playback position: the next output frame plus the output's latency, 115 ms past
 /// the input's last callback here (a callback 30 ms after it and two periods queued). The input map
-/// projects only 100 ms past its last block, so the placement must wait for the next input block
-/// rather than fail; the take then starts exactly at the start's input frame.
+/// projects only 100 ms past its last block; the placement must wait for the input to observe the
+/// start rather than fail; the take then starts exactly at the start's input frame.
 #[test]
 fn a_start_past_the_input_maps_projection_waits_for_the_next_input_block() {
     use crate::device_clock::{self, ClockFitter, Direction, Observation, Quality, Stamp};
@@ -690,9 +698,11 @@ fn a_start_past_the_input_maps_projection_waits_for_the_next_input_block() {
         },
     };
     let mut fitter = ClockFitter::new(key);
+    let mut history = start::observed::History::new(key, RATE as u32);
     let last = 20;
     for k in 0..=last {
         let _ = fitter.observe(block(k));
+        let _ = history.push(block(k));
     }
     let callback = block(last).stamp.host_callback_ns;
     let (mut latch, mut publisher) = start::pair(transit_mix::EngineEpoch(429));
@@ -708,12 +718,20 @@ fn a_start_past_the_input_maps_projection_waits_for_the_next_input_block() {
     let expected = (last + 1) * BLOCK + 5_520;
     let map = fitter.map().unwrap();
     assert!(!map.frame_range().contains(&expected), "the start lies past this map's projection");
-    let done = mapping.service(Some(map), Some(callback + 5_000_000));
+    let done = mapping.service(Some(&history), Some(callback + 5_000_000));
     assert!(!done, "the placement waits for the input to observe the start");
     assert_eq!(input_start.frame(), Ok(None));
-    let _ = fitter.observe(block(last + 1));
-    let next = block(last + 1).stamp.host_callback_ns;
-    assert!(mapping.service(fitter.map(), Some(next + 5_000_000)));
+    // The input goes on: the start is placed exactly once its observations establish it.
+    let mut k = last + 1;
+    loop {
+        let _ = history.push(block(k));
+        if mapping.service(Some(&history), Some(block(k).stamp.host_callback_ns + 5_000_000)) {
+            break;
+        }
+        assert_eq!(input_start.frame(), Ok(None));
+        k += 1;
+        assert!(k <= last + 12, "placed within the bounded wait");
+    }
     assert_eq!(input_start.frame(), Ok(Some(expected)));
     // The history (4 s at 48 kHz, 32 channels) holds every block since arm; the take starts there.
     let mut history = start::History::new(CHANNELS, 48_000 * 4);
@@ -925,7 +943,7 @@ fn a_gated_take_locates_its_silence_from_the_applied_start() {
             position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 },
         };
         assert!(publisher.start(reader.ticket(), point));
-        assert!(mapping.service(Some(map), Some(now)));
+        assert!(mapping.service(Some(&recording_history(key)), Some(now)));
         shared.stop_capture();
         let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
         assert!(error.is_none(), "{error:?}");
@@ -997,7 +1015,7 @@ mod start_fallback;
 /// waiting for an input mapping, and stops the capture; CountingIn and Waiting wait as Pending.
 #[test]
 fn failed_finishes_the_writer_start() {
-    let (key, map, now) = recording_map();
+    let (key, _, now) = recording_map();
     let shared = Shared::new(CaptureRing::new(32));
     shared.start_capture();
     let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
@@ -1014,14 +1032,14 @@ fn failed_finishes_the_writer_start() {
     assert!(publisher.waiting(ticket));
     gate.write(&shared, &mut takes, &[], 1).unwrap();
     assert_eq!(gate.finished(), Ok(false), "a clock wait waits as Pending does");
-    assert!(!mapping.service(Some(map), Some(now)), "nothing to map before the start");
+    assert!(!mapping.service(Some(&recording_history(key)), Some(now)), "nothing to map before the start");
     assert!(publisher.fail(ticket, Some(start::StartFailure::Clock)));
     assert_eq!(reader.status(), start::Status::Failed(start::StartFailure::Clock));
     // No mapping was serviced since: the writer does not wait for one.
     assert_eq!(gate.finished(), Ok(true), "Failed finishes the writer's start");
     gate.write(&shared, &mut takes, &[], 1).unwrap();
     assert!(!shared.armed(), "Failed stops the capture, as Cancelled does");
-    assert!(mapping.service(Some(map), Some(now)), "the mapping ends too");
+    assert!(mapping.service(Some(&recording_history(key)), Some(now)), "the mapping ends too");
 }
 
 mod refused_audio;

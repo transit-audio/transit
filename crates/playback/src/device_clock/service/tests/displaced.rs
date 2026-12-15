@@ -106,12 +106,6 @@ impl Shape {
     pub(super) fn capture_precedes_render(self) -> bool {
         self == Self::Eligible
     }
-    /// Whether a start on this shape carries the duplex input ordinal. On main every duplex open
-    /// passes its input progress, paired WASAPI included (`Recorder::build`); the placement switch
-    /// gives paired WASAPI none, and this must then follow that production rule.
-    pub(super) fn publishes_ordinal(self) -> bool {
-        self != Self::Separate
-    }
 }
 
 #[derive(Clone, Debug)]

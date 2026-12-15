@@ -65,10 +65,6 @@ impl Scale {
             Phase::Backend => self.ns(callback)?.checked_sub(self.frames(end)?),
         }
     }
-    /// A scaled doubled difference in ns, for logs.
-    pub(crate) fn doubled_to_ns(&self, doubled: i128) -> f64 {
-        doubled as f64 / (2.0 * self.r as f64)
-    }
 }
 
 /// A slope `num / den`: the change of a scaled value per scaled frame distance (`frames·q`), so a

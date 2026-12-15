@@ -89,7 +89,7 @@ impl Pump {
                 }
             },
         );
-        if self.placement.as_mut().is_some_and(|placement| placement.service_counted(report.map, now, Some(report.fitting.invalidations()))) {
+        if self.placement.as_mut().is_some_and(|placement| placement.service(self.history.as_deref(), now)) {
             self.placement = None;
         }
         self.ui.write(report);

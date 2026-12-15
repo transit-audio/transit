@@ -170,7 +170,8 @@ fn shapes_carry_the_duplex_ordinal_and_the_helpers_read_the_nominal_line() {
         case.shape = shape;
         let run = record(&case);
         // A latch at 250 ms follows block 1's delivery (171.17 ms): the input's next frame is 8192.
-        assert_eq!(run.ordinal, (shape != Shape::Separate).then_some(8_192), "{shape:?}");
+        // Only an input whose capture precedes its render publishes it (`Recorder::build`).
+        assert_eq!(run.ordinal, shape.capture_precedes_render().then_some(8_192), "{shape:?}");
         assert!(run.outcome.frame().is_some(), "{shape:?}: a clean start is placed");
     }
     let case = Case::new(4_096, 48_000, 0, &[]);

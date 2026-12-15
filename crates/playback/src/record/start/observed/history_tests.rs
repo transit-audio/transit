@@ -230,7 +230,7 @@ fn eviction_keeps_the_newest_capacity_entries_and_push_never_allocates() {
 #[test]
 fn the_ordinal_history_check_needs_delivered_frames_not_valid_timestamps() {
     use super::Ordinal;
-    use super::OrdinalCheck::{Admitted, Ahead, Fails};
+    use super::OrdinalCheck::{Admitted, Ahead};
     let at = |frame, origin| Ordinal { frame, origin };
     let mut h = history();
     assert_eq!(h.ordinal_check(at(0, 0)), Ahead, "nothing observed yet");

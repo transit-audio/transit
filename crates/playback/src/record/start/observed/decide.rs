@@ -686,8 +686,3 @@ fn lowest(a: Quality, b: Quality) -> Quality {
     };
     if rank(b) < rank(a) { b } else { a }
 }
-
-/// The design's free-function form of [`History::decide`].
-pub(crate) fn decide(history: &History, t_ns: u64, now_ns: Option<u64>, deadline_ns: u64) -> Decision {
-    history.decide(t_ns, now_ns, deadline_ns)
-}

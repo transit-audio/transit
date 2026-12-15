@@ -104,9 +104,7 @@ impl Start {
     pub(crate) fn new(t_ns: u64, ordinal: Option<Ordinal>, now: Option<u64>) -> Self {
         Self { t_ns, ordinal, deadline_ns: now.map_or(0, |now| now.saturating_add(super::WAIT_NS)), observed: None }
     }
-    pub(crate) fn t_ns(&self) -> u64 {
-        self.t_ns
-    }
+    #[cfg(test)]
     pub(crate) fn deadline_ns(&self) -> u64 {
         self.deadline_ns
     }

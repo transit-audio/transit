@@ -192,7 +192,39 @@ impl History {
         Self { adopt_rate: true, ..Self::new(key, 0) }
     }
 
+    /// A test history of one clean input generation: `block`-frame observations at `rate` whose
+    /// last one ends at frame `frames` (the first starts at `frames % block`), each block's first
+    /// frame captured at `opened_ns` plus its frames' nominal duration and delivered at its end,
+    /// every stamp a valid backend estimate. Fed through [`History::push`], as the clock worker
+    /// feeds it.
+    #[cfg(test)]
+    pub(crate) fn clean_for_test(key: ClockKey, rate: u32, block: u32, opened_ns: u64, frames: u64) -> Self {
+        let ns = |frames: u64| u64::try_from(u128::from(frames) * 1_000_000_000 / u128::from(rate)).unwrap_or(u64::MAX);
+        let mut history = Self::new(key, rate);
+        let mut first = frames % u64::from(block);
+        while first < frames {
+            let delivered = ns(first + u64::from(block));
+            history.push(Observation {
+                key,
+                first_frame: first,
+                frames: block,
+                nominal_rate: rate,
+                stamp: crate::device_clock::Stamp {
+                    host_callback_ns: opened_ns + delivered,
+                    backend_callback_ns: delivered as i64,
+                    backend_frame_ns: ns(first) as i64,
+                    quality: Quality::BackendEstimate,
+                    offset_uncertainty_ns: None,
+                    discontinuity: false,
+                },
+            });
+            first += u64::from(block);
+        }
+        history
+    }
+
     /// The transition store.
+    #[cfg(test)]
     pub(crate) fn store(&self) -> &Store {
         &self.store
     }
@@ -227,10 +259,12 @@ impl History {
     pub(crate) fn key(&self) -> ClockKey {
         self.key
     }
+    #[cfg(test)]
     pub(crate) fn rate(&self) -> u32 {
         self.rate
     }
     /// Entries ever stored (the next entry's sequence).
+    #[cfg(test)]
     pub(crate) fn pushed(&self) -> u64 {
         self.pushed
     }
@@ -239,6 +273,7 @@ impl History {
         self.pushed.saturating_sub(CAPACITY as u64)
     }
     /// The sequence of the current history scope's declared break (0: the generation's start).
+    #[cfg(test)]
     pub(crate) fn scope_start(&self) -> u64 {
         self.scope_start
     }
@@ -251,14 +286,17 @@ impl History {
         self.first_capture_ns
     }
     /// Observations of another generation or without frames, never stored.
+    #[cfg(test)]
     pub(crate) fn ignored(&self) -> u64 {
         self.ignored
     }
     /// How many intervals have been found, and the newest.
+    #[cfg(test)]
     pub(crate) fn found(&self) -> (u64, Option<Interval>) {
         (self.found, self.last_found)
     }
     /// How many admission-failure intervals the admission stage has reported, and the newest.
+    #[cfg(test)]
     pub(crate) fn admission_found(&self) -> (u64, Option<Interval>) {
         self.admission_found
     }

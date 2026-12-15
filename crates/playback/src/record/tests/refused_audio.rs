@@ -16,6 +16,7 @@ struct Pass {
     reader: start::Reader,
     _control: start::Control,
     now: u64,
+    key: crate::device_clock::ClockKey,
 }
 
 impl Pass {
@@ -38,7 +39,7 @@ impl Pass {
         let reader = control.prepare().unwrap();
         let (mapping, input_start) = start::mapping::pair(reader.clone(), key);
         let gate = Some(WriterStart::new(reader.clone(), start::History::new(1, 48), input_start));
-        Pass { shared, takes, paths, gate, mapping, publisher, reader, _control: control, now }
+        Pass { shared, takes, paths, gate, mapping, publisher, reader, _control: control, now, key }
     }
 
     /// The capture delivers `data` at input frame `first` and the writer writes it.
@@ -84,15 +85,17 @@ fn a_start_refused_while_recording_keeps_its_captured_audio_as_an_unplaced_file(
     pass.start();
     pass.deliver(108, &ramp(8, 8));
     assert!(pass.shared.armed(), "a pending start keeps recording");
-    // No input map, no ordinal, the bounded wait over: refused (main's one text).
-    assert!(!pass.mapping.service(None, Some(pass.now)));
-    assert!(pass.mapping.service(None, Some(pass.now + start::mapping::WAIT_NS)));
+    // The clock worker observed no input audio for the start, no ordinal, the bounded wait over:
+    // refused with its reason.
+    let empty = start::observed::History::new(pass.key, 48_000);
+    assert!(!pass.mapping.service(Some(&empty), Some(pass.now)));
+    assert!(pass.mapping.service(Some(&empty), Some(pass.now + start::mapping::WAIT_NS)));
     pass.deliver(116, &ramp(16, 8));
     assert!(!pass.shared.armed(), "the refusal stops the capture");
     // Delivered by the capture before its stop took effect: kept too.
     write_block(&pass.shared, &mut pass.gate, &mut pass.takes, &ramp(24, 4), 1);
     let mut r = recorder(&pass.shared);
-    let reason = "recording start could not be mapped by the input clock worker";
+    let reason = start::INPUT_SILENT;
     assert_eq!(r.trouble(), Some(Trouble::Clock(reason.into())), "a clock trouble with the reason's own text");
     assert_eq!(r.trouble(), None, "reported once");
     let (((takes, problem), unplaced), paths) = pass.close();
