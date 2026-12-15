@@ -226,3 +226,19 @@ fn eviction_keeps_the_newest_capacity_entries_and_push_never_allocates() {
     assert_eq!(h.containing(4_799), None, "an evicted frame is held by nothing");
     assert_eq!(h.containing(4_800), Some(10));
 }
+
+#[test]
+fn the_ordinal_history_check_needs_an_admitted_observation_holding_the_ordinal() {
+    use super::OrdinalCheck::{Admitted, Ahead, Fails};
+    let mut h = history();
+    assert_eq!(h.ordinal_check(0), Ahead, "nothing observed yet");
+    h.push(obs(0));
+    let mut unusable = obs(1);
+    unusable.stamp.quality = Quality::Invalid;
+    h.push(unusable);
+    h.push(obs(2));
+    assert_eq!((h.ordinal_check(0), h.ordinal_check(479)), (Admitted, Admitted));
+    assert_eq!((h.ordinal_check(480), h.ordinal_check(959)), (Fails, Fails), "block 1's stamp is unusable");
+    assert_eq!(h.ordinal_check(960), Admitted);
+    assert_eq!((h.ordinal_check(1_439), h.ordinal_check(1_440)), (Admitted, Ahead), "beyond the newest block: wait for it");
+}

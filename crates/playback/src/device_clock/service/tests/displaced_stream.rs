@@ -5,7 +5,7 @@ use super::displaced::{Cadence, Case};
 use super::*;
 use crate::device_clock::{ClockFitter, ClockKey, Direction, Observation, Observations, Observer, Reader, SharedCounts};
 use crate::record::start;
-use crate::record::start::observed::{Decision, History, W_NS, WAIT_NS};
+use crate::record::start::observed::{Decision, History, Placement, Start, W_NS, WAIT_NS};
 use std::sync::atomic::Ordering as AtomicOrdering;
 
 /// The worker's park period.
@@ -60,24 +60,33 @@ impl Take {
     }
 }
 
-/// The observed decision run at module level beside the pump: a history fed with exactly the
+/// The observed placement run at module level beside the pump: a history fed with exactly the
 /// observations the lane published, drained at the pump's own steps, the pending start pinned
-/// before each drain and decided after it (the order of the design's worker step).
+/// before each drain and placed after it (the order of the design's worker step).
 pub(super) struct Shadow {
     pub history: History,
     queue: Vec<Observation>,
-    /// The start's host time once latched.
+    /// The start's host time once latched (zero: the output had no map).
     pub latched: Option<u64>,
+    /// The ordinal the latch carried where the production rule makes it eligible (a paired input
+    /// whose capture does not precede its render publishes none).
+    pub ordinal: Option<u64>,
     /// The deadline, set by the first step that sees the start.
     pub deadline: Option<u64>,
-    /// The committed decision and the host time of the step that committed it.
+    /// The committed observed decision and the host time of the step that committed it.
     pub decided: Option<(Decision, u64)>,
+    /// The committed placement (the observed decision, then the ordinal arm) and its step's time.
+    pub placed: Option<(Placement, u64)>,
+    start: Option<Start>,
 }
 
 impl Shadow {
+    fn new(history: History) -> Self {
+        Self { history, queue: Vec::new(), latched: None, ordinal: None, deadline: None, decided: None, placed: None, start: None }
+    }
     fn step(&mut self, now: u64) {
-        let pending = self.latched.filter(|_| self.decided.is_none());
-        if let Some(t) = pending {
+        let pending = self.latched.filter(|_| self.placed.is_none());
+        if let Some(t) = pending.filter(|&t| t != 0 && self.decided.is_none()) {
             // Pinned from T alone, before the drain: a second and two windows back.
             self.history.pin(t.saturating_sub(WAIT_NS + 2 * W_NS));
         }
@@ -85,10 +94,18 @@ impl Shadow {
             self.history.push(o);
         }
         if let Some(t) = pending {
-            let deadline = *self.deadline.get_or_insert(now + WAIT_NS);
-            let decision = self.history.decide(t, Some(now), deadline);
-            if !matches!(decision, Decision::Pending(_)) {
+            let ordinal = self.ordinal;
+            let start = self.start.get_or_insert_with(|| Start::new(t, ordinal, Some(now)));
+            self.deadline = Some(start.deadline_ns());
+            let placement = start.step(&self.history, Some(now));
+            if self.decided.is_none()
+                && let Some(decision) = start.observed()
+            {
                 self.decided = Some((decision, now));
+                self.history.unpin();
+            }
+            if placement != Placement::Pending {
+                self.placed = Some((placement, now));
                 self.history.unpin();
             }
         }
@@ -143,7 +160,7 @@ impl Stream {
             next_tick: now + TICK,
             listed: 0,
             last_due: 0,
-            shadow: Shadow { history: History::new(key, case.rate as u32), queue: Vec::new(), latched: None, deadline: None, decided: None },
+            shadow: Shadow::new(History::new(key, case.rate as u32)),
         }
     }
     pub(super) fn arm(&mut self) -> Take {
@@ -259,10 +276,16 @@ impl Stream {
             }
         }
     }
-    /// Run on until the shadow decision commits, at most `limit` ns of host time.
+    /// Run on until the shadow placement commits, at most `limit` ns of host time.
     pub(super) fn settle_shadow(&mut self, limit: u64) {
         let end = self.now + limit;
-        while self.shadow.latched.is_some() && self.shadow.decided.is_none() && self.advance(end) {}
+        while self.shadow.latched.is_some() && self.shadow.placed.is_none() && self.advance(end) {}
+    }
+    /// Latch the shadow's start at `t` with the ordinal the latch carried, kept only where the
+    /// production rule makes it eligible.
+    pub(super) fn latch_shadow(&mut self, t: u64, ordinal: Option<u64>) {
+        self.shadow.latched = Some(t);
+        self.shadow.ordinal = ordinal.filter(|_| self.case.shape.capture_precedes_render());
     }
     pub(super) fn fitter(&self) -> &ClockFitter {
         &self.pump.reader.inner.fitter
@@ -294,7 +317,7 @@ pub(super) fn record_latched(case: &Case, latch_at: u64, t: u64) -> Run {
     stream.run_until(latch_at);
     let ordinal = stream.ordinal();
     take.latch(t, ordinal);
-    stream.shadow.latched = Some(t);
+    stream.latch_shadow(t, ordinal);
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
     stream.settle_shadow(RESOLVE_NS);
     Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }

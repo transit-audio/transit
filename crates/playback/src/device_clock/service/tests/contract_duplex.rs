@@ -163,7 +163,9 @@ fn zero_t(case: &Case, latch_at: u64, ordinal: Option<u64>) -> Run {
     let mut take = stream.arm();
     stream.run_until(latch_at);
     take.latch(0, ordinal);
+    stream.latch_shadow(0, ordinal);
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
+    stream.settle_shadow(RESOLVE_NS);
     Run { outcome, resolved_at, truth: case.truth(0), ordinal, stream }
 }
 

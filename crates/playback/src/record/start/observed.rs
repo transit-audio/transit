@@ -14,7 +14,8 @@
 //! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`dense`] (the dense
 //! comparison of nine observations per side), [`veto`] (the comparison across missing evidence),
 //! [`store`] (the transition store: unioned intervals, pins, pruning), [`settle`] (the settling
-//! second), [`decide`] (the decision of a start's frame).
+//! second), [`decide`] (the decision of a start's frame), [`place`] (the start's placement: the
+//! observed decision, then the eligible duplex ordinal after the history check, and a zero `T`).
 
 mod compare;
 #[cfg(test)]
@@ -25,6 +26,7 @@ mod history;
 #[cfg(test)]
 mod history_tests;
 mod phase;
+mod place;
 #[cfg(test)]
 pub(crate) mod replay;
 mod settle;
@@ -38,6 +40,7 @@ pub(crate) use decide::{Approximation, Capacity, Cause, Decision, K, Refusal, W_
 pub(crate) use dense::{DenseResult, DenseSide, SIDE, dense};
 pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
 pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};
+pub(crate) use place::{Basis, OrdinalCheck, Placement, Start};
 pub(crate) use settle::Settling;
 pub(crate) use store::{RECORDS, Record, Store};
 pub(crate) use veto::Veto;

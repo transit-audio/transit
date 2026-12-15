@@ -1,30 +1,16 @@
-//! The contract rows against the observed decision at MODULE LEVEL (build plan commit 9): every
-//! row's stream also feeds a shadow history on the pump's own drains (`displaced_stream::Shadow`)
-//! and `decide` runs after each drain from the first step that sees the start. Each row's
-//! committed decision is held to its requirement with its exact reason and, where the row names
-//! one, its decision time. The rows whose final outcome `decide` cannot give yet are listed in
+//! The contract rows against the observed placement at MODULE LEVEL: every row's stream also
+//! feeds a shadow history on the pump's own drains (`displaced_stream::Shadow`), and the start's
+//! placement (`observed::Start`: the observed decision, then the eligible duplex ordinal after the
+//! history check, and a zero `T`) runs after each drain from the first step that sees the start.
+//! Each row's committed placement is held to its requirement with its exact reason and, where the
+//! row names one, its decision time. A row whose final outcome the module cannot give is listed in
 //! [`OBSERVED_OWED`] with the reason; each listed row asserts that it still differs.
 use super::contract::{Reason, Required};
 use super::displaced_stream::{Run, TICK};
-use crate::record::start::observed::{Capacity, Decision, Refusal};
+use crate::record::start::observed::{Basis, Capacity, Placement, Refusal};
 
-const ORDINAL: &str = "commit 12: the duplex ordinal arm and its history check are the mapping's; decide alone refuses or is not exact";
-const ZERO_T: &str = "commit 12: a zero T never reaches decide; the mapping's zero-T branch decides it";
-
-/// Rows whose final outcome is not `decide`'s alone yet, with why.
-pub(super) const OBSERVED_OWED: &[(&str, &str)] = &[
-    ("#587 literal, continued, duplex", ORDINAL),
-    ("#587 literal, nothing after, duplex", ORDINAL),
-    ("F1 reversal before commitment, duplex", ORDINAL),
-    ("F6b eligible duplex", ORDINAL),
-    ("F6c injected zero T without an ordinal", ZERO_T),
-    ("F6d zero T, eligible", ZERO_T),
-    ("F6d zero T, eligible, never admitted", ZERO_T),
-    ("F6f ordinal beyond the admitted block", ZERO_T),
-    ("F6f ordinal beyond the admitted block, never admitted", ZERO_T),
-    ("F6g nonzero T, refused, ordinal ahead", ORDINAL),
-    ("Original four displaced, duplex", ORDINAL),
-];
+/// Rows whose final outcome is not the module's yet, with why (none: every row is the module's).
+pub(super) const OBSERVED_OWED: &[(&str, &str)] = &[];
 
 fn reason_of(refusal: Refusal) -> Reason {
     match refusal {
@@ -39,21 +25,20 @@ fn reason_of(refusal: Refusal) -> Reason {
     }
 }
 
-/// Whether the committed decision meets the row's requirement (reason and time included).
-fn verdict(required: Required, decided: Option<(Decision, u64)>, at: Option<u64>) -> Result<(), String> {
-    let Some((decision, when)) = decided else {
-        return Err("no committed decision".into());
+/// Whether the committed placement meets the row's requirement (reason and time included).
+fn verdict(required: Required, placed: Option<(Placement, u64)>, at: Option<u64>) -> Result<(), String> {
+    let Some((placement, when)) = placed else {
+        return Err("no committed placement".into());
     };
-    let outcome = match (required, decision) {
-        (Required::Exact { frame, within }, Decision::Exact { frame: got, .. })
-        | (Required::Stamps { frame, within, .. }, Decision::Exact { frame: got, .. })
+    let outcome = match (required, placement) {
+        (Required::Exact { frame, within }, Placement::Exact(got)) | (Required::Stamps { frame, within, .. }, Placement::Exact(got))
             if got.abs_diff(frame) <= within =>
         {
             Ok(())
         }
-        (Required::Refused(reason), Decision::Refused(refusal)) if reason_of(refusal) == reason => Ok(()),
-        (Required::Ordinal(_), _) => Err(format!("the ordinal arm is the mapping's (commit 12); decide gives {decision:?}")),
-        _ => Err(format!("{decision:?} does not meet {required:?}")),
+        (Required::Ordinal(frame), Placement::Approximate { frame: got, basis: Basis::DuplexOrdinal }) if got == frame => Ok(()),
+        (Required::Refused(reason), Placement::Refused(refusal)) if reason_of(refusal) == reason => Ok(()),
+        _ => Err(format!("{placement:?} does not meet {required:?}")),
     };
     outcome.and_then(|()| match at {
         Some(at) if when.abs_diff(at) > TICK => Err(format!("decided at {when}, the row requires about {at}")),
@@ -61,14 +46,14 @@ fn verdict(required: Required, decided: Option<(Decision, u64)>, at: Option<u64>
     })
 }
 
-/// Hold `run`'s module-level decision to `required`.
+/// Hold `run`'s module-level placement to `required`.
 pub(super) fn check(name: &str, run: &Run, required: Required, at: Option<u64>) {
-    let decided = run.stream.shadow.decided;
-    let verdict = verdict(required, decided, at);
+    let (decided, placed) = (run.stream.shadow.decided, run.stream.shadow.placed);
+    let verdict = verdict(required, placed, at);
     let owed = OBSERVED_OWED.iter().find(|(row, _)| *row == name);
     let records: Vec<(u64, u64, u8)> = run.stream.shadow.history.store().records().iter().map(|r| (r.start_frame, r.end_frame, r.found_by)).collect();
     eprintln!(
-        "observed row \"{name}\": decide {decided:?}, required {required:?}, records {records:?}, {}",
+        "observed row \"{name}\": decide {decided:?}, placed {placed:?}, required {required:?}, records {records:?}, {}",
         match (&verdict, owed) {
             (Ok(()), _) => "MEETS".to_string(),
             (Err(e), Some((_, why))) => format!("OWED ({why}): {e}"),
@@ -76,8 +61,8 @@ pub(super) fn check(name: &str, run: &Run, required: Required, at: Option<u64>) 
         }
     );
     match (verdict, owed) {
-        (Ok(()), Some(_)) => panic!("{name}: listed in OBSERVED_OWED but decide meets its requirement: take it off the list"),
-        (Err(e), None) => panic!("{name}: the observed decision {e}"),
+        (Ok(()), Some(_)) => panic!("{name}: listed in OBSERVED_OWED but the module meets its requirement: take it off the list"),
+        (Err(e), None) => panic!("{name}: the observed placement {e}"),
         _ => {}
     }
 }
@@ -88,6 +73,6 @@ fn the_observed_owed_list_names_each_row_once() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), OBSERVED_OWED.len());
-    assert_eq!(OBSERVED_OWED.len(), 11);
-    println!("contract rows with their final outcome from decide: {} of 139; owed {}", 139 - OBSERVED_OWED.len(), OBSERVED_OWED.len());
+    assert_eq!(OBSERVED_OWED.len(), 0);
+    println!("contract rows with their final outcome from the module: {} of 139; owed {}", 139 - OBSERVED_OWED.len(), OBSERVED_OWED.len());
 }
