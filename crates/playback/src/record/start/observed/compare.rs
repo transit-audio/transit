@@ -381,7 +381,7 @@ impl History {
         }
     }
 
-    fn stretch_interval(&self, first: u64, last: u64, found_by: Found) -> Option<Interval> {
+    pub(super) fn stretch_interval(&self, first: u64, last: u64, found_by: Found) -> Option<Interval> {
         let (a, b) = (self.entry(first)?, self.entry(last + 1)?);
         Some(Interval { start_frame: a.end(), end_frame: b.first_frame, start_host: a.host_ns, end_host: b.host_ns, found_by })
     }

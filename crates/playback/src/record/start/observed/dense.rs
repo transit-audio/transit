@@ -94,7 +94,12 @@ impl History {
         let scope = self.scope_start;
         let overlapped =
             self.store.records().iter().any(|r| r.scope == scope && (r.found(Found::FourPoint) || r.found(Found::Dispatch)) && r.touches(start, end));
-        (both_dense || !overlapped).then_some(results)
+        // A pending or cleared dispatch candidate is a stretch of not-clean four-point splits too.
+        let candidate =
+            |first: u64, last: u64| self.stretch_interval(first, last, Found::Dispatch).is_some_and(|i| i.start_frame <= end && i.end_frame >= start);
+        let held = self.cmp.stretch.is_some_and(|st| st.dispatch && candidate(st.first, st.last))
+            || self.cmp.cleared.is_some_and(|c| candidate(c.first, c.last));
+        (both_dense || !(overlapped || held)).then_some(results)
     }
 
     /// Run every dense comparison whose ninth following observation is admitted and whose central
