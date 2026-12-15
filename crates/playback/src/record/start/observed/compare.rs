@@ -249,7 +249,8 @@ impl History {
         }
         let k = if count == 4 {
             if scale.within(i128::from(after[3].first_frame) - edge, SPARSE_NS) { 4 } else { 2 }
-        } else if count == 3 && !scale.within(i128::from(after[2].end()) - edge, SPARSE_NS) {
+        } else if count >= 2 && !scale.within(i128::from(after[count - 1].end()) - edge, SPARSE_NS) {
+            // Known end: the fourth starts after this one ends, beyond 100 ms.
             2
         } else if cut {
             count.min(2)
