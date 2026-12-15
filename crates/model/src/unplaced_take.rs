@@ -164,6 +164,14 @@ impl UnplacedTake {
     }
 }
 
+/// Where the captured audio of the take `take` is kept when its recording start is refused (not
+/// placed): `<take stem> unplaced.wav` beside the take. A take file is named `<track>_<NN>.wav`, so
+/// no take is ever named this way, and the name says what the file is. One take has one such file.
+pub fn refused_start_file(take: &std::path::Path) -> std::path::PathBuf {
+    let stem = take.file_stem().map_or_else(|| "Take".into(), |s| s.to_string_lossy().into_owned());
+    take.with_file_name(format!("{stem} unplaced.wav"))
+}
+
 /// The legacy reason must be one complete parenthesized group. Otherwise `Vox.wav` could
 /// claim the entry for `Vox.wav (copy).wav`. Malformed text stays readable, unchanged.
 fn legacy_reason<'a>(text: &'a str, path: &str) -> Option<&'a str> {
