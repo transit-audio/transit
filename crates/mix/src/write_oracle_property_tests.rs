@@ -10,8 +10,10 @@
 //!
 //! The implementation is reached through [`Decide`], the interface the pivot (design k, commit 4)
 //! exposes to this property: from a scenario's routing as executed and its presentation, the
-//! writer's decisions. Until the pivot, the only implementation is [`SinglePath`], a stub of
-//! today's rule (one representative path: the output edge, the first reader of a bus, Main
+//! writer's decisions, through the adapter ([`super::adapter`]), which drives a writer block by
+//! block and records every point write. Until the pivot, the only implementation is
+//! [`SinglePath`] (driven through the adapter as [`STUB`]; its direct form is kept as the
+//! adapter's reference), a stub of today's rule (one representative path: the output edge, the first reader of a bus, Main
 //! only). It is red by assertion for the reason the design names: a truly heard application on
 //! a path other than the representative one is not written.
 //!
@@ -28,6 +30,7 @@
 //! kind, never add one.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use super::adapter::STUB;
 use super::*;
 
 /// The interface the pivot exposes to the property: the writer's decisions for a scenario.
@@ -72,17 +75,25 @@ impl SinglePath {
     }
 }
 
+impl SinglePath {
+    /// Today's verdict for application `r`: written (`None`) or why not.
+    pub(crate) fn verdict(s: &Scenario, r: i64) -> Option<Omit> {
+        match SinglePath::delay(s, r) {
+            None => Some(Omit::Unrouted),
+            Some((_, true)) => Some(Omit::Unsettled),
+            Some((d, false)) if s.presented(r + d) => None,
+            Some(_) => Some(Omit::Unheard),
+        }
+    }
+}
+
+/// The stub's direct form: the adapter's reference ([`super::adapter`]).
 impl Decide for SinglePath {
     fn decide(&self, s: &Scenario) -> Outcome {
         let mut o = Outcome::default();
         let mut written = vec![false; s.len as usize];
         for r in 0..s.len {
-            let verdict = match SinglePath::delay(s, r) {
-                None => Some(Omit::Unrouted),
-                Some((_, true)) => Some(Omit::Unsettled),
-                Some((d, false)) if s.presented(r + d) => None,
-                Some(_) => Some(Omit::Unheard),
-            };
+            let verdict = SinglePath::verdict(s, r);
             if verdict.is_none() {
                 written[r as usize] = true;
                 o.points.push((r, r - value(&s.delta, r)));
@@ -122,7 +133,7 @@ const DELAYS: [i64; 6] = [0, 0, 5, 64, 64, 300];
 const BLOCK: i64 = 64;
 
 /// One generated scenario.
-fn scenario(g: &mut Gen) -> Scenario {
+pub(super) fn scenario(g: &mut Gen) -> Scenario {
     let len = 300 + g.below(300);
     let buses = g.below(4) as usize;
     let mut readers = Vec::new();
@@ -309,7 +320,7 @@ fn assert_found(found: &[(u64, Violation)], red: &str) {
 #[test]
 #[should_panic(expected = "RED UNTIL commit 9 (design k: sinks 6, sends 7, keys 8, class N 9): a truly heard application was not written")]
 fn the_generated_property_holds_for_every_path() {
-    assert_property(&SinglePath);
+    assert_property(&STUB);
 }
 
 /// The Main-paths-only property against today's single-path rule: red by assertion until the
@@ -321,7 +332,7 @@ fn the_generated_property_holds_for_every_path() {
 #[test]
 #[should_panic(expected = "RED UNTIL step 4.7 (design k, commit 4, Main paths): a truly heard application was not written: 102 (case 58)")]
 fn the_generated_property_holds_on_main_paths() {
-    assert_found(&property_of(&SinglePath, 2_000, main_scenario), "RED UNTIL step 4.7 (design k, commit 4, Main paths)");
+    assert_found(&property_of(&STUB, 2_000, main_scenario), "RED UNTIL step 4.7 (design k, commit 4, Main paths)");
 }
 
 /// The Main-only ratchet (review of #614 paths, the pivot split): the kinds of violation today's
@@ -330,7 +341,7 @@ fn the_generated_property_holds_on_main_paths() {
 #[test]
 fn the_main_only_findings_never_gain_a_kind() {
     let pinned: &[&str] = &["HeardNotWritten"];
-    let found = property_of(&SinglePath, 2_000, main_scenario);
+    let found = property_of(&STUB, 2_000, main_scenario);
     let kinds: Vec<String> = found.iter().map(|(case, v)| format!("{} (case {case})", kind(v))).collect();
     for k in &kinds {
         assert!(pinned.iter().any(|p| k.starts_with(&format!("{p} "))), "a new kind on the Main-only property: {k}; pinned {pinned:?}");
@@ -402,7 +413,7 @@ fn the_alternate_path_survival_example_writes_1100_via_2060() {
     s.discards = vec![(1_098, 1_115)];
     let truth = run(&s);
     assert!(truth[1_100].heard, "the oracle hears 1,100 at 2,060");
-    let found = check(&s, &truth, &SinglePath.decide(&s));
+    let found = check(&s, &truth, &STUB.decide(&s));
     if let Some(v) = found.first() {
         panic!("RED UNTIL the pivot (design k, commit 4): {v}");
     }
@@ -415,11 +426,11 @@ fn the_single_path_stub_passes_where_one_path_is_all_there_is() {
     for d in [0, 5, 960] {
         let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Main, d)])], 2_100, 2_300);
         s.discards = vec![(1_098, 1_115), (1_500, 1_600)];
-        assert_eq!(check(&s, &run(&s), &SinglePath.decide(&s)), Vec::new(), "delay {d}");
+        assert_eq!(check(&s, &run(&s), &STUB.decide(&s)), Vec::new(), "delay {d}");
         s.stop = true;
         s.end = 2_100;
         s.frontier = 2_000;
-        assert_eq!(check(&s, &run(&s), &SinglePath.decide(&s)), Vec::new(), "delay {d}, Stop");
+        assert_eq!(check(&s, &run(&s), &STUB.decide(&s)), Vec::new(), "delay {d}, Stop");
     }
 }
 
@@ -477,6 +488,21 @@ impl Decide for WritesNothing {
     fn decide(&self, s: &Scenario) -> Outcome {
         Outcome { decided: (0..s.len).map(|r| (r, None)).collect(), ..Outcome::default() }
     }
+}
+
+/// The fixtures' scenarios the adapter's equivalence covers beside the generated ones.
+pub(super) fn fixtures() -> Vec<Scenario> {
+    let mut v = vec![alternate()];
+    for d in [0, 5, 960] {
+        let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Main, d)])], 2_100, 2_300);
+        s.discards = vec![(1_098, 1_115), (1_500, 1_600)];
+        v.push(s.clone());
+        s.stop = true;
+        s.end = 2_100;
+        s.frontier = 2_000;
+        v.push(s);
+    }
+    v
 }
 
 /// The scenario of [`the_alternate_path_survival_example_writes_1100_via_2060`], whose

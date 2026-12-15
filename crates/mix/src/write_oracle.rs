@@ -850,3 +850,7 @@ mod engine;
 #[cfg(test)]
 #[path = "write_oracle_property_tests.rs"]
 mod property;
+
+#[cfg(test)]
+#[path = "write_oracle_adapter.rs"]
+mod adapter;
