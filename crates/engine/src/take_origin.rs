@@ -30,8 +30,11 @@ pub(crate) const UNVERIFIED: &str = "The recording was kept, but its original st
 
 /// What the musician reads for a take file kept but not placed.
 pub(crate) fn unplaced_text(path: &Path) -> String {
-    format!("A recording could not be placed automatically. Its file was kept at {}.", path.display())
+    format!("{UNPLACED_LEAD}{}.", path.display())
 }
+
+/// How [`unplaced_text`] begins (ADR 0073 amendment 2026-12-13, part 5, "No trustworthy destination").
+pub(crate) const UNPLACED_LEAD: &str = "A recording could not be placed automatically. Its file was kept at ";
 
 /// How a take is placed after reconciliation.
 #[derive(Debug, Clone, PartialEq, Eq)]

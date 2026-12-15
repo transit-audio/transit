@@ -1,15 +1,18 @@
-//! Interrupted take files no plan accounts for (ADR 0073 amendment 2026-12-13, 4.6): autosave
-//! recovery looks in the recording folders it trusts for the files the recorder wrote under the
-//! take-origin protocol (those carrying a `tlpl` chunk before `data`) that nothing accounts for:
+//! Interrupted recordings no plan accounts for (ADR 0073 amendment 2026-12-13, 4.6, and the
+//! judge's ruling A, approved by the maintainer 2026-12-15): autosave recovery looks in the
+//! recording folders it trusts for the take files the recorder wrote under the take-origin protocol
+//! (those carrying a `tlpl` chunk before `data`) and the MIDI journals that nothing accounts for:
 //! not a source of the document, not listed as an unplaced take, not named by the plan being
-//! recovered or by another kept recording's plan. It does not depend on a readable plan.
+//! recovered or by another kept recording's plan, not the journal of the pass being recovered,
+//! and, for a journal, not one whose header names another kept recording's pass. It does not
+//! depend on a readable plan.
 //!
-//! A file found is never repaired, moved or deleted. One whose verified descriptor names the pass
-//! being recovered is listed as an unplaced take of that pass, never retried on open (the plan
-//! does not name it, so no member is claimed). Any other (another pass, no plan, a pending or
-//! unverifiable descriptor) is kept where it is and attached to nothing: a folder, a file name
-//! or a track number alone establishes neither session nor destination. Each is said with its
-//! full path.
+//! A file found is never repaired, moved, deleted or placed. One whose verified descriptor names
+//! the pass being recovered is listed as an unplaced take of that pass, never retried on open (the
+//! plan does not name it, so no member is claimed). Every other one (another pass, no plan, a
+//! pending or unverifiable descriptor, a journal, readable or not) is listed once, untagged, with
+//! no source and no member, never retried on open, for discovery only: the entry establishes no
+//! session ownership, pass membership or placement destination. Each is said with its full path.
 
 use crate::Engine;
 use crate::io::Recording;
@@ -28,77 +31,120 @@ pub(crate) struct Found {
     pub origin: Origin,
 }
 
+/// A MIDI journal nothing accounts for: its path (canonical), and whether it could be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoundJournal {
+    pub path: PathBuf,
+    pub readable: bool,
+}
+
 /// What [`discover`] found, and the folders it searched only `MOST_ENTRIES` far.
 #[derive(Debug, Default)]
 pub(crate) struct Discovery {
     pub found: Vec<Found>,
+    pub journals: Vec<FoundJournal>,
     pub partial: Vec<PathBuf>,
 }
 
-/// The files of `folders` carrying a `tlpl` chunk whose canonical path is not in `accounted`:
-/// regular files named `.wav` (any case), links not followed, in name order; at most
+/// What the document, the plan being recovered and the other plans under the autosave root
+/// account for: canonical paths, and the passes of the other plans.
+#[derive(Debug, Default)]
+pub(crate) struct Accounted {
+    pub paths: Vec<PathBuf>,
+    pub passes: Vec<PassId>,
+}
+
+/// The files of `folders` nothing in `accounted` accounts for: regular files named `.wav` (any
+/// case) carrying a `tlpl` chunk, and regular files with the MIDI journal's extension whose header
+/// does not name a pass `accounted` holds; links not followed, in name order; at most
 /// [`MOST_ENTRIES`] entries of each folder are read.
-pub(crate) fn discover(folders: &[PathBuf], accounted: &[PathBuf]) -> Discovery {
+pub(crate) fn discover(folders: &[PathBuf], accounted: &Accounted) -> Discovery {
     let mut d = Discovery::default();
     for folder in folders {
         let Ok((entries, more)) = crate::io::list_dir(folder, MOST_ENTRIES) else { continue };
         if more {
             d.partial.push(folder.clone());
         }
-        let wav = |p: &Path| p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("wav"));
-        let mut files: Vec<PathBuf> = entries.into_iter().filter(|(p, kind)| *kind == crate::io::EntryKind::File && wav(p)).map(|(p, _)| p).collect();
+        let ext = |p: &Path, x: &str| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(x));
+        let mut files: Vec<PathBuf> = entries.into_iter().filter(|(_, kind)| *kind == crate::io::EntryKind::File).map(|(p, _)| p).collect();
         files.sort();
         for path in files {
-            let Ok(canonical) = crate::io::canonical(&path) else { continue };
-            if accounted.contains(&canonical) || d.found.iter().any(|f| f.path == canonical) {
+            let (wav, journal) = (ext(&path, "wav"), ext(&path, crate::midi_journal::EXTENSION));
+            if !wav && !journal {
                 continue;
             }
-            let origin = crate::take_origin::origin_of(&canonical);
-            if origin != Origin::Absent {
-                d.found.push(Found { path: canonical, origin });
+            let Ok(canonical) = crate::io::canonical(&path) else { continue };
+            let seen = d.found.iter().any(|f| f.path == canonical) || d.journals.iter().any(|j| j.path == canonical);
+            if accounted.paths.contains(&canonical) || seen {
+                continue;
             }
+            if wav {
+                let origin = crate::take_origin::origin_of(&canonical);
+                if origin != Origin::Absent {
+                    d.found.push(Found { path: canonical, origin });
+                }
+                continue;
+            }
+            let header = crate::midi_journal::read(&canonical).ok().map(|j| j.header);
+            if header.as_ref().and_then(|h| h.pass_id).is_some_and(|p| accounted.passes.contains(&p)) {
+                continue;
+            }
+            d.journals.push(FoundJournal { path: canonical, readable: header.is_some() });
         }
     }
     d
 }
 
-/// The canonical paths the document `s` (opened from the session file `origin`), the `plan` being
-/// recovered and the plans of the other folders directly under the autosave root `root` (kept
-/// recordings and other leftovers; `own` is the one being recovered) account for. A path that
-/// cannot be resolved accounts for nothing.
-pub(crate) fn accounted(s: &Session, origin: Option<&str>, plan: Option<&Recording>, root: Option<&Path>, own: &Path) -> Vec<PathBuf> {
+/// What the document `s` (opened from the session file `origin`), the `plan` being recovered, the
+/// journal of its pass (`journal`, named or found by its identity) and the plans of the other
+/// folders directly under the autosave root `root` (kept recordings and other leftovers; `own` is
+/// the one being recovered) account for. A path that cannot be resolved accounts for nothing.
+pub(crate) fn accounted(
+    s: &Session,
+    origin: Option<&str>,
+    plan: Option<&Recording>,
+    journal: Option<&Path>,
+    root: Option<&Path>,
+    own: &Path,
+) -> Accounted {
     let home = origin.and_then(|o| Path::new(o).parent());
     let resolve = |p: &str| {
         let p = Path::new(p);
         let p = if p.is_relative() { home.map(|h| h.join(p))? } else { p.to_path_buf() };
         crate::io::canonical(&p).ok()
     };
-    let mut out: Vec<PathBuf> = s.sources.iter().filter_map(|src| resolve(&src.path)).collect();
-    out.extend(s.unplaced_takes.iter().filter_map(|u| match u {
+    let mut out = Accounted { paths: s.sources.iter().filter_map(|src| resolve(&src.path)).collect(), passes: Vec::new() };
+    out.paths.extend(s.unplaced_takes.iter().filter_map(|u| match u {
         transit_model::UnplacedTake::File { path, .. } => resolve(path),
         transit_model::UnplacedTake::Legacy(_) => None,
     }));
-    let named = |plan: &Recording, out: &mut Vec<PathBuf>| out.extend(plan.takes.iter().filter_map(|t| crate::io::canonical(&t.path).ok()));
+    out.paths.extend(journal.and_then(|j| crate::io::canonical(j).ok()));
+    let named = |plan: &Recording, out: &mut Vec<PathBuf>| {
+        out.extend(plan.takes.iter().map(|t| t.path.as_path()).chain(plan.midi_journal.as_deref()).filter_map(|p| crate::io::canonical(p).ok()));
+    };
     if let Some(plan) = plan {
-        named(plan, &mut out);
+        named(plan, &mut out.paths);
     }
     let others = root.and_then(|r| crate::io::list_dir(r, crate::autosave::SEARCH_FOLDERS).ok()).map(|(entries, _)| entries).unwrap_or_default();
     for dir in others.into_iter().filter(|(d, kind)| d != own && *kind == crate::io::EntryKind::Folder).map(|(d, _)| d) {
         if let Some(plan) = crate::autosave::plan_of(&dir) {
-            named(&plan, &mut out);
+            named(&plan, &mut out.paths);
+            out.passes.extend(plan.pass_id);
         }
     }
     out
 }
 
-/// Keep what [`discover`] found in `e`'s document: a file whose verified descriptor names the pass
-/// `pass` listed unplaced, tagged with it (so never retried on open); every file said with its
-/// full path, and a folder searched only part way said.
+/// Keep what [`discover`] found in `e`'s document: a take file whose verified descriptor names the
+/// pass `pass` listed unplaced, tagged with it (so never retried on open); every other file found
+/// listed once, untagged, with no source and no member, never retried on open, for discovery only;
+/// every file said with its full path, and a folder searched only part way said.
 ///
 /// The rule for the listing: a descriptor's member index never satisfies or breaks a listing
 /// check by itself. The entry is tagged with the pass ([`transit_model::UnplacedTake::tagged`]),
 /// never made a member of it (`member_of`), so the O.4.3 consistency check and the recovery of
-/// the pass's members by index see only what the plan itself names.
+/// the pass's members by index see only what the plan itself names. An untagged entry claims no
+/// pass: only a verified descriptor names one.
 pub(crate) fn keep(e: &mut Engine, d: Discovery, pass: Option<PassId>) {
     for f in d.found {
         let shown = crate::file_access::plain(f.path);
@@ -106,19 +152,49 @@ pub(crate) fn keep(e: &mut Engine, d: Discovery, pass: Option<PassId>) {
             (Origin::Verified(o), Some(p)) => o.pass == p.bits().to_le_bytes(),
             _ => false,
         };
-        if let (true, Some(p)) = (ours, pass) {
-            let entry = transit_model::UnplacedTake::new(shown.display().to_string(), OWN_PASS.to_string(), None, false).tagged(p);
-            e.session_mut().unplaced_takes.push(entry);
-        }
+        let why = if ours { OWN_PASS } else { UNACCOUNTED };
+        let entry = transit_model::UnplacedTake::new(shown.display().to_string(), why.to_string(), None, false);
+        let entry = match (ours, pass) {
+            (true, Some(p)) => entry.tagged(p),
+            _ => entry,
+        };
+        e.session_mut().unplaced_takes.push(entry);
         log::warn!("recovery: {}: an interrupted recording nothing accounts for ({:?}); kept where it is", shown.display(), f.origin);
+        e.warn(crate::take_origin::unplaced_text(&shown));
+    }
+    for j in d.journals {
+        let shown = crate::file_access::plain(j.path);
+        let why = if j.readable { JOURNAL } else { UNREADABLE_JOURNAL };
+        e.session_mut().unplaced_takes.push(transit_model::UnplacedTake::new(shown.display().to_string(), why.to_string(), None, false));
+        log::warn!("recovery: {}: a MIDI journal nothing accounts for (readable: {}); kept where it is", shown.display(), j.readable);
         e.warn(crate::take_origin::unplaced_text(&shown));
     }
     for folder in d.partial {
         let shown = crate::file_access::plain(folder);
         log::warn!("recovery: {}: searched only its first {MOST_ENTRIES} entries for interrupted recordings", shown.display());
-        e.warn(format!("Only the first {MOST_ENTRIES} files in {} were checked for interrupted recordings.", shown.display()));
+        e.warn(partial_text(&shown));
     }
 }
 
+/// What is said of a recording folder searched only part way.
+pub(crate) fn partial_text(folder: &Path) -> String {
+    format!("{PARTIAL_LEAD}{MOST_ENTRIES} files in {}{PARTIAL_END}", folder.display())
+}
+
+/// How [`partial_text`] begins.
+pub(crate) const PARTIAL_LEAD: &str = "Only the first ";
+
+/// How [`partial_text`] ends.
+pub(crate) const PARTIAL_END: &str = " were checked for interrupted recordings.";
+
 /// The reason a file of the recovered pass its plan does not name is listed with.
 pub(crate) const OWN_PASS: &str = "an interrupted recording of this pass that its plan does not name";
+
+/// The reason any other interrupted take file found is listed with (discovery only).
+pub const UNACCOUNTED: &str = "an interrupted recording this session cannot be shown to own; listed so it can be found, never placed automatically";
+
+/// The reason a readable MIDI journal found is listed with (discovery only).
+pub const JOURNAL: &str = "a MIDI recording journal no recording plan names (its notes may already be in the session); listed so it can be found, never placed automatically";
+
+/// The reason a MIDI journal found that cannot be read is listed with (discovery only).
+pub const UNREADABLE_JOURNAL: &str = "a MIDI recording journal that could not be read; listed so it can be found, never placed automatically";

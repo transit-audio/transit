@@ -562,9 +562,10 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
-    // Interrupted take files nothing accounts for, found whether the plan is readable or not,
+    // Interrupted take files and MIDI journals nothing accounts for, found whether the plan is readable or not,
     // before anything of the pass is placed or listed (ADR 0073 amendment 2026-12-13, 4.6).
-    let accounted = crate::orphan_takes::accounted(&s, left.origin.as_deref(), plan.as_ref(), left.dir.parent(), &left.dir);
+    let journal = pass_journal(left);
+    let accounted = crate::orphan_takes::accounted(&s, left.origin.as_deref(), plan.as_ref(), journal.as_deref(), left.dir.parent(), &left.dir);
     let orphans = crate::orphan_takes::discover(&take_folders(left), &accounted);
     let pass_id = plan.as_ref().and_then(|p| p.pass_id);
     // Checked before any work for the pass (O.4.3, amended 2026-12-08 (2)).
@@ -573,7 +574,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         home_relative(&mut s, left.origin.as_deref());
         install(e, s, left.origin.clone());
         let refused = crate::io::unreadable_kept(e, &why, crate::io::MidiOutcome::Refused).refused;
-        // Nothing is listed for a pass whose listing is not consistent: found files are only said.
+        // Nothing is tagged for a pass whose listing is not consistent: found files are listed for discovery only.
         crate::orphan_takes::keep(e, orphans, None);
         return Ok(Recovery { missing, midi: Ok(crate::midi_journal::Recovered { refused: refused.clone(), ..no_midi() }), refused });
     }
@@ -724,10 +725,16 @@ fn midi_unrecovered(left: &Leftover, plan: &Recording) -> bool {
     plan.punch_in && plan.midi_expected && plan.midi_journal.is_none() && left.midi_journal.is_none() && !left.midi_placed
 }
 
+/// The reasons a recording found at recovery and listed for discovery only is listed with
+/// (ADR 0073 amendment 2026-12-13, 4.6; the judge's ruling A).
+pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISCOVERED_TAKE, UNREADABLE_JOURNAL as DISCOVERED_UNREADABLE_JOURNAL};
+
 /// Is `m`, said by the engine during a recovery, one the recovery report carries to the musician
 /// (the host's status assembly forwards only these and its own)?
 pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
+        || m.starts_with(crate::take_origin::UNPLACED_LEAD)
+        || (m.starts_with(crate::orphan_takes::PARTIAL_LEAD) && m.ends_with(crate::orphan_takes::PARTIAL_END))
 }
 
 fn no_midi() -> crate::midi_journal::Recovered {

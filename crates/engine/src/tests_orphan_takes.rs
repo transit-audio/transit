@@ -3,7 +3,9 @@
 //! in the recording folders it trusts that nothing accounts for (not a source, not listed, not
 //! named by the plan), whether the plan is there or not. A file of the pass being recovered (its
 //! descriptor names the plan's pass) is listed unplaced, tagged with that pass, never retried on
-//! open; any other is kept where it is, attached to nothing, and said with its full path. An
+//! open; any other is kept where it is, said with its full path, and listed once for discovery
+//! only (the judge's ruling A, approved 2026-12-15): untagged, no source, no member, never retried
+//! on open, establishing no ownership, membership or destination. An
 //! ordinary WAV is never taken for one; nothing found is repaired, moved or deleted, and the
 //! autosave's cleanup leaves the recording folders alone.
 #![allow(clippy::unwrap_used)]
@@ -88,12 +90,24 @@ fn audio_clips(e: &Engine) -> Vec<(i64, i64)> {
         .collect()
 }
 
+/// The listing of a found file, as the document holds it: (path, reason, untagged, no source, no
+/// member, never retried on open).
+fn entry_of<'a>(e: &'a Engine, file: &str) -> Vec<&'a transit_model::UnplacedTake> {
+    e.session().unplaced_takes.iter().filter(|u| matches!(u, transit_model::UnplacedTake::File { path, .. } if path.ends_with(file))).collect()
+}
+
+/// A discovery-only entry: untagged, no source, no member, never retried, with `reason`.
+fn discovery_only(u: &transit_model::UnplacedTake, reason: &str) -> bool {
+    matches!(u, transit_model::UnplacedTake::File { reason: r, source: None, retry_on_open: false, pass: None, member: None, track: None, .. } if r == reason)
+}
+
 /// No plan at all (the crash came before it was written, or it is gone): the interrupted file is
-/// found anyway, kept where it is, attached to nothing and said with its full path; a pending
-/// descriptor too; an ordinary WAV beside them is not one. Recovering and discarding the leftover
-/// leaves every file as it was.
+/// found anyway, kept where it is and said with its full path, and listed once for discovery only
+/// (the judge's ruling A, approved 2026-12-15): untagged, no source, no member, never retried; a
+/// pending descriptor too; an ordinary WAV beside them is not one. Recovering and discarding the
+/// leftover leaves every file as it was.
 #[test]
-fn with_no_plan_an_interrupted_take_is_kept_in_place_and_said_with_its_path() {
+fn with_no_plan_an_interrupted_take_is_kept_in_place_said_with_its_path_and_listed_for_discovery() {
     let Rig { dir, root, e, vox, takes } = rig("no-plan");
     let verified = takes.join("Vox_01.wav");
     let pending = takes.join("Vox_02.wav");
@@ -108,7 +122,12 @@ fn with_no_plan_an_interrupted_take_is_kept_in_place_and_said_with_its_path() {
     let (r, left, rec) = recovered(&root);
     assert!(rec.refused.is_none());
     assert!(audio_clips(&r).is_empty(), "nothing placed without a trustworthy destination");
-    assert!(r.session().unplaced_takes.is_empty(), "the session is not established by the folder: nothing attached");
+    for file in ["Vox_01.wav", "Vox_02.wav"] {
+        let listed = entry_of(&r, file);
+        assert_eq!(listed.len(), 1, "{file} listed once: {:?}", r.session().unplaced_takes);
+        assert!(discovery_only(listed[0], crate::orphan_takes::UNACCOUNTED), "{file}: discovery only: {listed:?}");
+    }
+    assert!(entry_of(&r, "Import.wav").is_empty(), "an ordinary WAV is not listed");
     let said = r.messages_since(0);
     assert!(said.contains(&shown(&verified)), "said with its path: {said:?}");
     assert!(said.contains(&shown(&pending)), "a pending descriptor too: {said:?}");
@@ -122,10 +141,11 @@ fn with_no_plan_an_interrupted_take_is_kept_in_place_and_said_with_its_path() {
 }
 
 /// Beside a plan: the plan's take is placed as before; an interrupted take of another pass is
-/// kept where it is and said, never attached to this session; one of the pass being recovered
-/// that the plan does not name is listed unplaced as that pass's, never retried on open.
+/// kept where it is, said, and listed for discovery only, never tagged with this pass; one of the
+/// pass being recovered that the plan does not name is listed unplaced as that pass's, never
+/// retried on open.
 #[test]
-fn beside_a_plan_another_pass_is_said_and_the_recovered_pass_is_listed_tagged() {
+fn beside_a_plan_another_pass_is_listed_untagged_and_the_recovered_pass_is_listed_tagged() {
     let Rig { dir, root, e, vox, takes } = rig("plan");
     let pass = PassId::from_bits(0x5eed);
     let planned = takes.join("Vox_03.wav");
@@ -143,14 +163,18 @@ fn beside_a_plan_another_pass_is_said_and_the_recovered_pass_is_listed_tagged() 
     let (r, left, rec) = recovered(&root);
     assert!(rec.refused.is_none(), "{rec:?}");
     assert_eq!(audio_clips(&r), vec![(LATCH, 4_800)], "the plan's take placed as before, nothing else");
-    let listed: Vec<_> = r.session().unplaced_takes.iter().collect();
-    assert_eq!(listed.len(), 1, "only the recovered pass's own file is listed: {listed:?}");
-    let entry = listed[0];
+    assert_eq!(r.session().unplaced_takes.len(), 2, "each found file listed once: {:?}", r.session().unplaced_takes);
+    let entry = entry_of(&r, "Vox_02.wav")[0];
     assert_eq!(entry.pass(), Some(pass));
     assert!(!entry.retry_on_open(), "never placed automatically on open");
     assert_eq!(entry.member(), None, "the plan does not name it: no member claimed");
     let transit_model::UnplacedTake::File { path, .. } = entry else { panic!("{entry:?}") };
     assert_eq!(std::fs::canonicalize(path).unwrap(), std::fs::canonicalize(&own).unwrap());
+    let foreign = entry_of(&r, "Vox_01.wav");
+    assert!(
+        foreign.len() == 1 && discovery_only(foreign[0], crate::orphan_takes::UNACCOUNTED),
+        "another pass: untagged, discovery only: {foreign:?}"
+    );
     let said = r.messages_since(0);
     assert!(said.contains(&shown(&other)), "another pass's file said with its path: {said:?}");
     assert!(said.contains(&shown(&own)), "the listed file said with its path: {said:?}");
@@ -187,17 +211,16 @@ fn files_the_document_accounts_for_are_not_found_again() {
 
 /// Item 3's row (ii) of the crash enumeration (ADR 0073 amendment 2026-12-13, test 8.1: "for an
 /// unplaced or refused result assert ... continued discoverability after cleanup and reopen"; 8.6),
-/// reproduced as open evidence. A take its plan names whose header was cut (the writer's creation
-/// header not wholly on disk: it holds nothing recorded) is reported once, only in
-/// `Recovery::missing`; an interrupted take of another pass (verified descriptor, 1,500 frames of
-/// audio) is said once with its path and listed nowhere (4.6: attached to nothing). After the
-/// leftover is discarded nothing names either again: the saved document reopened lists neither and
-/// says nothing of them, and no leftover remains for a later recovery to find them by (a never-saved
-/// session has only that). Both files stay on disk unchanged. What is at stake for the other pass's
-/// file is "nothing ends silently": its audio is kept, but after one message nothing in transit
-/// leads to it.
+/// fixed by the judge's ruling A (approved 2026-12-15). A take its plan names whose header was cut
+/// (the writer's creation header not wholly on disk: it holds nothing recorded) is reported once,
+/// in `Recovery::missing` (the ruling: that report suffices for this prefix). An interrupted take of
+/// another pass (verified descriptor, 1,500 frames of audio) is said once with its path and listed
+/// once for discovery only. A second recovery of the same leftover (a second crash before cleanup)
+/// lists it once again, never twice. After the recovered document is saved, the leftover discarded
+/// and the file reopened, it is still listed with its path and reason and said at open; nothing is
+/// placed or retried, then or at a second save and reopen. Both files stay on disk unchanged.
 #[test]
-fn a_cut_take_header_and_another_passs_file_are_named_once_and_after_cleanup_and_reopen_nothing_lists_them() {
+fn a_cut_take_header_is_reported_missing_and_another_passs_file_stays_listed_after_cleanup_and_reopen() {
     let Rig { dir, root, e, vox, takes } = rig("after-reopen");
     let pass = PassId::from_bits(0x5eed);
     let cut = takes.join("Vox_02.wav");
@@ -212,28 +235,45 @@ fn a_cut_take_header_and_another_passs_file_are_named_once_and_after_cleanup_and
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(plan));
     drop(w);
+    let (_, _, first) = recovered(&root);
+    assert!(first.refused.is_none(), "{first:?}");
+    // The second recovery of the same leftover is the one kept.
     let (mut r, left, rec) = recovered(&root);
-    let mentions = |s: &str, name: &str| s.contains(name);
     let said = r.messages_since(0).to_vec();
     assert!(audio_clips(&r).is_empty(), "nothing placed: {said:?}");
-    assert_eq!(rec.missing.iter().filter(|m| mentions(m, &cut.display().to_string())).count(), 1, "the cut take reported once in missing: {rec:?}");
-    assert!(!said.iter().any(|m| mentions(m, "Vox_02.wav")), "the cut take is not said: {said:?}");
+    assert_eq!(rec.missing.iter().filter(|m| m.contains(&cut.display().to_string())).count(), 1, "the cut take reported once in missing: {rec:?}");
+    assert!(!said.iter().any(|m| m.contains("Vox_02.wav")), "the cut take is not said: {said:?}");
+    assert!(entry_of(&r, "Vox_02.wav").is_empty(), "the cut take (nothing recorded) is not listed");
     assert_eq!(said.iter().filter(|m| **m == shown(&other)).count(), 1, "the other pass's file said once with its path: {said:?}");
-    assert!(r.session().unplaced_takes.is_empty(), "neither is listed: {:?}", r.session().unplaced_takes);
+    let listed = entry_of(&r, "Vox_01.wav");
+    assert!(listed.len() == 1 && discovery_only(listed[0], crate::orphan_takes::UNACCOUNTED), "listed once, discovery only: {listed:?}");
     // Cleanup, then reopen: the recovered document saved, the leftover discarded, the file opened.
     let song = dir.join("Song");
     std::fs::create_dir_all(&song).unwrap();
     let file = song.join("Song.transit");
     r.execute("session.save", &json!({"path": file.to_string_lossy()})).unwrap();
     discard(&left);
-    assert!(leftovers(&root).is_empty(), "no leftover remains for a later recovery to search from");
-    let mut again = Engine::default();
-    again.execute("session.open", &json!({"path": file.to_string_lossy()})).unwrap();
-    let named = |m: &str| mentions(m, "Vox_01.wav") || mentions(m, "Vox_02.wav");
-    let listed: Vec<String> = again.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect();
-    assert!(!listed.iter().any(|u| named(u)), "OPEN (row ii): after reopen nothing lists either file: {listed:?}");
-    let said_again = again.messages_since(0).to_vec();
-    assert!(!said_again.iter().any(|m| named(m)), "OPEN (row ii): after reopen nothing says either file: {said_again:?}");
+    assert!(leftovers(&root).is_empty(), "the leftover is gone");
+    for round in 0..2 {
+        let mut again = Engine::default();
+        again.execute("session.open", &json!({"path": file.to_string_lossy()})).unwrap();
+        let listed = entry_of(&again, "Vox_01.wav");
+        assert!(
+            listed.len() == 1 && discovery_only(listed[0], crate::orphan_takes::UNACCOUNTED),
+            "round {round}: still listed with its reason: {listed:?}"
+        );
+        let transit_model::UnplacedTake::File { path, .. } = listed[0] else { panic!() };
+        let at = if Path::new(path).is_relative() { song.join(path) } else { PathBuf::from(path) };
+        assert_eq!(std::fs::canonicalize(at).unwrap(), std::fs::canonicalize(&other).unwrap(), "round {round}: its path leads to the file");
+        let said_again = again.messages_since(0).to_vec();
+        assert!(
+            said_again.iter().any(|m| m.starts_with(transit_model::UNPLACED_NOTE) && m.contains("Vox_01.wav")),
+            "round {round}: said at open: {said_again:?}"
+        );
+        assert!(again.session().tracks.iter().all(|t| t.clips().is_empty()), "round {round}: never placed or retried on open");
+        assert_eq!(again.session().tracks.len(), r.session().tracks.len(), "round {round}: no track made for it");
+        again.execute("session.save", &json!({"path": file.to_string_lossy()})).unwrap();
+    }
     assert_eq!(std::fs::read(&other).unwrap(), o, "the other pass's audio is still on disk, unchanged");
     assert_eq!(std::fs::read(&cut).unwrap(), c, "the cut file too");
     drop(dir);

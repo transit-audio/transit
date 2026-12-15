@@ -147,7 +147,7 @@ pub(crate) fn ids() -> (TrackId, TrackId) {
 /// Recover a session holding Keys (and Vox when `take` is given: the take file's bytes), the
 /// journal `journal` in the recording folder, and the plan `plan`.
 pub(crate) fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> Recovered {
-    recover_inner(tag, kind, journal, take, |_, _| {})
+    recover_inner(tag, kind, journal, take, |_, _, _| {})
 }
 
 /// [`recover_with`], then `after` given the leftover and the journal's path before the folder goes.
@@ -156,7 +156,7 @@ fn recover_inner(
     kind: Plan,
     journal: &[u8],
     take: Option<&[u8]>,
-    after: impl FnOnce(&transit_engine::autosave::Leftover, &Path),
+    after: impl FnOnce(&mut Engine, &transit_engine::autosave::Leftover, &Path),
 ) -> Recovered {
     let dir = transit_test_support::TestDir::new(&format!("crash-enum-journal-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -229,7 +229,7 @@ fn recover_inner(
         journal_after: std::fs::read(&jpath).ok().map(Bytes),
         journal: shown(&jpath),
     };
-    after(&left, &jpath);
+    after(&mut r, &left, &jpath);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -265,6 +265,17 @@ fn check(tag: &str, kind: Plan, whole: &[u8], kept: usize, lines: usize, torn: b
     let header = lines > 0 || (kept > 0 && kept == whole.iter().position(|b| *b == b'\n').unwrap());
     let ours = matches!(kind, Plan::Named | Plan::Found);
     let once = |s: &str| r.said.iter().filter(|m| m.as_str() == s).count();
+    // Listed once: by its refused pass when the plan names it and it cannot be read; for discovery
+    // only when no plan accounts for it (the judge's ruling A); never when it is the pass's own.
+    // An entry whose path is the journal (a refused take's reason can name the journal too).
+    let listed = r.unplaced.iter().filter(|u| u.contains(&format!("Untitled_1.{EXTENSION}\", reason"))).count();
+    let accounted = matches!(kind, Plan::Named) || (kind == Plan::Found && header);
+    assert_eq!(listed, usize::from(!accounted || (kind == Plan::Named && !header)), "the journal listed once exactly when needed: {ctx}");
+    if !accounted {
+        let why = if header { transit_engine::autosave::DISCOVERED_JOURNAL } else { transit_engine::autosave::DISCOVERED_UNREADABLE_JOURNAL };
+        assert!(r.unplaced.iter().any(|u| u.contains(&format!("{why:?}"))), "listed for discovery with its reason: {ctx}");
+        assert_eq!(r.said.iter().filter(|m| m.contains(&r.journal)).count(), 1, "said once with its full path: {ctx}");
+    }
     if !ours {
         // Nothing of the pass is placed from a journal no plan of this leftover associates with it.
         assert!(r.notes.is_empty(), "no MIDI from an unassociated journal: {ctx}");
@@ -281,10 +292,11 @@ fn check(tag: &str, kind: Plan, whole: &[u8], kept: usize, lines: usize, torn: b
                 assert!(named(r, "Vox_01.wav"), "the take file is kept and named: {ctx}");
             }
         } else {
-            // Found by identity, the header unreadable: no identity, so no journal is found (the open
-            // row (iv)'s class: pinned as observed, nothing said of the MIDI).
+            // Found by identity, the header unreadable: no identity, so no journal is found; this pass
+            // is no punch (a start from stop, ADR 0039 O.5.3), so nothing is refused, and the file
+            // is listed for discovery (above).
             assert!(r.notes.is_empty(), "{ctx}");
-            assert!(r.refused.is_none(), "OPEN (iv) class: {ctx}");
+            assert!(r.refused.is_none(), "{ctx}");
         }
         return;
     }
@@ -379,7 +391,7 @@ fn a_journal_whose_header_names_another_pass_or_another_latch_refuses_its_pass_w
         for audio in [None, Some(take.as_slice())] {
             let tag = format!("{tag}-{}", if audio.is_some() { "mixed" } else { "midi" });
             let mut after = None;
-            let r = recover_inner(&tag, kind, &whole, audio, |left, jpath| {
+            let r = recover_inner(&tag, kind, &whole, audio, |_, left, jpath| {
                 transit_engine::autosave::discard(left);
                 after = std::fs::read(jpath).ok();
             });
@@ -411,40 +423,76 @@ fn a_journal_without_identity_fields_beside_a_plan_with_them_is_placed_as_before
     assert!(r.refused.is_none() && r.said.is_empty(), "nothing refused or said: {r:?}");
 }
 
-/// A valid, whole journal beside a plan that does not associate it (another pass's, expecting MIDI)
-/// or beside no plan at all, OPEN EVIDENCE (the row (ii) class: "nothing ends silently"): it is
-/// kept byte for byte and nothing of it is placed, as the record asks ("where membership or
-/// destination is uncertain, preserve and report"), but nothing names it: not a message, not the
-/// missing list, not an unplaced entry, not a refusal. Orphan discovery searches only WAV files
-/// (`orphan_takes::discover`), and the journal search by identity runs only for the plan's own pass
-/// (`autosave::expected_journal`). After cleanup (`autosave::discard`) it is still on disk and
-/// nothing leads to it. The no-plan row is a prepared plan that never landed (an autosaver that
-/// never lands, the judgment's group 7) beside the session's earlier autosave.
+/// Item 3's group 7 row, fixed by the judge's ruling A (approved 2026-12-15): a journal no plan of
+/// the leftover associates (beside another pass's plan, expecting MIDI, or beside no plan: a
+/// prepared plan that never landed beside the session's earlier autosave), whole or with its
+/// header torn (unreadable), is kept byte for byte and placed nowhere, said once with its full
+/// path and listed once for discovery only, with the reason for a readable or an unreadable
+/// journal: untagged, no source, no member, never retried. After the recovered document is saved,
+/// the leftover discarded and the file reopened, it is still listed with its reason and nothing is
+/// placed; the journal is still on disk.
 #[test]
-fn a_valid_journal_beside_another_passs_plan_or_none_is_kept_and_never_named() {
+fn a_journal_beside_another_passs_plan_or_none_is_kept_and_listed_for_discovery_through_cleanup_and_reopen() {
     let probe = transit_test_support::TestDir::new("crash-enum-journal-unnamed-probe");
     std::fs::create_dir_all(&*probe).unwrap();
     let (keys, _) = ids();
-    let (whole, _) = journal_bytes(&probe, keys, PASS, TRANSPORT);
+    let (whole, ends) = journal_bytes(&probe, keys, PASS, TRANSPORT);
+    let torn = &whole[..ends[0] / 2];
+    let file = format!("Untitled_1.{EXTENSION}");
     for kind in [Plan::OtherPass, Plan::Missing] {
-        let tag = format!("unnamed-{kind:?}");
-        let (r, after_discard) = recover_and_discard(&tag, kind, &whole);
-        assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(whole.as_slice()), "{tag}: kept byte for byte: {r:?}");
-        assert!(r.notes.is_empty() && r.audio.is_empty() && r.refused.is_none(), "{tag}: nothing placed or refused: {r:?}");
-        assert!(r.unplaced.is_empty() && r.missing.is_empty(), "OPEN ({tag}): listed nowhere: {r:?}");
-        assert!(!named(&r, &format!("Untitled_1.{EXTENSION}")), "OPEN ({tag}): the journal is never named: {r:?}");
-        assert!(r.said.is_empty(), "OPEN ({tag}): nothing said at all: {r:?}");
-        assert_eq!(after_discard.as_deref(), Some(whole.as_slice()), "OPEN ({tag}): still on disk after cleanup, unnamed: {r:?}");
+        for (bytes, why) in
+            [(whole.as_slice(), transit_engine::autosave::DISCOVERED_JOURNAL), (torn, transit_engine::autosave::DISCOVERED_UNREADABLE_JOURNAL)]
+        {
+            let tag = format!("unnamed-{kind:?}-{}", bytes.len());
+            let mut reopened = None;
+            let r = recover_inner(&tag, kind, bytes, None, |e, left, jpath| {
+                let song = jpath.parent().unwrap().parent().unwrap().parent().unwrap().parent().unwrap().join("Song");
+                std::fs::create_dir_all(&song).unwrap();
+                let saved = song.join("Song.transit");
+                e.execute("session.save", &json!({"path": saved.to_string_lossy()})).unwrap();
+                transit_engine::autosave::discard(left);
+                let mut again = Engine::default();
+                again.execute("session.open", &json!({"path": saved.to_string_lossy()})).unwrap();
+                let listed: Vec<String> = again.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect();
+                let clips: usize = again.session().tracks.iter().map(|t| t.clips().len()).sum();
+                reopened = Some((listed, clips, std::fs::read(jpath).ok()));
+            });
+            assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(bytes), "{tag}: kept byte for byte: {r:?}");
+            assert!(r.notes.is_empty() && r.audio.is_empty() && r.refused.is_none(), "{tag}: nothing placed or refused: {r:?}");
+            let entry = |u: &String| {
+                u.contains(&file)
+                    && u.contains(&format!("{why:?}"))
+                    && u.contains("pass: None")
+                    && u.contains("source: None")
+                    && u.contains("member: None")
+                    && u.contains("retry_on_open: false")
+            };
+            assert_eq!(r.unplaced.iter().filter(|u| u.contains(&file)).count(), 1, "{tag}: listed once: {r:?}");
+            assert!(r.unplaced.iter().any(entry), "{tag}: discovery only, with its reason: {r:?}");
+            assert_eq!(r.said.iter().filter(|m| m.contains(&r.journal)).count(), 1, "{tag}: said once with its full path: {r:?}");
+            let (listed, clips, after) = reopened.unwrap();
+            assert!(listed.iter().filter(|u| entry(u)).count() == 1, "{tag}: still listed after cleanup and reopen: {listed:?}");
+            assert_eq!(clips, 0, "{tag}: nothing placed or retried on open");
+            assert_eq!(after.as_deref(), Some(bytes), "{tag}: still on disk after cleanup: {r:?}");
+        }
     }
 }
 
-/// [`recover_with`] for a journal alone, then the leftover discarded as cleanup does: what recovery
-/// left and the journal's bytes after the cleanup.
-fn recover_and_discard(tag: &str, kind: Plan, journal: &[u8]) -> (Recovered, Option<Vec<u8>>) {
-    let mut after = None;
-    let r = recover_inner(tag, kind, journal, None, |left, jpath| {
-        transit_engine::autosave::discard(left);
-        after = std::fs::read(jpath).ok();
+/// The recovery report carries the full path of a recording found and listed for discovery (the
+/// judge's ruling A: the status assembly forwards what the engine says of it), once.
+#[test]
+fn the_recovery_report_names_a_found_recordings_full_path_once() {
+    let probe = transit_test_support::TestDir::new("crash-enum-journal-report-probe");
+    std::fs::create_dir_all(&*probe).unwrap();
+    let (keys, _) = ids();
+    let (whole, _) = journal_bytes(&probe, keys, PASS, TRANSPORT);
+    let mut status = String::new();
+    let r = recover_inner("report", Plan::Missing, &whole, None, |_, left, _| {
+        let mut app = crate::StudioApp::new(Engine::default(), None, crate::Services::default());
+        app.autosave_dir = left.dir.parent().map(Path::to_path_buf);
+        app.recover(left);
+        status = app.status.to_string();
     });
-    (r, after)
+    let said = format!("A recording could not be placed automatically. Its file was kept at {}.", r.journal);
+    assert_eq!(status.matches(&said).count(), 1, "the report names the path once: {status}");
 }

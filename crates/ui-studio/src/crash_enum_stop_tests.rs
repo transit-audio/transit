@@ -125,6 +125,14 @@ fn run(tag: &str, step: Handoff, file_rate: u32) -> (Placed, Placed, Vec<String>
         assert!(again.refused.is_none() && again.missing.is_empty(), "{tag}: {again:?}");
     }
     let said = r.messages_since(0).to_vec();
+    let listed: Vec<String> = r.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect();
+    let journal_listed =
+        listed.iter().filter(|u| u.contains(&format!("{:?}", transit_engine::autosave::DISCOVERED_JOURNAL)) && u.contains("pass: None")).count();
+    assert_eq!(
+        journal_listed,
+        usize::from(step == Handoff::Cleared),
+        "{tag}: the journal listed for discovery exactly when no plan accounts for it: {listed:?}"
+    );
     let kept = jpath.exists();
     let mut left = leftovers(&root);
     assert_eq!(left.len(), 1, "{tag}: one leftover at cleanup");
@@ -148,15 +156,17 @@ fn a_crash_at_each_step_of_the_journals_handoff_after_stop_leaves_the_pass_place
         let (at_stop, r, said, kept, after_cleanup, name) = run(&tag, step, RATE);
         assert_eq!(at_stop, Placed { audio: vec![(LATCH - LEAD as i64, 1_600, 0)], notes: notes() }, "{tag}: Stop's placement");
         assert_eq!(r, at_stop, "{tag}: recovered once, as Stop placed it, nothing twice");
-        assert!(said.iter().all(|m| !m.contains(&name)), "{tag}: {said:?}");
+        let named = said.iter().filter(|m| m.contains(&name)).count();
         match step {
             // Recovery reads the journal and leaves it; the cleanup retires it with its leftover.
-            Handoff::Stopped => assert!(kept && !after_cleanup, "{tag}"),
+            Handoff::Stopped => assert!(kept && !after_cleanup && named == 0, "{tag}: {said:?}"),
             // The plan says the MIDI is placed: recovery retires the journal (the clips are in the autosave).
-            Handoff::Placed => assert!(!kept && !after_cleanup, "{tag}"),
-            // OPEN EVIDENCE (the step-1 class, 0cdacaa6): no plan names it, so nothing retires it or
-            // names it; it stays on disk after cleanup (its notes are in the session: nothing lost).
-            Handoff::Cleared => assert!(kept && after_cleanup, "OPEN ({tag}): the journal outlives its pass, unnamed"),
+            Handoff::Placed => assert!(!kept && !after_cleanup && named == 0, "{tag}: {said:?}"),
+            // The stray journal (the judge's ruling A): no plan names it and nothing can verify that
+            // the session holds its notes, so it is never retired: it is kept, said once with its
+            // path and listed for discovery only (recovery's listing, checked in `run`), so neither
+            // the file nor the way to it can be lost; its notes are in the session, placed once.
+            Handoff::Cleared => assert!(kept && after_cleanup && named == 1, "{tag}: kept, said once: {said:?}"),
         }
     }
 }
