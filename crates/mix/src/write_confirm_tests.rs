@@ -8,7 +8,7 @@ use super::confirm::{DISCARDS, UNSURE};
 use super::*;
 use crate::heard_tests::Latent;
 use crate::tests::{PlanRig, add_dc_track};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering as O};
 use transit_model::Insert;
 
 /// A writing dc track `a` whose insert reports `own` samples (its fader stage's offset), and another
@@ -22,6 +22,9 @@ struct Rig {
     /// The render ordinal of the next block.
     k: i64,
     n: usize,
+    /// The writing track's own insert latency, and the other track's (Main's padding).
+    own: Arc<AtomicUsize>,
+    other: Arc<AtomicUsize>,
     got: Vec<WriteStamp>,
 }
 
@@ -36,15 +39,15 @@ impl Rig {
         let own = Arc::new(AtomicUsize::new(0));
         let fig = Arc::new(AtomicUsize::new(other));
         s.track_mut(a).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
-        rig.fakes.push((a, 0, Box::new(Latent(own))));
+        rig.fakes.push((a, 0, Box::new(Latent(Arc::clone(&own)))));
         s.track_mut(c).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
-        rig.fakes.push((c, 0, Box::new(Latent(fig))));
+        rig.fakes.push((c, 0, Box::new(Latent(Arc::clone(&fig)))));
         s.track_mut(a).unwrap().mixer.writing = vec![AutoParam::Volume];
         shape(&mut s, a);
         rig.publish(&s);
         let rx = rig.eng.write_stamps();
         rig.eng.confirm_write_stamps(true);
-        Rig { rig, s, a, rx, k: 0, n, got: Vec::new() }
+        Rig { rig, s, a, rx, k: 0, n, own, other: fig, got: Vec::new() }
     }
 
     /// A new step: every named lane reports its Applied at the next block's first read.
@@ -271,4 +274,132 @@ fn d3_control_with_a_release_between_the_plays_every_report_arrives_unheard() {
     r.release();
     assert!(heard_writes(&r).is_empty());
     assert_eq!(r.rx.unrouted(), 2 * (UNSURE as u64 + 1));
+}
+
+/// D2: another track's insert raises Main's padding from 0 to 2,400 at 2,048: `a`'s path changes,
+/// and its stretch closes at 2,560 with a Start (C) held until its output (4,960) is presented.
+/// Before that, `a`'s own insert rises to 1,000, so the block at 3,072 (D, a new step) reads source
+/// ordinals 2,072 to 2,583 again, 2,560 among them, and opens a renewed unproven stretch.
+/// No Start may be built from D (its step, its run), and none may be published inside the
+/// uncertainty D opened.
+/// Defect at bba8fa86: the Start is made at release from the newest evidence reading 2,560 (D's),
+/// and nothing checks it against the renewed stretch.
+#[test]
+fn d2_a_held_start_is_never_rebuilt_from_a_block_that_reads_its_ordinal_again() {
+    let mut r = Rig::new(512, 0, |_, _| {});
+    r.block();
+    r.block();
+    r.block();
+    r.block();
+    r.other.store(2_400, O::Relaxed);
+    r.block();
+    r.block();
+    let start: Vec<WriteStamp> = r.of(r.a);
+    let c_serial = r.s.write_serial;
+    r.own.store(1_000, O::Relaxed);
+    r.block();
+    let d_serial = r.s.write_serial;
+    for _ in 0..8 {
+        r.block();
+    }
+    let starts: Vec<WriteStamp> = r.of(r.a).into_iter().filter(|x| x.kind == StampKind::Start && !x.unheard).collect();
+    let d_built: Vec<&WriteStamp> = starts.iter().filter(|x| x.serial == d_serial).collect();
+    assert!(
+        d_built.is_empty(),
+        "a Start built from D (step {d_serial}; C's step {c_serial}): {d_built:?}\nbefore D: {start:?}\nall: {:?}",
+        r.of(r.a)
+    );
+    let inside: Vec<&WriteStamp> = starts.iter().filter(|x| (2_072..2_584).contains(&x.ordinal.get())).collect();
+    assert!(inside.is_empty(), "a Start inside the renewed uncertainty: {inside:?}\nall: {:?}", r.of(r.a));
+}
+
+/// D2, validated against what was discarded: a Locate holds its Start at the first output past its
+/// interval; a second Locate before that output is presented discards it too (both recorded). The
+/// Start lies in what was never presented: it is not made, and the application there arrives
+/// unheard.
+/// Defect at bba8fa86: a Locate's cut is made at release without checking the discards: a heard
+/// Start inside the second interval.
+#[test]
+fn d2_a_locates_start_inside_a_later_discard_is_not_made() {
+    let mut r = Rig::new(512, 0, |_, _| {});
+    r.block();
+    r.block();
+    let p = r.k;
+    r.step();
+    r.render();
+    r.locate();
+    let r1 = r.k;
+    r.step();
+    r.render();
+    r.locate();
+    r.block();
+    let heard: Vec<WriteStamp> = r.of(r.a).into_iter().filter(|x| (p..r.k - 512).contains(&x.output.get()) && !x.unheard).collect();
+    assert!(heard.is_empty(), "never presented ({p} to {}), yet heard (the first Locate's Start at {r1}?): {heard:?}", r.k - 512);
+    assert!(r.applied(r.a, r1).unheard);
+    assert_eq!(r.rx.omitted(), 0, "both discards proven: nothing omitted");
+}
+
+/// One block of evidence of track 1, by hand: its reads start at `x`, source ordinals at `k0`.
+fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
+    let mut segs = confirm::Segments::default();
+    segs.note(0, x);
+    confirm::Evidence {
+        play: 0,
+        track: TrackId(1),
+        k0: SourceOrd::new(k0),
+        after: 0,
+        frames: 64,
+        segs,
+        glide: Glide::NONE,
+        serial,
+        map: 0,
+        floor: SourceOrd::PLAY_START,
+        run,
+        lanes: [Some(StampLane::Volume), None, None],
+        seq: 0,
+    }
+}
+
+/// D2 at the writer: an unproven stretch's Start held at source ordinal 120 (its block C, step 5,
+/// read 1,000 at 100) is released after a block D (step 9, read 2,000 at 110) reads 120 again with
+/// nothing else changing. The Start is C's: step 5, run 7, read 1,020.
+/// Defect at bba8fa86: it is D's (step 9, run 11, read 2,010).
+#[test]
+fn d2_a_held_cut_is_made_from_the_evidence_it_was_held_with() {
+    let (mut w, mut rx) = StampWriter::new();
+    w.confirm.on = true;
+    w.confirm.note(evidence(100, 1_000, 5, 7));
+    assert!(w.confirm.hold_cut(TrackId(1), 120, 120, true));
+    w.confirm.note(evidence(110, 2_000, 9, 11));
+    w.confirm.rendered_to(174);
+    w.confirm.presented_to(174);
+    w.release();
+    let mut got = Vec::new();
+    rx.drain(&mut got);
+    assert_eq!(got.iter().map(|x| (x.kind, x.serial, x.run, x.at, x.ordinal.get())).collect::<Vec<_>>(), vec![(StampKind::Start, 5, 7, 1_020, 120)]);
+}
+
+/// JUDGE3's clarification of D2 at the writer: a Locate's Start lies at the first output ordinal
+/// past the discarded interval, which no block has rendered yet when it is held. It is made from
+/// the first block that renders that output (step 2), never from a later block covering it again
+/// (step 3).
+#[test]
+fn d2_a_locates_start_is_made_from_the_first_block_that_renders_it() {
+    let (mut w, mut rx) = StampWriter::new();
+    w.confirm.on = true;
+    w.confirm.note(evidence(0, 0, 1, 1));
+    w.confirm.rendered_to(64);
+    w.confirm.presented_to(32);
+    w.discard_unpresented();
+    w.confirm.note(evidence(64, 5_000, 2, 2));
+    w.confirm.note(evidence(64, 9_000, 3, 3));
+    w.confirm.rendered_to(128);
+    w.confirm.presented_to(128);
+    w.release();
+    let mut got = Vec::new();
+    rx.drain(&mut got);
+    assert_eq!(
+        got.iter().map(|x| (x.kind, x.serial, x.at, x.ordinal.get())).collect::<Vec<_>>(),
+        vec![(StampKind::End, 1, 31, 31), (StampKind::Start, 2, 5_000, 64)]
+    );
 }

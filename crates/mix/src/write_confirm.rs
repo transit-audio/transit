@@ -22,6 +22,12 @@
 //!   read at `q = to`, made from the evidence the writer keeps per block ([`Evidence`]). A proven
 //!   discard is no omission: nothing is counted or announced.
 //!
+//! Every cut is bound, when it is held, to its original evidence: the block's sequence number and
+//! the sample within it (a Locate's Start, whose output no block has rendered yet, to the first
+//! block that renders it). It is made from that evidence only, never from a later block reading the
+//! same ordinal again, and checked again at release: a cut inside a discarded interval, the
+//! poisoned hull or an unproven stretch of its track is not made.
+//!
 //! - Unproven (C3 steps 4 and 6): a writing track whose path to Main changed, or has not settled,
 //!   or does not reach Main at all ([`settle`]), cannot prove the presentation of its reports
 //!   whose output had not been presented when that happened. Each such stretch of the track's
@@ -169,6 +175,9 @@ struct Held {
     /// Frozen at its play's end: the play's poisoned hull covered it (never presented), or the
     /// play's unproven tail (`muted`) did.
     void: bool,
+    /// A cut's original evidence: its `seq` and the sample within it (none: a report, or a Locate's
+    /// Start no block has rendered yet).
+    bind: Option<(u64, usize)>,
 }
 
 /// Why a writing track's stretch is unproven.
@@ -232,6 +241,9 @@ pub(crate) struct Confirm {
     unrouted: Arc<AtomicU64>,
     /// The next evidence's `seq`.
     seq: u64,
+    /// Held Locate Starts not bound to evidence yet (each new block of evidence binds those it
+    /// renders; the scan runs only while there are some).
+    unbound: usize,
 }
 
 impl Confirm {
@@ -256,6 +268,7 @@ impl Confirm {
             unsettled,
             unrouted,
             seq: 0,
+            unbound: 0,
         }
     }
 
@@ -271,7 +284,7 @@ impl Confirm {
             let q = x.output.get();
             (q, q.max(self.last_order(play, x.track)))
         };
-        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false })
+        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false, bind: None })
     }
 
     /// The release place of the last held report of `track` in `play` (`i64::MIN`: none).
@@ -332,7 +345,9 @@ impl Confirm {
     pub(super) fn hold_cut(&mut self, track: TrackId, k: i64, q: i64, start: bool) -> bool {
         let x = WriteStamp::new(if start { StampKind::Start } else { StampKind::End }, 0, track, StampLane::Volume, 0, SourceOrd::new(k));
         let mark = if start { Mark::UnsureStart } else { Mark::UnsureEnd };
-        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false })
+        // Bound now to the block that read `k` (for the Start, the block just rendered).
+        let bind = self.evidence_reading(self.play, track, k).and_then(|e| Some((e.seq, usize::try_from(k - e.k0.get()).ok()?)));
+        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind })
     }
 
     /// Counts one omission for `reason`.
@@ -365,6 +380,19 @@ impl Confirm {
         } else {
             self.evidence[self.next_ev] = ev;
             self.next_ev = (self.next_ev + 1) % EVIDENCE;
+        }
+        // A held Locate Start whose output this block renders first is bound to it (bounded by the
+        // held store; only while one is unbound).
+        if self.unbound > 0 {
+            let mut left = 0;
+            for h in self.held.iter_mut().filter(|h| h.mark == Mark::CutStart && h.bind.is_none()) {
+                if h.play == ev.play && h.x.track == ev.track && ev.covers(h.q) {
+                    h.bind = usize::try_from(h.q - ev.q0()).ok().map(|i| (ev.seq, i));
+                } else {
+                    left += 1;
+                }
+            }
+            self.unbound = left;
         }
     }
 
@@ -406,10 +434,16 @@ impl Confirm {
             }
             let lane = ev.lanes[0].unwrap_or(StampLane::Volume);
             let x = WriteStamp { output: OutputOrd::new(from - 1), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
-            ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false });
+            let bind = usize::try_from(from - 1 - ev.q0()).ok().map(|i| (ev.seq, i));
+            ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false, bind });
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..x };
-                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false });
+                // The first block rendering `to`, when one already has (latency after the stage);
+                // otherwise bound when it does.
+                let first = self.evidence.iter().filter(|e| e.play == self.play && e.track == ev.track && e.covers(to)).min_by_key(|e| e.seq);
+                let bind = first.and_then(|e| Some((e.seq, usize::try_from(to - e.q0()).ok()?)));
+                self.unbound += usize::from(bind.is_none());
+                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false, bind });
             }
         }
         ok
@@ -449,9 +483,16 @@ impl Confirm {
         }
     }
 
-    /// The kept evidence of `track` in `play` covering output ordinal `q`.
-    fn evidence_at(&self, play: u64, track: TrackId, q: i64) -> Option<Evidence> {
-        self.evidence.iter().find(|e| e.play == play && e.track == track && e.covers(q)).copied()
+    /// The kept evidence of sequence number `seq` (none: replaced since).
+    fn evidence_seq(&self, seq: u64) -> Option<Evidence> {
+        self.evidence.iter().find(|e| e.seq == seq).copied()
+    }
+
+    /// Whether report `x` of `play` may not be published as a cut: its output was discarded or
+    /// poisoned, or its read lies in an unproven stretch of its track.
+    fn blocked(&self, play: u64, x: &WriteStamp) -> bool {
+        let q = x.output.get();
+        self.discarded(play, q) || self.poisoned(play, q) || self.unproven(play, x.track, x.ordinal.get(), q)
     }
 
     /// The newest kept evidence of `track` in `play` reading source ordinal `k`.
@@ -549,21 +590,21 @@ impl StampWriter {
         }
     }
 
-    /// An unproven stretch's cut, from the newest evidence reading its source ordinal, for every
-    /// lane the block wrote. Evidence no longer kept for its End: every run is broken and the loss
-    /// counted.
+    /// An unproven stretch's cut, from the evidence it was bound to when held, for every lane the
+    /// block wrote; none inside a discarded interval, the poisoned hull or an unproven stretch.
+    /// Evidence no longer kept for its End: every run is broken and the loss counted.
     fn cut_at_source(&mut self, h: Held) {
         let kind = if h.mark == Mark::UnsureEnd { StampKind::End } else { StampKind::Start };
-        let k = h.x.ordinal.get();
-        let Some(ev) = self.confirm.evidence_reading(h.play, h.x.track, k) else {
+        let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
             if kind == StampKind::End {
                 self.lost();
             }
             return;
         };
-        let q = k.saturating_add(ev.after);
+        let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         for lane in ev.lanes.into_iter().flatten() {
             match ev.report(kind, q, lane) {
+                Some(x) if self.confirm.blocked(h.play, &x) => {}
                 Some(x) => self.publish(x),
                 None => {
                     self.lost();
@@ -583,10 +624,11 @@ impl StampWriter {
         }
     }
 
-    /// A cut at a discarded interval's edge, from the evidence of the block holding it, for every
-    /// lane the block wrote. A Start where the writer already reported one (a material jump at the
-    /// same read) is not made twice. Evidence no longer kept: every run is broken and the loss
-    /// counted.
+    /// A cut at a discarded interval's edge, from the evidence it was bound to (the block holding
+    /// it), for every lane the block wrote; none inside a discarded interval, the poisoned hull or an
+    /// unproven stretch. A Start where the writer already reported one (a material jump at the same
+    /// read) is not made twice. Evidence no longer kept for an End: every run is broken and the
+    /// loss counted.
     fn cut(&mut self, h: Held, next: usize) {
         let kind = if h.mark == Mark::CutEnd { StampKind::End } else { StampKind::Start };
         let natural = self.confirm.held[next..]
@@ -596,17 +638,18 @@ impl StampWriter {
         if natural {
             return;
         }
-        let Some(ev) = self.confirm.evidence_at(h.play, h.x.track, h.q) else {
+        let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
             if kind == StampKind::End {
                 self.lost();
             }
             return;
         };
+        let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         for lane in ev.lanes.into_iter().flatten() {
-            match ev.report(kind, h.q, lane) {
+            match ev.report(kind, q, lane) {
                 // A discard's cut inside an unproven stretch of its track: the stretch keeps its
-                // old automation, so no point is cut into it.
-                Some(x) if self.confirm.unproven(h.play, x.track, x.ordinal.get(), h.q) => {}
+                // old automation, so no point is cut into it (nor into what was never presented).
+                Some(x) if self.confirm.blocked(h.play, &x) => {}
                 Some(x) => self.publish(x),
                 None => {
                     self.lost();
