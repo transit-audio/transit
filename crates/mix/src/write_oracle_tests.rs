@@ -222,20 +222,48 @@ fn the_check_names_each_violation() {
     let mut o = right(&s);
     o.points.push((3, 3));
     assert_eq!(check(&s, &truth, &o)[0], Violation::Duplicate(3));
-    let mut o = right(&s);
-    o.decided[3].1 = Some(Omit::Unheard);
+    // Application `r` not written for `why`: its decision, no point, the cuts of what is written.
+    let omit = |r: i64, why: Omit| {
+        let mut o = right(&s);
+        o.decided[r as usize].1 = Some(why);
+        o.points.retain(|p| p.0 != r);
+        let mut w = vec![false; s.len as usize];
+        o.points.iter().for_each(|p| w[p.0 as usize] = true);
+        o.cuts = boundaries(s.len, &w);
+        o
+    };
+    let o = omit(3, Omit::Unheard);
     assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)]);
-    let mut o = right(&s);
-    o.decided[3].1 = Some(Omit::Unconfirmed);
+    let mut o = omit(3, Omit::Unconfirmed);
     assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)], "a capacity reason needs a capacity event");
     o.capacity = vec![(3, 4)];
     assert_eq!(check(&s, &truth, &o), Vec::new());
     let mut o = right(&s);
     o.decided[6].1 = Some(Omit::Unsettled);
     assert_eq!(check(&s, &truth, &o), vec![Violation::Unjustified(6, Omit::Unsettled)], "movement needs a change");
-    let mut o = right(&s);
-    o.decided[3].1 = Some(Omit::Unrouted);
+    let o = omit(3, Omit::Unrouted);
     assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)], "today's unrouted reason never excuses a heard application");
+    // Completeness (review B2): an application never decided, one decided twice, a write decision
+    // with no point, a point with no write decision.
+    let mut o = right(&s);
+    o.decided.remove(9);
+    assert_eq!(check(&s, &truth, &o), vec![Violation::Undecided(9), Violation::Unpaired { r: 9, point: true }, Violation::HeardNotWritten(9)]);
+    let mut o = right(&s);
+    o.decided.push((19, None));
+    assert_eq!(check(&s, &truth, &o), vec![Violation::DecidedTwice(19)]);
+    let mut o = right(&s);
+    o.points.retain(|p| p.0 != 3);
+    assert_eq!(
+        check(&s, &truth, &o)[..2],
+        [
+            Violation::Cuts { want: vec![(false, 2), (true, 4), (false, 4), (true, 8)], got: o.cuts.clone() },
+            Violation::Unpaired { r: 3, point: false }
+        ]
+    );
+    assert!(check(&s, &truth, &o).contains(&Violation::HeardNotWritten(3)), "a write decision without its point loses the application");
+    let mut o = right(&s);
+    o.decided[6].1 = None;
+    assert_eq!(check(&s, &truth, &o), vec![Violation::Unpaired { r: 6, point: false }]);
     let mut o = right(&s);
     o.decided.swap(1, 2);
     assert_eq!(check(&s, &truth, &o), vec![Violation::Order(1)]);

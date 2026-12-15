@@ -299,3 +299,67 @@ fn the_generator_covers_the_listed_cases() {
         assert!(n >= 40, "{name}: {n} of 2,000");
     }
 }
+
+/// Negative control for the check (review B2): an implementation that decides nothing and writes
+/// nothing.
+struct Nothing;
+
+impl Decide for Nothing {
+    fn decide(&self, _: &Scenario) -> Outcome {
+        Outcome::default()
+    }
+}
+
+/// Negative control for the check (review B2): every application decided "write", and no point.
+struct WritesNothing;
+
+impl Decide for WritesNothing {
+    fn decide(&self, s: &Scenario) -> Outcome {
+        Outcome { decided: (0..s.len).map(|r| (r, None)).collect(), ..Outcome::default() }
+    }
+}
+
+/// The scenario of [`the_alternate_path_survival_example_writes_1100_via_2060`], whose
+/// applications are all truly heard but 1,098 to 1,114 on the zero path.
+fn alternate() -> Scenario {
+    let nodes = vec![
+        Node::new(None, 0, vec![Edge::out(To::Main, 0), Edge::send(To::Bus(0), 0, false)]),
+        Node::new(Some(0), 960, vec![Edge::out(To::Main, 0)]),
+    ];
+    let mut s = Scenario::new(nodes, 2_100, 2_300);
+    s.discards = vec![(1_098, 1_115)];
+    s
+}
+
+/// Review B2: silent loss of heard automation fails the property. An implementation that decides
+/// nothing and writes nothing loses every heard application: each is undecided and heard but not
+/// written, and the generated property fails it by assertion.
+/// Negative control: `check` without the completeness checks (the review's form): nothing is found.
+#[test]
+fn the_property_fails_an_implementation_that_decides_nothing() {
+    let s = alternate();
+    let found = check(&s, &run(&s), &Nothing.decide(&s));
+    assert!(found.contains(&Violation::Undecided(0)) && found.contains(&Violation::HeardNotWritten(1_100)), "{:?}", &found[..found.len().min(4)]);
+    let found = property(&Nothing, 2_000);
+    assert!(found.iter().any(|(_, v)| matches!(v, Violation::Undecided(_))), "{found:?}");
+    assert!(found.iter().any(|(_, v)| matches!(v, Violation::HeardNotWritten(_))), "{found:?}");
+    assert!(std::panic::catch_unwind(|| assert_property(&Nothing)).is_err(), "the property fails it");
+}
+
+/// Review B2: an implementation that decides every application "write" and writes no point loses
+/// every heard application silently; the check pairs each write decision with its point.
+/// Negative control: `check` without the pairing and the decided-or-not heard check: nothing found.
+#[test]
+fn the_property_fails_an_implementation_that_writes_no_point() {
+    let s = alternate();
+    let found = check(&s, &run(&s), &WritesNothing.decide(&s));
+    assert!(
+        found.contains(&Violation::Unpaired { r: 0, point: false }) && found.contains(&Violation::HeardNotWritten(1_100)),
+        "{:?}",
+        &found[..found.len().min(4)]
+    );
+    let found = property(&WritesNothing, 2_000);
+    assert!(found.iter().any(|(_, v)| matches!(v, Violation::Unpaired { point: false, .. })), "{found:?}");
+    assert!(found.iter().any(|(_, v)| matches!(v, Violation::HeardNotWritten(_))), "{found:?}");
+    assert!(std::panic::catch_unwind(|| assert_property(&WritesNothing)).is_err(), "the property fails it");
+}

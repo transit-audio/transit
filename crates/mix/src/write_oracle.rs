@@ -418,8 +418,16 @@ pub(crate) enum Violation {
     Cuts { want: Vec<(bool, i64)>, got: Vec<(bool, i64)> },
     /// (5) applications released out of order.
     Order(i64),
-    /// (2) a truly heard application neither written nor legitimately unproven.
+    /// (2) a truly heard application neither written nor legitimately unproven, whether or not the
+    /// implementation decided it.
     HeardNotWritten(i64),
+    /// An application of the scenario the implementation never decided.
+    Undecided(i64),
+    /// An application decided more than once.
+    DecidedTwice(i64),
+    /// A "write" decision with no point, or a point with no "write" decision (`point` says which
+    /// one exists).
+    Unpaired { r: i64, point: bool },
     /// (6) an announced omission with neither a change in the passage window nor a capacity event.
     Unjustified(i64, Omit),
 }
@@ -433,6 +441,10 @@ impl std::fmt::Display for Violation {
             Violation::Cuts { want, got } => write!(f, "the cuts {got:?} are not the written set's boundaries {want:?}"),
             Violation::Order(r) => write!(f, "application {r} was released out of order"),
             Violation::HeardNotWritten(r) => write!(f, "a truly heard application was not written: {r}"),
+            Violation::Undecided(r) => write!(f, "application {r} was never decided"),
+            Violation::DecidedTwice(r) => write!(f, "application {r} was decided more than once"),
+            Violation::Unpaired { r, point: true } => write!(f, "application {r} has a point but no write decision"),
+            Violation::Unpaired { r, point: false } => write!(f, "application {r} was decided written but has no point"),
             Violation::Unjustified(r, o) => {
                 write!(f, "application {r} was omitted ({o:?}) with no change in its passage window and no capacity event")
             }
@@ -457,6 +469,10 @@ pub(crate) fn boundaries(len: i64, written: &[bool]) -> Vec<(bool, i64)> {
 }
 
 /// Design section j.1's assertions for one scenario: every violation, (1), (3), (4) and (5) first.
+/// Completeness is checked as strictly as correctness (review B2): every application `0..len` is
+/// decided exactly once, a write decision and a point come together, and a truly heard application
+/// that is not justified is a violation whether or not it was decided (an implementation that
+/// silently decides nothing, or decides "write" and writes nothing, fails).
 pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation> {
     let mut v = Vec::new();
     let mut written = vec![false; s.len as usize];
@@ -489,8 +505,18 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         last = last.max(r);
     }
     let lost = |r: i64| within(&out.capacity, r);
+    // The one decision of each application (`None` until decided; `Some(None)` is "write").
+    let mut decision: Vec<Option<Option<Omit>>> = vec![None; s.len as usize];
     for &(r, o) in &out.decided {
         let Some(a) = truth.get(r as usize) else { continue };
+        if decision[r as usize].is_some() {
+            v.push(Violation::DecidedTwice(r));
+            continue;
+        }
+        decision[r as usize] = Some(o);
+        if o.is_none() != written[r as usize] {
+            v.push(Violation::Unpaired { r, point: written[r as usize] });
+        }
         let justified = match o {
             None | Some(Omit::Unheard) => true,
             Some(Omit::Unsettled) => a.uncertain,
@@ -498,10 +524,30 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
             Some(Omit::KeyOnly) => a.keyed && !a.heard,
             Some(Omit::Unrouted) => false,
         };
-        if a.heard && o.is_some() && !(matches!(o, Some(Omit::Unsettled | Omit::Unconfirmed)) && justified) {
-            v.push(Violation::HeardNotWritten(r));
-        } else if !justified {
+        // A heard application's omission is judged below (decided or not).
+        if !justified && !(a.heard && o.is_some()) {
             v.push(Violation::Unjustified(r, o.unwrap_or(Omit::Unheard)));
+        }
+    }
+    for (r, d) in decision.iter().enumerate() {
+        let r = r as i64;
+        if d.is_none() {
+            v.push(Violation::Undecided(r));
+            if written[r as usize] {
+                v.push(Violation::Unpaired { r, point: true });
+            }
+        }
+        // Written means a write decision with its point; legitimately unproven means a justified
+        // `unsettled` or `unconfirmed`. Anything else loses a heard application.
+        let Some(a) = truth.get(r as usize) else { continue };
+        let ok = match d {
+            Some(None) => written[r as usize],
+            Some(Some(Omit::Unsettled)) => a.uncertain,
+            Some(Some(Omit::Unconfirmed)) => lost(r),
+            _ => false,
+        };
+        if a.heard && !ok {
+            v.push(Violation::HeardNotWritten(r));
         }
     }
     v.sort_by_key(|x| match x {
@@ -509,8 +555,9 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         Violation::Duplicate(_) => 1,
         Violation::Cuts { .. } => 2,
         Violation::Order(_) => 3,
-        Violation::HeardNotWritten(_) => 4,
-        Violation::Unjustified(..) => 5,
+        Violation::Undecided(_) | Violation::DecidedTwice(_) | Violation::Unpaired { .. } => 4,
+        Violation::HeardNotWritten(_) => 5,
+        Violation::Unjustified(..) => 6,
     });
     v
 }
