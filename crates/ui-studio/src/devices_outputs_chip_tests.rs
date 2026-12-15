@@ -3,7 +3,7 @@
 //! list, and the replace-instrument dropdown no longer carries that entry. Every interface case runs
 //! at 1.0, 1.5 and 2.0 pixels per point.
 
-use crate::devices::outputs_chip_text;
+use crate::devices_outputs::outputs_chip_text;
 use crate::tests::*;
 use transit_dsp::OutputDesc;
 use transit_model::Insert;
