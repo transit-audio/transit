@@ -118,6 +118,24 @@ impl Fixture {
         })
     }
 
+    /// Renders blocks of the given sizes (each at most `max`) from position 0: Main's left channel
+    /// per render ordinal. Before each block `before(rig, pos)` runs.
+    pub(super) fn render_sizes(self, max: usize, sizes: &[usize], mut before: impl FnMut(&mut PlanRig, i64)) -> Vec<f32> {
+        let mut rig = PlanRig::new(max);
+        rig.fakes = self.fakes;
+        rig.publish(&self.s);
+        let mut out = Vec::new();
+        let mut pos = 0i64;
+        for &n in sizes {
+            before(&mut rig, pos);
+            let mut buf = vec![vec![0.0f32; n]; rig.eng.main_channels().max(2)];
+            rig.eng.render_active(pos, n, &mut buf);
+            out.extend_from_slice(&buf[0]);
+            pos += n as i64;
+        }
+        out
+    }
+
     /// Renders `blocks` blocks of `block` frames from position 0: Main's left channel per render
     /// ordinal. Before each block `before(rig, session, pos)` runs; when it returns true the
     /// session it changed is published there.
@@ -588,8 +606,66 @@ fn moving_fixture(moves: &[(i64, usize)], blocks: usize) -> (Vec<f32>, Scenario)
     out.delay = moves.iter().map(|&(at, n)| (at, n as i64)).collect();
     let len = engine.len() as i64;
     let mut s = Scenario::new(vec![Node::new(None, 0, vec![out])], len, len);
-    s.block = XBLOCK as i64;
+    s.blocks = Blocks::Every(XBLOCK as i64);
     (engine, s)
+}
+
+/// The render ordinal each block of `sizes` starts at.
+pub(super) fn starts_of(sizes: &[usize]) -> Vec<i64> {
+    sizes
+        .iter()
+        .scan(0i64, |p, &n| {
+            let at = *p;
+            *p += n as i64;
+            Some(at)
+        })
+        .collect()
+}
+
+/// Irregular blocks (review of #614 paths, step 4.0: the engine's sub-blocks are not a constant
+/// period, so the oracle takes a schedule of block starts): the crossfade fixture of
+/// [`a_crossfade_starts_at_a_block_start_and_carries_both_taps`] rendered in blocks of 96, 17,
+/// 200, 64, 128, 256, 33 and 160 samples in turn. The writer's edge waits 960, falls to 300 at the
+/// first block start at or after 1,900 and is asked for 700 at the next block start, while that
+/// crossfade runs. Both crossfades start at block starts of the irregular schedule (the second at
+/// the first start after the first ended), and at every output ordinal the engine plays what the
+/// oracle carries there.
+/// Negative control: the oracle given a regular 96-sample schedule disagrees with the engine.
+#[test]
+fn a_crossfade_starts_at_an_irregular_block_start() {
+    let sizes: Vec<usize> = [96, 17, 200, 64, 128, 256, 33, 160].iter().copied().cycle().take(40).collect();
+    let starts = starts_of(&sizes);
+    let i = starts.iter().position(|&a| a >= 1_900).unwrap();
+    let moves = [(0, 960usize), (starts[i], 300), (starts[i + 1], 700)];
+    let mut f = Fixture::new(true, 8_000);
+    f.track(TrackKind::Audio, true, 8_000);
+    let pad = f.track(TrackKind::Audio, false, 8_000);
+    let figure = Arc::new(std::sync::atomic::AtomicUsize::new(960));
+    f.s.track_mut(pad).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    f.fakes.push((pad, 0, Box::new(crate::heard_tests::Latent(Arc::clone(&figure)))));
+    let engine = f.render_sizes(256, &sizes, |_, pos| {
+        if let Some(&(_, n)) = moves.iter().find(|m| m.0 == pos) {
+            figure.store(n, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let mut out = Edge::out(To::Main, 0);
+    out.delay = moves.iter().map(|&(at, n)| (at, n as i64)).collect();
+    let len = engine.len() as i64;
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![out])], len, len);
+    s.blocks = Blocks::At(starts.clone());
+    let [_, _, two] = compare_every(&engine, &s);
+    assert_eq!(two, 2 * (XFADE as usize - 1), "two crossfades, each 255 samples carrying both taps");
+    let apps = run(&s);
+    let mut count = vec![0usize; engine.len()];
+    for a in &apps {
+        for &(_, q) in &a.reached {
+            count[q as usize] += 1;
+        }
+    }
+    let begun: Vec<i64> = (0..engine.len() - 1).filter(|&q| count[q] == 1 && count[q + 1] == 2).map(|q| q as i64).collect();
+    assert_eq!(begun.len(), 2, "{begun:?}");
+    assert!(begun.iter().all(|q| starts.contains(q)), "each crossfade starts at a block start: {begun:?}");
+    assert!(begun[1] > begun[0] + XFADE, "the second waits for the first to end: {begun:?}");
 }
 
 /// A crossfade (review of #614 paths, before the pivot: "the oracle starts crossfades at block
@@ -672,7 +748,7 @@ fn frozen_fixture(moves: &[(i64, usize)], skipped: (i64, i64), blocks: usize) ->
     reader.frozen = vec![skipped];
     let len = engine.len() as i64;
     let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), reader], len, len);
-    s.block = XBLOCK as i64;
+    s.blocks = Blocks::Every(XBLOCK as i64);
     (engine, s)
 }
 

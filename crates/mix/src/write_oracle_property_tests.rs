@@ -153,7 +153,7 @@ fn scenario(g: &mut Gen) -> Scenario {
     let mut nodes = vec![Node::new(None, 0, edges)];
     nodes.extend(readers);
     let mut s = Scenario::new(nodes, len, len + 1_000);
-    s.block = BLOCK;
+    s.blocks = Blocks::Every(BLOCK);
     if g.chance(30) {
         s.stage = Stage::Gate;
     }

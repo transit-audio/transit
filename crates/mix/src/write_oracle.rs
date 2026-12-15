@@ -114,6 +114,25 @@ impl Node {
     }
 }
 
+/// The render's block starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Blocks {
+    /// A block starts at every multiple of the period.
+    Every(i64),
+    /// A block starts at each listed render ordinal (sorted); 0 is always a start.
+    At(Vec<i64>),
+}
+
+impl Blocks {
+    /// A block starts at render ordinal `n`.
+    pub(crate) fn starts(&self, n: i64) -> bool {
+        match self {
+            Blocks::Every(b) => n % b == 0,
+            Blocks::At(v) => n == 0 || v.binary_search(&n).is_ok(),
+        }
+    }
+}
+
 /// A scenario: the routing as executed, the writing stage and the presentation.
 #[derive(Clone, Debug)]
 pub(crate) struct Scenario {
@@ -135,9 +154,11 @@ pub(crate) struct Scenario {
     /// The play ended with a Stop at `end`: every line and latent buffer is cleared and everything
     /// at or past the frontier is discarded.
     pub(crate) stop: bool,
-    /// The render's block, in samples: a tap starts a crossfade only at a block's start, as the
-    /// render steps it once per block (1: at any sample).
-    pub(crate) block: i64,
+    /// The render's block starts: a tap starts a crossfade, and a line's liveness is decided, only
+    /// at a block's start, as the render steps them once per block. The engine's blocks are not a
+    /// constant period (callback sizes under a converter, Locates, piece splits), so a schedule of
+    /// starts is accepted as well as a period ([`Blocks::Every`]`(1)`: at any sample).
+    pub(crate) blocks: Blocks,
     /// The capacity-pressure variant (design j.2): the implementation runs with its tables shrunk,
     /// so capacity events may happen. At the default capacities none is permitted (review of #614
     /// paths, step 4.0: the oracle cannot know whether a table really filled, so a capacity event
@@ -159,7 +180,7 @@ impl Scenario {
             frontier,
             discards: Vec::new(),
             stop: false,
-            block: 1,
+            blocks: Blocks::Every(1),
             shrunk: false,
         }
     }
@@ -319,7 +340,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             // idle line is zeroed before its next write, and its taps start at their delay from
             // silence.
             for line in [false, true] {
-                let want = if n % s.block == 0 {
+                let want = if s.blocks.starts(n) {
                     node.edges.iter().enumerate().any(|(ei, e)| {
                         e.pre == line
                             && e.live(n)
@@ -359,7 +380,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 let since_ask = asked[j][ei].get_or_insert(n);
                 if d == tap.eff {
                     *since_ask = n;
-                } else if n % s.block == 0 && x - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|h| hist.len() as i64 - 1 - d >= h)) {
+                } else if s.blocks.starts(n) && x - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|h| hist.len() as i64 - 1 - d >= h)) {
                     moved.push((j, *since_ask, i64::MAX));
                     *tap = Tap { eff: d, from: tap.eff, start: x, moving: Some(moved.len() - 1) };
                 }
