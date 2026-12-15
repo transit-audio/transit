@@ -69,6 +69,23 @@ pub(crate) enum Refusal {
     Capacity(Capacity),
 }
 
+impl Refusal {
+    /// The refusal's index in the placement's shared state: the reason, with the capacity sub-code
+    /// (`mapping::REFUSED` is added to it).
+    pub(crate) fn index(self) -> u8 {
+        match self {
+            Self::Unstable(_) => 0,
+            Self::Changed => 1,
+            Self::NotCaptured => 2,
+            Self::NoAudio => 3,
+            Self::NoTiming => 4,
+            Self::Capacity(Capacity::Store) => 5,
+            Self::Capacity(Capacity::Evicted) => 6,
+            Self::Capacity(Capacity::Dropped) => 7,
+        }
+    }
+}
+
 /// A marked approximation the observed decision itself makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Approximation {

@@ -33,10 +33,22 @@ pub(super) enum Reason {
 }
 
 impl Reason {
-    /// The reader's error text for this reason. Main has one text for every refusal
-    /// ("could not be mapped"); the switch introduces one per reason and returns it here.
+    /// The reader's error text for this reason: the placement's shared-state refusal code for the
+    /// reason, read through the production table. Main has one text for every refusal ("could not
+    /// be mapped"); a row asserts its reason's text once the switch is on.
     fn error(self) -> Option<&'static str> {
-        None
+        use crate::record::start::observed::{Capacity, Cause, Refusal};
+        let refusal = match self {
+            Unstable => Refusal::Unstable(Cause::Touching),
+            Changed => Refusal::Changed,
+            NotCaptured => Refusal::NotCaptured,
+            NoAudio => Refusal::NoAudio,
+            NoTiming => Refusal::NoTiming,
+            CapacityStore => Refusal::Capacity(Capacity::Store),
+            CapacityEvicted => Refusal::Capacity(Capacity::Evicted),
+            CapacityDropped => Refusal::Capacity(Capacity::Dropped),
+        };
+        crate::record::start::mapping::refusal_text(crate::record::start::mapping::REFUSED + refusal.index())
     }
 }
 
@@ -270,7 +282,13 @@ fn the_placement_switch_is_off_and_lists_its_expected_red_and_inexpressible_rows
     assert_eq!(names.len(), EXPECTED_RED.len(), "each expected-red row is listed once");
     assert_eq!(EXPECTED_RED.len(), 93, "expected-red rows on main");
     assert_eq!(NOT_YET_EXPRESSIBLE.len(), 11, "rows owed to later commits");
-    // Main has one refusal text; no reason is expressed until the switch.
+    // Every reason has its own text (evicted and dropped share one, told apart by the sub-code),
+    // none of them main's single refusal text.
     let reasons = [Unstable, Changed, NotCaptured, NoAudio, NoTiming, CapacityStore, CapacityEvicted, CapacityDropped];
-    assert!(reasons.iter().all(|reason| reason.error().is_none()));
+    let mut texts: Vec<&str> = reasons.iter().map(|reason| reason.error().expect("every reason has a text")).collect();
+    assert_eq!(texts[6], texts[7], "evicted and dropped share a text");
+    assert!(texts.iter().all(|text| !text.contains("could not be mapped")));
+    texts.sort_unstable();
+    texts.dedup();
+    assert_eq!(texts.len(), 7, "seven distinct texts");
 }

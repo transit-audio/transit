@@ -9,6 +9,11 @@ const READY: u8 = 1;
 const FAILED: u8 = 2;
 /// Placed by the degraded policy: the audio thread's own frame choice, no host-time map.
 const READY_APPROXIMATE: u8 = 4;
+/// Refused by the observed placement: `REFUSED` plus the refusal's index
+/// ([`super::observed::Refusal::index`]: the reason, with the capacity sub-code).
+pub(crate) const REFUSED: u8 = 8;
+/// A start that could not be placed, with no reason of its own (cancelled, torn down).
+const UNMAPPED: &str = "recording start could not be mapped by the input clock worker";
 /// How long a placement waits for an input clock map that is missing or cannot place the start
 /// before it falls back (#587), as the audio side waits a second for the output clock.
 pub(crate) const WAIT_NS: u64 = 1_000_000_000;
@@ -159,7 +164,24 @@ impl InputStart {
         match state {
             READY | READY_APPROXIMATE => Ok(Some(self.shared.frame.load(Ordering::Relaxed))),
             PENDING => Ok(None),
-            _ => Err("recording start could not be mapped by the input clock worker"),
+            code => Err(refusal_text(code).unwrap_or(UNMAPPED)),
         }
     }
+}
+
+/// The error text of a shared-state refusal code (`REFUSED` plus the refusal's index).
+pub(crate) fn refusal_text(code: u8) -> Option<&'static str> {
+    use super::{
+        INPUT_HISTORY_FULL, INPUT_NO_TIMING, INPUT_NOT_CAPTURING, INPUT_SILENT, INPUT_TIMING_CHANGED, INPUT_TIMING_UNAVAILABLE, INPUT_TIMING_UNSTABLE,
+    };
+    Some(match code.checked_sub(REFUSED)? {
+        0 => INPUT_TIMING_UNSTABLE,
+        1 => INPUT_TIMING_CHANGED,
+        2 => INPUT_NOT_CAPTURING,
+        3 => INPUT_SILENT,
+        4 => INPUT_NO_TIMING,
+        5 => INPUT_HISTORY_FULL,
+        6 | 7 => INPUT_TIMING_UNAVAILABLE,
+        _ => return None,
+    })
 }

@@ -19,6 +19,17 @@ pub(crate) mod observed;
 #[cfg(test)]
 mod stage_tests;
 
+// A refused start's error text, one per refusal reason (the placement design's section a line 13):
+// the cause, worded as the message that reports the refusal names it.
+pub(crate) const INPUT_TIMING_UNSTABLE: &str = "the audio input's timing was unstable at the start";
+pub(crate) const INPUT_TIMING_CHANGED: &str = "the input's timing had not settled before recording started";
+pub(crate) const INPUT_NOT_CAPTURING: &str = "the audio input was not capturing at the start";
+pub(crate) const INPUT_SILENT: &str = "the audio input delivered no audio";
+pub(crate) const INPUT_NO_TIMING: &str = "the audio device reported no usable timing at the start";
+pub(crate) const INPUT_HISTORY_FULL: &str = "the audio input's timing changed too often to follow";
+/// Evicted from the history or dropped from publication (the sub-code tells them apart).
+pub(crate) const INPUT_TIMING_UNAVAILABLE: &str = "the timing information needed to place the take was unavailable";
+
 const FLAGS: u64 = 7;
 const CANCELLED: u64 = 0;
 const PENDING: u64 = 1;
