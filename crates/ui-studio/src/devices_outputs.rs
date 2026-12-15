@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::mixer::{DeviceCard, MenuItem};
 use crate::theme::TOKENS;
 use crate::tokens::{self, chrome as c};
-use egui::{Align2, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
+use egui::{Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use transit_model::{OutputKey, SourceSlot, TrackId};
 
 /// The button's row on the 168 card: 8 in from either side, 46 down, 22 high.
@@ -29,6 +29,8 @@ const CHEVRON: f32 = 12.0;
 const CHEVRON_IN: f32 = 5.0;
 /// Between the text's room and the chevron.
 const TEXT_GAP: f32 = 6.0;
+/// Between a row's label and the name of the track that takes the output.
+const TAKER_GAP: f32 = 6.0;
 /// The list's note line: what a pick does.
 pub(crate) const NOTE: &str = "New track from output";
 
@@ -217,15 +219,23 @@ pub(crate) fn outputs_button(
                     menu.push(MenuItem::at(ui, row.label.clone(), format!("output:{}", row.number), b.rect));
                     if let Some(taker) = &row.taker {
                         // The taking track, readable on the disabled row: Sans 400 11 `text.faint`,
-                        // ending 12 inside the popup (8 inside the row).
-                        let end = pos2(b.rect.max.x - c::ROW_PADDING[1], b.rect.center().y);
-                        ui.painter().with_clip_rect(ui.clip_rect()).text(
-                            end,
-                            Align2::RIGHT_CENTER,
-                            taker,
-                            tokens::LABEL_CAPTION.font_id(ui.ctx()),
-                            TOKENS.text_faint,
-                        );
+                        // ending 12 inside the popup (8 inside the row). Its room is what the label
+                        // leaves, less 6; a name that does not fit ends in an ellipsis (Long names)
+                        // and the hover below gives it whole.
+                        let end = b.rect.max.x - c::ROW_PADDING[1];
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        let label_end = b.rect.min.x + c::ROW_PADDING[0] + ui.painter().layout_no_wrap(row.label.clone(), font, TOKENS.text).size().x;
+                        let room = end - TAKER_GAP - label_end;
+                        if room > 0.0 {
+                            let mut job = egui::text::LayoutJob::single_section(
+                                taker.clone(),
+                                egui::TextFormat::simple(tokens::LABEL_CAPTION.font_id(ui.ctx()), TOKENS.text_faint),
+                            );
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                            let galley = ui.painter().layout_job(job);
+                            let at = pos2(end - galley.size().x, b.rect.center().y - galley.size().y / 2.0);
+                            ui.painter().with_clip_rect(ui.clip_rect()).galley(at, galley, TOKENS.text_faint);
+                        }
                         b.on_disabled_hover_text(format!("{taker} takes this output"));
                     } else if b.clicked() {
                         from_mouse = Some(row.number);

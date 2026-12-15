@@ -536,3 +536,33 @@ fn the_marked_row_is_visible_when_it_is_set_and_when_it_moves() {
         }
     }
 }
+
+/// A long output label and a long taker name never overlap: the taker's name ends in an ellipsis in
+/// the room left after the label and a 6 point gap; the hover still gives the whole name.
+#[test]
+fn a_long_taker_name_is_elided_clear_of_the_label() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 3);
+        let outs: Vec<OutputDesc> =
+            (1..=3).map(|index| OutputDesc { index, id: Some(index + 1), name: format!("Overhead microphone pair {index}"), channels: 2 }).collect();
+        r.app.engine.set_plugin_outputs(r.t, PLUGIN, outs);
+        r.frames(3);
+        r.app.new_track_from_output(r.t, 2).unwrap();
+        let taker = r.app.engine.session().tracks.last().unwrap().id;
+        let long = "Overhead microphone pair left room ambience (close, compressed)";
+        r.app.run("track.rename", json!({"track": taker.0, "name": long})).unwrap();
+        r.frames(3);
+        r.open_list();
+        let list = rect(r.card().outputs_list);
+        // The list's own texts (the track's header also draws its name).
+        let in_list = |v: Vec<(Rect, bool)>| v.into_iter().filter(|(at, _)| list.contains(at.center())).collect::<Vec<_>>();
+        let label = in_list(r.texts("2 · Overhead microphone pair 1 (stereo)"));
+        let name = in_list(r.texts(long));
+        assert_eq!((label.len(), name.len()), (1, 1), "both texts drawn once at {ppp}: {label:?} {name:?}");
+        assert!(!label[0].1, "the output label is whole at {ppp}");
+        assert!(name[0].1, "the taker's name is elided at {ppp}");
+        assert!(!label[0].0.intersects(name[0].0), "the label {:?} and the name {:?} do not overlap at {ppp}", label[0].0, name[0].0);
+        assert!(name[0].0.min.x - label[0].0.max.x >= 5.5, "6 clear between them at {ppp}: {:?} {:?}", label[0].0, name[0].0);
+        assert!(name[0].0.max.x <= list.max.x - 12.0 + 0.5, "inside the list's right edge at {ppp}");
+    }
+}
