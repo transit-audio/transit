@@ -133,6 +133,17 @@ fn ids() -> (TrackId, TrackId) {
 /// Recover a session holding Keys (and Vox when `take` is given: the take file's bytes), the
 /// journal `journal` in the recording folder, and the plan `plan`.
 fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> Recovered {
+    recover_inner(tag, kind, journal, take, |_, _| {})
+}
+
+/// [`recover_with`], then `after` given the leftover and the journal's path before the folder goes.
+fn recover_inner(
+    tag: &str,
+    kind: Plan,
+    journal: &[u8],
+    take: Option<&[u8]>,
+    after: impl FnOnce(&transit_engine::autosave::Leftover, &Path),
+) -> Recovered {
     let dir = transit_test_support::TestDir::new(&format!("crash-enum-journal-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     let root = dir.join("Autosave");
@@ -170,8 +181,9 @@ fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> R
     drop(w);
     let mut left = leftovers(&root);
     assert_eq!(left.len(), 1, "{tag}: one leftover");
+    let left = left.remove(0);
     let mut r = Engine::default();
-    let result = recover(&mut r, &left.remove(0)).unwrap_or_else(|e| panic!("{tag}: recovery failed: {e}"));
+    let result = recover(&mut r, &left).unwrap_or_else(|e| panic!("{tag}: recovery failed: {e}"));
     let mut notes = Vec::new();
     let mut volumes = 0;
     let mut audio = Vec::new();
@@ -195,6 +207,7 @@ fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> R
         refused: result.refused.clone(),
         journal_after: std::fs::read(&jpath).ok().map(Bytes),
     };
+    after(&left, &jpath);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -327,4 +340,42 @@ fn a_named_journal_whose_header_names_another_pass_or_another_latch_is_placed_as
         assert_eq!(r.notes, expected_notes(4), "OPEN ({tag}): placed as this pass's: {r:?}");
         assert!(r.refused.is_none() && r.said.is_empty(), "OPEN ({tag}): nothing said: {r:?}");
     }
+}
+
+/// A valid, whole journal beside a plan that does not associate it (another pass's, expecting MIDI)
+/// or beside no plan at all, OPEN EVIDENCE (the row (ii) class: "nothing ends silently"): it is
+/// kept byte for byte and nothing of it is placed, as the record asks ("where membership or
+/// destination is uncertain, preserve and report"), but nothing names it: not a message, not the
+/// missing list, not an unplaced entry, not a refusal. Orphan discovery searches only WAV files
+/// (`orphan_takes::discover`), and the journal search by identity runs only for the plan's own pass
+/// (`autosave::expected_journal`). After cleanup (`autosave::discard`) it is still on disk and
+/// nothing leads to it. The no-plan row is a prepared plan that never landed (an autosaver that
+/// never lands, the judgment's group 7) beside the session's earlier autosave.
+#[test]
+fn a_valid_journal_beside_another_passs_plan_or_none_is_kept_and_never_named() {
+    let probe = transit_test_support::TestDir::new("crash-enum-journal-unnamed-probe");
+    std::fs::create_dir_all(&*probe).unwrap();
+    let (keys, _) = ids();
+    let (whole, _) = journal_bytes(&probe, keys, PASS, TRANSPORT);
+    for kind in [Plan::OtherPass, Plan::Missing] {
+        let tag = format!("unnamed-{kind:?}");
+        let (r, after_discard) = recover_and_discard(&tag, kind, &whole);
+        assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(whole.as_slice()), "{tag}: kept byte for byte: {r:?}");
+        assert!(r.notes.is_empty() && r.audio.is_empty() && r.refused.is_none(), "{tag}: nothing placed or refused: {r:?}");
+        assert!(r.unplaced.is_empty() && r.missing.is_empty(), "OPEN ({tag}): listed nowhere: {r:?}");
+        assert!(!named(&r, &format!("Untitled_1.{EXTENSION}")), "OPEN ({tag}): the journal is never named: {r:?}");
+        assert!(r.said.is_empty(), "OPEN ({tag}): nothing said at all: {r:?}");
+        assert_eq!(after_discard.as_deref(), Some(whole.as_slice()), "OPEN ({tag}): still on disk after cleanup, unnamed: {r:?}");
+    }
+}
+
+/// [`recover_with`] for a journal alone, then the leftover discarded as cleanup does: what recovery
+/// left and the journal's bytes after the cleanup.
+fn recover_and_discard(tag: &str, kind: Plan, journal: &[u8]) -> (Recovered, Option<Vec<u8>>) {
+    let mut after = None;
+    let r = recover_inner(tag, kind, journal, None, |left, jpath| {
+        transit_engine::autosave::discard(left);
+        after = std::fs::read(jpath).ok();
+    });
+    (r, after)
 }
