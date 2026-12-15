@@ -363,6 +363,8 @@ fn an_unconfirmed_omission_needs_a_counted_capacity_event() {
     let hull = Event { kind: Capacity::Hull, range: (2, 5) };
     assert_eq!(omitted(Vec::new(), Vec::new()), vec![Violation::HeardNotWritten(3)], "no event");
     assert_eq!(omitted(vec![hull], vec![(Capacity::Hull, 1)]), Vec::new(), "a counted event");
+    let evidence = Event { kind: Capacity::Evidence, range: (10, 12) };
+    assert_eq!(omitted(vec![evidence, hull], vec![(Capacity::Evidence, 1), (Capacity::Hull, 1)]), Vec::new(), "counted events of two kinds");
     assert_eq!(
         omitted(vec![hull], Vec::new()),
         vec![Violation::Uncounted { kind: Capacity::Hull, events: 1, counted: 0 }, Violation::HeardNotWritten(3)],
