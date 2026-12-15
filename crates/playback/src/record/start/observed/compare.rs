@@ -284,18 +284,21 @@ impl History {
             for (max, phase) in self.cmp.max_residual_ns.iter_mut().zip([Phase::Capture, Phase::Callback]) {
                 *max = max.max(residual(scale, &split.before, &split.after, phase).abs());
             }
-            if let Some(stretch) = self.cmp.stretch.take()
-                && stretch.dispatch
-            {
-                // The split after the candidate's last finalized clean: it clears when the host
-                // AND backend callback levels are both back within `L` between its flanks.
-                let recovered = !displaced(scale, &stretch.before, &stretch.after, Phase::Callback, L_NS)
-                    && !displaced(scale, &stretch.before, &stretch.after, Phase::Backend, L_NS);
-                if recovered {
-                    self.cmp.cleared = Some(Cleared { first: stretch.first, last: stretch.last, at: self.pushed, recovered: stretch.after });
-                } else {
-                    self.open_interval(stretch.first, stretch.last, Found::Dispatch);
+            match self.cmp.stretch.take() {
+                Some(stretch) if stretch.dispatch => {
+                    // The split after the candidate's last finalized clean: it clears when the
+                    // host AND backend callback levels are both back within `L` between its flanks.
+                    let recovered = !displaced(scale, &stretch.before, &stretch.after, Phase::Callback, L_NS)
+                        && !displaced(scale, &stretch.before, &stretch.after, Phase::Backend, L_NS);
+                    if recovered {
+                        self.cmp.cleared = Some(Cleared { first: stretch.first, last: stretch.last, at: self.pushed, recovered: stretch.after });
+                    } else {
+                        self.open_interval(stretch.first, stretch.last, Found::Dispatch, false);
+                    }
                 }
+                // The split after a four-point stretch finalized clean: its end is final.
+                Some(_) => self.store.close_open(),
+                None => {}
             }
             return;
         }
@@ -305,7 +308,7 @@ impl History {
                 let dispatch = split.capture_clean;
                 self.cmp.stretch = Some(Stretch { first: s, last: s, dispatch, before: split.before, after: split.after });
                 if !dispatch {
-                    self.open_interval(s, s, Found::FourPoint);
+                    self.open_interval(s, s, Found::FourPoint, true);
                 }
             }
             Some(mut stretch) => {
@@ -314,9 +317,9 @@ impl History {
                 if stretch.dispatch && !split.capture_clean {
                     // Loss of `φ` establishment while pending: an interval at once.
                     stretch.dispatch = false;
-                    self.open_interval(stretch.first, s, Found::Dispatch);
+                    self.open_interval(stretch.first, s, Found::Dispatch, true);
                 } else if !stretch.dispatch {
-                    self.extend_interval(s);
+                    self.extend_interval(stretch.first, s);
                 }
                 self.cmp.stretch = Some(stretch);
             }
@@ -326,29 +329,31 @@ impl History {
     /// An evidence or declared boundary ends the segment: an open stretch ends there (a pending
     /// dispatch candidate becomes an interval at once).
     fn evidence_boundary(&mut self) {
-        if let Some(stretch) = self.cmp.stretch.take()
-            && stretch.dispatch
-        {
-            self.open_interval(stretch.first, stretch.last, Found::Dispatch);
+        match self.cmp.stretch.take() {
+            Some(stretch) if stretch.dispatch => self.open_interval(stretch.first, stretch.last, Found::Dispatch, false),
+            // A four-point stretch ends at the boundary: its end is final.
+            Some(_) => self.store.close_open(),
+            None => {}
         }
     }
 
     /// The interval of splits `first|first+1` to `last|last+1`: `[end of first, first frame of
-    /// last+1)`.
-    fn open_interval(&mut self, first: u64, last: u64, found_by: Found) {
-        let (Some(a), Some(b)) = (self.entry(first).copied(), self.entry(last + 1).copied()) else {
-            return;
-        };
-        self.report(Interval { start_frame: a.end(), end_frame: b.first_frame, start_host: a.host_ns, end_host: b.host_ns, found_by });
+    /// last+1)`, a new detection (`open`: a stretch that may still extend).
+    fn open_interval(&mut self, first: u64, last: u64, found_by: Found, open: bool) {
+        if let Some(interval) = self.stretch_interval(first, last, found_by) {
+            self.report(interval, true, open);
+        }
     }
 
-    fn extend_interval(&mut self, last: u64) {
-        let Some(b) = self.entry(last + 1).copied() else {
-            return;
-        };
-        if let Some(interval) = self.last_found.as_mut() {
-            interval.end_frame = interval.end_frame.max(b.first_frame);
-            interval.end_host = interval.end_host.max(b.host_ns);
+    /// The open stretch now ends at `last|last+1`.
+    fn extend_interval(&mut self, first: u64, last: u64) {
+        if let Some(interval) = self.stretch_interval(first, last, Found::FourPoint) {
+            self.report(interval, false, true);
         }
+    }
+
+    fn stretch_interval(&self, first: u64, last: u64, found_by: Found) -> Option<Interval> {
+        let (a, b) = (self.entry(first)?, self.entry(last + 1)?);
+        Some(Interval { start_frame: a.end(), end_frame: b.first_frame, start_host: a.host_ns, end_host: b.host_ns, found_by })
     }
 }

@@ -348,6 +348,7 @@ mod displaced_sweep;
 mod observed_compare;
 mod observed_feed;
 mod observed_history;
+mod observed_intervals;
 mod observed_trace;
 mod output_unchanged;
 mod placement_isolation;

@@ -11,7 +11,8 @@
 //! (the dormant tap, then the switch of authority). Until then it is exercised by tests only.
 //!
 //! Split by concern: [`history`] (storage, admission, search keys), [`phase`] (exact phase
-//! arithmetic), [`compare`] (four-point comparisons and dispatch candidates).
+//! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`store`] (the
+//! transition store: unioned intervals, pins, pruning).
 
 mod compare;
 #[cfg(test)]
@@ -20,10 +21,14 @@ mod history;
 #[cfg(test)]
 mod history_tests;
 mod phase;
+mod store;
+#[cfg(test)]
+mod store_tests;
 
 pub(crate) use compare::{Cleared, Comparisons, Group, Outcome, Split, Stretch};
 pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
 pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};
+pub(crate) use store::{RECORDS, Record, Store};
 
 /// Entries kept per input generation (one boxed slice, allocated in [`History::new`]): 2.73 s at
 /// 16 frames and 192 kHz. A start whose evidence has been evicted is refused (`Capacity`).

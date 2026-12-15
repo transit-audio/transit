@@ -1,5 +1,6 @@
 //! An input generation's observation history: the fixed-capacity ring, admission, the
 //! non-evidence classes and the search keys (design section a line 2, section f).
+use super::store::Store;
 use super::{CAPACITY, MAX_ESTIMATE_BACKSTEP_NS, RATES};
 use crate::device_clock::{ClockKey, Observation, Quality};
 
@@ -126,15 +127,22 @@ pub(crate) struct History {
     pub(super) first_capture_ns: Option<i128>,
     pub(super) seen_frames: bool,
     pub(super) ignored: u64,
-    /// Intervals found so far and the newest one (the store that keeps them comes with the
-    /// comparisons; admission reports its coalesced failures here).
+    /// Detections so far and the newest interval (a diagnostic: the store keeps the intervals).
     pub(super) found: u64,
     pub(super) last_found: Option<Interval>,
     /// The coalesced admission-failure intervals so far and the newest (the admission stage alone).
     pub(super) admission_found: (u64, Option<Interval>),
     /// The four-point comparisons' state.
     pub(super) cmp: super::compare::Comparisons,
+    /// The transition store: every interval, unioned, until settled for every later start.
+    pub(super) store: Store,
+    /// The sequences of the newest declared breaks (a ring of [`BREAKS`]), for a start's scope.
+    pub(super) breaks: [u64; BREAKS],
+    pub(super) break_count: usize,
 }
+
+/// Declared breaks remembered per generation for [`History::scope_of`].
+pub(crate) const BREAKS: usize = 16;
 
 impl History {
     /// Allocates the ring once. A rate outside 8 kHz to 768 kHz admits nothing.
@@ -156,6 +164,41 @@ impl History {
             last_found: None,
             admission_found: (0, None),
             cmp: super::compare::Comparisons::default(),
+            store: Store::default(),
+            breaks: [0; BREAKS],
+            break_count: 0,
+        }
+    }
+
+    /// The transition store.
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+    /// Pin, before a step's drain, every record a pending start at host time `floor` onward can
+    /// reference (design section f: pins before pruning, including the first drain).
+    pub(crate) fn pin(&mut self, floor: u64) {
+        self.store.pin(floor);
+    }
+    pub(crate) fn unpin(&mut self) {
+        self.store.unpin();
+    }
+    /// The store was full with nothing prunable: every later decision is refused.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.store.overflowed
+    }
+    /// The exclusive end of the newest entry's frames.
+    pub(crate) fn next_frame(&self) -> Option<u64> {
+        self.next_frame
+    }
+    /// The history scope (its declared break's sequence) of entry `seq`; None when the break that
+    /// began it is older than the remembered ones.
+    pub(crate) fn scope_of(&self, seq: u64) -> Option<u64> {
+        let kept = self.break_count.min(BREAKS);
+        let newest = (0..kept).map(|i| self.breaks[(self.break_count - 1 - i) % BREAKS]).find(|&b| b <= seq);
+        match newest {
+            Some(b) => Some(b),
+            None if self.break_count <= BREAKS => Some(0),
+            None => None,
         }
     }
 
@@ -211,6 +254,7 @@ impl History {
         let admission = self.admit(o);
         if admission != Admission::Ignored {
             self.compare();
+            self.store.prune(self.next_frame.unwrap_or(0), self.rate);
         }
         admission
     }
@@ -226,7 +270,7 @@ impl History {
         if let Some(next) = self.next_frame.filter(|&next| sane && o.first_frame > next) {
             let frames = u32::try_from(o.first_frame - next).unwrap_or(u32::MAX);
             let host = self.host.unwrap_or(0);
-            self.store(Entry::marker(next, frames, host, Class::Hole));
+            self.keep(Entry::marker(next, frames, host, Class::Hole));
         }
         let first = if sane { o.first_frame } else { self.next_frame.unwrap_or(o.first_frame) };
         let carried = self.host.unwrap_or(0);
@@ -236,11 +280,13 @@ impl History {
                 // A declared reset ends any open failure run inside the scope it closes.
                 self.close_failures(first, carried);
                 self.scope_start = self.pushed;
+                self.breaks[self.break_count % BREAKS] = self.pushed;
+                self.break_count += 1;
                 self.backend = None;
-                self.store(Entry::marker(first, o.frames, carried, Class::Declared));
+                self.keep(Entry::marker(first, o.frames, carried, Class::Declared));
                 return Admission::Declared;
             }
-            self.store(Entry::marker(first, o.frames, carried, Class::Unusable));
+            self.keep(Entry::marker(first, o.frames, carried, Class::Unusable));
             return Admission::Unusable;
         }
         match self.chronology(&o, sane) {
@@ -253,7 +299,7 @@ impl History {
                 self.host = Some(stamp.host_callback_ns);
                 self.backend = Some(Backend { callback_ns: stamp.backend_callback_ns, frame_ns: stamp.backend_frame_ns, quality: stamp.quality });
                 let uncertainty_us = stamp.offset_uncertainty_ns.map_or(u32::MAX, |ns| u32::try_from(ns / 1_000).unwrap_or(u32::MAX));
-                self.store(Entry {
+                self.keep(Entry {
                     first_frame: o.first_frame,
                     host_ns: stamp.host_callback_ns,
                     backend_callback_ns: stamp.backend_callback_ns,
@@ -272,7 +318,7 @@ impl History {
                 if recovered {
                     self.backend = None;
                 }
-                self.store(Entry { quality: stamp.quality, ..Entry::marker(first, o.frames, carried, Class::Failed) });
+                self.keep(Entry { quality: stamp.quality, ..Entry::marker(first, o.frames, carried, Class::Failed) });
                 if recovered { Admission::Recovered } else { Admission::Failed }
             }
         }
@@ -310,16 +356,25 @@ impl History {
         if let Some((start_frame, start_host)) = self.failures.take() {
             let interval = Interval { start_frame, end_frame: frame, start_host, end_host: host, found_by: Found::Admission };
             self.admission_found = (self.admission_found.0 + 1, Some(interval));
-            self.report(interval);
+            self.report(interval, true, false);
         }
     }
 
-    pub(super) fn report(&mut self, interval: Interval) {
-        self.found = self.found.saturating_add(1);
-        self.last_found = Some(interval);
+    /// Record `interval` in the store (unioned) and in the diagnostic. A `detection` is a new
+    /// comparison's finding; otherwise it extends the open stretch. `open`: its end is not final.
+    pub(super) fn report(&mut self, interval: Interval, detection: bool, open: bool) {
+        if detection {
+            self.found = self.found.saturating_add(1);
+            self.last_found = Some(interval);
+        } else if let Some(last) = self.last_found.as_mut() {
+            last.end_frame = last.end_frame.max(interval.end_frame);
+            last.end_host = last.end_host.max(interval.end_host);
+        }
+        let (scope, newest, rate) = (self.scope_start, self.next_frame.unwrap_or(0), self.rate);
+        self.store.union(interval, scope, detection, open, newest, rate);
     }
 
-    fn store(&mut self, entry: Entry) {
+    fn keep(&mut self, entry: Entry) {
         let slot = (self.pushed % CAPACITY as u64) as usize;
         if let Some(place) = self.entries.get_mut(slot) {
             *place = entry;
