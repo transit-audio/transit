@@ -450,6 +450,33 @@ fn d4_a_start_whose_evidence_is_gone_is_counted_and_breaks_the_run() {
     assert_ne!(after[0].run, end.run, "the next report begins a fresh run: {:?} after {end:?}", after[0]);
 }
 
+/// D4 on an unproven stretch, at the writer: the stretch's Start, held at source ordinal 120 and
+/// bound to its block (step 5, run 7), loses that block to 2,048 newer blocks of another track
+/// before its output is presented. One counted omission, no Start, and the track's next report
+/// (run 7 as the writer made it) arrives in a fresh run.
+/// Defect at bba8fa86: the missing Start returns silently: nothing counted, run 7 goes on.
+#[test]
+fn d4_a_stretchs_start_whose_evidence_is_gone_is_counted_and_breaks_the_run() {
+    let (mut w, mut rx) = StampWriter::new();
+    w.confirm.on = true;
+    w.confirm.note(evidence(100, 1_000, 5, 7));
+    assert!(w.confirm.hold_cut(TrackId(1), 120, 120, true));
+    for j in 0..EVIDENCE {
+        let k = 164 + 64 * i64::try_from(j).unwrap();
+        w.confirm.note(confirm::Evidence { track: TrackId(2), ..evidence(k, 0, 6, 8) });
+    }
+    let x = WriteStamp { run: 7, ..WriteStamp::new(StampKind::Applied, 5, TrackId(1), StampLane::Volume, 1_050, SourceOrd::new(150)) };
+    assert!(w.confirm.hold(x.reaching(0)));
+    w.confirm.rendered_to(1_000);
+    w.confirm.presented_to(1_000);
+    w.release();
+    let mut got = Vec::new();
+    rx.drain(&mut got);
+    assert_eq!(got.iter().map(|x| (x.kind, x.ordinal.get())).collect::<Vec<_>>(), vec![(StampKind::Applied, 150)]);
+    assert_eq!(rx.omitted(), 1, "the missing Start is one counted omission");
+    assert_ne!(got[0].run, 7, "the next report begins a fresh run");
+}
+
 /// D4's exclusion (holds at bba8fa86): a Locate's Start that no block ever renders, because the
 /// track stops writing at the Locate (a genuinely unnamed boundary, not lost evidence), is no
 /// omission: nothing is counted.
