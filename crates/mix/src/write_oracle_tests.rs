@@ -202,6 +202,8 @@ fn the_point_goes_at_the_source_ordinal() {
 fn the_check_names_each_violation() {
     let mut s = Scenario::new(paths(&[0]), 20, 20);
     s.discards = vec![(5, 8)];
+    // The pressure variant: the capacity cases below report events.
+    s.shrunk = true;
     let truth = run(&s);
     let right = |s: &Scenario| {
         let mut o = Outcome::default();
@@ -298,6 +300,42 @@ fn a_point_or_decision_outside_the_applications_is_a_violation() {
     assert_eq!(check(&s, &truth, &o), vec![Violation::NoSuchApplication(20)], "a decision one past the last application");
 }
 
+/// Capacity is not self-certified (review of #614 paths, step 4.0, hole 2): at the default
+/// capacities no capacity event is permitted, so one counted event over the whole range no longer
+/// excuses every heard application as `unconfirmed`. Only the capacity-pressure variant (tables
+/// shrunk) accepts events, one per counter increment: a counter that rose by three (a failed fill
+/// counts the ENTRIES it dropped) with one event reported is miscounted.
+/// Red before the check named them: the default-size outcome passed with no violation.
+#[test]
+fn one_counted_event_over_the_whole_range_excuses_nothing_at_default_sizes() {
+    let mut s = Scenario::new(paths(&[0]), 20, 20);
+    let truth = run(&s);
+    let mut o = Outcome {
+        decided: (0..s.len).map(|r| (r, Some(Omit::Unconfirmed))).collect(),
+        capacity: vec![Event { kind: Capacity::Hull, range: (0, 20) }],
+        counted: vec![(Capacity::Hull, 1)],
+        ..Outcome::default()
+    };
+    let found = check(&s, &truth, &o);
+    assert_eq!(found.first(), Some(&Violation::CapacityAtDefault { events: 1, counted: 1 }), "{found:?}");
+    assert!(found.contains(&Violation::HeardNotWritten(0)) && found.contains(&Violation::HeardNotWritten(19)), "{found:?}");
+    let c = Outcome {
+        decided: (0..s.len).map(|r| (r, None)).collect(),
+        points: truth.iter().map(|a| (a.r, a.k)).collect(),
+        counted: vec![(Capacity::Store, 2)],
+        ..Outcome::default()
+    };
+    assert_eq!(
+        check(&s, &truth, &c),
+        vec![Violation::Uncounted { kind: Capacity::Store, events: 0, counted: 2 }, Violation::CapacityAtDefault { events: 0, counted: 2 }],
+        "a loss counted at default sizes"
+    );
+    s.shrunk = true;
+    assert_eq!(check(&s, &truth, &o), Vec::new(), "the pressure variant: the oracle cannot know whether the table filled");
+    o.counted = vec![(Capacity::Hull, 3)];
+    assert_eq!(check(&s, &truth, &o)[0], Violation::Uncounted { kind: Capacity::Hull, events: 1, counted: 3 }, "one event per counter increment");
+}
+
 /// The oracle's history wait (F05, as `EdgeTap::step` executes it): an edge at 100 asked for 1,000
 /// at 300, on a line live since 0. It keeps reading at 100 until the line holds 1,000 samples of
 /// history (render ordinal 1,000), then crossfades: every Main sample from 100 on carries an
@@ -372,7 +410,8 @@ fn uncertainty_is_scoped_to_the_nodes_an_application_passed_through() {
 /// Negative control: events accepted whatever the counters say (the old rule).
 #[test]
 fn an_unconfirmed_omission_needs_a_counted_capacity_event() {
-    let s = Scenario::new(paths(&[0]), 20, 20);
+    // The pressure variant: at the default capacities no event is accepted at all.
+    let s = Scenario { shrunk: true, ..Scenario::new(paths(&[0]), 20, 20) };
     let truth = run(&s);
     let omitted = |capacity: Vec<Event>, counted: Vec<(Capacity, u64)>| {
         let mut o = Outcome::default();

@@ -138,6 +138,11 @@ pub(crate) struct Scenario {
     /// The render's block, in samples: a tap starts a crossfade only at a block's start, as the
     /// render steps it once per block (1: at any sample).
     pub(crate) block: i64,
+    /// The capacity-pressure variant (design j.2): the implementation runs with its tables shrunk,
+    /// so capacity events may happen. At the default capacities none is permitted (review of #614
+    /// paths, step 4.0: the oracle cannot know whether a table really filled, so a capacity event
+    /// at default sizes is a violation of its own and excuses nothing).
+    pub(crate) shrunk: bool,
 }
 
 impl Scenario {
@@ -155,6 +160,7 @@ impl Scenario {
             discards: Vec::new(),
             stop: false,
             block: 1,
+            shrunk: false,
         }
     }
 
@@ -503,6 +509,8 @@ pub(crate) enum Violation {
     CapacityRange(i64, i64),
     /// A point or a decision for an application outside the scenario's `0..len`.
     NoSuchApplication(i64),
+    /// Capacity events or loss counts in a scenario run at the default capacities.
+    CapacityAtDefault { events: u64, counted: u64 },
     /// (6) an announced omission with neither a change in the passage window nor a capacity event.
     Unjustified(i64, Omit),
 }
@@ -524,6 +532,9 @@ impl std::fmt::Display for Violation {
                 write!(f, "{events} capacity events of kind {kind:?} were reported, the implementation counted {counted}")
             }
             Violation::CapacityRange(a, b) => write!(f, "a capacity event's range [{a}, {b}) is not inside the applications"),
+            Violation::CapacityAtDefault { events, counted } => {
+                write!(f, "{events} capacity events and {counted} counted losses at the default capacities, where none is permitted")
+            }
             Violation::NoSuchApplication(r) => write!(f, "a point or a decision names {r}, which is not an application of the scenario"),
             Violation::Unjustified(r, o) => {
                 write!(f, "application {r} was omitted ({o:?}) with no change in its passage window and no capacity event")
@@ -612,6 +623,13 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
             v.push(Violation::CapacityRange(e.range.0, e.range.1));
         }
     }
+    // At the default capacities nothing may be lost (the oracle cannot know whether a table really
+    // filled, so only the pressure variant, with its tables shrunk, accepts an event).
+    let (events, counted) = (out.capacity.len() as u64, out.counted.iter().map(|c| c.1).sum::<u64>());
+    if !s.shrunk && events + counted > 0 {
+        v.push(Violation::CapacityAtDefault { events, counted });
+        held.clear();
+    }
     let lost = |r: i64| out.capacity.iter().any(|e| held.contains(&e.kind) && e.range.0 <= r && r < e.range.1 && e.range.1 <= s.len);
     // The one decision of each application (`None` until decided; `Some(None)` is "write").
     let mut decision: Vec<Option<Option<Omit>>> = vec![None; s.len as usize];
@@ -668,7 +686,8 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         | Violation::Unpaired { .. }
         | Violation::Uncounted { .. }
         | Violation::CapacityRange(..)
-        | Violation::NoSuchApplication(_) => 4,
+        | Violation::NoSuchApplication(_)
+        | Violation::CapacityAtDefault { .. } => 4,
         Violation::HeardNotWritten(_) => 5,
         Violation::Unjustified(..) => 6,
     });
