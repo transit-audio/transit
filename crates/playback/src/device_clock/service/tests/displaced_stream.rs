@@ -130,6 +130,13 @@ pub(super) struct Stream {
     listed: usize,
     last_due: u64,
     pub shadow: Shadow,
+    /// Whether the pump pinned its history at every step since the latch (the shadow pins until its
+    /// decision commits; the pump, until the map's placement does).
+    pinned_alike: bool,
+    /// Steps at which the pump's history decided as the shadow's.
+    pub cross_checked: u64,
+    /// Whether the step that committed the shadow's decision was among them.
+    pub commit_checked: bool,
 }
 
 impl Stream {
@@ -161,6 +168,9 @@ impl Stream {
             listed: 0,
             last_due: 0,
             shadow: Shadow::new(History::new(key, case.rate as u32)),
+            pinned_alike: true,
+            cross_checked: 0,
+            commit_checked: false,
         }
     }
     pub(super) fn arm(&mut self) -> Take {
@@ -214,8 +224,36 @@ impl Stream {
     pub(super) fn step(&mut self, now: u64) {
         self.now = self.now.max(now);
         self.steps += 1;
+        // The pump pins its history while its placement is pending (the map's, until the switch).
+        let pinned = self.pump.placement.as_ref().and_then(mapping::Mapping::pin_floor).is_some();
         assert!(self.pump.step(|| Some(now)));
+        let undecided = self.shadow.latched.is_some_and(|t| t != 0) && self.shadow.decided.is_none();
         self.shadow.step(now);
+        self.cross_check(now, pinned, undecided);
+    }
+    /// THE SHADOW CROSS-CHECK: the pump's own history (made in `prepare`, fed by `poll_each`) holds
+    /// what the module's shadow holds after every step, and, at every step since the latch at which
+    /// both were pinned alike, decides as the shadow did (pending, or the decision it committed).
+    fn cross_check(&mut self, now: u64, pinned: bool, undecided: bool) {
+        let history = self.pump.history.as_deref().expect("an input pump keeps its history");
+        assert_eq!(history.pushed(), self.shadow.history.pushed(), "the pump's history and the shadow's are fed alike");
+        if !undecided {
+            return;
+        }
+        self.pinned_alike &= pinned;
+        let (Some(t), Some(deadline)) = (self.shadow.latched, self.shadow.deadline) else { return };
+        if !self.pinned_alike {
+            return;
+        }
+        let pump = history.decide(t, Some(now), deadline);
+        match self.shadow.decided {
+            Some((decision, at)) if at == now => {
+                assert_eq!(pump, decision, "the pump's history decides as the shadow at {now}");
+                self.commit_checked = true;
+            }
+            _ => assert!(matches!(pump, Decision::Pending(_)), "the pump's history decided {pump:?} at {now}, the shadow is pending"),
+        }
+        self.cross_checked += 1;
     }
     /// The next time the worker services on its own schedule (not after a delivery).
     fn next_timed_step(&self, stream_ended: bool) -> Option<u64> {

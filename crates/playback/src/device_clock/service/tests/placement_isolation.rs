@@ -123,13 +123,15 @@ fn a_recording_placement_queued_on_an_output_pump_never_changes_its_publications
     assert_eq!(steps, 600, "every 5 ms step over 3 s compared equal");
 }
 
-/// The dormant tap (build plan commit 11): an input pump keeps no observation history, and a step
-/// that drains a full 128-observation lane through `poll_each` allocates nothing.
+/// The placement history: `prepare` makes one for an input lane and none for an output lane, and a
+/// step that drains a full 128-observation lane through `poll_each` into it allocates nothing.
 #[test]
-fn the_dormant_placement_tap_keeps_no_history_and_allocates_nothing() {
+fn an_input_pump_keeps_its_observation_history_without_allocating_in_a_step() {
     let case = Case::new(256, 48_000, 0, &[]);
+    let output = twin(ClockKey { generation: 812, domain: 12, direction: Direction::Output }, case.rate);
+    assert!(output.pump.history.is_none(), "an output lane keeps no placement history");
     let mut twin = twin(ClockKey { generation: 811, domain: 11, direction: Direction::Input }, case.rate);
-    assert!(twin.pump.history.is_none(), "prepare creates no history");
+    assert_eq!(twin.pump.history.as_ref().map(|h| h.pushed()), Some(0), "prepare makes the input's history");
     for k in 0..128 {
         let (_, stamp) = case.stamp(k);
         twin.observer.record(case.frames(k) as usize, stamp);
@@ -138,5 +140,6 @@ fn the_dormant_placement_tap_keeps_no_history_and_allocates_nothing() {
     let (stepped, stats) = transit_rt::testing::measure(|| twin.pump.step(|| Some(now)));
     assert!(stepped);
     assert!(stats.is_zero(), "the step allocated: {stats:?}");
-    assert!(twin.pump.history.is_none(), "the step creates no history");
+    let history = twin.pump.history.as_ref().expect("the history stays");
+    assert_eq!((history.pushed(), history.rate()), (128, 48_000), "every drained observation fed, the lane's rate adopted");
 }

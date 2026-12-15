@@ -139,6 +139,8 @@ pub(crate) struct History {
     /// The sequences of the newest declared breaks (a ring of [`BREAKS`]), for a start's scope.
     pub(super) breaks: [u64; BREAKS],
     pub(super) break_count: usize,
+    /// The rate is the generation's first observation's (a history made before the lane runs).
+    adopt_rate: bool,
 }
 
 /// Declared breaks remembered per generation for [`History::scope_of`].
@@ -167,7 +169,14 @@ impl History {
             store: Store::default(),
             breaks: [0; BREAKS],
             break_count: 0,
+            adopt_rate: false,
         }
+    }
+
+    /// A history for an input lane, allocated before its device starts: the generation's nominal
+    /// rate is taken from its first observation (every observation of a lane carries the lane's).
+    pub(crate) fn for_lane(key: ClockKey) -> Self {
+        Self { adopt_rate: true, ..Self::new(key, 0) }
     }
 
     /// The transition store.
@@ -267,6 +276,9 @@ impl History {
             return Admission::Ignored;
         }
         self.seen_frames = true;
+        if std::mem::take(&mut self.adopt_rate) {
+            self.rate = o.nominal_rate;
+        }
         let end = o.first_frame.checked_add(u64::from(o.frames));
         let sane = end.is_some() && self.next_frame.is_none_or(|next| o.first_frame >= next);
         if let Some(next) = self.next_frame.filter(|&next| sane && o.first_frame > next) {

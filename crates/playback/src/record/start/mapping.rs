@@ -119,6 +119,18 @@ impl Mapping {
         true
     }
 
+    /// The history floor a pending start pins before each drain (the design's pin from `T` alone:
+    /// a second and two windows back), while its placement is pending; none for a zero `T`.
+    pub(crate) fn pin_floor(&self) -> Option<u64> {
+        if self.shared.state.load(Ordering::Acquire) != PENDING {
+            return None;
+        }
+        match self.start.status() {
+            Status::Started(point) if point.host_ns != 0 => Some(point.host_ns.saturating_sub(WAIT_NS + 2 * super::observed::W_NS)),
+            _ => None,
+        }
+    }
+
     fn place_approximately(&self, frame: u64) {
         self.start.mark_approximate();
         self.shared.frame.store(frame, Ordering::Relaxed);

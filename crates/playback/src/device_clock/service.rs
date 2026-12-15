@@ -1,6 +1,6 @@
 //! Native clock fitting independent of UI/editor/factory progress. Only Copy
 //! snapshots cross to audio; a stalled reader cannot stall fitting or its peer.
-use super::{ClockReader, ClockReport, HostOrigin};
+use super::{ClockReader, ClockReport, Direction, HostOrigin};
 use crate::record::start::{self, mapping, observed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -56,9 +56,9 @@ struct Pump {
     state: Arc<State>,
     placements: rtrb::Consumer<mapping::Mapping>,
     placement: Option<mapping::Mapping>,
-    /// The input generation's observation history for recording placement. DORMANT: always
-    /// `None` until recording placement takes its authority from observed timing; `step` feeds it
-    /// every drained observation when present and nothing reads it yet.
+    /// The input generation's observation history for recording placement: made in `prepare` for
+    /// an input lane (the control thread, before the device starts: its ring is the only
+    /// allocation), fed every drained observation, a pending start pinned before each drain.
     history: Option<Box<observed::History>>,
 }
 
@@ -68,6 +68,18 @@ impl Pump {
             return false;
         }
         let now = now();
+        // Main can replace a cancelled take; this fixed queue bounds all work. Taken before the
+        // drain so a start already Started is pinned before the first drain that serves it.
+        for _ in 0..8 {
+            let Ok(placement) = self.placements.pop() else { break };
+            self.placement = Some(placement);
+        }
+        if let Some(history) = self.history.as_deref_mut() {
+            match self.placement.as_ref().and_then(mapping::Mapping::pin_floor) {
+                Some(floor) => history.pin(floor),
+                None => history.unpin(),
+            }
+        }
         let history = &mut self.history;
         let report = self.reader.poll_each(
             || now,
@@ -77,11 +89,6 @@ impl Pump {
                 }
             },
         );
-        // Main can replace a cancelled take; this fixed queue bounds all work.
-        for _ in 0..8 {
-            let Ok(placement) = self.placements.pop() else { break };
-            self.placement = Some(placement);
-        }
         if self.placement.as_mut().is_some_and(|placement| placement.service_counted(report.map, now, Some(report.fitting.invalidations()))) {
             self.placement = None;
         }
@@ -106,13 +113,15 @@ impl Drop for Pump {
 
 fn prepare(reader: ClockReader) -> (Pump, SnapshotReader, SnapshotReader, rtrb::Producer<mapping::Mapping>) {
     let origin = reader.inner.origin;
+    let key = reader.key();
+    let history = (key.direction == Direction::Input).then(|| Box::new(observed::History::for_lane(key)));
     let empty = ClockReport { map: None, publication: Default::default(), fitting: Default::default() };
     let state = Arc::new(State { stop: AtomicBool::new(false), finished: Arc::new(AtomicBool::new(false)) });
     let (ui_send, ui_receive) = triple_buffer::triple_buffer(&empty);
     let (audio_send, audio_receive) = triple_buffer::triple_buffer(&empty);
     let (placements, receive_placements) = rtrb::RingBuffer::new(8);
     (
-        Pump { reader, ui: ui_send, audio: audio_send, state: Arc::clone(&state), placements: receive_placements, placement: None, history: None },
+        Pump { reader, ui: ui_send, audio: audio_send, state: Arc::clone(&state), placements: receive_placements, placement: None, history },
         SnapshotReader { receive: ui_receive, state: Arc::clone(&state), origin },
         SnapshotReader { receive: audio_receive, state, origin },
         placements,

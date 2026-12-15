@@ -247,8 +247,8 @@ pub(super) fn row(name: &'static str, run: &Run, truth: Option<u64>, required: R
 /// As [`row`], with the host time at which the row says the decision commits.
 pub(super) fn row_at(name: &'static str, run: &Run, truth: Option<u64>, required: Required, at: Option<u64>) {
     eprintln!(
-        "contract row \"{name}\": outcome {:?}, required {required:?}, truth {:?}, resolved at {:?}, ordinal {:?}, lost {:?}",
-        run.outcome, run.truth, run.resolved_at, run.ordinal, run.stream.lost
+        "contract row \"{name}\": outcome {:?}, required {required:?}, truth {:?}, resolved at {:?}, ordinal {:?}, lost {:?}, pump history cross-checked at {} steps (commit step {})",
+        run.outcome, run.truth, run.resolved_at, run.ordinal, run.stream.lost, run.stream.cross_checked, run.stream.commit_checked
     );
     assert_eq!(run.truth, truth, "{name}: the rig's true line disagrees with the row's truth");
     let verdict = meets(required, run.outcome).and_then(|()| pending_timing_tightening(at, run.resolved_at));
