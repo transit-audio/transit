@@ -478,6 +478,10 @@ impl Recorder {
         system_audio: bool,
     ) -> Result<Recorder, ab::OpenError> {
         let format = request.format;
+        // The duplex input ordinal is eligible only where the backend guarantees that each device
+        // cycle's capture precedes its render (ASIO, JACK): a paired input whose capture and render
+        // loops are separate (paired WASAPI) publishes no input position, so its starts carry none.
+        let progress = progress.filter(|_| backend.capture_precedes_render(endpoint));
         let device_channels = usize::from(format.channels).max(1);
         // System Audio rides on this input as two more channels (see `crate::system_audio`): the
         // pair is reserved now and filled once the loopback is attached.
