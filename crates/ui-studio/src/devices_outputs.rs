@@ -152,6 +152,7 @@ pub(crate) fn outputs_button(
     c.outputs_hover = face.hover.clone();
     c.outputs_available = face.available;
     c.outputs_id = Some(id);
+    crate::help::hover(ui, &resp, crate::help::Id::DeviceChainOutputs);
     let resp = resp.on_hover_text(&face.hover);
     if !face.available {
         return;

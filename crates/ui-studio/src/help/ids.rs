@@ -133,6 +133,7 @@ ids! {
     DeviceChainMidiTranspose => "device_chain.midi_transpose",
     DeviceChainMidiVelocity => "device_chain.midi_velocity",
     DeviceChainSidechain => "device_chain.sidechain",
+    DeviceChainOutputs => "device_chain.outputs",
     // help\clip-editor.toml
     ClipEditorHeader => "clip_editor.header",
     ClipEditorFormat => "clip_editor.format",
