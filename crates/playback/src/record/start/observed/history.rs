@@ -254,6 +254,8 @@ impl History {
         let admission = self.admit(o);
         if admission != Admission::Ignored {
             self.compare();
+            let reach = self.pushed.saturating_sub(2 * super::SIDE as u64);
+            self.store.dense_reach = if reach >= self.oldest() { self.entry(reach).map_or(0, |e| e.first_frame) } else { u64::MAX };
             self.store.prune(self.next_frame.unwrap_or(0), self.rate);
         }
         admission
@@ -380,6 +382,9 @@ impl History {
             *place = entry;
         }
         self.pushed = self.pushed.saturating_add(1);
+        if entry.class != Class::Evidence {
+            self.store.supported_from = self.store.supported_from.max(entry.end());
+        }
         self.next_frame = Some(self.next_frame.map_or(entry.end(), |next| next.max(entry.end())));
     }
 

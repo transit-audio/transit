@@ -54,11 +54,16 @@ pub(crate) struct Store {
     pub overflowed: bool,
     /// The pending start's pin: no record whose host extent ends after this is pruned.
     pin_floor: Option<u64>,
+    /// The end frame of the newest evidence boundary: the live supported span starts there.
+    pub supported_from: u64,
+    /// The first frame a future dense comparison can still reach (eighteen observations back): a
+    /// record ending there or later still suppresses it, so it is kept.
+    pub dense_reach: u64,
 }
 
 impl Default for Store {
     fn default() -> Self {
-        Self { records: [Record::EMPTY; RECORDS], len: 0, overflowed: false, pin_floor: None }
+        Self { records: [Record::EMPTY; RECORDS], len: 0, overflowed: false, pin_floor: None, supported_from: 0, dense_reach: u64::MAX }
     }
 }
 
@@ -134,14 +139,17 @@ impl Store {
         self.pin_floor = None;
     }
 
-    /// Remove every record SETTLED FOR EVERY LATER START (its end final and at least one nominal
-    /// second of frames, `rate`, before the newest admitted end) that no pending start pins.
+    /// Remove every record SETTLED FOR EVERY LATER START (its end final, and the live continuous
+    /// supported span after it, from the later of its end and the end of the newest evidence
+    /// boundary, at least one nominal second of frames) that no pending start pins.
     pub(crate) fn prune(&mut self, newest_end: u64, rate: u32) {
+        let supported_from = self.supported_from;
         let floor = self.pin_floor;
         let mut kept = 0;
         for i in 0..self.len {
             let record = self.records[i];
-            let settled = record.final_end() && record.end_frame.saturating_add(u64::from(rate)) <= newest_end;
+            let span_from = record.end_frame.max(supported_from);
+            let settled = record.final_end() && span_from.saturating_add(u64::from(rate)) <= newest_end && record.end_frame < self.dense_reach;
             let pinned = floor.is_some_and(|floor| record.end_host > floor);
             if !settled || pinned {
                 self.records[kept] = record;
