@@ -196,6 +196,9 @@ pub(crate) struct CallbackState {
     output_ready: AtomicBool,
     pending: AtomicU8,
     resync: AtomicBool,
+    /// A buffer switch was skipped (busy): the next one that runs declares a break of acquisition,
+    /// position or not (a capture block was never delivered).
+    skipped: AtomicBool,
     /// The session's rate, as `f64` bits, for `sampleRateDidChange`.
     rate_bits: AtomicU64,
     pub(crate) events: Arc<DriverEvents>,
@@ -246,6 +249,7 @@ impl CallbackState {
             output_ready: AtomicBool::new(false),
             pending: AtomicU8::new(0),
             resync: AtomicBool::new(false),
+            skipped: AtomicBool::new(false),
             rate_bits: AtomicU64::new(rate.to_bits()),
             events,
             latencies_dirty: AtomicBool::new(false),
@@ -395,6 +399,7 @@ impl CallbackState {
             // Another writer has this very half (a driver that asked twice for it, or the control
             // side's silence before a start): it is that writer's to fill.
             self.events.busy_skips.fetch_add(1, Ordering::Relaxed);
+            self.skipped.store(true, Ordering::Relaxed);
             return;
         }
         if !self.try_take() {
@@ -403,12 +408,16 @@ impl CallbackState {
             self.silence_half(half);
             self.claims.fetch_and(!claim, Ordering::SeqCst);
             self.events.busy_skips.fetch_add(1, Ordering::Relaxed);
+            self.skipped.store(true, Ordering::Relaxed);
             return;
         }
         // SAFETY: `busy` is held (taken above): the only access to the cells until `give_back`.
         let (engine, planes) = unsafe { (&mut *self.engine.get(), &*self.planes.get()) };
         if self.resync.swap(false, Ordering::Relaxed) {
             engine.resync();
+        }
+        if self.skipped.swap(false, Ordering::Relaxed) {
+            engine.declare_break_next();
         }
         let mut outputs = RawOutputs { table: &planes.outputs, half, bytes: planes.output_bytes };
         let inputs = RawInputs { table: &planes.inputs, half, bytes: planes.input_bytes };

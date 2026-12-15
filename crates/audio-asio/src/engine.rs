@@ -244,6 +244,11 @@ pub(crate) struct Side<C> {
     /// that went back or skipped), so the clock fit restarts there, as after a WASAPI
     /// discontinuity.
     invalidate: bool,
+    /// The next invalid stamp also DECLARES a break of acquisition (`Stamp::discontinuity`): a
+    /// skipped or repeated position, a counter that went back, or a buffer switch skipped while the
+    /// previous one still ran. A resync request, a calibration replacement or an unrepresentable
+    /// host time only invalidates.
+    declare: bool,
 }
 
 impl<C> Side<C> {
@@ -251,7 +256,7 @@ impl<C> Side<C> {
     pub(crate) fn new(shared: Arc<SideShared>, callback: C, format: Format, wire: Wire, calibration: Option<Calibration>, frames: usize) -> Self {
         let channels = usize::from(format.channels).max(1);
         let scratch = vec![0.0; frames.clamp(1, transit_audio_backend::SCRATCH_FRAMES) * channels];
-        Self { shared, callback, format, wire, calibration, scratch, held: Held::default(), faulted: false, invalidate: false }
+        Self { shared, callback, format, wire, calibration, scratch, held: Held::default(), faulted: false, invalidate: false, declare: false }
     }
 
     pub(crate) fn channels(&self) -> usize {
@@ -295,11 +300,13 @@ impl<C> Side<C> {
         Some(calibration)
     }
 
-    /// Marks `stamp` invalid when a discontinuity asked for it (once).
+    /// Marks `stamp` invalid when a discontinuity asked for it (once), declaring the break when
+    /// one was observed.
     fn invalidated(&mut self, stamp: &mut Stamp) {
         if std::mem::take(&mut self.invalidate) {
             stamp.quality = Quality::Invalid;
             stamp.offset_uncertainty_ns = None;
+            stamp.discontinuity = std::mem::take(&mut self.declare);
         }
     }
 
@@ -428,12 +435,22 @@ impl Engine {
     /// Marks the next stamp of each started direction invalid (one not started yet begins a fit
     /// of its own anyway).
     fn invalidate_next(&mut self) {
-        for side in [self.render.as_mut().map(|s| (&s.shared, &mut s.invalidate)), self.capture.as_mut().map(|s| (&s.shared, &mut s.invalidate))]
-            .into_iter()
-            .flatten()
-        {
-            if side.0.state() == STARTED {
-                *side.1 = true;
+        self.mark_next(false);
+    }
+
+    /// As [`Engine::invalidate_next`], and the stamp declares a confirmed break of acquisition: a
+    /// block was skipped or repeated, so frame ordinals before and after it do not correspond.
+    pub(crate) fn declare_break_next(&mut self) {
+        self.mark_next(true);
+    }
+
+    fn mark_next(&mut self, declare: bool) {
+        let render = self.render.as_mut().map(|s| (&s.shared, &mut s.invalidate, &mut s.declare));
+        let capture = self.capture.as_mut().map(|s| (&s.shared, &mut s.invalidate, &mut s.declare));
+        for (shared, invalidate, declared) in [render, capture].into_iter().flatten() {
+            if shared.state() == STARTED {
+                *invalidate = true;
+                *declared |= declare;
             }
         }
     }
@@ -488,8 +505,9 @@ impl Engine {
         if let (Some(now), Some(before)) = (time.position, self.last_position) {
             if now != before.saturating_add(self.frames as u64) {
                 self.events.position_jumps.fetch_add(1, Ordering::Relaxed);
-                // A skipped or repeated block: the stamps around it do not continue each other.
-                self.invalidate_next();
+                // A skipped or repeated block (or a counter that went back): the stamps around it do
+                // not continue each other, and acquisition did not continue either: declared.
+                self.declare_break_next();
             }
             if now < before {
                 // The counter went back: the old anchor no longer maps it.
