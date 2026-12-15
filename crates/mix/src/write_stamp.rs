@@ -1009,3 +1009,7 @@ mod write_after_tests;
 #[cfg(test)]
 #[path = "write_settle_tests.rs"]
 mod write_settle_tests;
+
+#[cfg(test)]
+#[path = "write_confirm_tests.rs"]
+mod write_confirm_tests;

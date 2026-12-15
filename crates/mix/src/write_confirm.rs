@@ -37,7 +37,10 @@
 //! A fill that fails publishes none of the held reports: they are omitted and counted
 //! ([`MixEngine::write_fill_failed`]). A store that is full takes nothing more: the report is counted
 //! as dropped and breaks its run, as a full ring does. Evidence a cut needs that is no longer kept
-//! breaks every run instead (counted as omitted). No allocation, lock or wait: every store is made
+//! breaks every run instead (counted as omitted). A discarded interval the table cannot hold is
+//! never taken as presented: it widens the play's poisoned hull, which release consults as it does
+//! the discards (reports in it arrive unheard, cuts in it are not made), and a reset freezes the
+//! ending play's hull onto its held entries before the next play begins. No allocation, lock or wait: every store is made
 //! with the writer on the control thread; the work is bounded by the stores' capacities.
 
 use super::*;
@@ -163,6 +166,8 @@ struct Held {
     /// entries go out in the order of their source ordinals.
     order: i64,
     mark: Mark,
+    /// Frozen at its play's end: the play's poisoned hull covered it (never presented).
+    void: bool,
 }
 
 /// Why a writing track's stretch is unproven.
@@ -207,6 +212,9 @@ pub(crate) struct Confirm {
     rendered: i64,
     discards: [Discard; DISCARDS],
     nd: usize,
+    /// The hull `[from, to)` of the current play's discarded intervals the table could not hold:
+    /// every output ordinal in it is taken as never presented. Widening never fails.
+    poison: Option<(i64, i64)>,
     /// Evidence by block, a ring across the writing tracks of the current play.
     evidence: Vec<Evidence>,
     next_ev: usize,
@@ -237,6 +245,7 @@ impl Confirm {
             rendered: 0,
             discards: [Discard::default(); DISCARDS],
             nd: 0,
+            poison: None,
             evidence: Vec::with_capacity(EVIDENCE),
             next_ev: 0,
             floor_run: 0,
@@ -261,7 +270,7 @@ impl Confirm {
             let q = x.output.get();
             (q, q.max(self.last_order(play, x.track)))
         };
-        self.insert(Held { x, play, q, order, mark: Mark::Report })
+        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false })
     }
 
     /// The release place of the last held report of `track` in `play` (`i64::MIN`: none).
@@ -322,7 +331,7 @@ impl Confirm {
     pub(super) fn hold_cut(&mut self, track: TrackId, k: i64, q: i64, start: bool) -> bool {
         let x = WriteStamp::new(if start { StampKind::Start } else { StampKind::End }, 0, track, StampLane::Volume, 0, SourceOrd::new(k));
         let mark = if start { Mark::UnsureStart } else { Mark::UnsureEnd };
-        self.insert_at_source(Held { x, play: self.play, q, order: q, mark })
+        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false })
     }
 
     /// Counts one omission for `reason`.
@@ -375,6 +384,8 @@ impl Confirm {
             return true;
         }
         if self.nd >= DISCARDS {
+            // Not recorded, so never taken as presented: the play's poisoned hull covers it.
+            self.poison = Some(self.poison.map_or((from, to), |(f, t)| (f.min(from), t.max(to))));
             return false;
         }
         self.discards[self.nd] = Discard { play: self.play, from, to };
@@ -394,10 +405,10 @@ impl Confirm {
             }
             let lane = ev.lanes[0].unwrap_or(StampLane::Volume);
             let x = WriteStamp { output: OutputOrd::new(from - 1), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
-            ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd });
+            ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false });
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..x };
-                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart });
+                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false });
             }
         }
         ok
@@ -406,6 +417,23 @@ impl Confirm {
     /// Whether `q` of `play` lies in a discarded interval.
     fn discarded(&self, play: u64, q: i64) -> bool {
         self.discards[..self.nd].iter().any(|d| d.play == play && q >= d.from && q < d.to)
+    }
+
+    /// Whether `q` of `play` lies in the current play's poisoned hull.
+    fn poisoned(&self, play: u64, q: i64) -> bool {
+        play == self.play && self.poison.is_some_and(|(f, t)| q >= f && q < t)
+    }
+
+    /// At the play's end, before its storage serves the next play: the poisoned hull's decision is
+    /// fixed on the held entries it covers, and the next play begins with none (bounded by the
+    /// held store's capacity).
+    fn freeze_poison(&mut self) {
+        let play = self.play;
+        if let Some((f, t)) = self.poison.take() {
+            for h in self.held.iter_mut().filter(|h| h.play == play && h.q >= f && h.q < t) {
+                h.void = true;
+            }
+        }
     }
 
     /// The kept evidence of `track` in `play` covering output ordinal `q`.
@@ -439,6 +467,7 @@ impl StampWriter {
         if !self.confirm.discard(self.confirm.presented, i64::MAX) {
             self.lost();
         }
+        self.confirm.freeze_poison();
         self.confirm.play += 1;
         self.confirm.presented = 0;
         self.confirm.rendered = 0;
@@ -458,7 +487,9 @@ impl StampWriter {
         let mut n = 0;
         while n < self.confirm.held.len() {
             let h = self.confirm.held[n];
-            let gone = self.confirm.discarded(h.play, h.q);
+            // Poisoned (a discard the table could not hold): never presented, as a discard.
+            let poisoned = h.void || self.confirm.poisoned(h.play, h.q);
+            let gone = poisoned || self.confirm.discarded(h.play, h.q);
             let unsure = h.mark == Mark::Report && h.x.kind != StampKind::Stopped && self.confirm.unproven(h.play, h.x.track, h.x.ordinal.get(), h.q);
             if !(gone || unsure || h.play < self.confirm.play || h.q < self.confirm.presented) {
                 break;
@@ -469,7 +500,8 @@ impl StampWriter {
                     let unheard = (gone || unsure) && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
                     self.publish(WriteStamp { unheard, ..h.x });
                 }
-                Mark::CutEnd | Mark::CutStart => self.cut(h, n),
+                Mark::CutEnd | Mark::CutStart if !poisoned => self.cut(h, n),
+                Mark::CutEnd | Mark::CutStart => {}
                 // A cut whose own read was discarded is never heard: the stretch's reports stay
                 // unheard and the run is already broken.
                 Mark::UnsureEnd | Mark::UnsureStart if !gone => self.cut_at_source(h),
