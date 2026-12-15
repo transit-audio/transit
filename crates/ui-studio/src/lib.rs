@@ -853,6 +853,8 @@ mod crash_enum_journal_tests;
 #[cfg(test)]
 mod crash_enum_laps_tests;
 #[cfg(test)]
+mod crash_enum_passes_tests;
+#[cfg(test)]
 mod crash_enum_rates_tests;
 #[cfg(test)]
 mod dialog_chrome_tests;
