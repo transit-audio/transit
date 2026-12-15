@@ -506,6 +506,27 @@ fn a_tag_dropped_by_a_skipped_reader_is_an_uncertain_occurrence() {
     assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[100, 200])), vec![Violation::HeardNotWritten(200)]);
 }
 
+/// A skip is movement for as long as it lasts (design h.1: a skipped strip makes every path
+/// through it unsteady for each skipped sub-block; h.2: the resident uncertainty range keeps
+/// widening until the term is steady again), not only at its first and last sample. The writer
+/// feeds A (a 50-sample insert), which feeds X, skipped from 100 to the end of the play; a Stop at
+/// 300 with the frontier at 250. Application 280 sits in A's insert when the Stop clears it,
+/// resident while X is still skipped: an `unsettled` omission of it is accepted, as the design
+/// decides UNPROVEN (step 5 before step 7).
+/// Red while a skip counted only at its two edges: `Unjustified(280, Unsettled)`.
+#[test]
+fn a_skip_is_movement_for_as_long_as_it_lasts() {
+    let a = Node::new(Some(0), 50, vec![Edge::out(To::Bus(1), 0)]);
+    let mut x = Node::new(Some(1), 0, vec![Edge::out(To::Main, 0)]);
+    x.frozen = vec![(100, 1_000)];
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), a, x], 300, 250);
+    s.stop = true;
+    s.end = 300;
+    let apps = run(&s);
+    assert!(!apps[280].heard && apps[280].stored && apps[280].resident >= 300, "stored upstream of the skipped reader at the Stop");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[280])), Vec::new(), "Unsettled(280) accepted");
+}
+
 /// `unconfirmed` is accepted only for a capacity event the implementation counted (review of #614
 /// paths: "accept Unconfirmed only for capacity events the adapter observes"): application 3 of a
 /// plain path, heard, omitted `unconfirmed`. With no event, or an event whose kind the

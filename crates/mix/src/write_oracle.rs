@@ -216,16 +216,16 @@ impl Scenario {
 
     /// Every scheduled change: the node whose storage or reads it changes, the edge when it is one
     /// edge's (`None`: the node's, every route through it), and the `[from, to)` render ordinals in
-    /// which a read changes (a crossfade spans its samples; a latency change, a freeze's start and
-    /// end and an adoption adding or removing an edge are one sample).
+    /// which a read changes (a crossfade spans its samples, a freeze its skipped samples and the
+    /// one it resumes at; a latency change and an adoption adding or removing an edge are one
+    /// sample).
     fn changes(&self) -> Vec<(usize, Option<usize>, i64, i64)> {
         let mut v = Vec::new();
         for (j, n) in self.nodes.iter().enumerate() {
             v.extend(n.latency.iter().skip(1).map(|x| (j, None, x.0, x.0 + 1)));
-            for &(a, b) in &n.frozen {
-                v.push((j, None, a, a.saturating_add(1)));
-                v.push((j, None, b, b.saturating_add(1)));
-            }
+            // A skipped node is unsteady for every sample it is skipped, and at the sample it
+            // resumes (design h.1).
+            v.extend(n.frozen.iter().map(|&(a, b)| (j, None, a, b.saturating_add(1))));
             for (ei, e) in n.edges.iter().enumerate() {
                 v.extend(e.delay.iter().skip(1).map(|x| (j, Some(ei), x.0, x.0 + XFADE)));
                 for &(a, b) in &e.exists {
