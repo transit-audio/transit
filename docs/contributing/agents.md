@@ -110,36 +110,14 @@ and fix the control. Why: a test that passes with the fix removed guards nothing
 Run the command CI runs, with the same flags and scope, not a narrower local form:
 `cargo clippy --locked --workspace --all-targets -- -D warnings`, not a per-crate `-p <crate>` lint.
 Why: a per-crate lint passed locally and failed on all three CI platforms. The commands are in
-[CONTRIBUTING.md](../../CONTRIBUTING.md).
+[CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands).
 
-"Green" means two things. The local gate, as in [CONTRIBUTING.md](../../CONTRIBUTING.md):
+## Gates
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings   # lib targets only (#215)
-cargo test --locked --workspace --no-fail-fast
-cargo test -p transit-rt --release
-cargo xtask layers
-cargo xtask assets
-cargo xtask timing
-cargo xtask file-size
-cargo xtask temp-dirs
-cargo xtask help
-cargo xtask indexes --validate
-cargo xtask indexes --check
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core
-cargo check --locked --target thumbv7em-none-eabihf -p transit-math
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-parametric-eq
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-resample
-```
-
-(plus `cargo xtask rt-targets` when `crates/rt` or `crates/mix` changed), run on Windows and on
-Linux before a landing pushes, and then `.github/workflows/ci.yml` on GitHub, which spreads these
-checks over Windows, Linux and macOS jobs ([the job lists](evidence/hardware-and-ci.md#ci)). The Linux job
-needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and runs the plug-in
-editor window tests under Xvfb (`xvfb-run`). Release chains run the workspace test with `TRANSIT_FULL_ORACLE=1`, the full oracle nulls; CI runs the strided subset ([gates](evidence/gates.md)).
+"Green" means two things. The local gate: the commands in the
+[gate commands in CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands) (the only place they are listed), run on
+Windows and on Linux before a landing pushes. And then `.github/workflows/ci.yml` on GitHub, which spreads
+these checks over Windows, Linux and macOS jobs ([the job lists](evidence/hardware-and-ci.md#ci)).
 Area gates are in [`evidence/gates.md`](evidence/gates.md).
 
 ## A worked example
