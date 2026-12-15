@@ -140,6 +140,9 @@ pub(super) fn measure(
     bytes = add(bytes, super::gain_index::bytes(s)?)?;
     // Each track's resolved fader lanes, and the shared header the active plan holds them in (G1).
     bytes = add(bytes, super::gain_index::track_bytes(s)?)?;
+    // The write path table (#614 design d.1) at most, computed without allocating.
+    bytes =
+        add(bytes, crate::write_paths::bytes(s).ok_or(CompileError::ResourceLimit { what: "prepared_bytes", need: usize::MAX, limit: usize::MAX })?)?;
     over("cells", cells, usize::from(u16::MAX))?;
     over("prepared_bytes", bytes, l.prepared_bytes)
 }

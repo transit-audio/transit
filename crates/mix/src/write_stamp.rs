@@ -351,7 +351,15 @@ pub const TRACK_BREAKS: usize = 64;
 /// of the masters after it, a VCA's through its least delayed member (rewritten every block). Last,
 /// every track's path state ([`settle`]), by its index in the session.
 #[derive(Default)]
-pub(crate) struct BusRuns(Box<[(TrackId, StripRun)]>, Box<[i64]>, Box<[settle::Path]>);
+pub(crate) struct BusRuns(
+    Box<[(TrackId, StripRun)]>,
+    Box<[i64]>,
+    Box<[settle::Path]>,
+    /// The plan's write path table (#614 design d.1); its first reader is the pivot (design k,
+    /// commit 4), so nothing reads it yet.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Box<crate::write_paths::WritePaths>,
+);
 
 impl BusRuns {
     /// Control thread (allocates): one entry per Master and VCA track of `s`, in order.
@@ -360,7 +368,13 @@ impl BusRuns {
             s.tracks.iter().filter(|t| matches!(t.kind, TrackKind::Master | TrackKind::Vca)).map(|t| (t.id, StripRun::default())).collect();
         let after = vec![0; runs.len()].into_boxed_slice();
         let paths = s.tracks.iter().map(|t| settle::Path::of(t.id)).collect();
-        BusRuns(runs, after, paths)
+        BusRuns(runs, after, paths, Box::default())
+    }
+
+    /// Control thread: with the plan's write path table.
+    pub(crate) fn with_paths(mut self, table: crate::write_paths::WritePaths) -> BusRuns {
+        self.3 = Box::new(table);
+        self
     }
 
     /// Audio thread: the delay after the stage of `track` this block, from its current figure

@@ -208,6 +208,7 @@ mod touch;
 mod touch_tests;
 #[cfg(test)]
 mod write_oracle;
+mod write_paths;
 mod write_stamp;
 
 use automation::{apply_params, transport_at};
