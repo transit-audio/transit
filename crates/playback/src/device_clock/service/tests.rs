@@ -348,6 +348,7 @@ mod displaced_stream;
 mod displaced_sweep;
 mod observed_compare;
 mod observed_decide;
+mod observed_duty;
 mod observed_feed;
 mod observed_history;
 mod observed_intervals;

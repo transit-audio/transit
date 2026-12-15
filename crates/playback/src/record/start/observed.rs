@@ -25,6 +25,8 @@ mod history;
 #[cfg(test)]
 mod history_tests;
 mod phase;
+#[cfg(test)]
+pub(crate) mod replay;
 mod settle;
 mod store;
 #[cfg(test)]
