@@ -23,7 +23,9 @@ fn reopened_generation() {
     let mut take = stream.arm();
     stream.run_until(case.at());
     take.latch(case.at(), None);
+    stream.shadow.latched = Some(case.at());
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
+    stream.settle_shadow(RESOLVE_NS);
     let run = Run { outcome, resolved_at, truth: case.truth(case.at()), ordinal: None, stream };
     row("Reopened generation", &run, Some(960), exact(960, 1));
 }

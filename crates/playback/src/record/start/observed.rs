@@ -14,11 +14,12 @@
 //! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`dense`] (the dense
 //! comparison of nine observations per side), [`veto`] (the comparison across missing evidence),
 //! [`store`] (the transition store: unioned intervals, pins, pruning), [`settle`] (the settling
-//! second).
+//! second), [`decide`] (the decision of a start's frame).
 
 mod compare;
 #[cfg(test)]
 mod compare_tests;
+mod decide;
 mod dense;
 mod history;
 #[cfg(test)]
@@ -31,6 +32,7 @@ mod store_tests;
 mod veto;
 
 pub(crate) use compare::{Cleared, Comparisons, Group, Outcome, Split, Stretch};
+pub(crate) use decide::{Approximation, Capacity, Cause, Decision, K, Refusal, W_NS, WAIT_NS, Wait, decide, frame_of};
 pub(crate) use dense::{DenseResult, DenseSide, SIDE, dense};
 pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
 pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};

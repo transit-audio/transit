@@ -247,6 +247,7 @@ pub(super) fn row_at(name: &'static str, run: &Run, truth: Option<u64>, required
     } else {
         assert!(verdict.is_err(), "{name} is listed EXPECTED_RED but meets its requirement on this tree ({:?}): take it off the list", run.outcome);
     }
+    super::contract_observed::check(name, run, required, at);
 }
 
 /// `n` milliseconds in ns.

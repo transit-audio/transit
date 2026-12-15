@@ -3,8 +3,9 @@
 //! wall clock.
 use super::displaced::{Cadence, Case};
 use super::*;
-use crate::device_clock::{ClockFitter, ClockKey, Direction, Observations, Observer, Reader, SharedCounts};
+use crate::device_clock::{ClockFitter, ClockKey, Direction, Observation, Observations, Observer, Reader, SharedCounts};
 use crate::record::start;
+use crate::record::start::observed::{Decision, History, W_NS, WAIT_NS};
 use std::sync::atomic::Ordering as AtomicOrdering;
 
 /// The worker's park period.
@@ -59,6 +60,41 @@ impl Take {
     }
 }
 
+/// The observed decision run at module level beside the pump: a history fed with exactly the
+/// observations the lane published, drained at the pump's own steps, the pending start pinned
+/// before each drain and decided after it (the order of the design's worker step).
+pub(super) struct Shadow {
+    pub history: History,
+    queue: Vec<Observation>,
+    /// The start's host time once latched.
+    pub latched: Option<u64>,
+    /// The deadline, set by the first step that sees the start.
+    pub deadline: Option<u64>,
+    /// The committed decision and the host time of the step that committed it.
+    pub decided: Option<(Decision, u64)>,
+}
+
+impl Shadow {
+    fn step(&mut self, now: u64) {
+        let pending = self.latched.filter(|_| self.decided.is_none());
+        if let Some(t) = pending {
+            // Pinned from T alone, before the drain: a second and two windows back.
+            self.history.pin(t.saturating_sub(WAIT_NS + 2 * W_NS));
+        }
+        for o in self.queue.drain(..) {
+            self.history.push(o);
+        }
+        if let Some(t) = pending {
+            let deadline = *self.deadline.get_or_insert(now + WAIT_NS);
+            let decision = self.history.decide(t, Some(now), deadline);
+            if !matches!(decision, Decision::Pending(_)) {
+                self.decided = Some((decision, now));
+                self.history.unpin();
+            }
+        }
+    }
+}
+
 pub(super) struct Stream {
     observer: Observer,
     pub pump: Pump,
@@ -76,6 +112,7 @@ pub(super) struct Stream {
     /// The next listed time of [`Cadence::Steps`].
     listed: usize,
     last_due: u64,
+    pub shadow: Shadow,
 }
 
 impl Stream {
@@ -106,6 +143,7 @@ impl Stream {
             next_tick: now + TICK,
             listed: 0,
             last_due: 0,
+            shadow: Shadow { history: History::new(key, case.rate as u32), queue: Vec::new(), latched: None, deadline: None, decided: None },
         }
     }
     pub(super) fn arm(&mut self) -> Take {
@@ -143,8 +181,14 @@ impl Stream {
             self.observer.next_frame += frames;
             self.observer.counts.dropped.fetch_add(1, AtomicOrdering::Relaxed);
             self.lost.push(callback);
-        } else if !self.observer.record(frames as usize, stamp) {
-            self.lost.push(callback);
+        } else {
+            let first_frame = self.observer.next_frame;
+            if self.observer.record(frames as usize, stamp) {
+                let o = Observation { key: self.key, first_frame, frames: frames as u32, nominal_rate: self.case.rate as u32, stamp };
+                self.shadow.queue.push(o);
+            } else {
+                self.lost.push(callback);
+            }
         }
         self.delivered += 1;
         self.now = self.now.max(due);
@@ -154,6 +198,7 @@ impl Stream {
         self.now = self.now.max(now);
         self.steps += 1;
         assert!(self.pump.step(|| Some(now)));
+        self.shadow.step(now);
     }
     /// The next time the worker services on its own schedule (not after a delivery).
     fn next_timed_step(&self, stream_ended: bool) -> Option<u64> {
@@ -214,6 +259,11 @@ impl Stream {
             }
         }
     }
+    /// Run on until the shadow decision commits, at most `limit` ns of host time.
+    pub(super) fn settle_shadow(&mut self, limit: u64) {
+        let end = self.now + limit;
+        while self.shadow.latched.is_some() && self.shadow.decided.is_none() && self.advance(end) {}
+    }
     pub(super) fn fitter(&self) -> &ClockFitter {
         &self.pump.reader.inner.fitter
     }
@@ -244,7 +294,9 @@ pub(super) fn record_latched(case: &Case, latch_at: u64, t: u64) -> Run {
     stream.run_until(latch_at);
     let ordinal = stream.ordinal();
     take.latch(t, ordinal);
+    stream.shadow.latched = Some(t);
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
+    stream.settle_shadow(RESOLVE_NS);
     Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }
 }
 
