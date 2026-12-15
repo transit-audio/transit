@@ -1011,6 +1011,29 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
 
 mod start_fallback;
 
+/// The duplex input ordinal is eligible only where each device cycle's capture precedes its render
+/// (ASIO, JACK): a paired input whose capture and render loops are separate (paired WASAPI) publishes
+/// no input position through the recorder, so its starts carry no ordinal; an eligible one does.
+#[test]
+fn only_an_input_whose_capture_precedes_its_render_publishes_its_position() {
+    let format = ab::Format::new(48_000, 1, ab::SampleFormat::F32);
+    for precedes in [false, true] {
+        let fake = ab::fake::FakeBackend::new(format).with_capture(1, precedes);
+        let endpoint = ab::Backend::endpoints(&fake, ab::Direction::Output).unwrap().remove(0);
+        assert_eq!(ab::Backend::capture_precedes_render(&fake, &endpoint), precedes);
+        let (mut control, publisher) = start::pair(transit_mix::EngineEpoch(8));
+        let _reader = control.prepare().unwrap();
+        let progress = control.input_progress();
+        let mut recorder =
+            Recorder::build_on(&fake, &endpoint, 48_000, ab::Period::Frames(64), ab::Mode::Shared, progress, None, None, false).unwrap();
+        recorder.start().unwrap();
+        let data = [0.0f32; 64];
+        assert!(fake.pump_capture(64, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 1 }));
+        assert_eq!(publisher.duplex_input_frame().is_some(), precedes, "capture precedes render: {precedes}");
+        recorder.finish();
+    }
+}
+
 /// ADR 0062 section 6: a Failed stage finishes the writer's start as Cancelled does, without
 /// waiting for an input mapping, and stops the capture; CountingIn and Waiting wait as Pending.
 #[test]
