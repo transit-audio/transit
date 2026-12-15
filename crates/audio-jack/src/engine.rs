@@ -408,13 +408,17 @@ pub(crate) struct EngineSide<C> {
     held: Held,
     /// The next stamp is [`Quality::Invalid`].
     invalidate: bool,
+    /// The next invalid stamp also DECLARES a break of acquisition (`Stamp::discontinuity`): the
+    /// device position jumped. An xrun without that evidence, a quantum change alone or an
+    /// unrepresentable host time only invalidates.
+    declare: bool,
 }
 
 impl<C> EngineSide<C> {
     /// A direction of `format` in `origin`, with its scratch allocated here (on the control side).
     pub(crate) fn new(callback: C, format: Format, origin: HostOrigin) -> Self {
         let channels = usize::from(format.channels).max(1);
-        Self { callback, format, origin, scratch: vec![0.0; SCRATCH_FRAMES * channels], held: Held::default(), invalidate: false }
+        Self { callback, format, origin, scratch: vec![0.0; SCRATCH_FRAMES * channels], held: Held::default(), invalidate: false, declare: false }
     }
 
     fn stamp(&mut self, cycle: &Cycle) -> Stamp {
@@ -433,14 +437,15 @@ impl<C> EngineSide<C> {
         };
         // Slice 2: the frame times are the callback time (port latencies are slice 3).
         let (callback, frame, host) = self.held.hold(callback, callback, host);
-        let quality = if std::mem::take(&mut self.invalidate) { Quality::Invalid } else { quality };
+        let invalid = std::mem::take(&mut self.invalidate);
+        let quality = if invalid { Quality::Invalid } else { quality };
         Stamp {
             host_callback_ns: host,
             backend_callback_ns: callback,
             backend_frame_ns: frame,
             quality,
             offset_uncertainty_ns: None,
-            discontinuity: false,
+            discontinuity: invalid && std::mem::take(&mut self.declare),
         }
     }
 }
@@ -550,13 +555,16 @@ impl Engine {
         }
     }
 
-    /// Marks the next stamp of each direction invalid.
-    fn invalidate_next(&mut self) {
+    /// Marks the next stamp of each direction invalid; `declare`: it also declares a break of
+    /// acquisition (frame ordinals before and after it do not correspond).
+    fn invalidate_next(&mut self, declare: bool) {
         if let Some(side) = self.render.as_mut() {
             side.invalidate = true;
+            side.declare |= declare;
         }
         if let Some(side) = self.capture.as_mut() {
             side.invalidate = true;
+            side.declare |= declare;
         }
     }
 
@@ -604,7 +612,8 @@ impl Engine {
         let xruns = shared.xruns();
         let resized = self.last_frames != 0 && cycle.frames != self.last_frames;
         if jumped || xruns != self.xruns_seen || resized {
-            self.invalidate_next();
+            // Only the position jump is evidence that acquisition skipped: declared.
+            self.invalidate_next(jumped);
         }
         self.xruns_seen = xruns;
         self.position = position.zip(cycle.clock.map(|c| c.current_frames));
