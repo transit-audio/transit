@@ -160,6 +160,30 @@ fn d1_a_latent_tail_at_a_stop_the_discard_table_cannot_hold_arrives_unheard() {
     assert_eq!(r.rx.omitted() - omitted, 1, "the overflow is counted once");
 }
 
+/// D1, cut publication: the 32nd Locate is recorded and holds its Start at the first output past
+/// it; before that output is presented a 33rd Locate (the table full) discards it too. The Start
+/// lies in what was never presented: it is not made, and the application there arrives unheard.
+/// Defect at bba8fa86: the 33rd interval is not recorded; the Start and the application are
+/// published heard.
+#[test]
+fn d1_a_cut_inside_a_discard_the_table_cannot_hold_is_not_made() {
+    let mut r = Rig::new(512, 0, |_, _| {});
+    r.block();
+    fill_discards(&mut r, DISCARDS - 1);
+    let p = r.k;
+    r.step();
+    r.render();
+    r.locate();
+    let r1 = r.k;
+    r.step();
+    r.render();
+    r.locate();
+    r.block();
+    let heard: Vec<WriteStamp> = r.of(r.a).into_iter().filter(|x| (p..r.k - 512).contains(&x.output.get()) && !x.unheard).collect();
+    assert!(heard.is_empty(), "never presented ({p} to {}), yet heard (the 32nd Locate's Start at {r1} among them?): {heard:?}", r.k - 512);
+    assert!(r.applied(r.a, r1).unheard);
+}
+
 /// D1's rig control (holds at bba8fa86): with room in the table (the interval is the 32nd), the same
 /// Locate and the same Stop deliver the application unheard and count nothing.
 #[test]
