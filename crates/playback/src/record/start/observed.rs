@@ -11,12 +11,14 @@
 //! (the dormant tap, then the switch of authority). Until then it is exercised by tests only.
 //!
 //! Split by concern: [`history`] (storage, admission, search keys), [`phase`] (exact phase
-//! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`store`] (the
+//! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`dense`] (the dense
+//! comparison of nine observations per side), [`store`] (the
 //! transition store: unioned intervals, pins, pruning).
 
 mod compare;
 #[cfg(test)]
 mod compare_tests;
+mod dense;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -26,6 +28,7 @@ mod store;
 mod store_tests;
 
 pub(crate) use compare::{Cleared, Comparisons, Group, Outcome, Split, Stretch};
+pub(crate) use dense::{DenseResult, DenseSide, SIDE, dense};
 pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
 pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};
 pub(crate) use store::{RECORDS, Record, Store};

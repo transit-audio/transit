@@ -71,3 +71,28 @@ fn the_residual_charges_the_slope_over_the_distance() {
     assert_eq!(residual_within(scale, delta2, Slope::ZERO, 96_000, 1, L_NS), Some(false));
     assert_eq!(residual_within(scale, i128::MAX, slope, 96_000, 1, L_NS), None, "overflow is never within");
 }
+
+/// Dense slope (design mutation list): a side whose first and last pair centers rise faster than
+/// 0.005 has an UNSUPPORTED slope, which charges zero drift (never the cap).
+#[test]
+fn a_dense_side_steeper_than_the_cap_charges_no_drift() {
+    use super::dense::{DenseSide, SIDE, dense};
+    let scale = Scale::new(RATE);
+    let frames: [i128; SIDE] = std::array::from_fn(|i| 256 * i as i128);
+    // Before: flat at 0. After: +2.5 ms level, rising 0.01 (twice the cap) across its nine.
+    let flat = [0i128; SIDE];
+    let steep: [i128; SIDE] = std::array::from_fn(|i| v(2.5) + scale.frames(256 * i as i128).unwrap() / 100);
+    let before = DenseSide::of(scale, &flat, &frames).unwrap();
+    let after_frames: [i128; SIDE] = std::array::from_fn(|i| 256 * (SIDE + i) as i128);
+    let after = DenseSide::of(scale, &steep, &after_frames).unwrap();
+    assert_eq!(after.slope, Slope::ZERO, "above 0.005: unsupported");
+    let result = dense(scale, &before, &after);
+    assert!(result.displaced, "nothing charged: the medians differ by more than L ({} ns)", result.residual_ns);
+    // A supported slope on both sides is charged over the distance.
+    let gentle: [i128; SIDE] = std::array::from_fn(|i| scale.frames(256 * i as i128).unwrap() / 1_000);
+    let gentle_after: [i128; SIDE] = std::array::from_fn(|i| scale.frames(256 * (SIDE + i) as i128).unwrap() / 1_000);
+    let (b, a) = (DenseSide::of(scale, &gentle, &frames).unwrap(), DenseSide::of(scale, &gentle_after, &after_frames).unwrap());
+    assert_ne!(b.slope, Slope::ZERO);
+    let charged = dense(scale, &b, &a);
+    assert!(!charged.displaced && charged.residual_ns.abs() < 1.0, "{}", charged.residual_ns);
+}

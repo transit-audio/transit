@@ -177,6 +177,13 @@ pub(crate) struct Comparisons {
     pub not_clean: u64,
     /// The largest `|residual|` of a clean split per phase (`φ`, `ψ`), in ns, for logs.
     pub max_residual_ns: [f64; 2],
+    /// The next split whose dense comparison is due.
+    pub dense_next: u64,
+    /// Dense comparisons evaluated and how many found a detection.
+    pub dense_evaluated: u64,
+    pub dense_found: u64,
+    /// The lowest and highest dense residual in either phase, in ns, for logs.
+    pub dense_range_ns: Option<(f64, f64)>,
 }
 
 impl History {
@@ -253,15 +260,16 @@ impl History {
         Outcome::Final(Split::of(scale, b, a))
     }
 
-    /// Finalize every split whose sides the newest entries complete, in order. Bounded: each entry
-    /// is passed once and each split finalized once; the unprocessed entries at a push are the at
-    /// most four whose splits wait for their after side plus the at most two the push stored.
+    /// Finalize every split whose sides the newest entries complete, in order, then run the dense
+    /// comparisons that became due. Bounded: each entry is passed once and each split finalized
+    /// once; the unprocessed entries at a push are the at most four whose splits wait for their
+    /// after side plus the at most two the push stored.
     pub(crate) fn compare(&mut self) {
         while self.cmp.next < self.pushed {
             let s = self.cmp.next.max(self.oldest());
             self.cmp.next = s;
             let Some(entry) = self.entry(s).copied() else {
-                return;
+                break;
             };
             if !entry.is_evidence() {
                 self.evidence_boundary();
@@ -269,12 +277,13 @@ impl History {
                 continue;
             }
             match self.split_after(s) {
-                Outcome::Pending => return,
+                Outcome::Pending => break,
                 Outcome::Unevaluated => {}
                 Outcome::Final(split) => self.finalized(s, split),
             }
             self.cmp.next = s + 1;
         }
+        self.dense_comparisons();
     }
 
     fn finalized(&mut self, s: u64, split: Split) {

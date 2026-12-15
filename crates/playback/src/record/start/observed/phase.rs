@@ -114,11 +114,25 @@ impl Slope {
 /// `dist_num / dist_den` frames, lies within `limit_ns` (`|Δ - s·d| <= limit`). None on overflow
 /// (the caller treats it as not within).
 pub(crate) fn residual_within(scale: Scale, delta2: i128, slope: Slope, dist_num: i128, dist_den: i128, limit_ns: i128) -> Option<bool> {
-    // s·d = num/den · dist_num·q / dist_den; doubled and over the common denominator den·dist_den.
+    residual_within_times(scale, 2, delta2, slope, dist_num, dist_den, limit_ns)
+}
+
+/// As [`residual_within`] for a level difference kept `times` times over (the dense comparison's
+/// medians of doubled pair centers are quadrupled).
+pub(crate) fn residual_within_times(
+    scale: Scale,
+    times: i128,
+    delta: i128,
+    slope: Slope,
+    dist_num: i128,
+    dist_den: i128,
+    limit_ns: i128,
+) -> Option<bool> {
+    // s·d = num/den · dist_num·q / dist_den; kept `times` over the common denominator den·dist_den.
     let den = slope.den.checked_mul(dist_den)?;
-    let drift2 = slope.num.checked_mul(dist_num)?.checked_mul(scale.q)?.checked_mul(2)?;
-    let lhs = delta2.checked_mul(den)?.checked_sub(drift2)?.checked_abs()?;
-    let rhs = scale.ns(limit_ns)?.checked_mul(2)?.checked_mul(den)?;
+    let drift = slope.num.checked_mul(dist_num)?.checked_mul(scale.q)?.checked_mul(times)?;
+    let lhs = delta.checked_mul(den)?.checked_sub(drift)?.checked_abs()?;
+    let rhs = scale.ns(limit_ns)?.checked_mul(times)?.checked_mul(den)?;
     Some(lhs <= rhs)
 }
 
