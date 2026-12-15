@@ -605,3 +605,25 @@ fn a_crossfade_starts_at_a_block_start_and_carries_both_taps() {
     let both = |q: i64| apps.iter().filter(|a| a.reached.contains(&(To::Main, q))).count();
     assert_eq!((both(2_208), both(2_209)), (1, 2), "the second crossfade starts at the block start 2,208");
 }
+
+/// An idle restart (review of #614 paths, before the pivot: "a line that goes idle is zeroed and
+/// its taps restart with no crossfade"): the writer's edge waits 960 and falls to 0 at 1,920 (its
+/// crossfade ends at 2,176, inside the block at 2,112).
+/// (a) Asked for 600 at 2,880, after whole blocks in which nothing asked the line for a delay: the
+/// render idled the line at the block start 2,208 and zeroes it when it is written again, so the
+/// edge restarts at 600 from silence with no crossfade: Main is silent from 2,880 to 3,479.
+/// (b) Asked for 600 at 2,208, the first block start after that crossfade ended: the line was
+/// written in the block before (at that block's start its tap still held 960), so it is live, not
+/// idle, at 2,208: the edge crossfades from 0 to 600 over the line's history, with no silence.
+/// The render decides a line's liveness at a block's start, not at the sample a crossfade ends.
+/// At every output ordinal the engine plays what the oracle carries there.
+#[test]
+fn an_idle_line_restarts_from_silence_and_a_line_live_at_the_block_start_crossfades() {
+    let (engine, s) = moving_fixture(&[(0, 960), (1_920, 0), (2_880, 600)], 40);
+    let [none, _, two] = compare_every(&engine, &s);
+    assert!(engine[2_880..3_480].iter().all(|&v| v == 0.0) && engine[3_480] != 0.0, "restarted from silence");
+    assert_eq!((none, two), (960 + 600, XFADE as usize - 1), "silent before the material arrives and while the restarted tap reads the zeroed line");
+    let (engine, s) = moving_fixture(&[(0, 960), (1_920, 0), (2_208, 600)], 40);
+    let [none, _, two] = compare_every(&engine, &s);
+    assert_eq!((none, two), (960, 2 * (XFADE as usize - 1)), "no silence: a crossfade from 0 to 600");
+}

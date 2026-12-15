@@ -277,14 +277,21 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             }
             post[j].push(out);
             pre[j].push(pre_tags);
-            // A line is written while an edge asks it for a delay or a tap still holds one; an idle
-            // line is zeroed before its next write, and its taps start at their delay from silence.
+            // A line is written while an edge asks it for a delay or a tap still holds one, decided
+            // at a block's start (the render decides it once per block, before its taps step: a
+            // crossfade that ends inside a block keeps its line live to the next block's start); an
+            // idle line is zeroed before its next write, and its taps start at their delay from
+            // silence.
             for line in [false, true] {
-                let want = node.edges.iter().enumerate().any(|(ei, e)| {
-                    e.pre == line
-                        && e.live(n)
-                        && (value(&e.delay, n) > 0 || taps[j][ei].is_some_and(|t| t.eff > 0 || (n - t.start < XFADE && t.from > 0)))
-                });
+                let want = if n % s.block == 0 {
+                    node.edges.iter().enumerate().any(|(ei, e)| {
+                        e.pre == line
+                            && e.live(n)
+                            && (value(&e.delay, n) > 0 || taps[j][ei].is_some_and(|t| t.eff > 0 || (n - t.start < XFADE && t.from > 0)))
+                    })
+                } else {
+                    live[j][usize::from(line)].is_some()
+                };
                 let at = &mut live[j][usize::from(line)];
                 match (want, *at) {
                     (true, None) => {
