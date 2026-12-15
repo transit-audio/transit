@@ -93,19 +93,13 @@ pub(super) const fn refused(reason: Reason) -> Required {
 /// result note's ledger): none once placement is observed.
 pub(super) const EXPECTED_RED: &[&str] = &[];
 
-/// Rows of the design's fixture table that this rig cannot express before the switch, with the
-/// commit that expresses them.
+/// Rows of the design's fixture table that this rig does not express yet, with what expresses them.
 pub(super) const NOT_YET_EXPRESSIBLE: &[(&str, &str)] = &[
     ("Trace-injected 20 ms", "commit 8: a Focusrite trace replay into the rig, with the all-512-point least-squares reference"),
     ("Trace-injected 2.1 ms", "commit 8: a Focusrite trace replay into the rig, with the all-512-point least-squares reference"),
     ("Trace dense-only detection", "commit 8: its positions come from the detection replay's logged list"),
     ("Trace union", "commit 8: its positions come from the detection replay's logged list"),
     ("Ambiguous-cause controls", "stack B: one per backend, through each backend's own stamp builder"),
-    ("Store overflow", "commit 8: 65 unsettled intervals forced into the store of a test build"),
-    ("F6e paired-WASAPI startup", "commit 12: the transport's bounded wait for the output clock (record.rs gives paired WASAPI no ordinal)"),
-    ("Multiple armed tracks", "commits 12 and 13: the recorder's per-input placement and its named refusals"),
-    ("Stop while pending", "commit 12: a placement decided during the writer's finalization"),
-    ("Teardown while pending", "commit 12: the recorder's cancellation path"),
     ("Concurrent MIDI", "commit 15: the mixed-pass report order"),
 ];
 
@@ -207,7 +201,7 @@ fn the_placement_switch_is_on_and_lists_no_expected_red_rows() {
     assert!(switch, "placement is observed");
     // The 93 design rows and the ordinal ruling's three controls main failed are green now.
     assert!(EXPECTED_RED.is_empty(), "no row is expected red");
-    assert_eq!(NOT_YET_EXPRESSIBLE.len(), 11, "rows owed to later commits");
+    assert_eq!(NOT_YET_EXPRESSIBLE.len(), 6, "rows owed to later commits (the five the switch made expressible are rows)");
     // Every reason has its own text (evicted and dropped share one, told apart by the sub-code),
     // none of them main's single refusal text.
     let reasons = [Unstable, Changed, NotCaptured, NoAudio, NoTiming, CapacityStore, CapacityEvicted, CapacityDropped];

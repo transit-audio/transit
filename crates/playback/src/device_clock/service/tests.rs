@@ -341,6 +341,7 @@ mod contract_displaced;
 mod contract_dropouts;
 mod contract_duplex;
 mod contract_observed;
+mod contract_pending;
 mod contract_pinning;
 mod contract_startup;
 mod displaced;
