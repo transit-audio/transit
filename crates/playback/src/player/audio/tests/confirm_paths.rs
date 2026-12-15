@@ -134,10 +134,15 @@ fn a_track_heard_only_through_a_post_fader_send_is_written() {
         m.sends = vec![send(bus)];
         t
     });
+    let written = v.iter().any(|x| !x.unheard && x.kind == StampKind::Applied);
+    // Red only for the design's reason (the output edge, the one path today, is unrouted):
+    // every omission is counted unrouted, nothing unsettled or unconfirmed. Any other cause fails
+    // this assertion, not the expected one.
     assert!(
-        v.iter().any(|x| !x.unheard && x.kind == StampKind::Applied),
-        "RED UNTIL design k commit 7 (sends): a ride heard through a post-fader send is written: {v:?}"
+        written || (omitted.unrouted > 0 && omitted.unsettled == 0 && omitted.unconfirmed == 0),
+        "red for another reason than the single unrouted path: {omitted:?} {v:?}"
     );
+    assert!(written, "RED UNTIL design k commit 7 (sends): a ride heard through a post-fader send is written: {v:?}");
     assert_eq!(omitted, transit_mix::WriteOmissions::default(), "nothing omitted");
 }
 
@@ -160,10 +165,15 @@ fn a_ride_heard_through_the_second_reader_of_a_bus_is_written() {
         s.track_mut(t).unwrap().mixer.output = Route::Bus(bus);
         t
     });
+    let written = v.iter().any(|x| !x.unheard && x.kind == StampKind::Applied);
+    // Red only for the design's reason (the bus's first reader, the one path today, has no output):
+    // every omission is counted unrouted, nothing unsettled or unconfirmed. Any other cause fails
+    // this assertion, not the expected one.
     assert!(
-        v.iter().any(|x| !x.unheard && x.kind == StampKind::Applied),
-        "RED UNTIL design k commit 6 (fan-out): a ride heard through a later reader of its bus is written: {v:?}"
+        written || (omitted.unrouted > 0 && omitted.unsettled == 0 && omitted.unconfirmed == 0),
+        "red for another reason than the single unrouted path: {omitted:?} {v:?}"
     );
+    assert!(written, "RED UNTIL design k commit 6 (fan-out): a ride heard through a later reader of its bus is written: {v:?}");
     assert_eq!(omitted, transit_mix::WriteOmissions::default(), "nothing omitted");
 }
 
