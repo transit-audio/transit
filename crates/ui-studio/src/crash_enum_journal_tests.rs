@@ -31,15 +31,15 @@ use transit_playback::record::press::PressDecision;
 
 const OTHER_PASS: u128 = crate::crash_enum_audio_tests::OTHER_PASS;
 /// 120 bpm at 48 kHz: a beat is 24,000 samples and 960 ticks.
-const SAMPLES_PER_TICK: i64 = 25;
+pub(crate) const SAMPLES_PER_TICK: i64 = 25;
 /// The journal's notes: (output frame, pitch, on).
 const NOTES: [(u64, u8, bool); 4] =
     [(OUTPUT_FRAME + 200, 60, true), (OUTPUT_FRAME + 700, 60, false), (OUTPUT_FRAME + 1_000, 64, true), (OUTPUT_FRAME + 1_500, 64, false)];
-const VOLUME: u8 = 100;
+pub(crate) const VOLUME: u8 = 100;
 
 /// The plans the disk can hold beside the journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plan {
+pub(crate) enum Plan {
     /// The plan names the journal (its header was published, then the plan naming it landed).
     Named,
     /// The plan expects MIDI and names no journal (the crash came before the plan naming it landed).
@@ -94,7 +94,7 @@ fn journal_bytes_with(dir: &Path, keys: TrackId, pass: Option<u128>, transport: 
 }
 
 /// Every cut of a journal whose lines end at `ends`: (bytes kept, whole lines, torn).
-fn cuts(ends: &[usize]) -> Vec<(usize, usize, bool)> {
+pub(crate) fn cuts(ends: &[usize]) -> Vec<(usize, usize, bool)> {
     let mut v = vec![(0, 0, true), (ends[0] / 2, 0, true), (ends[0] - 1, 0, true)];
     for (i, &end) in ends.iter().enumerate() {
         if i > 0 {
@@ -107,23 +107,27 @@ fn cuts(ends: &[usize]) -> Vec<(usize, usize, bool)> {
 
 /// What a recovery left.
 #[derive(Debug)]
-struct Recovered {
+pub(crate) struct Recovered {
     /// Every placed note: (position in samples, pitch, length in samples).
-    notes: Vec<(i64, u8, i64)>,
+    pub notes: Vec<(i64, u8, i64)>,
     /// The snapshot's volume value, each time a MIDI clip carries it.
-    volumes: usize,
-    audio: Vec<(i64, i64, i64)>,
-    said: Vec<String>,
-    missing: Vec<String>,
-    unplaced: Vec<String>,
-    refused: Option<String>,
-    journal_after: Option<Bytes>,
+    pub volumes: usize,
+    /// Where each of those volume values lies, in samples.
+    pub volume_at: Vec<i64>,
+    /// How many MIDI clips the recovery made.
+    pub midi_clips: usize,
+    pub audio: Vec<(i64, i64, i64)>,
+    pub said: Vec<String>,
+    pub missing: Vec<String>,
+    pub unplaced: Vec<String>,
+    pub refused: Option<String>,
+    pub journal_after: Option<Bytes>,
     /// The journal's path as recovery shows it (canonical, without a verbatim prefix).
     journal: String,
 }
 
 /// A file's bytes, shown by their length.
-struct Bytes(Vec<u8>);
+pub(crate) struct Bytes(pub Vec<u8>);
 
 impl std::fmt::Debug for Bytes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -133,7 +137,7 @@ impl std::fmt::Debug for Bytes {
 
 /// The ids of Keys and Vox in a fresh engine that makes them in that order, as [`recover_with`] does
 /// (the descriptor and the journal name their tracks).
-fn ids() -> (TrackId, TrackId) {
+pub(crate) fn ids() -> (TrackId, TrackId) {
     let mut e = Engine::default();
     let mut new = |v: serde_json::Value| TrackId(e.execute("track.new", &v).unwrap()["tracks"][0].as_u64().unwrap());
     let keys = new(json!({"name": "Keys", "kind": "midi"}));
@@ -142,7 +146,7 @@ fn ids() -> (TrackId, TrackId) {
 
 /// Recover a session holding Keys (and Vox when `take` is given: the take file's bytes), the
 /// journal `journal` in the recording folder, and the plan `plan`.
-fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> Recovered {
+pub(crate) fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> Recovered {
     recover_inner(tag, kind, journal, take, |_, _| {})
 }
 
@@ -196,12 +200,17 @@ fn recover_inner(
     let result = recover(&mut r, &left).unwrap_or_else(|e| panic!("{tag}: recovery failed: {e}"));
     let mut notes = Vec::new();
     let mut volumes = 0;
+    let mut volume_at = Vec::new();
+    let mut midi_clips = 0;
     let mut audio = Vec::new();
     for c in r.session().tracks.iter().flat_map(|t| t.clips().iter()) {
         match &c.content {
             ClipContent::Midi { sequence } => {
                 notes.extend(sequence.notes.iter().map(|n| (c.start + n.start * SAMPLES_PER_TICK, n.pitch, n.length * SAMPLES_PER_TICK)));
-                volumes += sequence.ctrls.iter().filter(|x| x.kind == transit_midi::CtrlKind::Cc(7) && x.value == i32::from(VOLUME)).count();
+                let volume = |x: &&transit_midi::CtrlEvent| x.kind == transit_midi::CtrlKind::Cc(7) && x.value == i32::from(VOLUME);
+                volumes += sequence.ctrls.iter().filter(volume).count();
+                volume_at.extend(sequence.ctrls.iter().filter(volume).map(|x| c.start + x.tick * SAMPLES_PER_TICK));
+                midi_clips += 1;
             }
             ClipContent::Audio { offset, .. } => audio.push((c.start, c.length, *offset)),
         }
@@ -210,6 +219,8 @@ fn recover_inner(
     let out = Recovered {
         notes,
         volumes,
+        volume_at,
+        midi_clips,
         audio,
         said: r.messages_since(0).to_vec(),
         missing: result.missing.clone(),
