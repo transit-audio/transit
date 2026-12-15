@@ -31,6 +31,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The one Rust toolchain every job here installs. A change to it is a deliberate change of its own
+  # (docs/contributing/evidence/hardware-and-ci.md).
+  RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
   build:
@@ -58,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
         shell: bash
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -340,7 +343,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
         shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
