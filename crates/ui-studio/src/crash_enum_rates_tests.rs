@@ -208,7 +208,14 @@ fn every_prefix_of_a_converted_rate_punch_take_recovers_from_its_converted_origi
                 pieces: vec![LeadPiece { at: latch - len, len }],
                 cycle: None,
             };
-            let steps = [Step::Publish, Step::Audio(lead), Step::Header, Step::Audio(600), Step::Header];
+            // One frame after the lead (independent read B1): the file ends at exactly L and at L + 1
+            // frames, the first post-latch file frame retained exactly once (part 2.7).
+            let steps = [Step::Publish, Step::Audio(lead), Step::Audio(1), Step::Header, Step::Audio(600), Step::Header];
+            let (_, vox) = new_session(session_rate);
+            let calls = writes(vox, &p, &steps);
+            let reached: Vec<u64> =
+                (0..=calls.len()).map(|k| state(&calls, &prefix(&calls, k, None))).filter(|s| s.0 == Desc::Final).map(|s| s.1).collect();
+            assert!(reached.contains(&lead) && reached.contains(&(lead + 1)), "{file_rate}-{lead}: F = L and F = L + 1 reached: {reached:?}");
             let expected = |_: Plan, frames: u64| {
                 // The converted length of what the file holds.
                 vec![(0, latch - len, q(frames, file_rate, session_rate))]

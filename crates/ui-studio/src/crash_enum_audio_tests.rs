@@ -294,21 +294,29 @@ fn check(tag: &str, kind: Plan, desc: Desc, frames: u64, lead: u64, lost: bool, 
     }
 }
 
-fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], plans: &[Plan]) -> usize {
+/// Every crash point of `steps` crossed with every plan of `plans` (each naming a lead of
+/// `plan_lead` frames), checked; returns the recoveries made and the complete frame counts the
+/// finalized descriptor's crash points reached, in order, each once.
+fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], plans: &[Plan], plan_lead: u64) -> (usize, Vec<u64>) {
     let mut n = 0;
+    let mut reached = Vec::new();
     let calls = writes(vox_id(), decision, steps);
     for (k, torn) in crash_points(&calls) {
         let file = prefix(&calls, k, torn);
         let (desc, frames) = state(&calls, &file);
+        if desc == Desc::Final && !reached.contains(&frames) {
+            reached.push(frames);
+        }
         for &kind in plans {
             let t = format!("{tag}-{k}-{}-{kind:?}", torn.unwrap_or(0));
             let bytes = (k > 0 || torn.is_some()).then_some(file.as_slice());
-            let r = recover_with(&t, bytes, |vox, path| plan(kind, Take::new(vox, path, CHANNELS), decision.lead_frames));
+            let r = recover_with(&t, bytes, |vox, path| plan(kind, Take::new(vox, path, CHANNELS), plan_lead));
             check(&t, kind, desc, frames, decision.lead_frames, decision.flags & flags::PRESS_LOST != 0, &r);
             n += 1;
         }
     }
-    n
+    reached.sort_unstable();
+    (n, reached)
 }
 
 /// A punch take written from its press (lead 1,000 frames, then 600 after the latch): every write
@@ -316,8 +324,51 @@ fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], plans: &[Plan]
 #[test]
 fn every_prefix_of_a_punch_take_written_from_its_press_recovers_by_its_verified_origin() {
     let decision = PressDecision { flags: flags::FINALIZED, lead_frames: LEAD, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
-    let n = enumerate("lead", &decision, &SCRIPT, &PLANS);
+    let (n, _) = enumerate("lead", &decision, &SCRIPT, &PLANS, LEAD);
     assert!(n > 100, "{n} crash points recovered");
+}
+
+/// The script that crosses the latch one frame at a time (independent read B1): whole writes end
+/// the file at exactly `LEAD - 1`, `LEAD` and `LEAD + 1` frames, the prefixes ADR 0073 part 2.7
+/// names ("`0 < F = L` gives the entire surviving lead. At `F = L + 1` the first post-latch file
+/// frame is retained exactly once").
+const BOUNDARY: [Step; 8] =
+    [Step::Publish, Step::Audio(744), Step::Audio(255), Step::Audio(1), Step::Audio(1), Step::Header, Step::Audio(599), Step::Header];
+
+/// Group 1 across the latch: every prefix of [`BOUNDARY`] against every plan, and at F = L - 1,
+/// L and L + 1 under every placeable plan: one clip at the press, its length F from file offset 0
+/// (file frame L, the first after the latch, inside it exactly once: neither dropped nor
+/// duplicated), the file decoding to exactly F frames, each the writer's, and the lead-only notice
+/// exactly when F <= L.
+#[test]
+fn every_prefix_crossing_the_latch_frame_by_frame_keeps_the_first_post_latch_frame_exactly_once() {
+    let decision = PressDecision { flags: flags::FINALIZED, lead_frames: LEAD, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let (n, reached) = enumerate("edge", &decision, &BOUNDARY, &PLANS, LEAD);
+    assert_eq!(reached, vec![0, 372, 744, 872, LEAD - 1, LEAD, LEAD + 1, 1_301, 1_600], "the complete frame counts the script reaches");
+    // Eleven writes (the creation header, the descriptor, five audio writes, two header rewrites
+    // of two writes each: the header up to the descriptor, then the 8-byte `data` chunk header):
+    // twelve whole prefixes and seven torn (an 8-byte write, one frame or the `data` chunk header,
+    // is not torn: it has no half plus four bytes).
+    let calls = writes(vox_id(), &decision, &BOUNDARY);
+    assert_eq!(crash_points(&calls).len(), 19, "the crash points of the script");
+    assert_eq!(n, 19 * PLANS.len(), "every crash point of the script against every plan");
+    for f in [LEAD - 1, LEAD, LEAD + 1] {
+        let k = (0..=calls.len()).find(|&k| state(&calls, &prefix(&calls, k, None)) == (Desc::Final, f)).expect("a whole write ends there");
+        let file = prefix(&calls, k, None);
+        for kind in [Plan::Decided, Plan::Prepared, Plan::WrongLength, Plan::StaleLatch, Plan::Dropped] {
+            let tag = format!("edge-{f}-{kind:?}");
+            let r = recover_with(&tag, Some(&file), |vox, path| plan(kind, Take::new(vox, path, CHANNELS), LEAD));
+            let len = i64::try_from(f).unwrap();
+            assert_eq!(r.clips, vec![(LATCH - i64::try_from(LEAD).unwrap(), len, 0)], "{tag}: one clip at the press, every frame once: {r:?}");
+            let (_, d) = transit_audio_io::decode(r.after.as_deref().unwrap(), Some("wav")).unwrap();
+            for (c, ch) in d.channels.iter().enumerate() {
+                assert_eq!(ch.len() as u64, f, "{tag}: the file holds exactly {f} frames on channel {c}");
+                assert!((0..f).all(|i| ch[i as usize] == sample(i, c)), "{tag}: each frame the writer's, in order, on channel {c}");
+            }
+            let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
+            assert_eq!(lead_only, usize::from(f <= LEAD), "{tag}: the lead-only notice exactly when F <= L: {:?}", r.said);
+        }
+    }
 }
 
 /// A punch take whose lead was refused (the writer finalized a zero lead, press lost): every prefix
@@ -332,6 +383,6 @@ fn every_prefix_of_a_punch_take_whose_lead_was_refused_recovers_at_its_latch_sai
         latch_output_frame: OUTPUT_FRAME,
     };
     let steps = [Step::Publish, Step::Audio(300), Step::Header, Step::Audio(300), Step::Header];
-    let n = enumerate("lost", &decision, &steps, &[Plan::Prepared, Plan::Dropped, Plan::Missing]);
+    let (n, _) = enumerate("lost", &decision, &steps, &[Plan::Prepared, Plan::Dropped, Plan::Missing], 0);
     assert!(n > 20, "{n} crash points recovered");
 }
