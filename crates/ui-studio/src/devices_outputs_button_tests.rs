@@ -566,3 +566,50 @@ fn a_long_taker_name_is_elided_clear_of_the_label() {
         assert!(name[0].0.max.x <= list.max.x - 12.0 + 0.5, "inside the list's right edge at {ppp}");
     }
 }
+
+/// A dialog over an open list holds every key: the arrows do not move the mark and Enter picks
+/// nothing (#770: the list reads keys only while no modal is up). The list itself stays as it was,
+/// and the dialog's own Enter does not reach the list either.
+#[test]
+fn a_dialog_over_the_open_list_ignores_the_keys() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 9);
+        r.focus_button();
+        r.key(Key::Enter);
+        assert!(r.open(), "at {ppp}");
+        assert_eq!(r.card().outputs_key_row, Some(2), "at {ppp}");
+        let before = outcome(&mut r.app);
+        r.app.dialog = Some(crate::Dialog::DeleteTake { track: r.t, take: 1 });
+        r.frames(3);
+        assert!(r.app.dialog.is_some(), "the dialog is open at {ppp}");
+        r.key(Key::ArrowDown);
+        r.key(Key::ArrowDown);
+        assert_eq!(r.card().outputs_key_row, Some(2), "the arrows did not move the mark at {ppp}");
+        r.key(Key::Enter);
+        assert_eq!(outcome(&mut r.app), before, "no pick under a dialog at {ppp}");
+        assert_eq!(r.card().outputs_key_row, Some(2), "the mark stayed at {ppp}");
+        assert!(r.open(), "the list stays open under the dialog at {ppp}");
+    }
+}
+
+/// The widest count face, "Feeds 12 tracks" (a plug-in that is not loaded while twelve tracks wait
+/// for its outputs), is drawn whole in one line inside the button's text room.
+#[test]
+fn feeds_twelve_tracks_is_not_elided() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 13);
+        for n in 2..=13 {
+            r.app.new_track_from_output(r.t, n).unwrap();
+        }
+        r.app.engine.set_plugin_outputs(r.t, PLUGIN, Vec::new());
+        r.frames(3);
+        let card = r.card();
+        assert_eq!((card.outputs_text.as_str(), card.outputs_available), ("Feeds 12 tracks", false), "at {ppp}");
+        let b = rect(card.outputs_button);
+        let drawn = r.texts("Feeds 12 tracks");
+        assert_eq!(drawn.len(), 1, "drawn once at {ppp}");
+        let (at, elided) = drawn[0];
+        assert!(!elided, "not elided at {ppp}");
+        assert!(at.min.x >= b.min.x + 8.0 - 0.5 && at.max.x <= b.max.x - 23.0 + 0.5, "{at:?} in its room of {b:?} at {ppp}");
+    }
+}
