@@ -65,9 +65,10 @@ pub(crate) struct Edge {
     /// Reads the pre-fader line.
     pub(crate) pre: bool,
     /// The delay the edge's tap is asked for; at each change it crossfades from the old delay over
-    /// [`XFADE`] samples, once any crossfade in progress has ended. A longer delay waits until the
-    /// line holds the history it needs (since it last went live), so a tap never reads silence the
-    /// line never held; a shorter one starts at once.
+    /// [`XFADE`] samples, starting at the first block start (the scenario's `block`) at which any
+    /// crossfade in progress has ended. A longer delay waits until the line holds the history it
+    /// needs (since it last went live), so a tap never reads silence the line never held; a
+    /// shorter one starts at once.
     pub(crate) delay: Sched,
     /// Render ordinals `[a, b)` where the send's own factor is exactly 0.
     pub(crate) closed: Vec<(i64, i64)>,
@@ -132,6 +133,9 @@ pub(crate) struct Scenario {
     /// The play ended with a Stop at `end`: every line and latent buffer is cleared and everything
     /// at or past the frontier is discarded.
     pub(crate) stop: bool,
+    /// The render's block, in samples: a tap starts a crossfade only at a block's start, as the
+    /// render steps it once per block (1: at any sample).
+    pub(crate) block: i64,
 }
 
 impl Scenario {
@@ -148,6 +152,7 @@ impl Scenario {
             frontier,
             discards: Vec::new(),
             stop: false,
+            block: 1,
         }
     }
 
@@ -311,7 +316,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 let since_ask = asked[j][ei].get_or_insert(n);
                 if d == tap.eff {
                     *since_ask = n;
-                } else if n - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|x| hist.len() as i64 - 1 - d >= x)) {
+                } else if n % s.block == 0 && n - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|x| hist.len() as i64 - 1 - d >= x)) {
                     moved.push((*since_ask, n + XFADE));
                     *tap = Tap { eff: d, from: tap.eff, start: n };
                 }

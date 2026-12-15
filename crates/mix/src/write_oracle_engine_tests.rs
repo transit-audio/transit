@@ -108,16 +108,28 @@ impl Fixture {
     /// [`Self::render`], with track `t`'s hand mute switched at block starts: `(render ordinal,
     /// muted)`, each published (a session-only change, the instances kept) before that block.
     fn render_muting(self, blocks: usize, t: Option<TrackId>, hand: &[(i64, bool)]) -> Vec<f32> {
-        let mut rig = PlanRig::new(BLOCK);
+        assert!(hand.iter().all(|e| e.0 % BLOCK as i64 == 0), "hand moves at block starts");
+        self.render_with(BLOCK, blocks, |_, s, pos| match (t, hand.iter().find(|e| e.0 == pos)) {
+            (Some(t), Some(&(_, muted))) => {
+                s.track_mut(t).unwrap().mixer.mute = muted;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// Renders `blocks` blocks of `block` frames from position 0: Main's left channel per render
+    /// ordinal. Before each block `before(rig, session, pos)` runs; when it returns true the
+    /// session it changed is published there.
+    fn render_with(self, block: usize, blocks: usize, mut before: impl FnMut(&mut PlanRig, &mut Session, i64) -> bool) -> Vec<f32> {
+        let mut rig = PlanRig::new(block);
         rig.fakes = self.fakes;
         let mut s = self.s;
         rig.publish(&s);
-        assert!(hand.iter().all(|e| e.0 % BLOCK as i64 == 0), "hand moves at block starts");
         let mut out = Vec::new();
         for b in 0..blocks {
-            let pos = (b * BLOCK) as i64;
-            if let (Some(t), Some(&(_, muted))) = (t, hand.iter().find(|e| e.0 == pos)) {
-                s.track_mut(t).unwrap().mixer.mute = muted;
+            let pos = (b * block) as i64;
+            if before(&mut rig, &mut s, pos) {
                 rig.publish(&s);
             }
             out.extend_from_slice(&rig.render(pos)[0]);
@@ -480,4 +492,116 @@ fn the_gate_stage_on_a_post_fader_path_is_the_application_that_rides_its_materia
         fader.stage = Stage::Fader;
         assert_eq!(run(&fader), apps, "{drive:?}: on a post-fader path the gate stage's applications travel as the fader stage's");
     }
+}
+
+/// The block of the crossfade, idle and freeze fixtures: not a divisor of the crossfade's 256
+/// samples, so a crossfade ends inside a block.
+const XBLOCK: usize = 96;
+
+/// Compares the engine's Main output with the oracle's tags at every output ordinal, crossfades
+/// included: where the oracle carries no application, silence; one, the material of its `k`; two
+/// (a crossfade carrying both taps), the mix of both materials whose weight on the tap the
+/// crossfade goes to is `j / XFADE` at the crossfade's `j`-th two-tap sample (the oracle's sample
+/// of done 0 carries the old tap alone; a crossfade interrupted by a freeze goes on counting where
+/// it stopped; the tap the crossfade goes to is the one the next one-tap sample carries). Material values are predicted
+/// from the path's constant gain, measured from the engine at its first two nonzero samples (one
+/// application each). Returns the number of output ordinals with no, one and two applications.
+fn compare_every(engine: &[f32], s: &Scenario) -> [usize; 3] {
+    let first = engine.iter().position(|&v| v != 0.0).expect("the engine plays the material");
+    let gain = f64::from(engine[first + 1] - engine[first]) * f64::from(SCALE);
+    assert!(gain > 0.1, "a material step at {first}: {gain}");
+    let material = |k: i64| if k < 0 { 0.0 } else { gain * (k + 1) as f64 / f64::from(SCALE) };
+    let apps = run(s);
+    let mut at: Vec<Vec<&App>> = vec![Vec::new(); engine.len()];
+    for a in &apps {
+        for &(to, q) in &a.reached {
+            if to == To::Main && (q as usize) < engine.len() {
+                at[q as usize].push(a);
+            }
+        }
+    }
+    let mut seen = [0usize; 3];
+    // The crossfade in progress: its (to, from) delays and the two-tap samples it has carried.
+    let (mut pair, mut j) = (None, 0usize);
+    for q in 0..engine.len() {
+        let y = f64::from(engine[q]);
+        match at[q].as_slice() {
+            [] => assert_eq!(y, 0.0, "output ordinal {q}: the oracle carries nothing, the engine plays {y}"),
+            [a] => {
+                pair = None;
+                let want = material(a.k);
+                assert!(
+                    (y - want).abs() <= 1e-5 * want,
+                    "output ordinal {q}: the engine plays {y}, the oracle application {} (k {}) {want}",
+                    a.r,
+                    a.k
+                );
+            }
+            [a, b] => {
+                let next = (q..engine.len()).find(|&x| at[x].len() == 1).expect("a crossfade ends on one tap inside the render");
+                let to = next as i64 - at[next][0].r;
+                let (new, old) = if q as i64 - a.r == to { (a, b) } else { (b, a) };
+                assert_eq!(q as i64 - new.r, to, "output ordinal {q}: one of the two taps is the one the crossfade goes to");
+                let p = (to, q as i64 - old.r);
+                j = if pair == Some(p) { j + 1 } else { 1 };
+                pair = Some(p);
+                let (mn, mo) = (material(new.k), material(old.k));
+                assert!((mn - mo).abs() > 1e-9, "output ordinal {q}: two different materials");
+                let weight = (y - mo) / (mn - mo);
+                assert!(
+                    (weight - j as f64 / XFADE as f64).abs() <= 1e-4,
+                    "output ordinal {q}: the crossfade's weight on application {} is {weight}, the oracle's two-tap sample {j} of the crossfade",
+                    new.r
+                );
+            }
+            more => panic!("output ordinal {q}: {} applications", more.len()),
+        }
+        seen[at[q].len().min(2)] += 1;
+    }
+    seen
+}
+
+/// A crossfade or idle fixture: delay compensation on; the writing track (no insert, `Δ = 0`)
+/// plays ramp material onto Main; a silent track holding a latent insert reports `moves`'
+/// figures (each set before the block starting at its render ordinal), so Main's arrival, and the
+/// writer's output edge, follow them. Renders `blocks` blocks of [`XBLOCK`]. Returns the rendered
+/// Main output and the oracle's scenario (the edge's delay scheduled at the same ordinals, the
+/// render's block).
+fn moving_fixture(moves: &[(i64, usize)], blocks: usize) -> (Vec<f32>, Scenario) {
+    let mut f = Fixture::new(true, 8_000);
+    f.track(TrackKind::Audio, true, 8_000);
+    let pad = f.track(TrackKind::Audio, false, 8_000);
+    let figure = Arc::new(std::sync::atomic::AtomicUsize::new(moves[0].1));
+    f.s.track_mut(pad).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    f.fakes.push((pad, 0, Box::new(crate::heard_tests::Latent(Arc::clone(&figure)))));
+    let engine = f.render_with(XBLOCK, blocks, |_, _, pos| {
+        if let Some(&(_, n)) = moves.iter().find(|m| m.0 == pos) {
+            figure.store(n, std::sync::atomic::Ordering::Relaxed);
+        }
+        false
+    });
+    let mut out = Edge::out(To::Main, 0);
+    out.delay = moves.iter().map(|&(at, n)| (at, n as i64)).collect();
+    let len = engine.len() as i64;
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![out])], len, len);
+    s.block = XBLOCK as i64;
+    (engine, s)
+}
+
+/// A crossfade (review of #614 paths, before the pivot: "the oracle starts crossfades at block
+/// starts"): the writer's edge waits 960, falls to 300 at 1,920 (a crossfade over 256 samples,
+/// through the 96-sample blocks at 1,920, 2,016 and 2,112) and is asked for 700 at 2,016, while
+/// that crossfade runs. The render starts the second crossfade at the first block start after the
+/// first one ended (2,208; `left == 0` only at a block's start), not at the sample it ends (2,176).
+/// At every output ordinal the engine plays what the oracle carries there, the crossfades' mixes
+/// included, sample for sample.
+#[test]
+fn a_crossfade_starts_at_a_block_start_and_carries_both_taps() {
+    let (engine, s) = moving_fixture(&[(0, 960), (1_920, 300), (2_016, 700)], 40);
+    let [none, one, two] = compare_every(&engine, &s);
+    assert_eq!(two, 2 * (XFADE as usize - 1), "two crossfades, each 255 samples carrying both taps");
+    assert_eq!(none + one + two, 40 * XBLOCK);
+    let apps = run(&s);
+    let both = |q: i64| apps.iter().filter(|a| a.reached.contains(&(To::Main, q))).count();
+    assert_eq!((both(2_208), both(2_209)), (1, 2), "the second crossfade starts at the block start 2,208");
 }
