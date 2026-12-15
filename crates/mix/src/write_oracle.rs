@@ -315,7 +315,8 @@ pub(crate) struct App {
     pub(crate) moved: bool,
     /// Some occurrence's own route changed while it was in flight (design h.2, the path's stretch,
     /// frontier-aware): a change on a node or edge of its route ended after `r` and began while
-    /// the occurrence was not yet presented by the frontier in effect at the change.
+    /// the occurrence was not yet presented by the frontier in effect at the change; or its tag was
+    /// dropped at the input of a skipped node (that route was not steady at its block, a.6).
     pub(crate) stretched: bool,
     /// Legitimate uncertainty (`moved` or `stretched`): an `unsettled` omission may cite it, unless
     /// a positive proof survives ([`App::confirmed`]).
@@ -400,10 +401,21 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     // scheduled change to the end of its crossfade (a wait for history included).
     let mut moved: Vec<(usize, Option<usize>, i64, i64)> = Vec::new();
     let mut asked: Vec<Vec<Option<i64>>> = s.nodes.iter().map(|n| vec![None; n.edges.len()]).collect();
+    // Applications dropped at a skipped node's input.
+    let mut dropped = vec![false; s.len as usize];
     for n in 0..s.end {
         for (j, node) in s.nodes.iter().enumerate() {
             exec_at[j].push(execs[j]);
             if within(&node.frozen, n) {
+                // A skipped node's routes are not steady (design a.6, participation): what reached
+                // its input here is dropped, and its occurrence on those routes is uncertain.
+                for &(t, m) in node.input.and_then(|b| buses.get(b)).map_or(&[][..], |b| &b[n as usize]) {
+                    if m & SHADOW == 0
+                        && let Some(d) = dropped.get_mut(t as usize)
+                    {
+                        *d = true;
+                    }
+                }
                 continue;
             }
             execs[j] += 1;
@@ -554,7 +566,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
         a.moved = changes.iter().any(|&(j, _, c0, c1)| storage[j] && c0 <= a.resident && c1 > a.r);
         let r = a.r;
         let unsure = |q: i64, m: u64| changes.iter().any(|&(j, e, c0, c1)| bit(j, e) & m != 0 && c1 > r && q >= s.frontier_at(c0));
-        a.stretched = a.occurrences.iter().any(|&(_, q, m)| unsure(q, m));
+        a.stretched = dropped[r as usize] || a.occurrences.iter().any(|&(_, q, m)| unsure(q, m));
         a.confirmed = a.occurrences.iter().any(|&(_, q, m)| s.presented(q) && !unsure(q, m));
         a.uncertain = a.moved || a.stretched;
     }

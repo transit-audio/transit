@@ -484,6 +484,28 @@ fn a_lagging_frontier_stretches_a_route_beyond_its_storage() {
     assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[])), Vec::new(), "the confirmed point written");
 }
 
+/// A route through a skipped reader is not steady while the reader is skipped (design a.6,
+/// participation; b.1 step 2): an application whose tag reached the reader's input while it was
+/// skipped was dropped there, never presented, and its occurrence on that route is uncertain, so
+/// an `unsettled` omission of it is accepted, as the design decides UNPROVEN, even though no
+/// terminal sample carries it and no storage holds it. The writer's zero-delay output feeds a
+/// bus read by X (no latency, its edge to Main idle); X is skipped from 64 to 128 (64-sample
+/// blocks). Application 100 is dropped; application 200 is presented on a route that never moved
+/// while it was in flight and must be written.
+/// Red before the oracle counted a dropped tag: `Unjustified(100, Unsettled)`.
+#[test]
+fn a_tag_dropped_by_a_skipped_reader_is_an_uncertain_occurrence() {
+    let mut x = Node::new(Some(0), 0, vec![Edge::out(To::Main, 0)]);
+    x.frozen = vec![(64, 128)];
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), x], 300, 600);
+    s.blocks = Blocks::Every(64);
+    let apps = run(&s);
+    assert!(apps[100].reached.is_empty() && apps[100].resident == 100, "dropped, never stored");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[100])), Vec::new(), "Unsettled(100) accepted");
+    assert!(apps[200].heard && apps[200].confirmed);
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[100, 200])), vec![Violation::HeardNotWritten(200)]);
+}
+
 /// `unconfirmed` is accepted only for a capacity event the implementation counted (review of #614
 /// paths: "accept Unconfirmed only for capacity events the adapter observes"): application 3 of a
 /// plain path, heard, omitted `unconfirmed`. With no event, or an event whose kind the
