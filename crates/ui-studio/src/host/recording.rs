@@ -1144,7 +1144,7 @@ pub(crate) const HALF_SPEED_WHILE_RECORDING: &str = "Half-Speed Playback is not 
 /// Where the engine's messages and its count of short last laps stood before a placement.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LapMark {
-    messages: u64,
+    pub(crate) messages: u64,
     short: u64,
 }
 

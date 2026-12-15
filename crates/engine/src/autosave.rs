@@ -585,6 +585,21 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     install(e, s, left.origin.clone());
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
     let pass = match journal_pass(left) {
+        // A punch that expected MIDI and left no journal (the press to the first host frame after
+        // the latch, open row (iv)): whether it latched, or anything was played, cannot be told,
+        // so it is said once, claiming neither; a mixed pass is refused whole (ADR 0073 part 7.8).
+        Midi::None if midi_unrecovered(left, &plan) => {
+            if plan.takes.is_empty() {
+                e.warn(PUNCH_MIDI_NOT_RECOVERED.to_string());
+                None
+            } else {
+                let why = PUNCH_MIDI_REFUSED.to_string();
+                let kept = crate::io::keep_pass(e, &plan, takes, why.clone(), None);
+                crate::orphan_takes::keep(e, orphans, pass_id);
+                let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
+                return Ok(Recovery { missing, midi, refused: Some(why) });
+            }
+        }
         Midi::None => None,
         Midi::Pass(pass) => Some(*pass),
         Midi::Conflict { why, journal } => {
@@ -689,6 +704,30 @@ pub(crate) fn install(e: &mut Engine, s: Session, origin: Option<String>) {
 /// The session file an autosave folder was autosaved from, if it had one.
 pub(crate) fn origin_of(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(ORIGIN)).ok().filter(|o| !o.is_empty())
+}
+
+/// What recovery says, once, of a punch whose plan expected MIDI when no journal of it is found
+/// (the openrow ruling a, approved by the maintainer 2026-12-15): it claims neither that recording
+/// started nor that notes were lost. A warning in plain text (design language, "Warnings and
+/// errors").
+pub const PUNCH_MIDI_NOT_RECOVERED: &str = "No MIDI was recovered from this Record press. If you played anything, it may have been lost.";
+
+/// Why a mixed punch with no journal found is kept but not placed (ADR 0073 part 7.8: its audio
+/// is never placed without its MIDI), in the refused-pass sentence ([`crate::takes::pass::refused_note`]).
+pub const PUNCH_MIDI_REFUSED: &str = "no MIDI was recovered from its Record press. If you played anything, it may have been lost";
+
+/// Is the pass of `left` (its plan `plan`) a punch whose prepared plan expects MIDI, names no
+/// journal and was not placed by Stop? Then no journal was found for it ([`journal_pass`] said
+/// none). A pass started from stop, whose count-in alone shows nothing started, is not one (ADR
+/// 0039 O.5.3).
+fn midi_unrecovered(left: &Leftover, plan: &Recording) -> bool {
+    plan.punch_in && plan.midi_expected && plan.midi_journal.is_none() && left.midi_journal.is_none() && !left.midi_placed
+}
+
+/// Is `m`, said by the engine during a recovery, one the recovery report carries to the musician
+/// (the host's status assembly forwards only these and its own)?
+pub fn reported_at_recovery(m: &str) -> bool {
+    m == PUNCH_MIDI_NOT_RECOVERED
 }
 
 fn no_midi() -> crate::midi_journal::Recovered {
@@ -1243,6 +1282,9 @@ mod tests_press_journal;
 #[cfg(test)]
 #[path = "tests_press_lead_crash.rs"]
 mod tests_press_lead_crash;
+#[cfg(test)]
+#[path = "tests_punch_midi_notice.rs"]
+mod tests_punch_midi_notice;
 #[cfg(test)]
 #[path = "tests_take_repair.rs"]
 mod tests_take_repair;

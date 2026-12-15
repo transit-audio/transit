@@ -350,18 +350,19 @@ fn a_pass_expecting_midi_is_recovered_from_its_journal_when_its_plan_names_none(
 }
 
 /// Item 3's open row (ADR 0073 amendment 2026-12-13 part 7.8; N7 judgment section 2, the crash
-/// matrix's row "latched, audio undecided, before journal creation"), reproduced: a MIDI-only punch
-/// latches, and the process dies before the first host frame after the latch writes its journal's
-/// header. On disk: the prepared plan, which expects MIDI and names no journal, and no journal. That
-/// is exactly what a pass that latched no MIDI leaves, so recovery cannot tell them apart. What is
-/// lost, stated: every event of the pass (here a note pressed 200 frames before the latch and one
-/// played 100 frames after it); what is said: nothing about the MIDI (no clip, nothing refused, no
-/// message naming MIDI). The window runs from the press to the first host frame after the latch;
-/// the host frame is the UI's, requested every 1/30 s while the transport runs (frame_logic.rs).
-#[test]
-fn a_crash_between_a_midi_only_latch_and_its_first_journal_header_loses_the_pass_and_says_nothing() {
+/// matrix's row "latched, audio undecided, before journal creation"), fixed by the openrow ruling a
+/// (approved by the maintainer 2026-12-15): a MIDI-only punch, and the process dies before the first
+/// host frame after the latch writes its journal's header. On disk: the prepared plan, which
+/// expects MIDI and names no journal, and no journal, whether the pass latched with notes (here a
+/// note pressed 200 frames before the latch and one played 100 frames after it), latched with none,
+/// or never latched: recovery cannot tell them apart, so each says the one notice, claiming neither
+/// that recording started nor that notes were lost. The recovery report carries it, once, at a
+/// second recovery of the same leftover through the host. The window runs from the press to the
+/// first host frame after the latch; the host frame is the UI's, requested every 1/30 s while the
+/// transport runs (frame_logic.rs).
+fn a_punch_crashed_before_its_journal(tag: &str, latch: bool, notes: bool) {
     use transit_mix::{Message, NoteId};
-    let mut r = rig(Reference::Heard, true, Clock::Validated, "press-midi-latch-window");
+    let mut r = rig(Reference::Heard, true, Clock::Validated, tag);
     r.cmd("mix.record_arm", json!({"tracks": [r.take.0], "value": false}));
     r.run(30);
     r.cmd("transport.play", json!({"from": 0}));
@@ -370,42 +371,69 @@ fn a_crash_between_a_midi_only_latch_and_its_first_journal_header_loses_the_pass
     let autosaver = r.t.app.autosaver.as_ref().expect("Record wrote the plan");
     autosaver.flush().expect("the prepared plan lands");
     autosaver.set_test_gate(transit_engine::autosave::TestGate::Held);
-    let mut latch = None;
-    for _ in 0..20 {
-        blocks_without_frames(&mut r, 1);
-        latch = r.t.app.player.as_ref().unwrap().midi_recording_latch();
-        if latch.is_some() {
-            break;
+    if latch {
+        let mut at = None;
+        for _ in 0..20 {
+            blocks_without_frames(&mut r, 1);
+            at = r.t.app.player.as_ref().unwrap().midi_recording_latch();
+            if at.is_some() {
+                break;
+            }
         }
+        let at = at.expect("the MIDI pass latched within 20 blocks");
+        if notes {
+            let player = r.t.app.player.as_ref().unwrap();
+            player.inject_midi_capture(keys_event(&r, at.output_frame - 200, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
+            player.inject_midi_capture(keys_event(&r, at.output_frame + 100, Message::NoteOn { key: 62, velocity: 100, id: NoteId::NONE }, false));
+        }
+    } else {
+        assert!(r.t.app.player.as_ref().unwrap().midi_recording_latch().is_none(), "{tag}: no block ran: never latched");
     }
-    let latch = latch.expect("the MIDI pass latched within 20 blocks");
-    let player = r.t.app.player.as_ref().unwrap();
-    player.inject_midi_capture(keys_event(&r, latch.output_frame - 200, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
-    player.inject_midi_capture(keys_event(&r, latch.output_frame + 100, Message::NoteOn { key: 62, velocity: 100, id: NoteId::NONE }, false));
-    assert!(r.t.app.midi_journal.as_ref().is_none_or(|j| !j.started()), "no host frame followed the latch: no journal header yet");
+    assert!(r.t.app.midi_journal.as_ref().is_none_or(|j| !j.started()), "{tag}: no host frame followed the latch: no journal header yet");
     let folder = r.dir.join("Autosave").join(transit_engine::io::sanitize_name(&r.t.app.engine.session().name)).join("Audio Files");
     let journals = |f: &std::path::Path| {
         std::fs::read_dir(f).map_or(0, |d| {
             d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == transit_engine::midi_journal::EXTENSION)).count()
         })
     };
-    assert_eq!(journals(&folder), 0, "no journal file exists");
+    assert_eq!(journals(&folder), 0, "{tag}: no journal file exists");
     // The crash.
     drop(r.t.app.autosaver.take());
-    let left = transit_engine::autosave::leftovers(&r.dir.join("Autosave"));
-    assert_eq!(left.len(), 1, "one interrupted session");
+    let root = r.dir.join("Autosave");
+    let left = transit_engine::autosave::leftovers(&root);
+    assert_eq!(left.len(), 1, "{tag}: one interrupted session");
     let on_disk: transit_engine::io::Recording = serde_json::from_str(&std::fs::read_to_string(left[0].dir.join("recording.json")).unwrap()).unwrap();
     assert!(
-        on_disk.midi_expected && on_disk.midi_journal.is_none() && on_disk.takes.is_empty(),
-        "the plan expects MIDI and names nothing: {on_disk:?}"
+        on_disk.punch_in && on_disk.midi_expected && on_disk.midi_journal.is_none() && on_disk.takes.is_empty(),
+        "{tag}: the plan of a punch expects MIDI and names nothing: {on_disk:?}"
     );
     let mut e = transit_engine::Engine::default();
     let rec = transit_engine::autosave::recover(&mut e, &left[0]).expect("recovers");
     let keys = r.keys.unwrap();
-    let clips = e.session().track(keys).map_or(0, |t| t.clips().len());
-    assert_eq!(clips, 0, "the pass's MIDI is lost: no clip");
-    assert!(rec.refused.is_none(), "nothing refused: {:?}", rec.refused);
-    assert!(rec.missing.is_empty(), "nothing reported missing: {:?}", rec.missing);
+    assert_eq!(e.session().track(keys).map_or(0, |t| t.clips().len()), 0, "{tag}: no clip (nothing to place)");
+    assert!(rec.refused.is_none(), "{tag}: nothing refused: {:?}", rec.refused);
+    assert!(rec.missing.is_empty(), "{tag}: nothing reported missing: {:?}", rec.missing);
     let said = e.messages_since(0).to_vec();
-    assert!(!said.iter().any(|m| m.contains("MIDI")), "nothing about the MIDI is said: {said:?}");
+    let notice = transit_engine::autosave::PUNCH_MIDI_NOT_RECOVERED;
+    assert_eq!(said, vec![notice.to_string()], "{tag}: the one notice, nothing else: {said:?}");
+    // The same leftover recovered again, through the host: the report carries the notice once.
+    let mut next = crate::StudioApp::new(transit_engine::Engine::default(), None, crate::Services::default());
+    next.autosave_dir = Some(root);
+    next.recover(&left[0]);
+    assert_eq!(next.status.matches(notice).count(), 1, "{tag}: the recovery report says it once: {}", next.status);
+}
+
+#[test]
+fn a_punch_crashed_after_its_latch_with_notes_before_its_journal_says_the_one_notice() {
+    a_punch_crashed_before_its_journal("press-midi-latch-notes", true, true);
+}
+
+#[test]
+fn a_punch_crashed_after_its_latch_with_no_notes_before_its_journal_says_the_one_notice() {
+    a_punch_crashed_before_its_journal("press-midi-latch-none", true, false);
+}
+
+#[test]
+fn a_punch_crashed_before_its_latch_says_the_one_notice() {
+    a_punch_crashed_before_its_journal("press-midi-never-latched", false, false);
 }
