@@ -1021,9 +1021,9 @@ the rights to what you record.
 
 ## Instruments with more than one output
 
-Some instrument plug-ins, drum machines above all, have more outputs than the main one: a snare, a hat, a room. When an instrument declares them, its card in the Devices pane shows a chip beside the format line: **+9 outputs** while none is routed, **3 of 9 outputs** once some have their own track. The card of an instrument with a single output has no chip.
+Some instrument plug-ins, drum machines above all, have more outputs than the main one: a snare, a hat, a room. When an instrument declares them, its card in the Devices pane shows an **Outputs** button under the format line that says what is free: **9 extra outputs** while none is routed, **6 of 9 outputs free** once some have their own track, **All 9 outputs in use** when every one has. The card of an instrument with a single output has no button. The button is unavailable while the track is frozen, and reads **Feeds 3 tracks** when the plug-in is not loaded but tracks still wait for its outputs.
 
-Click the chip for the **New Track from Output** list: one row per output ("2 · Snare (stereo)"). Pick a row and transit adds a receiving track after the instrument's track. A receiving track is an aux track fed by that one output; put effects on it, mix it and route it like any aux track. An output that already has a receiving track shows that track's name and cannot be picked again.
+Click the button (or press Enter or Space on it) for the **New Track from Output** list, which opens upward: one row per output ("2 · Snare (stereo)"), up to twelve at a time before it scrolls; the arrow keys move through it. Pick a row and transit adds a receiving track after the instrument's track. A receiving track is an aux track fed by that one output; put effects on it, mix it and route it like any aux track. An output that already has a receiving track shows that track's name and cannot be picked again.
 
 Things to know:
 
