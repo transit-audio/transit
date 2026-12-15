@@ -1007,3 +1007,38 @@ fn failed_finishes_the_writer_start() {
     assert!(!shared.armed(), "Failed stops the capture, as Cancelled does");
     assert!(mapping.service(Some(map), Some(now)), "the mapping ends too");
 }
+
+/// What a refused start's captured audio becomes on this tree (the placement design's section e,
+/// "refusal is not discard"): one refusal path, whatever the cause. The audio captured for the
+/// start waits in the writer's bounded history until the start is placed, so the take files hold
+/// no frames; a refusal fails every take of the pass, stops the capture and deletes those files.
+/// The captured audio is not kept.
+#[test]
+fn a_start_refused_while_recording_keeps_none_of_its_captured_audio() {
+    let (key, _map, now) = recording_map();
+    let path = transit_test_support::TestDir::file("refused-start-audio", "wav");
+    let _ = std::fs::remove_file(&path);
+    let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), 48_000).unwrap()];
+    let shared = Shared::new(CaptureRing::new(32));
+    shared.start_capture();
+    {
+        let _lease = shared.begin_capture().unwrap();
+        shared.capture_at(100, &[0.5; 12], 1);
+    }
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
+    let reader = control.prepare().unwrap();
+    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
+    let point =
+        start::Point { host_ns: now, output_frame: 900, position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 } };
+    assert!(publisher.start(reader.ticket(), point));
+    // Refused while still recording: no input map, no ordinal, the bounded wait over.
+    assert!(!mapping.service(None, Some(now)));
+    assert!(mapping.service(None, Some(now + start::mapping::WAIT_NS)));
+    assert!(input_start.frame().is_err());
+    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
+    assert!(!shared.armed(), "the refusal stops the capture");
+    assert!(takes.is_empty(), "a refused start keeps no take");
+    assert!(!path.exists(), "the take's file, which held none of the captured frames, is deleted");
+    assert!(error.as_deref().is_some_and(|e| e.contains("could not be mapped")), "{error:?}");
+}
