@@ -26,6 +26,21 @@ external pull request merge need green CI. Jobs:
 - `deny (licenses)`: `cargo deny check licenses` against `deny.toml` (#736). It reports without
   failing the run until it has been seen green once.
 
+### Rust toolchain
+
+Every CI job and every release job installs Rust 1.99.1, not "stable". Each workflow sets it once in
+`RUST_TOOLCHAIN` under its top-level `env:`, and the install steps and the `cargo-deny` jobs read that
+value. The install step prints `rustc --version` and `cargo --version` (and `cargo clippy --version`
+where clippy is installed), so a CI log shows the version that ran.
+
+Run the local gates on the same version. Check it with `rustc --version`. A different version can pass
+locally and fail in CI, or the reverse, because lints change between releases.
+
+A toolchain upgrade is a deliberate change of its own, on its own branch, and it is qualified on its
+own. It passes the full gates on all three CI platforms and the full local workspace test on the new
+version. Any new lints are fixed in that same change. It is never a side effect of another change.
+Raising `RUST_TOOLCHAIN` in every workflow file is the whole edit.
+
 `.github/workflows/advisories.yml` runs the RustSec advisory check weekly and on demand. It is a
 report, never a gate: a new advisory changes its result with no change in the repository.
 

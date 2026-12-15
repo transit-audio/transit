@@ -17,7 +17,9 @@ Before you open one, read the contributor docs and run the gates:
 
 ## Gate commands
 
-The full list, as CI runs it:
+The full list, as CI runs it. CI pins Rust 1.99.1; run the gates on the same version (`rustc --version`).
+See [the toolchain rule](docs/contributing/evidence/hardware-and-ci.md#rust-toolchain).
+
 
 ```sh
 cargo fmt --all -- --check
