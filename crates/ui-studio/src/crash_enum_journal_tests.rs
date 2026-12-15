@@ -306,3 +306,25 @@ fn every_prefix_of_a_mixed_passs_journal_beside_its_take_recovers_both_or_refuse
     n += enumerate("mixed-empty", Some((&empty, 0)));
     assert_eq!(n, 2 * 14 * 4, "{n} recoveries");
 }
+
+/// The identity rows (groups 7 and 9), OPEN EVIDENCE: a journal the plan NAMES is placed as the
+/// pass's whatever pass and latch its header names. A header naming another pass, and one naming
+/// this pass under another transport run's latch, each place their notes into this pass, and
+/// nothing is said. The writer cannot produce either (a plan names only the journal its own pass
+/// created, under a unique name), so this is a damaged or replaced file; the record (N7 judgment,
+/// crash matrix "absent, superseded or conflicting plan"; group 9 "wrong-pass") asks that such a
+/// pass be preserved and reported without placement. Recovery compares neither identity today
+/// (`autosave::journal_pass` reads a named journal without its header's `pass_id` or `latch_id`).
+#[test]
+fn a_named_journal_whose_header_names_another_pass_or_another_latch_is_placed_as_this_passs_and_nothing_is_said() {
+    let probe = transit_test_support::TestDir::new("crash-enum-journal-identity-probe");
+    std::fs::create_dir_all(&*probe).unwrap();
+    let (keys, _) = ids();
+    for (tag, pass, transport) in [("foreign", OTHER_PASS, TRANSPORT), ("stale", PASS, TRANSPORT + 1)] {
+        let (whole, _) = journal_bytes(&probe, keys, pass, transport);
+        let r = recover_with(tag, Plan::Named, &whole, None);
+        assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(whole.as_slice()), "{tag}: kept");
+        assert_eq!(r.notes, expected_notes(4), "OPEN ({tag}): placed as this pass's: {r:?}");
+        assert!(r.refused.is_none() && r.said.is_empty(), "OPEN ({tag}): nothing said: {r:?}");
+    }
+}
