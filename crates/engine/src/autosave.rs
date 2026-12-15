@@ -617,10 +617,15 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     }
     // A punch whose press lead was dropped starts at its latch and is approximate (ADR 0073 rule
     // 3.13): said once for the pass, naming the audio tracks, and that the MIDI press was kept when
-    // the pass's journal carries it (N7 judgment section 3).
-    if placed.refused.is_none() && plan.takes.iter().any(|t| t.press_dropped) {
+    // the pass's journal carries it (N7 judgment section 3). A take whose file verifies its origin
+    // is not named: its descriptor says what it holds (a lead it kept, or a lost press, said once
+    // by reconciliation), whatever the plan says (ADR 0073 amendment 2026-12-13, 4.3 and part 5).
+    let dropped = |t: &&crate::io::Take| {
+        t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_))
+    };
+    if placed.refused.is_none() && plan.takes.iter().any(|t| dropped(&t)) {
         let mut tracks: Vec<String> = Vec::new();
-        for t in plan.takes.iter().filter(|t| t.press_dropped) {
+        for t in plan.takes.iter().filter(dropped) {
             if let Some(name) = e.session().track(t.track).map(|t| t.name.clone())
                 && !tracks.contains(&name)
             {

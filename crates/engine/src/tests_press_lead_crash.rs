@@ -229,3 +229,53 @@ fn a_crash_before_the_applied_start_is_written_recovers_at_the_true_latch() {
     let (clips, _) = recovered_with_start("p0-estimate", Plan::P0, File::FromLatch, LATCH - 100);
     assert_eq!(clips, vec![(LATCH, AFTER as i64, 0)], "placed at the true latch, not the P0 plan's estimate");
 }
+
+/// Test 8.1's matrix row "valid `L > 0`, plan says dropped: keep the lead present in the file":
+/// a take whose file verifies a 1,000-frame lead beside a plan that marks the lead dropped is
+/// placed from its verified origin, and recovery never says the audio from the press was not
+/// kept (the file holds it): only a take with no verified origin is named by that notice.
+#[test]
+fn a_verified_lead_beside_a_plan_that_dropped_it_is_placed_and_never_said_not_kept() {
+    use transit_audio_io::take_origin::{TakeOrigin, flags};
+    let dir = transit_test_support::TestDir::new("press-crash-verified-dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let vox = TrackId(e.execute("track.new", &json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let path = takes.join("Vox_01.wav");
+    let pass = transit_model::PassId::from_bits(0x73);
+    let origin = TakeOrigin {
+        flags: flags::FINALIZED,
+        pass: pass.bits().to_le_bytes(),
+        member: 0,
+        session_rate: 48_000,
+        latch: LATCH,
+        lead_frames: LEAD as u64,
+        transport: 7,
+        latch_output_frame: 100_000,
+        track: vox.0,
+        file_rate: 48_000,
+    };
+    let frames = LEAD + AFTER;
+    let data: Vec<u8> = (0..frames).flat_map(|i| (i as f32 / 8_192.0).to_le_bytes()).collect();
+    let header = transit_audio_io::take_origin::wav_float_header(1, 48_000, frames as u64, &origin.encode()).unwrap();
+    std::fs::write(&path, [header, data].concat()).unwrap();
+    let mut take = Take::new(vox, path, 1);
+    take.placement = Some(ResolvedPlacement::ZERO);
+    take.press_dropped = true;
+    let p = Recording { takes: vec![take], rate: 48_000, count_in: Some(0), pass_id: Some(pass), press_format: true, ..Recording::new(LATCH) };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(p));
+    drop(w);
+    let mut left = leftovers(&root);
+    let mut r = Engine::default();
+    let result = recover(&mut r, &left.remove(0)).unwrap();
+    assert!(result.refused.is_none(), "{result:?}");
+    let clips: Vec<(i64, i64)> = r.session().track(vox).unwrap().clips().iter().map(|c| (c.start, c.length)).collect();
+    assert_eq!(clips, vec![(LATCH - LEAD as i64, frames as i64)], "placed from its verified origin, its lead kept");
+    let said = r.messages_since(0).to_vec();
+    assert!(!said.iter().any(|m| m.contains("was not kept")), "the kept lead is never said not kept: {said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
