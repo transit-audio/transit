@@ -854,3 +854,7 @@ mod property;
 #[cfg(test)]
 #[path = "write_oracle_adapter.rs"]
 mod adapter;
+
+#[cfg(test)]
+#[path = "write_oracle_session_tests.rs"]
+mod sessions;

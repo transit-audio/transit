@@ -67,13 +67,13 @@ impl Plugin for Delay {
 }
 
 /// A fixture's session under construction and its fakes.
-struct Fixture {
-    s: Session,
-    fakes: Vec<(TrackId, usize, Box<dyn Plugin>)>,
+pub(super) struct Fixture {
+    pub(super) s: Session,
+    pub(super) fakes: Vec<(TrackId, usize, Box<dyn Plugin>)>,
 }
 
 impl Fixture {
-    fn new(compensation: bool, frames: usize) -> Fixture {
+    pub(super) fn new(compensation: bool, frames: usize) -> Fixture {
         let mut s = Session::default();
         s.edit.click = false;
         s.edit.delay_compensation = compensation;
@@ -83,7 +83,7 @@ impl Fixture {
     }
 
     /// A mono track panned hard left; with `ramp`, it plays the ramp from position 0.
-    fn track(&mut self, kind: TrackKind, ramp: bool, frames: usize) -> TrackId {
+    pub(super) fn track(&mut self, kind: TrackKind, ramp: bool, frames: usize) -> TrackId {
         let t = self.s.add_track(kind, ChannelFormat::Mono, None);
         let id = self.s.new_clip_id();
         let tr = self.s.track_mut(t).unwrap();
@@ -95,7 +95,7 @@ impl Fixture {
     }
 
     /// A pure delay of `n` samples in track `t`'s first insert slot.
-    fn delay(&mut self, t: TrackId, n: usize) {
+    pub(super) fn delay(&mut self, t: TrackId, n: usize) {
         self.s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
         self.fakes.push((t, 0, Delay::boxed(n)));
     }
@@ -524,7 +524,7 @@ const XBLOCK: usize = 96;
 /// it stopped; the tap the crossfade leaves is the one that sample carries). Material values are
 /// predicted from the path's constant gain, measured from the engine at its first two nonzero samples (one
 /// application each). Returns the number of output ordinals with no, one and two applications.
-fn compare_every(engine: &[f32], s: &Scenario) -> [usize; 3] {
+pub(super) fn compare_every(engine: &[f32], s: &Scenario) -> [usize; 3] {
     let first = engine.iter().position(|&v| v != 0.0).expect("the engine plays the material");
     let gain = f64::from(engine[first + 1] - engine[first]) * f64::from(SCALE);
     assert!(gain > 0.1, "a material step at {first}: {gain}");
