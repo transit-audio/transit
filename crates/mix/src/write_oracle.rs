@@ -65,7 +65,9 @@ pub(crate) struct Edge {
     /// Reads the pre-fader line.
     pub(crate) pre: bool,
     /// The delay the edge's tap is asked for; at each change it crossfades from the old delay over
-    /// [`XFADE`] samples (scenarios change a delay only once a crossfade has ended).
+    /// [`XFADE`] samples, once any crossfade in progress has ended. A longer delay waits until the
+    /// line holds the history it needs (since it last went live), so a tap never reads silence the
+    /// line never held; a shorter one starts at once.
     pub(crate) delay: Sched,
     /// Render ordinals `[a, b)` where the send's own factor is exactly 0.
     pub(crate) closed: Vec<(i64, i64)>,
@@ -242,6 +244,10 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     // Entries into storage: (tag, node, executed count at entry, samples it holds).
     let mut entries: Vec<(i64, usize, i64, i64)> = Vec::new();
     let mut buses: Vec<Vec<Tags>> = vec![vec![Vec::new(); s.end as usize + 1]; nb];
+    // Crossfades as executed, `[from, to)` render ordinals from the scheduled change to the end of
+    // its crossfade (a wait for history included).
+    let mut moved: Vec<(i64, i64)> = Vec::new();
+    let mut asked: Vec<Vec<Option<i64>>> = s.nodes.iter().map(|n| vec![None; n.edges.len()]).collect();
     for n in 0..s.end {
         for (j, node) in s.nodes.iter().enumerate() {
             exec_at[j].push(execs[j]);
@@ -299,12 +305,16 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                     continue;
                 }
                 let d = value(&e.delay, n);
-                let tap = taps[j][ei].get_or_insert(Tap { eff: d, from: d, start: n - XFADE });
-                if d != tap.eff {
-                    *tap = Tap { eff: d, from: tap.eff, start: n };
-                }
                 let hist = if e.pre { &pre[j] } else { &post[j] };
                 let since = live[j][usize::from(e.pre)];
+                let tap = taps[j][ei].get_or_insert(Tap { eff: d, from: d, start: n - XFADE });
+                let since_ask = asked[j][ei].get_or_insert(n);
+                if d == tap.eff {
+                    *since_ask = n;
+                } else if n - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|x| hist.len() as i64 - 1 - d >= x)) {
+                    moved.push((*since_ask, n + XFADE));
+                    *tap = Tap { eff: d, from: tap.eff, start: n };
+                }
                 let read = |d: i64| -> Tags {
                     let at = hist.len() as i64 - 1 - d;
                     let held = d == 0 || since.is_some_and(|x| at >= x);
@@ -356,7 +366,8 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             a.stored = true;
         }
     }
-    let changes = s.changes();
+    let mut changes = s.changes();
+    changes.extend(moved);
     for a in &mut apps {
         a.reached.sort_by_key(|x| (x.1, x.0));
         a.heard = a.reached.iter().any(|&(to, q)| to != To::Key && s.presented(q));

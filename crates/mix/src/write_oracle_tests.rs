@@ -240,3 +240,29 @@ fn the_check_names_each_violation() {
     o.decided.swap(1, 2);
     assert_eq!(check(&s, &truth, &o), vec![Violation::Order(1)]);
 }
+
+/// The oracle's history wait (F05, as `EdgeTap::step` executes it): an edge at 100 asked for 1,000
+/// at 300, on a line live since 0. It keeps reading at 100 until the line holds 1,000 samples of
+/// history (render ordinal 1,000), then crossfades: every Main sample from 100 on carries an
+/// application (no silence the line never held), application 600 is carried at 700 by the old
+/// delay, and at 1,050 the crossfade carries both 950 and 50. The waiting interval is a change
+/// (legitimately uncertain). Negative control: the wait removed (the crossfade at 300 reads
+/// history the line never held: samples 556 to 999 carry nothing).
+#[test]
+fn a_growing_delay_waits_for_history() {
+    let mut e = Edge::out(To::Main, 100);
+    e.delay.push((300, 1_000));
+    let s = Scenario::new(vec![Node::new(None, 0, vec![e])], 2_000, 4_000);
+    let apps = run(&s);
+    let mut carried = vec![false; 4_000];
+    for a in &apps {
+        for &(_, q) in &a.reached {
+            carried[q as usize] = true;
+        }
+    }
+    let silent: Vec<usize> = (100..3_000).filter(|&n| !carried[n]).collect();
+    assert!(silent.is_empty(), "silent samples: {} from {:?}", silent.len(), silent.first());
+    assert!(apps[600].reached.contains(&(To::Main, 700)));
+    assert!(apps[950].reached.contains(&(To::Main, 1_050)) && apps[50].reached.contains(&(To::Main, 1_050)));
+    assert!(apps[600].uncertain && apps[880].uncertain, "the wait is a change");
+}
