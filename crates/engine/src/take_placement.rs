@@ -115,7 +115,18 @@ pub fn press_dropped_note(tracks: &[String], why: Option<&str>, midi_kept: bool)
     let on = if tracks.is_empty() { String::new() } else { format!(" on {}", tracks.join(", ")) };
     let why = why.map_or_else(String::new, |w| format!(" ({w})"));
     let midi = if midi_kept { " The MIDI from the Record press was kept." } else { "" };
-    format!("The audio{on} starts at the punch: the audio from the Record press was not kept{why}.{midi}")
+    format!("{DROPPED_LEAD}{on}{DROPPED_MIDDLE}{why}.{midi}")
+}
+
+/// How [`press_dropped_note`] begins.
+const DROPPED_LEAD: &str = "The audio";
+
+/// What every [`press_dropped_note`] says after the tracks it names.
+const DROPPED_MIDDLE: &str = " starts at the punch: the audio from the Record press was not kept";
+
+/// Is `m` a [`press_dropped_note`] (for the report that carries it to the musician)?
+pub fn is_press_dropped_note(m: &str) -> bool {
+    m.starts_with(DROPPED_LEAD) && m.contains(DROPPED_MIDDLE)
 }
 
 /// What a pass says when its press's replay ring lost MIDI (rule 3.13; amendment 2026-12-13, part
@@ -126,6 +137,21 @@ pub const PRESS_LOST_NOTE: &str =
 /// What a pass says when part of its press lead was placed by an estimate (amendment 2026-12-13,
 /// part 5; the take-origin reconciliation's words).
 pub const PRESS_ESTIMATED_NOTE: &str = crate::take_origin::ESTIMATED;
+
+/// No press lead survived (amendment 2026-12-13, part 5, "No press lead survived").
+pub const PRESS_LEAD_LOST_NOTE: &str = crate::take_origin::LOST;
+
+/// The reasons the reconciliation of a take file's origin with its plan gives (amendment
+/// 2026-12-13, part 5, in the record's words), each said once per pass: the estimate, a shortened
+/// beginning (alone, or followed by the estimate in one message), no press lead surviving, an
+/// unverified start. The pass's report carries each to the musician once (independent read N1).
+pub const PRESS_ORIGIN_NOTES: [&str; 5] = [
+    crate::take_origin::ESTIMATED,
+    crate::take_origin::SHORTENED,
+    crate::take_origin::SHORTENED_ESTIMATED,
+    crate::take_origin::LOST,
+    crate::take_origin::UNVERIFIED,
+];
 
 /// What a crash-recovered take says when its shift was not written (rule 3.12).
 pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";

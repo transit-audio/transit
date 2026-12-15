@@ -1,0 +1,212 @@
+//! ADR 0073 amendment 2026-12-13, part 5 (independent read N1): the reasons a press lead's
+//! reconciliation gives reach the musician, through the pass's report on the status line, once
+//! each, at completion (Stop) and at crash recovery; a second recovery of the same leftover says
+//! each once again, never twice. The take files are the REAL writer's bytes (its write log), or,
+//! for a file whose origin cannot be verified, the recorder's plain header without the chunk.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::crash_enum_audio_tests::{CHANNELS, LATCH, OUTPUT_FRAME, PASS, RATE, TRANSPORT, prefix, sample, writes};
+use crate::{Services, StudioApp};
+use serde_json::json;
+use std::path::PathBuf;
+use transit_audio_io::take_origin::flags;
+use transit_engine::Engine;
+use transit_engine::autosave::{Autosaver, leftovers};
+use transit_engine::io::{Recording, Take};
+use transit_engine::take_placement::{LatchId, LeadPiece, ResolvedPlacement};
+use transit_model::{PassId, TrackId};
+use transit_playback::record::press::PressDecision;
+use transit_playback::record::write_log::Step;
+
+// Part 5's texts, as the record gives them.
+const ESTIMATED: &str = "Your recording was kept from the Record press. Its timing was estimated. Check the start and any loop crossings.";
+const SHORTENED: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept.";
+const SHORTENED_ESTIMATED: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept. \
+     Its timing was estimated. Check the start and any loop crossings.";
+const LOST: &str = "Recording starts slightly after you pressed Record. The earlier audio was unavailable.";
+const UNVERIFIED: &str = "The recording was kept, but its original start could not be verified. Check its position.";
+/// The recovery's sentence for a take whose plan says its lead was dropped and whose file verifies
+/// no origin (N7 judgment section 3's form: the audio named by its track).
+const DROPPED: &str = "The audio on Vox starts at the punch: the audio from the Record press was not kept.";
+
+/// The file a punch take's writer left: `lead` frames of lead under `flags`, then 400 after the
+/// latch, the size fields rewritten at Stop.
+fn written(track: TrackId, flags: u16, lead: u64) -> Vec<u8> {
+    let decision =
+        PressDecision { flags: flags::FINALIZED | flags, lead_frames: lead, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let steps = [Step::Publish, Step::Audio(lead.max(1)), Step::Audio(400), Step::Header];
+    let calls = writes(track, &decision, &steps);
+    prefix(&calls, calls.len(), None)
+}
+
+/// A take file with no take-origin chunk (stripped, or written without one): the recorder's
+/// plain header, then 1,000 frames.
+fn chunkless() -> Vec<u8> {
+    let mut bytes = transit_audio_io::wav_float_header(CHANNELS, RATE, 1_000).unwrap();
+    for f in 0..1_000u64 {
+        for c in 0..CHANNELS {
+            bytes.extend_from_slice(&sample(f, c).to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// What the plan says of the pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    /// The decision landed: the latch's identity, the raw lead `lead` and its pieces.
+    Decided(u64),
+    /// Prepared: the format declared, no latch, the host's estimate as its start.
+    Prepared,
+    /// Prepared, then the latch's identity written, the lead marked dropped (the hold era's P2).
+    Dropped,
+}
+
+fn plan(kind: Plan, track: TrackId, path: PathBuf) -> Recording {
+    let mut take = Take::new(track, path, CHANNELS);
+    take.placement = Some(ResolvedPlacement::ZERO);
+    let latch = !matches!(kind, Plan::Prepared);
+    if let Plan::Decided(lead) = kind {
+        take.press_frames = Some(lead);
+        let len = i64::try_from(lead).unwrap();
+        if len > 0 {
+            take.press_lead = vec![LeadPiece { at: LATCH - len, len }];
+        }
+    }
+    take.press_dropped = kind == Plan::Dropped;
+    Recording {
+        takes: vec![take],
+        rate: RATE,
+        count_in: Some(0),
+        pass_id: Some(PassId::from_bits(PASS)),
+        press_format: true,
+        latch_id: latch.then_some(LatchId { transport: TRANSPORT, output_frame: OUTPUT_FRAME }),
+        ..Recording::new(if latch { LATCH } else { LATCH - 100 })
+    }
+}
+
+fn vox(app: &mut StudioApp) -> TrackId {
+    TrackId(app.run("track.new", json!({"name": "Vox", "format": "stereo"})).unwrap()["tracks"][0].as_u64().unwrap())
+}
+
+/// The status line after Stop placed the take `file(track)` of the pass `kind` planned.
+fn at_completion(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> String {
+    let dir = transit_test_support::TestDir::created(&format!("press-reasons-stop-{tag}"));
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let track = vox(&mut app);
+    let path = dir.join("Vox_01.wav");
+    std::fs::write(&path, file(track)).unwrap();
+    app.record_start = LATCH;
+    app.take_plan = Some(plan(kind, track, path.clone()));
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(LATCH + 2_000, None, None);
+    app.finished_test_takes = Some((vec![(track, path)], None));
+    app.stop_play();
+    assert!(app.take_plan.is_none(), "{tag}: the pass was placed: {}", app.status);
+    app.status.to_string()
+}
+
+/// The status lines of two recoveries, in one app, of the same leftover: the take `file(track)`
+/// of the pass `kind` planned (no autosave folder is set, so the leftover stays for the second).
+fn at_recovery(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> [String; 2] {
+    let dir = transit_test_support::TestDir::new(&format!("press-reasons-recovery-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let track = TrackId(e.execute("track.new", &json!({"name": "Vox", "format": "stereo"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let folder = root.join(transit_engine::io::sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Vox_01.wav");
+    std::fs::write(&path, file(track)).unwrap();
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan(kind, track, path)));
+    drop(w);
+    let left = leftovers(&root);
+    assert_eq!(left.len(), 1, "{tag}: one leftover");
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.recover(&left[0]);
+    let first = app.status.to_string();
+    app.recover(&left[0]);
+    let second = app.status.to_string();
+    [first, second]
+}
+
+/// `said` holds each of `once` exactly once and none of `never`.
+fn says(tag: &str, said: &str, once: &[&str], never: &[&str]) {
+    for m in once {
+        assert_eq!(said.matches(m).count(), 1, "{tag}: said once: {m}\nstatus: {said}");
+    }
+    for m in never {
+        assert_eq!(said.matches(m).count(), 0, "{tag}: never said: {m}\nstatus: {said}");
+    }
+}
+
+/// A shortened lead beside the plan that agrees with it: the shortened beginning, once, at each
+/// of two recoveries (completion's host has no writer decision to agree with in this seam: there
+/// the estimate joins it, below).
+#[test]
+fn a_shortened_lead_is_said_once_at_each_recovery() {
+    for (k, said) in at_recovery("shortened", |t| written(t, flags::SHORTENED, 600), Plan::Decided(600)).iter().enumerate() {
+        says(&format!("shortened, recovery {k}"), said, &[SHORTENED], &[SHORTENED_ESTIMATED, ESTIMATED, LOST, UNVERIFIED]);
+    }
+}
+
+/// A shortened lead placed without its agreeing plan: the shortened beginning followed by the
+/// estimate, one message, once, at Stop and at each of two recoveries.
+#[test]
+fn a_shortened_lead_placed_by_an_estimate_is_said_once_at_stop_and_at_each_recovery() {
+    let file = |t| written(t, flags::SHORTENED, 600);
+    let stop = at_completion("shortened-estimated", file, Plan::Prepared);
+    says("shortened-estimated, stop", &stop, &[SHORTENED_ESTIMATED], &[ESTIMATED, LOST, UNVERIFIED]);
+    for (k, said) in at_recovery("shortened-estimated", file, Plan::Prepared).iter().enumerate() {
+        says(&format!("shortened-estimated, recovery {k}"), said, &[SHORTENED_ESTIMATED], &[ESTIMATED, LOST, UNVERIFIED]);
+    }
+}
+
+/// No press lead survived (the writer finalized a zero lead, the press lost): the lost press,
+/// once, at Stop and at each of two recoveries, also beside a decided plan that named a lead.
+#[test]
+fn a_lost_press_is_said_once_at_stop_and_at_each_recovery() {
+    let file = |t| written(t, flags::PRESS_LOST, 0);
+    for kind in [Plan::Prepared, Plan::Decided(1_000)] {
+        let stop = at_completion(&format!("lost-{kind:?}"), file, kind);
+        says(&format!("lost {kind:?}, stop"), &stop, &[LOST], &[ESTIMATED, SHORTENED, UNVERIFIED]);
+        for (k, said) in at_recovery(&format!("lost-{kind:?}"), file, kind).iter().enumerate() {
+            says(&format!("lost {kind:?}, recovery {k}"), said, &[LOST], &[ESTIMATED, SHORTENED, UNVERIFIED]);
+        }
+    }
+}
+
+/// A declared punch's file with no verifiable origin beside a plan holding the latch: placed from
+/// the latch, the unverified start said once, at Stop and at each of two recoveries.
+#[test]
+fn an_unverified_start_is_said_once_at_stop_and_at_each_recovery() {
+    let file = |_| chunkless();
+    let stop = at_completion("unverified", file, Plan::Decided(1_000));
+    says("unverified, stop", &stop, &[UNVERIFIED], &[ESTIMATED, SHORTENED, LOST]);
+    for (k, said) in at_recovery("unverified", file, Plan::Decided(1_000)).iter().enumerate() {
+        says(&format!("unverified, recovery {k}"), said, &[UNVERIFIED], &[ESTIMATED, SHORTENED, LOST]);
+    }
+}
+
+/// Recovery's dropped-lead sentence (a plan marking the lead dropped, a file verifying no origin):
+/// said once at each of two recoveries, beside the unverified start (two reasons, each once).
+#[test]
+fn recoverys_dropped_lead_sentence_is_said_once_at_each_recovery() {
+    for (k, said) in at_recovery("dropped", |_| chunkless(), Plan::Dropped).iter().enumerate() {
+        says(&format!("dropped, recovery {k}"), said, &[DROPPED, UNVERIFIED], &[ESTIMATED, SHORTENED, LOST]);
+    }
+}
+
+/// The hold era's dropped lead at Stop: the host's own sentence carries the loss, so the
+/// descriptor's lost press is not said beside it (part 5: every reason, the same outcome once).
+#[test]
+fn a_lost_press_is_not_said_beside_the_hosts_dropped_lead_sentence() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let mark = app.lap_mark();
+    app.engine.warn(LOST.to_string());
+    app.engine.warn(UNVERIFIED.to_string());
+    let mut report = "Recorded 1 clip. The audio on Vox starts at the punch: the audio from the Record press was not kept (the recovery plan could not be written)".to_string();
+    app.report_lap_notes(&mut report, mark);
+    says("dropped at stop", &report, &[UNVERIFIED, "was not kept"], &[LOST]);
+}

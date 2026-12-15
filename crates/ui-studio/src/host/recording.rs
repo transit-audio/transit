@@ -854,10 +854,22 @@ impl StudioApp {
         if said.iter().any(|m| m == transit_engine::take_placement::PRESS_LOST_NOTE) {
             notes.push(transit_engine::take_placement::PRESS_LOST_NOTE.trim_end_matches('.').to_string());
         }
-        // A press lead placed partly by an estimate (the MIDI side's, or an audio take's), once per
-        // pass (N7 judgment section 3).
-        if said.iter().any(|m| m == transit_engine::take_placement::PRESS_ESTIMATED_NOTE) {
-            notes.push(transit_engine::take_placement::PRESS_ESTIMATED_NOTE.trim_end_matches('.').to_string());
+        // The reasons a press lead's origin gives (ADR 0073 amendment 2026-12-13, part 5: an
+        // estimate, the MIDI side's or an audio take's; a shortened beginning; no press lead
+        // surviving; an unverified start), each once per pass, in the order said (N7 judgment
+        // section 3; independent read N1). A lost press is not said beside the host's own sentence
+        // for a dropped lead, which already says the audio starts at the punch (part 5: the same
+        // outcome once).
+        let dropped = transit_engine::take_placement::is_press_dropped_note(report)
+            || report.split(". ").any(transit_engine::take_placement::is_press_dropped_note);
+        for m in said.iter().filter(|m| transit_engine::take_placement::PRESS_ORIGIN_NOTES.contains(&m.as_str())) {
+            if dropped && m == transit_engine::take_placement::PRESS_LEAD_LOST_NOTE {
+                continue;
+            }
+            let m = m.trim_end_matches('.').to_string();
+            if !notes.contains(&m) {
+                notes.push(m);
+            }
         }
         if files > 2 || u64::try_from(short.len()).unwrap_or(u64::MAX) != files {
             notes.push(format!("{SHORT_LAP_NOTE}: {files} take files keep such a lap (see the log)"));

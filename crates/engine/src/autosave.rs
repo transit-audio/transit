@@ -730,9 +730,11 @@ fn midi_unrecovered(left: &Leftover, plan: &Recording) -> bool {
 pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISCOVERED_TAKE, UNREADABLE_JOURNAL as DISCOVERED_UNREADABLE_JOURNAL};
 
 /// Is `m`, said by the engine during a recovery, one the recovery report carries to the musician
-/// (the host's status assembly forwards only these and its own)?
+/// (the host's status assembly forwards only these and its own)? The reasons a take file's origin
+/// gives ([`crate::take_placement::PRESS_ORIGIN_NOTES`]) reach it through the lap notes, as at Stop.
 pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
+        || crate::take_placement::is_press_dropped_note(m)
         || m.starts_with(crate::take_origin::UNPLACED_LEAD)
         || (m.starts_with(crate::orphan_takes::PARTIAL_LEAD) && m.ends_with(crate::orphan_takes::PARTIAL_END))
 }

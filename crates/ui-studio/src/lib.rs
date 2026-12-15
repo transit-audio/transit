@@ -935,6 +935,8 @@ mod pass_number_tests;
 #[cfg(test)]
 mod pre_count_ui_tests;
 #[cfg(test)]
+mod press_reasons_report_tests;
+#[cfg(test)]
 mod rack_panel_tests;
 #[cfg(test)]
 mod recent_tests;
