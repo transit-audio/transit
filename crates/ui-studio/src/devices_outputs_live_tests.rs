@@ -2,7 +2,7 @@
 //! nine extra stereo outputs (as a hardware drum machine's companion plug-in does), put on a track
 //! of a real device-free Player and watched through the app's own frames (the device block, then
 //! the app's logic and drawing): the engine's outputs list holds the nine and the instrument card
-//! reads "+9 outputs"; a layout the plug-in changes later (`kIoChanged`) updates both.
+//! reads "9 extra outputs"; a layout the plug-in changes later (`kIoChanged`) updates both.
 //!
 //! The instance is made by the test's factory on a real plug-in host thread, as a hosted plug-in is
 //! (every id goes to the factory: no real plug-in, no scan of the machine). The factory holds the
@@ -20,7 +20,7 @@ use transit_model::{Insert, TrackId};
 use transit_playback::PluginTestHooks;
 use transit_plugin_host::{Config, Host};
 
-/// A VST3 id, so the card is a VST3 instrument's and may draw the chip.
+/// A VST3 id, so the card is a VST3 instrument's and may draw the Outputs button.
 const ID: &str = "vst3:0000000000000000000000000000365C";
 
 fn outs(n: u32) -> Vec<OutputDesc> {
@@ -182,7 +182,7 @@ impl T {
         }
     }
 
-    fn chip(&self) -> String {
+    fn button_text(&self) -> String {
         self.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).expect("the instrument card").outputs_text.clone()
     }
 
@@ -198,22 +198,22 @@ fn an_instrument_declaring_nine_outputs_at_its_first_activation_shows_them() {
     t.frames_until_live(10_000);
     t.frames(4);
     assert_eq!(t.app.engine.plugin_outputs(t.t), outs(9), "the engine's list holds the nine");
-    assert_eq!(t.chip(), "+9 outputs");
+    assert_eq!(t.button_text(), "9 extra outputs");
 }
 
 #[test]
-fn a_layout_the_instrument_changes_later_updates_the_list_and_the_chip() {
+fn a_layout_the_instrument_changes_later_updates_the_list_and_the_button() {
     let mut t = T::new();
     t.frames_until_live(10_000);
     t.frames(4);
-    assert_eq!(t.chip(), "+9 outputs");
+    assert_eq!(t.button_text(), "9 extra outputs");
     // The plug-in asks for a re-read (`kIoChanged`) and its host re-prepares it with three.
     t.declared.set(outs(3));
     t.frames(4);
     assert_eq!(t.app.engine.plugin_outputs(t.t), outs(3));
-    assert_eq!(t.chip(), "+3 outputs");
+    assert_eq!(t.button_text(), "3 extra outputs");
     t.declared.set(Vec::new());
     t.frames(4);
     assert_eq!(t.app.engine.plugin_outputs(t.t), vec![]);
-    assert_eq!(t.chip(), "", "no outputs: no chip");
+    assert_eq!(t.button_text(), "", "no outputs: no button");
 }

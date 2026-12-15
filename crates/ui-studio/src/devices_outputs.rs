@@ -1,61 +1,100 @@
-//! The instrument card's outputs chip (ADR 0068 decision 7, #365) and its New Track from Output list.
+//! The hosted instrument card's Outputs button (ADR 0068 decision 7, #365): a menu button on its
+//! own row under the format line, shown when the plug-in declares extra outputs (or, unavailable,
+//! when tracks still wait for the outputs of a plug-in that is not loaded). Its list is New Track
+//! from Output, opened upward from the bottom pane. Design language: Device chain › Outputs button;
+//! Application chrome › Buttons › Menu button and On a raised surface; Menus and popups › Popup,
+//! Row and Direction from the bottom pane. The words and the geometry are
+//! [`crate::devices_outputs_model`]'s.
+//!
+//! A pick runs `track.new_from_output` through [`StudioApp::new_track_from_output`], the one command
+//! the control invokes; opening, moving in and closing the list change nothing.
 
 use crate::StudioApp;
 use crate::arrange::r4;
+use crate::devices_outputs_model::{self as model, ListMetrics, Outputs};
+use crate::icons::Icon;
 use crate::mixer::{DeviceCard, MenuItem};
 use crate::theme::TOKENS;
-use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
-use transit_model::TrackId;
+use crate::tokens::{self, chrome as c};
+use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use transit_model::{OutputKey, SourceSlot, TrackId};
 
-/// The rows of the instrument card's New Track from Output list (ADR 0068 decision 7): "2 · Snare
-/// (stereo)" per output; an output already taken shows the track it feeds and is disabled. The output
-/// number picked, if any.
-fn output_rows(app: &StudioApp, ui: &mut Ui, t: TrackId, outputs: &[transit_dsp::OutputDesc], menu: &mut Vec<MenuItem>) -> Option<u32> {
+/// The button's row on the 168 card: 8 in from either side, 46 down, 22 high.
+const INSET: f32 = 8.0;
+const TOP: f32 = 46.0;
+const HEIGHT: f32 = 22.0;
+/// The text's left inset, the chevron's size and its right inset.
+const TEXT_IN: f32 = 8.0;
+const CHEVRON: f32 = 12.0;
+const CHEVRON_IN: f32 = 5.0;
+/// Between the text's room and the chevron.
+const TEXT_GAP: f32 = 6.0;
+/// The list's note line: what a pick does.
+pub(crate) const NOTE: &str = "New track from output";
+
+/// One output row: its value for `ui.inspect`, its label, and the track that takes it, if any.
+struct Row {
+    number: u32,
+    label: String,
+    taker: Option<String>,
+}
+
+fn rows(app: &StudioApp, t: TrackId, outputs: &[transit_dsp::OutputDesc]) -> Vec<Row> {
     let s = app.engine.session();
-    let mut picked = None;
-    for o in outputs {
-        let key = transit_model::OutputKey { index: o.index, id: o.id, name: o.name.clone(), channels: o.channels };
-        let number = key.number();
-        let width = match o.channels {
-            1 => "mono".to_string(),
-            2 => "stereo".to_string(),
-            n => format!("{n} channels"),
-        };
-        let label = format!("{number} · {} ({width})", transit_model::audio_from::output_name(&key));
-        let taker = s.output_taker(t, transit_model::SourceSlot::Instrument, &key).map(|x| x.name.clone());
-        let row = crate::chrome::MenuRow::new(label.clone());
-        let row = match &taker {
-            Some(name) => row.right_text(name.clone()),
-            None => row,
-        };
-        let b = ui.add_enabled(taker.is_none(), row);
-        menu.push(MenuItem::at(ui, label, format!("output:{number}"), b.rect));
-        if b.clicked() {
-            picked = Some(number);
-            ui.close();
-        }
+    outputs
+        .iter()
+        .map(|o| {
+            let key = OutputKey { index: o.index, id: o.id, name: o.name.clone(), channels: o.channels };
+            let width = match o.channels {
+                1 => "mono".to_string(),
+                2 => "stereo".to_string(),
+                n => format!("{n} channels"),
+            };
+            let number = key.number();
+            Row {
+                number,
+                label: format!("{number} · {} ({width})", transit_model::audio_from::output_name(&key)),
+                taker: s.output_taker(t, SourceSlot::Instrument, &key).map(|x| x.name.clone()),
+            }
+        })
+        .collect()
+}
+
+/// The tracks whose route names an output of `t`'s instrument (connected or waiting), in session order.
+fn receivers(app: &StudioApp, t: TrackId) -> Vec<String> {
+    let s = app.engine.session();
+    s.tracks
+        .iter()
+        .filter(|x| x.audio_from.as_ref().is_some_and(|a| a.track == t && a.slot == SourceSlot::Instrument && !a.parked))
+        .map(|x| x.name.clone())
+        .collect()
+}
+
+/// The list's measures in this app's chrome (a popup menu without checks).
+fn metrics(ui: &Ui) -> ListMetrics {
+    ListMetrics {
+        row: c::ROW_HEIGHT,
+        spacing: ui.spacing().item_spacing.y,
+        // `chrome::menu_note` is one row of the menu's style: a row's height.
+        note: c::ROW_HEIGHT,
+        frame: c::POPUP_PADDING + 1.0,
+        gap: c::COMBO_POPUP_GAP,
+        width: model::LIST_WIDTH,
     }
-    picked
 }
 
-/// The chip text: "+9 outputs" while none is routed, "3 of 9 outputs" once some are taken.
-pub(crate) fn outputs_chip_text(total: usize, taken: usize) -> String {
-    let noun = if total == 1 { "output" } else { "outputs" };
-    if taken == 0 { format!("+{total} {noun}") } else { format!("{taken} of {total} {noun}") }
-}
-
-/// The instrument card's outputs chip (ADR 0068 decision 7): drawn only when the plug-in declares
-/// extra outputs, right-aligned beside the format line (under it when the words do not fit there). A click opens the New Track from Output list.
+/// The instrument card's Outputs button at its row of card `r`, and its list while open. Records
+/// the button, its words, its state and the open list on `c`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn outputs_chip(
+pub(crate) fn outputs_button(
     app: &mut StudioApp,
     ui: &mut Ui,
     pc: &egui::Painter,
     lane: Rect,
     t: TrackId,
     plugin: &str,
+    name: &str,
     r: Rect,
-    kind_r: Rect,
     menu: &mut Vec<MenuItem>,
     c: &mut DeviceCard,
 ) {
@@ -64,53 +103,112 @@ pub(crate) fn outputs_chip(
         return;
     }
     let outputs = app.engine.plugin_outputs(t);
-    if outputs.is_empty() {
+    let rows = rows(app, t, &outputs);
+    let takers: Vec<String> = rows.iter().filter_map(|x| x.taker.clone()).collect();
+    let waiting = if outputs.is_empty() { receivers(app, t) } else { Vec::new() };
+    let (source, frozen) = app.engine.session().track(t).map_or((String::new(), false), |x| (x.name.clone(), x.freeze.is_some()));
+    let Some(face) = model::face(&Outputs { plugin: name, source: &source, total: outputs.len(), takers: &takers, frozen, receivers: &waiting })
+    else {
+        return;
+    };
+    let b = Rect::from_min_size(pos2(r.min.x + INSET, r.min.y + TOP), vec2(r.width() - 2.0 * INSET, HEIGHT));
+    let id = ui.id().with(("outputs_button", t.0));
+    let popup_id = id.with("popup");
+    let ctx = ui.ctx().clone();
+    let was_open = face.available && egui::Popup::is_id_open(&ctx, popup_id);
+    let sense = if face.available { Sense::click() } else { Sense::hover() };
+    let resp = ui.interact(b.intersect(lane), id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, face.available, &face.text));
+    let open_now = face.available && egui::Popup::is_id_open(&ctx, popup_id) != resp.clicked();
+    paint_face(&ctx, pc, b, &face, resp.hovered(), open_now);
+    c.outputs_button = r4(b);
+    c.outputs_text = face.text.clone();
+    c.outputs_hover = face.hover.clone();
+    c.outputs_available = face.available;
+    let resp = resp.on_hover_text(&face.hover);
+    if !face.available {
         return;
     }
-    let taken = {
-        let s = app.engine.session();
-        outputs
-            .iter()
-            .filter(|o| {
-                let key = transit_model::OutputKey { index: o.index, id: o.id, name: o.name.clone(), channels: o.channels };
-                s.output_taker(t, transit_model::SourceSlot::Instrument, &key).is_some()
-            })
-            .count()
-    };
-    let font = FontId::proportional(10.0);
-    let (height, pad) = (16.0, 6.0);
-    let right = r.max.x - 8.0;
-    let room = right - (kind_r.max.x + 6.0);
-    let width_of = |text: &str| pc.layout_no_wrap(text.to_string(), font.clone(), TOKENS.text).size().x + 2.0 * pad;
-    let text = outputs_chip_text(outputs.len(), taken);
-    let w = width_of(&text);
-    // Beside the format line when the words fit there, else on the free line under it, left-aligned
-    // with it; the card's height does not change.
-    let b = if w <= room {
-        Rect::from_min_size(pos2(right - w, kind_r.center().y - height / 2.0), vec2(w, height))
+    let place = model::list_place(b, ctx.content_rect(), rows.len(), &metrics(ui), ctx.pixels_per_point());
+    // egui puts the list the gap from this rectangle's facing edge: the model's whole-pixel edge.
+    let (align, anchor) = if place.above {
+        (egui::RectAlign::TOP_START, Rect::from_min_max(pos2(b.min.x, place.rect.max.y + c::COMBO_POPUP_GAP), b.max))
     } else {
-        Rect::from_min_size(pos2(r.min.x + 8.0, kind_r.center().y + 12.0 - height / 2.0), vec2(w, height))
+        (egui::RectAlign::BOTTOM_START, Rect::from_min_max(b.min, pos2(b.max.x, place.rect.min.y - c::COMBO_POPUP_GAP)))
     };
-    let resp = ui.interact(b.intersect(lane), ui.id().with(("outputs_chip", t.0)), Sense::click());
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    let fill = if open {
-        TOKENS.surface_selected
-    } else if resp.hovered() {
-        TOKENS.button_hover
-    } else {
-        TOKENS.surface_raised
-    };
-    pc.rect_filled(b, b.height() / 2.0, fill);
-    pc.rect_stroke(b, b.height() / 2.0, Stroke::new(1.0, TOKENS.line_strong), egui::StrokeKind::Inside);
-    pc.text(b.center(), Align2::CENTER_CENTER, &text, font, TOKENS.text);
-    c.outputs_chip = r4(b);
-    c.outputs_text = text;
-    let resp = resp.on_hover_text("This instrument has more outputs. Give one its own track.");
-    let mut from_output = None;
-    crate::chrome::popup_menu(&resp, true).width(260.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        from_output = output_rows(app, ui, t, &outputs, menu);
-    });
-    if let Some(number) = from_output {
+    let mut from_mouse = None;
+    let shown = crate::chrome::popup_menu(&resp, false)
+        .width(model::LIST_WIDTH)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .anchor(egui::PopupAnchor::ParentRect(anchor))
+        .gap(c::COMBO_POPUP_GAP)
+        .align(align)
+        .align_alternatives(&[])
+        .show(|ui| {
+            ui.set_width(model::LIST_WIDTH - 2.0 * (c::POPUP_PADDING + 1.0));
+            crate::chrome::menu_note(ui, egui::RichText::new(NOTE).font(tokens::LABEL_CAPTION.font_id(ui.ctx())).color(TOKENS.text_faint));
+            let spacing = ui.spacing().item_spacing.y;
+            let view = place.rows as f32 * c::ROW_HEIGHT + place.rows.saturating_sub(1) as f32 * spacing;
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt(("outputs_list", t.0))
+                .max_height(view)
+                .min_scrolled_height(view)
+                .auto_shrink([false, true])
+                .animated(false);
+            if !was_open {
+                // Opens at its top (output 2 first), however it grew.
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                for row in &rows {
+                    let b = ui.add_enabled(row.taker.is_none(), crate::chrome::MenuRow::new(row.label.clone()));
+                    menu.push(MenuItem::at(ui, row.label.clone(), format!("output:{}", row.number), b.rect));
+                    if let Some(taker) = &row.taker {
+                        // The taking track, readable on the disabled row: Sans 400 11 `text.faint`,
+                        // ending 12 inside the popup (8 inside the row).
+                        let end = pos2(b.rect.max.x - c::ROW_PADDING[1], b.rect.center().y);
+                        ui.painter().with_clip_rect(ui.clip_rect()).text(
+                            end,
+                            Align2::RIGHT_CENTER,
+                            taker,
+                            tokens::LABEL_CAPTION.font_id(ui.ctx()),
+                            TOKENS.text_faint,
+                        );
+                        b.on_disabled_hover_text(format!("{taker} takes this output"));
+                    } else if b.clicked() {
+                        from_mouse = Some(row.number);
+                        ui.close();
+                    }
+                }
+            });
+        });
+    let open = shown.is_some() && egui::Popup::is_id_open(&ctx, popup_id);
+    c.outputs_list = shown.filter(|_| open).map_or([0.0; 4], |s| r4(s.response.rect));
+    c.outputs_rows_shown = if open { place.rows } else { 0 };
+    c.outputs_list_above = open && place.above;
+    if let Some(number) = from_mouse {
         let _ = app.new_track_from_output(t, number);
     }
+}
+
+/// The face: the raised-surface button's fill by state, the text from the left, the chevron at the
+/// right. A focused button gets its ring from [`crate::chrome::focus_ring`].
+fn paint_face(ctx: &egui::Context, pc: &egui::Painter, b: Rect, face: &model::Face, hovered: bool, open: bool) {
+    let (fill, ink, chevron) = if !face.available {
+        (TOKENS.toggle_unavailable_fill, TOKENS.ink_arrow, TOKENS.ink_arrow)
+    } else if open {
+        (TOKENS.surface_selected, TOKENS.text, TOKENS.text_muted)
+    } else if hovered {
+        // `chrome.button.onRaised.hover` (= `line.strong`).
+        (TOKENS.line_strong, TOKENS.text, TOKENS.text_muted)
+    } else {
+        (TOKENS.button_hover, TOKENS.text, TOKENS.text_faint)
+    };
+    pc.rect_filled(b, c::RADIUS_CONTROL, fill);
+    let room = b.width() - TEXT_IN - TEXT_GAP - CHEVRON - CHEVRON_IN;
+    let mut job = egui::text::LayoutJob::single_section(face.text.clone(), egui::TextFormat::simple(c::BUTTON_FONT.font_id(ctx), ink));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let galley = pc.layout_job(job);
+    pc.galley(pos2(b.min.x + TEXT_IN, b.center().y - galley.size().y / 2.0), galley, ink);
+    crate::icons::paint(pc, pos2(b.max.x - CHEVRON_IN - CHEVRON / 2.0, b.center().y), Icon::ChevronDown, CHEVRON, chevron);
 }

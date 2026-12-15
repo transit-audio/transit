@@ -330,7 +330,7 @@ fn card_body(
         ));
     }
     if slot.is_none() && ins.is_some() && ext.is_none() && load.is_none() && !stuck {
-        crate::devices_outputs::outputs_chip(app, ui, &pc, lane, t, &plugin, r, kind_r, menu, &mut c);
+        crate::devices_outputs::outputs_button(app, ui, &pc, lane, t, &plugin, &name, r, menu, &mut c);
     }
     c.status = kind;
     if c.bypass {
