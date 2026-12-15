@@ -36,8 +36,10 @@ pub(crate) enum Cause {
     Touching,
     /// The containing observation alone on its side steps away from the group beside it.
     Singleton,
-    /// The used set does not agree (no established level).
+    /// The used set does not agree.
     Agreement,
+    /// No group the comparisons form over the region establishes a level (line 6 viii).
+    NoEstablished,
     /// The containing observation has no successor on its placement segment.
     NoSubsequent,
     /// The placed frame moved out of its observation twice, or out of its segment.
@@ -496,6 +498,34 @@ impl History {
 
     /// Whether an interval of `scope` touches the region (a veto only from the start's side after
     /// its missing evidence: the asymmetric veto).
+    /// Line 6 viii: whether a member of the region (entries `first..=last`, one placement
+    /// segment) belongs to a group the comparisons form that establishes in `φ`: an after side
+    /// beginning at or before it, or a before side ending at or after it. None while no group
+    /// establishes and a group's size is not known yet. Bounded: at most `2K + 7` groups of four.
+    fn region_established(&self, first: u64, last: u64) -> Option<bool> {
+        let scale = self.scale();
+        let establishes = |members: &[Entry]| Group::of(scale, members).is_some_and(|g| g.capture.established);
+        let mut unknown = false;
+        for x in first.saturating_sub(3)..=last {
+            if self.evidence(x).is_none() {
+                continue;
+            }
+            match self.after_side(x) {
+                Some((k, members)) if x + k as u64 > first && establishes(&members[..k]) => return Some(true),
+                Some(_) => {}
+                None => unknown = true,
+            }
+        }
+        for y in first..=last.saturating_add(3) {
+            let Some(e) = self.evidence(y) else { continue };
+            let (k, members) = self.before_side(y, i128::from(e.end()));
+            if k >= 2 && y + 1 - k as u64 <= last && establishes(&members[..k]) {
+                return Some(true);
+            }
+        }
+        if unknown { None } else { Some(false) }
+    }
+
     fn region_touched(&self, support: &Support, scope: u64) -> bool {
         self.region(support).is_some_and(|(_, start, end)| self.store.records().iter().any(|r| r.scope == scope && r.touches_region(start, end)))
     }
@@ -535,6 +565,15 @@ impl History {
         // The after side complete.
         if after.stop == Stop::End {
             return waiting(Wait::Awaiting);
+        }
+        // A region with no member of an established group (line 6 viii): agreement alone is not
+        // a level (three observations before a cut can have no evaluable split).
+        let members = support.before.seqs[..support.before.len].iter().chain(&after.seqs[..after.len]);
+        let last = members.copied().chain(std::iter::once(c)).max().unwrap_or(c);
+        match self.region_established(first, last) {
+            Some(true) => {}
+            Some(false) => return unstable(Cause::NoEstablished),
+            None => return waiting(Wait::Awaiting),
         }
         // Agreement (line 7).
         let n = support.n;

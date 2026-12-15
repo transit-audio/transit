@@ -64,3 +64,20 @@ fn the_focusrite_trace_places_its_982_healthy_windows_exactly() {
     }
     assert_eq!(windows, 982);
 }
+
+/// Line 6 viii (b076c interpretation 6, corrected): three observations followed by a cut can have
+/// no evaluable split, so agreement cannot stand in for an established level. At 4096 frames and
+/// 48 kHz, capture stamps +10, 0 and +10 ms on blocks 0 to 2, block 3 Invalid, T = 127 ms: two of
+/// the three agree although neither adjacent pair establishes. Unstable, never Exact.
+#[test]
+fn three_observations_before_a_cut_without_an_established_group_are_unstable() {
+    use super::displaced::{Case, Kind, MS};
+    use crate::record::start::observed::{Cause, Refusal};
+    let mut case = Case::new(4_096, 48_000, super::contract::ms(127), &[]);
+    case.patterns = vec![(Kind::Capture, |k| if k == 0 || k == 2 { 10 * MS } else { 0 })];
+    case.invalid = Some(|k| k == 3);
+    let run = super::displaced_stream::record(&case);
+    assert_eq!(run.truth, Some(6_096));
+    let decided = run.stream.shadow.decided.map(|(decision, _)| decision);
+    assert_eq!(decided, Some(Decision::Refused(Refusal::Unstable(Cause::NoEstablished))));
+}
