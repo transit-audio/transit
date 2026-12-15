@@ -71,9 +71,20 @@ fn dense_clean_gaps_2_1_ms_at_the_resumption() {
     row("Dense clean gaps, 2.1 ms, at the resumption", &record(&dense_clean_gap(2_100_000, 0)), Some(25_600), refused(Unstable));
 }
 
+/// The record holding the resumption (RULING 1: the dense comparison's union is kept whole, so a
+/// start 100 ms later still touches it): its frames, and its earliest E5 eligibility after the
+/// resumption (one nominal second after the union's final end), in µs.
+fn dense_union(run: &super::displaced_stream::Run) -> ((u64, u64), u64) {
+    let records = run.stream.shadow.history.store().records();
+    let union = records.iter().find(|r| r.start_frame <= 25_600 && r.end_frame > 25_600).expect("a record holds the resumption");
+    ((union.start_frame, union.end_frame), 1_000_000 + (union.end_frame - 25_600) * 1_000_000 / 48_000)
+}
+
 #[test]
 fn dense_clean_gaps_2_1_ms_100_ms_later() {
-    row("Dense clean gaps, 2.1 ms, 100 ms later", &record(&dense_clean_gap(2_100_000, ms(100))), Some(30_400), refused(Changed));
+    let run = record(&dense_clean_gap(2_100_000, ms(100)));
+    assert_eq!(dense_union(&run), ((22_528, 28_672), 1_064_000), "the 2.1 ms union and its earliest E5 eligibility");
+    row("Dense clean gaps, 2.1 ms, 100 ms later", &run, Some(30_400), refused(Unstable));
 }
 
 #[test]
@@ -83,7 +94,9 @@ fn dense_clean_gaps_20_ms_at_the_resumption() {
 
 #[test]
 fn dense_clean_gaps_20_ms_100_ms_later() {
-    row("Dense clean gaps, 20 ms, 100 ms later", &record(&dense_clean_gap(20 * MS, ms(100))), Some(30_400), refused(Changed));
+    let run = record(&dense_clean_gap(20 * MS, ms(100)));
+    assert_eq!(dense_union(&run), ((22_016, 29_184), 1_074_666), "the 20 ms union and its earliest E5 eligibility");
+    row("Dense clean gaps, 20 ms, 100 ms later", &run, Some(30_400), refused(Unstable));
 }
 
 #[test]
