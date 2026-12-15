@@ -501,3 +501,38 @@ fn a_held_key_acts_once() {
         }
     }
 }
+
+/// The keyboard's marked row is on screen whenever the mark is set or moves: 63 outputs with the
+/// first 20 taken, so the first free row (output 22) lies below the twelve rows the list shows.
+#[test]
+fn the_marked_row_is_visible_when_it_is_set_and_when_it_moves() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 63);
+        for n in 2..=21 {
+            r.app.new_track_from_output(r.t, n).unwrap();
+        }
+        r.frames(3);
+        r.focus_button();
+        let visible = |r: &Rig, what: &str| {
+            let marked = r.card().outputs_key_row.unwrap_or_else(|| panic!("a marked row {what} at {ppp}"));
+            let (row, list) = (r.row(marked), rect(r.card().outputs_list));
+            let top = r.texts(NOTE)[0].0.max.y;
+            assert!(
+                row.min.y >= top - 0.5 && row.max.y <= list.max.y + 0.5,
+                "output {marked} {what} at {ppp}: row {row:?} must sit under the note (bottom {top}) and inside the list {list:?}"
+            );
+        };
+        r.key(Key::Enter);
+        assert!(r.open(), "at {ppp}");
+        assert_eq!(r.card().outputs_key_row, Some(22), "the first free row at {ppp}");
+        visible(&r, "after the keyboard open");
+        for step in 1..=14 {
+            r.key(Key::ArrowDown);
+            visible(&r, &format!("after Down {step}"));
+        }
+        for step in 1..=16 {
+            r.key(Key::ArrowUp);
+            visible(&r, &format!("after Up {step}"));
+        }
+    }
+}
