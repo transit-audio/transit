@@ -52,7 +52,7 @@ pub(crate) use place::OrdinalCheck;
 #[cfg(test)]
 pub(crate) use settle::Settling;
 #[cfg(test)]
-pub(crate) use store::Record;
+pub(crate) use store::{RECORDS, Record};
 
 /// Entries kept per input generation (one boxed slice, allocated in [`History::new`]): 2.73 s at
 /// 16 frames and 192 kHz. A start whose evidence has been evicted is refused (`Capacity`).

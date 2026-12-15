@@ -184,3 +184,38 @@ fn shapes_carry_the_duplex_ordinal_and_the_helpers_read_the_nominal_line() {
     let late = Case::new(4_096, 48_000, 0, &[Shift::onward(Kind::Capture, 200 * MS, 3)]);
     assert!(late.direction_valid(3) && !late.direction_valid(4));
 }
+
+/// Store pressure reaches the pump's own history and the shadow's alike: the design's 64 records,
+/// fill the store; 65 overflow both (one call per stream: a second call's records would union with
+/// the first's, which share their frames).
+#[test]
+fn forced_unsettled_records_reach_the_pump_and_the_shadow_alike() {
+    use crate::record::start::observed::RECORDS;
+    let both = |stream: &Stream| {
+        let shadow = &stream.shadow.history;
+        let pump = stream.pump.history.as_deref().map(|h| (h.store().records().len(), h.overflowed()));
+        assert_eq!(pump, Some((shadow.store().records().len(), shadow.overflowed())), "the pump's history and the shadow's alike");
+        (shadow.store().records().len(), shadow.overflowed())
+    };
+    for (n, expected) in [(RECORDS, (RECORDS, false)), (RECORDS + 1, (RECORDS, true))] {
+        let mut stream = Stream::open(&Case::new(4_096, 48_000, 0, &[]));
+        stream.force_unsettled(n);
+        assert_eq!(both(&stream), expected, "{n} unsettled records");
+    }
+}
+
+/// The rig's transport and lifecycle hooks: a clock wait is the start's Waiting stage, Stop cancels
+/// a start that was not applied, and a teardown ends the worker and marks it finished.
+#[test]
+fn the_rig_waits_for_a_clock_stops_and_tears_down() {
+    use crate::record::start::Status;
+    let mut stream = Stream::open(&Case::new(4_096, 48_000, 250_000_000, &[]));
+    let mut take = stream.arm();
+    take.wait_for_clock();
+    assert_eq!(take.start.status(), Status::Waiting);
+    take.stop();
+    assert_eq!(take.start.status(), Status::Cancelled, "Stop cancels a start that was not applied");
+    let finished = std::sync::Arc::clone(&stream.pump.state.finished);
+    stream.tear_down();
+    assert!(finished.load(std::sync::atomic::Ordering::Acquire), "the worker is finished");
+}

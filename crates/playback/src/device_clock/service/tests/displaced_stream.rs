@@ -50,6 +50,15 @@ impl Take {
             start::Point { host_ns: host, output_frame: 0, position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 } };
         assert!(self.publisher.start_placed(self.start.ticket(), point, ordinal, host == 0));
     }
+    /// The transport waits for the output clock before it latches ([`start::Publisher::waiting`]).
+    pub(super) fn wait_for_clock(&mut self) {
+        assert!(self.publisher.waiting(self.start.ticket()));
+    }
+    /// Stop, as it is submitted: a start not applied yet is cancelled first
+    /// ([`start::Control::cancel`]); an applied one stays readable while the take finalizes.
+    pub(super) fn stop(&self) {
+        self.control.cancel();
+    }
     pub(super) fn outcome(&self) -> Outcome {
         match self.reader.frame() {
             Ok(None) => Outcome::Pending,
@@ -350,6 +359,20 @@ impl Stream {
     pub(super) fn origin(&self) -> Option<u64> {
         let newest = self.delivered.checked_sub(1)?;
         Some(self.observer.next_frame() - self.case.frames(newest))
+    }
+    /// Force `n` unsettled records into the pump's own history and the shadow's alike (store
+    /// pressure in a test build; both stay fed and pinned as before).
+    pub(super) fn force_unsettled(&mut self, n: usize) {
+        self.pump.history.as_deref_mut().expect("an input pump keeps its history").force_unsettled(n);
+        self.shadow.history.force_unsettled(n);
+    }
+    /// The device closes: the clock service requests its worker's stop, the worker's next step ends
+    /// its loop, and the pump is dropped (a pending placement fails, as `Pump`'s drop ensures).
+    pub(super) fn tear_down(self) {
+        let Stream { mut pump, now, .. } = self;
+        pump.state.stop.store(true, AtomicOrdering::Release);
+        assert!(!pump.step(|| Some(now)), "a stopped worker ends");
+        drop(pump);
     }
     pub(super) fn fitter(&self) -> &ClockFitter {
         &self.pump.reader.inner.fitter

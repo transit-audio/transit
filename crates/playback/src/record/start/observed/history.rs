@@ -228,6 +228,12 @@ impl History {
     pub(crate) fn store(&self) -> &Store {
         &self.store
     }
+    /// Test builds: force `n` unsettled records into the transition store, in the current history
+    /// scope (the design's "Store overflow": unsettled intervals forced into one generation).
+    #[cfg(test)]
+    pub(crate) fn force_unsettled(&mut self, n: usize) {
+        self.store.force_unsettled(n, self.scope_start);
+    }
     /// Pin, before a step's drain, every record a pending start at host time `floor` onward can
     /// reference (design section f: pins before pruning, including the first drain).
     pub(crate) fn pin(&mut self, floor: u64) {
