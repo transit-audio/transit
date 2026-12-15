@@ -115,6 +115,18 @@ fn at_completion(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> St
 /// The status lines of two recoveries, in one app, of the same leftover: the take `file(track)`
 /// of the pass `kind` planned (no autosave folder is set, so the leftover stays for the second).
 fn at_recovery(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> [String; 2] {
+    let (_dir, left) = leftover(tag, file, kind);
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.recover(&left);
+    let first = app.status.to_string();
+    app.recover(&left);
+    let second = app.status.to_string();
+    [first, second]
+}
+
+/// The leftover a crash of the pass `kind` planned leaves, its take `file(track)`, with the folder
+/// holding it (removed when dropped: keep it until the leftover is recovered).
+fn leftover(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> (transit_test_support::TestDir, transit_engine::autosave::Leftover) {
     let dir = transit_test_support::TestDir::new(&format!("press-reasons-recovery-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     let root = dir.join("Autosave");
@@ -127,14 +139,9 @@ fn at_recovery(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> [Str
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(plan(kind, track, path)));
     drop(w);
-    let left = leftovers(&root);
+    let mut left = leftovers(&root);
     assert_eq!(left.len(), 1, "{tag}: one leftover");
-    let mut app = StudioApp::new(Engine::default(), None, Services::default());
-    app.recover(&left[0]);
-    let first = app.status.to_string();
-    app.recover(&left[0]);
-    let second = app.status.to_string();
-    [first, second]
+    (dir, left.remove(0))
 }
 
 /// `said` holds each of `once` exactly once and none of `never`.
@@ -162,11 +169,27 @@ fn a_shortened_lead_is_said_once_at_each_recovery() {
 #[test]
 fn a_shortened_lead_placed_by_an_estimate_is_said_once_at_stop_and_at_each_recovery() {
     let file = |t| written(t, flags::SHORTENED, 600);
+    // SHORTENED is a substring of the combined message: counted by occurrence, it appears exactly
+    // once, so the shortened text is never also said on its own beside the combined one.
     let stop = at_completion("shortened-estimated", file, Plan::Prepared);
-    says("shortened-estimated, stop", &stop, &[SHORTENED_ESTIMATED], &[ESTIMATED, LOST, UNVERIFIED]);
+    says("shortened-estimated, stop", &stop, &[SHORTENED_ESTIMATED, SHORTENED], &[ESTIMATED, LOST, UNVERIFIED]);
     for (k, said) in at_recovery("shortened-estimated", file, Plan::Prepared).iter().enumerate() {
-        says(&format!("shortened-estimated, recovery {k}"), said, &[SHORTENED_ESTIMATED], &[ESTIMATED, LOST, UNVERIFIED]);
+        says(&format!("shortened-estimated, recovery {k}"), said, &[SHORTENED_ESTIMATED, SHORTENED], &[ESTIMATED, LOST, UNVERIFIED]);
     }
+}
+
+/// A later pass's report holds none of an earlier pass's reasons (the delta read's item 4): in one
+/// app, a recovery of a pass that said its shortened beginning, then a recovery of another pass
+/// whose full lead agrees with its plan, which gives no reason at all.
+#[test]
+fn a_later_passs_report_holds_none_of_an_earlier_passs_reasons() {
+    let (_earlier_dir, earlier) = leftover("earlier-pass", |t| written(t, flags::SHORTENED, 600), Plan::Decided(600));
+    let (_later_dir, later) = leftover("later-pass", |t| written(t, 0, 1_000), Plan::Decided(1_000));
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.recover(&earlier);
+    says("the earlier pass", &app.status.to_string(), &[SHORTENED], &[SHORTENED_ESTIMATED, ESTIMATED, LOST, UNVERIFIED]);
+    app.recover(&later);
+    says("the later pass", &app.status.to_string(), &[], &[ESTIMATED, SHORTENED, LOST, UNVERIFIED]);
 }
 
 /// No press lead survived (the writer finalized a zero lead, the press lost): the lost press,
