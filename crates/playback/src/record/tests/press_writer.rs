@@ -165,6 +165,99 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     assert!(approximate(&reader));
 }
 
+/// The take writer's file at `path` as its descriptor reads it: the flags and the lead in frames.
+fn descriptor(path: &std::path::Path) -> (u16, u64) {
+    let bytes = std::fs::read(path).unwrap();
+    match transit_audio_io::take_origin::scan(&bytes, bytes.len() as u64).unwrap().origin {
+        transit_audio_io::take_origin::Origin::Verified(o) => (o.flags, o.lead_frames),
+        other => panic!("the descriptor does not verify: {other:?}"),
+    }
+}
+
+/// What a late latch left (see [`latch_with_held`]).
+struct LateLatch {
+    lead: press::PressLead,
+    decision: (u16, u64),
+    descriptor: (u16, u64),
+    file: Vec<f32>,
+    held: Vec<f32>,
+    approximate: bool,
+}
+
+/// The maintainer's ruling (2026-12-15): "Approved: preserve the shortened lead whenever captured
+/// material remains. Report it as lost only when none survives." A latch placed only after the
+/// bounded pre-start buffer let go of the input up to `held_before_latch` frames before the latch
+/// (the press 500 frames before the arm, the latch 2,000 after it): the decision's and the take
+/// file's descriptor's SHORTENED and PRESS_LOST flags with the lead, the file's frames, and every
+/// frame the buffer still held from its oldest on.
+fn latch_with_held(name: &str, held_before_latch: u64) -> LateLatch {
+    use transit_audio_io::take_origin::flags;
+    let (_fake, recorder) = pumped(40, 4);
+    let arm = 40 * BLOCK;
+    let latch = arm + 2_000;
+    let (reader, input_start, mut mapping, map, now) = late_clocked_start(latch, arm - 500);
+    // A punch take of the press protocol: its descriptor reserved, finalized at the latch.
+    let path = transit_test_support::TestDir::file(name, "wav");
+    let _ = std::fs::remove_file(&path);
+    let origin = press::PassOrigin { pass: transit_model::PassId::from_bits(0x73), session_rate: RATE as u32 };
+    let mut takes = vec![TakeWriter::create_origin(TrackId(1), vec![0], path.to_path_buf(), RATE as u32, Some((0, origin))).unwrap()];
+    let mut gate = gate(&reader, input_start);
+    // The buffer holds 4 s: once `held` frames since the arm passed it, it keeps `held - 4 s` on.
+    let held = 4 * RATE + (latch - held_before_latch - arm);
+    let end = arm + held + 4 * BLOCK;
+    let fifo = frames(arm..end);
+    for chunk in fifo[..held as usize].chunks(BLOCK as usize) {
+        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
+    }
+    assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
+    assert!(mapping.service(Some(map), Some(now)));
+    for chunk in fifo[held as usize..].chunks(BLOCK as usize) {
+        let written = gate.write(&recorder.shared, &mut takes, chunk, 1);
+        assert!(written.is_ok(), "a late latch never fails the take: what the buffer holds is kept: {written:?}");
+    }
+    takes[0].write_header();
+    drop(takes);
+    assert_eq!(arm + held - 4 * RATE, latch - held_before_latch, "the buffer's oldest frame");
+    let decision = recorder.press_decision().expect("decided");
+    let pick = |(f, lead): (u16, u64)| (f & (flags::SHORTENED | flags::PRESS_LOST), lead);
+    LateLatch {
+        lead: recorder.press_lead(),
+        decision: pick((decision.flags, decision.lead_frames)),
+        descriptor: pick(descriptor(&path)),
+        file: decode(&path)[0].clone(),
+        held: frames(latch - held_before_latch..end),
+        approximate: approximate(&reader),
+    }
+}
+
+/// One frame before the latch still held: the lead is kept, shortened to that frame, and the
+/// take's own descriptor says SHORTENED (part 5's shortened message at Stop and recovery), never
+/// PRESS_LOST (the lost-press message); every frame the buffer held is in the file, once.
+#[test]
+fn a_late_latch_with_one_frame_before_it_still_held_keeps_a_one_frame_shortened_lead() {
+    use transit_audio_io::take_origin::flags;
+    let l = latch_with_held("press-buffer-one", 1);
+    assert_eq!(l.lead, press::PressLead::Written { frames: 1 });
+    assert_eq!(l.decision, (flags::SHORTENED, 1), "shortened, not lost");
+    assert_eq!(l.descriptor, (flags::SHORTENED, 1), "the take's own descriptor says it");
+    assert_eq!(l.file, l.held, "from the one frame held before the latch, each frame once");
+    assert!(l.approximate);
+}
+
+/// Nothing before the latch still held (the buffer's oldest frame is the latch): the press is
+/// lost, said by this take's own descriptor (PRESS_LOST, lead 0: part 5's lost-press message for
+/// this take at Stop and recovery), and the take keeps everything from the latch, each frame once.
+#[test]
+fn a_late_latch_with_nothing_before_it_still_held_loses_the_press_and_keeps_the_take_from_the_latch() {
+    use transit_audio_io::take_origin::flags;
+    let l = latch_with_held("press-buffer-none", 0);
+    assert_eq!(l.lead, press::PressLead::None, "no lead written");
+    assert_eq!(l.decision, (flags::PRESS_LOST, 0), "lost, not shortened");
+    assert_eq!(l.descriptor, (flags::PRESS_LOST, 0), "the take's own descriptor says it");
+    assert_eq!(l.file, l.held, "from the latch, each frame once");
+    assert!(l.approximate);
+}
+
 /// [`clocked_start`] whose input mapping is serviced later, by the caller (`mapping.service(map, now)`).
 fn late_clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, device_clock::ClockMap, u64) {
     let key = input_key();
