@@ -205,12 +205,33 @@ impl History {
             return Outcome::Unevaluated;
         }
         let edge = i128::from(next.first_frame);
-        // After side: up to four evidence entries, a cut by a non-evidence entry being known.
+        let Some((after_k, after)) = self.after_side(s + 1) else {
+            return Outcome::Pending;
+        };
+        let (before_k, ordered) = self.before_side(s, edge);
+        if after_k < 2 || before_k < 2 {
+            return Outcome::Unevaluated;
+        }
+        let (Some(mut b), Some(mut a)) = (Group::of(scale, &ordered[..before_k]), Group::of(scale, &after[..after_k])) else {
+            // Arithmetic out of range: nothing establishes.
+            return Outcome::Unevaluated;
+        };
+        (b.first, b.last, a.first, a.last) = (s + 1 - before_k as u64, s, s + 1, s + after_k as u64);
+        Outcome::Final(Split::of(scale, b, a))
+    }
+
+    /// The after side of a split whose first after member is evidence entry `first`: its size `k`
+    /// and members, once its sparseness is known by the known end (None while it is not); `k`
+    /// below two when a boundary cuts it short.
+    pub(super) fn after_side(&self, first: u64) -> Option<(usize, [Entry; 4])> {
+        let scale = self.scale();
+        let edge = i128::from(self.entry(first)?.first_frame);
+        // Up to four evidence entries, a cut by a non-evidence entry being known.
         let mut after = [Entry::EMPTY; 4];
         let mut count = 0;
         let mut cut = false;
         for (i, slot) in after.iter_mut().enumerate() {
-            match self.entry(s + 1 + i as u64) {
+            match self.entry(first + i as u64) {
                 Some(e) if e.is_evidence() => {
                     *slot = *e;
                     count += 1;
@@ -222,20 +243,27 @@ impl History {
                 None => break,
             }
         }
-        let after_k = if count == 4 {
+        let k = if count == 4 {
             if scale.within(i128::from(after[3].first_frame) - edge, SPARSE_NS) { 4 } else { 2 }
         } else if count == 3 && !scale.within(i128::from(after[2].end()) - edge, SPARSE_NS) {
             2
         } else if cut {
             count.min(2)
         } else {
-            return Outcome::Pending;
+            return None;
         };
-        // Before side: up to four evidence entries back to the segment's start (or the ring's).
+        Some((k, after))
+    }
+
+    /// The before side of a split at frame `edge` whose last before member is entry `last`: up to
+    /// four evidence entries back to the segment's start (or the ring's), its size `k` and its
+    /// members in frame order.
+    pub(super) fn before_side(&self, last: u64, edge: i128) -> (usize, [Entry; 4]) {
+        let scale = self.scale();
         let mut before = [Entry::EMPTY; 4];
         let mut count = 0;
         for (i, slot) in before.iter_mut().enumerate() {
-            match s.checked_sub(i as u64).and_then(|seq| self.entry(seq)) {
+            match last.checked_sub(i as u64).and_then(|seq| self.entry(seq)) {
                 Some(e) if e.is_evidence() => {
                     *slot = *e;
                     count += 1;
@@ -243,21 +271,13 @@ impl History {
                 _ => break,
             }
         }
-        let before_k = if count == 4 && scale.within(edge - i128::from(before[3].first_frame), SPARSE_NS) { 4 } else { count.min(2) };
-        if after_k < 2 || before_k < 2 {
-            return Outcome::Unevaluated;
-        }
-        // Before members in frame order: the nearest `before_k`, reversed.
+        let k = if count == 4 && scale.within(edge - i128::from(before[3].first_frame), SPARSE_NS) { 4 } else { count.min(2) };
+        // The nearest `k`, in frame order.
         let mut ordered = [Entry::EMPTY; 4];
-        for (slot, e) in ordered.iter_mut().zip(before[..before_k].iter().rev()) {
+        for (slot, e) in ordered.iter_mut().zip(before[..k].iter().rev()) {
             *slot = *e;
         }
-        let (Some(mut b), Some(mut a)) = (Group::of(scale, &ordered[..before_k]), Group::of(scale, &after[..after_k])) else {
-            // Arithmetic out of range: nothing establishes.
-            return Outcome::Unevaluated;
-        };
-        (b.first, b.last, a.first, a.last) = (s + 1 - before_k as u64, s, s + 1, s + after_k as u64);
-        Outcome::Final(Split::of(scale, b, a))
+        (k, ordered)
     }
 
     /// Finalize every split whose sides the newest entries complete, in order, then run the dense
