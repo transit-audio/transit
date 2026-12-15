@@ -102,12 +102,25 @@ impl Fixture {
 
     /// Renders `blocks` blocks from position 0: Main's left channel per render ordinal.
     fn render(self, blocks: usize) -> Vec<f32> {
+        self.render_muting(blocks, None, &[])
+    }
+
+    /// [`Self::render`], with track `t`'s hand mute switched at block starts: `(render ordinal,
+    /// muted)`, each published (a session-only change, the instances kept) before that block.
+    fn render_muting(self, blocks: usize, t: Option<TrackId>, hand: &[(i64, bool)]) -> Vec<f32> {
         let mut rig = PlanRig::new(BLOCK);
         rig.fakes = self.fakes;
-        rig.publish(&self.s);
+        let mut s = self.s;
+        rig.publish(&s);
+        assert!(hand.iter().all(|e| e.0 % BLOCK as i64 == 0), "hand moves at block starts");
         let mut out = Vec::new();
         for b in 0..blocks {
-            out.extend_from_slice(&rig.render((b * BLOCK) as i64)[0]);
+            let pos = (b * BLOCK) as i64;
+            if let (Some(t), Some(&(_, muted))) = (t, hand.iter().find(|e| e.0 == pos)) {
+                s.track_mut(t).unwrap().mixer.mute = muted;
+                rig.publish(&s);
+            }
+            out.extend_from_slice(&rig.render(pos)[0]);
         }
         out
     }
@@ -220,4 +233,178 @@ fn the_model_matches_the_engine_through_a_post_fader_send() {
         4_096,
     );
     assert_eq!(compare(&engine, &s), 4_096 - 960);
+}
+
+/// The Mute stage's switch ramp at 48 kHz (5 ms, ADR 0058 decision 9), the fixtures' own figure.
+const SWITCH: i64 = 240;
+/// How far a gate table reaches beyond the applications rendered, each way.
+const OFF: i64 = 3_000;
+
+/// What drives a writing track's Mute stage in a gate fixture: its hand mute, switched at block
+/// starts (`(render ordinal, muted)`), or its Mute lane in Read mode (`(position, muted)` steps).
+#[derive(Clone, Copy, Debug)]
+enum Drive {
+    Hand(&'static [(i64, bool)]),
+    Lane(&'static [(i64, bool)]),
+}
+
+/// The gate value each application `r` of the fader's gate stage applies (index `r + OFF`), as the
+/// stage's definition gives it, never read from the engine: a hand counter steps once per sample
+/// toward 0 (muted) or [`SWITCH`] (open) before the sample uses it; a lane gate counts the audible
+/// positions in `[k - SWITCH + 1, k]` at the stage's read `k = r - Δ`.
+fn gate_table(drive: Drive, delta: i64, len: i64) -> Vec<f64> {
+    let muted = |steps: &[(i64, bool)], x: i64| steps.iter().rev().find(|m| m.0 <= x).is_some_and(|m| m.1);
+    match drive {
+        Drive::Hand(moves) => {
+            let mut h = SWITCH;
+            (-OFF..len + OFF)
+                .map(|n| {
+                    h += ((if muted(moves, n) { 0 } else { SWITCH }) - h).signum();
+                    h as f64 / SWITCH as f64
+                })
+                .collect()
+        }
+        Drive::Lane(steps) => {
+            let audible: Vec<i64> = (-OFF - SWITCH - delta..len + OFF).map(|x| i64::from(!muted(steps, x))).collect();
+            let at = |x: i64| audible[(x + OFF + SWITCH + delta) as usize];
+            (-OFF..len + OFF).map(|r| ((r - delta - SWITCH + 1)..=r - delta).map(at).sum::<i64>() as f64 / SWITCH as f64).collect()
+        }
+    }
+}
+
+/// A gate fixture's rendered Main output read against the oracle: the oracle's one application at
+/// each output ordinal (`app`), the material position the engine plays there (`q - lag`, ramp
+/// material) and the path's constant gain, measured from the engine alone (the step between its
+/// first two nonzero samples, which the fixture keeps open).
+struct Gated {
+    y: Vec<f32>,
+    app: Vec<Option<i64>>,
+    lag: i64,
+    gain: f64,
+}
+
+impl Gated {
+    fn new(engine: Vec<f32>, s: &Scenario, lag: i64) -> Gated {
+        let first = engine.iter().position(|&v| v != 0.0).expect("the engine plays the material");
+        let gain = f64::from(engine[first + 1] - engine[first]) * f64::from(SCALE);
+        assert!(gain > 0.1, "a material step at {first}: {gain}");
+        assert_eq!(first as i64, lag, "the material's first sample");
+        let mut app = vec![None; engine.len()];
+        for a in run(s) {
+            for &(to, q) in &a.reached {
+                if to == To::Main && (q as usize) < engine.len() {
+                    assert!(app[q as usize].replace(a.r).is_none(), "output ordinal {q}: one application");
+                }
+            }
+        }
+        Gated { y: engine, app, lag, gain }
+    }
+
+    /// The first output ordinal where the engine is not the material at `q - lag` gated by the
+    /// value of application `app(q) + o` (`None`: every sample agrees). Where the oracle carries no
+    /// application, the engine must be silent.
+    fn first_miss(&self, gate: &[f64], o: i64) -> Option<usize> {
+        (0..self.y.len()).find(|&q| {
+            let m = q as i64 - self.lag;
+            let want = match self.app[q] {
+                Some(r) if m >= 0 => self.gain * (m + 1) as f64 / f64::from(SCALE) * gate[(r + o + OFF) as usize],
+                _ => 0.0,
+            };
+            let y = f64::from(self.y[q]);
+            if want == 0.0 { y != 0.0 } else { (y - want).abs() > 1e-5 * want }
+        })
+    }
+
+    /// Every offset `o` in `-1500..=1500` applications for which the whole output agrees.
+    fn offsets(&self, gate: &[f64]) -> Vec<i64> {
+        (-1_500..=1_500).filter(|&o| self.first_miss(gate, o).is_none()).collect()
+    }
+}
+
+/// The writing track's strip offset in the pre-fader-send fixture (its 480-sample insert).
+const STRIP: i64 = 480;
+/// The silent track's insert, which sets the cue bus's and Main's arrival.
+const PAD: i64 = 1_200;
+const HAND: &[(i64, bool)] = &[(1_536, true), (2_560, false), (3_584, true), (4_096, false)];
+const LANE: &[(i64, bool)] = &[(1_300, true), (1_700, false), (2_450, true), (2_533, false), (3_100, true), (4_000, false)];
+
+/// The pre-fader-send fixture (review of #614 paths, before the pivot): delay compensation on; the
+/// writing track plays ramp material through a 480-sample insert (its strip offset `Δ = 480`); a
+/// silent track with a 1,200-sample insert feeds the cue bus, so the bus waits 1,200 and the
+/// writer's edges into it wait 720 (a send delay apart from the strip offset); an aux reads the cue
+/// bus onto Main (its edge waits 0). With `pre` the writer reaches Main only through a pre-fader
+/// send at 0 dB into the cue bus (the send's strip gate, applied after the send's delayed read),
+/// else only through its output (the fader's gate; its edge waits 1,200 - 480). Either way Main
+/// plays material position `q - 1,200` at output ordinal `q`. Mute is driven by `drive`.
+/// Returns the rendered Main output and the oracle's scenario of the gate stage.
+fn pre_send_fixture(pre: bool, drive: Drive) -> (Vec<f32>, Scenario) {
+    let mut f = Fixture::new(true, 8_000);
+    let t = f.track(TrackKind::Audio, true, 8_000);
+    f.delay(t, STRIP as usize);
+    let bus = f.s.add_bus("cue", ChannelFormat::Mono);
+    let pad = f.track(TrackKind::Audio, false, 8_000);
+    f.delay(pad, PAD as usize);
+    f.s.track_mut(pad).unwrap().mixer.output = Route::Bus(bus);
+    let aux = f.track(TrackKind::Aux, false, 8_000);
+    f.s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    if pre {
+        let m = &mut f.s.track_mut(t).unwrap().mixer;
+        m.output = Route::None;
+        m.sends = vec![Some(SendSlot { level_db: 0.0, pre_fader: true, ..SendSlot::new(Route::Bus(bus)) })];
+    }
+    if let Drive::Lane(steps) = drive {
+        let mut points = vec![(0, 0.0)];
+        points.extend(steps.iter().map(|&(at, m)| (at, if m { 1.0 } else { 0.0 })));
+        f.s.track_mut(t).unwrap().automation.push(crate::fader_tests::lane(transit_model::AutoParam::Mute, &points));
+    }
+    let hand = if let Drive::Hand(moves) = drive { moves } else { &[] };
+    let engine = f.render_muting(12, Some(t), hand);
+    let nodes = if pre {
+        vec![Node::new(None, 0, vec![Edge::send(To::Bus(0), PAD - STRIP, true)]), Node::new(Some(0), 0, vec![Edge::out(To::Main, 0)])]
+    } else {
+        vec![Node::new(None, 0, vec![Edge::out(To::Main, PAD - STRIP)])]
+    };
+    let len = engine.len() as i64;
+    let mut s = Scenario::new(nodes, len, len);
+    s.stage = Stage::Gate;
+    s.delta = vec![(0, STRIP)];
+    (engine, s)
+}
+
+/// Which application's value gates each output sample on the pre-fader send, against the fader,
+/// with a strip offset of 480 and a send delay of 720 (review of #614 paths: "establish with an engine fixture whether the
+/// pre-fader send's Mute gate reads the same application as the fader when the strip offset is
+/// nonzero"). Each of the four renders is compared with the oracle at every output ordinal (the
+/// material and the gate value), and the offsets (in applications) at which the whole output
+/// agrees are measured by search:
+/// - the hand mute (what a pass writes): the fader's gate and the send's strip gate both apply the
+///   application in force at their own render sample, offset 0, as the oracle tags them (the
+///   send's after its delayed read: a gate applied before the 720-sample delay would be -720);
+/// - the Mute lane in Read mode (replay of a written lane): the fader's gate reads application
+///   `r`'s value at `r - Δ` (offset 0), but the send's strip gate reads the lane at the render
+///   position, the value application `n + 480` applies: offset `Δ` = 480, the documented limit
+///   "replays early by the strip offset through that send" (design b.2, l.1 item 6).
+#[test]
+fn the_pre_fader_sends_mute_gate_reads_the_hand_at_r_and_the_lane_early_by_the_strip_offset() {
+    let mut found = Vec::new();
+    for (pre, drive) in [(false, Drive::Hand(HAND)), (true, Drive::Hand(HAND)), (false, Drive::Lane(LANE)), (true, Drive::Lane(LANE))] {
+        let (engine, s) = pre_send_fixture(pre, drive);
+        let gated = Gated::new(engine, &s, PAD);
+        let gate = gate_table(drive, STRIP, s.len);
+        if !pre {
+            let apps = run(&s);
+            assert!((PAD..s.len).all(|q| gated.app[q as usize].is_some_and(|r| apps[r as usize].k == q - PAD)), "the fader's k is the material");
+        }
+        found.push((pre, gated.offsets(&gate), gated.first_miss(&gate, 0)));
+    }
+    let (fader_hand, send_hand, fader_lane, send_lane) = (&found[0], &found[1], &found[2], &found[3]);
+    assert_eq!(*fader_hand, (false, vec![0], None), "the fader's gate: the hand application at its render sample");
+    assert_eq!(*send_hand, (true, vec![0], None), "the pre-fader send's strip gate: the same hand application as the fader");
+    assert_eq!(*fader_lane, (false, vec![0], None), "the fader's gate reads the lane at k = r - Δ");
+    assert_eq!(send_lane.1, vec![STRIP], "the send's strip gate reads the lane Δ = 480 applications early");
+    assert_eq!(
+        send_lane.2,
+        Some(1_300),
+        "the first output ordinal the oracle's application would get wrong: the lane's first mute, read at the render position"
+    );
 }
