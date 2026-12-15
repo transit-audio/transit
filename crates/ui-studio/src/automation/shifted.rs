@@ -87,15 +87,26 @@ impl StudioApp {
     /// automation writing on those whose take may be shifted is refused. The recording itself
     /// proceeds whatever they write (the maintainer's ruling 1 of 2026-12-14: refuse automation
     /// writing, not recording). A fresh pass says once, at its start, which of them were writing
-    /// at the press (an open run, Write mode, a held control, a continuing latch) or wrote inside
-    /// the capture interval their take can retain before it (the press lead); their open runs end
-    /// at the write pass's next step ([`Self::end_shifted_run`]). A resumed pass keeps what its
-    /// take was told.
+    /// at the press (an open run, Write mode, a held control, a continuing latch) or last wrote
+    /// inside the notice-only lookback before it (`[press - press_lead, press]`); a resumed pass
+    /// keeps what its take was told. Refusal begins here, fresh or resumed: every run of such a
+    /// track ends and its held controls are let go now ([`Self::break_shifted_runs`]), not at the
+    /// write pass's next step, so a refusal that ends before that step (a shift latched at zero, a
+    /// punch-out) leaves nothing to write across it.
     pub(crate) fn begin_shifted_pass(&mut self, resumed: bool) {
         self.auto.shift_pass = self.recording_tracks();
-        if resumed {
-            return;
+        if !resumed {
+            self.announce_shifted_press();
         }
+        for t in self.auto.shift_pass.clone() {
+            if rule::refuses_writing(self.shifted_take(t)) {
+                self.break_shifted_runs(t);
+            }
+        }
+    }
+
+    /// The fresh pass's notice at the press (see [`Self::begin_shifted_pass`]).
+    fn announce_shifted_press(&mut self) {
         self.auto.shift_said.clear();
         let press = self.engine.transport.position;
         let mut told = Vec::new();
@@ -185,17 +196,42 @@ impl StudioApp {
         }
     }
 
-    /// Every run of `t` ends where it last wrote, on every lane and in every mode (the write pass,
-    /// after its lanes, on a track whose writing is refused): the pass forgets where each run wrote,
-    /// its still holds and its latches, so the next write on any lane starts a new run (no `from`)
-    /// and never spans the refused interval. It writes nothing and deletes nothing: these maps are
-    /// the pass's memory, not the document, exactly what Stop or a locate clears. Held controls are
-    /// released by [`Self::end_shifted_run`] for the lanes the pass visits; the notice is said there.
-    pub(crate) fn forget_shifted_runs(&mut self, t: TrackId) {
+    /// Refusal of writing on `t` begins (or goes on): every run of `t` ends where it last wrote, on
+    /// every lane and in every mode, and when its mode writes every control held on it is let go (a
+    /// mixer or header drag, a plug-in touch). Called where refusal begins, not by the write
+    /// cadence: when the pass is prepared ([`Self::begin_shifted_pass`]) and at every host step of
+    /// the write pass while the refusal lasts, before its cadence check (a shift that appears during
+    /// the pass). The pass forgets where each run wrote, its still holds and its latches, so the
+    /// next write on any lane starts a new run (no `from`) and never spans the refused interval. It
+    /// issues no command and deletes nothing: these maps are the pass's memory, not the document,
+    /// exactly what Stop or a locate clears; a still hold pending is dropped without its closing
+    /// point, as at Stop. Said once per pass when a held control or a latch is let go and the track
+    /// was not told yet.
+    pub(crate) fn break_shifted_runs(&mut self, t: TrackId) {
+        use AutomationMode as M;
+        let latched = self.auto.latched.iter().any(|k| k.0 == t);
         self.auto.last.retain(|k, _| k.0 != t);
         self.auto.last_v.retain(|k, _| k.0 != t);
         self.auto.skipped.retain(|k, _| k.0 != t);
         self.auto.latched.retain(|k| k.0 != t);
+        let writes =
+            self.engine.session().track(t).is_some_and(|x| matches!(x.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
+        if !writes {
+            return;
+        }
+        let held = self.held_lanes().iter().any(|(id, _)| *id == t);
+        if held {
+            self.auto.touches.retain(|x| x.track != t);
+            if self.mixer.gesture.is_some_and(|g| Lane::of_target(g.target).0 == t) {
+                self.mixer.gesture = None;
+            }
+            if matches!(&self.arrange.gesture, Some(crate::arrange::Gesture::Volume { track, .. }) if *track == t) {
+                self.arrange.gesture = None;
+            }
+        }
+        if (held || latched) && !self.auto.shift_said.contains(&t) {
+            self.shift_notice(&[t]);
+        }
     }
 
     /// An operation that would begin writing automation on `t` is refused, before it changes a
