@@ -646,10 +646,6 @@ impl StudioApp {
         if audio && !(unplaced.is_some() && pass.audio.is_empty()) {
             self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
             placed.extend(pass.audio.iter().copied());
-            if let Some(p) = problem {
-                log::warn!("recording: {p}");
-                report = format!("{report} ({p})");
-            }
         }
         if let Some(midi) = &midi {
             let ids = match &pass.midi {
@@ -658,6 +654,11 @@ impl StudioApp {
             };
             self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
             placed.extend(ids);
+        }
+        // The audio's problem after the MIDI report, which rewrites the report: never overwritten.
+        if let (true, Some(p)) = (audio, problem) {
+            log::warn!("recording: {p}");
+            report = format!("{report} ({p})");
         }
         if let Some(why) = &pass.refused {
             // A refused pass places nothing: its report says so, and the pass, its take files and

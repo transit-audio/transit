@@ -94,3 +94,14 @@ fn a_refusal_with_nothing_kept_says_what_happened() {
     );
     assert!(app.engine.session().unplaced_takes.is_empty());
 }
+
+/// The audio's problem (a take file that failed to write, input lost) is no longer rewritten by the
+/// MIDI report of the same pass: it follows it.
+#[test]
+fn an_audio_problem_survives_the_midi_report_of_its_pass() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let _vox = track(&mut app, "audio", "Vox");
+    let keys = track(&mut app, "midi", "Keys");
+    record(&mut app, (Vec::new(), Some("Vox_01.wav: the disk is full".into())), None, Some(midi(keys)));
+    assert_eq!(app.status, "Recorded 1 MIDI clip (1 note) on Keys (Vox_01.wav: the disk is full)");
+}
