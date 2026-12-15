@@ -221,12 +221,16 @@ fn join(dst: &mut Tags, src: &[i64]) {
     }
 }
 
-/// An edge tap's state: the delay it reads and the crossfade in progress.
+/// An edge tap's state: the delay it reads and the crossfade in progress, which started at its
+/// node's executed sample `start` (the render counts a crossfade in the blocks its tap steps, so a
+/// skipped node's crossfade stops and resumes); `moving` indexes its entry in the executed
+/// crossfades until it ends.
 #[derive(Clone, Copy)]
 struct Tap {
     eff: i64,
     from: i64,
     start: i64,
+    moving: Option<usize>,
 }
 
 /// Runs the scenario: one [`App`] per application `0..len`.
@@ -260,6 +264,8 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 continue;
             }
             execs[j] += 1;
+            // This sample's index among the samples the node executed.
+            let x = execs[j] - 1;
             let input: Tags = node.input.and_then(|b| buses.get(b)).map(|b| b[n as usize].clone()).unwrap_or_default();
             let lat = value(&node.latency, n);
             if lat > 0 {
@@ -287,7 +293,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                     node.edges.iter().enumerate().any(|(ei, e)| {
                         e.pre == line
                             && e.live(n)
-                            && (value(&e.delay, n) > 0 || taps[j][ei].is_some_and(|t| t.eff > 0 || (n - t.start < XFADE && t.from > 0)))
+                            && (value(&e.delay, n) > 0 || taps[j][ei].is_some_and(|t| t.eff > 0 || (x - t.start < XFADE && t.from > 0)))
                     })
                 } else {
                     live[j][usize::from(line)].is_some()
@@ -319,20 +325,24 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 let d = value(&e.delay, n);
                 let hist = if e.pre { &pre[j] } else { &post[j] };
                 let since = live[j][usize::from(e.pre)];
-                let tap = taps[j][ei].get_or_insert(Tap { eff: d, from: d, start: n - XFADE });
+                let tap = taps[j][ei].get_or_insert(Tap { eff: d, from: d, start: x - XFADE, moving: None });
                 let since_ask = asked[j][ei].get_or_insert(n);
                 if d == tap.eff {
                     *since_ask = n;
-                } else if n % s.block == 0 && n - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|x| hist.len() as i64 - 1 - d >= x)) {
-                    moved.push((*since_ask, n + XFADE));
-                    *tap = Tap { eff: d, from: tap.eff, start: n };
+                } else if n % s.block == 0 && x - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|h| hist.len() as i64 - 1 - d >= h)) {
+                    moved.push((*since_ask, i64::MAX));
+                    *tap = Tap { eff: d, from: tap.eff, start: x, moving: Some(moved.len() - 1) };
+                }
+                if let Some(m) = tap.moving.filter(|_| x - tap.start >= XFADE) {
+                    moved[m].1 = n;
+                    tap.moving = None;
                 }
                 let read = |d: i64| -> Tags {
                     let at = hist.len() as i64 - 1 - d;
                     let held = d == 0 || since.is_some_and(|x| at >= x);
                     if at >= 0 && held { hist[at as usize].clone() } else { Vec::new() }
                 };
-                let done = n - tap.start;
+                let done = x - tap.start;
                 let mut got = Vec::new();
                 if done < XFADE {
                     // The crossfade's gain `done / XFADE`: the old tap while below 1, the new one above 0.

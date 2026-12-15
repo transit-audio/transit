@@ -503,8 +503,8 @@ const XBLOCK: usize = 96;
 /// (a crossfade carrying both taps), the mix of both materials whose weight on the tap the
 /// crossfade goes to is `j / XFADE` at the crossfade's `j`-th two-tap sample (the oracle's sample
 /// of done 0 carries the old tap alone; a crossfade interrupted by a freeze goes on counting where
-/// it stopped; the tap the crossfade goes to is the one the next one-tap sample carries). Material values are predicted
-/// from the path's constant gain, measured from the engine at its first two nonzero samples (one
+/// it stopped; the tap the crossfade leaves is the one that sample carries). Material values are
+/// predicted from the path's constant gain, measured from the engine at its first two nonzero samples (one
 /// application each). Returns the number of output ordinals with no, one and two applications.
 fn compare_every(engine: &[f32], s: &Scenario) -> [usize; 3] {
     let first = engine.iter().position(|&v| v != 0.0).expect("the engine plays the material");
@@ -521,14 +521,16 @@ fn compare_every(engine: &[f32], s: &Scenario) -> [usize; 3] {
         }
     }
     let mut seen = [0usize; 3];
-    // The crossfade in progress: its (to, from) delays and the two-tap samples it has carried.
-    let (mut pair, mut j) = (None, 0usize);
+    // The crossfade in progress: whether the tap it goes to carries the later application (fixed
+    // at its first two-tap sample from the sample before, which carries the old tap alone; a
+    // freeze delays both taps alike, so the order holds) and the two-tap samples it has carried.
+    let (mut later, mut j) = (None::<bool>, 0usize);
     for q in 0..engine.len() {
         let y = f64::from(engine[q]);
         match at[q].as_slice() {
             [] => assert_eq!(y, 0.0, "output ordinal {q}: the oracle carries nothing, the engine plays {y}"),
             [a] => {
-                pair = None;
+                later = None;
                 let want = material(a.k);
                 assert!(
                     (y - want).abs() <= 1e-5 * want,
@@ -538,13 +540,15 @@ fn compare_every(engine: &[f32], s: &Scenario) -> [usize; 3] {
                 );
             }
             [a, b] => {
-                let next = (q..engine.len()).find(|&x| at[x].len() == 1).expect("a crossfade ends on one tap inside the render");
-                let to = next as i64 - at[next][0].r;
-                let (new, old) = if q as i64 - a.r == to { (a, b) } else { (b, a) };
-                assert_eq!(q as i64 - new.r, to, "output ordinal {q}: one of the two taps is the one the crossfade goes to");
-                let p = (to, q as i64 - old.r);
-                j = if pair == Some(p) { j + 1 } else { 1 };
-                pair = Some(p);
+                let goes_later = *later.get_or_insert_with(|| {
+                    let [prev] = at[q - 1].as_slice() else { panic!("output ordinal {q}: a crossfade starts after a one-tap sample") };
+                    let old_delay = q as i64 - 1 - prev.r;
+                    let old = if q as i64 - a.r == old_delay { a } else { b };
+                    assert_eq!(q as i64 - old.r, old_delay, "output ordinal {q}: one of the two taps is the one the crossfade leaves");
+                    old.r < a.r.max(b.r)
+                });
+                j = if j > 0 && at[q - 1].len() != 1 { j + 1 } else { 1 };
+                let (new, old) = if (a.r > b.r) == goes_later { (a, b) } else { (b, a) };
                 let (mn, mo) = (material(new.k), material(old.k));
                 assert!((mn - mo).abs() > 1e-9, "output ordinal {q}: two different materials");
                 let weight = (y - mo) / (mn - mo);
@@ -626,4 +630,75 @@ fn an_idle_line_restarts_from_silence_and_a_line_live_at_the_block_start_crossfa
     let (engine, s) = moving_fixture(&[(0, 960), (1_920, 0), (2_208, 600)], 40);
     let [none, _, two] = compare_every(&engine, &s);
     assert_eq!((none, two), (960, 2 * (XFADE as usize - 1)), "no silence: a crossfade from 0 to 600");
+}
+
+/// The aux's pure delay in the freeze fixture.
+const FROZEN_AUX: i64 = 300;
+
+/// A freeze fixture: delay compensation on; the writer (no insert, `Δ = 0`) plays ramp material
+/// into a bus read by an aux holding a 300-sample pure delay, whose output reaches Main; a silent
+/// track holding a latent insert reports `moves`' figures (each set before the block at its render
+/// ordinal), so the aux's output edge waits the figure less 300 (at least 0). The aux is left out
+/// of (not rendered in) the blocks starting in `skipped`, by the scheduling seam's skip, as
+/// recovery and the pool skip a strip. Renders `blocks` blocks of [`XBLOCK`]. Returns the rendered
+/// Main output and the oracle's scenario (the aux frozen over the same blocks).
+fn frozen_fixture(moves: &[(i64, usize)], skipped: (i64, i64), blocks: usize) -> (Vec<f32>, Scenario) {
+    let mut f = Fixture::new(true, 8_000);
+    let t = f.track(TrackKind::Audio, true, 8_000);
+    let bus = f.s.add_bus("b", ChannelFormat::Mono);
+    f.s.track_mut(t).unwrap().mixer.output = Route::Bus(bus);
+    let aux = f.track(TrackKind::Aux, false, 8_000);
+    f.s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    f.delay(aux, FROZEN_AUX as usize);
+    let pad = f.track(TrackKind::Audio, false, 8_000);
+    let figure = Arc::new(std::sync::atomic::AtomicUsize::new(moves[0].1));
+    f.s.track_mut(pad).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    f.fakes.push((pad, 0, Box::new(crate::heard_tests::Latent(Arc::clone(&figure)))));
+    let engine = f.render_with(XBLOCK, blocks, |rig, _, pos| {
+        if let Some(&(_, n)) = moves.iter().find(|m| m.0 == pos) {
+            figure.store(n, std::sync::atomic::Ordering::Relaxed);
+        }
+        if skipped.0 <= pos && pos < skipped.1 {
+            let i = rig.eng.plan.as_deref().unwrap().tables.strip_of(aux).unwrap();
+            rig.eng.mute_next_block(&[(i, crate::sched_seam::Mute::Skip)]);
+        } else {
+            rig.eng.mutes.clear();
+        }
+        false
+    });
+    let mut out = Edge::out(To::Main, 0);
+    out.delay = moves.iter().map(|&(at, n)| (at, (n as i64 - FROZEN_AUX).max(0))).collect();
+    let mut reader = Node::new(Some(0), FROZEN_AUX, vec![out]);
+    reader.frozen = vec![skipped];
+    let len = engine.len() as i64;
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), reader], len, len);
+    s.block = XBLOCK as i64;
+    (engine, s)
+}
+
+/// A freeze (review of #614 paths, before the pivot: "a skipped node keeps what it holds; counted
+/// in samples the node actually ran"): the aux is skipped for two blocks.
+/// (a) Its output edge steady (Main waits only for the aux): what its insert held when it stopped
+/// emerges when it runs again (applications 1,620 to 1,919 at 2,112 to 2,411), what reached its
+/// bus while it was skipped is never played (1,920 to 2,111), and Main is silent while it is.
+/// (b) Its output edge crossfading (Main's arrival falls 960 to 400 at 1,920, the edge 660 to 100)
+/// when the skip starts at 2,016: the render's crossfade stops with the aux and goes on where it
+/// stopped when the aux runs again (96 samples done; 160 more from 2,112, to 2,271), counted in
+/// samples the aux ran, not in render ordinals (which would end it at 2,175).
+/// At every output ordinal the engine plays what the oracle carries there.
+#[test]
+fn a_frozen_node_keeps_what_it_holds_and_its_crossfade_resumes() {
+    let (engine, s) = frozen_fixture(&[(0, 0)], (1_920, 2_112), 40);
+    let [none, _, two] = compare_every(&engine, &s);
+    assert!(engine[1_920..2_112].iter().all(|&v| v == 0.0), "silent while skipped");
+    assert_eq!((none, two), (300 + 192, 0));
+    let apps = run(&s);
+    assert_eq!((apps[1_620].reached.clone(), apps[1_919].reached.clone()), (vec![(To::Main, 2_112)], vec![(To::Main, 2_411)]));
+    assert!(apps[1_920..2_112].iter().all(|a| a.reached.is_empty()), "never played");
+    let (engine, s) = frozen_fixture(&[(0, 960), (1_920, 400)], (2_016, 2_112), 40);
+    let [_, _, two] = compare_every(&engine, &s);
+    assert_eq!(two, XFADE as usize - 1, "one crossfade, interrupted: 95 two-tap samples before the skip and 160 after");
+    let apps = run(&s);
+    let taps = |q: i64| apps.iter().filter(|a| a.reached.contains(&(To::Main, q))).count();
+    assert_eq!((taps(2_015), taps(2_112), taps(2_271), taps(2_272)), (2, 2, 2, 1), "the crossfade resumes at 2,112 and ends at 2,271");
 }
