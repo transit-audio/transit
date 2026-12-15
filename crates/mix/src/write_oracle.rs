@@ -501,6 +501,8 @@ pub(crate) enum Violation {
     Uncounted { kind: Capacity, events: u64, counted: u64 },
     /// A capacity event's range is empty or reaches outside the scenario's applications.
     CapacityRange(i64, i64),
+    /// A point or a decision for an application outside the scenario's `0..len`.
+    NoSuchApplication(i64),
     /// (6) an announced omission with neither a change in the passage window nor a capacity event.
     Unjustified(i64, Omit),
 }
@@ -522,6 +524,7 @@ impl std::fmt::Display for Violation {
                 write!(f, "{events} capacity events of kind {kind:?} were reported, the implementation counted {counted}")
             }
             Violation::CapacityRange(a, b) => write!(f, "a capacity event's range [{a}, {b}) is not inside the applications"),
+            Violation::NoSuchApplication(r) => write!(f, "a point or a decision names {r}, which is not an application of the scenario"),
             Violation::Unjustified(r, o) => {
                 write!(f, "application {r} was omitted ({o:?}) with no change in its passage window and no capacity event")
             }
@@ -553,8 +556,16 @@ pub(crate) fn boundaries(len: i64, written: &[bool]) -> Vec<(bool, i64)> {
 pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation> {
     let mut v = Vec::new();
     let mut written = vec![false; s.len as usize];
+    // An application outside `0..len` is named, never skipped (review of #614 paths, step 4.0).
+    let app = |r: i64, v: &mut Vec<Violation>| {
+        let a = usize::try_from(r).ok().and_then(|i| truth.get(i)).filter(|_| r < s.len);
+        if a.is_none() {
+            v.push(Violation::NoSuchApplication(r));
+        }
+        a
+    };
     for &(r, at) in &out.points {
-        let Some(a) = truth.get(r as usize) else { continue };
+        let Some(a) = app(r, &mut v) else { continue };
         if written[r as usize] {
             v.push(Violation::Duplicate(r));
         }
@@ -605,7 +616,7 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
     // The one decision of each application (`None` until decided; `Some(None)` is "write").
     let mut decision: Vec<Option<Option<Omit>>> = vec![None; s.len as usize];
     for &(r, o) in &out.decided {
-        let Some(a) = truth.get(r as usize) else { continue };
+        let Some(a) = app(r, &mut v) else { continue };
         if decision[r as usize].is_some() {
             v.push(Violation::DecidedTwice(r));
             continue;
@@ -656,7 +667,8 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         | Violation::DecidedTwice(_)
         | Violation::Unpaired { .. }
         | Violation::Uncounted { .. }
-        | Violation::CapacityRange(..) => 4,
+        | Violation::CapacityRange(..)
+        | Violation::NoSuchApplication(_) => 4,
         Violation::HeardNotWritten(_) => 5,
         Violation::Unjustified(..) => 6,
     });

@@ -270,6 +270,34 @@ fn the_check_names_each_violation() {
     assert_eq!(check(&s, &truth, &o), vec![Violation::Order(1)]);
 }
 
+/// A point or a decision for an application outside the scenario's range is a violation of its
+/// own (review of #614 paths, step 4.0, hole 1): an End or GlideEnd point invented one past the
+/// last application (an off-by-one at a Stop), or one before the first, never passes silently.
+/// Red before the check named them: an invented point at `len` or `-1` passed.
+#[test]
+fn a_point_or_decision_outside_the_applications_is_a_violation() {
+    let s = Scenario::new(paths(&[0]), 20, 20);
+    let truth = run(&s);
+    let right = || {
+        let mut o = Outcome::default();
+        for a in &truth {
+            o.decided.push((a.r, None));
+            o.points.push((a.r, a.k));
+        }
+        o
+    };
+    assert_eq!(check(&s, &truth, &right()), Vec::new());
+    let mut o = right();
+    o.points.push((20, 20));
+    assert_eq!(check(&s, &truth, &o), vec![Violation::NoSuchApplication(20)], "a point one past the last application");
+    let mut o = right();
+    o.points.insert(0, (-1, -1));
+    assert_eq!(check(&s, &truth, &o), vec![Violation::NoSuchApplication(-1)], "a point before the first application");
+    let mut o = right();
+    o.decided.push((20, Some(Omit::Unheard)));
+    assert_eq!(check(&s, &truth, &o), vec![Violation::NoSuchApplication(20)], "a decision one past the last application");
+}
+
 /// The oracle's history wait (F05, as `EdgeTap::step` executes it): an edge at 100 asked for 1,000
 /// at 300, on a line live since 0. It keeps reading at 100 until the line holds 1,000 samples of
 /// history (render ordinal 1,000), then crossfades: every Main sample from 100 on carries an
