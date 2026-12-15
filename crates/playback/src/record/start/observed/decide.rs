@@ -436,16 +436,16 @@ impl History {
             let Some(entry) = self.entry(c) else { return unstable(Cause::Coverage) };
             if entry.class != super::Class::Evidence {
                 missing = Some(entry.class);
-                located = Some((base, med2));
+                located = Some((base, med2, f_hat));
                 break;
             }
             if self.same_segment(c, base) {
-                located = Some((c, med2));
+                located = Some((c, med2, f_hat));
                 break;
             }
             base = c;
         }
-        let Some((mut c, provisional)) = located else { return unstable(Cause::Coverage) };
+        let Some((mut c, provisional, f_hat)) = located else { return unstable(Cause::Coverage) };
         let Some(scope) = self.scope_of(c) else { return Decision::Refused(Refusal::Capacity(Capacity::Evicted)) };
         // Candidates, even support and the estimate, recomputed once if F leaves c.
         let mut estimate = None;
@@ -485,7 +485,7 @@ impl History {
             }
         }
         let Some((support, med2, frame)) = estimate else { return unstable(Cause::Coverage) };
-        self.decide_support(scope, &support, med2, frame, past)
+        self.decide_support(scope, &support, med2, frame, f_hat, past)
     }
 
     /// The region of `support` (every candidate and `c`, with the edge splits) as frames.
@@ -530,7 +530,9 @@ impl History {
         self.region(support).is_some_and(|(_, start, end)| self.store.records().iter().any(|r| r.scope == scope && r.touches_region(start, end)))
     }
 
-    fn decide_support(&self, scope: u64, support: &Support, med2: i128, frame: u64, past: bool) -> Decision {
+    /// `frame` is the final estimate `F`; `f_hat` the provisional `F̂`, from which the settling
+    /// second counts back (design line 8).
+    fn decide_support(&self, scope: u64, support: &Support, med2: i128, frame: u64, f_hat: u64, past: bool) -> Decision {
         let hold = |wait: Wait, reason: Refusal| if past { Decision::Refused(reason) } else { Decision::Pending(wait) };
         let unstable = |cause| Decision::Refused(Refusal::Unstable(cause));
         let waiting = |wait| hold(wait, Refusal::Unstable(Cause::Deadline(wait)));
@@ -596,8 +598,9 @@ impl History {
         {
             return waiting(Wait::OpenRun);
         }
-        // Settlement (line 8, E5).
-        let settled = match self.settling(frame, region_start, scope) {
+        // Settlement (line 8, E5): the second before the ESTIMATED start `F̂`, never the final `F`
+        // (they can straddle the threshold).
+        let settled = match self.settling(f_hat, region_start, scope) {
             Settling::NotNeeded => None,
             Settling::Settled { since } => Some(since),
             Settling::Short { .. } => return Decision::Refused(Refusal::Changed),

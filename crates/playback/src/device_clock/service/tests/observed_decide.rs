@@ -81,3 +81,39 @@ fn three_observations_before_a_cut_without_an_established_group_are_unstable() {
     let decided = run.stream.shadow.decided.map(|(decision, _)| decision);
     assert_eq!(decided, Some(Decision::Refused(Refusal::Unstable(Cause::NoEstablished))));
 }
+
+/// Settlement counts back from the PROVISIONAL estimate `F̂` (design line 8; b076c interpretation
+/// 10 corrected): at 1024 frames and 48 kHz a 20 ms dropout before block 10 leaves an interval;
+/// later, every capture stamp sits 1 ms early except the eight provisional observations around
+/// the start (four before its anchor, four from it), so the used set's median (ten of eighteen
+/// early) puts `F` 48 frames after `F̂`. With the interval's final end 24 frames after `F̂ - R`,
+/// the settling second before `F̂` is short (Changed) while the one before `F` would be met.
+#[test]
+fn a_start_settles_from_the_provisional_estimate_not_the_final_one() {
+    use super::displaced::{Case, Kind, Shift};
+    use super::observed_feed::{KEY, fed, feed};
+    use crate::record::start::observed::Refusal;
+    use crate::record::start::observed::{W_NS, WAIT_NS};
+    const R: u64 = 48_000;
+    /// The start's block (asserted below).
+    const C: u64 = 70;
+    let clean = Case::new(1_024, 48_000, 0, &[Shift::gap(20_000_000, 10)]);
+    let since = |h: &History| h.store().records().iter().map(|r| r.end_frame).max().expect("the dropout leaves an interval");
+    let end = since(&fed(&clean, 40));
+    // F̂ = end + R - 24: the second before F̂ begins 24 frames before the interval's end.
+    let f_hat = end + R - 24;
+    let c = f_hat / 1_024;
+    assert!(f_hat % 1_024 + 48 < 1_024, "F̂ and F lie in one block ({f_hat})");
+    assert_eq!(C, c, "the near blocks are the start's");
+    let mut case = clean.clone();
+    case.patterns = vec![(Kind::Capture, |k| if (C - 4..C + 4).contains(&k) { 0 } else { -1_000_000 })];
+    case.latch = case.true_ns(f_hat) - case.opened;
+    // The pending start pins what it may reference (as the pump does before each drain).
+    let mut history = History::new(KEY, 48_000);
+    history.pin(case.at().saturating_sub(WAIT_NS + 2 * W_NS));
+    feed(&mut history, &case, 0..c + 30);
+    assert_eq!(since(&history), end, "the offsets add no interval");
+    let now = case.stamp(c + 29).0;
+    let decision = history.decide(case.at(), Some(now), now + 1_000_000_000);
+    assert_eq!(decision, Decision::Refused(Refusal::Changed), "end {end}, F̂ {f_hat}");
+}
