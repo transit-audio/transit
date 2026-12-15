@@ -154,3 +154,128 @@ fn r3_sparse_groups_suppress_the_dense_comparison_over_the_four_point_detection(
     assert_eq!(records(&history), [(7 * 4_096, 9 * 4_096, true)]);
     assert!(history.comparisons().dense_evaluated > 0, "dense comparisons ran away from the detection");
 }
+
+fn displaced_from_8(invalid: Option<fn(u64) -> bool>, declared: Vec<u64>, dropped: Option<fn(u64) -> bool>) -> Case {
+    let mut case = Case::new(4_096, 48_000, 0, &[Shift::onward(Kind::Capture, -20 * MS, 8)]);
+    (case.invalid, case.declared, case.dropped) = (invalid, declared, dropped);
+    case
+}
+
+fn found(history: &History) -> Vec<(u64, u64, bool, bool)> {
+    history.store().records().iter().map(|r| (r.start_frame, r.end_frame, r.found(Found::Veto), r.found(Found::FourPoint))).collect()
+}
+
+/// Correction 1: an unusable stamp or a lost block is missing evidence, not a break. The group
+/// before it ({5, 6}) is compared with the first complete group after it ({8, 9}): the -20 ms
+/// capture step is an interval over the missing stretch, ending at the readmission (8).
+#[test]
+fn a_step_across_missing_evidence_is_a_veto_interval_ending_at_the_readmission() {
+    for (name, case) in [("invalid", displaced_from_8(Some(|k| k == 7), vec![], None)), ("dropped", displaced_from_8(None, vec![], Some(|k| k == 7)))]
+    {
+        let mut history = History::new(KEY, 48_000);
+        history.pin(0);
+        for k in 0..12 {
+            if !case.dropped.is_some_and(|d| d(k)) {
+                history.push(observation(&case, k).1);
+            }
+        }
+        assert_eq!(found(&history), [(7 * 4_096, 8 * 4_096, true, false)], "{name}");
+        assert!(history.veto_pending().is_none(), "{name}: evaluated");
+    }
+}
+
+/// A declared reset is exempt: nothing is compared across it.
+#[test]
+fn nothing_is_compared_across_a_declared_reset() {
+    let case = displaced_from_8(None, vec![7], None);
+    let history = fed(&case, 12);
+    assert_eq!(found(&history), []);
+    assert_eq!(history.comparisons().vetoes, 0);
+}
+
+/// The asymmetric veto (confirmation 1b, "Displaced before Invalid at 12"): the preceding
+/// segment's own splits 8|9 and 9|10, finalized at the boundary, are not clean; the later veto across 12 is
+/// a separate interval and neither erases nor extends it.
+#[test]
+fn a_later_veto_never_erases_or_extends_the_preceding_segments_own_contradiction() {
+    let mut case = Case::new(4_096, 48_000, 0, &[Shift::new(Kind::Capture, -20 * MS, 10, 3)]);
+    case.invalid = Some(|k| k == 12);
+    let mut history = History::new(KEY, 48_000);
+    history.pin(0);
+    for k in 0..12 {
+        history.push(observation(&case, k).1);
+    }
+    history.push(observation(&case, 12).1);
+    assert_eq!(found(&history), [(9 * 4_096, 10 * 4_096, false, true)], "8|9 to 9|10, finalized at the boundary");
+    for k in 13..18 {
+        history.push(observation(&case, k).1);
+    }
+    assert_eq!(found(&history), [(9 * 4_096, 10 * 4_096, false, true), (12 * 4_096, 13 * 4_096, true, false)]);
+}
+
+/// E5-hole and E5-invalid (1024 frames; capture -20 ms from 2; block 28 dropped, or 28 and 29
+/// unusable): the veto across the missing evidence is clean (one level on both sides), but the
+/// settling second restarts after it: Short at 1200 ms (57600, restarting at 29 or 30), met at
+/// 1700 ms (81600).
+#[test]
+fn the_settling_second_restarts_after_missing_evidence_and_is_met_one_second_later() {
+    use crate::record::start::observed::Settling;
+    let hole = {
+        let mut case = Case::new(1_024, 48_000, 0, &[Shift::onward(Kind::Capture, -20 * MS, 2)]);
+        case.dropped = Some(|k| k == 28);
+        (case, 29 * 1_024)
+    };
+    let invalid = {
+        let mut case = Case::new(1_024, 48_000, 0, &[Shift::onward(Kind::Capture, -20 * MS, 2)]);
+        case.invalid = Some(|k| k == 28 || k == 29);
+        (case, 30 * 1_024)
+    };
+    for (case, restart) in [hole, invalid] {
+        let mut history = History::new(KEY, 48_000);
+        history.pin(0);
+        for k in 0..100 {
+            if !case.dropped.is_some_and(|d| d(k)) {
+                history.push(observation(&case, k).1);
+            }
+        }
+        assert!(found(&history).iter().all(|r| !r.2), "clean veto: {:?}", found(&history));
+        assert!(!history.store().records().is_empty(), "the interval at 1|2");
+        let region = |f: u64| f - 9 * 1_024;
+        assert_eq!(history.settling(57_600, region(57_600), 0), Settling::Short { since: restart });
+        // Met: the scanned second [33600, 81600) lies after the interval and after the restart.
+        assert!(matches!(history.settling(81_600, region(81_600), 0), Settling::Settled { since } if since <= 33_600), "{restart}");
+    }
+}
+
+/// The Focusrite detection replay's +100 ms checks (design section h, confirmation 3): a start
+/// 100 ms after the injected resumption is unsettled wherever that check is complete in the
+/// trace (its ninth following observation recorded): 892 complete checks per size.
+#[test]
+fn a_start_100_ms_after_an_injected_step_is_unsettled_on_the_focusrite_trace() {
+    use crate::record::start::observed::Settling;
+    for ns in STEPS {
+        let (mut complete, mut unsettled) = (0, 0);
+        for open in 0..2 {
+            for at in 20..=491usize {
+                let observations = injected(open, at, ns);
+                let f_hat = observations[at].first_frame + 4_800;
+                let Some(c) = observations.iter().position(|o| o.first_frame + u64::from(o.frames) > f_hat) else {
+                    continue;
+                };
+                if c + 9 >= observations.len() {
+                    continue;
+                }
+                complete += 1;
+                let mut history = History::new(observations[0].key, 48_000);
+                for &o in &observations[..=c + 9] {
+                    history.push(o);
+                }
+                if matches!(history.settling(f_hat, f_hat - 9 * 128, 0), Settling::Short { .. }) {
+                    unsettled += 1;
+                }
+            }
+        }
+        println!("{:.1} ms: {unsettled} of {complete} complete +100 ms checks unsettled", ns as f64 / 1e6);
+        assert_eq!((complete, unsettled), (892, 892), "{ns} ns");
+    }
+}

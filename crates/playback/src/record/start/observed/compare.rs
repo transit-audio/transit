@@ -184,6 +184,10 @@ pub(crate) struct Comparisons {
     pub dense_found: u64,
     /// The lowest and highest dense residual in either phase, in ns, for logs.
     pub dense_range_ns: Option<(f64, f64)>,
+    /// The veto comparison waiting for its after group, and how many were evaluated and found.
+    pub veto: Option<super::veto::Veto>,
+    pub vetoes: u64,
+    pub vetoes_found: u64,
 }
 
 impl History {
@@ -293,9 +297,11 @@ impl History {
             };
             if !entry.is_evidence() {
                 self.evidence_boundary();
+                self.veto_boundary(s, entry.class);
                 self.cmp.next = s + 1;
                 continue;
             }
+            self.veto_evidence(s);
             match self.split_after(s) {
                 Outcome::Pending => break,
                 Outcome::Unevaluated => {}
@@ -303,6 +309,7 @@ impl History {
             }
             self.cmp.next = s + 1;
         }
+        self.evaluate_veto();
         self.dense_comparisons();
     }
 

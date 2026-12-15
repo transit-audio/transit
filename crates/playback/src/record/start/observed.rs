@@ -12,8 +12,9 @@
 //!
 //! Split by concern: [`history`] (storage, admission, search keys), [`phase`] (exact phase
 //! arithmetic), [`compare`] (four-point comparisons and dispatch candidates), [`dense`] (the dense
-//! comparison of nine observations per side), [`store`] (the
-//! transition store: unioned intervals, pins, pruning).
+//! comparison of nine observations per side), [`veto`] (the comparison across missing evidence),
+//! [`store`] (the transition store: unioned intervals, pins, pruning), [`settle`] (the settling
+//! second).
 
 mod compare;
 #[cfg(test)]
@@ -23,15 +24,19 @@ mod history;
 #[cfg(test)]
 mod history_tests;
 mod phase;
+mod settle;
 mod store;
 #[cfg(test)]
 mod store_tests;
+mod veto;
 
 pub(crate) use compare::{Cleared, Comparisons, Group, Outcome, Split, Stretch};
 pub(crate) use dense::{DenseResult, DenseSide, SIDE, dense};
 pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
 pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};
+pub(crate) use settle::Settling;
 pub(crate) use store::{RECORDS, Record, Store};
+pub(crate) use veto::Veto;
 
 /// Entries kept per input generation (one boxed slice, allocated in [`History::new`]): 2.73 s at
 /// 16 frames and 192 kHz. A start whose evidence has been evicted is refused (`Capacity`).
