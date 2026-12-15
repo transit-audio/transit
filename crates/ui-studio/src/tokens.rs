@@ -100,6 +100,7 @@ pub mod component {
         SWITCH_ON_KNOB = "switch.onKnob" 0xFFFFFF;
         DEFAULT_BUTTON_HOVER = "chrome.defaultButton.hover" 0x66ACFF;
         DEFAULT_BUTTON_PRESSED = "chrome.defaultButton.pressed" 0x3E85D8;
+        ON_RAISED_BUTTON_HOVER = "chrome.button.onRaised.hover" 0x383E46;
     }
 }
 
@@ -156,6 +157,7 @@ pub mod color_light {
         SWITCH_ON_KNOB = "switch.onKnob" 0xFFFFFF;
         DEFAULT_BUTTON_HOVER = "chrome.defaultButton.hover" 0x1457BE;
         DEFAULT_BUTTON_PRESSED = "chrome.defaultButton.pressed" 0x4A86E0;
+        ON_RAISED_BUTTON_HOVER = "chrome.button.onRaised.hover" 0xE4E5E7;
     }
     /// Dims what lies outside a range: black at 28/255 (`#0000001C`).
     pub const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 28);

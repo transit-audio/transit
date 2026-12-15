@@ -921,3 +921,26 @@ fn the_frequency_strip_and_multiband_dynamics_match_tokens_json_both_ways() {
     let fixed = mb::MAIN + mb::MAIN_GAP + mb::IO + 3.0 * mb::BAND + 2.0 * mb::CROSSOVER + mb::OUT;
     assert_eq!(fixed + 4.0 * tokens::layout::WINDOW_PADDING, mb::DESIGN_WIDTH, "1,056 of content at 1,120");
 }
+
+/// The hover of a button on a raised surface is a color of its own, a literal registered under its
+/// path in both themes: it must not name a line color, whose light value is tuned for strokes.
+#[test]
+fn the_raised_button_hover_is_its_own_token_not_a_line_color() {
+    let v = json();
+    let hover = at(&v, "chrome/button/onRaised/hover").as_str().unwrap();
+    assert!(hover.starts_with('#'), "chrome.button.onRaised.hover is a literal color, not an alias: {hover}");
+    assert!(at(&v, "colorLight").get("chrome.button.onRaised.hover").is_some(), "the light set has its value");
+}
+
+/// The raised button's hover in code: the dark value equals today's `line.strong` (nothing moves),
+/// the light value is its own and sits between the face (`button.hover`) and the pressed fill
+/// (`surface.selected`) so the three states differ.
+#[test]
+fn the_raised_button_hover_values_in_both_themes() {
+    assert_eq!(DARK.on_raised_button_hover, tokens::color::LINE_STRONG, "dark keeps the value it had");
+    for (name, t) in [("dark", &DARK), ("light", &LIGHT)] {
+        assert_ne!(t.on_raised_button_hover, t.button_hover, "{name}: hover differs from the face");
+        assert_ne!(t.on_raised_button_hover, t.surface_selected, "{name}: hover differs from pressed");
+    }
+    assert_ne!(LIGHT.on_raised_button_hover, LIGHT.line_strong, "light hover is not the stroke color");
+}

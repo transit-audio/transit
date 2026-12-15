@@ -263,8 +263,7 @@ fn paint_face(ctx: &egui::Context, pc: &egui::Painter, b: Rect, face: &model::Fa
     } else if open {
         (TOKENS.surface_selected, TOKENS.text, TOKENS.text_muted)
     } else if hovered {
-        // `chrome.button.onRaised.hover` (= `line.strong`).
-        (TOKENS.line_strong, TOKENS.text, TOKENS.text_muted)
+        (TOKENS.on_raised_button_hover, TOKENS.text, TOKENS.text_muted)
     } else {
         (TOKENS.button_hover, TOKENS.text, TOKENS.text_faint)
     };
