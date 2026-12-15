@@ -11,9 +11,10 @@
 //! - Record and punch-in proceed (the maintainer's ruling 1 of 2026-12-14: refuse automation
 //!   writing, not recording). A track the pass records whose take may be shifted writes no
 //!   automation for the pass; one already writing at the press (an active write, a Write-mode
-//!   track, a continuing latch, or a write that ended inside the capture interval the take can
-//!   retain, the press lead included: [`conflicts_with_capture`]) has its run ended and is told
-//!   once, at the start: [`writing_unavailable`].
+//!   track, a continuing latch) has its run ended; it, and one whose last write ended inside the
+//!   notice-only lookback before the press ([`conflicts_with_capture`]), is told once, at the
+//!   start: [`writing_unavailable`]. The lookback only decides the notice; it is not the input a
+//!   take retains (ADR 0073 rule 3.13 retains available input from the press to the latch).
 //! - While a record operation is engaged (pending or running), an operation that would begin writing
 //!   on such a track is refused before its value, gesture, mode, undo history or document changes:
 //!   the same [`writing_unavailable`] text, one message per event. The recording keeps running.
@@ -54,8 +55,10 @@ impl ShiftOutlook {
 }
 
 /// What a track's take would be placed with, as the host's one seam reports it: the shift outlook
-/// and the length of input before the Record press the take can retain (ADR 0073 rule 3.13's press
-/// lead; 0 where no press lead is kept).
+/// and the length of the notice-only lookback before the Record press (`press_lead`: the notice
+/// checks `[press - press_lead, press]`; 0 before activation). It is not retained input: ADR 0073
+/// rule 3.13 retains available input from the press to the latch, whose length is known only at
+/// the latch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ShiftedTake {
     pub outlook: ShiftOutlook,
@@ -71,9 +74,10 @@ pub fn refuses_writing(take: ShiftedTake) -> bool {
 
 /// Whether a track's writing conflicts with a Record pressed at `press` (session samples): it
 /// writes now (`active`: an open run, a Write-mode track, a held control or a continuing latch), or
-/// its last write ended at `last_written` inside the interval the take can retain before the press
-/// (`[press - press_lead, press]`, both edges included: a write that ended later in the timeline
-/// than the press, in an earlier lap of a loop or before a backward locate, is outside it).
+/// its last write ended at `last_written` inside the notice-only lookback before the press
+/// (`[press - press_lead, press]`, both edges included, earlier laps within it included: a write
+/// that ended later in the timeline than the press, in an earlier lap of a loop or before a
+/// backward locate, is outside it). This decides only whether the track is told at the press.
 #[must_use]
 pub fn conflicts_with_capture(active: bool, last_written: Option<Samples>, press: Samples, press_lead: Samples) -> bool {
     active || last_written.is_some_and(|end| end >= press.saturating_sub(press_lead.max(0)) && end <= press)

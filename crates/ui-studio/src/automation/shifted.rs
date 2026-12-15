@@ -10,8 +10,9 @@ use super::*;
 use transit_engine::shifted_writing::{self as rule, ShiftOutlook, ShiftedTake};
 
 impl StudioApp {
-    /// THE seam (S6 supplies it): the shift outlook and the retained press lead of the take `t`
-    /// would record. Before activation every take is placed with no shift and no press lead.
+    /// THE seam (S6 supplies it): the shift outlook of the take `t` would record and the length of
+    /// the notice-only lookback before its press (not retained input). Before activation every
+    /// take is placed with no shift and the lookback is 0.
     pub(crate) fn shifted_take(&self, t: TrackId) -> ShiftedTake {
         #[cfg(test)]
         if let Some(x) = self.auto.shift_double.get(&t) {

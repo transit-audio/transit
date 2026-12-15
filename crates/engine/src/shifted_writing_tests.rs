@@ -17,8 +17,8 @@ fn writing_is_refused_exactly_when_the_take_may_be_shifted() {
     assert!(!refuses_writing(ShiftedTake::default()));
 }
 
-/// The capture interval: an active write always conflicts; a write that ended conflicts only
-/// inside the press lead before the press, `[press - press_lead, press]` (both edges included); no
+/// The notice-only lookback: an active write always conflicts; a write that ended conflicts only
+/// inside the lookback before the press, `[press - press_lead, press]` (both edges included); no
 /// write never conflicts.
 #[test]
 fn a_write_conflicts_inside_the_retained_capture_interval_only() {
