@@ -408,3 +408,76 @@ fn the_pre_fader_sends_mute_gate_reads_the_hand_at_r_and_the_lane_early_by_the_s
         "the first output ordinal the oracle's application would get wrong: the lane's first mute, read at the render position"
     );
 }
+
+/// The writing track's strip offset in the post-fader fixture (its 300-sample insert), the aux's
+/// insert and the silent track's that sets the bus's arrival.
+const POST_STRIP: i64 = 300;
+const POST_AUX: i64 = 200;
+const POST_PAD: i64 = 900;
+
+/// The gate stage on an ordinary post-fader path: delay compensation on; the writing track plays
+/// ramp material through a 300-sample insert (`Δ = 300`) and reaches Main only through a
+/// post-fader send at 0 dB into a bus that a silent 900-sample track also feeds (the send waits
+/// 600); an aux with a 200-sample insert reads the bus onto Main (its edge waits 0). Main plays
+/// material position `q - 1,100` at output ordinal `q`. Mute is driven by `drive`. Returns the
+/// rendered Main output and the oracle's scenario of the gate stage.
+fn post_send_fixture(drive: Drive) -> (Vec<f32>, Scenario) {
+    let mut f = Fixture::new(true, 8_000);
+    let t = f.track(TrackKind::Audio, true, 8_000);
+    f.delay(t, POST_STRIP as usize);
+    let bus = f.s.add_bus("b", ChannelFormat::Mono);
+    {
+        let m = &mut f.s.track_mut(t).unwrap().mixer;
+        m.output = Route::None;
+        m.sends = vec![Some(SendSlot { level_db: 0.0, ..SendSlot::new(Route::Bus(bus)) })];
+    }
+    let pad = f.track(TrackKind::Audio, false, 8_000);
+    f.delay(pad, POST_PAD as usize);
+    f.s.track_mut(pad).unwrap().mixer.output = Route::Bus(bus);
+    let aux = f.track(TrackKind::Aux, false, 8_000);
+    f.s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    f.delay(aux, POST_AUX as usize);
+    if let Drive::Lane(steps) = drive {
+        let mut points = vec![(0, 0.0)];
+        points.extend(steps.iter().map(|&(at, m)| (at, if m { 1.0 } else { 0.0 })));
+        f.s.track_mut(t).unwrap().automation.push(crate::fader_tests::lane(transit_model::AutoParam::Mute, &points));
+    }
+    let hand = if let Drive::Hand(moves) = drive { moves } else { &[] };
+    let engine = f.render_muting(12, Some(t), hand);
+    let nodes = vec![
+        Node::new(None, 0, vec![Edge::send(To::Bus(0), POST_PAD - POST_STRIP, false)]),
+        Node::new(Some(0), POST_AUX, vec![Edge::out(To::Main, 0)]),
+    ];
+    let len = engine.len() as i64;
+    let mut s = Scenario::new(nodes, len, len);
+    s.stage = Stage::Gate;
+    s.delta = vec![(0, POST_STRIP)];
+    (engine, s)
+}
+
+/// The gate stage (Mute) on an ordinary post-fader path, apart from the fader's Volume and Trim
+/// stage (review of #614 paths, before the pivot: no engine fixture covered the gate stage): the
+/// fader's gate multiplies the fader, so the gate's application `r` rides the post-fader line with
+/// the material it gates, through the send's 600-sample delay and the aux's 200-sample insert. At
+/// every output ordinal the engine plays the material of the oracle's application (`k = r - Δ`)
+/// gated by that same application's value, for the hand mute and for the Mute lane: the only
+/// offset at which the whole output agrees is 0. The oracle tags the gate stage on this path
+/// exactly as the fader stage.
+#[test]
+fn the_gate_stage_on_a_post_fader_path_is_the_application_that_rides_its_material() {
+    for drive in [Drive::Hand(HAND), Drive::Lane(LANE)] {
+        let (engine, s) = post_send_fixture(drive);
+        let lag = POST_PAD + POST_AUX;
+        let gated = Gated::new(engine, &s, lag);
+        let apps = run(&s);
+        assert!(
+            (lag..s.len).all(|q| gated.app[q as usize].is_some_and(|r| apps[r as usize].k == q - lag)),
+            "{drive:?}: the gate's k is the material"
+        );
+        let gate = gate_table(drive, POST_STRIP, s.len);
+        assert_eq!((gated.offsets(&gate), gated.first_miss(&gate, 0)), (vec![0], None), "{drive:?}");
+        let mut fader = s.clone();
+        fader.stage = Stage::Fader;
+        assert_eq!(run(&fader), apps, "{drive:?}: on a post-fader path the gate stage's applications travel as the fader stage's");
+    }
+}
