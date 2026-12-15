@@ -89,6 +89,18 @@ impl Rig {
         self.frames(2);
     }
 
+    /// A key held down: one press, `repeats` OS key-repeat presses (one per frame), the release.
+    fn held(&mut self, key: Key, repeats: usize) {
+        let m = egui::Modifiers::NONE;
+        let ev = |pressed, repeat| Event::Key { key, physical_key: None, pressed, repeat, modifiers: m };
+        self.frame(vec![ev(true, false)]);
+        for _ in 0..repeats {
+            self.frame(vec![ev(true, true)]);
+        }
+        self.frame(vec![ev(false, false)]);
+        self.frames(2);
+    }
+
     pub(crate) fn card(&self) -> crate::mixer::DeviceCard {
         self.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).cloned().expect("the instrument card")
     }
@@ -464,5 +476,28 @@ fn the_replace_instrument_dropdown_is_only_instruments() {
         assert!(menu.iter().any(|m| m.value == "sampler"), "the dropdown opened and lists instruments at {ppp}: {menu:?}");
         assert!(menu.iter().all(|m| !m.value.starts_with("output:")), "no output rows at {ppp}: {menu:?}");
         assert!(menu.iter().all(|m| !m.label.contains("New Track from Output")), "no submenu at {ppp}: {menu:?}");
+    }
+}
+
+/// Holding Enter or Space is one press: the OS key repeat opens nothing, picks nothing and reopens
+/// nothing. A hold on the closed button opens the list once and leaves it open on its first free
+/// row; a hold in the open list picks once and leaves it closed.
+#[test]
+fn a_held_key_acts_once() {
+    for ppp in SCALES {
+        for key in [Key::Enter, Key::Space] {
+            let mut r = Rig::new(ppp, 9);
+            let start = r.tracks();
+            r.focus_button();
+            r.held(key, 8);
+            assert!(r.open(), "{key:?} held on the closed button opens the list, once, at {ppp}");
+            assert_eq!(r.card().outputs_key_row, Some(2), "on the first free row at {ppp}");
+            assert_eq!(r.tracks(), start, "a hold makes no track by itself at {ppp}");
+            r.held(Key::Enter, 8);
+            assert!(!r.open(), "Enter held in the open list picks once and closes at {ppp}");
+            assert!(r.tracks() <= start + 1, "at most one track from one hold at {ppp}: {} from {start}", r.tracks());
+            assert_eq!(r.tracks(), start + 1, "the pick made its track at {ppp}");
+            assert!(r.focused(), "the focus stays on the button at {ppp}");
+        }
     }
 }

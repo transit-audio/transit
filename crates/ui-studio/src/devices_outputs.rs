@@ -122,6 +122,11 @@ pub(crate) fn outputs_button(
     let ctx = ui.ctx().clone();
     let was_open = face.available && egui::Popup::is_id_open(&ctx, popup_id);
     let free: Vec<bool> = rows.iter().map(|x| x.taker.is_none()).collect();
+    // Holding Enter or Space is one press: the OS key repeats are dropped, as the shortcuts drop them
+    // (`shortcuts::edges`), before the list or the button reads the keys. The arrows may repeat.
+    if face.available && (was_open || ctx.memory(|m| m.has_focus(id))) && !crate::modal::up(&ctx) {
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter | Key::Space, repeat: true, .. })));
+    }
     // The keys of an open list, read before the button sees them (Enter on a row picks it instead of
     // closing the list from the button). Not while a dialog holds the app (#770).
     let mut key_row = if was_open { ctx.data(|d| d.get_temp::<Option<usize>>(key_row_id(popup_id))).flatten() } else { None };
