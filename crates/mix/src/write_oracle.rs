@@ -1,0 +1,513 @@
+//! The independent reference for confirmed writes across every path (#614, design section j.1).
+//!
+//! A brute-force model of the routing that executes, sample by sample, what the render does, and
+//! moves TAGS instead of audio: each render sample of the writing stage carries the tag of the
+//! application in force there (its render ordinal `r`), and every node passes tags exactly as it
+//! passes samples: its insert's latency (counted in samples the node executed, so a frozen node
+//! keeps what it holds), its post-fader and pre-fader lines read by each edge at the edge's delay
+//! (a crossfade reads both taps and carries both tags, its final sample included), each send's own
+//! factor (level times send gate; the strip factor is kept apart), the buses, the master chain and
+//! the terminals. From the terminals and the presentation (the final frontier, the discarded
+//! intervals, a Stop) it derives, per application: whether it was truly heard, whether it had any
+//! consequence (a terminal sample, presented or not, or a key input), whether it was still stored
+//! when a Stop cleared the lines, and whether a scheduled change fell inside its storage lifetime
+//! (legitimate uncertainty). Capacity failures are never inferred here: an implementation reports
+//! them and [`check`] accepts an `unconfirmed` omission only where one covers the application.
+//!
+//! Independence: this module and its tests share no code with the implementation under test. It
+//! uses nothing of `write_confirm`, `write_settle`, `write_stamp` or the path table (`write_paths`):
+//! paths, delays after a stage, occurrence records, verdicts and horizons are never computed here.
+//! It keeps `r` (the application) and `k = r - Δ(r)` (the source ordinal, where its point goes)
+//! apart, from the scenario's own offset schedule.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+/// The render's crossfade length, the oracle's own figure (a test pins it to the render's).
+pub(crate) const XFADE: i64 = 256;
+
+/// Where an edge delivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum To {
+    /// A bus, read by every node whose input is it (each later in render order).
+    Bus(usize),
+    /// The main mix, presented after the master chain.
+    Main,
+    /// A same-stream hardware output or a live cue (presented at its own render ordinal).
+    Sink(usize),
+    /// A sidechain key input: a consequence, never presented.
+    Key,
+}
+
+/// The writing stage: the fader (Volume, Trim) or its gate (Mute, which a pre-fader send's strip
+/// factor also carries at the render sample it acts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Fader,
+    Gate,
+}
+
+/// A piecewise-constant schedule over render ordinals: `(from, value)`, sorted by `from`; the first
+/// value also holds before its `from`.
+pub(crate) type Sched = Vec<(i64, i64)>;
+
+fn value(s: &Sched, n: i64) -> i64 {
+    s.iter().rev().find(|x| x.0 <= n).or(s.first()).map_or(0, |x| x.1)
+}
+
+fn within(spans: &[(i64, i64)], n: i64) -> bool {
+    spans.iter().any(|&(a, b)| a <= n && n < b)
+}
+
+/// One edge of a node: its output (not a send) or a send.
+#[derive(Clone, Debug)]
+pub(crate) struct Edge {
+    pub(crate) to: To,
+    pub(crate) send: bool,
+    /// Reads the pre-fader line.
+    pub(crate) pre: bool,
+    /// The delay the edge's tap is asked for; at each change it crossfades from the old delay over
+    /// [`XFADE`] samples (scenarios change a delay only once a crossfade has ended).
+    pub(crate) delay: Sched,
+    /// Render ordinals `[a, b)` where the send's own factor is exactly 0.
+    pub(crate) closed: Vec<(i64, i64)>,
+    /// Render ordinals `[a, b)` where the edge exists (an adoption adds or removes it); empty:
+    /// always.
+    pub(crate) exists: Vec<(i64, i64)>,
+}
+
+impl Edge {
+    pub(crate) fn out(to: To, delay: i64) -> Edge {
+        Edge { to, send: false, pre: false, delay: vec![(0, delay)], closed: Vec::new(), exists: Vec::new() }
+    }
+
+    pub(crate) fn send(to: To, delay: i64, pre: bool) -> Edge {
+        Edge { to, send: true, pre, delay: vec![(0, delay)], closed: Vec::new(), exists: Vec::new() }
+    }
+
+    fn live(&self, n: i64) -> bool {
+        self.exists.is_empty() || within(&self.exists, n)
+    }
+}
+
+/// A strip in render order.
+#[derive(Clone, Debug)]
+pub(crate) struct Node {
+    /// The bus it reads.
+    pub(crate) input: Option<usize>,
+    /// Its inserts' latency, in samples the node executes.
+    pub(crate) latency: Sched,
+    pub(crate) edges: Vec<Edge>,
+    /// Render ordinals `[a, b)` where the node is skipped (recovery, the pool, the tail rule): it
+    /// executes nothing, its contents stay where they are, its edges deliver nothing.
+    pub(crate) frozen: Vec<(i64, i64)>,
+    /// Each line's capacity (the longest delay a tap may read).
+    pub(crate) cap: i64,
+}
+
+impl Node {
+    pub(crate) fn new(input: Option<usize>, latency: i64, edges: Vec<Edge>) -> Node {
+        Node { input, latency: vec![(0, latency)], edges, frozen: Vec::new(), cap: 2_048 }
+    }
+}
+
+/// A scenario: the routing as executed, the writing stage and the presentation.
+#[derive(Clone, Debug)]
+pub(crate) struct Scenario {
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) writer: usize,
+    pub(crate) stage: Stage,
+    /// The writing stage's offset `Δ` per render ordinal.
+    pub(crate) delta: Sched,
+    /// The master chain's latency on Main.
+    pub(crate) master: i64,
+    /// Applications `0..len` are tagged (the lane is written there).
+    pub(crate) len: i64,
+    /// Render ordinals executed (at least `len`; a Stop ends the render at `len`).
+    pub(crate) end: i64,
+    /// Output ordinals below it were given to the device.
+    pub(crate) frontier: i64,
+    /// Output ordinals `[a, b)` the converter discarded (Locates, re-anchors).
+    pub(crate) discards: Vec<(i64, i64)>,
+    /// The play ended with a Stop at `end`: every line and latent buffer is cleared and everything
+    /// at or past the frontier is discarded.
+    pub(crate) stop: bool,
+}
+
+impl Scenario {
+    /// One writing node rendering `len` applications, presented through `frontier`, no discard.
+    pub(crate) fn new(nodes: Vec<Node>, len: i64, frontier: i64) -> Scenario {
+        Scenario {
+            nodes,
+            writer: 0,
+            stage: Stage::Fader,
+            delta: vec![(0, 0)],
+            master: 0,
+            len,
+            end: len.max(frontier),
+            frontier,
+            discards: Vec::new(),
+            stop: false,
+        }
+    }
+
+    /// The output ordinal `q` was presented.
+    pub(crate) fn presented(&self, q: i64) -> bool {
+        q < self.frontier && !within(&self.discards, q)
+    }
+
+    /// Every scheduled change: `[from, to)` render ordinals in which a read changes (a crossfade
+    /// spans its samples; a latency change, a freeze's start and end and an adoption are one
+    /// sample).
+    fn changes(&self) -> Vec<(i64, i64)> {
+        let mut v = Vec::new();
+        for n in &self.nodes {
+            v.extend(n.latency.iter().skip(1).map(|x| (x.0, x.0 + 1)));
+            for &(a, b) in &n.frozen {
+                v.push((a, a.saturating_add(1)));
+                v.push((b, b.saturating_add(1)));
+            }
+            for e in &n.edges {
+                v.extend(e.delay.iter().skip(1).map(|x| (x.0, x.0 + XFADE)));
+                for &(a, b) in &e.exists {
+                    v.push((a, a.saturating_add(1)));
+                    v.push((b, b.saturating_add(1)));
+                }
+            }
+        }
+        v
+    }
+}
+
+/// What the model found for one application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct App {
+    pub(crate) r: i64,
+    /// Where its point goes: `r - Δ(r)`.
+    pub(crate) k: i64,
+    /// Every terminal sample that carried it: (terminal, output ordinal).
+    pub(crate) reached: Vec<(To, i64)>,
+    /// Some presented terminal sample carried it.
+    pub(crate) heard: bool,
+    /// It reached a key input.
+    pub(crate) keyed: bool,
+    /// It was in a line or a latent buffer when a Stop cleared them.
+    pub(crate) stored: bool,
+    /// The last render ordinal at which some storage could still hold it.
+    pub(crate) resident: i64,
+    /// A scheduled change fell inside `[r, resident]`.
+    pub(crate) uncertain: bool,
+}
+
+impl App {
+    /// Any terminal sample (presented or not) or key input carried it.
+    pub(crate) fn consequence(&self) -> bool {
+        self.keyed || !self.reached.is_empty()
+    }
+}
+
+type Tags = Vec<i64>;
+
+fn join(dst: &mut Tags, src: &[i64]) {
+    for &t in src {
+        if let Err(i) = dst.binary_search(&t) {
+            dst.insert(i, t);
+        }
+    }
+}
+
+/// An edge tap's state: the delay it reads and the crossfade in progress.
+#[derive(Clone, Copy)]
+struct Tap {
+    eff: i64,
+    from: i64,
+    start: i64,
+}
+
+/// Runs the scenario: one [`App`] per application `0..len`.
+pub(crate) fn run(s: &Scenario) -> Vec<App> {
+    let nn = s.nodes.len();
+    let nb = s.nodes.iter().flat_map(|n| n.edges.iter()).filter_map(|e| if let To::Bus(b) = e.to { Some(b + 1) } else { None }).max().unwrap_or(0);
+    let mut apps: Vec<App> = (0..s.len)
+        .map(|r| App { r, k: r - value(&s.delta, r), reached: Vec::new(), heard: false, keyed: false, stored: false, resident: r, uncertain: false })
+        .collect();
+    // Per node: executed samples so far, the insert's input history, the post and pre lines'
+    // history (each in executed order), and each edge's tap.
+    let mut execs = vec![0i64; nn];
+    let mut exec_at: Vec<Vec<i64>> = vec![Vec::with_capacity(s.end as usize + 1); nn];
+    let mut ins: Vec<Vec<Tags>> = vec![Vec::new(); nn];
+    let mut post: Vec<Vec<Tags>> = vec![Vec::new(); nn];
+    let mut pre: Vec<Vec<Tags>> = vec![Vec::new(); nn];
+    let mut taps: Vec<Vec<Option<Tap>>> = s.nodes.iter().map(|n| vec![None; n.edges.len()]).collect();
+    // Per node, the post-fader and the pre-fader line: the history index it has been live since.
+    let mut live: Vec<[Option<i64>; 2]> = vec![[None, None]; nn];
+    // Entries into storage: (tag, node, executed count at entry, samples it holds).
+    let mut entries: Vec<(i64, usize, i64, i64)> = Vec::new();
+    let mut buses: Vec<Vec<Tags>> = vec![vec![Vec::new(); s.end as usize + 1]; nb];
+    for n in 0..s.end {
+        for (j, node) in s.nodes.iter().enumerate() {
+            exec_at[j].push(execs[j]);
+            if within(&node.frozen, n) {
+                continue;
+            }
+            execs[j] += 1;
+            let input: Tags = node.input.and_then(|b| buses.get(b)).map(|b| b[n as usize].clone()).unwrap_or_default();
+            let lat = value(&node.latency, n);
+            if lat > 0 {
+                for &t in &input {
+                    entries.push((t, j, execs[j], lat));
+                }
+            }
+            ins[j].push(input);
+            let i = ins[j].len() as i64 - 1;
+            let mut out: Tags = if i - lat >= 0 { ins[j][(i - lat) as usize].clone() } else { Vec::new() };
+            let pre_tags = out.clone();
+            let tagged = j == s.writer && n < s.len;
+            if tagged {
+                join(&mut out, &[n]);
+            }
+            post[j].push(out);
+            pre[j].push(pre_tags);
+            // A line is written while an edge asks it for a delay or a tap still holds one; an idle
+            // line is zeroed before its next write, and its taps start at their delay from silence.
+            for line in [false, true] {
+                let want = node.edges.iter().enumerate().any(|(ei, e)| {
+                    e.pre == line
+                        && e.live(n)
+                        && (value(&e.delay, n) > 0 || taps[j][ei].is_some_and(|t| t.eff > 0 || (n - t.start < XFADE && t.from > 0)))
+                });
+                let at = &mut live[j][usize::from(line)];
+                match (want, *at) {
+                    (true, None) => {
+                        *at = Some(if line { pre[j].len() } else { post[j].len() } as i64 - 1);
+                        for (ei, e) in node.edges.iter().enumerate() {
+                            if e.pre == line {
+                                taps[j][ei] = None;
+                            }
+                        }
+                    }
+                    (false, _) => *at = None,
+                    (true, Some(_)) => {}
+                }
+                if want {
+                    for &t in if line { &pre[j][pre[j].len() - 1] } else { &post[j][post[j].len() - 1] } {
+                        entries.push((t, j, execs[j], node.cap));
+                    }
+                }
+            }
+            for (ei, e) in node.edges.iter().enumerate() {
+                if !e.live(n) {
+                    taps[j][ei] = None;
+                    continue;
+                }
+                let d = value(&e.delay, n);
+                let tap = taps[j][ei].get_or_insert(Tap { eff: d, from: d, start: n - XFADE });
+                if d != tap.eff {
+                    *tap = Tap { eff: d, from: tap.eff, start: n };
+                }
+                let hist = if e.pre { &pre[j] } else { &post[j] };
+                let since = live[j][usize::from(e.pre)];
+                let read = |d: i64| -> Tags {
+                    let at = hist.len() as i64 - 1 - d;
+                    let held = d == 0 || since.is_some_and(|x| at >= x);
+                    if at >= 0 && held { hist[at as usize].clone() } else { Vec::new() }
+                };
+                let done = n - tap.start;
+                let mut got = Vec::new();
+                if done < XFADE {
+                    // The crossfade's gain `done / XFADE`: the old tap while below 1, the new one above 0.
+                    join(&mut got, &read(tap.from));
+                    if done > 0 {
+                        join(&mut got, &read(tap.eff));
+                    }
+                } else {
+                    got = read(tap.eff);
+                }
+                if e.send && within(&e.closed, n) {
+                    continue;
+                }
+                if tagged && s.stage == Stage::Gate && e.pre && e.send {
+                    // The strip factor of a pre-fader send carries the gate's application at `n`.
+                    join(&mut got, &[n]);
+                }
+                for &t in &got {
+                    let Some(a) = apps.get_mut(t as usize) else { continue };
+                    match e.to {
+                        To::Bus(_) => {}
+                        To::Main => a.reached.push((To::Main, n + s.master)),
+                        To::Sink(k) => a.reached.push((To::Sink(k), n)),
+                        To::Key => a.keyed = true,
+                    }
+                }
+                if let To::Bus(b) = e.to {
+                    join(&mut buses[b][n as usize], &got);
+                }
+            }
+        }
+    }
+    for (j, list) in exec_at.iter_mut().enumerate() {
+        list.push(execs[j]);
+    }
+    // Storage lifetime: an entry at executed count `c` of node `j` holding `h` samples can still be
+    // read until the node has executed `h` more; `until` is the first render ordinal after that.
+    for &(t, j, c, h) in &entries {
+        let Some(a) = apps.get_mut(t as usize) else { continue };
+        let until = exec_at[j].iter().position(|&x| x >= c + h).map_or(i64::MAX, |p| p as i64);
+        a.resident = a.resident.max(until.saturating_sub(1).min(s.end + h));
+        if s.stop && until > s.end {
+            a.stored = true;
+        }
+    }
+    let changes = s.changes();
+    for a in &mut apps {
+        a.reached.sort_by_key(|x| (x.1, x.0));
+        a.heard = a.reached.iter().any(|&(to, q)| to != To::Key && s.presented(q));
+        a.uncertain = changes.iter().any(|&(c0, c1)| c0 <= a.resident && c1 > a.r);
+    }
+    apps
+}
+
+/// Why an application was not written, as an implementation reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Omit {
+    /// A proven discard: never presented (no count, no notice).
+    Unheard,
+    /// Announced: the path changed while it could carry the application.
+    Unsettled,
+    /// Announced: a capacity loss.
+    Unconfirmed,
+    /// Announced: only a sidechain key carried it (made by the pivot's key-only verdict).
+    #[allow(dead_code)]
+    KeyOnly,
+    /// Today's single-path reason (no route to Main); the design retires it.
+    Unrouted,
+}
+
+/// What an implementation decided for one scenario, in its release order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Outcome {
+    /// Every application's decision, in release order: written (`None`) or the reason it was not.
+    pub(crate) decided: Vec<(i64, Option<Omit>)>,
+    /// Every lane point written: (application `r`, position).
+    pub(crate) points: Vec<(i64, i64)>,
+    /// Every run boundary published: (Start or End, application `r`); `true` is a Start.
+    pub(crate) cuts: Vec<(bool, i64)>,
+    /// Application ranges `[a, b)` an implementation lost evidence for (its capacity events).
+    pub(crate) capacity: Vec<(i64, i64)>,
+}
+
+/// One violated assertion of design section j.1, with its first counterexample.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Violation {
+    /// (1) a point for an application neither truly heard nor provably without consequence.
+    WrittenUnheard(i64),
+    /// (1) a point away from its application's `k`.
+    Misplaced { r: i64, at: i64, k: i64 },
+    /// (3) two points for one application.
+    Duplicate(i64),
+    /// (4) the cuts differ from the written set's boundaries.
+    Cuts { want: Vec<(bool, i64)>, got: Vec<(bool, i64)> },
+    /// (5) applications released out of order.
+    Order(i64),
+    /// (2) a truly heard application neither written nor legitimately unproven.
+    HeardNotWritten(i64),
+    /// (6) an announced omission with neither a change in the passage window nor a capacity event.
+    Unjustified(i64, Omit),
+}
+
+impl std::fmt::Display for Violation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Violation::WrittenUnheard(r) => write!(f, "a point was written for application {r}, which was never heard and had a consequence"),
+            Violation::Misplaced { r, at, k } => write!(f, "application {r}'s point is at {at}, not at its source ordinal {k}"),
+            Violation::Duplicate(r) => write!(f, "application {r} has more than one point"),
+            Violation::Cuts { want, got } => write!(f, "the cuts {got:?} are not the written set's boundaries {want:?}"),
+            Violation::Order(r) => write!(f, "application {r} was released out of order"),
+            Violation::HeardNotWritten(r) => write!(f, "a truly heard application was not written: {r}"),
+            Violation::Unjustified(r, o) => {
+                write!(f, "application {r} was omitted ({o:?}) with no change in its passage window and no capacity event")
+            }
+        }
+    }
+}
+
+/// The written set's boundaries: an End at `a` where `a` is written and `a + 1` is not, a Start at
+/// `a` where `a - 1` is not and `a` is (within the scenario's applications).
+pub(crate) fn boundaries(len: i64, written: &[bool]) -> Vec<(bool, i64)> {
+    let mut v = Vec::new();
+    for a in 0..len {
+        let w = written[a as usize];
+        if a > 0 && w && !written[a as usize - 1] {
+            v.push((true, a));
+        }
+        if a + 1 < len && w && !written[a as usize + 1] {
+            v.push((false, a));
+        }
+    }
+    v
+}
+
+/// Design section j.1's assertions for one scenario: every violation, (1), (3), (4) and (5) first.
+pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation> {
+    let mut v = Vec::new();
+    let mut written = vec![false; s.len as usize];
+    for &(r, at) in &out.points {
+        let Some(a) = truth.get(r as usize) else { continue };
+        if written[r as usize] {
+            v.push(Violation::Duplicate(r));
+        }
+        written[r as usize] = true;
+        if at != a.k {
+            v.push(Violation::Misplaced { r, at, k: a.k });
+        }
+        let prepared = !a.consequence() && !a.stored && !a.uncertain;
+        if !a.heard && !prepared {
+            v.push(Violation::WrittenUnheard(r));
+        }
+    }
+    let mut want = boundaries(s.len, &written);
+    let mut got = out.cuts.clone();
+    want.sort_by_key(|x| (x.1, !x.0));
+    got.sort_by_key(|x| (x.1, !x.0));
+    if want != got {
+        v.push(Violation::Cuts { want, got });
+    }
+    let mut last = i64::MIN;
+    for &(r, _) in &out.decided {
+        if r < last {
+            v.push(Violation::Order(r));
+        }
+        last = last.max(r);
+    }
+    let lost = |r: i64| within(&out.capacity, r);
+    for &(r, o) in &out.decided {
+        let Some(a) = truth.get(r as usize) else { continue };
+        let justified = match o {
+            None | Some(Omit::Unheard) => true,
+            Some(Omit::Unsettled) => a.uncertain,
+            Some(Omit::Unconfirmed) => lost(r),
+            Some(Omit::KeyOnly) => a.keyed && !a.heard,
+            Some(Omit::Unrouted) => false,
+        };
+        if a.heard && o.is_some() && !(matches!(o, Some(Omit::Unsettled | Omit::Unconfirmed)) && justified) {
+            v.push(Violation::HeardNotWritten(r));
+        } else if !justified {
+            v.push(Violation::Unjustified(r, o.unwrap_or(Omit::Unheard)));
+        }
+    }
+    v.sort_by_key(|x| match x {
+        Violation::WrittenUnheard(_) | Violation::Misplaced { .. } => 0,
+        Violation::Duplicate(_) => 1,
+        Violation::Cuts { .. } => 2,
+        Violation::Order(_) => 3,
+        Violation::HeardNotWritten(_) => 4,
+        Violation::Unjustified(..) => 5,
+    });
+    v
+}
+
+#[cfg(test)]
+#[path = "write_oracle_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "write_oracle_engine_tests.rs"]
+mod engine;

@@ -1,0 +1,242 @@
+//! The oracle on the design's worked numbers (#614 design b.6 and e), computed by propagation
+//! alone: the converted Locate `[1098, 1115)` under each set of delays, the Stop table, the
+//! earlier discard that still matters, the latent aux with no output, the repeated passage
+//! through one path, the crossfade's final sample, a frozen node, the witness, and [`check`]
+//! itself.
+use super::*;
+
+/// The converted Locate fixture: output `[1098, 1115)` discarded, the play goes on.
+const LOCATE: (i64, i64) = (1_098, 1_115);
+
+/// A writer reaching Main at each of `delays`: the first through its output, the others each
+/// through a post-fader send into its own bus read by a node of that latency with an output to
+/// Main.
+fn paths(delays: &[i64]) -> Vec<Node> {
+    let mut first = vec![Edge::out(To::Main, delays[0])];
+    let mut readers = Vec::new();
+    for (b, &d) in delays.iter().enumerate().skip(1) {
+        first.push(Edge::send(To::Bus(b - 1), 0, false));
+        readers.push(Node::new(Some(b - 1), d, vec![Edge::out(To::Main, 0)]));
+    }
+    let mut v = vec![Node::new(None, 0, first)];
+    v.extend(readers);
+    v
+}
+
+fn unheard(apps: &[App]) -> Vec<i64> {
+    apps.iter().filter(|a| !a.heard).map(|a| a.r).collect()
+}
+
+fn span(a: i64, b: i64) -> Vec<i64> {
+    (a..b).collect()
+}
+
+#[test]
+fn the_oracles_crossfade_is_the_renders() {
+    assert_eq!(XFADE as usize, crate::delay_line::XFADE);
+}
+
+/// b.6, first table: the applications each set of delays loses at the converted Locate.
+#[test]
+fn the_converted_locate_loses_what_no_path_presented() {
+    let at = |delays: &[i64]| {
+        let mut s = Scenario::new(paths(delays), 2_100, 2_300);
+        s.discards = vec![LOCATE];
+        // Applications from 1,200 on are beyond this fixture's question (the 960 path presents
+        // them after the frontier).
+        unheard(&run(&s)).into_iter().filter(|&r| r < 1_200).collect::<Vec<_>>()
+    };
+    assert_eq!(at(&[960]), span(138, 155));
+    assert_eq!(at(&[0]), span(1_098, 1_115));
+    assert_eq!(at(&[0, 960]), Vec::<i64>::new(), "the union loses nothing while playback continues through 2,074");
+    assert_eq!(at(&[0, 5]), span(1_098, 1_110));
+}
+
+/// The alternate path's survival, by its occurrences: 1,100 is carried at 1,100 (discarded) and at
+/// 2,060 (presented); 140 at once.
+#[test]
+fn application_1100_is_heard_at_2060_through_the_alternate_path() {
+    let mut s = Scenario::new(paths(&[0, 960]), 2_100, 2_300);
+    s.discards = vec![LOCATE];
+    let apps = run(&s);
+    assert_eq!(apps[1_100].reached, vec![(To::Main, 1_100), (To::Main, 2_060)]);
+    assert!(apps[1_100].heard && apps[140].heard);
+    assert!(!apps[1_100].uncertain, "nothing changed: no legitimate uncertainty");
+}
+
+/// b.6, the Stop table: the last application heard is `P - 1 - d_min`.
+#[test]
+fn a_stop_ends_the_heard_set_at_the_frontier_less_the_shortest_delay() {
+    let last = |delays: &[i64], p: i64| {
+        let mut s = Scenario::new(paths(delays), p, p);
+        s.stop = true;
+        run(&s).iter().filter(|a| a.heard).map(|a| a.r).max()
+    };
+    assert_eq!(last(&[0], 1_098), Some(1_097));
+    assert_eq!(last(&[960], 1_098), Some(137));
+    assert_eq!(last(&[0, 960], 1_098), Some(1_097));
+    assert_eq!(last(&[960], 1_024), Some(63));
+    assert_eq!(last(&[0, 960], 1_024), Some(1_023));
+}
+
+/// b.6, "Earlier discards still matter": {0, 960}, the Locate, then Stop at `P = 2,060`: written
+/// End 1,099, Start 1,115, End 2,059.
+#[test]
+fn locate_then_stop_leaves_the_earlier_hole() {
+    let mut s = Scenario::new(paths(&[0, 960]), 2_200, 2_060);
+    s.discards = vec![LOCATE];
+    s.stop = true;
+    s.end = 2_200;
+    let apps = run(&s);
+    let written: Vec<bool> = apps.iter().map(|a| a.heard).collect();
+    assert_eq!(boundaries(s.len, &written), vec![(false, 1_099), (true, 1_115), (false, 2_059)]);
+}
+
+/// b.6, "Latent aux, no output": the application parked in a 2,048-sample insert with no route
+/// has no consequence; a Stop inside its storage finds it stored; an adoption connecting the aux
+/// to Main while it is stored gives it a consequence and makes it legitimately uncertain.
+#[test]
+fn a_latent_aux_without_output_stores_and_a_connection_carries_it() {
+    let nodes = || vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), Node::new(Some(0), 2_048, Vec::new())];
+    let mut s = Scenario::new(nodes(), 10_001, 10_500);
+    s.end = 10_500;
+    s.stop = true;
+    let a = &run(&s)[10_000];
+    assert!(!a.consequence() && a.stored && !a.heard);
+    let mut s = Scenario::new(nodes(), 10_001, 13_000);
+    let a = &run(&s)[10_000];
+    assert!(!a.consequence() && !a.stored && !a.uncertain, "drained with nothing changed: no consequence");
+    assert_eq!(a.resident, 12_048);
+    s.nodes[1].edges.push(Edge { exists: vec![(10_500, i64::MAX)], ..Edge::out(To::Main, 0) });
+    let a = &run(&s)[10_000];
+    assert_eq!(a.reached, vec![(To::Main, 12_048)]);
+    assert!(a.heard && a.uncertain, "connected while stored");
+}
+
+/// b.6, "Repeated passage through the same path": a sole post-fader send (64, a 2,048 line), its
+/// own factor closed at application 10,000's first passage (10,064); the tap moves to 960 at
+/// 10,500 with the send open, so 10,000 passes again at 10,960, Open, and a Locate discards it.
+/// The model: a consequence, never heard, uncertain (the read changed while it was resident).
+#[test]
+fn a_repeated_passage_through_the_same_path_is_a_consequence_and_uncertain() {
+    let mut send = Edge::send(To::Bus(0), 64, false);
+    send.delay.push((10_500, 960));
+    send.closed = vec![(0, 10_500)];
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![send]), Node::new(Some(0), 0, vec![Edge::out(To::Main, 0)])], 10_001, 13_000);
+    s.discards = vec![(10_900, 11_000)];
+    let a = &run(&s)[10_000];
+    assert_eq!(a.reached, vec![(To::Main, 10_960)]);
+    assert!(a.consequence() && !a.heard && a.uncertain);
+}
+
+/// A crossfade carries both taps' tags until its final sample (`done = XFADE - 1`), and only the
+/// new tap's from `done = XFADE`.
+#[test]
+fn a_crossfade_carries_both_tags_through_its_final_sample() {
+    let mut out = Edge::out(To::Main, 10);
+    out.delay.push((1_000, 64));
+    let s = Scenario::new(vec![Node::new(None, 0, vec![out])], 1_400, 1_400);
+    let apps = run(&s);
+    let at = |q: i64| apps.iter().filter(|a| a.reached.contains(&(To::Main, q))).map(|a| a.r).collect::<Vec<_>>();
+    assert_eq!(at(999), vec![989]);
+    assert_eq!(at(1_000), vec![990], "done 0: the old tap only");
+    assert_eq!(at(1_001), vec![937, 991]);
+    assert_eq!(at(1_255), vec![1_191, 1_245], "the final crossfade sample still reads the old tap");
+    assert_eq!(at(1_256), vec![1_192]);
+}
+
+/// An idle line holds nothing: a delay asked of a line nothing read delayed starts from silence at
+/// once (no crossfade), as the render zeroes it.
+#[test]
+fn an_idle_line_starts_from_silence() {
+    let mut out = Edge::out(To::Main, 0);
+    out.delay.push((1_000, 64));
+    let s = Scenario::new(vec![Node::new(None, 0, vec![out])], 1_400, 1_400);
+    let apps = run(&s);
+    let at = |q: i64| apps.iter().filter(|a| a.reached.contains(&(To::Main, q))).map(|a| a.r).collect::<Vec<_>>();
+    assert_eq!(at(999), vec![999]);
+    assert_eq!(at(1_000), Vec::<i64>::new());
+    assert_eq!(at(1_063), Vec::<i64>::new());
+    assert_eq!(at(1_064), vec![1_000]);
+}
+
+/// A frozen node keeps what its insert holds: 950 enters a 100-sample insert, the node is skipped
+/// from 1,000 to 1,300, and 950 emerges after 100 executed samples, at 1,350.
+#[test]
+fn a_frozen_node_holds_its_contents_until_it_has_executed_its_latency() {
+    let mut x = Node::new(Some(0), 100, vec![Edge::out(To::Main, 0)]);
+    x.frozen = vec![(1_000, 1_300)];
+    let s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), x], 1_000, 2_000);
+    let apps = run(&s);
+    assert_eq!(apps[950].reached, vec![(To::Main, 1_350)]);
+    assert_eq!(apps[899].reached, vec![(To::Main, 999)]);
+    assert!(apps[950].uncertain, "the freeze falls in its passage window");
+}
+
+/// The witness is the send's own factor; the gate's application rides a pre-fader send's strip
+/// factor at its own render sample; a closed send carries nothing.
+#[test]
+fn the_send_witness_and_the_gate_on_a_pre_fader_send() {
+    let mut cue = Edge::send(To::Sink(0), 30, true);
+    cue.closed = vec![(500, 600)];
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Main, 10), cue])], 1_000, 1_000);
+    let fader = run(&s);
+    assert_eq!(fader[100].reached, vec![(To::Main, 110)], "the fader's tag never rides the pre-fader line");
+    s.stage = Stage::Gate;
+    let gate = run(&s);
+    assert_eq!(gate[100].reached, vec![(To::Sink(0), 100), (To::Main, 110)], "the strip factor at r, after the delayed read");
+    assert_eq!(gate[550].reached, vec![(To::Main, 560)], "closed by its own factor");
+}
+
+/// `r` and `k` apart: the point of `r` goes at `r - Δ(r)`.
+#[test]
+fn the_point_goes_at_the_source_ordinal() {
+    let mut s = Scenario::new(paths(&[0]), 3_000, 3_000);
+    s.delta = vec![(0, 960), (2_048, 1_200)];
+    let apps = run(&s);
+    assert_eq!((apps[2_047].k, apps[2_048].k), (1_087, 848));
+}
+
+/// [`check`] on a correct outcome and on each kind of wrong one.
+#[test]
+fn the_check_names_each_violation() {
+    let mut s = Scenario::new(paths(&[0]), 20, 20);
+    s.discards = vec![(5, 8)];
+    let truth = run(&s);
+    let right = |s: &Scenario| {
+        let mut o = Outcome::default();
+        for a in &truth {
+            o.decided.push((a.r, (!a.heard).then_some(Omit::Unheard)));
+            if a.heard {
+                o.points.push((a.r, a.k));
+            }
+        }
+        o.cuts = boundaries(s.len, &truth.iter().map(|a| a.heard).collect::<Vec<_>>());
+        o
+    };
+    assert_eq!(check(&s, &truth, &right(&s)), Vec::new());
+    assert_eq!(right(&s).cuts, vec![(false, 4), (true, 8)]);
+    let mut o = right(&s);
+    o.points.push((6, 6));
+    assert_eq!(check(&s, &truth, &o)[0], Violation::WrittenUnheard(6));
+    let mut o = right(&s);
+    o.points.push((3, 3));
+    assert_eq!(check(&s, &truth, &o)[0], Violation::Duplicate(3));
+    let mut o = right(&s);
+    o.decided[3].1 = Some(Omit::Unheard);
+    assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)]);
+    let mut o = right(&s);
+    o.decided[3].1 = Some(Omit::Unconfirmed);
+    assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)], "a capacity reason needs a capacity event");
+    o.capacity = vec![(3, 4)];
+    assert_eq!(check(&s, &truth, &o), Vec::new());
+    let mut o = right(&s);
+    o.decided[6].1 = Some(Omit::Unsettled);
+    assert_eq!(check(&s, &truth, &o), vec![Violation::Unjustified(6, Omit::Unsettled)], "movement needs a change");
+    let mut o = right(&s);
+    o.decided[3].1 = Some(Omit::Unrouted);
+    assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)], "today's unrouted reason never excuses a heard application");
+    let mut o = right(&s);
+    o.decided.swap(1, 2);
+    assert_eq!(check(&s, &truth, &o), vec![Violation::Order(1)]);
+}
