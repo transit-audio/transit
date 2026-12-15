@@ -265,6 +265,9 @@ pub struct StudioApp {
     /// Synthetic recorder output for tests that must not open an input device.
     #[cfg(test)]
     finished_test_takes: Option<transit_playback::record::Takes>,
+    /// Tests: what a refused start kept, in place of the recorder's (with `finished_test_takes`).
+    #[cfg(test)]
+    finished_test_unplaced: Option<transit_playback::record::Unplaced>,
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
@@ -501,6 +504,8 @@ impl StudioApp {
             recorder: None,
             #[cfg(test)]
             finished_test_takes: None,
+            #[cfg(test)]
+            finished_test_unplaced: None,
             #[cfg(test)]
             finished_test_midi: None,
             #[cfg(test)]
@@ -909,6 +914,8 @@ mod recent_tests;
 mod record_reveal_tests;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod refused_start_tests;
 #[cfg(test)]
 mod retention_failure_tests;
 #[cfg(test)]

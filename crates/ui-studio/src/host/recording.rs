@@ -541,6 +541,10 @@ impl StudioApp {
         // Tests substitute only the device's finished files; placement and stop ordering stay real.
         #[cfg(test)]
         let finished = finished.or_else(|| self.finished_test_takes.take());
+        // A refused start (option (b)): what became of its captured audio, collected with the take.
+        let unplaced = self.recorder.as_mut().and_then(transit_playback::record::Recorder::take_unplaced);
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.take());
         #[cfg(test)]
         if finished.is_some() && self.test_approximate_at_finish {
             self.test_approximate_start = true;
@@ -638,7 +642,8 @@ impl StudioApp {
         });
         let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
         let mut placed = Vec::new();
-        if audio {
+        // A refused start placed no audio: its own note says so (below), not "No audio clips placed".
+        if audio && !(unplaced.is_some() && pass.audio.is_empty()) {
             self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
             placed.extend(pass.audio.iter().copied());
             if let Some(p) = problem {
@@ -704,6 +709,13 @@ impl StudioApp {
         }
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
+        if let Some(unplaced) = &unplaced {
+            // Listed (never placed, never retried), then said once, last: no report after it
+            // rewrites it, the MIDI pass's included.
+            let kept: Vec<std::path::PathBuf> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
+            transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
+            report = append_note(&report, ". ", &refused_start_note(unplaced));
+        }
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
@@ -996,6 +1008,32 @@ impl StudioApp {
             self.ui.focus_track = Some(*t);
         }
     }
+}
+
+/// What the pass's report says of a refused recording start (the placement design's option (b)):
+/// that recording stopped and why, in the refusal's own words; that the captured audio was kept
+/// as an unplaced take, by name (its path is in the session's unplaced takes: Diagnostics and the
+/// session-open notes), and was not placed; what could not be kept; and to press Record again.
+/// Never "nothing was recorded": a MIDI pass alongside it is placed and reported before it.
+pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced) -> String {
+    let names: Vec<String> =
+        u.kept.iter().map(|(_, p)| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).collect();
+    let mut note = if u.at_stop {
+        format!("Recording stopped. Its start could not be placed: {}.", u.reason)
+    } else {
+        format!("Recording stopped: {}.", u.reason)
+    };
+    match names.len() {
+        0 if u.lost.is_empty() => note.push_str(" No audio had been captured for the take."),
+        0 => {}
+        1 => note.push_str(&format!(" The captured audio was kept as the unplaced take {}; it was not placed.", names[0])),
+        _ => note.push_str(&format!(" The captured audio was kept as the unplaced takes {}; they were not placed.", names.join(", "))),
+    }
+    for (_, why) in &u.lost {
+        note.push_str(&format!(" Captured audio could not be kept: {why}."));
+    }
+    note.push_str(" Press Record again.");
+    note
 }
 
 /// `report` with `note` after it: its final period dropped and `separator` between them, or the
