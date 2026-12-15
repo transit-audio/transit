@@ -459,6 +459,10 @@ fn d4_a_start_whose_evidence_is_gone_is_counted_and_breaks_the_run() {
 fn d4_a_stretchs_start_whose_evidence_is_gone_is_counted_and_breaks_the_run() {
     let (mut w, mut rx) = StampWriter::new();
     w.confirm.on = true;
+    // The writer has issued runs up to 7 (a writer's reports only carry runs it issued).
+    for _ in 0..7 {
+        w.break_runs();
+    }
     w.confirm.note(evidence(100, 1_000, 5, 7));
     assert!(w.confirm.hold_cut(TrackId(1), 120, 120, true));
     for j in 0..EVIDENCE {
