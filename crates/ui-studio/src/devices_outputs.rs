@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::mixer::{DeviceCard, MenuItem};
 use crate::theme::TOKENS;
 use crate::tokens::{self, chrome as c};
-use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use transit_model::{OutputKey, SourceSlot, TrackId};
 
 /// The button's row on the 168 card: 8 in from either side, 46 down, 22 high.
@@ -83,6 +83,11 @@ fn metrics(ui: &Ui) -> ListMetrics {
     }
 }
 
+/// The keyboard's row in the open list (an index into the output rows), kept between frames.
+fn key_row_id(popup: egui::Id) -> egui::Id {
+    popup.with("key_row")
+}
+
 /// The instrument card's Outputs button at its row of card `r`, and its list while open. Records
 /// the button, its words, its state and the open list on `c`.
 #[allow(clippy::too_many_arguments)]
@@ -116,18 +121,51 @@ pub(crate) fn outputs_button(
     let popup_id = id.with("popup");
     let ctx = ui.ctx().clone();
     let was_open = face.available && egui::Popup::is_id_open(&ctx, popup_id);
+    let free: Vec<bool> = rows.iter().map(|x| x.taker.is_none()).collect();
+    // The keys of an open list, read before the button sees them (Enter on a row picks it instead of
+    // closing the list from the button). Not while a dialog holds the app (#770).
+    let mut key_row = if was_open { ctx.data(|d| d.get_temp::<Option<usize>>(key_row_id(popup_id))).flatten() } else { None };
+    let mut moved = false;
+    let mut picked = None;
+    if was_open && !crate::modal::up(&ctx) {
+        let (down, up) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowDown), i.consume_key(Modifiers::NONE, Key::ArrowUp)));
+        for down in [down.then_some(true), up.then_some(false)].into_iter().flatten() {
+            key_row = model::key_step(&free, key_row, down);
+            moved = true;
+        }
+        if let Some(i) = key_row
+            && free.get(i) == Some(&true)
+            && ctx.input_mut(|inp| inp.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            picked = Some(rows[i].number);
+            egui::Popup::close_id(&ctx, popup_id);
+        }
+    }
     let sense = if face.available { Sense::click() } else { Sense::hover() };
     let resp = ui.interact(b.intersect(lane), id, sense);
+    let by_keyboard = resp.clicked() && resp.has_focus();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, face.available, &face.text));
-    let open_now = face.available && egui::Popup::is_id_open(&ctx, popup_id) != resp.clicked();
+    let open_now = face.available && egui::Popup::is_id_open(&ctx, popup_id) != resp.clicked() && picked.is_none();
     paint_face(&ctx, pc, b, &face, resp.hovered(), open_now);
     c.outputs_button = r4(b);
     c.outputs_text = face.text.clone();
     c.outputs_hover = face.hover.clone();
     c.outputs_available = face.available;
+    c.outputs_id = Some(id);
     let resp = resp.on_hover_text(&face.hover);
     if !face.available {
         return;
+    }
+    if resp.has_focus() {
+        // The list's keys stay with the button while it is open: the arrows do not move the focus
+        // away and Escape closes the list without taking the focus off the button. Closed, the
+        // button lets the keys move the focus as every button does.
+        let held = egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, escape: true, tab: false };
+        ctx.memory_mut(|m| m.set_focus_lock_filter(id, if open_now { held } else { egui::EventFilter::default() }));
+    }
+    if !was_open && resp.clicked() {
+        key_row = if by_keyboard { model::key_start(&free) } else { None };
+        moved = key_row.is_some();
     }
     let place = model::list_place(b, ctx.content_rect(), rows.len(), &metrics(ui), ctx.pixels_per_point());
     // egui puts the list the gap from this rectangle's facing edge: the model's whole-pixel edge.
@@ -160,7 +198,15 @@ pub(crate) fn outputs_button(
                 area = area.vertical_scroll_offset(0.0);
             }
             area.show(ui, |ui| {
-                for row in &rows {
+                for (i, row) in rows.iter().enumerate() {
+                    let at = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), c::ROW_HEIGHT));
+                    if key_row == Some(i) {
+                        // The keyboard's row takes the hover fill.
+                        ui.painter().rect_filled(at, c::RADIUS_ROW, TOKENS.button_hover);
+                        if moved {
+                            ui.scroll_to_rect(at, None);
+                        }
+                    }
                     let b = ui.add_enabled(row.taker.is_none(), crate::chrome::MenuRow::new(row.label.clone()));
                     menu.push(MenuItem::at(ui, row.label.clone(), format!("output:{}", row.number), b.rect));
                     if let Some(taker) = &row.taker {
@@ -186,7 +232,9 @@ pub(crate) fn outputs_button(
     c.outputs_list = shown.filter(|_| open).map_or([0.0; 4], |s| r4(s.response.rect));
     c.outputs_rows_shown = if open { place.rows } else { 0 };
     c.outputs_list_above = open && place.above;
-    if let Some(number) = from_mouse {
+    c.outputs_key_row = key_row.filter(|_| open).and_then(|i| rows.get(i)).map(|x| x.number);
+    ctx.data_mut(|d| d.insert_temp(key_row_id(popup_id), if open { key_row } else { None }));
+    if let Some(number) = picked.or(from_mouse) {
         let _ = app.new_track_from_output(t, number);
     }
 }

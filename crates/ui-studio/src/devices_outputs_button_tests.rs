@@ -7,7 +7,7 @@
 use crate::devices_outputs::NOTE;
 use crate::tests::*;
 use egui::epaint::ClippedShape;
-use egui::{Event, Pos2, Rect, Shape, pos2, vec2};
+use egui::{Event, Key, Pos2, Rect, Shape, pos2, vec2};
 use transit_dsp::OutputDesc;
 use transit_model::Insert;
 
@@ -82,6 +82,13 @@ impl Rig {
         }
     }
 
+    fn key(&mut self, key: Key) {
+        let m = egui::Modifiers::NONE;
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m }]);
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: m }]);
+        self.frames(2);
+    }
+
     pub(crate) fn card(&self) -> crate::mixer::DeviceCard {
         self.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).cloned().expect("the instrument card")
     }
@@ -118,6 +125,17 @@ impl Rig {
         }
         self.shapes.iter().for_each(|c| walk(&c.shape, text, &mut out));
         out
+    }
+
+    fn focus_button(&mut self) {
+        let id = self.card().outputs_id.expect("the button's widget");
+        self.ctx.memory_mut(|m| m.request_focus(id));
+        self.frames(2);
+        assert!(self.focused(), "the button has the keyboard");
+    }
+
+    fn focused(&self) -> bool {
+        self.card().outputs_id.is_some_and(|id| self.ctx.memory(|m| m.has_focus(id)))
     }
 
     fn open(&self) -> bool {
@@ -285,6 +303,49 @@ fn a_pick_from_the_list_is_track_new_from_output_and_opening_changes_nothing() {
     }
 }
 
+/// Enter opens the list from the focused button on its first free row, the arrows move over the
+/// taken rows, Enter picks (the same command as a click), Escape closes and leaves the focus on
+/// the button; opening and moving change nothing.
+#[test]
+fn the_keyboard_opens_moves_picks_and_closes() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 9);
+        r.app.new_track_from_output(r.t, 3).unwrap();
+        r.frames(3);
+        let before = outcome(&mut r.app);
+        r.focus_button();
+        r.key(Key::Enter);
+        assert!(r.open(), "Enter opens the list at {ppp}");
+        assert_eq!(r.card().outputs_key_row, Some(2), "on the first free row at {ppp}");
+        r.key(Key::ArrowDown);
+        assert_eq!(r.card().outputs_key_row, Some(4), "over the taken 3 at {ppp}");
+        r.key(Key::ArrowUp);
+        r.key(Key::ArrowUp);
+        assert_eq!(r.card().outputs_key_row, Some(2), "stops at the first at {ppp}");
+        assert!(r.open() && r.focused(), "the arrows stay in the list at {ppp}");
+        assert_eq!(outcome(&mut r.app), before, "opening and moving change nothing at {ppp}");
+        r.key(Key::Escape);
+        assert!(!r.open(), "Escape closes at {ppp}");
+        assert!(r.focused(), "and leaves the focus on the button at {ppp}");
+        assert_eq!(outcome(&mut r.app), before, "Escape changes nothing at {ppp}");
+        // Space opens too; Down twice from output 2 skips the taken 3 to land on 5; Enter picks it.
+        r.key(Key::Space);
+        assert!(r.open(), "Space opens the list at {ppp}");
+        r.key(Key::ArrowDown);
+        r.key(Key::ArrowDown);
+        assert_eq!(r.card().outputs_key_row, Some(5), "at {ppp}");
+        r.key(Key::Enter);
+        assert!(!r.open(), "the pick closes the list at {ppp}");
+        let taker = r.app.engine.session().tracks.last().cloned().unwrap();
+        assert_eq!(taker.audio_from.expect("a receiving track").output.number(), 5, "at {ppp}");
+        let mut direct = Rig::new(ppp, 9);
+        direct.app.new_track_from_output(direct.t, 3).unwrap();
+        direct.app.run("track.new_from_output", json!({"track": direct.t.0, "output": 5})).unwrap();
+        direct.frames(3);
+        assert_eq!(outcome(&mut r.app), outcome(&mut direct.app), "the keyboard's pick is the command at {ppp}");
+    }
+}
+
 /// A click outside closes the list and changes nothing.
 #[test]
 fn a_click_outside_closes_the_list() {
@@ -327,9 +388,9 @@ fn frozen_and_not_loaded_are_unavailable_and_do_not_open() {
     }
 }
 
-/// With 31 outputs the list shows 12 rows and opens at its top (output 2 first).
+/// With 31 outputs the list shows 12 rows, opens at its top (output 2 first) and scrolls to the last.
 #[test]
-fn a_long_list_shows_twelve_rows_from_its_top() {
+fn a_long_list_shows_twelve_rows_from_its_top_and_scrolls() {
     for ppp in SCALES {
         let mut r = Rig::new(ppp, 31);
         r.open_list();
@@ -337,6 +398,12 @@ fn a_long_list_shows_twelve_rows_from_its_top() {
         assert_eq!(r.card().outputs_rows_shown, 12, "at {ppp}");
         let shown = |r: &Rig| (2..=32).filter(|n| list.contains_rect(r.row(*n).shrink(0.5))).collect::<Vec<u32>>();
         assert_eq!(shown(&r), (2..=13).collect::<Vec<u32>>(), "output 2 first at {ppp}");
+        r.focus_button();
+        for _ in 0..31 {
+            r.key(Key::ArrowDown);
+        }
+        assert_eq!(r.card().outputs_key_row, Some(32), "the keyboard reached the last row at {ppp}");
+        assert!(shown(&r).contains(&32), "scrolled to the last at {ppp}: {:?}", shown(&r));
     }
 }
 

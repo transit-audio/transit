@@ -2,7 +2,7 @@
 //! the approved design, `notes/mockups/outputs-chip.md` in the maintainer's notes), where the list
 //! opens, how many rows it shows, and the arrow keys' steps.
 
-use crate::devices_outputs_model::{Face, ListMetrics, Outputs, face, list_place};
+use crate::devices_outputs_model::{Face, ListMetrics, Outputs, face, key_start, key_step, list_place};
 use egui::{Rect, pos2};
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -152,4 +152,19 @@ fn the_list_edge_facing_the_button_sits_on_a_whole_pixel_at_least_the_gap_away()
     assert!(!p.above);
     let gap = p.rect.min.y - low.max.y;
     assert!((4.0..4.0 + 1.0 / 1.5).contains(&gap) && (p.rect.min.y * 1.5).fract() == 0.0, "{gap}");
+}
+
+#[test]
+fn the_arrow_keys_step_over_taken_rows_and_stop_at_the_ends() {
+    let free = [true, false, false, true, true, false];
+    assert_eq!(key_start(&free), Some(0));
+    assert_eq!(key_step(&free, None, true), Some(0));
+    assert_eq!(key_step(&free, None, false), Some(4));
+    assert_eq!(key_step(&free, Some(0), true), Some(3), "skips the taken rows");
+    assert_eq!(key_step(&free, Some(3), true), Some(4));
+    assert_eq!(key_step(&free, Some(4), true), Some(4), "stays at the last free row");
+    assert_eq!(key_step(&free, Some(3), false), Some(0));
+    assert_eq!(key_step(&free, Some(0), false), Some(0), "stays at the first");
+    assert_eq!(key_step(&[false, false], None, true), None, "nothing to pick");
+    assert_eq!(key_start(&[false, true]), Some(1));
 }

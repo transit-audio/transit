@@ -1,7 +1,7 @@
 //! The hosted instrument's Outputs button without a window (ADR 0068 decision 7, #365; design
 //! language: Device chain › Outputs button, Application chrome › Buttons › Menu button, Menus and
 //! popups › Direction from the bottom pane): what its face and its hover say in each state, where
-//! its list opens and how many output rows it shows.
+//! its list opens and how many output rows it shows, and how the arrow keys move in that list.
 //! Pure functions, so every state and every geometry is tested without drawing.
 
 use egui::{Rect, pos2, vec2};
@@ -180,4 +180,26 @@ pub(crate) fn list_place(button: Rect, window: Rect, outputs: usize, m: &ListMet
     let rows = m.rows_in(window.max.y - WINDOW_MARGIN - top, outputs);
     let rect = Rect::from_min_size(pos2(button.min.x, top), vec2(m.width, m.height(rows)));
     ListPlace { above: false, rows, rect }
+}
+
+/// The row the keyboard lands on from `current` with an arrow key (`down` or up), among the rows
+/// `free` says can be picked: the next free one that way, staying at the last one at either end.
+/// From no row: Down lands on the first free row, Up on the last. `None` when no row is free.
+pub(crate) fn key_step(free: &[bool], current: Option<usize>, down: bool) -> Option<usize> {
+    let picks: Vec<usize> = free.iter().enumerate().filter(|(_, f)| **f).map(|(i, _)| i).collect();
+    let (first, last) = (*picks.first()?, *picks.last()?);
+    let Some(at) = current else { return Some(if down { first } else { last }) };
+    let next = if down { picks.iter().copied().find(|&i| i > at) } else { picks.iter().rev().copied().find(|&i| i < at) };
+    Some(next.unwrap_or(if picks.contains(&at) {
+        at
+    } else if down {
+        last
+    } else {
+        first
+    }))
+}
+
+/// The row the keyboard starts on when the list opens from the keyboard: the first free one.
+pub(crate) fn key_start(free: &[bool]) -> Option<usize> {
+    free.iter().position(|f| *f)
 }
