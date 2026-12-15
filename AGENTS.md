@@ -5,21 +5,22 @@ that outranks feature work.
 
 Before changing code, read:
 
-1. [`docs/contributing/agents.md`](docs/contributing/agents.md): the workflow and the rules agents must know.
+1. [`docs/contributing/agents.md`](docs/contributing/agents.md): the workflow and every rule agents must know. It is the only place the rules are written out.
 2. [`CONTRIBUTING.md`](CONTRIBUTING.md): the gate commands.
 3. [ADR 0009](docs/adr/0009-refutation-review-before-every-push.md): refutation review.
 4. [ADR 0013](docs/adr/0013-unsafe-only-in-transit-rt.md): where `unsafe` is allowed.
 
-Three rules agents break most often:
+Three rules agents break most often (the full rules are in `agents.md`):
 
-- **File budget.** No Rust file over 1500 lines; `cargo xtask file-size` is a ratchet. Never grow a
-  file near the budget, split it by concern as a pure move first ([`gates.md`](docs/contributing/evidence/gates.md)). A file that only holds a lookup table is a data table: one file, exempt by a reviewed row in `DATA_TABLES` in `xtask/src/file_size.rs`.
-- **No real-clock assertions.** A test never asserts scheduling or wall-clock outcomes; inject the
-  stamps and the readout (`cargo xtask timing`, [escapes](docs/escapes/)).
-- **Never rerun a failed test.** Not to pass it, and not to capture its message: read the output,
-  report it verbatim and find the root cause before changing the test. A failure is real whatever
-  the load: start a gate run on a quiet host instead (E61). The only reruns are for build-system
-  faults where no test ran: `os error 32`, `LNK1104`, a test binary "never executed", `E0463`.
+- **Gates print success before the commit.** Never chain a commit after a command that only prints;
+  a commit with a failing lint is a bisect hazard
+  ([rule](docs/contributing/agents.md#gates-print-success-before-the-commit)).
+- **A test is evidence only if it failed first, by assertion, and its negative control bites.** A
+  control that still passes proves nothing: say so and fix the control
+  ([rule](docs/contributing/agents.md#a-test-is-evidence-only-if-it-failed-first)).
+- **Run CI's exact commands, not a narrower local one.** `cargo clippy --locked --workspace
+  --all-targets -- -D warnings`, not a per-crate form: a per-crate lint passed locally and failed on
+  all three CI platforms ([rule](docs/contributing/agents.md#run-cis-exact-commands)).
 
 Then [`docs/contributing/README.md`](docs/contributing/README.md) for the knowledge and evidence
 folders, and [`docs/known-issues/README.md`](docs/known-issues/README.md) so you do not rediscover

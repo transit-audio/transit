@@ -84,8 +84,33 @@ A good brief is the biggest token saver. Include:
   file, MIDI and plug-in data as hostile; the audio callback never allocates, locks or blocks. Every
   crash fix lands with a regression test.
 - Session files: new fields use `serde(default)`, never `deny_unknown_fields`; old sessions must load.
-- A test is evidence only if it fails without the fix.
+- A test is evidence only if it fails without the fix ([below](#a-test-is-evidence-only-if-it-failed-first)).
 - Every bundled asset needs a row in `ATTRIBUTION.md`.
+
+## The three rules agents break most often
+
+### Gates print success before the commit
+
+A commit follows a gate's printed success, never the other way. Do not chain a commit after a command
+that only prints (a pipe into `tail`, an `echo`, anything that discards the gate's exit status): the
+commit runs whatever the gate said. Run the gate, read its pass line, then commit. Why: a commit with a
+failing lint or a failing build is a bisect hazard, because history is bisected commit by commit.
+
+### A test is evidence only if it failed first
+
+A new test fails by assertion before the fix (not by a compile error or a panic elsewhere), and then
+passes with it. A negative control proves the test bites: remove the fix, or apply one mutation per
+build, and the test must fail again for the right reason. A control that needs the old code runs from
+a `git archive` copy in a fresh target directory, because a warm target reuses the head's artifacts and
+passes falsely. Report what each control printed. A control that still passes proves nothing: say so
+and fix the control. Why: a test that passes with the fix removed guards nothing.
+
+### Run CI's exact commands
+
+Run the command CI runs, with the same flags and scope, not a narrower local form:
+`cargo clippy --locked --workspace --all-targets -- -D warnings`, not a per-crate `-p <crate>` lint.
+Why: a per-crate lint passed locally and failed on all three CI platforms. The commands are in
+[CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 "Green" means two things. The local gate, as in [CONTRIBUTING.md](../../CONTRIBUTING.md):
 
