@@ -499,3 +499,170 @@ fn d4_a_start_no_block_ever_rendered_is_no_omission() {
     assert!(!r.of(r.a).iter().any(|x| x.kind == StampKind::Start), "no Start: nothing rendered it");
     assert_eq!(r.rx.omitted(), 0);
 }
+
+/// What decides one play's reports in the reset tests: its steps (serials), the frontier at its
+/// Stop, the discarded intervals the table recorded, and where its poisoned hull begins.
+struct PlayLog {
+    serials: (u64, u64),
+    frontier: i64,
+    discards: Vec<(i64, i64)>,
+    hull: Option<i64>,
+}
+
+/// Every published report of the writing tracks is heard exactly when its play presented its output
+/// and nothing of that play's discards or frozen hull covers it.
+fn check_plays(r: &Rig, plays: &[PlayLog]) -> Vec<(usize, usize)> {
+    let mut seen = vec![(0usize, 0usize); plays.len()];
+    for x in r.got.iter().filter(|x| !matches!(x.kind, StampKind::Stopped | StampKind::Took)) {
+        let j = plays.iter().position(|p| (p.serials.0..=p.serials.1).contains(&x.serial)).unwrap_or_else(|| panic!("no play for {x:?}"));
+        let (p, q) = (&plays[j], x.output.get());
+        let heard = q < p.frontier && !p.discards.iter().any(|(a, b)| (*a..*b).contains(&q)) && p.hull.is_none_or(|h| q < h);
+        assert_eq!(!x.unheard, heard, "play {} (frontier {}, hull {:?}): {x:?}", j + 1, p.frontier, p.hull);
+        if heard {
+            seen[j].0 += 1;
+        } else {
+            seen[j].1 += 1;
+        }
+    }
+    seen
+}
+
+/// Repeated resets before release (JUDGE3's clarification of commit 0), behind 960 samples of
+/// padding: play 1 fills the discard table and its Stop's discard overflows (its hull is frozen);
+/// play 2 begins in that Stop's callback, finds the table still full of play 1's intervals, so its
+/// Locate and its own Stop overflow too (hull frozen); play 3 begins in that callback as well; only
+/// then does a release run. Each play's frozen decision applies to its own held entries; play 3,
+/// and play 4 after an ordinary Stop, start fresh: play 4's Locate is recorded and cut. With
+/// `saturate`, 15 more writing tracks fill the report ring (nothing is drained until play 3), so
+/// reports are dropped (counted) across the resets; every report that is published still obeys its
+/// own play. (The built release never waits for ring space: a full ring drops and counts.)
+fn repeated_resets(saturate: bool) {
+    let extra = if saturate { 15 } else { 0 };
+    let mut r = Rig::new(512, 960, |s, _| {
+        for _ in 0..extra {
+            let t = add_dc_track(s, 0.5, 400_000);
+            s.track_mut(t).unwrap().mixer.writing = vec![AutoParam::Volume];
+        }
+    });
+    let release = |r: &mut Rig| {
+        if saturate {
+            r.rig.eng.release_write_stamps();
+        } else {
+            r.release();
+        }
+    };
+    let mut plays = Vec::new();
+    // Play 1: the table filled, then a Stop whose discard it cannot hold.
+    let s0 = r.s.write_serial + 1;
+    let mut discards = Vec::new();
+    r.block();
+    r.block();
+    for _ in 0..DISCARDS {
+        r.step();
+        let p = r.k;
+        r.render();
+        r.locate();
+        discards.push((p, r.k));
+        r.step();
+        r.render();
+        r.present();
+        release(&mut r);
+    }
+    r.step();
+    r.render();
+    r.present();
+    release(&mut r);
+    plays.push(PlayLog { serials: (s0, r.s.write_serial), frontier: r.k, discards, hull: Some(r.k) });
+    r.stop();
+    // Play 2, in the same callback: a Locate and a Stop, both past the full table; no release.
+    let s0 = r.s.write_serial + 1;
+    for _ in 0..4 {
+        r.step();
+        r.render();
+        r.present();
+    }
+    r.step();
+    let p2 = r.k;
+    r.render();
+    r.locate();
+    r.step();
+    r.render();
+    r.present();
+    plays.push(PlayLog { serials: (s0, r.s.write_serial), frontier: r.k, discards: Vec::new(), hull: Some(p2) });
+    r.stop();
+    // Play 3, in the same callback; the first release since play 1's Stop.
+    let s0 = r.s.write_serial + 1;
+    r.step();
+    r.render();
+    r.present();
+    release(&mut r);
+    r.release();
+    for _ in 0..3 {
+        r.block();
+    }
+    plays.push(PlayLog { serials: (s0, r.s.write_serial), frontier: r.k, discards: Vec::new(), hull: None });
+    r.stop();
+    r.release();
+    // Play 4, after an ordinary Stop: a Locate the table records, cut and confirmed as usual.
+    let s0 = r.s.write_serial + 1;
+    r.block();
+    r.block();
+    r.step();
+    let p4 = r.k;
+    r.render();
+    r.locate();
+    let r4 = r.k;
+    r.block();
+    r.block();
+    r.block();
+    plays.push(PlayLog { serials: (s0, r.s.write_serial), frontier: r.k, discards: vec![(p4, r4)], hull: None });
+    r.stop();
+    r.release();
+    let seen = check_plays(&r, &plays);
+    // The rig: each play has heard and unheard reports published (saturated, play 2's were all
+    // dropped: the ring was full from play 1 until the release in play 3).
+    let full = |(h, u): &(usize, usize)| *h > 0 && *u > 0;
+    assert!(seen.iter().enumerate().all(|(j, s)| full(s) || (saturate && j == 1 && *s == (0, 0))), "{seen:?}");
+    let s4 = plays[3].serials;
+    let fresh = r.of(r.a).iter().any(|x| x.kind == StampKind::Start && !x.unheard && (s4.0..=s4.1).contains(&x.serial));
+    assert!(fresh, "play 4's Locate was recorded and cut: a heard Start");
+    assert_eq!(saturate, r.rx.dropped() > 0, "the rig: the ring saturated exactly in the saturated variant");
+}
+
+#[test]
+fn resets_before_release_keep_each_plays_frozen_decision_and_start_fresh() {
+    repeated_resets(false);
+}
+
+#[test]
+fn resets_before_release_with_the_report_ring_saturated_keep_each_plays_frozen_decision() {
+    repeated_resets(true);
+}
+
+/// The unproven tail across repeated resets: 65 writing tracks routed nowhere, three plays begun in
+/// one callback each after a Stop with no release between, then an ordinary fourth: no report of
+/// any play is ever heard, and every track's omission is counted in every play.
+#[test]
+fn resets_before_release_never_publish_an_unproven_tail_heard() {
+    let mut r = Rig::new(512, 0, unrouted(UNSURE));
+    r.block();
+    r.block();
+    r.stop();
+    r.step();
+    r.render();
+    r.present();
+    r.stop();
+    r.step();
+    r.render();
+    r.present();
+    r.release();
+    r.block();
+    r.stop();
+    r.release();
+    r.block();
+    r.block();
+    r.stop();
+    r.release();
+    assert!(heard_writes(&r).is_empty(), "{:?}", heard_writes(&r).first());
+    assert_eq!(r.rx.unrouted(), 4 * (UNSURE as u64 + 1));
+}
