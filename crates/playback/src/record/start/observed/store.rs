@@ -21,10 +21,14 @@ pub(crate) struct Record {
     pub members: u16,
     /// It holds a four-point stretch whose end is not final yet.
     pub open: bool,
+    /// Its first frame is only a veto interval's start: the veto across missing evidence applies to
+    /// later starts only (the asymmetric veto), so it does not reach back through that edge.
+    pub veto_start: bool,
 }
 
 impl Record {
-    const EMPTY: Record = Record { start_frame: 0, end_frame: 0, start_host: 0, end_host: 0, scope: 0, found_by: 0, members: 0, open: false };
+    const EMPTY: Record =
+        Record { start_frame: 0, end_frame: 0, start_host: 0, end_host: 0, scope: 0, found_by: 0, members: 0, open: false, veto_start: false };
 
     /// Whether the record's end is final (no open stretch inside it).
     pub(crate) fn final_end(&self) -> bool {
@@ -38,6 +42,13 @@ impl Record {
     /// edge counts) intersect or abut the record.
     pub(crate) fn touches(&self, start: u64, end: u64) -> bool {
         self.start_frame <= end && self.end_frame >= start
+    }
+    /// Whether the record touches a start's region `[start, end]` ([`Record::touches`]), except
+    /// that a region ending exactly at a veto-only first frame lies before the veto's missing
+    /// evidence: a later veto never supplies an earlier start's touching contradiction.
+    pub(crate) fn touches_region(&self, start: u64, end: u64) -> bool {
+        let reaches = if self.veto_start { self.start_frame < end } else { self.start_frame <= end };
+        reaches && self.end_frame >= start
     }
 }
 
@@ -89,11 +100,18 @@ impl Store {
             found_by: bit(interval.found_by),
             members: u16::from(detection),
             open,
+            veto_start: interval.found_by == Found::Veto,
         };
         let mut first = None;
         let mut count = 0;
         for (i, record) in self.records[..self.len].iter().enumerate() {
             if record.scope == scope && record.touches(merged.start_frame, merged.end_frame) {
+                // The first frame stays veto-only while every member starting there is a veto.
+                if record.start_frame < merged.start_frame {
+                    merged.veto_start = record.veto_start;
+                } else if record.start_frame == merged.start_frame {
+                    merged.veto_start &= record.veto_start;
+                }
                 merged.start_frame = merged.start_frame.min(record.start_frame);
                 merged.end_frame = merged.end_frame.max(record.end_frame);
                 merged.start_host = merged.start_host.min(record.start_host);

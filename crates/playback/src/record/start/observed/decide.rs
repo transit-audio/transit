@@ -358,6 +358,33 @@ impl History {
         Ok(opposite && p1.abs() <= l2 && p2.abs() <= l2 && (p1 - p2).abs() <= l2 && dev(v[0]).abs() <= s2)
     }
 
+    /// The singleton rule at a cut AFTER `c` (design line 6 vii, mirrored; the reason the design
+    /// gives "Drops around a transition"): `c`, the last observation of its placement segment and
+    /// alone on its side of the cut, steps in `φ` beyond `L` from the group before it, carried at
+    /// that group's supported drift.
+    fn steps_before_a_cut(&self, c: u64) -> bool {
+        let scale = self.scale();
+        if self.entry(c + 1).is_none_or(Entry::is_evidence) {
+            return false;
+        }
+        let (Some(c_entry), Some(previous)) = (self.evidence(c).copied(), c.checked_sub(1)) else { return false };
+        let (k, members) = self.before_side(previous, i128::from(c_entry.first_frame));
+        // Fewer than two before it: nothing to compare (`Group::of` takes two to four).
+        let Some(group) = Group::of(scale, &members[..k]) else { return false };
+        let level = group.level(Phase::Capture);
+        let at2 = group.frame_sum * 2 / group.count;
+        let frame = i128::from(c_entry.first_frame);
+        let step = scale.value(&c_entry, Phase::Capture).and_then(|v| {
+            let delta2 = level.med2.checked_sub(v.checked_mul(2)?)?;
+            let drift2 = level.slope.num.checked_mul(at2 - 2 * frame)?.checked_mul(scale.q)?.checked_div(level.slope.den)?;
+            delta2.checked_sub(drift2)
+        });
+        match (step, scale.ns(L_NS)) {
+            (Some(d), Some(l)) => d.abs() > 2 * l,
+            _ => true,
+        }
+    }
+
     /// Whether entries `a` and `b` lie on one placement segment: every entry between them is
     /// admitted evidence (bounded by their distance).
     fn same_segment(&self, a: u64, b: u64) -> bool {
@@ -440,6 +467,12 @@ impl History {
                     if self.region_touched(&support, scope) {
                         return unstable(Cause::Touching);
                     }
+                    // A later veto never supplies this start's contradiction (the asymmetric veto):
+                    // its own segment does, where `c` alone before the cut steps from the group
+                    // before it.
+                    if self.steps_before_a_cut(c) {
+                        return unstable(Cause::Singleton);
+                    }
                     return match self.entry(seq).map(|e| e.class).or(missing) {
                         Some(super::Class::Hole) => hold(Wait::Awaiting, Refusal::Capacity(Capacity::Dropped)),
                         Some(super::Class::Unusable | super::Class::Declared) => hold(Wait::Awaiting, Refusal::NoTiming),
@@ -461,8 +494,10 @@ impl History {
         Some((first, self.entry(first)?.first_frame, self.entry(last)?.end()))
     }
 
+    /// Whether an interval of `scope` touches the region (a veto only from the start's side after
+    /// its missing evidence: the asymmetric veto).
     fn region_touched(&self, support: &Support, scope: u64) -> bool {
-        self.region(support).is_some_and(|(_, start, end)| self.store.records().iter().any(|r| r.scope == scope && r.touches(start, end)))
+        self.region(support).is_some_and(|(_, start, end)| self.store.records().iter().any(|r| r.scope == scope && r.touches_region(start, end)))
     }
 
     fn decide_support(&self, scope: u64, support: &Support, med2: i128, frame: u64, past: bool) -> Decision {

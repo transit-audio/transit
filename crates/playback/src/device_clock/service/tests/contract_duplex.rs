@@ -127,13 +127,17 @@ fn b4_age_out_decided_before_the_return() {
 #[test]
 fn b4_age_out_return_already_admitted() {
     let case = b4_age_out(serviced_first_at(OPENED + ms(367)));
-    row("B4 age-out, return already admitted", &record(&case), Some(38_400), refused(Changed));
+    let run = record(&case);
+    assert_eq!(run.stream.lost.first(), Some(&1_325), "the lane keeps the admission run 600 to 706 and its readmission at 707");
+    row("B4 age-out, return already admitted", &run, Some(38_400), refused(Changed));
 }
 
 #[test]
 fn b4_pinning() {
     let case = b4_age_out(serviced_first_at(OPENED + ms(1_200)));
-    row("B4 pinning", &record(&case), Some(38_400), refused(Changed));
+    let run = record(&case);
+    assert_eq!(run.stream.lost.first(), Some(&1_325), "the lane keeps the admission run 600 to 706 and its readmission at 707");
+    row("B4 pinning", &run, Some(38_400), refused(Changed));
 }
 
 fn four_displaced(shape: Shape) -> Case {

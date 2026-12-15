@@ -10,14 +10,11 @@ use crate::record::start::observed::{Capacity, Decision, Refusal};
 
 const ORDINAL: &str = "commit 12: the duplex ordinal arm and its history check are the mapping's; decide alone refuses or is not exact";
 const ZERO_T: &str = "commit 12: a zero T never reaches decide; the mapping's zero-T branch decides it";
-const LANE: &str = "the first service follows a 128-entry lane overflow that loses the admission run the required Changed rests on; decide refuses on the lost evidence (the diversity rule's hole refusal): rig or requirement to be ruled";
 
 /// Rows whose final outcome is not `decide`'s alone yet, with why.
 pub(super) const OBSERVED_OWED: &[(&str, &str)] = &[
     ("#587 literal, continued, duplex", ORDINAL),
     ("#587 literal, nothing after, duplex", ORDINAL),
-    ("B4 age-out, return already admitted", LANE),
-    ("B4 pinning", LANE),
     ("F1 reversal before commitment, duplex", ORDINAL),
     ("F6b eligible duplex", ORDINAL),
     ("F6c injected zero T without an ordinal", ZERO_T),
@@ -91,6 +88,6 @@ fn the_observed_owed_list_names_each_row_once() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), OBSERVED_OWED.len());
-    assert_eq!(OBSERVED_OWED.len(), 13);
+    assert_eq!(OBSERVED_OWED.len(), 11);
     println!("contract rows with their final outcome from decide: {} of 139; owed {}", 139 - OBSERVED_OWED.len(), OBSERVED_OWED.len());
 }

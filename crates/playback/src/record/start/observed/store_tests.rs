@@ -103,3 +103,21 @@ fn touching_a_union_is_touching_one_of_its_members() {
         }
     }
 }
+
+/// The asymmetric veto: a veto record reaches the starts after its missing evidence, never back
+/// through its first frame to a region that ends there; once a member found by another comparison
+/// begins at or before that frame, the record touches from both sides.
+#[test]
+fn a_veto_only_first_frame_does_not_reach_back_to_an_earlier_region() {
+    let mut store = Store::default();
+    store.union(interval(100, 120, Found::Veto), 0, true, false, 0, 48_000);
+    let veto = store.records()[0];
+    assert!(!veto.touches_region(80, 100), "a region ending at the veto's first frame lies before it");
+    assert!(veto.touches_region(80, 101) && veto.touches_region(120, 140), "overlap and the start after the readmission");
+    store.union(interval(90, 100, Found::FourPoint), 0, true, false, 0, 48_000);
+    assert!(store.records()[0].touches_region(70, 90), "the four-point member's edge touches as before");
+    let mut same = Store::default();
+    same.union(interval(100, 120, Found::Veto), 0, true, false, 0, 48_000);
+    same.union(interval(100, 105, Found::Dense), 0, true, false, 0, 48_000);
+    assert!(same.records()[0].touches_region(80, 100), "a dense member starting at the same frame touches back");
+}
