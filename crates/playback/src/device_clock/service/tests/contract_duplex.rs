@@ -257,3 +257,61 @@ fn deadline_edge_completion() {
     let run = record_latched(&case, t, t);
     row_at("Deadline-edge completion", &run, Some(43_008), exact(43_008, 1), Some(t + 1 + crate::record::start::mapping::WAIT_NS));
 }
+
+/// The ordinal ruling's duplex companions: every stamp `Invalid` (a driver that reports no timing),
+/// on an eligible duplex device. The ordinal is callback-relative, so timestamp validity is not
+/// required: it is admitted on delivered frames in uninterrupted correspondence from its
+/// originating block, and placed approximately.
+fn all_invalid(shape: Shape) -> Case {
+    let mut case = base(ms(250));
+    case.invalid = Some(|_| true);
+    case.shape = shape;
+    case
+}
+
+#[test]
+fn all_invalid_eligible_duplex() {
+    let run = record(&all_invalid(Shape::Eligible));
+    assert_eq!(run.ordinal, Some(8_192), "the latch carries block 2's first frame");
+    row("All invalid, eligible duplex", &run, Some(12_000), Required::Ordinal(8_192));
+}
+
+/// A zero start time at 250 ms whose ordinal leads one block past the latch's next frame: its
+/// originating block is 1 ([4096, 8192)) and the ordinal lies in block 3, so block 2 lies between.
+fn all_invalid_zero_t_led(case: Case) -> Run {
+    let run = zero_t(&case, case.at(), Some(12_288));
+    assert_eq!(run.stream.shadow.origin, Some(4_096), "the originating block is the newest delivered");
+    run
+}
+
+#[test]
+fn all_invalid_eligible_duplex_zero_t() {
+    let run = all_invalid_zero_t_led(all_invalid(Shape::Eligible));
+    row("All invalid, eligible duplex, zero T", &run, None, Required::Ordinal(12_288));
+}
+
+#[test]
+fn all_invalid_eligible_duplex_zero_t_declared_break_before_the_ordinal() {
+    let mut case = all_invalid(Shape::Eligible);
+    case.declared = vec![2];
+    let run = all_invalid_zero_t_led(case);
+    row("All invalid, eligible duplex, zero T, declared break before the ordinal", &run, None, refused(NoTiming));
+}
+
+#[test]
+fn all_invalid_eligible_duplex_zero_t_hole_before_the_ordinal() {
+    let mut case = all_invalid(Shape::Eligible);
+    case.dropped = Some(|k| k == 2);
+    let run = all_invalid_zero_t_led(case);
+    assert_eq!(run.stream.lost, [2]);
+    row("All invalid, eligible duplex, zero T, hole before the ordinal", &run, None, refused(NoTiming));
+}
+
+#[test]
+fn all_invalid_paired_wasapi_zero_t() {
+    // Paired WASAPI does not guarantee capture before render: no ordinal is admitted there.
+    let case = all_invalid(Shape::PairedWasapi);
+    let run = zero_t(&case, case.at(), Some(8_192));
+    assert_eq!(run.stream.shadow.ordinal, None);
+    row("All invalid, paired WASAPI, zero T", &run, None, refused(NoTiming));
+}

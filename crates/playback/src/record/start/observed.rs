@@ -40,7 +40,7 @@ pub(crate) use decide::{Approximation, Capacity, Cause, Decision, K, Refusal, W_
 pub(crate) use dense::{DenseResult, DenseSide, SIDE, dense};
 pub(crate) use history::{Admission, Class, Entry, Found, History, Interval};
 pub(crate) use phase::{L_NS, Phase, S_NS, Scale, Slope};
-pub(crate) use place::{Basis, OrdinalCheck, Placement, Start};
+pub(crate) use place::{Basis, Ordinal, OrdinalCheck, Placement, Start};
 pub(crate) use settle::Settling;
 pub(crate) use store::{RECORDS, Record, Store};
 pub(crate) use veto::Veto;

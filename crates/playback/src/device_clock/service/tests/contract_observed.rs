@@ -74,5 +74,6 @@ fn the_observed_owed_list_names_each_row_once() {
     names.dedup();
     assert_eq!(names.len(), OBSERVED_OWED.len());
     assert_eq!(OBSERVED_OWED.len(), 0);
-    println!("contract rows with their final outcome from the module: {} of 139; owed {}", 139 - OBSERVED_OWED.len(), OBSERVED_OWED.len());
+    // 139 design rows and the ordinal ruling's five duplex rows.
+    println!("contract rows with their final outcome from the module: {} of 144; owed {}", 144 - OBSERVED_OWED.len(), OBSERVED_OWED.len());
 }

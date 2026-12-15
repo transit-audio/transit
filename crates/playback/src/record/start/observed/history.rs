@@ -33,6 +33,10 @@ pub(crate) struct Entry {
     pub uncertainty_us: u32,
     pub quality: Quality,
     pub class: Class,
+    /// The observation's own ordinal and rate are well formed, whatever its stamp: its first frame
+    /// is not before the previous entry's end, its end is representable, and its nominal rate is
+    /// the generation's (within 8 to 768 kHz). False for a hole and for a substituted ordinal.
+    pub ordinal_ok: bool,
 }
 
 impl Entry {
@@ -45,9 +49,18 @@ impl Entry {
         uncertainty_us: 0,
         quality: Quality::Invalid,
         class: Class::Unusable,
+        ordinal_ok: false,
     };
     fn marker(first_frame: u64, frames: u32, host_ns: u64, class: Class) -> Self {
         Self { first_frame, frames, host_ns, class, ..Self::EMPTY }
+    }
+    /// Whether this entry can carry a duplex ordinal's correspondence (design section b, the
+    /// ordinal ruling): genuine delivered frames under a well-formed ordinal and rate, with valid
+    /// timing or an `Invalid` stamp alone. Timestamp validity is not required: the ordinal is
+    /// callback-relative. A declared break, a hole, a failed admission or a malformed ordinal or
+    /// rate is not.
+    pub(crate) fn carries_ordinal(&self) -> bool {
+        self.ordinal_ok && matches!(self.class, Class::Evidence | Class::Unusable)
     }
     /// The exclusive end of this entry's frames (saturating: a hole wider than `u32` frames ends at
     /// the next entry's first frame, which the search keys use instead).
@@ -287,6 +300,8 @@ impl History {
             self.keep(Entry::marker(next, frames, host, Class::Hole));
         }
         let first = if sane { o.first_frame } else { self.next_frame.unwrap_or(o.first_frame) };
+        // Checked for every stamp, valid or not: the ordinal's admission rests on it.
+        let ordinal_ok = sane && o.nominal_rate == self.rate && RATES.contains(&o.nominal_rate);
         let carried = self.host.unwrap_or(0);
         let stamp = o.stamp;
         if stamp.quality == Quality::Invalid {
@@ -297,10 +312,10 @@ impl History {
                 self.breaks[self.break_count % BREAKS] = self.pushed;
                 self.break_count += 1;
                 self.backend = None;
-                self.keep(Entry::marker(first, o.frames, carried, Class::Declared));
+                self.keep(Entry { ordinal_ok, ..Entry::marker(first, o.frames, carried, Class::Declared) });
                 return Admission::Declared;
             }
-            self.keep(Entry::marker(first, o.frames, carried, Class::Unusable));
+            self.keep(Entry { ordinal_ok, ..Entry::marker(first, o.frames, carried, Class::Unusable) });
             return Admission::Unusable;
         }
         match self.chronology(&o, sane) {
@@ -322,6 +337,7 @@ impl History {
                     uncertainty_us,
                     quality: stamp.quality,
                     class: Class::Evidence,
+                    ordinal_ok,
                 });
                 Admission::Admitted
             }
@@ -332,7 +348,7 @@ impl History {
                 if recovered {
                     self.backend = None;
                 }
-                self.keep(Entry { quality: stamp.quality, ..Entry::marker(first, o.frames, carried, Class::Failed) });
+                self.keep(Entry { quality: stamp.quality, ordinal_ok, ..Entry::marker(first, o.frames, carried, Class::Failed) });
                 if recovered { Admission::Recovered } else { Admission::Failed }
             }
         }

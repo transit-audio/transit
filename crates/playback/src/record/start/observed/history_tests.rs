@@ -228,17 +228,116 @@ fn eviction_keeps_the_newest_capacity_entries_and_push_never_allocates() {
 }
 
 #[test]
-fn the_ordinal_history_check_needs_an_admitted_observation_holding_the_ordinal() {
+fn the_ordinal_history_check_needs_delivered_frames_not_valid_timestamps() {
+    use super::Ordinal;
     use super::OrdinalCheck::{Admitted, Ahead, Fails};
+    let at = |frame, origin| Ordinal { frame, origin };
     let mut h = history();
-    assert_eq!(h.ordinal_check(0), Ahead, "nothing observed yet");
+    assert_eq!(h.ordinal_check(at(0, 0)), Ahead, "nothing observed yet");
     h.push(obs(0));
     let mut unusable = obs(1);
     unusable.stamp.quality = Quality::Invalid;
     h.push(unusable);
     h.push(obs(2));
-    assert_eq!((h.ordinal_check(0), h.ordinal_check(479)), (Admitted, Admitted));
-    assert_eq!((h.ordinal_check(480), h.ordinal_check(959)), (Fails, Fails), "block 1's stamp is unusable");
-    assert_eq!(h.ordinal_check(960), Admitted);
-    assert_eq!((h.ordinal_check(1_439), h.ordinal_check(1_440)), (Admitted, Ahead), "beyond the newest block: wait for it");
+    assert_eq!((h.ordinal_check(at(0, 0)), h.ordinal_check(at(479, 0))), (Admitted, Admitted));
+    // The ordinal ruling: an Invalid STAMP with a well-formed ordinal, rate and frame count carries
+    // the ordinal (it is callback-relative; timestamp validity is a category error here).
+    assert_eq!((h.ordinal_check(at(480, 480)), h.ordinal_check(at(959, 0))), (Admitted, Admitted), "block 1's stamp alone is unusable");
+    assert_eq!(h.ordinal_check(at(960, 480)), Admitted);
+    assert_eq!((h.ordinal_check(at(1_439, 960)), h.ordinal_check(at(1_440, 960))), (Admitted, Ahead), "beyond the newest block: wait for it");
+}
+
+/// Blocks 0 to 4 of the clean stream with `change` applied to block 2's observation, every stamp
+/// Invalid (the all-Invalid driver), pushed in order.
+fn all_invalid_with(change: impl Fn(&mut Observation)) -> History {
+    let mut h = history();
+    for i in 0..5 {
+        let mut o = obs(i);
+        o.stamp.quality = Quality::Invalid;
+        if i == 2 {
+            change(&mut o);
+        }
+        h.push(o);
+    }
+    h
+}
+
+#[test]
+fn an_all_invalid_stream_carries_the_ordinal_from_its_originating_block() {
+    use super::{Ordinal, OrdinalCheck::Admitted};
+    let h = all_invalid_with(|_| {});
+    assert!(classes(&h).iter().all(|&c| c == Class::Unusable));
+    assert_eq!(h.ordinal_check(Ordinal { frame: 1_440, origin: 960 }), Admitted, "the block after the origin");
+    assert_eq!(h.ordinal_check(Ordinal { frame: 1_000, origin: 960 }), Admitted, "inside the originating block");
+}
+
+#[test]
+fn a_break_between_the_originating_block_and_the_ordinal_fails_the_check() {
+    use super::{Ordinal, OrdinalCheck::Fails};
+    // Origin block 1, ordinal in block 3: block 2 lies between them.
+    let check = |h: &History| h.ordinal_check(Ordinal { frame: 3 * 480 + 10, origin: 480 });
+    let declared = all_invalid_with(|o| o.stamp.discontinuity = true);
+    assert_eq!(classes(&declared)[2], Class::Declared);
+    assert_eq!(check(&declared), Fails, "a declared break");
+    let mut hole = history();
+    for i in [0, 1, 3, 4] {
+        let mut o = obs(i);
+        o.stamp.quality = Quality::Invalid;
+        hole.push(o);
+    }
+    assert_eq!(classes(&hole)[2], Class::Hole);
+    assert_eq!(check(&hole), Fails, "a hole");
+    let rate = all_invalid_with(|o| o.nominal_rate = 44_100);
+    assert_eq!(classes(&rate)[2], Class::Unusable, "the class is unchanged: an evidence boundary either way");
+    assert_eq!(check(&rate), Fails, "a rate that is not the generation's");
+    let failed = {
+        let mut h = history();
+        for i in 0..5 {
+            let mut o = obs(i);
+            if i == 2 {
+                o.stamp.host_callback_ns = 1;
+            }
+            h.push(o);
+        }
+        h
+    };
+    assert_eq!(classes(&failed)[2], Class::Failed);
+    assert_eq!(check(&failed), Fails, "a failed admission is an observable contradiction");
+}
+
+#[test]
+fn a_malformed_ordinal_never_carries_the_ordinal() {
+    use super::{Ordinal, OrdinalCheck::Fails};
+    let mut h = history();
+    for i in 0..3 {
+        let mut o = obs(i);
+        o.stamp.quality = Quality::Invalid;
+        h.push(o);
+    }
+    // Block 3 claims to start inside block 2 (an ordinal before the previous end): its first frame
+    // is substituted for the search keys, never trusted.
+    let mut back = obs(3);
+    back.stamp.quality = Quality::Invalid;
+    back.first_frame = 2 * 480 + 100;
+    h.push(back);
+    let entry = *h.entry(3).unwrap();
+    assert_eq!((entry.first_frame, entry.class, entry.ordinal_ok), (3 * 480, Class::Unusable, false));
+    assert_eq!(h.ordinal_check(Ordinal { frame: 3 * 480 + 10, origin: 2 * 480 }), Fails);
+    assert_eq!(h.ordinal_check(Ordinal { frame: 3 * 480 + 10, origin: 3 * 480 }), Fails, "even as its own origin");
+}
+
+#[test]
+fn an_ordinal_is_never_admitted_from_another_generation() {
+    use super::{Ordinal, Placement, Refusal, Start, WAIT_NS};
+    let mut h = history();
+    for i in 0..5 {
+        let mut o = obs(i);
+        o.key.generation += 1;
+        o.stamp.quality = Quality::Invalid;
+        h.push(o);
+    }
+    assert_eq!(h.ignored(), 5, "another generation's observations are never stored");
+    let mut start = Start::new(0, Some(Ordinal { frame: 1_440, origin: 960 }), Some(0));
+    assert_eq!(start.step(&h, Some(1)), Placement::Pending, "no frame of this generation yet: wait");
+    assert_eq!(start.step(&h, Some(WAIT_NS)), Placement::Refused(Refusal::NoTiming));
 }

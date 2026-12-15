@@ -5,8 +5,23 @@
 //!
 //! The ordinal is used only when the latch carried one (eligibility is fixed where the recorder is
 //! built: a paired input whose capture does not precede its render publishes none) and THE HISTORY
-//! CHECK passes: the generation's history holds an admitted observation whose frames contain it.
-//! It is never used before the observed decision has had its chance: an exact decision wins.
+//! CHECK passes. It is never used before the observed decision has had its chance: an exact
+//! decision wins.
+//!
+//! The ordinal's admission is NOT timestamp admission (the ordinal ruling: requiring timestamp
+//! validity for it is a category error). It rests on the backend's guaranteed same-cycle capture
+//! before render (eligibility), on this generation's history (one per generation; its rate checked
+//! per entry), on genuine delivered frames covering the lead-adjusted ordinal, and on uninterrupted
+//! correspondence from the originating callback's block through that frame: every entry between
+//! them carries a well-formed ordinal and rate, none is a hole, a declared break or a failed
+//! admission, and they are contiguous. Valid or `Invalid` stamps both qualify; S-D's timing veto
+//! still governs every TIMED placement (the observed decision).
+//!
+//! The result is APPROXIMATE: callback-relative, with no reported-latency correction and no claim of
+//! sample-exact physical alignment. A documented measurement limitation, fundamentally unobservable
+//! here: a constant buffer length cannot reveal a silently skipped or duplicated driver block;
+//! without independent evidence (position counters, busy skips, reset notifications, which the
+//! backends declare as breaks where they observe them) physical continuity is unverifiable.
 use super::decide::{Decision, Refusal};
 use super::history::History;
 
@@ -27,25 +42,49 @@ pub(crate) enum Placement {
     Refused(Refusal),
 }
 
-/// The history check of an ordinal `o` (design section b).
+/// The duplex input ordinal a latch carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ordinal {
+    /// The lead-adjusted input frame the start is placed at.
+    pub frame: u64,
+    /// The first frame of the originating callback's block: the input block whose published
+    /// position the render read in the same device cycle (at most `frame`).
+    pub origin: u64,
+}
+
+/// The history check of an ordinal (design section b, as the ordinal ruling corrects it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OrdinalCheck {
-    /// An admitted observation of this generation holds `o`.
+    /// Delivered frames of this generation hold the ordinal, in uninterrupted correspondence from
+    /// the originating callback's block.
     Admitted,
-    /// `o` lies beyond every frame the history has seen: wait for its block.
+    /// The ordinal lies beyond every frame the history has seen: wait for its block.
     Ahead,
-    /// The observation holding `o` is not evidence (unusable, failed, a hole) or was evicted.
+    /// A hole, a declared break, a failed admission or a malformed ordinal or rate lies between the
+    /// originating block and the ordinal (both included), or either was evicted.
     Fails,
 }
 
 impl History {
-    /// THE HISTORY CHECK: is the ordinal `o` inside an admitted observation of this generation?
-    pub(crate) fn ordinal_check(&self, o: u64) -> OrdinalCheck {
+    /// THE HISTORY CHECK of a duplex ordinal: bounded by the ring (one binary search per end, then
+    /// the entries from the originating block to the ordinal's, normally one or two).
+    pub(crate) fn ordinal_check(&self, ordinal: Ordinal) -> OrdinalCheck {
+        let o = ordinal.frame;
         if self.next_frame().is_none_or(|next| o >= next) {
             return OrdinalCheck::Ahead;
         }
-        let admitted = self.containing(o).and_then(|seq| self.entry(seq)).is_some_and(|e| e.is_evidence() && e.first_frame <= o && o < e.end());
-        if admitted { OrdinalCheck::Admitted } else { OrdinalCheck::Fails }
+        let (Some(first), Some(last)) = (self.containing(ordinal.origin.min(o)), self.containing(o)) else {
+            return OrdinalCheck::Fails;
+        };
+        let mut end: Option<u64> = None;
+        for seq in first..=last {
+            let Some(entry) = self.entry(seq) else { return OrdinalCheck::Fails };
+            if !entry.carries_ordinal() || end.is_some_and(|end| entry.first_frame != end) {
+                return OrdinalCheck::Fails;
+            }
+            end = Some(entry.end());
+        }
+        if end.is_some_and(|end| o < end) { OrdinalCheck::Admitted } else { OrdinalCheck::Fails }
     }
 }
 
@@ -55,14 +94,14 @@ impl History {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Start {
     t_ns: u64,
-    ordinal: Option<u64>,
+    ordinal: Option<Ordinal>,
     deadline_ns: u64,
     observed: Option<Decision>,
 }
 
 impl Start {
     /// The start seen Started at host time `now` (none: the deadline has passed already).
-    pub(crate) fn new(t_ns: u64, ordinal: Option<u64>, now: Option<u64>) -> Self {
+    pub(crate) fn new(t_ns: u64, ordinal: Option<Ordinal>, now: Option<u64>) -> Self {
         Self { t_ns, ordinal, deadline_ns: now.map_or(0, |now| now.saturating_add(super::WAIT_NS)), observed: None }
     }
     pub(crate) fn t_ns(&self) -> u64 {
@@ -103,9 +142,9 @@ impl Start {
     /// The eligible ordinal after the history check, waiting for its block before the deadline;
     /// otherwise `fallback` (the observed result, or the zero-T refusal).
     fn with_ordinal(&self, history: &History, passed: bool, fallback: Placement) -> Placement {
-        let Some(o) = self.ordinal else { return fallback };
-        match history.ordinal_check(o) {
-            OrdinalCheck::Admitted => Placement::Approximate { frame: o, basis: Basis::DuplexOrdinal },
+        let Some(ordinal) = self.ordinal else { return fallback };
+        match history.ordinal_check(ordinal) {
+            OrdinalCheck::Admitted => Placement::Approximate { frame: ordinal.frame, basis: Basis::DuplexOrdinal },
             OrdinalCheck::Ahead if !passed => Placement::Pending,
             OrdinalCheck::Ahead | OrdinalCheck::Fails => fallback,
         }

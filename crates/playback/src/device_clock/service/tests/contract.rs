@@ -183,6 +183,10 @@ pub(super) const EXPECTED_RED: &[&str] = &[
     "T2 undeclared",
     "Three displaced",
     "Two carrying pairs",
+    // The ordinal ruling's controls (main places each by its ordinal, unchecked).
+    "All invalid, eligible duplex, zero T, declared break before the ordinal",
+    "All invalid, eligible duplex, zero T, hole before the ordinal",
+    "All invalid, paired WASAPI, zero T",
 ];
 
 /// Rows of the design's fixture table that this rig cannot express before the switch, with the
@@ -280,7 +284,8 @@ fn the_placement_switch_is_off_and_lists_its_expected_red_and_inexpressible_rows
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), EXPECTED_RED.len(), "each expected-red row is listed once");
-    assert_eq!(EXPECTED_RED.len(), 93, "expected-red rows on main");
+    // 93 of the 139 design rows, and three of the ordinal ruling's five duplex rows.
+    assert_eq!(EXPECTED_RED.len(), 96, "expected-red rows on main");
     assert_eq!(NOT_YET_EXPRESSIBLE.len(), 11, "rows owed to later commits");
     // Every reason has its own text (evicted and dropped share one, told apart by the sub-code),
     // none of them main's single refusal text.

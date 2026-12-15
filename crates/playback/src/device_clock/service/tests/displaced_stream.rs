@@ -5,7 +5,7 @@ use super::displaced::{Cadence, Case};
 use super::*;
 use crate::device_clock::{ClockFitter, ClockKey, Direction, Observation, Observations, Observer, Reader, SharedCounts};
 use crate::record::start;
-use crate::record::start::observed::{Decision, History, Placement, Start, W_NS, WAIT_NS};
+use crate::record::start::observed::{Decision, History, Ordinal, Placement, Start, W_NS, WAIT_NS};
 use std::sync::atomic::Ordering as AtomicOrdering;
 
 /// The worker's park period.
@@ -71,6 +71,9 @@ pub(super) struct Shadow {
     /// The ordinal the latch carried where the production rule makes it eligible (a paired input
     /// whose capture does not precede its render publishes none).
     pub ordinal: Option<u64>,
+    /// The first frame of the ordinal's originating callback's block (the newest delivered at the
+    /// latch), as the production latch records it beside the ordinal.
+    pub origin: Option<u64>,
     /// The deadline, set by the first step that sees the start.
     pub deadline: Option<u64>,
     /// The committed observed decision and the host time of the step that committed it.
@@ -82,7 +85,7 @@ pub(super) struct Shadow {
 
 impl Shadow {
     fn new(history: History) -> Self {
-        Self { history, queue: Vec::new(), latched: None, ordinal: None, deadline: None, decided: None, placed: None, start: None }
+        Self { history, queue: Vec::new(), latched: None, ordinal: None, origin: None, deadline: None, decided: None, placed: None, start: None }
     }
     fn step(&mut self, now: u64) {
         let pending = self.latched.filter(|_| self.placed.is_none());
@@ -94,7 +97,7 @@ impl Shadow {
             self.history.push(o);
         }
         if let Some(t) = pending {
-            let ordinal = self.ordinal;
+            let ordinal = self.ordinal.zip(self.origin).map(|(frame, origin)| Ordinal { frame, origin });
             let start = self.start.get_or_insert_with(|| Start::new(t, ordinal, Some(now)));
             self.deadline = Some(start.deadline_ns());
             let placement = start.step(&self.history, Some(now));
@@ -324,6 +327,14 @@ impl Stream {
     pub(super) fn latch_shadow(&mut self, t: u64, ordinal: Option<u64>) {
         self.shadow.latched = Some(t);
         self.shadow.ordinal = ordinal.filter(|_| self.case.shape.capture_precedes_render());
+        self.shadow.origin = self.origin();
+    }
+    /// The first frame of the newest delivered callback's block (published or lost): the block
+    /// whose position a latch now reads. Before any delivery there is none, and no ordinal is
+    /// admitted (production publishes no ordinal before the input's first callback).
+    pub(super) fn origin(&self) -> Option<u64> {
+        let newest = self.delivered.checked_sub(1)?;
+        Some(self.observer.next_frame() - self.case.frames(newest))
     }
     pub(super) fn fitter(&self) -> &ClockFitter {
         &self.pump.reader.inner.fitter
