@@ -226,8 +226,8 @@ A gate class for ported DSP ([ADR 0033](../../adr/0033-built-in-instruments-muta
   test ran (`os error 32`, `LNK1104`, a test binary "never executed", `E0463`), and, once per CI job,
   a runner or setup-step fault before any project code ran (checkout, toolchain install, system
   packages, cache restore).
-- GitHub CI is checked after the push, not waited for: a landing passes the full local gates on
-  Windows and on Linux, pushes, and then reads CI's result. A red `main` stops every landing until it
+- GitHub CI is checked after the push, not waited for: a landing stack passes the full gates on
+  dedicated hardware (Windows and Linux), pushes, and then reads CI's result. A red `main` stops every landing until it
   is explained and fixed; a release tag and an external pull request merge need green CI (E47,
   `../../escapes/E47-header-state-jobs-raced-the-rendered-document.md`).
 - Every test that starts a thread or takes the worker or host-thread path is audited, one row each, in [`e49-audit-2026-10-30.md`](e49-audit-2026-10-30.md) (#226); add a row for a new such test.

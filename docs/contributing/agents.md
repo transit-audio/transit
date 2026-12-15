@@ -13,9 +13,7 @@ that has worked, so you can reproduce it with any agent or model. Nothing here i
   does not test what it claims. Anything else becomes a known issue or a follow-up issue.
 - **A housekeeping pass after every push to `main`.** Close issues with the commit hashes, update
   [known issues](../known-issues/README.md) and the README feature list.
-- **GitHub CI is checked after the push.** A landing passes the full local gates on Windows and on
-  Linux first, and then pushes; CI's result is checked once it finishes. A red `main` stops every
-  landing until it is fixed, and a release tag and an external pull request merge need green CI.
+- **`main` moves only by a landing.** How a branch reaches one is in [Hand-off and landing](#hand-off-and-landing).
 
 ## Model tiers by task class, not by name
 
@@ -40,7 +38,9 @@ A good brief is the biggest token saver. Include:
 
 - Run per-crate tests while iterating (`cargo test -p <crate>`) and one workspace gate before the merge.
 - Never ask for verbose builds. Grep before reading whole crates.
-- At most two heavy cargo jobs at once.
+- One cargo job per worker, each worktree on its own target directory, and a small cap on concurrent
+  heavy builds on one machine. Why: targets are large and fill the disk, and a shared target lets one
+  checkout reuse another's stale artifacts.
 - Start a fresh worker for each new task; long-lived workers carry stale context.
 - Have workers report conclusions, not file dumps.
 
@@ -77,13 +77,13 @@ A good brief is the biggest token saver. Include:
 - A default changes only on a measurement on the reference hardware. Benchmarks live in
   [`../benchmarks/`](../benchmarks/README.md); the escapes behind the rules are in [`../escapes/`](../escapes/).
 - Non-blocking review notes become known issues or follow-up issues. Do not drop them silently.
-- Decisions live in ADRs, which the project owner maintains; do not add or change one unless asked.
+- Decisions live in ADRs. The project owner accepts them. A worker may draft an ADR or a dated amendment when the brief asks for it; a draft is judged by an independent reviewer over rounds until settled and is not in force until accepted.
 - Crates form layers and a crate depends only on lower ones; nothing below the UI depends on egui.
   `cargo xtask layers` enforces it.
 - Never crash: no `unwrap()`, `expect()`, `panic!`, `todo!` or `unreachable!` in non-test code; treat
   file, MIDI and plug-in data as hostile; the audio callback never allocates, locks or blocks. Every
   crash fix lands with a regression test.
-- Session files: new fields use `serde(default)`, never `deny_unknown_fields`; old sessions must load.
+- Session files: new fields use `serde(default)`, never `deny_unknown_fields`. While transit is alpha there is no migration guarantee between releases and no migration shims are written; a compatibility reader exists only where a record says so and is removed when that record says.
 - A test is evidence only if it fails without the fix ([below](#a-test-is-evidence-only-if-it-failed-first)).
 - Every bundled asset needs a row in `ATTRIBUTION.md`.
 
@@ -114,11 +114,24 @@ Why: a per-crate lint passed locally and failed on all three CI platforms. The c
 
 ## Gates
 
-"Green" means two things. The local gate: the commands in the
-[gate commands in CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands) (the only place they are listed), run on
-Windows and on Linux before a landing pushes. And then `.github/workflows/ci.yml` on GitHub, which spreads
-these checks over Windows, Linux and macOS jobs ([the job lists](evidence/hardware-and-ci.md#ci)).
-Area gates are in [`evidence/gates.md`](evidence/gates.md).
+The local gate is the [gate commands in CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands), the only
+place they are listed. `.github/workflows/ci.yml` runs the same checks over Windows, Linux and macOS
+jobs ([the job lists](evidence/hardware-and-ci.md#ci)). Area gates are in
+[`evidence/gates.md`](evidence/gates.md).
+
+## Hand-off and landing
+
+- A full local workspace test at the exact head precedes every hand-off for review. Filtered,
+  crate-scoped tests are for the inner loop only. Why: a change in one crate breaks tests far from it.
+- Public CI (Windows, Linux, macOS) is the hand-off bar for a component branch. Push the branch as
+  `gate/<name>` and start the workflow on it: `gh workflow run ci.yml --ref gate/<name>`. A push to a
+  gate branch starts nothing by itself, because the workflow runs on its own only for pull requests and
+  pushes to `main`; other branches need `workflow_dispatch`. Read the result, then delete the gate branch.
+- Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
+  combined tree. Why: individual branches pass on their own and can still break each other.
+- `main` moves only by a landing. A red `main` stops every landing until it is explained and fixed, and a
+  release tag and an external pull request merge need green CI. CI is watched after a landing's push, not
+  waited for.
 
 ## A worked example
 

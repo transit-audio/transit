@@ -3,10 +3,12 @@
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and on every push to `main` (except changes
-to Markdown and `docs/` only), and cancels a superseded run. Landings do not wait for it: a landing
-passes the full local gates on Windows and on Linux, pushes, and then CI's result is checked. A red
-`main` stops every landing until it is fixed, and a release tag and an external pull request merge
-need green CI. Jobs:
+to Markdown and `docs/` only), on demand through `workflow_dispatch`, and cancels a superseded run.
+A component branch is qualified on it before hand-off: push the branch as `gate/<name>` and start the
+workflow on it, because a push to a gate branch starts nothing by itself. Landings do not wait for it:
+a landing stack passes the full gates on dedicated hardware (Windows and Linux), pushes, and then CI's
+result is checked. A red `main` stops every landing until it is fixed, and a release tag and an
+external pull request merge need green CI. Jobs:
 
 - `windows` (native WASAPI and native ASIO in every Windows build; no feature, ADR 0046): the tooling
   script checks (`xtask/tests/tooling.ps1`), `cargo xtask layers` (which includes the file-size
