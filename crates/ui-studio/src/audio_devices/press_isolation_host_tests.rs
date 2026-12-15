@@ -102,13 +102,11 @@ fn a_refused_audio_lead_in_a_mixed_punch_is_said_once_naming_the_track_and_the_m
     wait(&mut r, "the host refuses and the writer drops the lead", |r| matches!(press_lead(r), PressLead::Dropped(_)));
     assert_eq!(press_lead(&r), PressLead::Dropped(DropReason::Refused));
     r.t.frames(1);
-    let notice = "The audio on Take starts at the punch: the audio from the Record press was not kept (the recovery plan could not be written). \
-                  The MIDI from the Record press was kept.";
-    assert_eq!(r.t.app.status.shown(), notice, "the live notice");
     let p = stopped(r, latch);
     midi_kept_and_placed(&p);
-    assert_eq!(p.report.matches(notice).count(), 1, "the pass's report says it once: {}", p.report);
-    assert_eq!(p.report.matches("not kept").count(), 1, "one reason, once: {}", p.report);
+    let lost = "Recording starts slightly after you pressed Record. The earlier audio was unavailable";
+    assert_eq!(p.report.matches(lost).count(), 1, "the pass's report says the lost press once, in part 5's words: {}", p.report);
+    assert!(!p.report.contains("not kept"), "no other sentence of the loss: {}", p.report);
     assert!(!p.report.contains("what you played from the Record press"), "the whole-take sentence is gone: {}", p.report);
 }
 

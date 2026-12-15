@@ -644,9 +644,10 @@ impl StudioApp {
             press_format: false,
             midi_expected: false,
         });
-        // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13), and why it
-        // was dropped when it was.
-        let dropped = if audio { self.plan_press_lead(&mut plan) } else { None };
+        // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
+        if audio {
+            self.plan_press_lead(&mut plan);
+        }
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
             .is_some()
@@ -782,13 +783,6 @@ impl StudioApp {
                 || self.midi_transport.sim_resume.is_some();
             self.midi_transport.record_pass_pushes = (one_step && resuming).then(|| self.engine.undo_pushes());
         }
-        // A dropped audio lead, once in the pass's report: which audio, and whether the pass's MIDI
-        // kept its press (N7 judgment section 3).
-        if let (Some(why), None) = (dropped, &pass.refused) {
-            let notice = super::press::dropped_text(why, &self.take_track_names(&plan), midi.is_some() && plan.press.is_some());
-            log::warn!("recording: {notice}");
-            report = append_note(&report, ". ", &notice);
-        }
         if audio && approximate {
             self.telemetry.approximate_takes += 1;
             log::warn!("recording: the take was aligned without a validated audio device clock");
@@ -857,15 +851,9 @@ impl StudioApp {
         // The reasons a press lead's origin gives (ADR 0073 amendment 2026-12-13, part 5: an
         // estimate, the MIDI side's or an audio take's; a shortened beginning; no press lead
         // surviving; an unverified start), each once per pass, in the order said (N7 judgment
-        // section 3; independent read N1). A lost press is not said beside the host's own sentence
-        // for a dropped lead, which already says the audio starts at the punch (part 5: the same
-        // outcome once).
-        let dropped = transit_engine::take_placement::is_press_dropped_note(report)
-            || report.split(". ").any(transit_engine::take_placement::is_press_dropped_note);
+        // section 3; independent read N1). None is held back because of another sentence of the
+        // report: each is this pass's own reason.
         for m in said.iter().filter(|m| transit_engine::take_placement::PRESS_ORIGIN_NOTES.contains(&m.as_str())) {
-            if dropped && m == transit_engine::take_placement::PRESS_LEAD_LOST_NOTE {
-                continue;
-            }
             let m = m.trim_end_matches('.').to_string();
             if !notes.contains(&m) {
                 notes.push(m);

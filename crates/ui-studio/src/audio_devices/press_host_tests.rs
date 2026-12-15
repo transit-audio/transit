@@ -155,10 +155,8 @@ fn a_plan_write_that_fails_refuses_the_press_lead_and_says_so() {
     wait(&mut r, "the host refuses and the writer drops the lead", |r| matches!(press_lead(r), PressLead::Dropped(_)));
     assert_eq!(press_lead(&r), PressLead::Dropped(DropReason::Refused));
     r.t.frames(1);
-    assert_eq!(
-        r.t.app.status.shown(),
-        "The audio on Take starts at the punch: the audio from the Record press was not kept (the recovery plan could not be written)."
-    );
+    // The failure is the autosave's to say; the lost press is said with the pass (its descriptor).
+    assert!(r.t.app.status.shown().starts_with("Autosave failed"), "{}", r.t.app.status.shown());
     assert!(r.t.app.take_plan.as_ref().unwrap().takes.iter().all(|t| t.press_lead.is_empty() && t.press_dropped), "the plan names no lead");
 }
 

@@ -25,9 +25,6 @@ const SHORTENED_ESTIMATED: &str = "The beginning of this recording was unavailab
      Its timing was estimated. Check the start and any loop crossings.";
 const LOST: &str = "Recording starts slightly after you pressed Record. The earlier audio was unavailable.";
 const UNVERIFIED: &str = "The recording was kept, but its original start could not be verified. Check its position.";
-/// The recovery's sentence for a take whose plan says its lead was dropped and whose file verifies
-/// no origin (N7 judgment section 3's form: the audio named by its track).
-const DROPPED: &str = "The audio on Vox starts at the punch: the audio from the Record press was not kept.";
 
 /// The file a punch take's writer left: `lead` frames of lead under `flags`, then 400 after the
 /// latch, the size fields rewritten at Stop.
@@ -221,24 +218,27 @@ fn a_recovered_lead_only_take_says_part_5s_recovery_message_on_the_status_line()
     }
 }
 
-/// Recovery's dropped-lead sentence (a plan marking the lead dropped, a file verifying no origin):
-/// said once at each of two recoveries, beside the unverified start (two reasons, each once).
+/// A plan marking the lead dropped beside a file verifying no origin (`press_dropped`, read
+/// backward-compatibly: amendment part 6): recovery says part 5's lost press, once at each of two
+/// recoveries, beside the unverified start (two reasons, each once), and no other sentence of the
+/// loss (the step 7 brief, item 5: the dropped sentence goes, part 5's text says it).
 #[test]
-fn recoverys_dropped_lead_sentence_is_said_once_at_each_recovery() {
+fn a_dropped_lead_in_the_plan_is_said_as_the_lost_press_once_at_each_recovery() {
     for (k, said) in at_recovery("dropped", |_| chunkless(), Plan::Dropped).iter().enumerate() {
-        says(&format!("dropped, recovery {k}"), said, &[DROPPED, UNVERIFIED], &[ESTIMATED, SHORTENED, LOST]);
+        says(&format!("dropped, recovery {k}"), said, &[LOST, UNVERIFIED], &[ESTIMATED, SHORTENED, "was not kept", "starts at the punch"]);
     }
 }
 
-/// The hold era's dropped lead at Stop: the host's own sentence carries the loss, so the
-/// descriptor's lost press is not said beside it (part 5: every reason, the same outcome once).
+/// No reason is held back pass-wide because of another sentence in the report (the delta read's
+/// item 4: a take's lost press was dropped whenever another take's dropped-lead sentence was
+/// there): whatever the report already says, each reason this pass gave is carried, once.
 #[test]
-fn a_lost_press_is_not_said_beside_the_hosts_dropped_lead_sentence() {
+fn no_reason_is_held_back_because_of_another_sentence_in_the_report() {
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
     let mark = app.lap_mark();
     app.engine.warn(LOST.to_string());
     app.engine.warn(UNVERIFIED.to_string());
-    let mut report = "Recorded 1 clip. The audio on Vox starts at the punch: the audio from the Record press was not kept (the recovery plan could not be written)".to_string();
+    let mut report = "Recorded 2 clips. The audio on Vox starts at the punch: the audio from the Record press was not kept".to_string();
     app.report_lap_notes(&mut report, mark);
-    says("dropped at stop", &report, &[UNVERIFIED, "was not kept"], &[LOST]);
+    says("another sentence", &report, &[UNVERIFIED, LOST], &[ESTIMATED, SHORTENED]);
 }

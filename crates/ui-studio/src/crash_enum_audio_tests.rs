@@ -307,11 +307,11 @@ fn check(tag: &str, kind: Plan, desc: Desc, frames: u64, lead: u64, lost: bool, 
     }
     // A file ending before or at its origin's latch: part 5's recovery message, once.
     recovered_lead_said(&r.said, i64::try_from(frames).unwrap(), RATE, frames, lead, ctx);
+    // The lost press only in part 5's words, once; no other sentence of the loss.
     let not_kept = r.said.iter().filter(|m| m.contains("was not kept")).count();
-    if lead > 0 {
-        assert_eq!(not_kept, 0, "a file holding its lead never says the lead was not kept: {ctx}");
-    } else {
-        assert!(not_kept + once(LOST) == 1, "the lost press is said once, in one sentence: {ctx}");
+    assert_eq!(not_kept, 0, "no other sentence of a lost lead: {ctx}");
+    if lead == 0 {
+        assert_eq!(once(LOST), 1, "the lost press is said once: {ctx}");
     }
 }
 

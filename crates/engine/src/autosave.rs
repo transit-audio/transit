@@ -626,6 +626,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         }
     };
     let before = e.session_arc();
+    let said = e.message_pushes();
     // Placed as Stop places it: material under the take stays as the previous take (#25).
     let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
     crate::orphan_takes::keep(e, orphans, pass_id);
@@ -639,25 +640,19 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing) || midi_missing) {
         e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
     }
-    // A punch whose press lead was dropped starts at its latch and is approximate (ADR 0073 rule
-    // 3.13): said once for the pass, naming the audio tracks, and that the MIDI press was kept when
-    // the pass's journal carries it (N7 judgment section 3). A take whose file verifies its origin
-    // is not named: its descriptor says what it holds (a lead it kept, or a lost press, said once
-    // by reconciliation), whatever the plan says (ADR 0073 amendment 2026-12-13, 4.3 and part 5).
-    let dropped = |t: &&crate::io::Take| {
-        t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_))
-    };
-    if placed.refused.is_none() && plan.takes.iter().any(|t| dropped(&t)) {
-        let mut tracks: Vec<String> = Vec::new();
-        for t in plan.takes.iter().filter(dropped) {
-            if let Some(name) = e.session().track(t.track).map(|t| t.name.clone())
-                && !tracks.contains(&name)
-            {
-                tracks.push(name);
-            }
-        }
-        let midi_kept = pass.as_ref().is_some_and(|p| p.plan.press.is_some());
-        e.warn(crate::take_placement::press_dropped_note(&tracks, None, midi_kept));
+    // A take whose plan says its press lead was dropped (`press_dropped`, read backward-compatibly:
+    // it keeps the reason for an actual lost lead, ADR 0073 amendment 2026-12-13, part 6) and whose
+    // file verifies no origin starts at its latch: part 5's "No press lead survived", once for the
+    // pass, as reconciliation says it of a file whose descriptor records a lost press (never a
+    // second time beside it). A take whose file verifies its origin is not counted: its descriptor
+    // says what it holds, whatever the plan says (4.3).
+    let dropped = plan
+        .takes
+        .iter()
+        .any(|t| t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_)));
+    let lost = crate::take_placement::PRESS_LEAD_LOST_NOTE;
+    if placed.refused.is_none() && dropped && !e.messages_since(said).iter().any(|m| m == lost) {
+        e.warn(lost.to_string());
     }
     let midi = Ok(match (pass, placed.midi) {
         (None, _) => no_midi(),
@@ -734,7 +729,6 @@ pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISC
 /// gives ([`crate::take_placement::PRESS_ORIGIN_NOTES`]) reach it through the lap notes, as at Stop.
 pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
-        || crate::take_placement::is_press_dropped_note(m)
         || crate::take_placement::is_recovered_lead_note(m)
         || m.starts_with(crate::take_origin::UNPLACED_LEAD)
         || (m.starts_with(crate::orphan_takes::FOUND_JOURNAL_LEAD) && m.ends_with(crate::orphan_takes::FOUND_JOURNAL_END))

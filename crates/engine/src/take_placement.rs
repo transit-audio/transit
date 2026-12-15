@@ -107,28 +107,6 @@ pub struct Shift {
     pub missing: bool,
 }
 
-/// What a pass says, once, when its audio press lead was dropped (rule 3.13; N7 judgment section
-/// 3: one combined report per pass, each reason once): the audio on `tracks` starts at its punch,
-/// `why` when it is known (completion knows it, recovery does not), and, when the pass's MIDI kept
-/// its press, that it did. Never the whole pass: a mixed pass's MIDI press survives the audio's.
-pub fn press_dropped_note(tracks: &[String], why: Option<&str>, midi_kept: bool) -> String {
-    let on = if tracks.is_empty() { String::new() } else { format!(" on {}", tracks.join(", ")) };
-    let why = why.map_or_else(String::new, |w| format!(" ({w})"));
-    let midi = if midi_kept { " The MIDI from the Record press was kept." } else { "" };
-    format!("{DROPPED_LEAD}{on}{DROPPED_MIDDLE}{why}.{midi}")
-}
-
-/// How [`press_dropped_note`] begins.
-const DROPPED_LEAD: &str = "The audio";
-
-/// What every [`press_dropped_note`] says after the tracks it names.
-const DROPPED_MIDDLE: &str = " starts at the punch: the audio from the Record press was not kept";
-
-/// Is `m` a [`press_dropped_note`] (for the report that carries it to the musician)?
-pub fn is_press_dropped_note(m: &str) -> bool {
-    m.starts_with(DROPPED_LEAD) && m.contains(DROPPED_MIDDLE)
-}
-
 /// What a pass says when its press's replay ring lost MIDI (rule 3.13; amendment 2026-12-13, part
 /// 7.7): a possible loss, independent of the timing's quality.
 pub const PRESS_LOST_NOTE: &str =

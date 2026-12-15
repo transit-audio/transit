@@ -87,8 +87,7 @@ fn recovered_with_start(tag: &str, plan: Plan, file: File, start: i64) -> (Vec<(
         transit_model::ClipContent::Midi { .. } => None,
     });
     let clips: Vec<_> = clips.collect();
-    let dropped = crate::take_placement::press_dropped_note(&["Vox".to_string()], None, false);
-    let said = r.messages_since(0).contains(&dropped);
+    let said = r.messages_since(0).iter().filter(|m| m.as_str() == crate::take_origin::LOST).count() == 1;
     let _ = std::fs::remove_dir_all(&dir);
     (clips, said)
 }
@@ -133,10 +132,10 @@ fn every_crash_point_of_the_press_lead_recovers_consistently() {
 
 /// A mixed pass recovered with its audio lead dropped (P2, the file from the latch) and its MIDI
 /// press kept in the journal (header press, a note pressed before the latch): the recovery says
-/// once which audio was not kept, on which track, and that the MIDI from the press was kept (N7
-/// judgment section 3: one report per pass, each reason once); the note is placed from the press.
+/// part 5's lost press once, and no other sentence of the loss; the note is placed from the
+/// press.
 #[test]
-fn a_mixed_pass_whose_audio_lead_was_dropped_says_which_audio_and_that_its_midi_was_kept() {
+fn a_mixed_pass_whose_audio_lead_was_dropped_says_the_lost_press_once_and_places_its_midi() {
     let dir = transit_test_support::TestDir::new("press-crash-mixed-dropped");
     let _ = std::fs::remove_dir_all(&dir);
     let root = dir.join("Autosave");
@@ -191,18 +190,10 @@ fn a_mixed_pass_whose_audio_lead_was_dropped_says_which_audio_and_that_its_midi_
         .collect();
     assert_eq!(midi, vec![(LATCH - LEAD as i64, 1)], "one MIDI clip from the press with its note");
     let said = r.messages_since(0).to_vec();
-    let want = crate::take_placement::press_dropped_note(&["Vox".to_string()], None, true);
-    assert_eq!(
-        want, "The audio on Vox starts at the punch: the audio from the Record press was not kept. The MIDI from the Record press was kept.",
-        "the exact text"
-    );
-    assert_eq!(said.iter().filter(|m| **m == want).count(), 1, "said once: {said:?}");
+    let lost = "Recording starts slightly after you pressed Record. The earlier audio was unavailable.";
+    assert_eq!(said.iter().filter(|m| m.as_str() == lost).count(), 1, "the lost press said once, in part 5's words: {said:?}");
+    assert!(!said.iter().any(|m| m.contains("was not kept")), "no other sentence of the loss: {said:?}");
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        crate::take_placement::press_dropped_note(&["Vox".to_string(), "Gtr".to_string()], Some("the recovery plan could not be written"), false),
-        "The audio on Vox, Gtr starts at the punch: the audio from the Record press was not kept (the recovery plan could not be written).",
-        "audio only, two tracks, with the reason"
-    );
 }
 
 /// Negative control: the earlier protocol dropped the lead and wrote from the latch at once, and
