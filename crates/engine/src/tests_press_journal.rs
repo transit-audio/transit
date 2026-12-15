@@ -121,3 +121,81 @@ fn a_journal_found_by_its_pass_is_usable_and_retired_with_its_leftover() {
     assert!(stray.exists(), "another pass's journal stays");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Item 3's row (iii) of the crash enumeration (ADR 0073 amendment 2026-12-13, 7.8 and test 8.1;
+/// the N7 judgment's group 10, repeated recovery): the plan expects MIDI and names no journal (the
+/// crash came after the journal's header and records reached the disk, before the plan naming it
+/// landed); the journal is found by the pass's identity. Recovery places its note; a second crash
+/// before the leftover is cleaned up (recovery never rewrites the plan to name the journal it
+/// found) recovers the same leftover again: the journal is found again by identity, intact, and the
+/// same clip and note are placed once, nothing said twice. Discarding the leftover then retires it;
+/// another pass's journal beside it is never placed and stays.
+#[test]
+fn a_journal_found_by_identity_is_found_again_by_a_second_recovery_and_retired_only_at_cleanup() {
+    let dir = transit_test_support::TestDir::new("press-journal-found-twice");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let keys = TrackId(e.execute("track.new", &serde_json::json!({"name": "Keys", "kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let id = transit_model::PassId::from_bits(0x0073_0006_0000_0000_0000_0000_0000_0011);
+    let other = transit_model::PassId::from_bits(0x0073_0006_0000_0000_0000_0000_0000_0012);
+    let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
+    let note = |frame, pitch, on: bool| Record {
+        frame,
+        track: keys,
+        channel: 0,
+        approximate: false,
+        msg: if on { Msg::NoteOn { pitch, velocity: 90 } } else { Msg::NoteOff { pitch, velocity: 0 } },
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
+    let journal = |name: &str, pass: transit_model::PassId, pitch: u8| {
+        let path = takes.join(name);
+        let plan = Recording { count_in: Some(0), pass_id: Some(pass), ..Recording::new(48_000) };
+        let records = [note(10_200, pitch, true), note(10_700, pitch, false)];
+        let mut w = Writer::new(path.clone());
+        w.append(&Header::new(latch, &plan, None, vec![keys]), &records, records.len()).unwrap();
+        w.flush().unwrap();
+        path
+    };
+    let own = journal("Own.midijournal", id, 60);
+    let stray = journal("Other.midijournal", other, 72);
+    let bytes = std::fs::read(&own).unwrap();
+    let plan = Recording { count_in: Some(0), pass_id: Some(id), midi_expected: true, ..Recording::new(48_000) };
+    let a = Autosaver::new(root.clone());
+    a.write(e.session_arc(), None, Some(plan));
+    drop(a);
+    // Each note as (position, pitch, length) in samples: 120 bpm at 48 kHz is 25 samples a tick.
+    let notes = |r: &Engine| -> Vec<(i64, u8, i64)> {
+        r.session()
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips().iter())
+            .flat_map(|c| match &c.content {
+                transit_model::ClipContent::Midi { sequence } => {
+                    sequence.notes.iter().map(|n| (c.start + n.start * 25, n.pitch, n.length * 25)).collect()
+                }
+                transit_model::ClipContent::Audio { .. } => Vec::new(),
+            })
+            .collect()
+    };
+    for round in ["first recovery", "second recovery after a second crash"] {
+        let left = leftovers(&root);
+        assert_eq!(left.len(), 1, "{round}: the leftover is still there");
+        assert!(left[0].midi_journal.is_none(), "{round}: the plan still names no journal");
+        let mut r = Engine::default();
+        let rec = recover(&mut r, &left[0]).unwrap();
+        assert!(rec.refused.is_none() && rec.missing.is_empty(), "{round}: {rec:?}");
+        assert_eq!(notes(&r), vec![(48_200, 60, 500)], "{round}: the pass's note, placed once where it was played; the other pass's never");
+        let said = r.messages_since(0).to_vec();
+        assert_eq!(said.len(), said.iter().collect::<std::collections::HashSet<_>>().len(), "{round}: nothing said twice: {said:?}");
+        assert_eq!(std::fs::read(&own).unwrap(), bytes, "{round}: the journal kept intact until cleanup");
+    }
+    discard(&leftovers(&root)[0]);
+    assert!(!own.exists(), "retired with its leftover at cleanup");
+    assert!(stray.exists(), "another pass's journal stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
