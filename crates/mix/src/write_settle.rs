@@ -19,7 +19,8 @@
 //! whose delay after the stage (`D_after`) differs from its last block's, opens an unproven stretch
 //! of its source ordinals ([`confirm`]): from its first read whose output had not been presented
 //! when the path changed (`k = P - D_after(old)`, `P` the presentation frontier) or this block's
-//! first read. A real End is cut at the read before it, the run is broken, and one omission is
+//! first read, and never below the first read of the track's current run (the reads before it were
+//! made under an earlier delay). A real End is cut at the read before it, the run is broken, and one omission is
 //! counted (by reason). The stretch closes at the first block that renders wholly on a steady path
 //! (the block before it ended steady, and nothing changed in it): a real Start is cut at its first
 //! read. Reports inside are delivered unheard, so the stretch keeps its previous automation.
@@ -77,8 +78,11 @@ pub(crate) struct Path {
     /// The delay after the stage the block before, and whether its path ended steady.
     last_after: Option<i64>,
     prev_ok: bool,
-    /// The track's first written read in the play.
-    began: Option<i64>,
+    /// The first read of the track's current run in the play: its first written read, then the
+    /// first read of each stretch's close. Every read from here on was made under `last_after`
+    /// (a change of the delay after the stage opens a stretch), and every read before it lies in a
+    /// stretch already opened or was presented when that stretch opened (review B1).
+    start: Option<i64>,
     /// An unproven stretch is open.
     open: bool,
 }
@@ -241,19 +245,22 @@ impl StampWriter {
         let mut close = None;
         if !ok && !p.open {
             p.open = true;
-            let from = match (p.began, p.last_after) {
+            // `P - D_after` holds for the reads of the current run only (they were made under
+            // `last_after`): the stretch never starts below the run's first read.
+            let from = match (p.start, p.last_after) {
                 (Some(b), Some(a)) => k0.min(frontier.saturating_sub(a)).max(b),
                 _ => k0,
             };
-            let end = p.began.filter(|b| from > *b).and(p.last_after).map(|a| (from - 1, from - 1 + a));
+            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| (from - 1, from - 1 + a));
             open = Some((from, end, if r == Reach::Unrouted { Reason::Unrouted } else { Reason::Unsettled }));
         } else if ok && p.open && p.prev_ok {
             p.open = false;
+            p.start = Some(k0);
             close = Some((k0, k0.saturating_add(after)));
         }
         p.prev_ok = r == Reach::Steady;
         p.last_after = Some(after);
-        p.began.get_or_insert(k0);
+        p.start.get_or_insert(k0);
         if let Some((from, end, reason)) = open {
             self.confirm.open(id, from);
             self.confirm.count(reason);

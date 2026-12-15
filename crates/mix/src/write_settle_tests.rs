@@ -24,14 +24,21 @@ struct Pass {
     k: i64,
     other: Arc<AtomicUsize>,
     got: Vec<WriteStamp>,
+    /// Frames per block.
+    n: usize,
 }
 
 impl Pass {
     fn new(other: usize, shape: impl FnOnce(&mut Session, TrackId)) -> Pass {
+        Pass::with(N, other, shape)
+    }
+
+    /// [`Pass::new`] rendering blocks of `n` frames.
+    fn with(n: usize, other: usize, shape: impl FnOnce(&mut Session, TrackId)) -> Pass {
         let mut s = Session::default();
         s.edit.delay_compensation = true;
         s.edit.click = false;
-        let mut rig = PlanRig::new(N);
+        let mut rig = PlanRig::new(n);
         let a = add_dc_track(&mut s, 0.5, 400_000);
         let c = add_dc_track(&mut s, 0.5, 400_000);
         let fig = Arc::new(AtomicUsize::new(other));
@@ -42,17 +49,35 @@ impl Pass {
         rig.publish(&s);
         let rx = rig.eng.write_stamps();
         rig.eng.confirm_write_stamps(true);
-        Pass { rig, s, a, rx, k: 0, other: fig, got: Vec::new() }
+        Pass { rig, s, a, rx, k: 0, other: fig, got: Vec::new(), n }
     }
 
     /// One block under a new step (every named lane reports its Applied at the block's first
     /// read); everything rendered is presented and the decided reports released.
     fn block(&mut self) {
+        self.render();
+        self.rig.eng.presented_to(self.k);
+        self.rig.eng.release_write_stamps();
+        self.rx.drain(&mut self.got);
+    }
+
+    /// One block under a new step, rendered and not yet presented.
+    fn render(&mut self) {
         self.s.write_serial += 1;
         let s = self.s.clone();
         self.rig.publish(&s);
         self.rig.render(self.k);
-        self.k += N as i64;
+        self.k += self.n as i64;
+    }
+
+    /// One device callback of `blocks` blocks, as a Player renders it: `each(self, k)` before the
+    /// block at render ordinal `k`; the device takes everything at the callback's end, and the
+    /// decided reports are released.
+    fn callback(&mut self, blocks: usize, mut each: impl FnMut(&mut Pass, i64)) {
+        for _ in 0..blocks {
+            each(self, self.k);
+            self.render();
+        }
         self.rig.eng.presented_to(self.k);
         self.rig.eng.release_write_stamps();
         self.rx.drain(&mut self.got);
@@ -266,4 +291,43 @@ fn a_vca_is_proven_through_a_settled_member_only() {
         assert_eq!(p.of(v), want, "routed member {routed}");
         assert_eq!((p.rx.unsettled(), p.rx.unrouted()), (0, u64::from(!routed)), "routed member {routed}");
     }
+}
+
+/// Review B1 of #614 paths (commits 0 to 3), the mix's half: two unproven stretches open for one
+/// track inside one device callback (128-sample blocks, a 2,048-frame callback over `[1,024,
+/// 3,072)`, the frontier 1,024 from the callback before). Main's padding rises 0 to 300 at 1,152
+/// (stretch 1 from 1,024: the ride ends at its last presented read, End 1,023); the path settles and
+/// the stretch closes (a Start, its run's first read); the padding rises again, 300 to 600, at
+/// 1,792. Every read before the second run's first read was either presented under the earlier
+/// delay (frontier 1,024 at padding 0) or lies in stretch 1, so stretch 2 starts no earlier than
+/// that first read. Its End must never land inside the first run: the heard reports of each run
+/// arrive in non-decreasing source order, and the first run ends exactly at 1,023.
+/// Negative control: `from` not clamped to the run's first read (`P - D_after` taken with the
+/// current delay for reads made under an earlier one): stretch 2 starts at 724 and blocks the End
+/// at 1,023, and its own End at 723 is published heard after the first run's Applied at 896.
+#[test]
+fn a_second_stretch_in_one_callback_never_ends_the_earlier_run_below_its_reads() {
+    let mut p = Pass::with(128, 0, |_, _| {});
+    p.callback(8, |_, _| {});
+    p.callback(16, |p, k| match k {
+        1_152 => p.other.store(300, std::sync::atomic::Ordering::Relaxed),
+        1_792 => p.other.store(600, std::sync::atomic::Ordering::Relaxed),
+        _ => {}
+    });
+    p.callback(16, |_, _| {});
+    p.stop();
+    let heard: Vec<WriteStamp> = p.got.iter().filter(|x| x.track == p.a && !x.unheard && matches!(x.kind, Applied | End | Start)).copied().collect();
+    let shown: Vec<(StampKind, i64, u64)> = heard.iter().map(|x| (x.kind, x.ordinal.get(), x.run)).collect();
+    for (i, x) in heard.iter().enumerate() {
+        let newest = heard[..i].iter().filter(|y| y.run == x.run).map(|y| y.ordinal.get()).max();
+        assert!(
+            newest.is_none_or(|n| x.ordinal.get() >= n),
+            "{:?} at {} arrives below its run's read {newest:?}: {shown:?}",
+            x.kind,
+            x.ordinal.get()
+        );
+    }
+    let r0 = heard[0].run;
+    let ends: Vec<i64> = heard.iter().filter(|x| x.run == r0 && x.kind == End).map(|x| x.ordinal.get()).collect();
+    assert_eq!(ends, vec![1_023], "the first run ends at its last presented read: {shown:?}");
 }

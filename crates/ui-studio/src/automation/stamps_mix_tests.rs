@@ -7,6 +7,7 @@
 
 use super::*;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use transit_mix::{
     DeviceGeneration, MixEngine, PlanCompiler, PlanGeneration, PlanLimits, RenderTarget, StampKind, WriteStamp, WriteStamps, create_instance,
 };
@@ -36,6 +37,8 @@ struct Mix {
     got: Vec<WriteStamp>,
     /// Per rendered block: its first position and whether each track was named in it.
     blocks: Vec<(i64, Vec<(TrackId, bool)>)>,
+    /// The latency an insert named [`LATENT`] reports (read each block).
+    latent: Arc<AtomicUsize>,
 }
 
 impl Mix {
@@ -44,7 +47,17 @@ impl Mix {
         // The ring before the first plan, as a Player makes it: the first adoption's step is due.
         let mut eng = MixEngine::realtime(target);
         let rx = eng.write_stamps();
-        Mix { eng, comp: PlanCompiler::new(target, PlanLimits::default()), issued: 0, rx, published: None, k: 0, got: Vec::new(), blocks: Vec::new() }
+        Mix {
+            eng,
+            comp: PlanCompiler::new(target, PlanLimits::default()),
+            issued: 0,
+            rx,
+            published: None,
+            k: 0,
+            got: Vec::new(),
+            blocks: Vec::new(),
+            latent: Arc::default(),
+        }
     }
 
     /// Compiles and adopts `s` when it is not the session last adopted.
@@ -54,8 +67,13 @@ impl Mix {
         }
         self.issued += 1;
         let sr = s.sample_rate.as_f64() as f32;
-        let mut make =
-            |spec: &transit_mix::InstanceSpec, _: transit_mix::SlotGen| create_instance(&spec.id, spec.state.as_deref(), sr, BLOCK, spec.ch);
+        let latent = Arc::clone(&self.latent);
+        let mut make = |spec: &transit_mix::InstanceSpec, _: transit_mix::SlotGen| {
+            if spec.id == LATENT {
+                return Some(transit_mix::NewInstance { plugin: Box::new(Latent(Arc::clone(&latent))), refused_state: false });
+            }
+            create_instance(&spec.id, spec.state.as_deref(), sr, BLOCK, spec.ch)
+        };
         let mut env = self.comp.compile(Arc::clone(&s), self.comp.active(), PlanGeneration::from_raw(self.issued), &mut make).unwrap();
         assert_eq!(self.eng.adopt_plan(&mut env), transit_mix::Adoption::Adopted);
         self.comp.reclaim(env);
@@ -245,3 +263,130 @@ fn bus_tracks_written_through_a_real_mix_keep_their_runs_and_their_gaps() {
 
 /// Frames a stopped pass is given to take the mix's last reports.
 const STOP_FRAMES: usize = 3;
+
+/// An insert that only reports a latency, read each block as the mix reads any insert's.
+const LATENT: &str = "test.latent";
+
+struct Latent(Arc<AtomicUsize>);
+
+impl transit_dsp::Plugin for Latent {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        &transit_dsp::plugins::texture::TEXTURE_INFO
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
+    fn latency(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Mix {
+    /// One device callback of `blocks` blocks of `n` frames, as a Player renders it with
+    /// presentation confirmed: `each(t, k)` runs before the block at render ordinal `k` (the
+    /// interface's frame for a move, a latency change); the device takes everything rendered at the
+    /// callback's end, the decided reports are released, and the interface takes them.
+    fn callback(&mut self, t: &mut T, blocks: usize, n: usize, mut each: impl FnMut(&mut T, &Mix, i64)) {
+        for _ in 0..blocks {
+            each(t, self, self.k);
+            let s = t.app.engine.session_arc();
+            self.publish(Arc::clone(&s));
+            let mut out = vec![vec![0.0f32; n]; self.eng.main_channels().max(2)];
+            self.eng.render_active(self.k, n, &mut out);
+            self.k += n as i64;
+        }
+        self.eng.presented_to(self.k);
+        self.eng.release_write_stamps();
+        let mut v = Vec::new();
+        self.rx.drain(&mut v);
+        assert_eq!(self.rx.dropped(), 0, "nothing dropped");
+        for x in v {
+            self.got.push(x);
+            t.app.auto.stamps.deliver(x);
+        }
+        t.still(1);
+    }
+}
+
+/// Review B1 of #614 paths (commits 0 to 3), end to end through the mix's confirmed writes and
+/// the interface's write pass: track W rides its Volume in Write over an old curve, compensation
+/// on, with a new fader value before every 128-sample block. One callback renders `[0, 1,024)`;
+/// the next renders `[1,024, 3,072)` in sixteen blocks, inside which another track's insert
+/// latency (Main's padding after W's fader) rises 0 to 300 at 1,152 and, once the path settled,
+/// 300 to 600 at 1,792: two unproven stretches of W open in one callback. The ride heard in the
+/// first callback is never edited afterward: every point it wrote up to its newest one (at 896) is
+/// unchanged at the end of the pass, no point of the old curve (a guard) lies inside it, and the
+/// reports of each run arrive in non-decreasing position.
+/// Red before the mix's clamp: stretch 2 started at 724; its End at 723 reached the interface in the
+/// first run, which wrote a point at 723 holding the value in force at 896 and a guard of the old
+/// curve at 724.
+#[test]
+fn two_stretches_opened_in_one_callback_never_edit_the_heard_ride() {
+    let mut t = T::new();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let w = t.track("audio", "W");
+    let c = t.track("audio", "C");
+    {
+        let s = t.app.engine.session_mut();
+        s.edit.delay_compensation = true;
+        s.edit.click = false;
+        s.track_mut(c).unwrap().mixer.inserts[0] = Some(transit_model::Insert::new(LATENT));
+    }
+    for j in 0..40 {
+        set_point(&mut t, w, 37 + 100 * j, OLD);
+    }
+    t.app.heard.seam = Some(crate::host::heard::Heard { position: 0, time: 0, approximate: false, playing: true, generation: 1, ordinal: Some(0) });
+    mode(&mut t, &[w], "write");
+    t.frames(2);
+    t.key("Space");
+    assert!(t.app.is_playing());
+    t.still(1);
+    let mut mix = Mix::new();
+    mix.eng.confirm_write_stamps(true);
+    let ride = |t: &mut T, _: &Mix, k: i64| {
+        t.app.run("mix.volume", json!({"tracks": [w.0], "db": -1.0 - (k / 128) as f32 * 0.25})).unwrap();
+        t.still(1);
+    };
+    mix.callback(&mut t, 8, 128, ride);
+    let first = t.points(w, &AutoParam::Volume);
+    mix.callback(&mut t, 16, 128, |t, m, k| {
+        match k {
+            1_152 => m.latent.store(300, Ordering::Relaxed),
+            1_792 => m.latent.store(600, Ordering::Relaxed),
+            _ => {}
+        }
+        ride(t, m, k);
+    });
+    mix.callback(&mut t, 16, 128, ride);
+    t.app.run("transport.stop", json!({})).unwrap();
+    mix.eng.reset();
+    mix.eng.release_write_stamps();
+    let mut v = Vec::new();
+    mix.rx.drain(&mut v);
+    for x in v {
+        mix.got.push(x);
+        t.app.auto.stamps.deliver(x);
+    }
+    t.still(STOP_FRAMES);
+    assert!(!t.app.is_playing());
+    let reports: Vec<(StampKind, i64, u64, bool)> = mix.of(w).iter().map(|x| (x.kind, x.at, x.run, x.unheard)).collect();
+    let newest = first.iter().filter(|p| p.1 != OLD).map(|p| p.0).max().unwrap();
+    assert_eq!(newest, 896, "the first callback's ride wrote up to its last block: {first:?}; reports {reports:?}");
+    let points = t.points(w, &AutoParam::Volume);
+    let upto = |v: &[(i64, f32)]| v.iter().copied().filter(|p| p.0 <= newest).collect::<Vec<_>>();
+    assert_eq!(upto(&points), upto(&first), "the ride heard in the first callback is unchanged; reports {reports:?}");
+    let inside: Vec<_> = points.iter().filter(|p| p.0 >= 0 && p.0 < 1_024 && p.1 == OLD).collect();
+    assert!(inside.is_empty(), "no point of the old curve inside the heard ride: {inside:?}; points {points:?}; reports {reports:?}");
+    let heard: Vec<_> = mix.of(w).into_iter().filter(|x| !x.unheard).collect();
+    for (i, x) in heard.iter().enumerate() {
+        let top = heard[..i].iter().filter(|y| y.run == x.run).map(|y| y.at).max();
+        assert!(top.is_none_or(|n| x.at >= n), "{:?} at {} below its run's {top:?}: {reports:?}", x.kind, x.at);
+    }
+}
