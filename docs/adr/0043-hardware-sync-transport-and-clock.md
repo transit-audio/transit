@@ -689,7 +689,7 @@ slots drained per block, retaining the newest applicable generation. A full queu
 on the producer; the callback keeps its previous complete snapshot and checks expiry from
 device frames if the worker stalls. No seqlock spin/retry loop, lock, allocation, destructor,
 sort, estimator or OS send on the callback. Control retires owned storage. Any necessary new
-unsafe stays within [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md)'s allowlist and review rules.
+unsafe stays within [ADR 0013](0013-unsafe-only-in-transit-rt.md)'s allowlist and review rules.
 
 ## Implementation
 

@@ -2,7 +2,7 @@
 
 Code: `crates/audio-asio` (`transit-audio-asio`). Decision: the draft native-ASIO amendment to
 [ADR 0016](../../adr/0016-native-wasapi-backend.md) (not yet accepted); unsafe policy:
-[ADR 0013](../../adr/0013-unsafe-only-in-soundcraft-rt.md) and [`unsafe.md`](unsafe.md). 64-bit Windows
+[ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md) and [`unsafe.md`](unsafe.md). 64-bit Windows
 only; the crate is empty elsewhere. No ASIO SDK, C++, bindgen or LLVM in its build. Provenance:
 [`asio-provenance.md`](asio-provenance.md).
 
