@@ -875,6 +875,9 @@ pub use disk::{add_disk_source, copy_path};
 mod disk_reads;
 pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
+mod refused_start;
+pub(crate) use refused_start::start_refused;
+pub use refused_start::{list_refused_start, refused_start_reason};
 mod save_media;
 pub use recording::{
     KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, frozen_refusal,
