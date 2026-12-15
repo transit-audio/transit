@@ -8,6 +8,8 @@
 pub mod history;
 pub mod press;
 pub mod start;
+#[cfg(feature = "test-hooks")]
+pub mod write_log;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
