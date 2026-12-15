@@ -184,3 +184,57 @@ fn files_the_document_accounts_for_are_not_found_again() {
     assert!(!said.iter().any(|m| m.contains("Vox_01.wav") || m.contains("Vox_02.wav")), "{said:?}");
     drop(dir);
 }
+
+/// Item 3's row (ii) of the crash enumeration (ADR 0073 amendment 2026-12-13, test 8.1: "for an
+/// unplaced or refused result assert ... continued discoverability after cleanup and reopen"; 8.6),
+/// reproduced as open evidence. A take its plan names whose header was cut (the writer's creation
+/// header not wholly on disk: it holds nothing recorded) is reported once, only in
+/// `Recovery::missing`; an interrupted take of another pass (verified descriptor, 1,500 frames of
+/// audio) is said once with its path and listed nowhere (4.6: attached to nothing). After the
+/// leftover is discarded nothing names either again: the saved document reopened lists neither and
+/// says nothing of them, and no leftover remains for a later recovery to find them by (a never-saved
+/// session has only that). Both files stay on disk unchanged. What is at stake for the other pass's
+/// file is "nothing ends silently": its audio is kept, but after one message nothing in transit
+/// leads to it.
+#[test]
+fn a_cut_take_header_and_another_passs_file_are_named_once_and_after_cleanup_and_reopen_nothing_lists_them() {
+    let Rig { dir, root, e, vox, takes } = rig("after-reopen");
+    let pass = PassId::from_bits(0x5eed);
+    let cut = takes.join("Vox_02.wav");
+    let header = take_origin::wav_float_header(1, 48_000, 0, &origin(pass, 0, vox).encode()).unwrap();
+    let c = header[..header.len() / 2].to_vec();
+    std::fs::write(&cut, &c).unwrap();
+    let other = takes.join("Vox_01.wav");
+    let o = chunked(&other, &origin(PassId::from_bits(0xbeef), 0, vox).encode(), 1_500);
+    let mut take = Take::new(vox, cut.clone(), 1);
+    take.placement = Some(ResolvedPlacement::ZERO);
+    let plan = Recording { takes: vec![take], rate: 48_000, count_in: Some(0), pass_id: Some(pass), ..Recording::new(LATCH) };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan));
+    drop(w);
+    let (mut r, left, rec) = recovered(&root);
+    let mentions = |s: &str, name: &str| s.contains(name);
+    let said = r.messages_since(0).to_vec();
+    assert!(audio_clips(&r).is_empty(), "nothing placed: {said:?}");
+    assert_eq!(rec.missing.iter().filter(|m| mentions(m, &cut.display().to_string())).count(), 1, "the cut take reported once in missing: {rec:?}");
+    assert!(!said.iter().any(|m| mentions(m, "Vox_02.wav")), "the cut take is not said: {said:?}");
+    assert_eq!(said.iter().filter(|m| **m == shown(&other)).count(), 1, "the other pass's file said once with its path: {said:?}");
+    assert!(r.session().unplaced_takes.is_empty(), "neither is listed: {:?}", r.session().unplaced_takes);
+    // Cleanup, then reopen: the recovered document saved, the leftover discarded, the file opened.
+    let song = dir.join("Song");
+    std::fs::create_dir_all(&song).unwrap();
+    let file = song.join("Song.transit");
+    r.execute("session.save", &json!({"path": file.to_string_lossy()})).unwrap();
+    discard(&left);
+    assert!(leftovers(&root).is_empty(), "no leftover remains for a later recovery to search from");
+    let mut again = Engine::default();
+    again.execute("session.open", &json!({"path": file.to_string_lossy()})).unwrap();
+    let named = |m: &str| mentions(m, "Vox_01.wav") || mentions(m, "Vox_02.wav");
+    let listed: Vec<String> = again.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect();
+    assert!(!listed.iter().any(|u| named(u)), "OPEN (row ii): after reopen nothing lists either file: {listed:?}");
+    let said_again = again.messages_since(0).to_vec();
+    assert!(!said_again.iter().any(|m| named(m)), "OPEN (row ii): after reopen nothing says either file: {said_again:?}");
+    assert_eq!(std::fs::read(&other).unwrap(), o, "the other pass's audio is still on disk, unchanged");
+    assert_eq!(std::fs::read(&cut).unwrap(), c, "the cut file too");
+    drop(dir);
+}
