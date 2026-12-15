@@ -54,7 +54,7 @@ const PLANS: [Plan; 4] = [Plan::Named, Plan::Found, Plan::OtherPass, Plan::Missi
 
 /// The whole journal the real writer writes for the pass `pass` on `keys` (header, snapshot, the
 /// four notes), and where each of its lines ends.
-fn journal_bytes(dir: &Path, keys: TrackId, pass: u128, transport: u64) -> (Vec<u8>, Vec<usize>) {
+pub(crate) fn journal_bytes(dir: &Path, keys: TrackId, pass: u128, transport: u64) -> (Vec<u8>, Vec<usize>) {
     journal_bytes_with(dir, keys, Some(pass), Some(transport))
 }
 

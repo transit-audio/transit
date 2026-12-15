@@ -857,6 +857,8 @@ mod crash_enum_passes_tests;
 #[cfg(test)]
 mod crash_enum_rates_tests;
 #[cfg(test)]
+mod crash_enum_stop_tests;
+#[cfg(test)]
 mod dialog_chrome_tests;
 #[cfg(test)]
 mod external_measure_tests;
