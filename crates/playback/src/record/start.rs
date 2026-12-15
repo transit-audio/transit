@@ -138,6 +138,9 @@ struct Shared {
     input_block: AtomicU64,
     /// Input frame the audio thread chose for the origin without a host-time map (`NO_FRAME`: none).
     fallback_frame: AtomicU64,
+    /// The first frame of the input block whose published position the latch read beside
+    /// `fallback_frame` (the ordinal's originating callback; `NO_FRAME`: none).
+    origin_frame: AtomicU64,
     /// The take is placed by the degraded policy rather than a validated clock map.
     approximate: AtomicBool,
 }
@@ -197,6 +200,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         input_next: AtomicU64::new(NO_FRAME),
         input_block: AtomicU64::new(0),
         fallback_frame: AtomicU64::new(NO_FRAME),
+        origin_frame: AtomicU64::new(NO_FRAME),
         approximate: AtomicBool::new(false),
     });
     (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
@@ -209,6 +213,7 @@ impl Control {
         self.next = next;
         self.shared.audio.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
+        self.shared.origin_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
         self.shared.state.store(next | PENDING, Ordering::Release);
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
@@ -300,11 +305,18 @@ impl Publisher {
     /// As [`Publisher::start`], also publishing the input frame chosen without a host-time map
     /// and whether the placement is approximate. Started is published from any non-terminal stage
     /// of the ticket (a count-in or a clock wait ends in it).
+    ///
+    /// Beside an input frame it records the ordinal's origin: the first frame of the input block
+    /// whose published position this render reads ([`Publisher::duplex_input_frame`], snapshotted
+    /// in the same callback; on a backend whose capture precedes its render in the device cycle the
+    /// next capture cannot publish before this callback returns, so the snapshot is that block's).
     pub fn start_placed(&mut self, ticket: Ticket, point: Point, input_frame: Option<u64>, approximate: bool) -> bool {
         if point.position.denominator == 0 || point.position.fraction >= point.position.denominator {
             return false;
         }
         let Some(current) = self.live(ticket) else { return false };
+        let origin = input_frame.and_then(|_| self.duplex_input_frame());
+        self.shared.origin_frame.store(origin.unwrap_or(NO_FRAME), Ordering::Release);
         self.shared.fallback_frame.store(input_frame.unwrap_or(NO_FRAME), Ordering::Release);
         self.shared.approximate.store(approximate, Ordering::Release);
         self.shared.host_ns.store(point.host_ns, Ordering::Release);
@@ -395,6 +407,18 @@ impl Reader {
         let frame = self.shared.fallback_frame.load(Ordering::Acquire);
         let approximate = self.shared.approximate.load(Ordering::Acquire);
         (self.shared.state.load(Ordering::Acquire) == before).then_some(Fallback { input_frame: (frame != NO_FRAME).then_some(frame), approximate })
+    }
+
+    /// The first frame of the ordinal's originating input block, as the latch recorded it beside
+    /// the input frame of a started pass (none: no input frame, or no input position published at
+    /// the latch), validated against a concurrent rearm.
+    pub fn duplex_origin(&self) -> Option<u64> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        if before != self.ticket.sequence | STARTED {
+            return None;
+        }
+        let origin = self.shared.origin_frame.load(Ordering::Acquire);
+        (self.shared.state.load(Ordering::Acquire) == before && origin != NO_FRAME).then_some(origin)
     }
 
     /// At most two state reads. An intervening rearm discards the payload.
@@ -660,6 +684,33 @@ mod tests {
         }
         drop(send);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn the_latch_records_the_ordinals_originating_block_beside_its_input_frame() {
+        let (mut control, mut audio) = pair(EngineEpoch(1));
+        let progress = control.input_progress();
+        // No input position published yet: an input frame has no origin.
+        let first = control.prepare().unwrap();
+        assert!(audio.start_placed(first.ticket(), point(1), Some(700), true));
+        assert_eq!(first.duplex_origin(), None);
+        // The input's newest block is [4096, 4352): the render reads that block's first frame.
+        let second = control.prepare().unwrap();
+        assert_eq!(second.duplex_origin(), None, "a rearm clears the origin");
+        progress.publish(4_352, 256);
+        let (placed, heap) = measure(|| audio.start_placed(second.ticket(), point(2), Some(4_352 + 64), true));
+        assert!(placed);
+        assert!(heap.is_zero(), "{heap:?}");
+        assert_eq!(second.duplex_origin(), Some(4_096));
+        assert_eq!(second.fallback().and_then(|f| f.input_frame), Some(4_416));
+        // A later input block does not move the recorded origin.
+        progress.publish(4_608, 256);
+        assert_eq!(second.duplex_origin(), Some(4_096));
+        // Without an input frame (a MIDI-only pass, or a map placed it) there is none.
+        let third = control.prepare().unwrap();
+        assert!(audio.start_placed(third.ticket(), point(3), None, false));
+        assert_eq!(third.duplex_origin(), None);
+        assert_eq!(second.duplex_origin(), None, "a superseded ticket reads none");
     }
 
     #[test]
