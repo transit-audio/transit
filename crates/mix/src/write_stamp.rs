@@ -138,6 +138,10 @@ pub struct WriteStamp {
     /// delay after the stage on its applicable path): the converter's consumption is judged there
     /// ([`confirm`]). Equal to `ordinal` for a report made without a block.
     pub output: OutputOrd,
+    /// The last report of its point group (#614 paths, design b.5): the reports of one track, stage,
+    /// lane and application published together, which the interface turns into one lane point,
+    /// written once at this report. Every report is a group of one today (true).
+    pub group_end: bool,
 }
 
 /// What a track's last playing block reported last: the read itself and what it was made under,
@@ -202,6 +206,7 @@ impl WriteStamp {
             run: 0,
             unheard: false,
             output: OutputOrd::new(ordinal.get()),
+            group_end: true,
         }
     }
 
