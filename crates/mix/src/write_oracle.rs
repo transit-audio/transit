@@ -10,8 +10,12 @@
 //! the terminals. From the terminals and the presentation (the final frontier, the discarded
 //! intervals, a Stop) it derives, per application: whether it was truly heard, whether it had any
 //! consequence (a terminal sample, presented or not, or a key input), whether it was still stored
-//! when a Stop cleared the lines, and whether a scheduled change on storage it passed through fell
-//! inside its storage lifetime (legitimate uncertainty). Capacity failures are never inferred
+//! when a Stop cleared the lines, and, as two separate pieces of evidence (the judging round's
+//! ruling on the oracle's uncertainty scope, rule (c)): legitimate movement (a scheduled change on
+//! the stage's structural storage while the application was resident, or on an occurrence's own
+//! route while it was in flight and not yet presented by the frontier in effect then) and a
+//! surviving positive confirmation (a presented occurrence whose route never changed while it was
+//! in flight), which an `unsettled` omission can never override. Capacity failures are never inferred
 //! here: an implementation reports them, each with its kind and range, beside its own loss
 //! counters, and [`check`] accepts an `unconfirmed` omission only where an event the
 //! implementation counted covers the application.
@@ -131,6 +135,14 @@ impl Blocks {
             Blocks::At(v) => n == 0 || v.binary_search(&n).is_ok(),
         }
     }
+
+    /// The start of the block holding render ordinal `n`.
+    pub(crate) fn start_of(&self, n: i64) -> i64 {
+        match self {
+            Blocks::Every(b) => n - n.rem_euclid(*b),
+            Blocks::At(v) => v.iter().rev().find(|&&a| a <= n).copied().unwrap_or(0),
+        }
+    }
 }
 
 /// A scenario: the routing as executed, the writing stage and the presentation.
@@ -159,6 +171,12 @@ pub(crate) struct Scenario {
     /// constant period (callback sizes under a converter, Locates, piece splits), so a schedule of
     /// starts is accepted as well as a period ([`Blocks::Every`]`(1)`: at any sample).
     pub(crate) blocks: Blocks,
+    /// The presentation frontier in effect when the block at each render ordinal was rendered
+    /// (the Player advances it between the blocks of one callback, as it consumes frames:
+    /// `fill_inner` and `consumed`). Empty: each block's own start, which is what a Player at equal
+    /// rates presents before it renders the next block; a converter's reach makes it lag. Never
+    /// above `frontier`.
+    pub(crate) presenting: Sched,
     /// The capacity-pressure variant (design j.2): the implementation runs with its tables shrunk,
     /// so capacity events may happen. At the default capacities none is permitted (review of #614
     /// paths, step 4.0: the oracle cannot know whether a table really filled, so a capacity event
@@ -181,6 +199,7 @@ impl Scenario {
             discards: Vec::new(),
             stop: false,
             blocks: Blocks::Every(1),
+            presenting: Vec::new(),
             shrunk: false,
         }
     }
@@ -190,26 +209,80 @@ impl Scenario {
         q < self.frontier && !within(&self.discards, q)
     }
 
-    /// Every scheduled change: the node whose storage or reads it changes and the `[from, to)`
-    /// render ordinals in which a read changes (a crossfade spans its samples; a latency change, a
-    /// freeze's start and end and an adoption adding or removing an edge are one sample).
-    fn changes(&self) -> Vec<(usize, i64, i64)> {
+    /// The frontier in effect when the block holding render ordinal `n` was rendered.
+    pub(crate) fn frontier_at(&self, n: i64) -> i64 {
+        if self.presenting.is_empty() { self.blocks.start_of(n) } else { value(&self.presenting, n) }.min(self.frontier)
+    }
+
+    /// Every scheduled change: the node whose storage or reads it changes, the edge when it is one
+    /// edge's (`None`: the node's, every route through it), and the `[from, to)` render ordinals in
+    /// which a read changes (a crossfade spans its samples; a latency change, a freeze's start and
+    /// end and an adoption adding or removing an edge are one sample).
+    fn changes(&self) -> Vec<(usize, Option<usize>, i64, i64)> {
         let mut v = Vec::new();
         for (j, n) in self.nodes.iter().enumerate() {
-            v.extend(n.latency.iter().skip(1).map(|x| (j, x.0, x.0 + 1)));
+            v.extend(n.latency.iter().skip(1).map(|x| (j, None, x.0, x.0 + 1)));
             for &(a, b) in &n.frozen {
-                v.push((j, a, a.saturating_add(1)));
-                v.push((j, b, b.saturating_add(1)));
+                v.push((j, None, a, a.saturating_add(1)));
+                v.push((j, None, b, b.saturating_add(1)));
             }
-            for e in &n.edges {
-                v.extend(e.delay.iter().skip(1).map(|x| (j, x.0, x.0 + XFADE)));
+            for (ei, e) in n.edges.iter().enumerate() {
+                v.extend(e.delay.iter().skip(1).map(|x| (j, Some(ei), x.0, x.0 + XFADE)));
                 for &(a, b) in &e.exists {
-                    v.push((j, a, a.saturating_add(1)));
-                    v.push((j, b, b.saturating_add(1)));
+                    v.push((j, Some(ei), a, a.saturating_add(1)));
+                    v.push((j, Some(ei), b, b.saturating_add(1)));
                 }
             }
         }
         v
+    }
+
+    /// The stage's structural storage set: every node reachable from the writer over any edge into
+    /// a bus (closed or open, existing now or only later), the writer included. Read from the
+    /// scenario's routing alone, never from a horizon.
+    fn storage(&self) -> Vec<bool> {
+        let mut set = vec![false; self.nodes.len()];
+        set[self.writer] = true;
+        loop {
+            let mut grew = false;
+            for j in 0..self.nodes.len() {
+                if !set[j] {
+                    continue;
+                }
+                for e in &self.nodes[j].edges {
+                    let To::Bus(b) = e.to else { continue };
+                    for (k, n) in self.nodes.iter().enumerate() {
+                        if n.input == Some(b) && !set[k] {
+                            set[k] = true;
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            if !grew {
+                return set;
+            }
+        }
+    }
+
+    /// The element bit of each node's edges (node `j` itself is bit `j`).
+    fn element_bits(&self) -> Vec<Vec<u64>> {
+        let mut next = self.nodes.len();
+        let bits = self
+            .nodes
+            .iter()
+            .map(|n| {
+                n.edges
+                    .iter()
+                    .map(|_| {
+                        next += 1;
+                        1u64 << (next - 1)
+                    })
+                    .collect()
+            })
+            .collect();
+        assert!(next < 63, "the oracle's route masks hold 62 nodes and edges");
+        bits
     }
 }
 
@@ -221,21 +294,37 @@ pub(crate) struct App {
     pub(crate) k: i64,
     /// Every terminal sample that carried it: (terminal, output ordinal).
     pub(crate) reached: Vec<(To, i64)>,
+    /// Every terminal sample of a Main or sink terminal that carried it, with the route it took
+    /// there: (terminal, output ordinal, the route's nodes and edges as a mask of element bits:
+    /// bit `j` for node `j`, then one bit per edge).
+    pub(crate) occurrences: Vec<(To, i64, u64)>,
     /// Some presented terminal sample carried it.
     pub(crate) heard: bool,
     /// It reached a key input.
     pub(crate) keyed: bool,
     /// It was in a line or a latent buffer when a Stop cleared them.
     pub(crate) stored: bool,
-    /// The last render ordinal at which some storage could still hold it.
+    /// The last render ordinal at which some storage reachable from the stage could still hold it,
+    /// counted structurally: what a send closed by its own factor would have stored is counted as
+    /// if it were open (the design's storage set includes closed routes, e, h.2).
     pub(crate) resident: i64,
-    /// The nodes it passed through (made there, or taken in as input), sorted: the storage it
-    /// could occupy is theirs.
-    pub(crate) passed: Vec<usize>,
-    /// A scheduled change on a node it passed through fell inside `[r, resident]` (review of #614
-    /// paths: legitimate uncertainty is scoped to the storage the application passed through; a
-    /// change on a node it never reached is not its uncertainty).
+    /// Movement on the stage's storage (design e and h.2, the resident uncertainty range; h.3, an
+    /// added path): a scheduled change on a node of the stage's structural storage set (every node
+    /// reachable from the writer over any edge, closed or not, existing now or later) fell inside
+    /// `[r, resident]`. Evidence for negative decisions only.
+    pub(crate) moved: bool,
+    /// Some occurrence's own route changed while it was in flight (design h.2, the path's stretch,
+    /// frontier-aware): a change on a node or edge of its route ended after `r` and began while
+    /// the occurrence was not yet presented by the frontier in effect at the change.
+    pub(crate) stretched: bool,
+    /// Legitimate uncertainty (`moved` or `stretched`): an `unsettled` omission may cite it, unless
+    /// a positive proof survives ([`App::confirmed`]).
     pub(crate) uncertain: bool,
+    /// A surviving positive proof (design b.1 step 3): some presented occurrence none of whose
+    /// route's nodes and edges changed while it was in flight. Such an application must be
+    /// written, whatever moved elsewhere on the stage (the judging round's ruling (c): resident
+    /// uncertainty protects negative decisions only).
+    pub(crate) confirmed: bool,
 }
 
 impl App {
@@ -245,9 +334,14 @@ impl App {
     }
 }
 
-type Tags = Vec<i64>;
+/// A tag: the application and the route it took (element bits; [`SHADOW`] marks a tag a closed
+/// send did not carry, kept only to count the storage it would occupy).
+type Tags = Vec<(i64, u64)>;
 
-fn join(dst: &mut Tags, src: &[i64]) {
+/// A tag no send carried (its route passed a send closed by its own factor): storage only.
+const SHADOW: u64 = 1 << 63;
+
+fn join(dst: &mut Tags, src: &[(i64, u64)]) {
     for &t in src {
         if let Err(i) = dst.binary_search(&t) {
             dst.insert(i, t);
@@ -271,17 +365,21 @@ struct Tap {
 pub(crate) fn run(s: &Scenario) -> Vec<App> {
     let nn = s.nodes.len();
     let nb = s.nodes.iter().flat_map(|n| n.edges.iter()).filter_map(|e| if let To::Bus(b) = e.to { Some(b + 1) } else { None }).max().unwrap_or(0);
+    let ebit = s.element_bits();
     let mut apps: Vec<App> = (0..s.len)
         .map(|r| App {
             r,
             k: r - value(&s.delta, r),
             reached: Vec::new(),
+            occurrences: Vec::new(),
             heard: false,
             keyed: false,
             stored: false,
             resident: r,
-            passed: Vec::new(),
+            moved: false,
+            stretched: false,
             uncertain: false,
+            confirmed: false,
         })
         .collect();
     // Per node: executed samples so far, the insert's input history, the post and pre lines'
@@ -294,12 +392,13 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     let mut taps: Vec<Vec<Option<Tap>>> = s.nodes.iter().map(|n| vec![None; n.edges.len()]).collect();
     // Per node, the post-fader and the pre-fader line: the history index it has been live since.
     let mut live: Vec<[Option<i64>; 2]> = vec![[None, None]; nn];
-    // Entries into storage: (tag, node, executed count at entry, samples it holds).
-    let mut entries: Vec<(i64, usize, i64, i64)> = Vec::new();
+    // Entries into storage: (tag, node, executed count at entry, samples it holds, carried by
+    // every send on its way: not a shadow).
+    let mut entries: Vec<(i64, usize, i64, i64, bool)> = Vec::new();
     let mut buses: Vec<Vec<Tags>> = vec![vec![Vec::new(); s.end as usize + 1]; nb];
-    // Crossfades as executed: the node, and `[from, to)` render ordinals from the scheduled change
-    // to the end of its crossfade (a wait for history included).
-    let mut moved: Vec<(usize, i64, i64)> = Vec::new();
+    // Crossfades as executed: the node and edge, and `[from, to)` render ordinals from the
+    // scheduled change to the end of its crossfade (a wait for history included).
+    let mut moved: Vec<(usize, Option<usize>, i64, i64)> = Vec::new();
     let mut asked: Vec<Vec<Option<i64>>> = s.nodes.iter().map(|n| vec![None; n.edges.len()]).collect();
     for n in 0..s.end {
         for (j, node) in s.nodes.iter().enumerate() {
@@ -310,19 +409,13 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             execs[j] += 1;
             // This sample's index among the samples the node executed.
             let x = execs[j] - 1;
-            let input: Tags = node.input.and_then(|b| buses.get(b)).map(|b| b[n as usize].clone()).unwrap_or_default();
+            let input: Tags =
+                node.input.and_then(|b| buses.get(b)).map(|b| b[n as usize].iter().map(|&(t, m)| (t, m | 1 << j)).collect()).unwrap_or_default();
             let tagged = j == s.writer && n < s.len;
-            for &t in input.iter().chain(tagged.then_some(&n)) {
-                if let Some(a) = apps.get_mut(t as usize)
-                    && let Err(i) = a.passed.binary_search(&j)
-                {
-                    a.passed.insert(i, j);
-                }
-            }
             let lat = value(&node.latency, n);
             if lat > 0 {
-                for &t in &input {
-                    entries.push((t, j, execs[j], lat));
+                for &(t, m) in &input {
+                    entries.push((t, j, execs[j], lat, m & SHADOW == 0));
                 }
             }
             ins[j].push(input);
@@ -330,7 +423,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             let mut out: Tags = if i - lat >= 0 { ins[j][(i - lat) as usize].clone() } else { Vec::new() };
             let pre_tags = out.clone();
             if tagged {
-                join(&mut out, &[n]);
+                join(&mut out, &[(n, 1 << j)]);
             }
             post[j].push(out);
             pre[j].push(pre_tags);
@@ -363,8 +456,8 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                     (true, Some(_)) => {}
                 }
                 if want {
-                    for &t in if line { &pre[j][pre[j].len() - 1] } else { &post[j][post[j].len() - 1] } {
-                        entries.push((t, j, execs[j], node.cap));
+                    for &(t, m) in if line { &pre[j][pre[j].len() - 1] } else { &post[j][post[j].len() - 1] } {
+                        entries.push((t, j, execs[j], node.cap, m & SHADOW == 0));
                     }
                 }
             }
@@ -381,11 +474,11 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 if d == tap.eff {
                     *since_ask = n;
                 } else if s.blocks.starts(n) && x - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|h| hist.len() as i64 - 1 - d >= h)) {
-                    moved.push((j, *since_ask, i64::MAX));
+                    moved.push((j, Some(ei), *since_ask, i64::MAX));
                     *tap = Tap { eff: d, from: tap.eff, start: x, moving: Some(moved.len() - 1) };
                 }
                 if let Some(m) = tap.moving.filter(|_| x - tap.start >= XFADE) {
-                    moved[m].2 = n;
+                    moved[m].3 = n;
                     tap.moving = None;
                 }
                 let read = |d: i64| -> Tags {
@@ -404,20 +497,32 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 } else {
                     got = read(tap.eff);
                 }
-                if e.send && within(&e.closed, n) {
-                    continue;
-                }
-                if tagged && s.stage == Stage::Gate && e.pre && e.send {
+                // A send closed by its own factor carries nothing: what it would have carried
+                // goes on as a shadow, which only counts the storage it would occupy.
+                let closed = e.send && within(&e.closed, n);
+                if !closed && tagged && s.stage == Stage::Gate && e.pre && e.send {
                     // The strip factor of a pre-fader send carries the gate's application at `n`.
-                    join(&mut got, &[n]);
+                    join(&mut got, &[(n, 1 << j)]);
                 }
-                for &t in &got {
+                let mut got: Tags = got.into_iter().map(|(t, m)| (t, m | ebit[j][ei] | if closed { SHADOW } else { 0 })).collect();
+                got.sort_unstable();
+                got.dedup();
+                let mut last = None;
+                for &(t, m) in got.iter().filter(|x| x.1 & SHADOW == 0) {
                     let Some(a) = apps.get_mut(t as usize) else { continue };
-                    match e.to {
-                        To::Bus(_) => {}
-                        To::Main => a.reached.push((To::Main, n + s.master)),
-                        To::Sink(k) => a.reached.push((To::Sink(k), n)),
-                        To::Key => a.keyed = true,
+                    let q = match e.to {
+                        To::Bus(_) => continue,
+                        To::Main => n + s.master,
+                        To::Sink(_) => n,
+                        To::Key => {
+                            a.keyed = true;
+                            continue;
+                        }
+                    };
+                    a.occurrences.push((e.to, q, m));
+                    if last != Some(t) {
+                        a.reached.push((e.to, q));
+                        last = Some(t);
                     }
                 }
                 if let To::Bus(b) = e.to {
@@ -431,20 +536,27 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     }
     // Storage lifetime: an entry at executed count `c` of node `j` holding `h` samples can still be
     // read until the node has executed `h` more; `until` is the first render ordinal after that.
-    for &(t, j, c, h) in &entries {
+    for &(t, j, c, h, real) in &entries {
         let Some(a) = apps.get_mut(t as usize) else { continue };
         let until = exec_at[j].iter().position(|&x| x >= c + h).map_or(i64::MAX, |p| p as i64);
         a.resident = a.resident.max(until.saturating_sub(1).min(s.end + h));
-        if s.stop && until > s.end {
+        if real && s.stop && until > s.end {
             a.stored = true;
         }
     }
     let mut changes = s.changes();
     changes.extend(moved);
+    let storage = s.storage();
+    let bit = |j: usize, e: Option<usize>| e.map_or(1 << j, |e| ebit[j][e]);
     for a in &mut apps {
         a.reached.sort_by_key(|x| (x.1, x.0));
         a.heard = a.reached.iter().any(|&(to, q)| to != To::Key && s.presented(q));
-        a.uncertain = changes.iter().any(|&(j, c0, c1)| c0 <= a.resident && c1 > a.r && a.passed.binary_search(&j).is_ok());
+        a.moved = changes.iter().any(|&(j, _, c0, c1)| storage[j] && c0 <= a.resident && c1 > a.r);
+        let r = a.r;
+        let unsure = |q: i64, m: u64| changes.iter().any(|&(j, e, c0, c1)| bit(j, e) & m != 0 && c1 > r && q >= s.frontier_at(c0));
+        a.stretched = a.occurrences.iter().any(|&(_, q, m)| unsure(q, m));
+        a.confirmed = a.occurrences.iter().any(|&(_, q, m)| s.presented(q) && !unsure(q, m));
+        a.uncertain = a.moved || a.stretched;
     }
     apps
 }
@@ -666,7 +778,7 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         }
         let justified = match o {
             None | Some(Omit::Unheard) => true,
-            Some(Omit::Unsettled) => a.uncertain,
+            Some(Omit::Unsettled) => a.uncertain && !a.confirmed,
             Some(Omit::Unconfirmed) => lost(r),
             Some(Omit::KeyOnly) => a.keyed && !a.heard,
             Some(Omit::Unrouted) => false,
@@ -689,7 +801,7 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         let Some(a) = truth.get(r as usize) else { continue };
         let ok = match d {
             Some(None) => written[r as usize],
-            Some(Some(Omit::Unsettled)) => a.uncertain,
+            Some(Some(Omit::Unsettled)) => a.uncertain && !a.confirmed,
             Some(Some(Omit::Unconfirmed)) => lost(r),
             _ => false,
         };

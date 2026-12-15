@@ -362,17 +362,19 @@ fn a_growing_delay_waits_for_history() {
     assert!(apps[600].uncertain && apps[880].uncertain, "the wait is a change");
 }
 
-/// Legitimate uncertainty is scoped to the storage an application passed through (review of #614
-/// paths: "narrow the oracle's Unsettled to the storage the application passed through"). The
-/// writer's output waits 100 (its line holds every application for its 2,048 samples); a
-/// post-fader send, closed by its own factor below 250, feeds a 64-sample reader on Main; a reader
-/// of a bus nobody writes changes its latency at 300, and so does the first reader. Application
-/// 100 passed the writer only (its send was closed): neither change is its uncertainty. Application
-/// 260 passed the first reader and is resident when that reader's latency changes: uncertain;
-/// with only the unconnected reader changing, 260 is certain too. An `unsettled` omission of 100 is unjustified and loses a heard application.
-/// Negative control: every change counted for every application (the old rule).
+/// A change on the stage's storage never excuses an application with a surviving confirmation
+/// (the regression of the review of #614 paths, kept under the judging round's ruling (c); it was
+/// `uncertainty_is_scoped_to_the_nodes_an_application_passed_through`). The writer's output waits
+/// 100 (its line holds every application for its 2,048 samples); a post-fader send, closed by its
+/// own factor below 250, feeds a 64-sample reader on Main; a reader of a bus nobody writes changes
+/// its latency at 300, and so does the first reader. The first reader is in the stage's storage set
+/// (closed routes included), so its change is movement for every application still resident,
+/// 100 and 260 alike; the reader of the unwritten bus is not in it. But 100 and 260 were each
+/// presented through the writer's output, whose route never changed: a surviving positive proof,
+/// so an `unsettled` omission of 100 loses a heard application.
+/// Negative control: an `unsettled` omission accepted on movement alone (the confirmation ignored).
 #[test]
-fn uncertainty_is_scoped_to_the_nodes_an_application_passed_through() {
+fn a_change_on_the_stages_storage_never_excuses_a_surviving_confirmation() {
     let mut send = Edge::send(To::Bus(0), 0, false);
     send.closed = vec![(0, 250)];
     let mut reader = Node::new(Some(0), 64, vec![Edge::out(To::Main, 0)]);
@@ -382,13 +384,12 @@ fn uncertainty_is_scoped_to_the_nodes_an_application_passed_through() {
     let nodes = vec![Node::new(None, 0, vec![Edge::out(To::Main, 100), send]), reader, stranger];
     let s = Scenario::new(nodes.clone(), 400, 3_000);
     let apps = run(&s);
-    assert_eq!((apps[100].passed.clone(), apps[260].passed.clone()), (vec![0], vec![0, 1]));
     assert!(apps[100].heard && apps[100].resident >= 300, "heard and resident when the readers change");
-    assert!(!apps[100].uncertain, "no change on a node it passed through");
-    assert!(apps[260].uncertain, "its reader changed while it was resident");
+    assert!(apps[100].moved && apps[100].confirmed, "the stage's storage moved while it was resident; its own route presented it steadily");
+    assert!(apps[260].moved && apps[260].stretched && apps[260].confirmed, "its reader's route moved under it; the output's did not");
     let mut quiet = nodes;
     quiet[1].latency.truncate(1);
-    assert!(!run(&Scenario::new(quiet, 400, 3_000))[260].uncertain, "the unconnected reader's change is not its uncertainty");
+    assert!(!run(&Scenario::new(quiet, 400, 3_000))[260].uncertain, "a reader outside the stage's storage is not its uncertainty");
     let mut o = Outcome::default();
     let written: Vec<bool> = apps.iter().map(|a| a.r != 100).collect();
     for a in &apps {
@@ -398,7 +399,89 @@ fn uncertainty_is_scoped_to_the_nodes_an_application_passed_through() {
         }
     }
     o.cuts = boundaries(s.len, &written);
-    assert_eq!(check(&s, &apps, &o), vec![Violation::HeardNotWritten(100)], "an unsettled omission with no change where it passed");
+    assert_eq!(check(&s, &apps, &o), vec![Violation::HeardNotWritten(100)], "an unsettled omission despite a surviving confirmation");
+}
+
+/// An outcome that writes every truly heard application, omits `unsettled` the listed ones, and
+/// gives every other application the proven-discard reason.
+fn writes_heard(s: &Scenario, apps: &[App], unsettled: &[i64]) -> Outcome {
+    let mut o = Outcome::default();
+    let mut written = vec![false; s.len as usize];
+    for a in apps {
+        let omit = if unsettled.contains(&a.r) { Some(Omit::Unsettled) } else { (!a.heard).then_some(Omit::Unheard) };
+        o.decided.push((a.r, omit));
+        if omit.is_none() {
+            o.points.push((a.r, a.k));
+            written[a.r as usize] = true;
+        }
+    }
+    o.cuts = boundaries(s.len, &written);
+    o
+}
+
+/// The ruling's first separating fixture (the judging round on the oracle's uncertainty scope,
+/// rule (c)): the writer reaches Main through its output at 64 (its post-fader line live, 2,048
+/// samples), and through a post-fader send, closed by its own factor over every application, into a
+/// bus read by X (a 300-sample insert, onto Main); X is skipped from 600 to 700; Main steady;
+/// output `[560, 570)` discarded. Application 500 (its only occurrence, 564, discarded) is
+/// resident in the stage's storage when X freezes: an `unsettled` omission of it is accepted with
+/// no point. Application 510 was presented at 574 on a route that never changed: it must be
+/// written exactly once, and `unsettled` is a heard application lost. This separates the
+/// passed-through rule (500 never entered X: rejected) from the design, and catches a blanket
+/// stage-wide excuse (510).
+/// Negative controls: the confirmation ignored (510's omission passes); movement only on the
+/// writer's own node (500's omission is unjustified).
+#[test]
+fn a_closed_siblings_freeze_excuses_a_discarded_application_never_a_presented_one() {
+    let mut send = Edge::send(To::Bus(0), 0, false);
+    send.closed = vec![(0, 1_000)];
+    let mut x = Node::new(Some(0), 300, vec![Edge::out(To::Main, 0)]);
+    x.frozen = vec![(600, 700)];
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Main, 64), send]), x], 1_000, 3_000);
+    s.discards = vec![(560, 570)];
+    let apps = run(&s);
+    let (a, b) = (&apps[500], &apps[510]);
+    assert_eq!((a.reached.clone(), b.reached.clone()), (vec![(To::Main, 564)], vec![(To::Main, 574)]));
+    assert!(!a.heard && a.moved && !a.confirmed, "500: discarded, resident in the stage's storage when X froze");
+    assert!(b.heard && b.moved && b.confirmed, "510: presented on a route that never changed");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[500])), Vec::new(), "Unsettled(500), no point");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[500, 510])), vec![Violation::HeardNotWritten(510)]);
+    let mut twice = writes_heard(&s, &apps, &[500]);
+    twice.points.push((510, b.k));
+    assert_eq!(check(&s, &apps, &twice), vec![Violation::Duplicate(510)], "exactly one point at k(510)");
+}
+
+/// The ruling's second separating fixture: one steady zero-delay route through X to Main (idle
+/// lines, no insert latency; 10-sample blocks). Application 500 renders normally and has left all
+/// storage at once. X is skipped from the block at 510 while the frontier in effect is 495 (the
+/// converter's reach makes it lag); presentation later passes 500 with no discard. The path's
+/// stretch opens at `min(510, 495 - 0) = 495` and covers 500 although its storage lifetime ended:
+/// an `unsettled` omission of 500 is accepted. With the frontier at 501 when X is skipped, 500 was
+/// already presented on a steady route: the point is required. This separates a static `[r, r + H]`
+/// window from the design's frontier-aware stretch.
+/// Negative control: the stretch measured against the render position instead of the frontier in
+/// effect (500 is not stretched; its omission is a heard application lost).
+#[test]
+fn a_lagging_frontier_stretches_a_route_beyond_its_storage() {
+    let at = |p: i64| {
+        let mut x = Node::new(Some(0), 0, vec![Edge::out(To::Main, 0)]);
+        x.frozen = vec![(510, 520)];
+        let mut s = Scenario::new(vec![Node::new(None, 0, vec![Edge::out(To::Bus(0), 0)]), x], 1_000, 2_000);
+        s.blocks = Blocks::Every(10);
+        s.presenting = vec![(510, p)];
+        s
+    };
+    let s = at(495);
+    let apps = run(&s);
+    let a = &apps[500];
+    assert!(a.heard && a.resident == 500 && !a.moved, "heard at 500, gone from every storage at once");
+    assert!(a.stretched && !a.confirmed, "the route moved before the frontier passed 500");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[500])), Vec::new(), "Unsettled(500) accepted");
+    let s = at(501);
+    let apps = run(&s);
+    assert!(apps[500].confirmed && !apps[500].stretched, "presented before the route moved");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[500])), vec![Violation::HeardNotWritten(500)]);
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[])), Vec::new(), "the confirmed point written");
 }
 
 /// `unconfirmed` is accepted only for a capacity event the implementation counted (review of #614
