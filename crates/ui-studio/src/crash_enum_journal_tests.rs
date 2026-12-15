@@ -479,20 +479,29 @@ fn a_journal_beside_another_passs_plan_or_none_is_kept_and_listed_for_discovery_
 }
 
 /// The recovery report carries the full path of a recording found and listed for discovery (the
-/// judge's ruling A: the status assembly forwards what the engine says of it), once.
+/// judge's ruling A: the status assembly forwards what the engine says of it), once. A readable
+/// journal no plan names is said as hedged as its listing's reason: its notes may already be in
+/// the session (Stop may have placed them), never that it could not be placed (independent read
+/// N3); one that cannot be read keeps part 5's "could not be placed automatically".
 #[test]
 fn the_recovery_report_names_a_found_recordings_full_path_once() {
     let probe = transit_test_support::TestDir::new("crash-enum-journal-report-probe");
     std::fs::create_dir_all(&*probe).unwrap();
     let (keys, _) = ids();
     let (whole, _) = journal_bytes(&probe, keys, PASS, TRANSPORT);
-    let mut status = String::new();
-    let r = recover_inner("report", Plan::Missing, &whole, None, |_, left, _| {
-        let mut app = crate::StudioApp::new(Engine::default(), None, crate::Services::default());
-        app.autosave_dir = left.dir.parent().map(Path::to_path_buf);
-        app.recover(left);
-        status = app.status.to_string();
-    });
-    let said = format!("A recording could not be placed automatically. Its file was kept at {}.", r.journal);
-    assert_eq!(status.matches(&said).count(), 1, "the report names the path once: {status}");
+    let unplaced = "A recording could not be placed automatically. Its file was kept at ";
+    for (tag, bytes, readable) in [("report", &whole[..], true), ("report-torn", &whole[..5], false)] {
+        let mut status = String::new();
+        let r = recover_inner(tag, Plan::Missing, bytes, None, |_, left, _| {
+            let mut app = crate::StudioApp::new(Engine::default(), None, crate::Services::default());
+            app.autosave_dir = left.dir.parent().map(Path::to_path_buf);
+            app.recover(left);
+            status = app.status.to_string();
+        });
+        let hedged = format!("A MIDI recording journal was found and kept at {}. Its notes may already be in the session.", r.journal);
+        let (said, unsaid) = if readable { (hedged, format!("{unplaced}{}.", r.journal)) } else { (format!("{unplaced}{}.", r.journal), hedged) };
+        assert_eq!(status.matches(&said).count(), 1, "{tag}: the report names the path once: {status}");
+        assert_eq!(status.matches(&unsaid).count(), 0, "{tag}: {status}");
+        assert_eq!(status.matches(r.journal.as_str()).count(), 1, "{tag}: the path said once in all: {status}");
+    }
 }

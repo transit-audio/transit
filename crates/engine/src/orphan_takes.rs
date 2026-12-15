@@ -167,7 +167,10 @@ pub(crate) fn keep(e: &mut Engine, d: Discovery, pass: Option<PassId>) {
         let why = if j.readable { JOURNAL } else { UNREADABLE_JOURNAL };
         e.session_mut().unplaced_takes.push(transit_model::UnplacedTake::new(shown.display().to_string(), why.to_string(), None, false));
         log::warn!("recovery: {}: a MIDI journal nothing accounts for (readable: {}); kept where it is", shown.display(), j.readable);
-        e.warn(crate::take_origin::unplaced_text(&shown));
+        // A readable journal no plan names may hold notes Stop already placed: said as hedged as
+        // its listing's reason (independent read N3). One that cannot be read is a recording that
+        // could not be placed (part 5's "No trustworthy destination").
+        e.warn(if j.readable { found_journal_text(&shown) } else { crate::take_origin::unplaced_text(&shown) });
     }
     for folder in d.partial {
         let shown = crate::file_access::plain(folder);
@@ -175,6 +178,19 @@ pub(crate) fn keep(e: &mut Engine, d: Discovery, pass: Option<PassId>) {
         e.warn(partial_text(&shown));
     }
 }
+
+/// What is said of a readable MIDI journal found and listed for discovery: that it was kept and
+/// where, and that its notes may already be in the session (no plan names it, so nothing shows
+/// whether Stop placed them). A warning in plain text (design language, "Warnings and errors").
+pub(crate) fn found_journal_text(path: &Path) -> String {
+    format!("{FOUND_JOURNAL_LEAD}{}{FOUND_JOURNAL_END}", path.display())
+}
+
+/// How [`found_journal_text`] begins.
+pub(crate) const FOUND_JOURNAL_LEAD: &str = "A MIDI recording journal was found and kept at ";
+
+/// How [`found_journal_text`] ends.
+pub(crate) const FOUND_JOURNAL_END: &str = ". Its notes may already be in the session.";
 
 /// What is said of a recording folder searched only part way.
 pub(crate) fn partial_text(folder: &Path) -> String {

@@ -736,6 +736,7 @@ pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
         || crate::take_placement::is_press_dropped_note(m)
         || m.starts_with(crate::take_origin::UNPLACED_LEAD)
+        || (m.starts_with(crate::orphan_takes::FOUND_JOURNAL_LEAD) && m.ends_with(crate::orphan_takes::FOUND_JOURNAL_END))
         || (m.starts_with(crate::orphan_takes::PARTIAL_LEAD) && m.ends_with(crate::orphan_takes::PARTIAL_END))
 }
 
