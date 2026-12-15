@@ -6,9 +6,10 @@ fn summary(name: &str, open: u64, report: &Report) {
     let delays = report.delays_ns();
     let at = |q: f64| delays.get(((delays.len().max(1) - 1) as f64 * q) as usize).copied().unwrap_or(0) as f64 / 1e6;
     println!(
-        "{name} open {open}: {} counted presses ({} cut by the end), {} Exact, refusals {:?}, duty cycle {:.4}, first second {:.4}, longest refused run {:.1} ms, delay median {:.2} / p99 {:.2} / max {:.2} ms, {} detections, intervals {:?}",
+        "{name} open {open}: {} counted presses ({} cut by the end; {} on Invalid blocks, counted refused), {} Exact, refusals {:?}, duty cycle {:.4}, first second {:.4}, longest refused run {:.1} ms, delay median {:.2} / p99 {:.2} / max {:.2} ms, {} detections, intervals {:?}",
         report.counted_presses(),
         report.cut_presses(),
+        report.unusable_presses(),
         report.exact(),
         report.refusals(),
         report.duty_cycle(),
@@ -45,7 +46,9 @@ fn recording_start_refusal_duty_cycle() {
 /// frames, backend callback, backend frame, host, callback_index, first_frame, nominal_rate,
 /// quality, offset_uncertainty_ns[, discontinuity]`) or the saved six-column form (first frames
 /// accumulated, quality estimated). Frameless rows are skipped; an index gap is a hole through
-/// the next row's first frame.
+/// the next row's first frame. The quality column takes the trace tool's four names exactly
+/// (`Invalid`, `Arrival`, `BackendEstimate`, `Measured`); column 12 is read as the stamp's
+/// declaration and never changes its quality (it declares a reset only on an Invalid stamp).
 fn parse(text: &str) -> Vec<(u64, Vec<Observation>)> {
     let mut opens: Vec<(u64, Vec<Observation>)> = Vec::new();
     let mut origins: Vec<(u64, i64, u64)> = Vec::new();
@@ -64,11 +67,12 @@ fn parse(text: &str) -> Vec<(u64, Vec<Observation>)> {
             continue;
         }
         let rate = f.get(8).and_then(|v| v.parse().ok()).unwrap_or(48_000);
-        let quality = match f.get(9).map(|q| q.to_ascii_lowercase().replace('_', "")) {
-            Some(q) if q == "invalid" => Quality::Invalid,
-            Some(q) if q == "arrival" => Quality::Arrival,
-            Some(q) if q == "measured" => Quality::Measured,
-            _ => Quality::BackendEstimate,
+        let quality = match f.get(9).copied() {
+            Some("Invalid") => Quality::Invalid,
+            Some("Arrival") => Quality::Arrival,
+            Some("BackendEstimate") | None => Quality::BackendEstimate,
+            Some("Measured") => Quality::Measured,
+            Some(other) => panic!("quality `{other}` is not one of the trace tool's four names"),
         };
         let discontinuity = f.get(11).is_some_and(|d| *d == "1");
         let origin = origins[at].1;
@@ -76,7 +80,7 @@ fn parse(text: &str) -> Vec<(u64, Vec<Observation>)> {
             host_callback_ns: host,
             backend_callback_ns: callback - origin,
             backend_frame_ns: frame - origin,
-            quality: if discontinuity { Quality::Invalid } else { quality },
+            quality,
             offset_uncertainty_ns: f.get(10).and_then(|v| v.parse().ok()),
             discontinuity,
         };
@@ -117,4 +121,33 @@ fn the_trace_parser_reads_the_saved_six_column_form() {
         assert_eq!(observations.len(), reference.len());
         assert!(observations.iter().zip(&reference).all(|(a, b)| a.stamp == b.stamp && a.first_frame == b.first_frame && a.frames == b.frames));
     }
+}
+
+/// An Invalid block has no usable press time of its own, but a press during it is still a press:
+/// it is counted (at the time its frames give from the last usable block) and counted refused,
+/// never dropped from the duty cycle (b076c interpretation 12, corrected).
+#[test]
+fn an_invalid_block_is_a_counted_refused_press_without_a_press_time_of_its_own() {
+    let mut observations = super::observed_trace::focusrite(0);
+    observations[100].stamp.quality = Quality::Invalid;
+    let report = duty_cycle(&observations);
+    let press = report.presses.iter().find(|p| p.block == 100).expect("block 100 is a press");
+    assert!(press.decided.is_none() && !press.cut, "{press:?}");
+    let previous = report.presses.iter().find(|p| p.block == 99).unwrap();
+    assert_eq!(press.t_ns - previous.t_ns, u64::from(previous.frames) * 1_000_000_000 / 48_000);
+    assert!(report.duty_cycle() > 0.0);
+}
+
+/// Column 12 declares a reset only on an Invalid stamp: it never turns a valid stamp Invalid
+/// (b076c interpretation 13, corrected). The quality column takes the trace tool's four names.
+#[test]
+fn the_declaration_column_never_invalidates_a_valid_stamp() {
+    let text = "# open,direction,...\n\
+                0,input,512,1000,900,5000,0,0,48000,BackendEstimate,none,1\n\
+                0,input,512,11666,11566,15666,1,512,48000,Invalid,none,1\n\
+                0,input,512,22333,22233,26333,2,1024,48000,Measured,20,0\n\
+                0,input,512,33000,32900,37000,3,1536,48000,Arrival,none\n";
+    let (_, rows) = parse(text).remove(0);
+    let seen: Vec<(Quality, bool)> = rows.iter().map(|o| (o.stamp.quality, o.stamp.discontinuity)).collect();
+    assert_eq!(seen, [(Quality::BackendEstimate, true), (Quality::Invalid, true), (Quality::Measured, false), (Quality::Arrival, false)]);
 }

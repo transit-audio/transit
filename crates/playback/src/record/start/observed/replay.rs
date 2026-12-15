@@ -21,6 +21,9 @@ pub(crate) struct Press {
     pub decided: Option<(Decision, u64)>,
     /// Its deadline lies after the open's last callback: not counted.
     pub cut: bool,
+    /// Its block's stamp is Invalid: no press time of its own. The press is placed by its frames
+    /// from the last usable block, never decided, and counted refused.
+    pub unusable: bool,
 }
 
 /// One interval the replay's history recorded (its extent and the comparisons that found it).
@@ -52,6 +55,10 @@ impl Report {
     }
     pub(crate) fn cut_presses(&self) -> usize {
         self.presses.len() - self.counted_presses()
+    }
+    /// Counted presses on Invalid blocks (no usable press time; counted refused).
+    pub(crate) fn unusable_presses(&self) -> usize {
+        self.counted().filter(|p| p.unusable).count()
     }
     pub(crate) fn exact(&self) -> usize {
         self.counted().filter(|p| matches!(p.decided, Some((Decision::Exact { .. }, _)))).count()
@@ -124,13 +131,24 @@ pub(crate) fn duty_cycle(observations: &[Observation]) -> Report {
     let mut history = History::new(first.key, first.nominal_rate);
     let last_callback = observations.last().map_or(0, |o| o.stamp.host_callback_ns);
     let mut presses: Vec<Press> = Vec::with_capacity(observations.len());
+    // The last usable block's press time and middle frame.
+    let mut last_usable: Option<(u64, u64)> = None;
     for (block, o) in observations.iter().enumerate() {
-        // An invalid stamp gives no press time; the press is placed where its block's timing says.
-        if o.stamp.quality == crate::device_clock::Quality::Invalid {
-            continue;
-        }
-        if let Some(t_ns) = middle_ns(o) {
-            presses.push(Press { block, frames: o.frames, t_ns, decided: None, cut: false });
+        let middle_frame = o.first_frame + u64::from(o.frames / 2);
+        let usable = if o.stamp.quality == crate::device_clock::Quality::Invalid { None } else { middle_ns(o) };
+        match (usable, last_usable) {
+            (Some(t_ns), _) => {
+                last_usable = Some((t_ns, middle_frame));
+                presses.push(Press { block, frames: o.frames, t_ns, decided: None, cut: false, unusable: false });
+            }
+            // An Invalid stamp gives no press time of its own: placed by its frames from the last
+            // usable block at the nominal rate (for the time-based figures only), never decided.
+            (None, Some((t, frame))) => {
+                let t_ns = t + middle_frame.saturating_sub(frame) * 1_000_000_000 / u64::from(o.nominal_rate.max(1));
+                presses.push(Press { block, frames: o.frames, t_ns, decided: None, cut: false, unusable: true });
+            }
+            // Before any usable timing: nothing places it; it is not a press of this replay.
+            (None, None) => {}
         }
     }
     // Worker steps: at every callback's host time and every 5 ms between.
@@ -159,14 +177,14 @@ pub(crate) fn duty_cycle(observations: &[Observation]) -> Report {
             next_press += 1;
         }
         for (press, deadline) in presses.iter_mut().zip(&deadlines) {
-            if let (None, Some(deadline)) = (press.decided, *deadline) {
+            if let (false, None, Some(deadline)) = (press.unusable, press.decided, *deadline) {
                 let decision = history.decide(press.t_ns, Some(now), deadline);
                 if !matches!(decision, Decision::Pending(_)) {
                     press.decided = Some((decision, now));
                 }
             }
         }
-        if queued >= observations.len() && presses.iter().all(|p| p.decided.is_some() || p.t_ns > now) && next_press >= presses.len() {
+        if queued >= observations.len() && presses.iter().all(|p| p.decided.is_some() || p.unusable || p.t_ns > now) && next_press >= presses.len() {
             break;
         }
         if now > last_callback + 2 * WAIT_NS {
