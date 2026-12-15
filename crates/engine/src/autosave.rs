@@ -559,6 +559,11 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     }
     let (mut s, mut missing) = open_left(&left.dir, left.origin.as_deref(), true)?;
     let mut plan = plan_of(&left.dir);
+    // A refused start's kept files are listed, never placed: they are not the plan's takes, and a
+    // take whose start was refused is skipped below (option (b)).
+    if let Some(p) = &plan {
+        crate::io::list_left_refused(&mut s, p.takes.iter().map(|t| t.path.as_path()));
+    }
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
@@ -697,6 +702,11 @@ fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mu
     let folders = take_folders(left);
     let mut takes = Vec::new();
     for (i, t) in plan.takes.iter().enumerate() {
+        // Its start was refused: the take holds no frame, and its captured audio is the kept file,
+        // listed and never placed.
+        if crate::io::start_refused(&t.path) {
+            continue;
+        }
         if member_listed(i) {
             takes.push((t.track, t.path.clone()));
             continue;

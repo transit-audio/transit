@@ -876,7 +876,7 @@ mod disk_reads;
 pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
 mod refused_start;
-pub(crate) use refused_start::start_refused;
+pub(crate) use refused_start::{list_left_refused, start_refused};
 pub use refused_start::{list_refused_start, refused_start_reason};
 mod save_media;
 pub use recording::{

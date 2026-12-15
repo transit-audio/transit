@@ -59,3 +59,37 @@ fn a_new_take_never_takes_the_name_of_a_take_with_a_kept_file() {
     assert_ne!(next, first, "the refused take's name is not reused");
     assert!(!start_refused(&next));
 }
+
+/// A crash right after a refusal (before Stop listed anything): recovery lists the kept file and
+/// never places it. The plan names only the take, which held nothing; the kept file is not the
+/// plan's take, and a take whose start was refused is neither repaired nor placed nor reported
+/// missing.
+#[test]
+fn a_crash_right_after_a_refusal_lists_the_kept_file_and_places_nothing() {
+    use crate::autosave::{Autosaver, discard, leftovers, recover};
+    use crate::io::{Recording, Take};
+    let dir = transit_test_support::TestDir::created("refused-start-crash");
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Vox"));
+    let take = root.join(crate::io::sanitize_name(&e.session().name)).join("Audio Files/Vox_01.wav");
+    let kept = transit_model::refused_start_file(&take);
+    write_wav(&kept, 480);
+    let plan = Recording { rate: 48_000, takes: vec![Take { track, path: take.clone(), channels: 1 }], ..Recording::new(48_000) };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan));
+    drop(w);
+    let left = leftovers(&root);
+    assert!(left[0].recording);
+    let mut r = Engine::default();
+    let recovery = recover(&mut r, &left[0]).unwrap();
+    assert!(r.session().track(track).unwrap().clips().is_empty(), "the kept file is never placed");
+    assert!(r.session().sources.is_empty());
+    let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].starts_with(&kept.display().to_string()), "{listed:?}");
+    assert!(!r.session().unplaced_takes[0].retry_on_open());
+    assert!(recovery.missing.is_empty(), "the refused take is not reported missing: {:?}", recovery.missing);
+    assert!(kept.is_file() && !take.exists(), "no file is written or moved");
+    discard(&left[0]);
+}

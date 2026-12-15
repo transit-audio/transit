@@ -6,12 +6,15 @@
 //! placed from the plan). The musician can import the file by hand.
 use crate::Engine;
 use std::path::{Path, PathBuf};
-use transit_model::UnplacedTake;
+use transit_model::{Session, UnplacedTake};
 
 /// What an entry says of a refused start's kept file: `why` is the refusal's own text.
 pub fn refused_start_reason(why: &str) -> String {
     format!("recording start not placed: {why}")
 }
+
+/// What an entry says of a kept file crash recovery found (the refusal's reason was not saved).
+const FOUND_AFTER_A_CRASH: &str = "recording start not placed; found after the app closed unexpectedly";
 
 /// The entry for the kept file `path`: no source, never retried on open, in no pass.
 fn entry(path: &Path, reason: String) -> UnplacedTake {
@@ -29,6 +32,19 @@ pub fn list_refused_start(e: &mut Engine, kept: &[PathBuf], why: &str) {
 /// of its own and is never placed or repaired.
 pub(crate) fn start_refused(take: &Path) -> bool {
     transit_model::refused_start_file(take).exists()
+}
+
+/// Crash recovery: list the kept file of each take in `takes` whose start was refused, unless the
+/// recovered session `s` lists that file already.
+pub(crate) fn list_left_refused<'a>(s: &mut Session, takes: impl IntoIterator<Item = &'a Path>) {
+    for take in takes {
+        let kept = transit_model::refused_start_file(take);
+        let shown = kept.display().to_string();
+        let listed = s.unplaced_takes.iter().any(|u| matches!(u, UnplacedTake::File { path, .. } if *path == shown));
+        if kept.is_file() && !listed {
+            s.unplaced_takes.push(entry(&kept, FOUND_AFTER_A_CRASH.into()));
+        }
+    }
 }
 
 #[cfg(test)]
