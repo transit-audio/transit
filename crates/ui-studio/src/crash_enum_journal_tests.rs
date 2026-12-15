@@ -1,0 +1,308 @@
+//! ADR 0073 amendment 2026-12-13, test 8.1, the MIDI journal's prefixes (the N7 judgment's added
+//! groups 2, 3, 4, 6, 7 and 9): the journal the REAL writer writes for a pass (its header, created and
+//! flushed first; the controller snapshot line; four note records), cut at every line boundary and
+//! torn inside every line, crossed with the plans the disk can hold (naming the journal; expecting
+//! MIDI and naming none, so found by the pass's identity; another pass's plan; no plan), for a
+//! MIDI-only pass and for a mixed pass whose audio take is the real take writer's file (whole, or
+//! holding no frame). Recovered through the real autosave recovery by a fresh engine. The oracle is
+//! absolute: each note's position, pitch and length, the snapshot's value once, the cut-off said once
+//! with its count, the audio clip's start, length and offset, and, when nothing is placed, the journal
+//! kept byte for byte and its pass refused or the outcome pinned as observed.
+//!
+//! What reaches the disk (read from `midi_journal::Writer`): the header line is flushed when the file
+//! is created; later lines sit in a buffer until the periodic flush (250 ms), a buffer spill or Stop's
+//! final drain, so a process crash leaves the header alone or the header and every line up to a flush
+//! (a spill can tear a line). The enumeration covers every line boundary and a tear inside every line,
+//! a superset of those.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::crash_enum_audio_tests::{CHANNELS, LATCH, LEAD, OUTPUT_FRAME, PASS, RATE, SCRIPT, TRANSPORT, prefix, writes};
+use serde_json::json;
+use std::path::Path;
+use transit_audio_io::take_origin::flags;
+use transit_engine::Engine;
+use transit_engine::autosave::{Autosaver, leftovers, recover};
+use transit_engine::io::{Recording, Take};
+use transit_engine::midi_journal::{EXTENSION, Header, Latch, Record, Writer, cut_off_note};
+use transit_engine::midi_take::{Held, Msg};
+use transit_engine::take_placement::{LatchId, LeadPiece, ResolvedPlacement};
+use transit_model::{ClipContent, PassId, TrackId};
+use transit_playback::record::press::PressDecision;
+
+const OTHER_PASS: u128 = crate::crash_enum_audio_tests::OTHER_PASS;
+/// 120 bpm at 48 kHz: a beat is 24,000 samples and 960 ticks.
+const SAMPLES_PER_TICK: i64 = 25;
+/// The journal's notes: (output frame, pitch, on).
+const NOTES: [(u64, u8, bool); 4] =
+    [(OUTPUT_FRAME + 200, 60, true), (OUTPUT_FRAME + 700, 60, false), (OUTPUT_FRAME + 1_000, 64, true), (OUTPUT_FRAME + 1_500, 64, false)];
+const VOLUME: u8 = 100;
+
+/// The plans the disk can hold beside the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    /// The plan names the journal (its header was published, then the plan naming it landed).
+    Named,
+    /// The plan expects MIDI and names no journal (the crash came before the plan naming it landed).
+    Found,
+    /// Another pass's plan, expecting MIDI and naming none.
+    OtherPass,
+    /// No plan at all.
+    Missing,
+}
+
+const PLANS: [Plan; 4] = [Plan::Named, Plan::Found, Plan::OtherPass, Plan::Missing];
+
+/// The whole journal the real writer writes for the pass `pass` on `keys` (header, snapshot, the
+/// four notes), and where each of its lines ends.
+fn journal_bytes(dir: &Path, keys: TrackId, pass: u128, transport: u64) -> (Vec<u8>, Vec<usize>) {
+    let path = dir.join(format!("whole.{EXTENSION}"));
+    let latch = Latch { output_frame: OUTPUT_FRAME, position: LATCH, device_rate: RATE, session_rate: RATE };
+    let plan = Recording { count_in: Some(0), pass_id: Some(PassId::from_bits(pass)), ..Recording::new(LATCH) };
+    let header = Header::new(latch, &plan, None, vec![keys]).with_latch(LatchId { transport, output_frame: OUTPUT_FRAME });
+    let records: Vec<Record> = NOTES
+        .iter()
+        .map(|&(frame, pitch, on)| Record {
+            frame,
+            track: keys,
+            channel: 0,
+            approximate: false,
+            msg: if on { Msg::NoteOn { pitch, velocity: 90 } } else { Msg::NoteOff { pitch, velocity: 0 } },
+            lead: 0,
+            unmapped: false,
+            press: false,
+        })
+        .collect();
+    let held = [Held { track: keys, channel: 0, msg: Msg::Cc { cc: 7, value: VOLUME }, order: 0 }];
+    let mut w = Writer::new(path.clone());
+    // The host's order (`journal_midi`): the snapshot (creating the file with its header), then the records.
+    w.snapshot(&header, &held).unwrap();
+    w.append(&header, &records, records.len()).unwrap();
+    w.flush().unwrap();
+    drop(w);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let ends = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(i, _)| i + 1).collect();
+    (bytes, ends)
+}
+
+/// Every cut of a journal whose lines end at `ends`: (bytes kept, whole lines, torn).
+fn cuts(ends: &[usize]) -> Vec<(usize, usize, bool)> {
+    let mut v = vec![(0, 0, true), (ends[0] / 2, 0, true), (ends[0] - 1, 0, true)];
+    for (i, &end) in ends.iter().enumerate() {
+        if i > 0 {
+            v.push(((ends[i - 1] + end) / 2, i, true));
+        }
+        v.push((end, i + 1, false));
+    }
+    v
+}
+
+/// What a recovery left.
+#[derive(Debug)]
+struct Recovered {
+    /// Every placed note: (position in samples, pitch, length in samples).
+    notes: Vec<(i64, u8, i64)>,
+    /// The snapshot's volume value, each time a MIDI clip carries it.
+    volumes: usize,
+    audio: Vec<(i64, i64, i64)>,
+    said: Vec<String>,
+    missing: Vec<String>,
+    unplaced: Vec<String>,
+    refused: Option<String>,
+    journal_after: Option<Bytes>,
+}
+
+/// A file's bytes, shown by their length.
+struct Bytes(Vec<u8>);
+
+impl std::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
+/// The ids of Keys and Vox in a fresh engine that makes them in that order, as [`recover_with`] does
+/// (the descriptor and the journal name their tracks).
+fn ids() -> (TrackId, TrackId) {
+    let mut e = Engine::default();
+    let mut new = |v: serde_json::Value| TrackId(e.execute("track.new", &v).unwrap()["tracks"][0].as_u64().unwrap());
+    let keys = new(json!({"name": "Keys", "kind": "midi"}));
+    (keys, new(json!({"name": "Vox", "format": "stereo"})))
+}
+
+/// Recover a session holding Keys (and Vox when `take` is given: the take file's bytes), the
+/// journal `journal` in the recording folder, and the plan `plan`.
+fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> Recovered {
+    let dir = transit_test_support::TestDir::new(&format!("crash-enum-journal-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    e.execute("track.new", &json!({"name": "Keys", "kind": "midi"})).unwrap();
+    let vox = TrackId(e.execute("track.new", &json!({"name": "Vox", "format": "stereo"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let folder = root.join(transit_engine::io::sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let jpath = folder.join(format!("Untitled_1.{EXTENSION}"));
+    std::fs::write(&jpath, journal).unwrap();
+    let mut takes = Vec::new();
+    if let Some(b) = take {
+        let path = folder.join("Vox_01.wav");
+        std::fs::write(&path, b).unwrap();
+        let mut t = Take::new(vox, path, CHANNELS);
+        t.placement = Some(ResolvedPlacement::ZERO);
+        t.press_frames = Some(LEAD);
+        t.press_lead = vec![LeadPiece { at: LATCH - LEAD as i64, len: LEAD as i64 }];
+        takes.push(t);
+    }
+    let pass = if kind == Plan::OtherPass { OTHER_PASS } else { PASS };
+    let plan = (kind != Plan::Missing).then(|| Recording {
+        takes,
+        rate: RATE,
+        count_in: Some(0),
+        midi_journal: (kind == Plan::Named).then(|| jpath.clone()),
+        midi_expected: true,
+        pass_id: Some(PassId::from_bits(pass)),
+        press_format: true,
+        latch_id: Some(LatchId { transport: TRANSPORT, output_frame: OUTPUT_FRAME }),
+        ..Recording::new(LATCH)
+    });
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, plan);
+    drop(w);
+    let mut left = leftovers(&root);
+    assert_eq!(left.len(), 1, "{tag}: one leftover");
+    let mut r = Engine::default();
+    let result = recover(&mut r, &left.remove(0)).unwrap_or_else(|e| panic!("{tag}: recovery failed: {e}"));
+    let mut notes = Vec::new();
+    let mut volumes = 0;
+    let mut audio = Vec::new();
+    for c in r.session().tracks.iter().flat_map(|t| t.clips().iter()) {
+        match &c.content {
+            ClipContent::Midi { sequence } => {
+                notes.extend(sequence.notes.iter().map(|n| (c.start + n.start * SAMPLES_PER_TICK, n.pitch, n.length * SAMPLES_PER_TICK)));
+                volumes += sequence.ctrls.iter().filter(|x| x.kind == transit_midi::CtrlKind::Cc(7) && x.value == i32::from(VOLUME)).count();
+            }
+            ClipContent::Audio { offset, .. } => audio.push((c.start, c.length, *offset)),
+        }
+    }
+    notes.sort_unstable();
+    let out = Recovered {
+        notes,
+        volumes,
+        audio,
+        said: r.messages_since(0).to_vec(),
+        missing: result.missing.clone(),
+        unplaced: r.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect(),
+        refused: result.refused.clone(),
+        journal_after: std::fs::read(&jpath).ok().map(Bytes),
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// The notes the first `records` complete records hold, placed: a note whose release is not among
+/// them ends where the journal's held notes end (a quarter second after its last event).
+fn expected_notes(records: usize) -> Vec<(i64, u8, i64)> {
+    let offset = |frame: u64| LATCH + i64::try_from(frame - OUTPUT_FRAME).unwrap();
+    let kept = &NOTES[..records];
+    let stop = kept.iter().map(|n| offset(n.0)).max().map_or(0, |m| m + i64::from(RATE) / 4);
+    let mut v: Vec<_> = kept
+        .iter()
+        .filter(|n| n.2)
+        .map(|&(frame, pitch, _)| {
+            let end = kept.iter().find(|m| !m.2 && m.1 == pitch).map_or(stop, |m| offset(m.0));
+            (offset(frame), pitch, end - offset(frame))
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+fn named(r: &Recovered, file: &str) -> bool {
+    r.said.iter().chain(&r.missing).chain(&r.unplaced).chain(r.refused.iter()).any(|s| s.contains(file))
+}
+
+/// The outcome of one cut (`kept` bytes holding `lines` whole lines, `torn` when it ends inside a
+/// line) under `kind`, the audio take `audio` frames long when the pass is mixed.
+fn check(tag: &str, kind: Plan, whole: &[u8], kept: usize, lines: usize, torn: bool, audio: Option<u64>, r: &Recovered) {
+    let ctx = format!("{tag}: {kind:?}, {kept} bytes, {lines} whole lines, torn {torn}, audio {audio:?}: {r:?}");
+    let ctx = ctx.as_str();
+    assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(&whole[..kept]), "the journal is never changed by recovery: {ctx}");
+    let header = lines > 0 || (kept > 0 && kept == whole.iter().position(|b| *b == b'\n').unwrap());
+    let ours = matches!(kind, Plan::Named | Plan::Found);
+    let once = |s: &str| r.said.iter().filter(|m| m.as_str() == s).count();
+    if !ours {
+        // Nothing of the pass is placed from a journal no plan of this leftover associates with it.
+        assert!(r.notes.is_empty(), "no MIDI from an unassociated journal: {ctx}");
+        assert!(r.refused.is_none(), "{ctx}");
+        assert!(r.audio.is_empty(), "no audio placed under another pass's plan or none: {ctx}");
+        return;
+    }
+    if !header {
+        if kind == Plan::Named {
+            // A required journal with no readable header: the pass is refused, never placed without it.
+            assert!(r.notes.is_empty() && r.audio.is_empty(), "nothing placed without its required journal: {ctx}");
+            assert!(r.refused.is_some(), "the pass is refused, saying why: {ctx}");
+            if audio.is_some_and(|f| f > 0) {
+                assert!(named(r, "Vox_01.wav"), "the take file is kept and named: {ctx}");
+            }
+        } else {
+            // Found by identity, the header unreadable: no identity, so no journal is found (the open
+            // row (iv)'s class: pinned as observed, nothing said of the MIDI).
+            assert!(r.notes.is_empty(), "{ctx}");
+            assert!(r.refused.is_none(), "OPEN (iv) class: {ctx}");
+        }
+        return;
+    }
+    // The header holds: the pass is the journal's.
+    assert!(r.refused.is_none(), "a readable journal's pass is not refused: {ctx}");
+    let records = lines.saturating_sub(2);
+    assert_eq!(r.notes, expected_notes(records), "every complete note record placed where it was played: {ctx}");
+    // The snapshot is a punch's entry state (`punch_edges::entry`); this pass has no punch range, so
+    // it is read and never placed as an event, whole or torn (never twice).
+    assert_eq!(r.volumes, 0, "the snapshot is never placed as a timed event: {ctx}");
+    assert_eq!(once(&cut_off_note(records)), usize::from(torn), "the cut-off said once with its count exactly when the last line is torn: {ctx}");
+    if let Some(frames) = audio.filter(|f| *f > 0) {
+        assert_eq!(r.audio, vec![(LATCH - LEAD as i64, i64::try_from(frames).unwrap(), 0)], "the audio placed from its origin: {ctx}");
+    } else {
+        assert!(r.audio.is_empty(), "{ctx}");
+    }
+}
+
+fn enumerate(tag: &str, audio: Option<(&[u8], u64)>) -> usize {
+    let probe = transit_test_support::TestDir::new(&format!("crash-enum-journal-{tag}-probe"));
+    std::fs::create_dir_all(&*probe).unwrap();
+    let (keys, _) = ids();
+    let (whole, ends) = journal_bytes(&probe, keys, PASS, TRANSPORT);
+    assert_eq!(ends.len(), 6, "header, snapshot, four records");
+    let mut n = 0;
+    for (kept, lines, torn) in cuts(&ends) {
+        for kind in PLANS {
+            let t = format!("{tag}-{kept}-{kind:?}");
+            let r = recover_with(&t, kind, &whole[..kept], audio.map(|a| a.0));
+            check(&t, kind, &whole, kept, lines, torn && kept > 0, audio.map(|a| a.1), &r);
+            n += 1;
+        }
+    }
+    n
+}
+
+#[test]
+fn every_prefix_of_a_midi_only_passs_journal_crossed_with_every_plan_recovers_its_complete_records() {
+    let n = enumerate("midi", None);
+    assert_eq!(n, 14 * 4, "{n} recoveries");
+}
+
+/// A mixed pass: the take file whole (written from its press), and holding no frame (the descriptor
+/// final, the crash before the first audio write).
+#[test]
+fn every_prefix_of_a_mixed_passs_journal_beside_its_take_recovers_both_or_refuses_the_pass_whole() {
+    let (_, vox) = ids();
+    let decision = PressDecision { flags: flags::FINALIZED, lead_frames: LEAD, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let calls = writes(vox, &decision, &SCRIPT);
+    let full = prefix(&calls, calls.len(), None);
+    let frames = SCRIPT.iter().map(|s| if let transit_playback::record::write_log::Step::Audio(n) = s { *n } else { 0 }).sum::<u64>();
+    let empty = prefix(&calls, 2, None);
+    let mut n = enumerate("mixed-full", Some((&full, frames)));
+    n += enumerate("mixed-empty", Some((&empty, 0)));
+    assert_eq!(n, 2 * 14 * 4, "{n} recoveries");
+}

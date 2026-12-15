@@ -847,6 +847,8 @@ mod context_menu_tests;
 #[cfg(test)]
 mod crash_enum_audio_tests;
 #[cfg(test)]
+mod crash_enum_journal_tests;
+#[cfg(test)]
 mod crash_enum_laps_tests;
 #[cfg(test)]
 mod dialog_chrome_tests;
