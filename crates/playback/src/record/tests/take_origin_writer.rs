@@ -143,19 +143,10 @@ fn assert_publication_order(writes: &Writes, data_start: u64, last: &[u8; PAYLOA
     assert!(touching[0] < audio, "the descriptor (write {}) precedes the first audio byte (write {audio})", touching[0]);
 }
 
-/// A punch through the real writer gate (frame-index input, mono): `answer` is Main's answer to
-/// the held lead after four blocks. Checks the publication order, the descriptor `expect` gives
+/// A punch through the real writer gate (frame-index input, mono), nothing from Main. Checks the publication order, the descriptor `expect` gives
 /// from the reader, the audio from `from`, and that a take without the chunk in the same pass holds
 /// the same audio bytes.
-fn punch(
-    name: &str,
-    reader: &start::Reader,
-    input_start: start::mapping::InputStart,
-    recorder: &Recorder,
-    answer: fn(&Recorder) -> bool,
-    expect: TakeOrigin,
-    from: u64,
-) {
+fn punch(name: &str, reader: &start::Reader, input_start: start::mapping::InputStart, recorder: &Recorder, expect: TakeOrigin, from: u64) {
     use super::press_writer::{BLOCK, frames, gate};
     let arm = 40 * BLOCK;
     let (path, writes, take) = recorded(name, vec![0], Some(2), None);
@@ -165,9 +156,6 @@ fn punch(
     let fifo = frames(arm..arm + 12 * BLOCK);
     for (k, chunk) in fifo.chunks(BLOCK as usize).enumerate() {
         gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
-        if k == 4 {
-            assert!(answer(recorder), "the lead was held for Main's answer");
-        }
         if k % 3 == 0 {
             takes.iter_mut().for_each(TakeWriter::write_header);
         }
@@ -209,18 +197,18 @@ fn a_punch_takes_descriptor_is_written_once_before_its_first_audio_byte() {
     let press = arm - 500;
     let (reader, input_start) = super::press_writer::clocked_start(latch, press);
     let expect = descriptor(&reader, flags::FINALIZED, latch - press);
-    punch("origin-confirmed", &reader, input_start, &recorder, Recorder::confirm_press_lead, expect, press);
+    punch("origin-kept", &reader, input_start, &recorder, expect, press);
 }
 
-/// A lead dropped while held (Main refused it) leaves a descriptor saying the press was lost, with
-/// a zero lead, written before the take's first audio byte (its latch).
+/// A press whose lead is lost (placed after its latch) leaves a descriptor saying the press was
+/// lost, with a zero lead, written before the take's first audio byte (its latch).
 #[test]
-fn a_dropped_lead_finalizes_a_press_lost_descriptor_before_the_audio() {
+fn a_lost_press_finalizes_a_press_lost_descriptor_before_the_audio() {
     let (_fake, recorder) = super::press_writer::pumped(40, 12);
-    let (arm, latch) = (40 * 256, 40 * 256 + 300);
-    let (reader, input_start) = super::press_writer::clocked_start(latch, arm - 500);
+    let latch = 40 * 256 + 300;
+    let (reader, input_start) = super::press_writer::clocked_start(latch, latch + 50);
     let expect = descriptor(&reader, flags::FINALIZED | flags::PRESS_LOST, 0);
-    punch("origin-refused", &reader, input_start, &recorder, Recorder::refuse_press_lead, expect, latch);
+    punch("origin-lost", &reader, input_start, &recorder, expect, latch);
 }
 
 /// A degraded input clock (the press placed by its committed fallback frame) is said in the
@@ -233,7 +221,7 @@ fn a_degraded_clock_is_said_in_the_descriptor() {
     let generation = recorder.input_history().generation();
     let (reader, input_start) = super::press_writer::degraded_start(latch, Some(start::PressFallback { generation, frame: press }));
     let expect = descriptor(&reader, flags::FINALIZED | flags::DEGRADED_CLOCK, latch - press);
-    punch("origin-degraded", &reader, input_start, &recorder, Recorder::confirm_press_lead, expect, press);
+    punch("origin-degraded", &reader, input_start, &recorder, expect, press);
 }
 
 fn decision(lead_frames: u64) -> press::PressDecision {
@@ -295,7 +283,7 @@ fn a_punch_takes_audio_is_the_same_bytes_with_and_without_the_chunk_riff_and_rf6
 
 /// The writer's finalized decision is published once, after its descriptors are written, for the
 /// host to read (audio only: the MIDI journal never waits for it, the N7 judgment's ruling 2); none
-/// while the lead is held, none after the next arm's reset.
+/// before the writer's first block after the latch, none after the next arm's reset.
 #[test]
 fn the_writers_finalized_decision_is_published_once_decided() {
     use super::press_writer::{BLOCK, clocked_start, frames, gate, pumped};
@@ -307,11 +295,11 @@ fn the_writers_finalized_decision_is_published_once_decided() {
     let mut takes = vec![take];
     let mut gate = gate(&reader, input_start);
     let fifo = frames(arm..arm + 12 * BLOCK);
-    let held = BLOCK as usize * 4;
-    gate.write(&recorder.shared, &mut takes, &fifo[..held], 1).unwrap();
-    assert_eq!(recorder.press_decision(), None, "held: not decided yet");
-    assert!(recorder.confirm_press_lead());
-    gate.write(&recorder.shared, &mut takes, &fifo[held..], 1).unwrap();
+    assert_eq!(recorder.press_decision(), None, "no block written: not decided yet");
+    let first = BLOCK as usize;
+    gate.write(&recorder.shared, &mut takes, &fifo[..first], 1).unwrap();
+    assert!(recorder.press_decision().is_some(), "decided at the first block after the latch");
+    gate.write(&recorder.shared, &mut takes, &fifo[first..], 1).unwrap();
     let decided = press::PressDecision {
         flags: flags::FINALIZED,
         lead_frames: latch - press,
@@ -336,7 +324,6 @@ fn a_failed_descriptor_write_is_reported_the_take_marked_and_its_file_kept() {
     let header = take_origin::wav_float_header(1, RATE, 0, &take_origin::pending()).unwrap();
     let at = payload_at(header.len() as u64);
     let (path, _writes, take) = recorded("origin-failed", vec![0], Some(0), Some(at..at + PAYLOAD_LEN as u64));
-    recorder.shared.lead.end_orderly();
     let (done, error) = write_takes_started(&recorder.shared, vec![take], 1, Some(gate(&reader, input_start)));
     let error = error.expect("the failed descriptor write is reported");
     assert!(error.contains("origin could not be written") && error.contains("origin-failed"), "{error}");

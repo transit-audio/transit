@@ -1,18 +1,18 @@
-//! ADR 0073 rules 3.12 and 3.13 through the host (a child of the placement harness, for its rig):
-//! a punch's press lead is written only once the plan naming it has landed (the landing poll), and
-//! a plan write that fails refuses the lead, the take starting at its latch, said. The autosaver's
-//! test gate (`Autosaver::set_test_gate`) holds or fails the plan writes.
+//! ADR 0073 rules 3.12 and 3.13 through the host (a child of the placement harness, for its rig),
+//! with the hold removed (amendment 2026-12-13, part 6): a punch's press lead is written at the
+//! latch whatever the autosave does (its plan writes held, or failing), and a failing plan write
+//! never drops it. The autosaver's test gate (`Autosaver::set_test_gate`) holds or fails the plan
+//! writes.
 //!
-//! No outcome depends on a thread's timing. The hold's bound is input (`HOLD_SECONDS` of it, 375
-//! blocks), and the waits here deliver one block per [`FRAMES_PER_BLOCK`] host frames, so the
-//! bound lies some 37,000 frames away; the watchdogs run on the rig's stepped clock, which a block
+//! No outcome depends on a thread's timing: the waits here deliver one block per
+//! [`FRAMES_PER_BLOCK`] host frames; the watchdogs run on the rig's stepped clock, which a block
 //! every 100 frames keeps quiet; the autosaver writes only when flushed, never on its wall-clock
-//! interval (both tests end with its writes held).
+//! interval.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
 use transit_engine::autosave::TestGate;
-use transit_playback::record::press::{DropReason, PressLead};
+use transit_playback::record::press::PressLead;
 
 /// Host frames per input block while a wait polls the writer's and the autosaver's threads.
 const FRAMES_PER_BLOCK: usize = 100;
@@ -65,7 +65,7 @@ pub(super) fn wait(r: &mut Rig, what: &str, done: impl Fn(&Rig) -> bool) {
 }
 
 /// A punch: Play, ten blocks, Record, then the plan writes held; six blocks past the latch, and the
-/// host has put the lead the writer holds into its plan.
+/// writer has written its lead and the host put it into its plan (in memory: no write landed).
 fn punched(tag: &str) -> (Rig, u64) {
     let mut r = rig(Reference::Heard, false, Clock::Degraded, tag);
     r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
@@ -75,31 +75,24 @@ fn punched(tag: &str) -> (Rig, u64) {
     r.cmd("transport.record", json!({}));
     r.t.app.autosaver.as_ref().expect("Record wrote the plan").set_test_gate(TestGate::Held);
     pump(&mut r, 6);
-    wait(&mut r, "the host plans the press lead the writer holds", |r| {
-        planned(r) || !matches!(press_lead(r), PressLead::None | PressLead::Holding { .. })
-    });
-    let frames = match press_lead(&r) {
-        PressLead::Holding { frames } => frames,
-        other => panic!("held while its plan has not landed: {other:?}"),
-    };
-    assert!(planned(&r), "the plan in memory names the lead");
+    wait(&mut r, "the writer writes the lead and the host plans it", planned);
+    let PressLead::Written { frames } = press_lead(&r) else { panic!("written without any plan write landing: {:?}", press_lead(&r)) };
     (r, frames)
 }
 
+/// Part 6: the writer never waits for the autosave. Every plan write held from Record on, the lead
+/// is written (its frames in the take file, past the latch) and stays written; the plan in memory
+/// names it and carries the writer's decision, for whenever a write lands.
 #[test]
-fn the_press_lead_is_written_only_once_the_plan_naming_it_has_landed() {
+fn the_press_lead_is_written_while_every_plan_write_is_held() {
     let (mut r, frames) = punched("press-host-landing");
-    for _ in 0..3 * FRAMES_PER_BLOCK {
-        r.t.frames(1);
-    }
     pump(&mut r, 3);
-    assert_eq!(press_lead(&r), PressLead::Holding { frames }, "still held: nothing has landed");
-    let autosaver = r.t.app.autosaver.as_ref().unwrap();
-    autosaver.set_test_gate(TestGate::Open);
-    autosaver.flush().expect("the held plan write lands");
-    autosaver.set_test_gate(TestGate::Held);
-    wait(&mut r, "the host confirms and the writer writes the lead", |r| !matches!(press_lead(r), PressLead::Holding { .. }));
-    assert_eq!(press_lead(&r), PressLead::Written { frames }, "written once the plan landed");
+    assert_eq!(press_lead(&r), PressLead::Written { frames }, "written, nothing landed");
+    let recorder = r.t.app.recorder.as_ref().unwrap();
+    let decision = recorder.press_decision().expect("decided at the latch");
+    assert_eq!(decision.lead_frames, frames);
+    let plan = r.t.app.take_plan.as_ref().unwrap();
+    assert!(plan.latch_id.is_some() && plan.takes.iter().all(|t| t.press_frames == Some(frames)), "the plan in memory carries the decision");
 }
 
 /// The step 6 host wiring: once the writer has decided (`Recorder::press_decision`), the plan
@@ -113,7 +106,6 @@ fn a_pressed_punch_take_completes_on_the_exact_path_its_plan_matching_its_descri
     autosaver.set_test_gate(TestGate::Open);
     autosaver.flush().expect("the held plan write lands");
     autosaver.set_test_gate(TestGate::Held);
-    wait(&mut r, "the host confirms and the writer writes the lead", |r| !matches!(press_lead(r), PressLead::Holding { .. }));
     assert_eq!(press_lead(&r), PressLead::Written { frames });
     let decision = r.t.app.recorder.as_ref().unwrap().press_decision().expect("the writer decided once it wrote the lead");
     assert_eq!(decision.lead_frames, frames, "the decision names the lead written");
@@ -140,9 +132,11 @@ fn a_pressed_punch_take_completes_on_the_exact_path_its_plan_matching_its_descri
     assert_eq!(clips[0].0, origin.latch - i64::try_from(frames).unwrap(), "placed from its press: {clips:?}");
 }
 
+/// Part 6: an autosave failure never drops the lead nor marks it dropped (`press_dropped`); the
+/// failure is the autosave's to say.
 #[test]
-fn a_plan_write_that_fails_refuses_the_press_lead_and_says_so() {
-    let (mut r, _) = punched("press-host-failing");
+fn a_plan_write_that_fails_keeps_the_press_lead_and_says_the_autosave_failed() {
+    let (mut r, frames) = punched("press-host-failing");
     let autosaver = r.t.app.autosaver.as_ref().unwrap();
     autosaver.set_test_gate(TestGate::Failing);
     // The held write is tried now and fails; the failure stays for the host to read (a flush
@@ -152,12 +146,11 @@ fn a_plan_write_that_fails_refuses_the_press_lead_and_says_so() {
     // wall-clock interval, so no "Autosave failed" can replace the status asserted below however
     // slowly this runs (review N8). The gate is queued after the flush, which still fails.
     autosaver.set_test_gate(TestGate::Held);
-    wait(&mut r, "the host refuses and the writer drops the lead", |r| matches!(press_lead(r), PressLead::Dropped(_)));
-    assert_eq!(press_lead(&r), PressLead::Dropped(DropReason::Refused));
-    r.t.frames(1);
-    // The failure is the autosave's to say; the lost press is said with the pass (its descriptor).
-    assert!(r.t.app.status.shown().starts_with("Autosave failed"), "{}", r.t.app.status.shown());
-    assert!(r.t.app.take_plan.as_ref().unwrap().takes.iter().all(|t| t.press_lead.is_empty() && t.press_dropped), "the plan names no lead");
+    wait(&mut r, "the host reads the autosave's failure", |r| r.t.app.status.shown().starts_with("Autosave failed"));
+    pump(&mut r, 3);
+    assert_eq!(press_lead(&r), PressLead::Written { frames }, "the lead is kept");
+    let plan = r.t.app.take_plan.as_ref().unwrap();
+    assert!(plan.takes.iter().all(|t| !t.press_lead.is_empty() && !t.press_dropped), "the plan still names the lead, never dropped: {plan:?}");
 }
 
 /// The take file a declared punch pass left, in one of the states that carry no verified origin.
@@ -187,24 +180,28 @@ fn damaged(kind: Damaged) -> Vec<u8> {
 
 /// Amendment part 4.3: the prepared plan of a punch whose takes carry the take-origin chunk declares
 /// the format, so a take file of that pass with no verified origin never takes legacy semantics:
-/// crashed before the writer decided (the plan names no latch), it is kept where it is, not placed,
-/// listed and said with its path.
+/// crashed with only the prepared plan on disk (it names no latch), it is kept where it is, not
+/// placed, listed and said with its path.
 #[test]
 fn a_declared_punch_pass_whose_take_file_has_no_verified_origin_is_kept_unplaced_and_said_with_its_path() {
     for kind in [Damaged::NoChunk, Damaged::TruncatedHeader, Damaged::Pending] {
-        let (mut r, _) = punched(&format!("press-host-declared-{kind:?}"));
+        let mut r = rig(Reference::Heard, false, Clock::Degraded, &format!("press-host-declared-{kind:?}"));
+        r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
+        pump(&mut r, 10);
+        r.cmd("transport.play", json!({"from": 0}));
+        pump(&mut r, 10);
+        r.cmd("transport.record", json!({}));
         let plan = r.t.app.take_plan.clone().unwrap();
         assert!(plan.press_format, "{kind:?}: a pressed punch with an origin declares the take-origin format");
-        // The plan naming the lead lands (no host frame runs after it, so the writer still holds
-        // and nothing has decided: the plan names no latch); then the process dies. The writer,
-        // holding the lead, writes no audio meanwhile (`kill_writer_for_test` does not end a held
-        // lead: the interim hold, gone at step 7), but it still rewrites its header once a second
-        // of wall-clock time through its open handle: the damaged file replaces the take by a
-        // rename, so that rewrite lands on the replaced file, never on the one recovery reads.
+        // The prepared plan lands before any input reaches the writer (no block since Record: it
+        // has not decided, the plan names no latch); then the process dies, and no later plan
+        // write ever lands. The writer still writes through its open handle (the hold is gone):
+        // the damaged file replaces the take by a rename, so those writes land on the replaced
+        // file, never on the one recovery reads.
         let autosaver = r.t.app.autosaver.take().unwrap();
-        autosaver.set_test_gate(TestGate::Open);
         autosaver.flush().expect("the plan lands");
         drop(autosaver);
+        pump(&mut r, 6);
         let path = plan.takes[0].path.clone();
         let bytes = damaged(kind);
         let staged = path.with_extension("damaged");

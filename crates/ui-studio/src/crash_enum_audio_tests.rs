@@ -109,7 +109,8 @@ pub(crate) enum Plan {
     StaleLatch,
     /// P1 of another pass, the same length (a same-length wrong pass).
     OtherPass,
-    /// The lead marked dropped (P2: the hold expired or the plan naming it was refused).
+    /// The lead marked dropped (P2: written only by the removed hold, when it expired or the plan
+    /// naming the lead was refused; read backward-compatibly, ADR 0073 amendment part 6).
     Dropped,
     /// No plan at all (the autosave holds the session only).
     Missing,
@@ -408,10 +409,10 @@ fn every_prefix_of_a_punch_take_whose_lead_was_refused_recovers_at_its_latch_sai
     assert!(n > 20, "{n} crash points recovered");
 }
 
-/// Independent read N4 (before the hold is removed): the decided plan (P1, naming the press's
+/// Independent read N4 (built before the hold was removed): the decided plan (P1, naming the press's
 /// lead of 1,000 frames with its pieces) beside a file whose writer finalized a ZERO lead (the
-/// press lost). Under the hold only a race leaves this pair; once the hold is gone it is the
-/// ordinary crash outcome. The file is authoritative: placed from its latch, every frame, the plan's
+/// press lost). Under the hold only a race left this pair; with the hold gone it is the ordinary
+/// crash outcome. The file is authoritative: placed from its latch, every frame, the plan's
 /// pieces ignored (the 4.3 row "valid `L = 0`, plan names a positive lead"), the loss said once,
 /// nothing estimated. The script crosses F = L + 1 = 1 (the first post-latch frame).
 #[test]

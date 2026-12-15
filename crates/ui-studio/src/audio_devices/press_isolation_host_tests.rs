@@ -3,14 +3,15 @@
 //! whatever its audio writer does, and the pass says its audio outcome once (one combined report
 //! per pass, each reason once).
 //!
-//! The autosaver's test gate decides the audio lead (held: undecided; failing: refused); no outcome
-//! depends on a thread's timing (the waits of `press_host_tests`, a block every 100 host frames).
+//! The autosaver's test gate holds or fails every plan write; the audio lead never waits for it
+//! (amendment 2026-12-13, part 6). No outcome depends on a thread's timing (the waits of
+//! `press_host_tests`, a block every 100 host frames).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::press_host_tests::{press_lead, pump, wait};
 use super::*;
 use transit_engine::autosave::TestGate;
-use transit_playback::record::press::{DropReason, PressLead};
+use transit_playback::record::press::PressLead;
 
 /// What a mixed punch left once placed: the pass's report and the clips on Keys as (start, notes).
 struct Placed {
@@ -22,8 +23,8 @@ struct Placed {
 }
 
 /// A mixed punch on the degraded rig (the Take and Keys armed): Play, Record, every later plan
-/// write held (the audio lead stays undecided), the pass latched, a note pressed 100 frames before
-/// the latch (a press event) and released 50 after it.
+/// write held, the pass latched and its audio lead written, a note pressed 100 frames before the
+/// latch (a press event) and released 50 after it.
 fn mixed_punch(tag: &str) -> (Rig, i64) {
     let mut r = rig(Reference::Heard, true, Clock::Degraded, tag);
     r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
@@ -32,13 +33,11 @@ fn mixed_punch(tag: &str) -> (Rig, i64) {
     pump(&mut r, 10);
     r.cmd("transport.record", json!({}));
     r.t.app.autosaver.as_ref().expect("Record wrote the plan").set_test_gate(TestGate::Held);
-    // The pass latched and the host put the lead the writer holds into its plan (the plan write
-    // naming it queued, held): the audio lead is undecided.
+    // The pass latched, the writer wrote its lead and the host put it into its plan (the plan
+    // write naming it queued, held).
     let planned = |r: &Rig| r.t.app.take_plan.as_ref().is_some_and(|p| !p.takes.is_empty() && p.takes.iter().all(|t| !t.press_lead.is_empty()));
-    wait(&mut r, "the host plans the press lead the writer holds", |r| {
-        planned(r) || !matches!(press_lead(r), PressLead::None | PressLead::Holding { .. })
-    });
-    assert!(matches!(press_lead(&r), PressLead::Holding { .. }) && planned(&r), "held while its plan has not landed: {:?}", press_lead(&r));
+    wait(&mut r, "the writer writes the lead and the host plans it", planned);
+    assert!(matches!(press_lead(&r), PressLead::Written { .. }), "written while its plan has not landed: {:?}", press_lead(&r));
     let latch = r.t.app.player.as_ref().unwrap().midi_recording_latch().expect("the MIDI pass latched with the audio");
     use transit_mix::{Message, NoteId};
     let keys = r.keys.unwrap();
@@ -88,25 +87,22 @@ fn midi_kept_and_placed(p: &Placed) {
     assert_eq!(p.report.matches("MIDI clip").count(), 1, "the MIDI outcome said once: {}", p.report);
 }
 
-/// Piece 6(a), the combined notice: the plan write naming the audio lead fails, so the writer
-/// refuses the lead; the MIDI press of the same pass is kept. The status says which audio was not
-/// kept (on Take) and why, and that the MIDI from the press was kept; at Stop the pass's report says
-/// it once, and never the whole-take sentence that said everything from the press was lost.
+/// Piece 6(a) with the hold removed (part 6): the plan write naming the audio lead fails, and
+/// nothing of the pass is lost: the audio lead stays written, the MIDI press of the same pass is
+/// kept; at Stop both are placed, the audio outcome said once, no lost press said.
 #[test]
-fn a_refused_audio_lead_in_a_mixed_punch_is_said_once_naming_the_track_and_the_midi_kept() {
+fn a_failing_plan_write_in_a_mixed_punch_loses_neither_its_audio_lead_nor_its_midi() {
     let (mut r, latch) = mixed_punch("press-iso-refused");
     let autosaver = r.t.app.autosaver.as_ref().unwrap();
     autosaver.set_test_gate(TestGate::Failing);
     drop(autosaver.begin_flush());
     autosaver.set_test_gate(TestGate::Held);
-    wait(&mut r, "the host refuses and the writer drops the lead", |r| matches!(press_lead(r), PressLead::Dropped(_)));
-    assert_eq!(press_lead(&r), PressLead::Dropped(DropReason::Refused));
-    r.t.frames(1);
+    wait(&mut r, "the host reads the autosave's failure", |r| r.t.app.status.shown().starts_with("Autosave failed"));
+    assert!(matches!(press_lead(&r), PressLead::Written { .. }), "the lead is kept: {:?}", press_lead(&r));
     let p = stopped(r, latch);
     midi_kept_and_placed(&p);
-    let lost = "Recording starts slightly after you pressed Record. The earlier audio was unavailable";
-    assert_eq!(p.report.matches(lost).count(), 1, "the pass's report says the lost press once, in part 5's words: {}", p.report);
-    assert!(!p.report.contains("not kept"), "no other sentence of the loss: {}", p.report);
+    audio_said_once_and_kept(&p);
+    assert!(!p.report.contains("The earlier audio was unavailable"), "no lost press: {}", p.report);
     assert!(!p.report.contains("what you played from the Record press"), "the whole-take sentence is gone: {}", p.report);
 }
 
@@ -121,34 +117,32 @@ fn audio_said_once_and_kept(p: &Placed) {
     assert_eq!(p.take, 1, "the audio take is placed: {}", p.report);
 }
 
-/// Piece 6(b): the audio writer never decides before Stop (every plan write held from Record on, so
-/// the lead is never confirmed): the MIDI is journaled and, at Stop, placed from its press with its
-/// note; the audio is placed (an orderly Stop writes a held lead) and said once.
+/// Piece 6(b): no plan write lands from Record to Stop (every one held): the MIDI is journaled and,
+/// at Stop, placed from its press with its note; the audio, its lead written without any landing,
+/// is placed and said once.
 #[test]
-fn a_mixed_punchs_midi_is_kept_and_placed_when_its_audio_never_decides_before_stop() {
+fn a_mixed_punchs_midi_and_audio_are_kept_and_placed_when_no_plan_write_lands_before_stop() {
     let (mut r, latch) = mixed_punch("press-iso-undecided");
     r.t.frames(3);
-    assert!(r.t.app.recorder.as_ref().unwrap().press_decision().is_none(), "the audio writer has not decided");
+    assert!(r.t.app.recorder.as_ref().unwrap().press_decision().is_some(), "the audio writer decided without any plan write landing");
     assert!(r.t.app.midi_journal.as_ref().is_some_and(transit_engine::midi_journal::Writer::started), "the MIDI journal began meanwhile");
     let p = stopped(r, latch);
     midi_kept_and_placed(&p);
     audio_said_once_and_kept(&p);
 }
 
-/// Piece 6(b): the audio writer decides late, after the MIDI was journaled (the plan write naming
-/// the lead lands only then): the MIDI is placed from its press, the audio with its lead, each said
-/// once.
+/// Piece 6(b): the plan write naming the audio lead lands late, after the MIDI was journaled and
+/// the lead written: the MIDI is placed from its press, the audio with its lead, each said once.
 #[test]
-fn a_mixed_punchs_midi_is_kept_and_placed_when_its_audio_decides_late() {
+fn a_mixed_punchs_midi_is_kept_and_placed_when_its_plan_lands_late() {
     let (mut r, latch) = mixed_punch("press-iso-late");
     r.t.frames(3);
-    assert!(r.t.app.recorder.as_ref().unwrap().press_decision().is_none(), "not decided yet");
     r.t.app.midi_journal.as_mut().expect("the pass's journal").flush().expect("the journal flushes");
     let autosaver = r.t.app.autosaver.as_ref().unwrap();
     autosaver.set_test_gate(TestGate::Open);
     autosaver.flush().expect("the held plan write lands");
     autosaver.set_test_gate(TestGate::Held);
-    wait(&mut r, "the writer writes the lead", |r| matches!(press_lead(r), PressLead::Written { .. }));
+    assert!(matches!(press_lead(&r), PressLead::Written { .. }));
     let p = stopped(r, latch);
     midi_kept_and_placed(&p);
     audio_said_once_and_kept(&p);
@@ -165,7 +159,6 @@ fn a_mixed_punchs_midi_is_kept_and_placed_when_its_take_writer_fails() {
     autosaver.set_test_gate(TestGate::Open);
     autosaver.flush().expect("the held plan write lands");
     autosaver.set_test_gate(TestGate::Held);
-    wait(&mut r, "the writer writes the lead", |r| matches!(press_lead(r), PressLead::Written { .. }));
     r.t.app.recorder.as_ref().unwrap().fail_writes_for_test();
     wait(&mut r, "the host ends the pass on the writer's failure", |r| r.t.app.take_plan.is_none());
     let p = placed(&r, latch);

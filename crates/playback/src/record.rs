@@ -838,31 +838,10 @@ impl Recorder {
         self.shared.lead.report()
     }
 
-    /// Main has written the press lead into the recovery plan: the writer may write it. False when
-    /// no lead is held.
-    pub fn confirm_press_lead(&self) -> bool {
-        self.shared.lead.confirm()
-    }
-
-    /// Main could not write the press lead into the recovery plan: the writer drops it and the take
-    /// starts at its latch (reported by [`Recorder::press_lead`]). False when no lead is held.
-    pub fn refuse_press_lead(&self) -> bool {
-        self.shared.lead.refuse()
-    }
-
-    /// Main's rewrite of the plan without a lead being dropped ([`press::PressLead::Dropping`]) has
-    /// landed: the writer records from the latch. False when no lead is being dropped.
-    pub fn release_press_lead(&self) -> bool {
-        self.shared.lead.release()
-    }
-
     pub fn finish(&mut self) -> Takes {
         if let Some(start) = &self.record_start {
             start.cancel();
         }
-        // An orderly end: a press lead still held is written (the take is placed from the plan in
-        // memory, not recovered).
-        self.shared.lead.end_orderly();
         self.shared.stop_capture();
         self.shared.wait_for_capture();
         let (takes, problem) = self.writer.take().map_or_else(Takes::default, |(w, _)| {
@@ -940,7 +919,8 @@ impl WriterStart {
                 start::Status::Pending | start::Status::CountingIn | start::Status::Waiting => {}
                 start::Status::Started(_) => {
                     if let Some(frame) = self.input_start.frame()?
-                        && let press::Decision::Start(start) = self.lead.begin(shared, &self.reader, &self.input_start, frame, channels, takes)
+                        && let press::Decision::Start(start) =
+                            self.lead.begin(shared, &self.reader, &self.input_start, frame, self.history.oldest(), channels, takes)
                     {
                         self.history.set_start(start);
                         self.placed = true;
@@ -950,16 +930,6 @@ impl WriterStart {
                     shared.stop_capture();
                     return Ok(());
                 }
-            }
-        }
-        if self.lead.holding() {
-            // The writer's pre-start buffer holds RING_SECONDS of the take's rate; a block of room
-            // is kept so that nothing is evicted before the hold ends.
-            let rate = takes.first().map_or(0, |take| take.rate);
-            let room = u64::from(rate).saturating_mul(RING_SECONDS as u64).saturating_sub(shared.block_frames.load(Ordering::Relaxed));
-            if let Some(start) = self.lead.resolve(shared, &self.reader, takes, channels, self.next, rate, room) {
-                self.history.set_start(start);
-                self.placed = true;
             }
         }
         self.history.set_block(shared.block_frames.load(Ordering::Relaxed));

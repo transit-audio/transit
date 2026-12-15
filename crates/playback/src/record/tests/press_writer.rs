@@ -1,9 +1,9 @@
 //! ADR 0073 rule 3.13, step S5: a punch in on the fly keeps what was played from its press. The take
 //! writer starts at the press frame: the frames captured before the arm come from the input's
 //! shared history, the rest from the capture FIFO, each once, in order (frame-index inputs: each
-//! sample is its own frame). The lead is written only once Main confirms it is in the recovery
-//! plan, within a bounded hold; refused or late, it is dropped, reported, and the take starts at
-//! its latch, marked approximate. Never a refusal where recording worked before.
+//! sample is its own frame). The lead is decided once at the latch and written at once: nothing
+//! waits for Main (ADR 0073 amendment 2026-12-13, part 6). Never a refusal where recording worked
+//! before.
 use super::*;
 use crate::device_clock::{self, Direction};
 use transit_audio_backend as ab;
@@ -100,7 +100,6 @@ fn an_attack_40_ms_before_the_latch_is_kept() {
     let generation = recorder.input_history().generation();
     let (reader, input_start) = degraded_start(latch, Some(start::PressFallback { generation, frame: press }));
     let (path, takes) = take("press-attack-40ms");
-    recorder.shared.lead.end_orderly();
     let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate(&reader, input_start)));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
@@ -108,10 +107,10 @@ fn an_attack_40_ms_before_the_latch_is_kept() {
     assert_eq!(recorder.press_lead(), press::PressLead::Written { frames: 1_920 });
 }
 
-/// Write order (rule 3.12): nothing of a take with a press lead is written until Main confirms the
-/// lead is in the plan; then the lead and everything since, each frame once.
+/// Part 6, the hold removed: the lead is written at the first block after the latch is placed,
+/// with nothing from Main (no confirmation exists); then everything since, each frame once.
 #[test]
-fn no_sample_is_written_before_main_confirms_the_press_lead() {
+fn the_press_lead_is_written_at_once_without_waiting_for_main() {
     let (_fake, recorder) = pumped(40, 12);
     let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
     let press = arm - 500;
@@ -121,87 +120,64 @@ fn no_sample_is_written_before_main_confirms_the_press_lead() {
     let mut gate = gate(&reader, input_start);
     let fifo = frames(arm..arm + 12 * BLOCK);
     gate.write(&recorder.shared, &mut takes, &fifo[..BLOCK as usize * 4], 1).unwrap();
-    assert_eq!(takes[0].frames, 0, "held: nothing written");
-    assert_eq!(recorder.press_lead(), press::PressLead::Holding { frames: latch - press });
-    gate.write(&recorder.shared, &mut takes, &fifo[BLOCK as usize * 4..BLOCK as usize * 8], 1).unwrap();
-    assert_eq!(takes[0].frames, 0, "still held");
-    assert!(recorder.confirm_press_lead());
-    gate.write(&recorder.shared, &mut takes, &fifo[BLOCK as usize * 8..], 1).unwrap();
+    // The history from the press to the arm, then the four blocks the FIFO delivered.
+    assert_eq!(takes[0].frames, arm - press + 4 * BLOCK, "the lead and the blocks since written at once");
+    assert_eq!(recorder.press_lead(), press::PressLead::Written { frames: latch - press });
+    gate.write(&recorder.shared, &mut takes, &fifo[BLOCK as usize * 4..], 1).unwrap();
     takes[0].write_header();
     drop(takes);
     assert_eq!(decode(&path)[0], frames(press..arm + 12 * BLOCK));
     assert_eq!(recorder.press_lead(), press::PressLead::Written { frames: latch - press });
 }
 
-/// Main could not write the plan: the lead is dropped, said, and the take starts at its latch,
-/// marked approximate.
+/// Part 6, the writer's pre-start buffer stays bounded: when the latch is placed only after the
+/// buffer let go of the lead's first frames, the lead starts at the earliest frame it still holds,
+/// marked approximate and shortened (said by its descriptor), every frame after it once; nothing
+/// held, nothing dropped silently.
 #[test]
-fn a_refused_press_lead_is_dropped_reported_and_the_take_starts_at_its_latch() {
-    let (_fake, recorder) = pumped(40, 12);
-    let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
-    let (reader, input_start) = clocked_start(latch, arm - 500);
-    let (path, mut takes) = take("press-refused");
-    let mut gate = gate(&reader, input_start);
-    let fifo = frames(arm..arm + 12 * BLOCK);
-    gate.write(&recorder.shared, &mut takes, &fifo[..BLOCK as usize * 4], 1).unwrap();
-    assert!(recorder.refuse_press_lead());
-    gate.write(&recorder.shared, &mut takes, &fifo[BLOCK as usize * 4..], 1).unwrap();
-    takes[0].write_header();
-    drop(takes);
-    assert_eq!(decode(&path)[0], frames(latch..arm + 12 * BLOCK));
-    assert_eq!(recorder.press_lead(), press::PressLead::Dropped(press::DropReason::Refused));
-    assert!(approximate(&reader));
-}
-
-/// The hold is bounded, and the crash window closed (ruling 1): with no confirmation within
-/// `HOLD_SECONDS` of input past the latch the lead is being dropped, yet nothing is written until
-/// Main says its plan without the lead has landed; then the take starts at its latch, nothing lost.
-#[test]
-fn an_expired_press_lead_is_written_from_the_latch_only_once_main_released_it() {
+fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds_shortened() {
     let (_fake, recorder) = pumped(40, 4);
-    let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
-    let (reader, input_start) = clocked_start(latch, arm - 500);
-    let (path, mut takes) = take("press-expired");
-    let mut gate = gate(&reader, input_start);
-    let hold = press::HOLD_SECONDS * RATE;
-    let end = latch + hold + 8 * BLOCK;
-    let fifo = frames(arm..end);
-    for chunk in fifo.chunks(BLOCK as usize) {
-        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
-        assert_eq!(takes[0].frames, 0, "nothing written before the release");
-    }
-    assert_eq!(recorder.press_lead(), press::PressLead::Dropping(press::DropReason::Expired));
-    assert!(!recorder.confirm_press_lead(), "too late to confirm a lead being dropped");
-    assert!(recorder.release_press_lead());
-    gate.write(&recorder.shared, &mut takes, &[], 1).unwrap();
-    takes[0].write_header();
-    drop(takes);
-    assert_eq!(recorder.press_lead(), press::PressLead::Dropped(press::DropReason::Expired));
-    assert_eq!(decode(&path)[0], frames(latch..end), "from the latch, nothing lost");
-    assert!(approximate(&reader));
-}
-
-/// The stated exception: when the writer's own buffer would overflow while the lead is held (no
-/// confirmation and no release for about four seconds of input), the lead is dropped at once and
-/// the take starts at its latch, nothing of the input lost.
-#[test]
-fn a_press_lead_held_until_the_writers_buffer_is_full_is_dropped_at_once() {
-    let (_fake, recorder) = pumped(40, 4);
-    let (arm, latch) = (40 * BLOCK, 40 * BLOCK + 300);
-    let (reader, input_start) = clocked_start(latch, arm - 500);
+    let arm = 40 * BLOCK;
+    // The latch 2,000 frames after the arm, placed only once 4 s + 1,000 frames of input passed.
+    let latch = arm + 2_000;
+    let (reader, input_start, mut mapping, map, now) = late_clocked_start(latch, arm - 500);
     let (path, mut takes) = take("press-buffer-full");
     let mut gate = gate(&reader, input_start);
-    let end = arm + 4 * RATE + 4 * BLOCK;
+    let held = 4 * RATE + 1_000;
+    let end = arm + held + 4 * BLOCK;
     let fifo = frames(arm..end);
-    for chunk in fifo.chunks(BLOCK as usize) {
+    for chunk in fifo[..held as usize].chunks(BLOCK as usize) {
         gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
     }
-    gate.write(&recorder.shared, &mut takes, &[], 1).unwrap();
+    assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
+    assert!(mapping.service(Some(map), Some(now)));
+    for chunk in fifo[held as usize..].chunks(BLOCK as usize) {
+        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
+    }
     takes[0].write_header();
     drop(takes);
-    assert_eq!(recorder.press_lead(), press::PressLead::Dropped(press::DropReason::Expired));
-    assert_eq!(decode(&path)[0], frames(latch..end), "from the latch, nothing lost");
+    let kept = arm + held - 4 * RATE;
+    assert!(kept > arm && kept < latch, "the buffer let go of the lead's start, not of the latch");
+    assert_eq!(recorder.press_lead(), press::PressLead::Written { frames: latch - kept });
+    let decision = recorder.press_decision().expect("decided");
+    assert_eq!((decision.flags & transit_audio_io::take_origin::flags::SHORTENED != 0, decision.lead_frames), (true, latch - kept));
+    assert_eq!(decode(&path)[0], frames(kept..end), "from the earliest frame held, each once");
     assert!(approximate(&reader));
+}
+
+/// [`clocked_start`] whose input mapping is serviced later, by the caller (`mapping.service(map, now)`).
+fn late_clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, device_clock::ClockMap, u64) {
+    let key = input_key();
+    let map = device_clock::ClockMap::linear_for_test(key, 1_000_000_000, RATE as u32);
+    let now = 1_000_000_000;
+    let host = |frame: u64| map.frame_to_host(key, frame, now).unwrap();
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(75));
+    let reader = control.prepare_pressed(start::Press { host_ns: host(press), fallback: None }).unwrap();
+    let (mapping, input_start) = start::mapping::pair(reader.clone(), key);
+    let point = start::Point { host_ns: host(latch), ..point() };
+    assert!(publisher.start(reader.ticket(), point));
+    assert_eq!(input_start.frame(), Ok(None), "not mapped yet");
+    (reader, input_start, mapping, map, now)
 }
 
 /// Never a refusal: a press older than what the history keeps starts the take at the earliest
@@ -216,7 +192,6 @@ fn a_press_the_history_no_longer_holds_starts_at_the_earliest_frame_kept() {
     let press = kept_from - 1_000;
     let (reader, input_start) = clocked_start(latch, press);
     let (path, takes) = take("press-exhausted");
-    recorder.shared.lead.end_orderly();
     let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate(&reader, input_start)));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
@@ -231,7 +206,6 @@ fn a_press_after_its_latch_starts_the_take_at_the_latch_marked() {
     let latch = 40 * BLOCK + 300;
     let (reader, input_start) = clocked_start(latch, latch + 50);
     let (path, takes) = take("press-after-latch");
-    recorder.shared.lead.end_orderly();
     let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate(&reader, input_start)));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
@@ -249,7 +223,6 @@ fn a_press_from_another_open_of_the_input_keeps_no_lead() {
     let generation = recorder.input_history().generation();
     let (reader, input_start) = degraded_start(latch, Some(start::PressFallback { generation: generation + 1_000, frame: latch - 500 }));
     let (path, takes) = take("press-stale");
-    recorder.shared.lead.end_orderly();
     let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate(&reader, input_start)));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
@@ -276,7 +249,6 @@ fn history_frames_pass_the_finite_filter_and_are_counted() {
     let generation = shared.history.generation();
     let (reader, input_start) = degraded_start(1_200, Some(start::PressFallback { generation, frame: 500 }));
     let (path, takes) = take("press-finite");
-    shared.lead.end_orderly();
     let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate(&reader, input_start)));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
@@ -341,7 +313,6 @@ fn the_history_to_fifo_split_is_exact_at_every_callback_and_pop_size() {
             for pop in [1usize, 7, 64, 333, 8_192] {
                 let case = format!("callback {callback}, pop {pop}, press {press}, arm {arm}, latch {latch}");
                 recorder.shared.lead.reset();
-                recorder.shared.lead.end_orderly();
                 let generation = recorder.input_history().generation();
                 let (reader, input_start) = degraded_start(latch, Some(start::PressFallback { generation, frame: press }));
                 let path = transit_test_support::TestDir::file("press-split-sweep", "wav");

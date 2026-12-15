@@ -2,11 +2,13 @@
 //!
 //! When Record is admitted while playing (a punch in on the fly), the pass's ticket carries the
 //! press: the host time of the admission, or a mapped controller's arrival time, and the input's
-//! newest committed frame for the degraded fallback. Once the take writer has placed the latch and
-//! kept the press lead, the host places the lead through the transport history the latch carried
-//! (in pieces across loop wraps), writes it into every audio take of the recovery plan, and lets the
-//! writer write it only once that plan is on disk (the writer holds the samples meanwhile, within a
-//! bound). A lead the writer dropped is said once, and the plan no longer names it.
+//! newest committed frame for the degraded fallback. The take writer decides the press lead at the
+//! latch and writes it at once, its take files' descriptors saying what they hold (ADR 0073
+//! amendment 2026-12-13, part 6: nothing waits for the autosave). The host then writes the decision
+//! and the lead's pieces through the transport history the latch carried (in pieces across loop
+//! wraps) into every audio take of the recovery plan, so completion and recovery find the plan
+//! agreeing with each file. A plan that never lands only makes recovery place the verified lead
+//! linearly, marked: it never costs the audio.
 
 use super::*;
 use transit_engine::take_placement::LeadPiece;
@@ -19,15 +21,8 @@ pub(crate) struct PressPass {
     pending: Option<transit_playback::record::start::Press>,
     /// A mapped controller's Record arrival time, for the next admission (definition 1.6).
     pub(crate) controller_arrival: Option<u64>,
-    /// The plan write that carries the press lead, until it lands.
-    ticket: Option<transit_engine::autosave::Ticket>,
-    /// The press lead is in the plan.
+    /// The press lead's pieces are in the plan.
     planned: bool,
-    /// A dropped lead was said.
-    said: bool,
-    /// The plan without the lead being dropped was queued; its write, until it lands.
-    dropping: bool,
-    dropping_ticket: Option<transit_engine::autosave::Ticket>,
     /// The writer's decision is in the plan.
     decided: bool,
     /// The pass's audio takes were armed with the take-origin chunk (a pressed ticket with the
@@ -63,10 +58,7 @@ impl StudioApp {
     /// The press lead's pieces, once the writer kept it and the latch carried its history.
     fn press_pieces(&self) -> Option<Vec<LeadPiece>> {
         let r = self.recorder.as_ref()?;
-        let frames = match r.press_lead() {
-            PressLead::Holding { frames } | PressLead::Written { frames } => frames,
-            PressLead::None | PressLead::Dropping(_) | PressLead::Dropped(_) => return None,
-        };
+        let PressLead::Written { frames } = r.press_lead() else { return None };
         let point = r.applied_start()?;
         let history = r.start_reader()?.press_history()?;
         let pieces = transit_playback::timeline_map::press::lead_pieces(&history.segments, point.output_frame, point.position.sample, frames, 0);
@@ -89,7 +81,8 @@ impl StudioApp {
         true
     }
 
-    /// Every frame (and before a pass is placed): move the press lead along.
+    /// Every frame (and before a pass is placed): the writer's decision and its lead's pieces into
+    /// the plan once each, each followed by an autosave; nothing waits for it to land.
     pub(crate) fn follow_press_lead(&mut self) {
         if !self.press_pass.decided
             && let Some(mut plan) = self.take_plan.take()
@@ -103,86 +96,21 @@ impl StudioApp {
                 }
             }
         }
-        let Some(lead) = self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead) else { return };
-        match lead {
-            PressLead::Holding { .. } | PressLead::Written { .. } if !self.press_pass.planned => {
-                let Some(pieces) = self.press_pieces() else { return };
-                if let Some(plan) = self.take_plan.as_mut() {
-                    plan.takes.iter_mut().for_each(|t| t.press_lead.clone_from(&pieces));
-                }
-                self.press_pass.planned = true;
-                match self.autosave_dir.clone() {
-                    // Rule 3.12: the lead is written once the plan naming it is on disk.
-                    Some(root) => self.press_pass.ticket = Some(self.queue_autosave_ticket(root)),
-                    // No plan on disk to recover from: nothing to wait for.
-                    None => {
-                        self.recorder.as_ref().map(transit_playback::record::Recorder::confirm_press_lead);
-                    }
-                }
-            }
-            PressLead::Holding { .. } => {
-                let landed = self.press_pass.ticket.is_some_and(|t| self.autosaver.as_ref().is_some_and(|w| w.landed(t)));
-                if landed {
-                    self.press_pass.ticket = None;
-                    self.recorder.as_ref().map(transit_playback::record::Recorder::confirm_press_lead);
-                } else if self.press_pass.ticket.is_some()
-                    && let Some(e) = self.autosaver.as_ref().and_then(transit_engine::autosave::Autosaver::failure)
-                {
-                    // The plan naming the lead could not be written: the writer drops the lead and the
-                    // take starts at its latch (said when the writer reports it). The failure is still
-                    // the autosave's to say.
-                    self.status.set(format!("Autosave failed: {e}"));
-                    self.press_pass.ticket = None;
-                    self.recorder.as_ref().map(transit_playback::record::Recorder::refuse_press_lead);
-                }
-            }
-            // Ruling 1: the lead is being dropped. The plan no longer names it and says it was dropped;
-            // the writer writes from the latch only once that plan has landed.
-            PressLead::Dropping(_) if !self.press_pass.dropping => {
-                self.press_pass.dropping = true;
-                self.press_pass.ticket = None;
-                if let Some(plan) = self.take_plan.as_mut() {
-                    plan.takes.iter_mut().for_each(|t| {
-                        t.press_lead.clear();
-                        t.press_dropped = true;
-                    });
-                }
-                match self.autosave_dir.clone() {
-                    Some(root) => self.press_pass.dropping_ticket = Some(self.queue_autosave_ticket(root)),
-                    None => {
-                        self.recorder.as_ref().map(transit_playback::record::Recorder::release_press_lead);
-                    }
-                }
-            }
-            PressLead::Dropping(_) => {
-                let landed = self.press_pass.dropping_ticket.is_some_and(|t| self.autosaver.as_ref().is_some_and(|w| w.landed(t)));
-                if landed {
-                    self.press_pass.dropping_ticket = None;
-                    self.recorder.as_ref().map(transit_playback::record::Recorder::release_press_lead);
-                }
-            }
-            // Part 5 says the lost press with the pass (its file's descriptor records it), once.
-            PressLead::Dropped(why) if !self.press_pass.said => {
-                self.press_pass.said = true;
-                log::warn!("recording: the audio press lead was dropped ({}); the take starts at its latch", why.reason());
-                // The take file holds no lead: the plan names none and says it was dropped.
-                if let Some(plan) = self.take_plan.as_mut() {
-                    plan.takes.iter_mut().for_each(|t| {
-                        t.press_lead.clear();
-                        t.press_dropped = true;
-                    });
-                }
-                if let Some(root) = self.autosave_dir.clone() {
-                    self.queue_autosave(root);
-                }
-            }
-            _ => {}
+        if self.press_pass.planned || self.take_plan.is_none() {
+            return;
+        }
+        let Some(pieces) = self.press_pieces() else { return };
+        if let Some(plan) = self.take_plan.as_mut() {
+            plan.takes.iter_mut().for_each(|t| t.press_lead.clone_from(&pieces));
+        }
+        self.press_pass.planned = true;
+        if let Some(root) = self.autosave_dir.clone() {
+            self.queue_autosave(root);
         }
     }
 
-    /// After the writer finished (an orderly Stop writes a lead still held): `plan` names the press
-    /// lead the take file holds (a dropped one is said by the pass's reasons, its descriptor's lost
-    /// press).
+    /// After the writer finished: `plan` carries the writer's decision and names the press lead the
+    /// take file holds, or none.
     pub(super) fn plan_press_lead(&mut self, plan: &mut transit_engine::io::Recording) {
         self.plan_press_decision(plan);
         match self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead) {
@@ -193,10 +121,6 @@ impl StudioApp {
                     plan.takes.iter_mut().for_each(|t| t.press_lead.clone_from(&pieces));
                 }
             }
-            Some(PressLead::Dropped(_)) => plan.takes.iter_mut().for_each(|t| {
-                t.press_lead.clear();
-                t.press_dropped = true;
-            }),
             _ => plan.takes.iter_mut().for_each(|t| t.press_lead.clear()),
         }
     }

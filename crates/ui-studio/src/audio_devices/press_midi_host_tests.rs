@@ -221,12 +221,13 @@ fn a_midi_only_punch_carries_its_press_in_host_time_with_or_without_an_audio_inp
 
 /// N7 ruling 2 (ADR 0073 amendment 2026-12-13, part 7): a mixed punch's MIDI journal is written at
 /// the first host frames after its latch, its header naming the pass and the transport identity of
-/// the latch (the shared ticket and the latch's output frame), while the audio writer has not
-/// decided: every plan write is held, so the audio lead stays held and the writer publishes no
-/// decision. The records reach the disk at the journal's own flush (its periodic flush, called here
-/// directly, so no wall clock decides anything); nothing in that path waits for the audio.
+/// the latch (the shared ticket and the latch's output frame), every plan write held. The records
+/// reach the disk at the journal's own flush (its periodic flush, called here directly, so no wall
+/// clock decides anything); nothing in that path waits for the audio, and the audio's decision
+/// (since the hold was removed, made by its writer at the latch whenever input reaches it) changes
+/// nothing the journal says: read again once the audio decided, it is the same.
 #[test]
-fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_before_the_audio_decides() {
+fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_decides() {
     use super::press_host_tests::{press_lead, pump, wait};
     use transit_mix::{Message, NoteId};
     let mut r = rig(Reference::Heard, true, Clock::Degraded, "press-midi-journal-first");
@@ -241,16 +242,7 @@ fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_before_the_audio_dec
     let player = r.t.app.player.as_ref().unwrap();
     player.inject_midi_capture(keys_event(&r, latch.output_frame - 100, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
     player.inject_midi_capture(keys_event(&r, latch.output_frame + 50, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
-    // The first host frames after the latch: no input block, so the audio side cannot move.
     r.t.frames(3);
-    let recorder = r.t.app.recorder.as_ref().expect("the pass is recording");
-    assert!(recorder.press_decision().is_none(), "the audio writer has not decided");
-    // Not decided: the writer has not begun its lead, or holds it (no plan write lands).
-    assert!(
-        matches!(press_lead(&r), transit_playback::record::press::PressLead::None | transit_playback::record::press::PressLead::Holding { .. }),
-        "the audio lead is undecided: {:?}",
-        press_lead(&r)
-    );
     let journal = r.t.app.midi_journal.as_mut().expect("the pass's journal");
     assert!(journal.started(), "the journal's header was written before the audio decided");
     journal.flush().expect("the journal flushes");
@@ -264,7 +256,12 @@ fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_before_the_audio_dec
     assert_eq!(read.header.latch_id, Some(latch_id), "the header names the latch's transport identity");
     let frames: Vec<u64> = read.records.iter().map(|rec| rec.frame).collect();
     assert_eq!(frames, vec![latch.output_frame - 100, latch.output_frame + 50], "the records on disk");
-    assert!(r.t.app.recorder.as_ref().unwrap().press_decision().is_none(), "still undecided after the journal reached the disk");
+    // The audio decides (input reaches its writer); the journal on disk says the same.
+    wait(&mut r, "the audio writer decides", |r| r.t.app.recorder.as_ref().unwrap().press_decision().is_some());
+    assert!(matches!(press_lead(&r), transit_playback::record::press::PressLead::Written { .. }), "{:?}", press_lead(&r));
+    let again = transit_engine::midi_journal::read(&path).expect("the journal reads from disk");
+    assert_eq!((again.header.pass_id, again.header.latch_id), (read.header.pass_id, read.header.latch_id), "the identity unchanged");
+    assert_eq!(again.records.iter().map(|rec| rec.frame).collect::<Vec<_>>(), frames, "the records unchanged");
 }
 
 /// The amendment's part 7.8 (N7 judgment section 2, the second durability gap): a MIDI-only punch

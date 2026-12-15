@@ -696,6 +696,12 @@ impl History {
         self.early = frames;
     }
 
+    /// The earliest input frame this buffer still holds, before a start is set (None before it
+    /// holds any): what a late latch can still start from.
+    pub(super) fn oldest(&self) -> Option<u64> {
+        self.first
+    }
+
     /// Was the start moved to the first retained frame (see [`History::set_block`])?
     pub(super) fn moved(&self) -> bool {
         self.moved
