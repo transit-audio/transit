@@ -326,6 +326,8 @@ impl Mix {
 /// Red before the mix's clamp: stretch 2 started at 724; its End at 723 reached the interface in the
 /// first run, which wrote a point at 723 holding the value in force at 896 and a guard of the old
 /// curve at 724.
+/// Negative control: the mix's clamp removed: the End at 723 reaches the interface, whose defense
+/// (`pass::behind`) refuses it and asserts in a debug build.
 #[test]
 fn two_stretches_opened_in_one_callback_never_edit_the_heard_ride() {
     let mut t = T::new();
@@ -389,4 +391,36 @@ fn two_stretches_opened_in_one_callback_never_edit_the_heard_ride() {
         let top = heard[..i].iter().filter(|y| y.run == x.run).map(|y| y.at).max();
         assert!(top.is_none_or(|n| x.at >= n), "{:?} at {} below its run's {top:?}: {reports:?}", x.kind, x.at);
     }
+}
+
+/// Review B1 of #614 paths, the interface's defense on its own: a ride written at 1,000 and 2,000
+/// (one run), then an End of the same run at 1,500, below the run's newest point. It writes nothing:
+/// no point at 1,500 holding the value in force at 2,000, no shrunk span, no guard of the old curve
+/// at 1,501 inside the ride; the lane is exactly as the ride left it.
+/// Negative control: `pass::behind` never refusing: the End writes a point at 1,500 and a guard.
+#[test]
+fn an_end_below_the_runs_newest_point_edits_nothing() {
+    let mut t = T::new();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    for j in 0..40 {
+        set_point(&mut t, a, 37 + 100 * j, OLD);
+    }
+    mode(&mut t, &[a], "write");
+    t.frames(2);
+    t.key("Space");
+    assert!(t.app.is_playing());
+    t.app.auto.stamps.seam_behind = true;
+    let s1 = super::stamps_tests::move_to(&mut t, a, -3.0);
+    super::stamps_tests::report(&mut t, a, s1, 1_000);
+    let s2 = super::stamps_tests::move_to(&mut t, a, -6.0);
+    super::stamps_tests::report(&mut t, a, s2, 2_000);
+    let before = t.points(a, &AutoParam::Volume);
+    assert!(before.contains(&(1_000, -3.0)) && before.contains(&(2_000, -6.0)), "the ride is written: {before:?}");
+    let serial = t.app.engine.session().write_serial;
+    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::End, serial, a, transit_mix::StampLane::Volume, 1_500, transit_mix::SourceOrd::new(0)));
+    t.still(1);
+    assert_eq!(t.points(a, &AutoParam::Volume), before, "an End below the run's newest point edits nothing");
+    assert_eq!(t.app.auto.stamps.behind, 1, "refused once");
 }

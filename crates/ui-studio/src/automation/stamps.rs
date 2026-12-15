@@ -194,6 +194,12 @@ pub(crate) struct Stamps {
     /// checks each against where the report says the move took effect, under its map).
     #[cfg(test)]
     pub(crate) placed: Vec<(WriteStamp, Samples)>,
+    /// Test seam: the test delivers a report below its run's newest point on purpose (the
+    /// interface's defense refuses it without its debug assertion), and how many were refused.
+    #[cfg(test)]
+    pub(crate) seam_behind: bool,
+    #[cfg(test)]
+    pub(crate) behind: usize,
 }
 
 impl Stamps {
@@ -599,6 +605,10 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     let at = report_position(&app.auto.stamps.maps, &x, None, &s, t);
     #[cfg(test)]
     app.auto.stamps.placed.push((x, at));
+    if matches!(x.kind, StampKind::End | StampKind::Start) && super::pass::behind(app, &key, at) {
+        // A boundary below what its run already wrote (review B1): nothing is applied.
+        return;
+    }
     match x.kind {
         StampKind::End => {
             if app.auto.last.contains_key(&key) {

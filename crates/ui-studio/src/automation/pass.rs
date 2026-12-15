@@ -225,7 +225,7 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
     app.auto.writing = true;
     let segs = app.auto.spans.entry(key.clone()).or_default();
     match segs.last_mut() {
-        Some(seg) if !started => seg.1 = pos,
+        Some(seg) if !started => seg.1 = seg.1.max(pos),
         _ => segs.push((pos, pos)),
     }
     open_plugin_lane(app, id, lane);
@@ -238,6 +238,31 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
     // clears this guard, which lies between them).
     guard(app, id, lane, pos.saturating_add(1));
     app.auto.pass_mark = app.engine.revision;
+    true
+}
+
+/// Whether a run boundary (an End or a Start) at `pos` would land below the newest position the
+/// lane's current run has reached (its last written point, or the sample a still value held to).
+/// Such a boundary is never applied (review B1 of #614 paths): it would write a value that was in
+/// force later at an earlier position, shrink the written span and let a guard of the old curve into
+/// the ride already written. The mix sends no such report (an unproven stretch starts no earlier
+/// than its run's first read), so a debug build asserts it, unless a test delivers one on purpose.
+/// An Applied report behind the previous one continues its run where it falls (the run breaks only
+/// where the mix reports a jump), so it is not judged here.
+pub(super) fn behind(app: &mut StudioApp, key: &(TrackId, String), pos: Samples) -> bool {
+    let Some(last) = app.auto.last.get(key).copied() else { return false };
+    let newest = app.auto.skipped.get(key).copied().map_or(last, |h| h.max(last));
+    if pos >= newest {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        app.auto.stamps.behind += 1;
+        if app.auto.stamps.seam_behind {
+            return true;
+        }
+    }
+    debug_assert!(pos >= newest, "a write-pass point at {pos} below its run's newest position {newest} on {key:?}");
     true
 }
 
