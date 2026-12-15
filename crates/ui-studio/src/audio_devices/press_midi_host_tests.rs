@@ -348,3 +348,64 @@ fn a_pass_expecting_midi_is_recovered_from_its_journal_when_its_plan_names_none(
     let keys_played: Vec<u8> = sequence.notes.iter().map(|n| n.pitch).collect();
     assert_eq!(keys_played, vec![60], "its own journal's note, not the other pass's");
 }
+
+/// Item 3's open row (ADR 0073 amendment 2026-12-13 part 7.8; N7 judgment section 2, the crash
+/// matrix's row "latched, audio undecided, before journal creation"), reproduced: a MIDI-only punch
+/// latches, and the process dies before the first host frame after the latch writes its journal's
+/// header. On disk: the prepared plan, which expects MIDI and names no journal, and no journal. That
+/// is exactly what a pass that latched no MIDI leaves, so recovery cannot tell them apart. What is
+/// lost, stated: every event of the pass (here a note pressed 200 frames before the latch and one
+/// played 100 frames after it); what is said: nothing about the MIDI (no clip, nothing refused, no
+/// message naming MIDI). The window runs from the press to the first host frame after the latch;
+/// the host frame is the UI's, requested every 1/30 s while the transport runs (frame_logic.rs).
+#[test]
+fn a_crash_between_a_midi_only_latch_and_its_first_journal_header_loses_the_pass_and_says_nothing() {
+    use transit_mix::{Message, NoteId};
+    let mut r = rig(Reference::Heard, true, Clock::Validated, "press-midi-latch-window");
+    r.cmd("mix.record_arm", json!({"tracks": [r.take.0], "value": false}));
+    r.run(30);
+    r.cmd("transport.play", json!({"from": 0}));
+    r.run(10);
+    r.cmd("transport.record", json!({}));
+    let autosaver = r.t.app.autosaver.as_ref().expect("Record wrote the plan");
+    autosaver.flush().expect("the prepared plan lands");
+    autosaver.set_test_gate(transit_engine::autosave::TestGate::Held);
+    let mut latch = None;
+    for _ in 0..20 {
+        blocks_without_frames(&mut r, 1);
+        latch = r.t.app.player.as_ref().unwrap().midi_recording_latch();
+        if latch.is_some() {
+            break;
+        }
+    }
+    let latch = latch.expect("the MIDI pass latched within 20 blocks");
+    let player = r.t.app.player.as_ref().unwrap();
+    player.inject_midi_capture(keys_event(&r, latch.output_frame - 200, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 100, Message::NoteOn { key: 62, velocity: 100, id: NoteId::NONE }, false));
+    assert!(r.t.app.midi_journal.as_ref().is_none_or(|j| !j.started()), "no host frame followed the latch: no journal header yet");
+    let folder = r.dir.join("Autosave").join(transit_engine::io::sanitize_name(&r.t.app.engine.session().name)).join("Audio Files");
+    let journals = |f: &std::path::Path| {
+        std::fs::read_dir(f).map_or(0, |d| {
+            d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == transit_engine::midi_journal::EXTENSION)).count()
+        })
+    };
+    assert_eq!(journals(&folder), 0, "no journal file exists");
+    // The crash.
+    drop(r.t.app.autosaver.take());
+    let left = transit_engine::autosave::leftovers(&r.dir.join("Autosave"));
+    assert_eq!(left.len(), 1, "one interrupted session");
+    let on_disk: transit_engine::io::Recording = serde_json::from_str(&std::fs::read_to_string(left[0].dir.join("recording.json")).unwrap()).unwrap();
+    assert!(
+        on_disk.midi_expected && on_disk.midi_journal.is_none() && on_disk.takes.is_empty(),
+        "the plan expects MIDI and names nothing: {on_disk:?}"
+    );
+    let mut e = transit_engine::Engine::default();
+    let rec = transit_engine::autosave::recover(&mut e, &left[0]).expect("recovers");
+    let keys = r.keys.unwrap();
+    let clips = e.session().track(keys).map_or(0, |t| t.clips().len());
+    assert_eq!(clips, 0, "the pass's MIDI is lost: no clip");
+    assert!(rec.refused.is_none(), "nothing refused: {:?}", rec.refused);
+    assert!(rec.missing.is_empty(), "nothing reported missing: {:?}", rec.missing);
+    let said = e.messages_since(0).to_vec();
+    assert!(!said.iter().any(|m| m.contains("MIDI")), "nothing about the MIDI is said: {said:?}");
+}
