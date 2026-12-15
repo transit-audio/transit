@@ -157,6 +157,27 @@ const RIDE_CALLBACKS: usize = 44;
 /// moves at each callback of [`MOVES`] (step 2, 3, ...: [`step_db`]); Stop at [`RIDE_STOP`]. Every
 /// report, and the omissions.
 fn ride(device: u32, before: usize, after: usize) -> (Vec<WriteStamp>, transit_mix::WriteOmissions) {
+    ride_with(&Ride { device, before, after, moves: &MOVES, stop: RIDE_STOP, drain: 1, probe: false, named: true })
+}
+
+/// A ride's shape: the device rate, the latency before and after the fader, the callbacks that
+/// move the fader, the callback that stops, how often the reports are drained (every `drain`
+/// callbacks, and at the end), whether every callback after the first is measured for heap
+/// allocation (`probe`: asserted zero), and whether the lane is named from the play's start
+/// (`named`; otherwise only from the first move's snapshot, as a first touch names it).
+struct Ride<'a> {
+    device: u32,
+    before: usize,
+    after: usize,
+    moves: &'a [usize],
+    stop: usize,
+    drain: usize,
+    probe: bool,
+    named: bool,
+}
+
+fn ride_with(x: &Ride<'_>) -> (Vec<WriteStamp>, transit_mix::WriteOmissions) {
+    let Ride { device, before, after, moves, stop, drain, probe, named } = *x;
     use transit_model::{AutoParam, AutomationMode, ChannelFormat, Insert, TrackKind};
     let mut session = Session::default();
     session.edit.click = false;
@@ -165,7 +186,7 @@ fn ride(device: u32, before: usize, after: usize) -> (Vec<WriteStamp>, transit_m
     {
         let m = &mut session.track_mut(t).unwrap().mixer;
         m.automation_mode = AutomationMode::Touch;
-        m.writing = vec![AutoParam::Volume];
+        m.writing = if named { vec![AutoParam::Volume] } else { Vec::new() };
         m.volume_db = step_db(1);
         if before > 0 {
             m.inserts.push(Some(Insert::new(format!("clap:test.lat.{before}"))));
@@ -185,20 +206,29 @@ fn ride(device: u32, before: usize, after: usize) -> (Vec<WriteStamp>, transit_m
     let mut buffer = vec![0.0f32; 256];
     let mut serial = 1;
     for k in 0..RIDE_CALLBACKS {
-        if MOVES.contains(&k) {
+        if moves.contains(&k) {
             serial += 1;
             session.write_serial = serial;
             session.track_mut(t).unwrap().mixer.volume_db = step_db(serial);
+            session.track_mut(t).unwrap().mixer.writing = vec![AutoParam::Volume];
             control.request(Arc::new(session.clone()), None).unwrap();
             control.service(&mut make);
         }
-        if k == RIDE_STOP {
+        if k == stop {
             control.stop().unwrap();
         }
-        fill(&mut audio, &mut buffer);
+        if probe && k > 0 {
+            let ((), heap) = transit_rt::testing::measure(|| fill(&mut audio, &mut buffer));
+            assert!(heap.is_zero(), "callback {k}: the audio thread allocated: {heap:?}");
+        } else {
+            fill(&mut audio, &mut buffer);
+        }
         control.service(&mut make);
-        control.sessions.bridge.take_write_stamps(&mut stamps);
+        if (k + 1) % drain == 0 {
+            control.sessions.bridge.take_write_stamps(&mut stamps);
+        }
     }
+    control.sessions.bridge.take_write_stamps(&mut stamps);
     assert_eq!(audio.plans.engine().latency, before + after, "the plan compensates both inserts");
     let omissions = control.sessions.bridge.write_stamps_omissions();
     control.retire(audio.plans, audio.actions);
@@ -285,4 +315,77 @@ fn every_heard_move_is_written_at_its_heard_position_at_equal_rates() {
 #[test]
 fn every_heard_move_is_written_at_its_heard_position_at_a_converted_rate() {
     every_heard_move_is_written(44_100);
+}
+
+/// Section 8, converter limits: both rate directions and higher ratios (the device at 22.05, 32,
+/// 44.1, 88.2, 96 and 192 kHz under a 48 kHz session), 960 samples after the fader. Whatever the
+/// ratio: every move's Applied arrives exactly once at its material read, and a report is heard
+/// exactly when its output occurrence lies before the frontier the Stop's cut marks (the End at
+/// the last presented read); nothing is omitted.
+/// Negative control: the strip's reports classified at the application ordinal (`q = r`).
+#[test]
+fn at_every_converter_ratio_a_report_is_heard_exactly_when_its_output_was_presented() {
+    for device in [22_050, 32_000, 44_100, 88_200, 96_000, 192_000] {
+        let (v, omissions) = ride(device, 0, 960);
+        assert_eq!(omissions, transit_mix::WriteOmissions::default(), "{device} Hz");
+        let ends: Vec<&WriteStamp> = v.iter().filter(|x| x.kind == StampKind::End && !x.unheard).collect();
+        assert_eq!(ends.len(), 1, "{device} Hz: one heard End, the Stop's cut: {v:?}");
+        let frontier = ends[0].output.get() + 1;
+        for x in v.iter().filter(|x| x.kind != StampKind::Stopped) {
+            assert_eq!(x.output.get(), x.ordinal.get() + 960, "{device} Hz: q = k + A: {x:?}");
+            assert_eq!(x.at, 96_000 + x.ordinal.get(), "{device} Hz: written at its material read: {x:?}");
+            assert_eq!(x.unheard, x.output.get() >= frontier, "{device} Hz: heard exactly when presented (frontier {frontier}): {x:?}");
+        }
+        for serial in 2..=5 {
+            let n = v.iter().filter(|x| x.kind == StampKind::Applied && x.serial == serial).count();
+            assert_eq!(n, 1, "{device} Hz: step {serial} reported once: {v:?}");
+        }
+    }
+}
+
+/// Section 8, consumer ordering: the interface draining the reports after every callback, every
+/// seventh, or only at the end (a long stall) receives the same stream.
+/// Negative control: none can bite in the rig by construction (the ring is FIFO and holds the
+/// whole ride); the equality is the evidence that release order does not depend on draining.
+#[test]
+fn draining_the_reports_late_or_early_gives_the_same_stream() {
+    for device in [48_000, 44_100] {
+        let base = Ride { device, before: 17, after: 960, moves: &MOVES, stop: RIDE_STOP, drain: 1, probe: false, named: true };
+        let (every, _) = ride_with(&base);
+        for drain in [7, RIDE_CALLBACKS + 1] {
+            let (late, _) = ride_with(&Ride { drain, ..base });
+            assert_eq!(late, every, "{device} Hz, drained every {drain} callbacks");
+        }
+    }
+}
+
+/// Section 8, converted Stop with an entirely discarded first move: the ride's only move (its
+/// snapshot the first to name the lane, as a first touch's is) is made one callback before the
+/// Stop, 960 samples ahead of Main; its output is never presented, so its
+/// Applied arrives unheard (its value governs nothing written) and no heard report is made at all:
+/// the lane keeps its old automation; nothing is omitted (a proven discard).
+/// Negative control: the strip's reports classified at the application ordinal (`q = r`).
+#[test]
+fn a_first_move_whose_output_was_never_presented_writes_nothing() {
+    for device in [48_000, 44_100] {
+        let (v, omissions) = ride_with(&Ride { device, before: 0, after: 960, moves: &[39], stop: 40, drain: 1, probe: false, named: false });
+        let applied: Vec<&WriteStamp> = v.iter().filter(|x| x.kind == StampKind::Applied).collect();
+        assert_eq!(applied.len(), 1, "{device} Hz: {v:?}");
+        assert!(applied[0].unheard, "{device} Hz: the move's Applied is unheard: {v:?}");
+        assert!(v.iter().all(|x| x.unheard || x.kind == StampKind::Stopped), "{device} Hz: nothing heard: {v:?}");
+        assert_eq!(omissions, transit_mix::WriteOmissions::default(), "{device} Hz");
+    }
+}
+
+/// Section 8, the allocation probe: through a confirmed ride (moves, held reports, their release,
+/// the Stop's discard and cut) no callback after the first allocates, at equal and converted rates,
+/// 960 samples after the fader.
+/// Negative control: by construction (a held store that grows would allocate: checked by the
+/// capacity guard in `write_confirm`); the probe is the evidence.
+#[test]
+fn a_confirmed_ride_allocates_nothing_on_the_audio_thread() {
+    for device in [48_000, 44_100] {
+        let (v, _) = ride_with(&Ride { device, before: 17, after: 960, moves: &MOVES, stop: RIDE_STOP, drain: 1, probe: true, named: true });
+        assert!(v.iter().any(|x| x.kind == StampKind::Stopped), "{device} Hz: the ride ran to its Stop");
+    }
 }
