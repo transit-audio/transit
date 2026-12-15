@@ -511,3 +511,7 @@ mod tests;
 #[cfg(test)]
 #[path = "write_oracle_engine_tests.rs"]
 mod engine;
+
+#[cfg(test)]
+#[path = "write_oracle_property_tests.rs"]
+mod property;
