@@ -70,6 +70,7 @@ impl TailWork<'_> {
                 main_arrival: self.latency.main,
                 gains: b.live.gains,
                 sub: b.live.sub,
+                ordinal: b.live.ordinal,
             },
         );
         self.status.note_capacity(need, st);

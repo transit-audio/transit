@@ -15,6 +15,8 @@ pub(crate) struct MixOut<'a> {
     pub(crate) gains: &'a crate::compile::GainIndexes,
     /// The sub-block's number, for the lines' and taps' observation (ADR 0072 definition 4).
     pub(crate) sub: u64,
+    /// The render ordinal of the sub-block's first sample, for the write observation (#614).
+    pub(crate) ordinal: i64,
 }
 
 pub(crate) struct PdcWalk<'a> {
@@ -86,7 +88,7 @@ pub(crate) fn pdc_visit(t: &Track, st: &mut Strip, at: usize, live: bool, walk: 
 /// line had to clamp (0: none). The lines and taps observe themselves (ADR 0072 definition 4 (a),
 /// (b)) into the strip's `heard`, with the longest delay each line's taps hold.
 pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usize, out: MixOut<'_>) -> usize {
-    let MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains, sub } = out;
+    let MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains, sub, ordinal } = out;
     // Hardware inserts: what the strip sent goes into its send path's sink, where the device plays it.
     for h in &strip.hw {
         h.flush(sinks, frames);
@@ -104,7 +106,28 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
             }
         }
     }
-    let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, ramps, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, heard, .. } = strip;
+    let Strip {
+        buf,
+        pre,
+        tap,
+        tap_pre,
+        outbuf,
+        gains: live,
+        ramps,
+        chunk,
+        pdc_out,
+        pdc_pos,
+        edges,
+        sink_routes,
+        touch,
+        track,
+        heard,
+        obs_route,
+        obs_proc,
+        ..
+    } = strip;
+    // What the routing executed, for confirmed writes (#614 design a.6, a.8): observation only.
+    let obs = &mut **obs_route;
     let touch = *touch;
     // The hand ramps of the sends and the output matrix (ADR 0058, decision 7).
     let ramps = &mut **ramps;
@@ -159,15 +182,21 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     } else {
         tap_pre.idle();
     }
-    // This block's read of edge `k` at delay `d`: `None` for the undelayed signal itself.
+    crate::write_observe::routed(obs, obs_proc.processed_at, [tap, tap_pre], sub, ordinal, frames);
+    let (obs_edges, logs) = (&mut obs.edges, &mut obs.logs);
+    // This block's read of edge `k` at delay `d`: `None` for the undelayed signal itself. The read
+    // the tap returned is observed as executed (#614 design a.6), before anything resets it.
     let mut plan = |k: usize, d: usize, pre_fader: bool| {
         let line: &DelayLine = if pre_fader { tap_pre } else { tap };
         let mut spare = EdgeTap::default();
         let e = edges.get_mut(k).unwrap_or(&mut spare);
-        let (from, to, done) = e.step(d, pre_fader, line, frames, sub, &mut seen);
+        let read = e.step(d, pre_fader, line, frames, sub, &mut seen);
+        if let Some(o) = obs_edges.get_mut(k) {
+            o.note(sub, read);
+        }
         let held = if pre_fader { &mut holds_pre } else { &mut holds_post };
         *held = (*held).max(e.holds());
-        (from != 0 || to != 0).then_some((from, to, done))
+        (read.from != 0 || read.to != 0).then_some((read.from, read.to, read.done))
     };
     let src_fmt = strip_format(t, buf.len());
     use crate::fader::{MixerLane, mixer_lane};
@@ -209,6 +238,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
             level: level.run(pos, frames, stopped, run),
             gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, stopped),
             strip: strip_gate,
+            witness: None,
         };
         // Exactly 0 throughout: no audio is read, but the hand state still advances (the source's
         // channel count is all the stage reads of it).
@@ -245,6 +275,20 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
                 continue;
             }
         };
+        // The send's own factor is observed for this block (#614 design a.8): from its constants
+        // when it holds one value (whichever summing branch then runs, the skipped one included),
+        // else per sample inside the fill, before the strip factor joins it.
+        if let Some(log) = logs.get_mut(i) {
+            log.begin(crate::write_observe::send_key(&snd.target, sink_routes.get(i + 1).copied().flatten(), snd.pre_fader), ordinal);
+            match gain.own_closed() {
+                Some(closed) => log.run(frames, closed),
+                None => {
+                    if let crate::summing::StageGain::Send { witness, .. } = &mut gain {
+                        *witness = Some(log);
+                    }
+                }
+            }
+        }
         // Mono sends use the send's own pan, its SendPan lane read per row (decision 10); stereo
         // sends go straight to L/R.
         use crate::fader::pan::PanTerm;

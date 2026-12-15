@@ -206,6 +206,9 @@ mod tests;
 mod touch;
 #[cfg(test)]
 mod touch_tests;
+mod write_observe;
+#[cfg(test)]
+mod write_observe_tests;
 #[cfg(test)]
 mod write_oracle;
 mod write_paths;
@@ -789,6 +792,12 @@ struct Strip {
     /// compensation on, the chain's figure `M` counts with it off; ADR 0072 rule 2.16): the delay
     /// after the level stage of every master before it (#614, `D_after`). 0 for every other strip.
     master_chain: usize,
+    /// What the strip's routing and its processing executed, for confirmed writes across paths
+    /// (#614 design a.6, a.8): made with the strip on the control thread, written by the render,
+    /// read by nothing that decides yet. The routing part stays in the table while the strip is
+    /// away (with the lines and taps), the processing part moves with the strip.
+    obs_route: Box<write_observe::RouteObs>,
+    obs_proc: Box<write_observe::ProcObs>,
 }
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
@@ -884,6 +893,8 @@ impl Strip {
             grab: crate::fader::GrabState::default(),
             stamp_run: write_stamp::StripRun::default(),
             master_chain: 0,
+            obs_route: Box::default(),
+            obs_proc: Box::default(),
         }
     }
 }

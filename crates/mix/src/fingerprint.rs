@@ -375,6 +375,10 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // A master's chain figure for the write reports: written by the latency fold, read by the
         // report after the render.
         master_chain: _,
+        // What the strip executed, for confirmed writes (#614 observation): written by the render,
+        // never read by it.
+        obs_route: _,
+        obs_proc: _,
     } = st;
     // The clip-effect chains, sorted by clip id: the table holds nothing else.
     let ClipFxTable(chains) = clip_fx;

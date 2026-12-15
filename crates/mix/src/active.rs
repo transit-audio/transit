@@ -90,6 +90,9 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
         }
     }
     new.edges = old.edges;
+    // What the strip executed goes on with it (#614 observation), by swapping the allocations.
+    std::mem::swap(&mut new.obs_route, &mut old.obs_route);
+    std::mem::swap(&mut new.obs_proc, &mut old.obs_proc);
     // A press or release can come with new tables (an edit in the same publish): the held and
     // returning parameters go on (#188).
     new.touch = old.touch;

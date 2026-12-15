@@ -55,6 +55,11 @@ impl StripHeard {
 pub(crate) struct Term(Option<usize>);
 
 impl Term {
+    /// The figure last counted (`None`: never), read by the #614 observation.
+    pub(crate) fn last(&self) -> Option<usize> {
+        self.0
+    }
+
     /// Observes the figure the strip's sum counts for this term: one compare and one store. A
     /// figure other than the last, or the first, is a change. Adds the larger of the last and the
     /// current figure to the strip's terms, and returns `fig`.

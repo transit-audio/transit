@@ -68,7 +68,7 @@ impl TailCtx<'_, '_> {
                 st,
                 material,
                 frames,
-                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub },
+                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub, ordinal: live_in.ordinal },
             );
             status.note_capacity(need, st);
         }
@@ -129,7 +129,7 @@ impl TailCtx<'_, '_> {
                 st,
                 material,
                 frames,
-                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub },
+                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub, ordinal: live_in.ordinal },
             );
             status.note_capacity(need, st);
         }

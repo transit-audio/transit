@@ -99,6 +99,7 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
     process_strip_fader(t, strip, block);
+    crate::write_observe::processed(t, strip, block.live.sub, block.live.ordinal);
 }
 
 /// Whether audio track `t` hears its live input this block instead of its clips: Input Monitoring,
@@ -610,6 +611,7 @@ pub(crate) fn process_master(
     // The master's level stage reads at the render position until installment A2 offsets it (#614).
     let reads = crate::read_pos::Reads::plain(pos, live.monitor_only);
     render_level(level, strip, reads, frames, live, rate, |g, buf| g.apply_into(buf, main, frames));
+    crate::write_observe::processed(t, strip, live.sub, live.ordinal);
 }
 
 /// Below this magnitude (about -120 dBFS) a sample counts as silence for insert suspension.

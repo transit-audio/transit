@@ -214,6 +214,7 @@ fn swap_routing(a: &mut Strip, b: &mut Strip) {
     std::mem::swap(&mut a.tap_pre, &mut b.tap_pre);
     std::mem::swap(&mut a.outbuf, &mut b.outbuf);
     std::mem::swap(&mut a.edges, &mut b.edges);
+    std::mem::swap(&mut a.obs_route, &mut b.obs_route);
     std::mem::swap(&mut a.sink_routes, &mut b.sink_routes);
     std::mem::swap(&mut a.meter, &mut b.meter);
     std::mem::swap(&mut a.pdc_out, &mut b.pdc_out);
