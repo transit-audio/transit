@@ -10,8 +10,8 @@
 //! the terminals. From the terminals and the presentation (the final frontier, the discarded
 //! intervals, a Stop) it derives, per application: whether it was truly heard, whether it had any
 //! consequence (a terminal sample, presented or not, or a key input), whether it was still stored
-//! when a Stop cleared the lines, and whether a scheduled change fell inside its storage lifetime
-//! (legitimate uncertainty). Capacity failures are never inferred here: an implementation reports
+//! when a Stop cleared the lines, and whether a scheduled change on storage it passed through fell
+//! inside its storage lifetime (legitimate uncertainty). Capacity failures are never inferred here: an implementation reports
 //! them and [`check`] accepts an `unconfirmed` omission only where one covers the application.
 //!
 //! Independence: this module and its tests share no code with the implementation under test. It
@@ -161,22 +161,22 @@ impl Scenario {
         q < self.frontier && !within(&self.discards, q)
     }
 
-    /// Every scheduled change: `[from, to)` render ordinals in which a read changes (a crossfade
-    /// spans its samples; a latency change, a freeze's start and end and an adoption are one
-    /// sample).
-    fn changes(&self) -> Vec<(i64, i64)> {
+    /// Every scheduled change: the node whose storage or reads it changes and the `[from, to)`
+    /// render ordinals in which a read changes (a crossfade spans its samples; a latency change, a
+    /// freeze's start and end and an adoption adding or removing an edge are one sample).
+    fn changes(&self) -> Vec<(usize, i64, i64)> {
         let mut v = Vec::new();
-        for n in &self.nodes {
-            v.extend(n.latency.iter().skip(1).map(|x| (x.0, x.0 + 1)));
+        for (j, n) in self.nodes.iter().enumerate() {
+            v.extend(n.latency.iter().skip(1).map(|x| (j, x.0, x.0 + 1)));
             for &(a, b) in &n.frozen {
-                v.push((a, a.saturating_add(1)));
-                v.push((b, b.saturating_add(1)));
+                v.push((j, a, a.saturating_add(1)));
+                v.push((j, b, b.saturating_add(1)));
             }
             for e in &n.edges {
-                v.extend(e.delay.iter().skip(1).map(|x| (x.0, x.0 + XFADE)));
+                v.extend(e.delay.iter().skip(1).map(|x| (j, x.0, x.0 + XFADE)));
                 for &(a, b) in &e.exists {
-                    v.push((a, a.saturating_add(1)));
-                    v.push((b, b.saturating_add(1)));
+                    v.push((j, a, a.saturating_add(1)));
+                    v.push((j, b, b.saturating_add(1)));
                 }
             }
         }
@@ -200,7 +200,12 @@ pub(crate) struct App {
     pub(crate) stored: bool,
     /// The last render ordinal at which some storage could still hold it.
     pub(crate) resident: i64,
-    /// A scheduled change fell inside `[r, resident]`.
+    /// The nodes it passed through (made there, or taken in as input), sorted: the storage it
+    /// could occupy is theirs.
+    pub(crate) passed: Vec<usize>,
+    /// A scheduled change on a node it passed through fell inside `[r, resident]` (review of #614
+    /// paths: legitimate uncertainty is scoped to the storage the application passed through; a
+    /// change on a node it never reached is not its uncertainty).
     pub(crate) uncertain: bool,
 }
 
@@ -238,7 +243,17 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     let nn = s.nodes.len();
     let nb = s.nodes.iter().flat_map(|n| n.edges.iter()).filter_map(|e| if let To::Bus(b) = e.to { Some(b + 1) } else { None }).max().unwrap_or(0);
     let mut apps: Vec<App> = (0..s.len)
-        .map(|r| App { r, k: r - value(&s.delta, r), reached: Vec::new(), heard: false, keyed: false, stored: false, resident: r, uncertain: false })
+        .map(|r| App {
+            r,
+            k: r - value(&s.delta, r),
+            reached: Vec::new(),
+            heard: false,
+            keyed: false,
+            stored: false,
+            resident: r,
+            passed: Vec::new(),
+            uncertain: false,
+        })
         .collect();
     // Per node: executed samples so far, the insert's input history, the post and pre lines'
     // history (each in executed order), and each edge's tap.
@@ -253,9 +268,9 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     // Entries into storage: (tag, node, executed count at entry, samples it holds).
     let mut entries: Vec<(i64, usize, i64, i64)> = Vec::new();
     let mut buses: Vec<Vec<Tags>> = vec![vec![Vec::new(); s.end as usize + 1]; nb];
-    // Crossfades as executed, `[from, to)` render ordinals from the scheduled change to the end of
-    // its crossfade (a wait for history included).
-    let mut moved: Vec<(i64, i64)> = Vec::new();
+    // Crossfades as executed: the node, and `[from, to)` render ordinals from the scheduled change
+    // to the end of its crossfade (a wait for history included).
+    let mut moved: Vec<(usize, i64, i64)> = Vec::new();
     let mut asked: Vec<Vec<Option<i64>>> = s.nodes.iter().map(|n| vec![None; n.edges.len()]).collect();
     for n in 0..s.end {
         for (j, node) in s.nodes.iter().enumerate() {
@@ -267,6 +282,14 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             // This sample's index among the samples the node executed.
             let x = execs[j] - 1;
             let input: Tags = node.input.and_then(|b| buses.get(b)).map(|b| b[n as usize].clone()).unwrap_or_default();
+            let tagged = j == s.writer && n < s.len;
+            for &t in input.iter().chain(tagged.then_some(&n)) {
+                if let Some(a) = apps.get_mut(t as usize)
+                    && let Err(i) = a.passed.binary_search(&j)
+                {
+                    a.passed.insert(i, j);
+                }
+            }
             let lat = value(&node.latency, n);
             if lat > 0 {
                 for &t in &input {
@@ -277,7 +300,6 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
             let i = ins[j].len() as i64 - 1;
             let mut out: Tags = if i - lat >= 0 { ins[j][(i - lat) as usize].clone() } else { Vec::new() };
             let pre_tags = out.clone();
-            let tagged = j == s.writer && n < s.len;
             if tagged {
                 join(&mut out, &[n]);
             }
@@ -330,11 +352,11 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
                 if d == tap.eff {
                     *since_ask = n;
                 } else if n % s.block == 0 && x - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|h| hist.len() as i64 - 1 - d >= h)) {
-                    moved.push((*since_ask, i64::MAX));
+                    moved.push((j, *since_ask, i64::MAX));
                     *tap = Tap { eff: d, from: tap.eff, start: x, moving: Some(moved.len() - 1) };
                 }
                 if let Some(m) = tap.moving.filter(|_| x - tap.start >= XFADE) {
-                    moved[m].1 = n;
+                    moved[m].2 = n;
                     tap.moving = None;
                 }
                 let read = |d: i64| -> Tags {
@@ -393,7 +415,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
     for a in &mut apps {
         a.reached.sort_by_key(|x| (x.1, x.0));
         a.heard = a.reached.iter().any(|&(to, q)| to != To::Key && s.presented(q));
-        a.uncertain = changes.iter().any(|&(c0, c1)| c0 <= a.resident && c1 > a.r);
+        a.uncertain = changes.iter().any(|&(j, c0, c1)| c0 <= a.resident && c1 > a.r && a.passed.binary_search(&j).is_ok());
     }
     apps
 }

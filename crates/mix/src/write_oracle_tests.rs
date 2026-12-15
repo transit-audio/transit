@@ -294,3 +294,42 @@ fn a_growing_delay_waits_for_history() {
     assert!(apps[950].reached.contains(&(To::Main, 1_050)) && apps[50].reached.contains(&(To::Main, 1_050)));
     assert!(apps[600].uncertain && apps[880].uncertain, "the wait is a change");
 }
+
+/// Legitimate uncertainty is scoped to the storage an application passed through (review of #614
+/// paths: "narrow the oracle's Unsettled to the storage the application passed through"). The
+/// writer's output waits 100 (its line holds every application for its 2,048 samples); a
+/// post-fader send, closed by its own factor below 250, feeds a 64-sample reader on Main; a reader
+/// of a bus nobody writes changes its latency at 300, and so does the first reader. Application
+/// 100 passed the writer only (its send was closed): neither change is its uncertainty. Application
+/// 260 passed the first reader and is resident when that reader's latency changes: uncertain;
+/// with only the unconnected reader changing, 260 is certain too. An `unsettled` omission of 100 is unjustified and loses a heard application.
+/// Negative control: every change counted for every application (the old rule).
+#[test]
+fn uncertainty_is_scoped_to_the_nodes_an_application_passed_through() {
+    let mut send = Edge::send(To::Bus(0), 0, false);
+    send.closed = vec![(0, 250)];
+    let mut reader = Node::new(Some(0), 64, vec![Edge::out(To::Main, 0)]);
+    reader.latency.push((300, 128));
+    let mut stranger = Node::new(Some(1), 64, vec![Edge::out(To::Main, 0)]);
+    stranger.latency.push((300, 128));
+    let nodes = vec![Node::new(None, 0, vec![Edge::out(To::Main, 100), send]), reader, stranger];
+    let s = Scenario::new(nodes.clone(), 400, 3_000);
+    let apps = run(&s);
+    assert_eq!((apps[100].passed.clone(), apps[260].passed.clone()), (vec![0], vec![0, 1]));
+    assert!(apps[100].heard && apps[100].resident >= 300, "heard and resident when the readers change");
+    assert!(!apps[100].uncertain, "no change on a node it passed through");
+    assert!(apps[260].uncertain, "its reader changed while it was resident");
+    let mut quiet = nodes;
+    quiet[1].latency.truncate(1);
+    assert!(!run(&Scenario::new(quiet, 400, 3_000))[260].uncertain, "the unconnected reader's change is not its uncertainty");
+    let mut o = Outcome::default();
+    let written: Vec<bool> = apps.iter().map(|a| a.r != 100).collect();
+    for a in &apps {
+        o.decided.push((a.r, (a.r == 100).then_some(Omit::Unsettled)));
+        if a.r != 100 {
+            o.points.push((a.r, a.k));
+        }
+    }
+    o.cuts = boundaries(s.len, &written);
+    assert_eq!(check(&s, &apps, &o), vec![Violation::HeardNotWritten(100)], "an unsettled omission with no change where it passed");
+}
