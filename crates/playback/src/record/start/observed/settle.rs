@@ -5,6 +5,7 @@
 //! declared break) and no pending dispatch candidate. Counted in captured frames at the nominal
 //! rate, never in elapsed worker time.
 use super::history::{Found, History};
+use super::store::Record;
 
 /// The settling second of a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,11 +27,17 @@ impl History {
     /// The settling second of a start estimated at frame `f_hat`, whose region begins at frame
     /// `region_start`, in history scope `scope`. Bounded: one pass over at most `RECORDS` records
     /// and over the entries of one nominal second (a binary search, then at most `CAPACITY`).
+    /// Excursion records are not read here: [`History::excursion_at`] reads them.
     pub(crate) fn settling(&self, f_hat: u64, region_start: u64, scope: u64) -> Settling {
+        self.settling_of(f_hat, region_start, scope, |r| !r.excursion_only())
+    }
+
+    /// [`History::settling`] over the records `counted` selects.
+    pub(crate) fn settling_of(&self, f_hat: u64, region_start: u64, scope: u64, counted: impl Fn(&Record) -> bool) -> Settling {
         let rate = u64::from(self.rate);
         let mut since = None::<u64>;
         let mut open = false;
-        for record in self.store.records().iter().filter(|r| r.scope == scope && r.start_frame < region_start) {
+        for record in self.store.records().iter().filter(|r| r.scope == scope && r.start_frame < region_start && counted(r)) {
             since = Some(since.map_or(record.end_frame, |s| s.max(record.end_frame)));
             open |= !record.final_end();
         }

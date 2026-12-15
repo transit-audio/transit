@@ -80,6 +80,8 @@ pub(crate) enum Found {
     Veto,
     Admission,
     Dispatch,
+    /// One observation beyond `L` from both neighboring established levels (`excursion.rs`).
+    Excursion,
 }
 
 /// An uncertain interval: frames `[start_frame, end_frame)`, with host times for the log.

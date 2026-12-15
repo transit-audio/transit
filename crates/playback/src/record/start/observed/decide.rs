@@ -46,6 +46,8 @@ pub(crate) enum Cause {
     Coverage,
     /// Unresolved at the deadline: what the start was waiting for.
     Deadline(Wait),
+    /// An excursion above `L` touches the region (`excursion.rs`).
+    Excursion,
     /// Arithmetic out of range.
     Arithmetic,
 }
@@ -544,7 +546,9 @@ impl History {
     }
 
     fn region_touched(&self, support: &Support, scope: u64) -> bool {
-        self.region(support).is_some_and(|(_, start, end)| self.store.records().iter().any(|r| r.scope == scope && r.touches_region(start, end)))
+        self.region(support).is_some_and(|(_, start, end)| {
+            self.store.records().iter().any(|r| r.scope == scope && !r.excursion_only() && r.touches_region(start, end))
+        })
     }
 
     /// `frame` is the final estimate `F`; `f_hat` the provisional `F̂`, from which the settling
@@ -628,6 +632,12 @@ impl History {
         if !self.trailing_consistent(support, first, med2, frame, scatter) {
             return waiting(Wait::Trailing);
         }
+        // An excursion where O3 forbids Exact: its outcome is chosen in one place.
+        let (excursion, excursion_settled) = self.excursion_at(scope, region_start, region_end, f_hat);
+        if let Some(at) = excursion {
+            return super::excursion::excursion_outcome(at, frame);
+        }
+        let settled = settled.max(excursion_settled);
         let quality = support.used[..n].iter().filter_map(|&s| self.entry(s)).map(|e| e.quality).fold(Quality::Measured, lowest);
         if quality == Quality::Arrival {
             return Decision::Approximate { frame, reason: Approximation::Arrival };

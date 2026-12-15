@@ -77,6 +77,8 @@ fn every_dense_comparison_on_the_healthy_focusrite_trace_is_clean() {
         assert_eq!(cmp.dense_found, 0, "open {open}");
         assert!(cmp.dense_evaluated >= 490, "open {open}: {}", cmp.dense_evaluated);
         assert!(history.store().records().is_empty(), "open {open}: zero intervals");
+        // Real stamps: no observation departs from its neighboring levels by more than 2 ms.
+        assert_eq!(history.excursions_found().0, 0, "open {open}: zero excursions");
         range = (range.0.min(low), range.1.max(high));
     }
     // The design's figures (the judge's replay): -0.082875 to +0.068850 ms.
@@ -122,7 +124,11 @@ fn every_injected_step_on_the_focusrite_trace_is_detected_at_its_physical_split(
 
 /// The union (design mutation list): the dense-only injection of 2.1 ms before observation 25
 /// of open 0 is detected by three dense comparisons whose spans union to [15, 35) in observation
-/// indices: ONE record of three detections.
+/// indices: ONE record of three dense detections. Since excursion detection (the sweep ruling) the
+/// record holds a fourth member inside the same extent: one observation beside the step departs
+/// from both neighboring four-point levels by more than 2 ms (the step plus its own jitter on the
+/// trace), an excursion O3 forbids placing across; the record's extent and its dense findings are
+/// unchanged.
 #[test]
 fn a_dense_only_injection_before_25_is_one_record_of_three_detections() {
     let observations = injected(0, 25, 2_100_000);
@@ -135,8 +141,12 @@ fn a_dense_only_injection_before_25_is_one_record_of_three_detections() {
     assert_eq!(records.len(), 1);
     let record = records[0];
     assert_eq!((record.start_frame, record.end_frame), (observations[15].first_frame, observations[35].first_frame));
-    assert_eq!(record.members, 3);
-    assert!(record.found(Found::Dense) && !record.found(Found::FourPoint));
+    let (excursions, excursion) = history.excursions_found();
+    println!("excursions {excursions} {excursion:?}");
+    assert_eq!(excursions, 1);
+    assert!(excursion.is_some_and(|i| i.start_frame >= record.start_frame && i.end_frame <= record.end_frame));
+    assert_eq!(record.members, 3 + 1, "three dense detections and the excursion");
+    assert!(record.found(Found::Dense) && record.found(Found::Excursion) && !record.found(Found::FourPoint));
 }
 
 /// The dense scope's sparse suppression (design line 6 iv; R3, latch middle of 22): at 85 ms
@@ -277,5 +287,35 @@ fn a_start_100_ms_after_an_injected_step_is_unsettled_on_the_focusrite_trace() {
         }
         println!("{:.1} ms: {unsettled} of {complete} complete +100 ms checks unsettled", ns as f64 / 1e6);
         assert_eq!((complete, unsettled), (892, 892), "{ns} ns");
+    }
+}
+
+/// The margin on real stamps (usability-cost evidence for the maintainer): on both opens of the
+/// Focusrite trace, every observation's `φ` departure from the before and the after neighboring
+/// four-point levels. The trace's stamps are a sawtooth (rising about 0.33 ms per callback, falling
+/// about 2.6 ms at each reset), so a peak observation can lie beyond 2 ms of ONE neighboring level;
+/// none lies beyond 2 ms of BOTH, which is what an excursion needs. Logged, and asserted below 2 ms.
+#[test]
+fn no_focusrite_observation_departs_from_both_neighboring_levels() {
+    for open in 0..2 {
+        let observations = super::observed_trace::focusrite(open);
+        let mut history = History::new(observations[0].key, 48_000);
+        for &o in &observations {
+            history.push(o);
+        }
+        let (mut one_sided, mut both, mut beyond_one) = (0f64, 0f64, 0usize);
+        for j in 0..history.pushed() {
+            if let Some((before, after)) = history.departures_ns(j) {
+                one_sided = one_sided.max(before.abs().max(after.abs()));
+                both = both.max(before.abs().min(after.abs()));
+                beyond_one += usize::from(before.abs().max(after.abs()) > 2e6);
+            }
+        }
+        println!(
+            "open {open}: largest one-sided departure {:.3} ms ({beyond_one} beyond 2 ms), largest departure from both {:.3} ms",
+            one_sided / 1e6,
+            both / 1e6
+        );
+        assert!(both <= 2e6, "open {open}: {both} ns");
     }
 }

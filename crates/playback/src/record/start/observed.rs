@@ -23,6 +23,7 @@ mod compare;
 mod compare_tests;
 mod decide;
 mod dense;
+mod excursion;
 mod history;
 #[cfg(test)]
 mod history_tests;

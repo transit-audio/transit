@@ -188,6 +188,9 @@ pub(crate) struct Comparisons {
     pub veto: Option<super::veto::Veto>,
     pub vetoes: u64,
     pub vetoes_found: u64,
+    /// Excursions recorded and the newest (`excursion.rs`), for logs.
+    pub excursions: u64,
+    pub last_excursion: Option<Interval>,
 }
 
 impl History {
@@ -306,8 +309,11 @@ impl History {
             self.veto_evidence(s);
             match self.split_after(s) {
                 Outcome::Pending => break,
-                Outcome::Unevaluated => {}
-                Outcome::Final(split) => self.finalized(s, split),
+                Outcome::Unevaluated => self.excursions(s),
+                Outcome::Final(split) => {
+                    self.finalized(s, split);
+                    self.excursions(s);
+                }
             }
             self.cmp.next = s + 1;
         }

@@ -54,14 +54,15 @@ fn final_end_blocks(case: &Case) -> u64 {
 /// cases), 15,019 of 15,123.
 const MAIN_FAILURES: [(u64, usize, usize); 3] = [(256, 4_860, 4_878), (1_024, 5_016, 5_034), (4_096, 5_143, 5_211)];
 
-/// What observed placement gives on each period, MEASURED at the switch: (failures, cases), 1,071 of
-/// 15,123 (b076i-scratch f3-sweep-cases.log lists every case). None is a wrong placement: 1,070 are
-/// O3 Exacts on the truth itself (0 frames off) for displacements one or two blocks long (one at
-/// 4096 frames), which the decision sets aside as a singleton or pair where the oracle wants a
-/// refusal for any undeclared event above 2 ms within reach; one (4096 frames, 44.1 kHz) is a
-/// refusal of a start four blocks before a 20.1 ms dropout, beyond the oracle's reach. Each failing
-/// Exact is also held to the truth within one frame ([`Tally::off_truth`]).
-const OBSERVED_FAILURES: [(u64, usize); 3] = [(256, 392), (1_024, 462), (4_096, 217)];
+/// What observed placement gives on each period, MEASURED: (failures, cases), 1 of 15,123
+/// (b076k-scratch logs every case). At the switch it was 1,071 (392, 462, 217): 1,070 Exacts across
+/// an undeclared excursion above 2 ms of one or two blocks, which the robust levels outvoted and no
+/// interval recorded (the sweep ruling: DECISION WRONG; corrected by excursion detection,
+/// `record/start/observed/excursion.rs`: every one is now refused). The one left (4096 frames,
+/// 44.1 kHz) is a refusal of a start four blocks before a 20.1 ms dropout whose edge split the
+/// oracle's reach does not reconstruct (the ruling: ORACLE; the oracle's fix is the next commit).
+/// Each failing Exact is also held to the truth within one frame ([`Tally::off_truth`]).
+const OBSERVED_FAILURES: [(u64, usize); 3] = [(256, 0), (1_024, 0), (4_096, 1)];
 
 #[derive(Clone, Copy, Debug)]
 enum Latch {
