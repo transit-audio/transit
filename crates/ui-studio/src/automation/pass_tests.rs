@@ -612,8 +612,14 @@ fn a_still_write_pass_replaces_the_old_automation_up_to_stop() {
     t.key("Space");
     t.frames(3);
     let pts = t.points(a, &AutoParam::Volume);
-    assert!(pts.iter().all(|p| p.1 == 0.0), "the old points under the hold are replaced: {pts:?}");
-    assert!(pts.last().is_some_and(|p| p.0 > 30_000), "the hold's end is written: {pts:?}");
+    // Curve protection (#614): the lane's first and last points are the guards beside what the pass
+    // wrote, holding the old curve (-20 dB) at the adjacent samples.
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    assert_eq!((first.1, last.1), (-20.0, -20.0), "the guards hold the old curve: {pts:?}");
+    let written = &pts[1..pts.len() - 1];
+    assert_eq!((written[0].0, written[written.len() - 1].0), (first.0 + 1, last.0 - 1), "the guards are adjacent: {pts:?}");
+    assert!(written.iter().all(|p| p.1 == 0.0), "the old points under the hold are replaced: {pts:?}");
+    assert!(written.last().is_some_and(|p| p.0 > 30_000), "the hold's end is written: {pts:?}");
 }
 
 /// The same across a loop wrap: the hold of the lap before the wrap is closed where it ran to, so

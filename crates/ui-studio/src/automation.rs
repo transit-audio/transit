@@ -370,6 +370,9 @@ pub struct AutoState {
     /// Per written lane, the time spans the pass wrote (a locate starts a new span), and the undo
     /// counter after the pass's latest write: if it still holds at the end, the pass is the newest step.
     spans: HashMap<(TrackId, String), Vec<(Samples, Samples)>>,
+    /// The session as it stood when the running pass began: the curve every guard of its curve
+    /// protection holds (`pass::guard`).
+    origin: Option<std::sync::Arc<transit_model::Session>>,
     pass_mark: u64,
     /// What the last thinning removed, for `ui.inspect`.
     pub thinned: usize,

@@ -421,6 +421,15 @@ pub(super) fn follow_tempo(app: &mut StudioApp) {
             }
         }
     }
+    // The lanes as the pass began, which the curve protection's guards are valued from, move with
+    // the edit exactly as the document's did (the engine's own retime), so a guard written after it
+    // holds the old curve at the same musical place.
+    if let Some(o) = app.auto.origin.as_mut() {
+        let mut moved = (**o).clone();
+        if transit_engine::retime::move_material(&mut moved, &|x| conv.at(x)).is_ok() {
+            *o = Arc::new(moved);
+        }
+    }
 }
 
 /// One stamped lane the pass writes this frame, with its value and whether its control is held.

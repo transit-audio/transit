@@ -195,6 +195,8 @@ fn a_pass_keeps_the_lanes_automation_before_its_first_stamped_point() {
         // The pass starts a frame in; the old points lie between it and the first stamp.
         assert!(start >= begun && start + 420 > begun + 1_100 && start < begun + 1_000, "the pass began where play began: {start}");
         let prior = t.points(a, &AutoParam::Volume);
+        // The curve protection's guard (#614) before the first stamp holds the old curve there.
+        let guard = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().value_at(start + 419, 0.0);
         let bits = |v: &[(i64, f32)]| v.iter().map(|(at, x)| (*at, x.to_bits())).collect::<Vec<_>>();
         move_to(&mut t, a, -3.0);
         report_kind(&mut t, a, StampKind::Applied, start - 1_536, true);
@@ -203,7 +205,8 @@ fn a_pass_keeps_the_lanes_automation_before_its_first_stamped_point() {
         report(&mut t, a, first, start + 420);
         let pts = t.points(a, &AutoParam::Volume);
         let before: Vec<(i64, f32)> = pts.iter().copied().filter(|p| p.0 < start + 420).collect();
-        let kept: Vec<(i64, f32)> = prior.iter().copied().filter(|p| p.0 < start + 420).collect();
+        let mut kept: Vec<(i64, f32)> = prior.iter().copied().filter(|p| p.0 < start + 420).collect();
+        kept.push((start + 419, guard));
         assert_eq!(bits(&before), bits(&kept), "begun at {begun}: the automation before the first stamp is as it was");
         assert!(
             pts.contains(&(start + 420, -6.0)) && !pts.iter().any(|p| p.0 == start),
@@ -223,6 +226,8 @@ fn a_pass_keeps_the_lanes_automation_before_its_first_stamped_point() {
     set_point(&mut t, a, 90_000, -2.0);
     set_point(&mut t, a, 100_000, -10.0);
     set_point(&mut t, a, 200_000, -4.0);
+    // The curve protection's guards (#614) beside the hold hold this lane's curve.
+    let old = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().clone();
     t.app.run("transport.locate", json!({"at": 96_000})).unwrap();
     t.frames(2);
     t.key("Space");
@@ -236,7 +241,7 @@ fn a_pass_keeps_the_lanes_automation_before_its_first_stamped_point() {
     t.held(STOP_WAIT_FRAMES as usize + 1);
     assert_eq!(
         t.points(a, &AutoParam::Volume),
-        vec![(90_000, -2.0), (96_000, -6.0), (284_927, -6.0)],
+        vec![(90_000, -2.0), (95_999, old.value_at(95_999, 0.0)), (96_000, -6.0), (284_927, -6.0), (284_928, old.value_at(284_928, 0.0))],
         "the hold from the first read of played audio to Stop; the point before it as it was"
     );
 }
@@ -877,6 +882,14 @@ fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_i
             for (at, v) in [(10_000, -20.0), (30_000, -15.0), (300_000, -1.0)] {
                 set_point(&mut t, a, at, v);
             }
+            // The curve protection's guards (#614): before the ride, written before the tempo
+            // command from the lane as the pass began (then retimed with every point); after the
+            // End, written after it from that lane retimed with the command.
+            let orig = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+            let mut retimed = orig.clone();
+            retimed.points.iter_mut().for_each(|p| p.at = conv(p.at));
+            let pre = (conv(23_999), orig.value_at(23_999, 0.0));
+            let post = (conv(72_000) + 1, retimed.value_at(conv(72_000) + 1, 0.0));
             t.frames(3);
             t.key("Space");
             assert!(t.app.is_playing(), "{ctx}");
@@ -904,10 +917,12 @@ fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_i
                 t.points(a, &AutoParam::Volume),
                 vec![
                     (conv(10_000), -20.0),
+                    pre,
                     (conv(24_000), -6.0),
                     (conv(60_000) - 1, -6.0),
                     (conv(60_000), -9.0),
                     (conv(72_000), -9.0),
+                    post,
                     (conv(300_000), -1.0)
                 ],
                 "{ctx}"
@@ -926,6 +941,9 @@ fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_i
 fn a_second_release_before_the_first_ones_report_closes_its_own_run() {
     let mut t = T::new();
     let (a, _) = touch_scene(&mut t, &[(15_000, -3.0), (25_000, -12.0), (35_000, -20.0), (50_000, -1.0)]);
+    // The curve protection's guards (#614) beside each run hold this lane's curve.
+    let old = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    let g = |x: i64| (x, old.value_at(x, 0.0));
     t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
     t.steps(2, false, Some(a));
     let s1 = *t.app.auto.stamps.pending_for(a).last().expect("the move is named");
@@ -947,7 +965,18 @@ fn a_second_release_before_the_first_ones_report_closes_its_own_run() {
     }
     assert_eq!(
         t.points(a, &AutoParam::Volume),
-        vec![(10_000, -6.0), (20_000, -6.0), (25_000, -12.0), (30_000, -9.0), (40_000, -9.0), (50_000, -1.0)],
+        vec![
+            g(9_999),
+            (10_000, -6.0),
+            (20_000, -6.0),
+            g(20_001),
+            (25_000, -12.0),
+            g(29_999),
+            (30_000, -9.0),
+            (40_000, -9.0),
+            g(40_001),
+            (50_000, -1.0)
+        ],
         "two runs, each closed at its release"
     );
 }
@@ -1073,12 +1102,16 @@ fn the_stretch_before_a_lanes_first_stamp_keeps_prior_automation() {
     heard_pass(&mut t, a, 96_000, 100_000, 5_000);
     let bits = |v: &[(i64, f32)]| v.iter().map(|(at, x)| (*at, x.to_bits())).collect::<Vec<_>>();
     let prior = t.points(a, &AutoParam::Volume);
+    // The curve protection's guard (#614) before the first report holds the old curve there.
+    let guard = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().value_at(101_999, 0.0);
     let s = move_to(&mut t, a, -12.0);
     t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 102_000, SourceOrd::new(7_000)));
     t.held(1);
     let pts = t.points(a, &AutoParam::Volume);
     let before: Vec<(i64, f32)> = pts.iter().copied().filter(|p| p.0 < 102_000).collect();
-    assert_eq!(bits(&before), bits(&prior), "the stretch before the first stamp is as it was");
+    let mut kept = prior.clone();
+    kept.push((101_999, guard));
+    assert_eq!(bits(&before), bits(&kept), "the stretch before the first stamp is as it was");
     assert!(pts.contains(&(102_000, -12.0)) && !pts.iter().any(|p| p.0 == 100_000), "the curve begins at the first report: {pts:?}");
 }
 
@@ -1102,7 +1135,13 @@ fn a_held_control_in_write_mode_begins_at_its_first_engine_report() {
     t.held(1);
     report_at(&mut t, a, StampKind::End, 150_000, 55_000);
     t.held(STOP_WAIT_FRAMES as usize + 1);
-    assert_eq!(t.points(a, &AutoParam::Volume), vec![(99_000, -1.0), (102_500, -6.0), (150_000, -6.0)], "the hold from the first report to Stop");
+    // With the curve protection's guards (#614) beside the run: the old curve (-1 dB) at 102,499 and
+    // 150,001.
+    assert_eq!(
+        t.points(a, &AutoParam::Volume),
+        vec![(99_000, -1.0), (102_499, -1.0), (102_500, -6.0), (150_000, -6.0), (150_001, -1.0)],
+        "the hold from the first report to Stop"
+    );
 }
 
 // ---- The grab rule (ADR 0058 P.8 and P.11 as amended 2026-12-13) ----

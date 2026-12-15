@@ -616,3 +616,6 @@ fn placement_matches_the_baseline() {
     let first_lines: Vec<&str> = failures.iter().filter_map(|f| f.lines().next()).collect();
     assert!(failures.is_empty(), "{} fixture(s) differ from the base:\n{}\n\n{}", failures.len(), first_lines.join("\n"), failures.join("\n\n"));
 }
+
+#[path = "existing_curve_tests.rs"]
+mod existing_curve_tests;

@@ -59,6 +59,9 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         app.auto.passed.retain(|id| !done.contains(id));
         thin_after_pass(app, &done, true);
     }
+    if app.auto.origin.is_none() {
+        app.auto.origin = Some(app.engine.session_arc());
+    }
     stamps::begin(app);
     let pos = app.engine.transport.position;
     let step = app.engine.session().sample_rate.samples(WRITE_STEP_S);
@@ -174,6 +177,7 @@ fn finish(app: &mut StudioApp) {
     }
     app.auto.passed.clear();
     app.auto.spans.clear();
+    app.auto.origin = None;
     app.auto.last.clear();
     app.auto.last_v.clear();
     app.auto.skipped.clear();
@@ -207,6 +211,10 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
         }
     }
     app.auto.skipped.remove(&key);
+    if from.is_none() {
+        // A run begins: the curve before it stays as it was.
+        ok &= guard(app, id, lane, pos.saturating_sub(1));
+    }
     for (cmd, p) in lane.set_cmds(t, pos, v, from) {
         ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
     }
@@ -226,8 +234,40 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
     }
     app.auto.points_written += 1;
     app.auto.last.insert(key, pos);
+    // The curve after the run's newest point stays as it was until the run goes on (its next point
+    // clears this guard, which lies between them).
+    guard(app, id, lane, pos.saturating_add(1));
     app.auto.pass_mark = app.engine.revision;
     true
+}
+
+/// Curve protection (#614, the bounded design's C3; the curve ruling): a written run changes the
+/// lane's curve only inside itself. Beside a run's first point and after its newest one, a guard
+/// point at `at` holds the value the lane had there when the pass began, made by
+/// [`transit_model::AutomationLane::guard`] (the automation trim's construction) from that lane, never
+/// from the lane as written since, so writing a stretch again accumulates no rounding. It goes in
+/// through the pass's own command (`automation.set_point`, the pass's undo step). No guard where the
+/// lane was empty when the pass began (there was no curve to keep), where it had a point at `at`
+/// (that point and its group's order are kept as they are), at a negative position, or inside a
+/// stretch this pass has written to the lane (performed data is never overwritten). Nothing here
+/// counts confirmations: a guard follows the points written, however their reports were proven.
+/// Returns whether every guard command applied.
+fn guard(app: &mut StudioApp, id: TrackId, lane: &Lane, at: Samples) -> bool {
+    let key = (id, lane.id());
+    if at < 0 || app.auto.spans.get(&key).is_some_and(|v| v.iter().any(|&(a, b)| at >= a && at <= b)) {
+        return true;
+    }
+    let Some(t) = app.auto.origin.as_ref().and_then(|s| s.track(id)).cloned() else { return true };
+    let mut ok = true;
+    for id_str in lane.param_ids(&t) {
+        let Some(param) = AutoParam::parse(&id_str) else { continue };
+        let Some(old) = t.lane(&param).filter(|l| !l.points.is_empty() && !l.points.iter().any(|p| p.at == at)) else { continue };
+        // The lane has points, so the default is never read.
+        let g = old.guard(at, 0.0);
+        let p = json!({"track": id.0, "param": id_str, "at": g.at, "value": g.value});
+        ok &= app.execute_ui_merged("automation.set_point", &p, PASS).is_ok();
+    }
+    ok
 }
 
 /// The lane of the mixer control or track-header volume being dragged, if any.
