@@ -126,6 +126,33 @@ fn a_click_opens_the_list_and_a_row_makes_the_receiving_track() {
     }
 }
 
+/// The engine's undo history and the session's tracks: what a command leaves behind.
+fn outcome(app: &mut StudioApp) -> (Value, Value) {
+    let history = app.engine.execute("engine.history", &json!({})).unwrap();
+    (history, serde_json::to_value(&app.engine.session().tracks).unwrap())
+}
+
+/// The control is a presentation of `track.new_from_output`: a pick leaves exactly what that
+/// command run directly leaves (the same undo history and the same tracks), and opening the list
+/// changes nothing until a row is picked.
+#[test]
+fn a_pick_from_the_list_is_track_new_from_output_and_opening_changes_nothing() {
+    for ppp in SCALES {
+        let mut picked = Rig::new(ppp, 9);
+        let before = outcome(&mut picked.app);
+        picked.open_list();
+        assert_eq!(outcome(&mut picked.app), before, "opening the list changes nothing at {ppp}");
+        let row = picked.rows().into_iter().find(|m| m.value == "output:5").expect("the row of output 5");
+        click(&mut picked.app, mid(row.rect));
+        picked.frames(6);
+        let mut direct = Rig::new(ppp, 9);
+        direct.app.run("track.new_from_output", json!({"track": direct.t.0, "output": 5})).unwrap();
+        direct.frames(6);
+        assert_ne!(outcome(&mut picked.app), before, "the pick made a track at {ppp}");
+        assert_eq!(outcome(&mut picked.app), outcome(&mut direct.app), "the pick is the command at {ppp}");
+    }
+}
+
 #[test]
 fn the_replace_instrument_dropdown_is_only_instruments() {
     for ppp in SCALES {
