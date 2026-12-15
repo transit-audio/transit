@@ -11,8 +11,10 @@
 //! intervals, a Stop) it derives, per application: whether it was truly heard, whether it had any
 //! consequence (a terminal sample, presented or not, or a key input), whether it was still stored
 //! when a Stop cleared the lines, and whether a scheduled change on storage it passed through fell
-//! inside its storage lifetime (legitimate uncertainty). Capacity failures are never inferred here: an implementation reports
-//! them and [`check`] accepts an `unconfirmed` omission only where one covers the application.
+//! inside its storage lifetime (legitimate uncertainty). Capacity failures are never inferred
+//! here: an implementation reports them, each with its kind and range, beside its own loss
+//! counters, and [`check`] accepts an `unconfirmed` omission only where an event the
+//! implementation counted covers the application.
 //!
 //! Independence: this module and its tests share no code with the implementation under test. It
 //! uses nothing of `write_confirm`, `write_settle`, `write_stamp` or the path table (`write_paths`):
@@ -436,6 +438,25 @@ pub(crate) enum Omit {
     Unrouted,
 }
 
+/// What kind of storage limit lost evidence (design j.1: hull widenings, edge-log evictions, arena
+/// or evidence recycling, store drops).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Capacity {
+    Hull,
+    EdgeLog,
+    Arena,
+    Evidence,
+    Store,
+}
+
+/// A capacity event as the adapter reads it from the implementation's test hook: its kind and the
+/// application range `[a, b)` it lost evidence for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Event {
+    pub(crate) kind: Capacity,
+    pub(crate) range: (i64, i64),
+}
+
 /// What an implementation decided for one scenario, in its release order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Outcome {
@@ -445,8 +466,12 @@ pub(crate) struct Outcome {
     pub(crate) points: Vec<(i64, i64)>,
     /// Every run boundary published: (Start or End, application `r`); `true` is a Start.
     pub(crate) cuts: Vec<(bool, i64)>,
-    /// Application ranges `[a, b)` an implementation lost evidence for (its capacity events).
-    pub(crate) capacity: Vec<(i64, i64)>,
+    /// The capacity events the implementation's test hook reported.
+    pub(crate) capacity: Vec<Event>,
+    /// The implementation's own loss counters per kind, as the adapter observed them after the
+    /// scenario: the source of truth the events are held to (review of #614 paths: `unconfirmed`
+    /// only for capacity events the adapter observes the implementation count).
+    pub(crate) counted: Vec<(Capacity, u64)>,
 }
 
 /// One violated assertion of design section j.1, with its first counterexample.
@@ -472,6 +497,10 @@ pub(crate) enum Violation {
     /// A "write" decision with no point, or a point with no "write" decision (`point` says which
     /// one exists).
     Unpaired { r: i64, point: bool },
+    /// The capacity events of a kind differ in number from the implementation's counter of it.
+    Uncounted { kind: Capacity, events: u64, counted: u64 },
+    /// A capacity event's range is empty or reaches outside the scenario's applications.
+    CapacityRange(i64, i64),
     /// (6) an announced omission with neither a change in the passage window nor a capacity event.
     Unjustified(i64, Omit),
 }
@@ -489,6 +518,10 @@ impl std::fmt::Display for Violation {
             Violation::DecidedTwice(r) => write!(f, "application {r} was decided more than once"),
             Violation::Unpaired { r, point: true } => write!(f, "application {r} has a point but no write decision"),
             Violation::Unpaired { r, point: false } => write!(f, "application {r} was decided written but has no point"),
+            Violation::Uncounted { kind, events, counted } => {
+                write!(f, "{events} capacity events of kind {kind:?} were reported, the implementation counted {counted}")
+            }
+            Violation::CapacityRange(a, b) => write!(f, "a capacity event's range [{a}, {b}) is not inside the applications"),
             Violation::Unjustified(r, o) => {
                 write!(f, "application {r} was omitted ({o:?}) with no change in its passage window and no capacity event")
             }
@@ -548,7 +581,27 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         }
         last = last.max(r);
     }
-    let lost = |r: i64| within(&out.capacity, r);
+    // A capacity event counts only where the implementation counted its kind as often as events of
+    // it were reported, and only over the scenario's applications.
+    let mut kinds: Vec<Capacity> = out.capacity.iter().map(|e| e.kind).chain(out.counted.iter().map(|c| c.0)).collect();
+    kinds.sort();
+    kinds.dedup();
+    let mut held = Vec::new();
+    for kind in kinds {
+        let events = out.capacity.iter().filter(|e| e.kind == kind).count() as u64;
+        let counted = out.counted.iter().filter(|c| c.0 == kind).map(|c| c.1).sum::<u64>();
+        if events == counted {
+            held.push(kind);
+        } else {
+            v.push(Violation::Uncounted { kind, events, counted });
+        }
+    }
+    for e in &out.capacity {
+        if !(0 <= e.range.0 && e.range.0 < e.range.1 && e.range.1 <= s.len) {
+            v.push(Violation::CapacityRange(e.range.0, e.range.1));
+        }
+    }
+    let lost = |r: i64| out.capacity.iter().any(|e| held.contains(&e.kind) && e.range.0 <= r && r < e.range.1 && e.range.1 <= s.len);
     // The one decision of each application (`None` until decided; `Some(None)` is "write").
     let mut decision: Vec<Option<Option<Omit>>> = vec![None; s.len as usize];
     for &(r, o) in &out.decided {
@@ -599,7 +652,11 @@ pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation
         Violation::Duplicate(_) => 1,
         Violation::Cuts { .. } => 2,
         Violation::Order(_) => 3,
-        Violation::Undecided(_) | Violation::DecidedTwice(_) | Violation::Unpaired { .. } => 4,
+        Violation::Undecided(_)
+        | Violation::DecidedTwice(_)
+        | Violation::Unpaired { .. }
+        | Violation::Uncounted { .. }
+        | Violation::CapacityRange(..) => 4,
         Violation::HeardNotWritten(_) => 5,
         Violation::Unjustified(..) => 6,
     });

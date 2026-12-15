@@ -236,7 +236,8 @@ fn the_check_names_each_violation() {
     assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)]);
     let mut o = omit(3, Omit::Unconfirmed);
     assert_eq!(check(&s, &truth, &o), vec![Violation::HeardNotWritten(3)], "a capacity reason needs a capacity event");
-    o.capacity = vec![(3, 4)];
+    o.capacity = vec![Event { kind: Capacity::Hull, range: (3, 4) }];
+    o.counted = vec![(Capacity::Hull, 1)];
     assert_eq!(check(&s, &truth, &o), Vec::new());
     let mut o = right(&s);
     o.decided[6].1 = Some(Omit::Unsettled);
@@ -332,4 +333,54 @@ fn uncertainty_is_scoped_to_the_nodes_an_application_passed_through() {
     }
     o.cuts = boundaries(s.len, &written);
     assert_eq!(check(&s, &apps, &o), vec![Violation::HeardNotWritten(100)], "an unsettled omission with no change where it passed");
+}
+
+/// `unconfirmed` is accepted only for a capacity event the implementation counted (review of #614
+/// paths: "accept Unconfirmed only for capacity events the adapter observes"): application 3 of a
+/// plain path, heard, omitted `unconfirmed`. With no event, or an event whose kind the
+/// implementation did not count as often as events of it were reported, or a count with no event,
+/// it is a heard application lost; an event outside the applications is a violation of its own;
+/// with an event the implementation counted, the omission stands.
+/// Negative control: events accepted whatever the counters say (the old rule).
+#[test]
+fn an_unconfirmed_omission_needs_a_counted_capacity_event() {
+    let s = Scenario::new(paths(&[0]), 20, 20);
+    let truth = run(&s);
+    let omitted = |capacity: Vec<Event>, counted: Vec<(Capacity, u64)>| {
+        let mut o = Outcome::default();
+        let written: Vec<bool> = (0..s.len).map(|r| r != 3).collect();
+        for a in &truth {
+            o.decided.push((a.r, (a.r == 3).then_some(Omit::Unconfirmed)));
+            if a.r != 3 {
+                o.points.push((a.r, a.k));
+            }
+        }
+        o.cuts = boundaries(s.len, &written);
+        o.capacity = capacity;
+        o.counted = counted;
+        check(&s, &truth, &o)
+    };
+    let hull = Event { kind: Capacity::Hull, range: (2, 5) };
+    assert_eq!(omitted(Vec::new(), Vec::new()), vec![Violation::HeardNotWritten(3)], "no event");
+    assert_eq!(omitted(vec![hull], vec![(Capacity::Hull, 1)]), Vec::new(), "a counted event");
+    assert_eq!(
+        omitted(vec![hull], Vec::new()),
+        vec![Violation::Uncounted { kind: Capacity::Hull, events: 1, counted: 0 }, Violation::HeardNotWritten(3)],
+        "an event the implementation never counted"
+    );
+    assert_eq!(
+        omitted(Vec::new(), vec![(Capacity::Arena, 1)]),
+        vec![Violation::Uncounted { kind: Capacity::Arena, events: 0, counted: 1 }, Violation::HeardNotWritten(3)],
+        "a count with no event"
+    );
+    assert_eq!(
+        omitted(vec![hull, Event { kind: Capacity::EdgeLog, range: (0, 1) }], vec![(Capacity::Hull, 1), (Capacity::EdgeLog, 2)]),
+        vec![Violation::Uncounted { kind: Capacity::EdgeLog, events: 1, counted: 2 }],
+        "another kind miscounted leaves the counted hull standing"
+    );
+    assert_eq!(
+        omitted(vec![Event { kind: Capacity::Store, range: (3, 40) }], vec![(Capacity::Store, 1)]),
+        vec![Violation::CapacityRange(3, 40), Violation::HeardNotWritten(3)],
+        "an event reaching outside the applications"
+    );
 }
