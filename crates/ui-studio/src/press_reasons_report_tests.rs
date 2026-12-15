@@ -39,6 +39,15 @@ fn written(track: TrackId, flags: u16, lead: u64) -> Vec<u8> {
     prefix(&calls, calls.len(), None)
 }
 
+/// The file a punch take's writer left when the process ended before the latch: `frames` of its
+/// 1,000-frame lead and nothing after.
+fn lead_only(track: TrackId, frames: u64) -> Vec<u8> {
+    let decision =
+        PressDecision { flags: flags::FINALIZED, lead_frames: 1_000, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let calls = writes(track, &decision, &[Step::Publish, Step::Audio(frames), Step::Header]);
+    prefix(&calls, calls.len(), None)
+}
+
 /// A take file with no take-origin chunk (stripped, or written without one): the recorder's
 /// plain header, then 1,000 frames.
 fn chunkless() -> Vec<u8> {
@@ -186,6 +195,29 @@ fn an_unverified_start_is_said_once_at_stop_and_at_each_recovery() {
     says("unverified, stop", &stop, &[UNVERIFIED], &[ESTIMATED, SHORTENED, LOST]);
     for (k, said) in at_recovery("unverified", file, Plan::Decided(1_000)).iter().enumerate() {
         says(&format!("unverified, recovery {k}"), said, &[UNVERIFIED], &[ESTIMATED, SHORTENED, LOST]);
+    }
+}
+
+/// L1 of the delta read (ADR 0073 amendment 2026-12-13, part 5): a crash between the press and the
+/// latch leaves the writer's file holding its verified press lead, or its beginning, and nothing
+/// after; recovery places it from the press and the status line says part 5's recovery message
+/// once at each of two recoveries, "before" the punch point at 600 of 1,000 frames and "at" it at
+/// 1,000, never rule 3.3's notice beside it.
+#[test]
+fn a_recovered_lead_only_take_says_part_5s_recovery_message_on_the_status_line() {
+    for (frames, end) in [(600u64, "before"), (1_000, "at")] {
+        let want = format!(
+            "Recovered {:.2} s from the beginning of this recording. The recording ended {end} the punch point.",
+            frames as f64 / f64::from(RATE)
+        );
+        for (k, said) in at_recovery(&format!("lead-only-{frames}"), move |t| lead_only(t, frames), Plan::Decided(1_000)).iter().enumerate() {
+            says(
+                &format!("lead only {frames}, recovery {k}"),
+                said,
+                &[&want],
+                &["placed before the record start", ESTIMATED, SHORTENED, LOST, UNVERIFIED],
+            );
+        }
     }
 }
 

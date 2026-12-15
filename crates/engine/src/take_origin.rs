@@ -130,6 +130,15 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
     })
 }
 
+/// Part 5's case "recovered nonempty audio ending before or at the punch point" (ADR 0073 amendment
+/// 2026-12-13): the take file at `path` verifies a press lead of `L > 0` frames and holds
+/// `file_frames` = `F` frames, `0 < F <= L`. `Some(true)` when it ends at the latch (`F = L`),
+/// `Some(false)` before it; `None` otherwise (rule 3.3's notice applies as before).
+pub(crate) fn verified_lead_end(path: &Path, file_frames: u64) -> Option<bool> {
+    let Origin::Verified(o) = origin_of(path) else { return None };
+    (o.lead_frames > 0 && file_frames > 0 && file_frames <= o.lead_frames).then_some(file_frames == o.lead_frames)
+}
+
 /// How far into a take file its origin is read: its header, `tlpl` included, is far shorter.
 const HEADER_BYTES: usize = 64 * 1024;
 

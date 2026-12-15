@@ -627,7 +627,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     };
     let before = e.session_arc();
     // Placed as Stop places it: material under the take stays as the previous take (#25).
-    let placed = crate::io::place_pass(e, &plan, takes, true, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
+    let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
     crate::orphan_takes::keep(e, orphans, pass_id);
     // A journal cut off by the crash: its complete records were placed, and it is said (O.5.2).
     if let (Some(n), None) = (pass.as_ref().and_then(|p| p.cut_off), &placed.refused) {
@@ -735,6 +735,7 @@ pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISC
 pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
         || crate::take_placement::is_press_dropped_note(m)
+        || crate::take_placement::is_recovered_lead_note(m)
         || m.starts_with(crate::take_origin::UNPLACED_LEAD)
         || (m.starts_with(crate::orphan_takes::FOUND_JOURNAL_LEAD) && m.ends_with(crate::orphan_takes::FOUND_JOURNAL_END))
         || (m.starts_with(crate::orphan_takes::PARTIAL_LEAD) && m.ends_with(crate::orphan_takes::PARTIAL_END))

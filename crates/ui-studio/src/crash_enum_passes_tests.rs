@@ -202,8 +202,7 @@ fn enumerate(a: Earlier) -> usize {
             let estimated = r.said.iter().filter(|m| m.as_str() == ESTIMATED).count();
             assert_eq!(estimated, usize::from(placed && !decided), "estimated once exactly for the prepared plan: {ctx}");
             if placed {
-                let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
-                assert_eq!(lead_only, usize::from(frames <= LEAD), "{ctx}");
+                crate::crash_enum_audio_tests::recovered_lead_said(&r.said, i64::try_from(frames).unwrap(), RATE, frames, LEAD, ctx);
             }
             n += 1;
         }

@@ -282,7 +282,7 @@ impl Take {
 
 /// Place recorded take files as `plan` says, as one undo step ("Record").
 pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Merged, None, None).audio
+    place(e, plan, takes, Placement::Merged, None, None, false).audio
 }
 
 /// `place_recording` with source-backed changes grouped into one undo step labeled "Record":
@@ -291,7 +291,7 @@ pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, Pa
 /// trim is folded in too. A loop recording over clips duplicates too, as MIDI does: the old
 /// clips stay as take 1 (#25).
 pub fn place_recording_take(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Folded { new_take }, None, None).audio
+    place(e, plan, takes, Placement::Folded { new_take }, None, None, false).audio
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -308,7 +308,7 @@ pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBu
 /// the same end ([`pass_end`]), and every track of it is numbered as one pass
 /// ([`crate::takes::pass`]).
 pub fn add_recording_take(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Untrimmed { new_take }, None, None).audio
+    place(e, plan, takes, Placement::Untrimmed { new_take }, None, None, false).audio
 }
 
 /// The MIDI side of a pass for [`place_pass`]: the plan it was cut with (crash recovery's comes
@@ -396,7 +396,14 @@ pub fn place_pass_as(
     pass: Option<transit_model::PassId>,
 ) -> PassPlaced {
     let how = if new_take { Placement::Folded { new_take } } else { Placement::Merged };
-    place(e, plan, audio, how, midi, pass)
+    place(e, plan, audio, how, midi, pass, false)
+}
+
+/// [`place_pass`] for crash recovery's interrupted pass (as Stop places it, `new_take`): a take file
+/// holding only its verified press lead, or the beginning of it, says part 5's recovery message in
+/// place of rule 3.3's lead-only notice (ADR 0073 amendment 2026-12-13, part 5).
+pub(crate) fn place_recovered_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, midi: Option<MidiPass<'_>>) -> PassPlaced {
+    place(e, plan, audio, Placement::Folded { new_take: true }, midi, plan.pass_id, true)
 }
 
 /// What a pass whose listing is not consistent shows (O.4.3).
@@ -498,6 +505,7 @@ fn place(
     how: Placement,
     midi: Option<MidiPass<'_>>,
     pass: Option<transit_model::PassId>,
+    recovered: bool,
 ) -> PassPlaced {
     if let Some(why) = pass.and_then(|p| inconsistent_listing(e.session(), plan, p)) {
         // Nothing is read and nothing placed; the entries stay listed as they are (O.4.3).
@@ -510,7 +518,7 @@ fn place(
     let plan = &reconciled;
     let members = members_of(plan, &audio);
     let audio = audio.into_iter().zip(members).map(|((t, path), m)| (t, TakeInput::File(path, m))).collect();
-    let placed = match place_core(e, plan, audio, how, midi, Some(pass)) {
+    let placed = match place_core(e, plan, audio, how, midi, Some(pass), recovered) {
         Ok(placed) => placed,
         Err(failed) => {
             let Failed { staged, start, why, midi, journal } = *failed;
@@ -546,7 +554,7 @@ pub(crate) fn place_kept_core(
             (t, TakeInput::Kept(k))
         })
         .collect();
-    let placed = place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None).map_err(|f| f.why)?;
+    let placed = place_core(e, plan, audio, Placement::Folded { new_take: true }, midi, None, false).map_err(|f| f.why)?;
     crate::take_origin::list_unplaced(e, unplaced, plan.pass_id);
     notes.into_iter().for_each(|n| e.warn(n));
     Ok(placed)
@@ -565,6 +573,7 @@ fn place_core(
     how: Placement,
     midi: Option<MidiPass<'_>>,
     unlist: Option<Option<transit_model::PassId>>,
+    recovered: bool,
 ) -> std::result::Result<PassPlaced, Box<Failed>> {
     let new_take = match how {
         Placement::Untrimmed { new_take } | Placement::Folded { new_take } => new_take,
@@ -572,7 +581,7 @@ fn place_core(
     };
     // The command journal as it is before the pass: a refusal leaves nothing of it there (#25).
     let journal_len = e.journal.len();
-    let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten());
+    let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten(), recovered);
     let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts)).filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
     // The take files become sources first: a placed pass and a refused one keep them alike. The
@@ -665,7 +674,7 @@ pub(crate) fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, P
     }
     let members = members_of(plan, &audio);
     let audio = audio.into_iter().zip(members).map(|((t, path), m)| (t, TakeInput::File(path, m))).collect();
-    let prepared = prepare_audio(e, plan, audio, false, pass);
+    let prepared = prepare_audio(e, plan, audio, false, pass, false);
     let start = e.checkpoint();
     let staged = stage_audio(e, prepared);
     refuse(e, staged, Refusal { midi: true, journal, start, why, pass })
@@ -792,7 +801,20 @@ struct Cut {
     /// Where its clips lie once placed, punch applied: what the pass numbers it by.
     coverage: Vec<Range>,
     /// The file holds no more than its lead: placed whole before the latch, and said (N7).
-    lead_only: bool,
+    lead_only: LeadOnly,
+}
+
+/// What a take holding no more than its lead says (rule 3.3; ADR 0073 amendment 2026-12-13, part 5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeadOnly {
+    No,
+    /// Rule 3.3's notice.
+    Notice,
+    /// At crash recovery, a verified press lead ending before or at (`at`) the latch: part 5's
+    /// recovery message in place of the notice.
+    Recovered {
+        at: bool,
+    },
 }
 
 /// The audio side of a pass, prepared.
@@ -915,6 +937,7 @@ fn prepare_audio(
     takes: Vec<(TrackId, TakeInput)>,
     new_take: bool,
     identity: Option<transit_model::PassId>,
+    recovered: bool,
 ) -> PreparedAudio {
     let (start, pass, punch, cycle) = (plan.start, plan.pass, plan.punch, plan.cycle);
     let end = pass_end(e, plan);
@@ -951,6 +974,9 @@ fn prepare_audio(
         // interface recorded at another rate is converted before it is measured (#442). A take
         // played from its file is at the session's rate already.
         let rate = e.session().sample_rate.hz();
+        // The file's own frame count, before any conversion, for part 5's recovery message (a kept
+        // source is the session's, never a file read at recovery).
+        let file_frames = (!matches!(got, Got::Kept(..))).then(|| got.frames() as u64);
         let resampled = match &mut got {
             Got::Memory(buf) => {
                 let other = buf.sample_rate != rate;
@@ -974,7 +1000,11 @@ fn prepare_audio(
         // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
         let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
         // The line follows the piece placed: decided on the frames the pass keeps (review N-B2).
-        let lead_only = frames <= lead;
+        let lead_only = match file_frames.filter(|_| recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f)) {
+            Some(at) => LeadOnly::Recovered { at },
+            None if frames <= lead => LeadOnly::Notice,
+            None => LeadOnly::No,
+        };
         let (pieces, merged, short) =
             take_pieces(start, pass, cycle, frames, end.unwrap_or_else(|| crate::take_placement::take_end(frames, lead)), lead);
         // A punch's press lead is visible, a piece of it apart from the take a take of its own
@@ -1110,11 +1140,19 @@ fn place_audio(
             let seconds = e.session().sample_rate.seconds(short);
             said.push(Said::ShortLap(crate::take_laps::short_lap_note(short, seconds, &path.display().to_string())));
         }
-        if lead_only && let Some(p) = pieces.first() {
-            let s = e.session();
-            let note =
-                crate::take_placement::lead_only_note(&track_name, s.sample_rate.seconds(p.len), &s.format_position(p.at, s.edit.main_counter));
-            said.push(Said::Warn(note));
+        match (lead_only, pieces.first()) {
+            (LeadOnly::Notice, Some(p)) => {
+                let s = e.session();
+                let note =
+                    crate::take_placement::lead_only_note(&track_name, s.sample_rate.seconds(p.len), &s.format_position(p.at, s.edit.main_counter));
+                said.push(Said::Warn(note));
+            }
+            (LeadOnly::Recovered { at }, Some(_)) => {
+                // The material actually recovered: every piece of the lead placed.
+                let recovered = pieces.iter().map(|p| p.len).sum();
+                said.push(Said::Warn(crate::take_placement::recovered_lead_note(e.session().sample_rate.seconds(recovered), at)));
+            }
+            _ => {}
         }
     }
     Ok((out, laps, said))

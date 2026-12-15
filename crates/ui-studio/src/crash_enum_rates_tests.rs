@@ -167,8 +167,8 @@ fn enumerate(p: &Pass, steps: &[Step], expected: &dyn Fn(Plan, u64) -> Vec<(i64,
                 assert!(samples_hold(&r, frames), "the file's samples are the writer's: {ctx}");
                 let estimated = r.said.iter().filter(|m| m.as_str() == ESTIMATED).count();
                 assert_eq!(estimated, usize::from(kind != Plan::Decided), "estimated said once exactly without the agreeing plan: {ctx}");
-                let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
-                assert_eq!(lead_only, usize::from(frames <= p.lead), "the lead-only notice: {ctx}");
+                let placed = r.clips.iter().map(|c| c.2).sum();
+                crate::crash_enum_audio_tests::recovered_lead_said(&r.said, placed, p.session_rate, frames, p.lead, &ctx);
                 assert!(!r.said.iter().any(|m| m.contains("was not kept")), "{ctx}");
             }
             n += 1;

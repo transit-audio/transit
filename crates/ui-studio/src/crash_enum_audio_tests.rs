@@ -208,6 +208,28 @@ pub(crate) fn recover_with(tag: &str, bytes: Option<&[u8]>, p: impl FnOnce(Track
     out
 }
 
+/// Part 5's recovery message (ADR 0073 amendment 2026-12-13), in the record's words, for a file of
+/// `frames` complete frames holding its `lead`-frame press lead or its beginning (`0 < F <= L`):
+/// `placed` session samples recovered at `rate`, the recording ending at the punch point when
+/// `F = L`, before it when `F < L`.
+pub(crate) fn recovered_lead(placed: i64, rate: u32, frames: u64, lead: u64) -> String {
+    let end = if frames == lead { "at" } else { "before" };
+    format!("Recovered {:.2} s from the beginning of this recording. The recording ended {end} the punch point.", placed as f64 / f64::from(rate))
+}
+
+/// At recovery of a verified lead, rule 3.3's lead-only notice is never said: part 5's recovery
+/// message replaces it, said once exactly when the file ends before or at its latch (`F <= L`),
+/// in no other form (L1 of the delta read).
+pub(crate) fn recovered_lead_said(said: &[String], placed: i64, rate: u32, frames: u64, lead: u64, ctx: &str) {
+    let notice = said.iter().filter(|m| m.contains("placed before the record start")).count();
+    assert_eq!(notice, 0, "rule 3.3's notice is replaced at recovery: {ctx}");
+    let want = recovered_lead(placed, rate, frames, lead);
+    let exact = said.iter().filter(|m| **m == want).count();
+    assert_eq!(exact, usize::from(frames <= lead), "part 5's recovery message exactly when F <= L ({want}): {ctx}");
+    let any = said.iter().filter(|m| m.contains(" from the beginning of this recording. ")).count();
+    assert_eq!(any, exact, "in no other form: {ctx}");
+}
+
 fn named(r: &Recovered) -> bool {
     let p = r.path.display().to_string();
     r.said.iter().chain(&r.missing).chain(&r.unplaced).any(|s| s.contains(&p))
@@ -283,9 +305,8 @@ fn check(tag: &str, kind: Plan, desc: Desc, frames: u64, lead: u64, lost: bool, 
     } else {
         assert_eq!(once(ESTIMATED), 1, "a placement without its agreeing plan is said estimated once: {ctx}");
     }
-    // The lead-only notice (rule 3.3): once when the file ends before or at its origin's latch.
-    let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
-    assert_eq!(lead_only, usize::from(frames <= lead), "the lead-only notice: {ctx}");
+    // A file ending before or at its origin's latch: part 5's recovery message, once.
+    recovered_lead_said(&r.said, i64::try_from(frames).unwrap(), RATE, frames, lead, ctx);
     let not_kept = r.said.iter().filter(|m| m.contains("was not kept")).count();
     if lead > 0 {
         assert_eq!(not_kept, 0, "a file holding its lead never says the lead was not kept: {ctx}");
@@ -365,8 +386,8 @@ fn every_prefix_crossing_the_latch_frame_by_frame_keeps_the_first_post_latch_fra
                 assert_eq!(ch.len() as u64, f, "{tag}: the file holds exactly {f} frames on channel {c}");
                 assert!((0..f).all(|i| ch[i as usize] == sample(i, c)), "{tag}: each frame the writer's, in order, on channel {c}");
             }
-            let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
-            assert_eq!(lead_only, usize::from(f <= LEAD), "{tag}: the lead-only notice exactly when F <= L: {:?}", r.said);
+            // "before" at F = 999, "at" at F = 1,000, nothing at F = 1,001.
+            recovered_lead_said(&r.said, len, RATE, f, LEAD, &format!("{tag}: {:?}", r.said));
         }
     }
 }
@@ -474,8 +495,7 @@ fn every_prefix_of_a_shortened_take_beside_a_decided_plan_recovers_from_its_own_
             assert_eq!(count(ESTIMATED), 0, "the estimate is said inside the shortened message, never apart: {ctx}");
             assert_eq!(count(LOST), 0, "a shortened lead is not a lost press: {ctx}");
             assert!(!r.said.iter().any(|m| m.contains("was not kept")), "{ctx}");
-            let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
-            assert_eq!(lead_only, usize::from(frames <= SHORT), "the lead-only notice: {ctx}");
+            recovered_lead_said(&r.said, i64::try_from(frames).unwrap(), RATE, frames, SHORT, &ctx);
         }
     }
     reached.sort_unstable();

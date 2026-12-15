@@ -213,6 +213,25 @@ pub fn lead_only_note(track: &str, seconds: f64, at: &str) -> String {
     format!("The take on {track} contains only {seconds:.2} s of material placed before the record start. It was kept at {at}.")
 }
 
+/// Part 5's recovery message (ADR 0073 amendment 2026-12-13) for a take file holding its verified
+/// press lead, or the beginning of it, and nothing after the latch: `seconds` of material recovered,
+/// the recording ending at the punch point (`at_latch`) or before it. At crash recovery it replaces
+/// rule 3.3's lead-only notice ([`lead_only_note`]); the two are never said together.
+pub fn recovered_lead_note(seconds: f64, at_latch: bool) -> String {
+    let end = if at_latch { RECOVERED_LEAD_AT } else { RECOVERED_LEAD_BEFORE };
+    format!("{RECOVERED_LEAD}{seconds:.2} s{RECOVERED_LEAD_MIDDLE}{end}")
+}
+
+const RECOVERED_LEAD: &str = "Recovered ";
+const RECOVERED_LEAD_MIDDLE: &str = " from the beginning of this recording. ";
+const RECOVERED_LEAD_BEFORE: &str = "The recording ended before the punch point.";
+const RECOVERED_LEAD_AT: &str = "The recording ended at the punch point.";
+
+/// Is `m` a [`recovered_lead_note`] (for the recovery report that carries it to the musician)?
+pub fn is_recovered_lead_note(m: &str) -> bool {
+    m.starts_with(RECOVERED_LEAD) && m.contains(RECOVERED_LEAD_MIDDLE) && (m.ends_with(RECOVERED_LEAD_BEFORE) || m.ends_with(RECOVERED_LEAD_AT))
+}
+
 #[cfg(test)]
 #[path = "take_placement_tests.rs"]
 mod tests;
