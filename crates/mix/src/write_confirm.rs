@@ -166,7 +166,8 @@ struct Held {
     /// entries go out in the order of their source ordinals.
     order: i64,
     mark: Mark,
-    /// Frozen at its play's end: the play's poisoned hull covered it (never presented).
+    /// Frozen at its play's end: the play's poisoned hull covered it (never presented), or the
+    /// play's unproven tail (`muted`) did.
     void: bool,
 }
 
@@ -436,6 +437,18 @@ impl Confirm {
         }
     }
 
+    /// The same for the unproven tail past the stretch table's room: the ending play's `muted` is
+    /// fixed on its held entries, and the next play begins with fresh overflow state (its own
+    /// stretches may again find the table full of the old play's, and then mute itself).
+    fn freeze_muted(&mut self) {
+        let play = self.play;
+        if let Some((_, from)) = self.muted.take().filter(|(p, _)| *p == play) {
+            for h in self.held.iter_mut().filter(|h| h.play == play && h.q >= from) {
+                h.void = true;
+            }
+        }
+    }
+
     /// The kept evidence of `track` in `play` covering output ordinal `q`.
     fn evidence_at(&self, play: u64, track: TrackId, q: i64) -> Option<Evidence> {
         self.evidence.iter().find(|e| e.play == play && e.track == track && e.covers(q)).copied()
@@ -468,6 +481,7 @@ impl StampWriter {
             self.lost();
         }
         self.confirm.freeze_poison();
+        self.confirm.freeze_muted();
         self.confirm.play += 1;
         self.confirm.presented = 0;
         self.confirm.rendered = 0;

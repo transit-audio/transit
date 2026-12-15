@@ -4,7 +4,7 @@
 //! that should have been written; an omission is announced, never silent.
 #![allow(clippy::unwrap_used)]
 
-use super::confirm::DISCARDS;
+use super::confirm::{DISCARDS, UNSURE};
 use super::*;
 use crate::heard_tests::Latent;
 use crate::tests::{PlanRig, add_dc_track};
@@ -213,4 +213,62 @@ fn d1_control_with_room_in_the_discard_table_the_same_applications_arrive_unhear
     assert!(r.applied(r.a, ky).unheard);
     assert!(r.of(r.a).iter().filter(|x| x.output.get() >= p).all(|x| x.unheard));
     assert_eq!(r.rx.omitted(), 0);
+}
+
+/// `extra` writing tracks routed nowhere besides `a`, also routed nowhere.
+fn unrouted(extra: usize) -> impl FnOnce(&mut Session, TrackId) {
+    move |s, a| {
+        s.track_mut(a).unwrap().mixer.output = Route::None;
+        for _ in 0..extra {
+            let t = add_dc_track(s, 0.5, 50_000);
+            s.track_mut(t).unwrap().mixer.writing = vec![AutoParam::Volume];
+            s.track_mut(t).unwrap().mixer.output = Route::None;
+        }
+    }
+}
+
+/// Every writing track's reports that arrived heard.
+fn heard_writes(r: &Rig) -> Vec<WriteStamp> {
+    r.got.iter().filter(|x| !x.unheard && !matches!(x.kind, StampKind::Stopped | StampKind::Took)).copied().collect()
+}
+
+/// D3: 65 writing tracks routed nowhere open 65 unproven stretches in one play; the 65th finds the
+/// table full and makes every later report of the play unproven (`muted`). A Stop and a Play in one
+/// callback (no release between): the new play's tracks, still routed nowhere, open their stretches
+/// before the release has forgotten the old play's. Their reports must arrive unheard, and counted.
+/// Defect at bba8fa86: the old play's `muted` makes `open` record nothing for the new play, and
+/// the release clears it; the new play's reports are published heard.
+#[test]
+fn d3_a_play_begun_in_the_stops_callback_keeps_its_unproven_reports_unheard() {
+    let mut r = Rig::new(512, 0, unrouted(UNSURE));
+    r.block();
+    r.block();
+    r.stop();
+    r.step();
+    r.render();
+    r.present();
+    r.release();
+    r.block();
+    r.stop();
+    r.release();
+    let heard = heard_writes(&r);
+    assert!(heard.is_empty(), "routed nowhere, yet heard: {} reports, first {:?}", heard.len(), heard.first());
+    assert_eq!(r.rx.unrouted(), 2 * (UNSURE as u64 + 1), "one omission per track and play");
+}
+
+/// D3's rig control (holds at bba8fa86): the same plays with a release between the Stop and the
+/// Play: every report arrives unheard, and each track's omission is counted per play.
+#[test]
+fn d3_control_with_a_release_between_the_plays_every_report_arrives_unheard() {
+    let mut r = Rig::new(512, 0, unrouted(UNSURE));
+    r.block();
+    r.block();
+    r.stop();
+    r.release();
+    r.block();
+    r.block();
+    r.stop();
+    r.release();
+    assert!(heard_writes(&r).is_empty());
+    assert_eq!(r.rx.unrouted(), 2 * (UNSURE as u64 + 1));
 }
