@@ -587,6 +587,14 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let pass = match journal_pass(left) {
         Midi::None => None,
         Midi::Pass(pass) => Some(*pass),
+        Midi::Conflict { why, journal } => {
+            // Contradicting evidence: the pass is kept whole and unplaced, the journal listed and
+            // never touched; retrying cannot help, so the sentence says only what and where.
+            let kept = crate::io::keep_pass(e, &plan, takes, why.clone(), Some(&journal));
+            crate::orphan_takes::keep(e, orphans, pass_id);
+            let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
+            return Ok(Recovery { missing, midi, refused: Some(why) });
+        }
         Midi::Unavailable { why, listed } => {
             // The MIDI the pass recorded can't be had: its audio is never placed without it (#25).
             // The status line gets the short form; the warning and the unplaced takes say what to do.
@@ -890,6 +898,42 @@ enum Midi {
     /// The plan names a journal recovery cannot use, said in `why`; `listed` is the journal when
     /// it is one transit wrote, to list with the pass. The journal is left exactly as it is.
     Unavailable { why: String, listed: Option<PathBuf> },
+    /// The journal's header names another pass or another latch than the plan (both sides carry
+    /// the identity): said in `why`, the journal listed with the pass and left exactly as it is.
+    Conflict { why: String, journal: PathBuf },
+}
+
+/// Which identity a journal's header contradicts its plan on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Conflict {
+    Pass,
+    Latch,
+}
+
+/// Does the header of the journal read back as `journal` (its `pass_id` and `latch_id`) contradict
+/// `plan`'s? Only when both sides carry an identity: one a journal or plan written before it
+/// existed lacks is no evidence either way.
+fn conflict(plan: Option<&Recording>, journal: &Recording) -> Option<Conflict> {
+    let plan = plan?;
+    fn differ<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a != b)
+    }
+    if differ(plan.pass_id, journal.pass_id) {
+        Some(Conflict::Pass)
+    } else if differ(plan.latch_id, journal.latch_id) {
+        Some(Conflict::Latch)
+    } else {
+        None
+    }
+}
+
+/// The journal at `path` contradicts `left`'s plan ([`conflict`]); a journal whose header cannot
+/// be read shows nothing either way.
+fn conflicting(left: &Leftover, path: &Path) -> bool {
+    let header = crate::midi_journal::read(path).ok().map(|j| j.header);
+    header.is_some_and(|h| {
+        conflict(plan_of(&left.dir).as_ref(), &Recording { pass_id: h.pass_id, latch_id: h.latch_id, ..Recording::new(0) }).is_some()
+    })
 }
 
 /// The MIDI of the pass `left`'s plan names (#25). A journal the plan names is expected MIDI:
@@ -918,6 +962,8 @@ fn journal_pass(left: &Leftover) -> Midi {
     let trusted = trusted_journal(left, journal);
     if left.midi_placed {
         match trusted {
+            // Contradicting evidence is never retired automatically (the judge's ruling B).
+            Ok(()) if conflicting(left, journal) => log::warn!("autosave: left a MIDI journal naming another recording alone"),
             Ok(()) => {
                 let _ = std::fs::remove_file(journal);
             }
@@ -936,9 +982,23 @@ fn journal_pass(left: &Leftover) -> Midi {
         return unavailable(format!("its MIDI journal could not be opened ({shown}: {err})"), true);
     }
     // The audio takes of the same pass: its laps are cut through the same end as theirs.
-    let takes = plan_of(&left.dir).map(|p| p.takes).unwrap_or_default();
+    let plan = plan_of(&left.dir);
+    let takes = plan.as_ref().map(|p| p.takes.clone()).unwrap_or_default();
     match crate::midi_journal::read_pass(journal, takes) {
-        Ok(pass) => Midi::Pass(Box::new(pass)),
+        // A header naming another pass or another latch than the plan's (ADR 0073 part 7.8, the
+        // judge's ruling B): the pass is refused whole, saying which and where the journal is.
+        Ok(pass) => match conflict(plan.as_ref(), &pass.plan) {
+            Some(c) => {
+                let what = match c {
+                    Conflict::Pass => "recording",
+                    Conflict::Latch => "transport latch",
+                };
+                let at = std::fs::canonicalize(journal).map_or_else(|_| journal.to_path_buf(), crate::file_access::plain);
+                let why = format!("its MIDI journal identifies a different {what}. The journal was kept at {}", at.display());
+                Midi::Conflict { why, journal: journal.to_path_buf() }
+            }
+            None => Midi::Pass(Box::new(pass)),
+        },
         Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
     }
 }
@@ -1041,6 +1101,8 @@ pub fn discard(left: &Leftover) {
     // A journal found by the pass's identity is retired as a named one is (part 7.8).
     if let Some(journal) = &pass_journal(left) {
         match trusted_journal(left, journal).and_then(|()| unshared_journal(left, journal)) {
+            // Contradicting evidence is never retired (the judge's ruling B).
+            Ok(()) if conflicting(left, journal) => log::warn!("autosave: left a MIDI journal naming another recording alone"),
             Ok(()) => {
                 let _ = std::fs::remove_file(journal);
             }

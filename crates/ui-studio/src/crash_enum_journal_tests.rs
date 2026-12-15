@@ -55,10 +55,18 @@ const PLANS: [Plan; 4] = [Plan::Named, Plan::Found, Plan::OtherPass, Plan::Missi
 /// The whole journal the real writer writes for the pass `pass` on `keys` (header, snapshot, the
 /// four notes), and where each of its lines ends.
 fn journal_bytes(dir: &Path, keys: TrackId, pass: u128, transport: u64) -> (Vec<u8>, Vec<usize>) {
+    journal_bytes_with(dir, keys, Some(pass), Some(transport))
+}
+
+/// [`journal_bytes`] with either identity absent, as a journal written before it existed.
+fn journal_bytes_with(dir: &Path, keys: TrackId, pass: Option<u128>, transport: Option<u64>) -> (Vec<u8>, Vec<usize>) {
     let path = dir.join(format!("whole.{EXTENSION}"));
     let latch = Latch { output_frame: OUTPUT_FRAME, position: LATCH, device_rate: RATE, session_rate: RATE };
-    let plan = Recording { count_in: Some(0), pass_id: Some(PassId::from_bits(pass)), ..Recording::new(LATCH) };
-    let header = Header::new(latch, &plan, None, vec![keys]).with_latch(LatchId { transport, output_frame: OUTPUT_FRAME });
+    let plan = Recording { count_in: Some(0), pass_id: pass.map(PassId::from_bits), ..Recording::new(LATCH) };
+    let mut header = Header::new(latch, &plan, None, vec![keys]);
+    if let Some(transport) = transport {
+        header = header.with_latch(LatchId { transport, output_frame: OUTPUT_FRAME });
+    }
     let records: Vec<Record> = NOTES
         .iter()
         .map(|&(frame, pitch, on)| Record {
@@ -110,6 +118,8 @@ struct Recovered {
     unplaced: Vec<String>,
     refused: Option<String>,
     journal_after: Option<Bytes>,
+    /// The journal's path as recovery shows it (canonical, without a verbatim prefix).
+    journal: String,
 }
 
 /// A file's bytes, shown by their length.
@@ -206,6 +216,7 @@ fn recover_inner(
         unplaced: r.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect(),
         refused: result.refused.clone(),
         journal_after: std::fs::read(&jpath).ok().map(Bytes),
+        journal: shown(&jpath),
     };
     after(&left, &jpath);
     let _ = std::fs::remove_dir_all(&dir);
@@ -320,26 +331,73 @@ fn every_prefix_of_a_mixed_passs_journal_beside_its_take_recovers_both_or_refuse
     assert_eq!(n, 2 * 14 * 4, "{n} recoveries");
 }
 
-/// The identity rows (groups 7 and 9), OPEN EVIDENCE: a journal the plan NAMES is placed as the
-/// pass's whatever pass and latch its header names. A header naming another pass, and one naming
-/// this pass under another transport run's latch, each place their notes into this pass, and
-/// nothing is said. The writer cannot produce either (a plan names only the journal its own pass
-/// created, under a unique name), so this is a damaged or replaced file; the record (N7 judgment,
-/// crash matrix "absent, superseded or conflicting plan"; group 9 "wrong-pass") asks that such a
-/// pass be preserved and reported without placement. Recovery compares neither identity today
-/// (`autosave::journal_pass` reads a named journal without its header's `pass_id` or `latch_id`).
+/// The path `p` as recovery shows it: canonical, without Windows' verbatim prefix.
+fn shown(p: &Path) -> String {
+    let c = std::fs::canonicalize(p).map_or_else(|_| p.display().to_string(), |c| c.display().to_string());
+    c.strip_prefix(r"\\?\").map_or(c.clone(), str::to_string)
+}
+
+/// The one sentence a pass refused for its journal's identity says ("Warnings and errors" in the
+/// design language: a warning in plain text; the refused-pass sentence's form, `refused_note`).
+fn conflict_note(what: &str, journal: &str) -> String {
+    format!("Recording kept but not placed: its MIDI journal identifies a different {what}. The journal was kept at {journal}.")
+}
+
+/// The identity rows (groups 7 and 9; the judge's ruling B, 2026-12-15): a journal whose header
+/// names another pass, or this pass under another transport run's latch, contradicts the plan that
+/// names it (or that found it by the pass's identity). The pass is refused whole: no MIDI and no
+/// audio placed, the journal kept byte for byte and listed, the take file kept and listed, one
+/// sentence naming which identity differs and where the journal is; a cleanup of the leftover
+/// never retires the journal. The writer cannot produce either file (a plan names only the journal
+/// its own pass created, under a unique name): a damaged or replaced file.
 #[test]
-fn a_named_journal_whose_header_names_another_pass_or_another_latch_is_placed_as_this_passs_and_nothing_is_said() {
+fn a_journal_whose_header_names_another_pass_or_another_latch_refuses_its_pass_whole_and_is_kept() {
     let probe = transit_test_support::TestDir::new("crash-enum-journal-identity-probe");
     std::fs::create_dir_all(&*probe).unwrap();
-    let (keys, _) = ids();
-    for (tag, pass, transport) in [("foreign", OTHER_PASS, TRANSPORT), ("stale", PASS, TRANSPORT + 1)] {
+    let (keys, vox) = ids();
+    let decision = PressDecision { flags: flags::FINALIZED, lead_frames: LEAD, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let calls = writes(vox, &decision, &SCRIPT);
+    let take = prefix(&calls, calls.len(), None);
+    let rows = [
+        ("foreign", Plan::Named, OTHER_PASS, TRANSPORT, "recording"),
+        ("stale", Plan::Named, PASS, TRANSPORT + 1, "transport latch"),
+        ("stale-found", Plan::Found, PASS, TRANSPORT + 1, "transport latch"),
+    ];
+    for (tag, kind, pass, transport, what) in rows {
         let (whole, _) = journal_bytes(&probe, keys, pass, transport);
-        let r = recover_with(tag, Plan::Named, &whole, None);
-        assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(whole.as_slice()), "{tag}: kept");
-        assert_eq!(r.notes, expected_notes(4), "OPEN ({tag}): placed as this pass's: {r:?}");
-        assert!(r.refused.is_none() && r.said.is_empty(), "OPEN ({tag}): nothing said: {r:?}");
+        for audio in [None, Some(take.as_slice())] {
+            let tag = format!("{tag}-{}", if audio.is_some() { "mixed" } else { "midi" });
+            let mut after = None;
+            let r = recover_inner(&tag, kind, &whole, audio, |left, jpath| {
+                transit_engine::autosave::discard(left);
+                after = std::fs::read(jpath).ok();
+            });
+            assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(whole.as_slice()), "{tag}: kept: {r:?}");
+            assert!(r.notes.is_empty() && r.audio.is_empty(), "{tag}: neither MIDI nor audio placed: {r:?}");
+            let note = conflict_note(what, &r.journal);
+            assert_eq!(r.said.iter().filter(|m| **m == note).count(), 1, "{tag}: said once: {note}: {r:?}");
+            assert_eq!(r.said.len(), 1, "{tag}: nothing else said: {r:?}");
+            assert!(r.refused.is_some(), "{tag}: the pass is refused: {r:?}");
+            assert!(r.unplaced.iter().any(|u| u.contains(&format!("Untitled_1.{EXTENSION}"))), "{tag}: the journal listed: {r:?}");
+            if audio.is_some() {
+                assert!(r.unplaced.iter().any(|u| u.contains("Vox_01.wav")), "{tag}: the take file listed: {r:?}");
+            }
+            assert_eq!(after.as_deref(), Some(whole.as_slice()), "{tag}: never retired by a cleanup: {r:?}");
+        }
     }
+}
+
+/// A journal written before the identities existed (neither in its header) beside a plan that has
+/// both is this pass's, as before: nothing to compare, every note placed, nothing said.
+#[test]
+fn a_journal_without_identity_fields_beside_a_plan_with_them_is_placed_as_before() {
+    let probe = transit_test_support::TestDir::new("crash-enum-journal-legacy-probe");
+    std::fs::create_dir_all(&*probe).unwrap();
+    let (keys, _) = ids();
+    let (whole, _) = journal_bytes_with(&probe, keys, None, None);
+    let r = recover_with("legacy", Plan::Named, &whole, None);
+    assert_eq!(r.notes, expected_notes(4), "every note placed: {r:?}");
+    assert!(r.refused.is_none() && r.said.is_empty(), "nothing refused or said: {r:?}");
 }
 
 /// A valid, whole journal beside a plan that does not associate it (another pass's, expecting MIDI)
