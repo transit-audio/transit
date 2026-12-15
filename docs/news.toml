@@ -481,3 +481,12 @@ bullets = [
   "MIDI recovery (#808): recording two MIDI passes and then crashing before autosave caught up no longer loses the first performance; each pass's recovery journal is kept until a save holds its clips.",
   "Output switch (#808): switching a receiving track to another output of the same instrument now plays the new output; on a VST3 instrument the instrument is briefly silent while it switches its outputs.",
 ]
+
+[[entries]]
+id = "landing-0df84bb6"
+kind = "landing"
+date = 2026-12-15T00:41:43Z
+url = "https://github.com/transit-audio/transit/compare/7453aef9b9c31739093df11f303ef9c3bfcae6a2...0df84bb6e49009a8368a745b9078b560ea418ce2"
+bullets = [
+  "Low Latency (#739): changing Low Latency while a Play, Locate or Record start is still pending no longer replaces what that start was waiting for; the start goes ahead and the change applies right after it. During a take the control refuses the change with its message.",
+]
