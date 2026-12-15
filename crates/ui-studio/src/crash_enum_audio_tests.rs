@@ -386,3 +386,99 @@ fn every_prefix_of_a_punch_take_whose_lead_was_refused_recovers_at_its_latch_sai
     let (n, _) = enumerate("lost", &decision, &steps, &[Plan::Prepared, Plan::Dropped, Plan::Missing], 0);
     assert!(n > 20, "{n} crash points recovered");
 }
+
+/// Independent read N4 (before the hold is removed): the decided plan (P1, naming the press's
+/// lead of 1,000 frames with its pieces) beside a file whose writer finalized a ZERO lead (the
+/// press lost). Under the hold only a race leaves this pair; once the hold is gone it is the
+/// ordinary crash outcome. The file is authoritative: placed from its latch, every frame, the plan's
+/// pieces ignored (the 4.3 row "valid `L = 0`, plan names a positive lead"), the loss said once,
+/// nothing estimated. The script crosses F = L + 1 = 1 (the first post-latch frame).
+#[test]
+fn every_prefix_of_a_zero_lead_take_beside_a_decided_plan_naming_a_lead_recovers_at_its_latch_said_once() {
+    let decision = PressDecision {
+        flags: flags::FINALIZED | flags::PRESS_LOST,
+        lead_frames: 0,
+        latch: LATCH,
+        transport: TRANSPORT,
+        latch_output_frame: OUTPUT_FRAME,
+    };
+    let steps = [Step::Publish, Step::Audio(1), Step::Audio(299), Step::Header, Step::Audio(300), Step::Header];
+    let (n, reached) = enumerate("lost-p1", &decision, &steps, &[Plan::Decided, Plan::WrongLength, Plan::StaleLatch], LEAD);
+    assert_eq!(reached, vec![0, 1, 151, 300, 450, 600], "the complete frame counts the script reaches");
+    assert_eq!(n, 16 * 3, "every crash point against every decided plan");
+}
+
+/// The SHORTENED take's writer: its history began 400 frames after the press, so the file's lead
+/// is 600 frames (ADR 0073 rule 3.13: never refused, marked).
+const SHORT: u64 = 600;
+
+/// Independent read N4: a file whose lead was SHORTENED (600 of the press's 1,000 frames
+/// retained), every prefix of the real writer's bytes (crossing F = 599, 600 and 601), beside the
+/// decided plan agreeing with it (placed by its pieces, the shortened beginning said once), beside a
+/// decided plan naming the press's full 1,000 frames (disagreeing: linear from the file's verified
+/// latch, the shortened beginning and the estimate said once, in one message), beside the prepared
+/// plan (the same), and beside none (kept, named with its path). Never placed earlier than the
+/// file's own origin, LATCH - 600.
+#[test]
+fn every_prefix_of_a_shortened_take_beside_a_decided_plan_recovers_from_its_own_origin_said_once() {
+    // Part 5's texts, as the record gives them.
+    const PRESS_SHORTENED_NOTE: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept.";
+    const PRESS_SHORTENED_ESTIMATED_NOTE: &str = "The beginning of this recording was unavailable. Everything from the earliest available audio was kept. Its timing was estimated. Check the start and any loop crossings.";
+    let decision = PressDecision {
+        flags: flags::FINALIZED | flags::SHORTENED,
+        lead_frames: SHORT,
+        latch: LATCH,
+        transport: TRANSPORT,
+        latch_output_frame: OUTPUT_FRAME,
+    };
+    let steps = [Step::Publish, Step::Audio(599), Step::Audio(1), Step::Audio(1), Step::Header, Step::Audio(399), Step::Header];
+    let calls = writes(vox_id(), &decision, &steps);
+    let mut reached = Vec::new();
+    let mut n = 0;
+    // (plan, the lead it names, placed by its own agreeing pieces)
+    let plans = [(Plan::Decided, SHORT, true), (Plan::Decided, LEAD, false), (Plan::Prepared, SHORT, false), (Plan::Missing, SHORT, false)];
+    for (k, torn) in crash_points(&calls) {
+        let file = prefix(&calls, k, torn);
+        let (desc, frames) = state(&calls, &file);
+        if desc == Desc::Final && !reached.contains(&frames) {
+            reached.push(frames);
+        }
+        for (kind, named_lead, agreeing) in plans {
+            let tag = format!("short-{k}-{}-{kind:?}-{named_lead}", torn.unwrap_or(0));
+            let bytes = (k > 0 || torn.is_some()).then_some(file.as_slice());
+            let r = recover_with(&tag, bytes, |vox, path| plan(kind, Take::new(vox, path, CHANNELS), named_lead));
+            n += 1;
+            let ctx = format!("{tag}: descriptor {desc:?}, {frames} frames: recovered {r:?}");
+            if desc != Desc::NoHeader {
+                assert!(r.after.is_some(), "the take file is kept: {ctx}");
+            }
+            if desc != Desc::Final || frames == 0 || kind == Plan::Missing {
+                assert!(r.clips.is_empty(), "no clip is invented: {ctx}");
+                if frames > 0 {
+                    assert!(named(&r), "the kept file is named with its path: {ctx}");
+                }
+                continue;
+            }
+            let short = i64::try_from(SHORT).unwrap();
+            assert_eq!(r.clips, vec![(LATCH - short, i64::try_from(frames).unwrap(), 0)], "placed from the file's own origin: {ctx}");
+            assert!(samples_hold(&r, frames), "the recovered samples are the ones written: {ctx}");
+            assert!(r.refused.is_none(), "{ctx}");
+            let count = |s: &str| r.said.iter().filter(|m| m.as_str() == s).count();
+            let (said, unsaid) = if agreeing {
+                (PRESS_SHORTENED_NOTE, PRESS_SHORTENED_ESTIMATED_NOTE)
+            } else {
+                (PRESS_SHORTENED_ESTIMATED_NOTE, PRESS_SHORTENED_NOTE)
+            };
+            assert_eq!(count(said), 1, "the shortened beginning said once: {ctx}");
+            assert_eq!(count(unsaid), 0, "{ctx}");
+            assert_eq!(count(ESTIMATED), 0, "the estimate is said inside the shortened message, never apart: {ctx}");
+            assert_eq!(count(LOST), 0, "a shortened lead is not a lost press: {ctx}");
+            assert!(!r.said.iter().any(|m| m.contains("was not kept")), "{ctx}");
+            let lead_only = r.said.iter().filter(|m| m.contains("placed before the record start")).count();
+            assert_eq!(lead_only, usize::from(frames <= SHORT), "the lead-only notice: {ctx}");
+        }
+    }
+    reached.sort_unstable();
+    assert_eq!(reached, vec![0, 300, 599, 600, 601, 801, 1_000], "the complete frame counts the script reaches");
+    assert_eq!(n, 17 * plans.len(), "every crash point against every plan");
+}
