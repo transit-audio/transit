@@ -623,3 +623,31 @@ impl MixEngine {
         }
     }
 }
+
+/// The store sizes, measured (#614, the bounded design's storage: "establish the actual memory
+/// budget with measurements"): each preallocated store of the confirmation and the report ring, in
+/// entries and bytes, printed for the build log. `size_of` is the same in every build profile.
+#[cfg(test)]
+mod store_sizes {
+    use super::*;
+    use std::mem::size_of;
+
+    #[test]
+    fn the_confirmation_stores_are_measured() {
+        let rows = [
+            ("report ring (WRITE_STAMPS)", WRITE_STAMPS, size_of::<WriteStamp>()),
+            ("held reports (HELD)", HELD, size_of::<Held>()),
+            ("evidence blocks (EVIDENCE)", EVIDENCE, size_of::<Evidence>()),
+            ("discarded intervals (DISCARDS)", DISCARDS, size_of::<Discard>()),
+            ("unproven stretches (UNSURE)", UNSURE, size_of::<Unsure>()),
+            ("path table, per session track", 1, size_of::<super::super::settle::Path>()),
+        ];
+        let mut total = 0;
+        for (name, n, each) in rows {
+            eprintln!("STORE {name}: {n} x {each} bytes = {} bytes", n * each);
+            assert!(each > 0);
+            total += n * each;
+        }
+        eprintln!("STORE total (one track): {total} bytes");
+    }
+}
