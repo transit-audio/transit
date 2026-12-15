@@ -241,6 +241,28 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
     true
 }
 
+/// The run's newest point at `pos`, written again by a later report of the same application (#614
+/// paths, design b.5 item 4): its value is set in place, so the lane keeps one point there with the
+/// guards it already has. A value that has not moved writes nothing unless the control is `held`
+/// (the hold then runs from it, as [`write_point`] marks it).
+pub(super) fn update_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &Lane, pos: Samples, v: f32, held: bool) {
+    let Some(t) = s.track(id) else { return };
+    let key = (id, lane.id());
+    if !held && app.auto.last_v.get(&key).is_some_and(|old| (old - v).abs() <= f32::EPSILON) {
+        app.auto.skipped.insert(key, pos);
+        return;
+    }
+    app.auto.skipped.remove(&key);
+    let mut ok = true;
+    for (cmd, p) in lane.set_cmds(t, pos, v, Some(pos)) {
+        ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
+    }
+    if ok {
+        app.auto.last_v.insert(key, v);
+        app.auto.pass_mark = app.engine.revision;
+    }
+}
+
 /// Whether a run boundary (an End or a Start) at `pos` would land below the newest position the
 /// lane's current run has reached (its last written point, or the sample a still value held to).
 /// Such a boundary is never applied (review B1 of #614 paths): it would write a value that was in

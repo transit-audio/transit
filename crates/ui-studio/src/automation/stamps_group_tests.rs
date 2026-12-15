@@ -73,3 +73,102 @@ fn a_one_sample_island_writes_one_point() {
         "the island's one point with the value after its Applied, between both guards"
     );
 }
+
+/// Design b.5 item 4 and b.6: a point written by one group (Start and Applied at 1,050) and the
+/// End of the same application decided in a later release (as when a Stop makes the next
+/// application unheard). The End updates that point in place and ends the run: one point write,
+/// one update, the trailing guard kept, and the next point begins a new run (its own leading guard
+/// at 1,299; the old curve between them kept).
+///
+/// Red at the group commit: two point writes at 1,050. Negative control: the identity ignored across
+/// releases (every group writes a new point, design j.5 "`PointId` ignored across releases").
+#[test]
+fn a_cached_end_decided_later_updates_the_same_point() {
+    let mut t = T::new();
+    let a = pass_over_old(&mut t);
+    let s1 = super::stamps_tests::move_to(&mut t, a, -6.0);
+    t.app.auto.stamps.deliver(stamp(StampKind::Start, s1, a, 1_050, 9, false));
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s1, a, 1_050, 9, true));
+    t.held(1);
+    t.app.auto.stamps.deliver(stamp(StampKind::End, s1, a, 1_050, 9, true));
+    t.held(1);
+    let w = written(&t, 9);
+    assert_eq!(w.len(), 1, "one point write for the application: {w:?}");
+    assert_eq!(t.app.auto.stamps.updated, 1, "the later End updated it");
+    let s2 = super::stamps_tests::move_to(&mut t, a, -9.0);
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s2, a, 1_300, 9, true));
+    t.held(1);
+    assert_eq!(
+        window(&t, a, 1_000, 1_400),
+        vec![
+            (1_037, OLD),
+            (1_049, OLD),
+            (1_050, -6.0),
+            (1_051, OLD),
+            (1_137, OLD),
+            (1_237, OLD),
+            (1_299, OLD),
+            (1_300, -9.0),
+            (1_301, OLD),
+            (1_337, OLD)
+        ],
+        "one point at 1,050 between its guards; the End ended the run, so the old curve up to 1,300 is kept"
+    );
+}
+
+/// The maintainer's "multiple confirmations cannot produce duplicate writes, conflicting timeline
+/// placement or unintended curve edits", at the interface: the same application's group delivered
+/// twice in a row (two surviving paths confirming it) yields one point at one position; delivered
+/// again after a later point of the run was written, it is refused, and the curve between the two
+/// points is exactly as it was.
+///
+/// Negative control: the refusal removed (an earlier point of the run written again).
+#[test]
+fn duplicate_confirmations_of_one_application_write_one_point() {
+    let mut t = T::new();
+    let a = pass_over_old(&mut t);
+    t.app.auto.stamps.seam_refuse = true;
+    let s1 = super::stamps_tests::move_to(&mut t, a, -6.0);
+    for _ in 0..2 {
+        t.app.auto.stamps.deliver(stamp(StampKind::Applied, s1, a, 1_050, 9, true));
+    }
+    t.held(1);
+    let s2 = super::stamps_tests::move_to(&mut t, a, -9.0);
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s2, a, 1_300, 9, true));
+    t.held(1);
+    let before = t.points(a, &AutoParam::Volume);
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s1, a, 1_050, 9, true));
+    t.held(1);
+    let w = written(&t, 9);
+    assert_eq!(w.iter().map(|p| p.1).collect::<Vec<_>>(), vec![1_050, 1_300], "one point write per application: {w:?}");
+    assert_eq!(t.app.auto.stamps.updated, 1, "the second confirmation in a row updated the point");
+    assert_eq!(t.app.auto.stamps.refused, 1, "the late duplicate was refused");
+    assert_eq!(t.points(a, &AutoParam::Volume), before, "no curve edit from a confirmation that adds no point");
+    assert_eq!(window(&t, a, 1_000, 1_400), vec![(1_037, OLD), (1_049, OLD), (1_050, -6.0), (1_300, -9.0), (1_301, OLD), (1_337, OLD)]);
+}
+
+/// Design b.2, "no conflicting timeline placement": a report of an application already written,
+/// at another position, cannot be placed where it says. It is refused (counted; a debug build
+/// asserts it): the point stays where it was written, nothing is written at the other position, and
+/// the End still ends the run.
+///
+/// Negative control: the update made at the later report's position.
+#[test]
+fn the_same_application_at_another_position_is_refused() {
+    let mut t = T::new();
+    let a = pass_over_old(&mut t);
+    t.app.auto.stamps.seam_refuse = true;
+    let s1 = super::stamps_tests::move_to(&mut t, a, -6.0);
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s1, a, 1_050, 9, true));
+    t.held(1);
+    let x = WriteStamp { at: 1_060, ..stamp(StampKind::End, s1, a, 1_050, 9, true) };
+    t.app.auto.stamps.deliver(x);
+    t.held(1);
+    assert_eq!(t.app.auto.stamps.refused, 1, "refused");
+    assert_eq!(written(&t, 9).len(), 1);
+    assert_eq!(window(&t, a, 1_000, 1_200), vec![(1_037, OLD), (1_049, OLD), (1_050, -6.0), (1_051, OLD), (1_137, OLD)], "nothing at 1,060");
+    let s2 = super::stamps_tests::move_to(&mut t, a, -9.0);
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s2, a, 1_300, 9, true));
+    t.held(1);
+    assert!(window(&t, a, 1_200, 1_300).contains(&(1_299, OLD)), "the End ended the run: the next point begins a new one");
+}

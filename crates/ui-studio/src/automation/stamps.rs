@@ -206,6 +206,8 @@ pub(crate) struct Stamps {
     runs: HashMap<Key, u64>,
     /// Per lane: its open point group (#614 paths, design b.5).
     groups: HashMap<Key, Group>,
+    /// Per lane: the points its current run wrote (b.5 item 4).
+    points: HashMap<Key, Written>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
     /// ring's dropped count is `seam_dropped`.
     #[cfg(test)]
@@ -227,6 +229,16 @@ pub(crate) struct Stamps {
     /// position, in order.
     #[cfg(test)]
     pub(crate) written: Vec<(PointId, Samples)>,
+    /// Test seam: how many groups updated the point the lane wrote last, and how many were refused
+    /// (an earlier point of the run, or the same application at another position); a test that
+    /// delivers such a group on purpose sets `seam_refuse` (the refusal's debug assertion is
+    /// skipped).
+    #[cfg(test)]
+    pub(crate) updated: usize,
+    #[cfg(test)]
+    pub(crate) refused: usize,
+    #[cfg(test)]
+    pub(crate) seam_refuse: bool,
     /// Test seam: the test delivers a report below its run's newest point on purpose (the
     /// interface's defense refuses it without its debug assertion), and how many were refused.
     #[cfg(test)]
@@ -375,6 +387,7 @@ pub(super) fn end(app: &mut StudioApp) {
     st.trusted.clear();
     st.maps.clear();
     st.runs.clear();
+    st.points.clear();
     st.waiting = None;
     st.start = None;
     st.floor = 0;
@@ -816,6 +829,7 @@ fn end_run(app: &mut StudioApp, key: &Key, stamp: StampLane) {
 
 /// The lane's next point starts a new run: nothing between its last point and the next is cleared.
 fn forget_run(app: &mut StudioApp, key: &Key) {
+    app.auto.stamps.points.remove(key);
     app.auto.last.remove(key);
     app.auto.last_v.remove(key);
     app.auto.skipped.remove(key);
@@ -828,6 +842,8 @@ struct Group {
     id: PointId,
     lane: Lane,
     at: Samples,
+    /// The position the report gave (the mix's read, before a tempo conversion).
+    raw: Samples,
     /// The value the latest point-writing report of the group would write, and whether any of them
     /// writes whatever the value (a held control, a boundary).
     point: Option<(f32, bool)>,
@@ -844,8 +860,14 @@ fn pending_point(app: &StudioApp, key: &Key) -> bool {
 /// A report of the group writes its point: no point is written inside a group (b.5 item 2); the
 /// group's point takes the value of its latest point-writing report.
 fn put(app: &mut StudioApp, key: &Key, lane: &Lane, x: &WriteStamp, at: Samples, v: f32, held: bool) {
-    let g =
-        app.auto.stamps.groups.entry(key.clone()).or_insert_with(|| Group { id: PointId::of(x), lane: lane.clone(), at, point: None, ends: false });
+    let g = app.auto.stamps.groups.entry(key.clone()).or_insert_with(|| Group {
+        id: PointId::of(x),
+        lane: lane.clone(),
+        at,
+        raw: x.at,
+        point: None,
+        ends: false,
+    });
     let was = g.point.is_some_and(|(_, h)| h);
     g.at = at;
     g.point = Some((v, held || was));
@@ -863,13 +885,66 @@ fn close(app: &mut StudioApp, key: &Key) {
 fn flush(app: &mut StudioApp, key: &Key) {
     let Some(g) = app.auto.stamps.groups.remove(key) else { return };
     if let Some((v, held)) = g.point {
-        let s = app.engine.session_arc();
-        if super::pass::write_point(app, &s, key.0, &g.lane, g.at, v, held) {
-            #[cfg(test)]
-            app.auto.stamps.written.push((g.id, g.at));
-        }
+        point(app, key, &g, v, held);
     }
     if g.ends {
         forget_run(app, key);
     }
+}
+
+/// The points of a lane's current run (b.5 item 4): its last written point (its identity and the
+/// position its report gave) and every point the run wrote.
+#[derive(Debug, Default)]
+struct Written {
+    last: Option<(PointId, Samples)>,
+    all: HashSet<PointId>,
+}
+
+/// A group's one point, by its identity (b.5 item 4): a group naming the point the lane wrote last
+/// updates it in place (a cached End decided in a later release, a second path's confirmation),
+/// never writing a second point; a group naming an earlier point of the run, or the point the lane
+/// wrote last at another position, is refused (conflicting placement: the point stays where its
+/// application put it). Otherwise the point is written.
+fn point(app: &mut StudioApp, key: &Key, g: &Group, v: f32, held: bool) {
+    let s = app.engine.session_arc();
+    let w = app.auto.stamps.points.entry(key.clone()).or_default();
+    match w.last {
+        Some((id, raw)) if id == g.id && raw == g.raw => {
+            // Where the point is now (a tempo edit since moved it with the run).
+            let at = app.auto.last.get(key).copied().unwrap_or(g.at);
+            super::pass::update_point(app, &s, key.0, &g.lane, at, v, held);
+            #[cfg(test)]
+            {
+                app.auto.stamps.updated += 1;
+            }
+        }
+        Some((id, _)) if id == g.id => refuse(app, g, "the same application at another position"),
+        _ if w.all.contains(&g.id) => refuse(app, g, "an earlier point of the run"),
+        _ => {
+            if super::pass::write_point(app, &s, key.0, &g.lane, g.at, v, held) {
+                let w = app.auto.stamps.points.entry(key.clone()).or_default();
+                w.last = Some((g.id, g.raw));
+                w.all.insert(g.id);
+                #[cfg(test)]
+                app.auto.stamps.written.push((g.id, g.at));
+            }
+        }
+    }
+}
+
+/// A group that would write a second point for an application, or move its point, writes nothing.
+/// The mix sends no such group (one report per application and kind, in each track's order), so a
+/// debug build asserts it, unless a test delivers one on purpose.
+fn refuse(app: &mut StudioApp, g: &Group, why: &str) {
+    #[cfg(test)]
+    let on_purpose = {
+        app.auto.stamps.refused += 1;
+        app.auto.stamps.seam_refuse
+    };
+    #[cfg(not(test))]
+    let on_purpose = {
+        let _ = app;
+        false
+    };
+    debug_assert!(on_purpose, "a point group refused ({why}): {:?} at {}", g.id, g.raw);
 }
