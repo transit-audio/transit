@@ -122,3 +122,21 @@ fn a_recording_placement_queued_on_an_output_pump_never_changes_its_publications
     let (steps, _, _) = compare(&case, Direction::Output, 3_000_000_000);
     assert_eq!(steps, 600, "every 5 ms step over 3 s compared equal");
 }
+
+/// The dormant tap (build plan commit 11): an input pump keeps no observation history, and a step
+/// that drains a full 128-observation lane through `poll_each` allocates nothing.
+#[test]
+fn the_dormant_placement_tap_keeps_no_history_and_allocates_nothing() {
+    let case = Case::new(256, 48_000, 0, &[]);
+    let mut twin = twin(ClockKey { generation: 811, domain: 11, direction: Direction::Input }, case.rate);
+    assert!(twin.pump.history.is_none(), "prepare creates no history");
+    for k in 0..128 {
+        let (_, stamp) = case.stamp(k);
+        twin.observer.record(case.frames(k) as usize, stamp);
+    }
+    let now = case.stamp(127).0;
+    let (stepped, stats) = transit_rt::testing::measure(|| twin.pump.step(|| Some(now)));
+    assert!(stepped);
+    assert!(stats.is_zero(), "the step allocated: {stats:?}");
+    assert!(twin.pump.history.is_none(), "the step creates no history");
+}

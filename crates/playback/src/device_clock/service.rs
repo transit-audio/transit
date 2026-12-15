@@ -1,7 +1,7 @@
 //! Native clock fitting independent of UI/editor/factory progress. Only Copy
 //! snapshots cross to audio; a stalled reader cannot stall fitting or its peer.
 use super::{ClockReader, ClockReport, HostOrigin};
-use crate::record::start::{self, mapping};
+use crate::record::start::{self, mapping, observed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -56,6 +56,10 @@ struct Pump {
     state: Arc<State>,
     placements: rtrb::Consumer<mapping::Mapping>,
     placement: Option<mapping::Mapping>,
+    /// The input generation's observation history for recording placement. DORMANT: always
+    /// `None` until recording placement takes its authority from observed timing; `step` feeds it
+    /// every drained observation when present and nothing reads it yet.
+    history: Option<Box<observed::History>>,
 }
 
 impl Pump {
@@ -64,7 +68,15 @@ impl Pump {
             return false;
         }
         let now = now();
-        let report = self.reader.poll_with(|| now);
+        let history = &mut self.history;
+        let report = self.reader.poll_each(
+            || now,
+            |observation| {
+                if let Some(history) = history.as_deref_mut() {
+                    history.push(observation);
+                }
+            },
+        );
         // Main can replace a cancelled take; this fixed queue bounds all work.
         for _ in 0..8 {
             let Ok(placement) = self.placements.pop() else { break };
@@ -100,7 +112,7 @@ fn prepare(reader: ClockReader) -> (Pump, SnapshotReader, SnapshotReader, rtrb::
     let (audio_send, audio_receive) = triple_buffer::triple_buffer(&empty);
     let (placements, receive_placements) = rtrb::RingBuffer::new(8);
     (
-        Pump { reader, ui: ui_send, audio: audio_send, state: Arc::clone(&state), placements: receive_placements, placement: None },
+        Pump { reader, ui: ui_send, audio: audio_send, state: Arc::clone(&state), placements: receive_placements, placement: None, history: None },
         SnapshotReader { receive: ui_receive, state: Arc::clone(&state), origin },
         SnapshotReader { receive: audio_receive, state, origin },
         placements,

@@ -607,12 +607,19 @@ impl ClockReader {
     }
 
     fn poll_with(&mut self, now: impl FnOnce() -> Option<u64>) -> ClockReport {
+        self.poll_each(now, |_| {})
+    }
+
+    /// [`Self::poll_with`], handing each drained observation to `each` after the fitter has seen
+    /// it (the clock worker's recording-placement tap). Same bound: at most `OBSERVATIONS`.
+    pub(crate) fn poll_each(&mut self, now: impl FnOnce() -> Option<u64>, mut each: impl FnMut(Observation)) -> ClockReport {
         let reader = &mut self.inner;
         for _ in 0..OBSERVATIONS {
             let Some(observation) = reader.observations.pop() else {
                 break;
             };
             let _ = reader.fitter.observe(observation);
+            each(observation);
         }
         let now = now();
         let map = reader.fitter.map().filter(|map| now.is_some_and(|now| map.valid(map.key, now).is_ok()));
