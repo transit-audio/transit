@@ -1,4 +1,5 @@
-//! Fake plug-ins the fixture's factory makes (test code only): `clap:test.latent`, a gain that
+//! Fake plug-ins the fixture's factory makes (test code only): `clap:test.latent` (and
+//! `clap:test.lat.<n>`, reporting `n`), a gain that
 //! reports [`LATENT`] samples of latency, so a plan holding it on one track has delay compensation
 //! above zero and every other track is held that long in its delay line; and `clap:test.impulse`,
 //! an instrument that writes a unit sample at each note-on's frame and nothing else, so where a
@@ -10,6 +11,7 @@ pub(in crate::player::audio) const LATENT: usize = 960;
 
 struct Latent {
     inner: Box<dyn transit_dsp::Plugin>,
+    figure: usize,
 }
 
 impl transit_dsp::Plugin for Latent {
@@ -32,7 +34,7 @@ impl transit_dsp::Plugin for Latent {
         self.inner.process(io, frames);
     }
     fn latency(&self) -> usize {
-        LATENT
+        self.figure
     }
 }
 
@@ -182,7 +184,11 @@ impl transit_dsp::Plugin for Impulse {
 /// The fake for `spec`, or `None` when it names none.
 pub(in crate::player::audio) fn make(spec: &InstanceSpec) -> Option<NewInstance> {
     let plugin: Box<dyn transit_dsp::Plugin> = match spec.id.as_str() {
-        "clap:test.latent" => Box::new(Latent { inner: transit_dsp::create("gain")? }),
+        "clap:test.latent" => Box::new(Latent { inner: transit_dsp::create("gain")?, figure: LATENT }),
+        // `clap:test.lat.<n>`: a reporting-only fake of `n` samples (the should-be-written group).
+        id if id.starts_with("clap:test.lat.") => {
+            Box::new(Latent { inner: transit_dsp::create("gain")?, figure: id["clap:test.lat.".len()..].parse().ok()? })
+        }
         "clap:test.varlat" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT }),
         // The factory's instances are not prepared by the plan: the history is made here, on the
         // control thread, for up to eight channels.
