@@ -98,6 +98,13 @@ impl StudioApp {
             self.stop_play();
         }
         let (what, then) = match trouble {
+            // A refused recording start (its captured audio kept unplaced): the pass stops, Stop
+            // first, as for any input trouble, and the pass's report says once why and where the
+            // audio is. Never "the take is kept up to there" and never the disk.
+            Trouble::Clock(why) => {
+                log::warn!("recording: start refused: {why}");
+                return;
+            }
             Trouble::Device(what) => {
                 self.close_input();
                 self.input_failure = Some(what.clone());

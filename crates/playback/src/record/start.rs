@@ -495,6 +495,12 @@ impl History {
         self.moved
     }
 
+    /// The frames held for a start not placed yet, interleaved, oldest first: what a refused
+    /// start captured (the most recent of it, up to the history's capacity).
+    pub(super) fn retained(&mut self) -> &[f32] {
+        self.data.make_contiguous()
+    }
+
     pub(super) fn push(&mut self, first: u64, data: &[f32], mut write: impl FnMut(&[f32])) -> Result<(), &'static str> {
         if !data.len().is_multiple_of(self.channels) || self.next.is_some_and(|next| next != first) {
             return Err("recording input frames are discontinuous");

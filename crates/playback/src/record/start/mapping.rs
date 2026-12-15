@@ -131,6 +131,13 @@ impl Mapping {
         }
     }
 
+    /// Publish the refusal whose index is `index` ([`super::observed::Refusal::index`]), as the
+    /// observed placement does once it decides (tests of what a refusal does downstream).
+    #[cfg(test)]
+    pub(crate) fn refuse_for_test(&self, index: u8) {
+        self.shared.state.store(REFUSED + index, Ordering::Release);
+    }
+
     fn place_approximately(&self, frame: u64) {
         self.start.mark_approximate();
         self.shared.frame.store(frame, Ordering::Relaxed);

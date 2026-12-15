@@ -107,7 +107,7 @@ fn mapping_failure_between_write_and_stop_check_reports_failure() {
         position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 },
     };
     assert!(publisher.start(reader.ticket(), point));
-    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let gate = WriterStart::new(reader, start::History::new(1, 24), input_start);
     FINALIZE_HOOK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             // No current map: the placement waits its bounded time (#587), then fails, as it saw
@@ -116,10 +116,18 @@ fn mapping_failure_between_write_and_stop_check_reports_failure() {
             assert!(mapping.service(None, Some(now + start::mapping::WAIT_NS)));
         }))
     });
-    let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
+    let ((takes, error), unplaced) = write_pass(&shared, takes, 1, Some(gate));
     assert!(takes.is_empty());
-    assert!(!path.exists());
-    assert!(error.is_some(), "input mapping failed during Stop, but the take was deleted and success returned");
+    assert!(!path.exists(), "the take's file held no frame");
+    assert_eq!(error, None);
+    // Refused during Stop: never a silent success. The captured audio is kept unplaced, and the
+    // result says so (option (b)).
+    let unplaced = unplaced.expect("input mapping failed during Stop, but no refusal was returned");
+    let kept = transit_model::refused_start_file(&path);
+    assert!(unplaced.at_stop && unplaced.lost.is_empty(), "{unplaced:?}");
+    assert_eq!(unplaced.kept, vec![(TrackId(1), kept.clone())]);
+    assert_eq!(decode(&kept)[0], vec![0.5; 12], "the whole captured history is kept");
+    std::fs::remove_file(kept).unwrap();
 }
 
 #[test]
@@ -134,7 +142,7 @@ fn writer_delay_overflow_and_input_partitions_preserve_boundary() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+        let gate = WriterStart::new(reader.clone(), start::History::new(1, 24), input_start);
         let data: Vec<f32> = (0..12).map(|n| n as f32 / 20.0).collect();
         let mut offset = 0;
         for frames in parts {
@@ -209,7 +217,7 @@ fn applied_record_boundary_trims_real_wav_channels_across_input_order_and_partit
             let reader = control.prepare().unwrap();
             let ticket = reader.ticket();
             let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-            let mut gate = WriterStart { reader, history: start::History::new(2, 24), input_start, placed: false, next: None };
+            let mut gate = WriterStart::new(reader, start::History::new(2, 24), input_start);
             let point = start::Point {
                 host_ns: map.frame_to_host(key, 104, now).unwrap(),
                 output_frame: 900,
@@ -266,7 +274,7 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+        let gate = WriterStart::new(reader.clone(), start::History::new(1, 24), input_start);
         let point = start::Point {
             host_ns: map.frame_to_host(key, 104, now).unwrap(),
             output_frame: 900,
@@ -283,7 +291,7 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
                     resume.recv().unwrap();
                 }))
             });
-            write_takes_started(&shared, takes, 1, Some(gate))
+            write_pass(&shared, takes, 1, Some(gate))
         });
         let reached = waiting.recv_timeout(transit_rt::testing::stall::bound());
         if success {
@@ -291,17 +299,24 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
         }
         drop(mapping); // Failure/shutdown must also end finalization.
         let _ = release.send(());
-        let (takes, error) = writer.join().unwrap();
+        let ((takes, error), unplaced) = writer.join().unwrap();
         assert!(reached.is_ok(), "writer returned before acknowledging its applied start");
         if success {
             assert!(error.is_none(), "{error:?}");
+            assert_eq!(unplaced, None);
             assert_eq!(takes.len(), 1);
             assert_eq!(decode(&path)[0], (4..12).map(|i| i as f32 / 20.0).collect::<Vec<_>>());
             std::fs::remove_file(path).unwrap();
         } else {
             assert!(takes.is_empty());
-            assert!(error.is_some());
+            assert!(error.is_none(), "{error:?}");
             assert!(!path.exists());
+            // Refused at Stop: the captured history is kept, unplaced, from its first frame.
+            let unplaced = unplaced.expect("a refusal at Stop is returned");
+            let kept = transit_model::refused_start_file(&path);
+            assert_eq!(unplaced.kept, vec![(TrackId(1), kept.clone())]);
+            assert_eq!(decode(&kept)[0], (0..12).map(|i| i as f32 / 20.0).collect::<Vec<_>>());
+            std::fs::remove_file(kept).unwrap();
         }
     }
 }
@@ -346,6 +361,7 @@ fn recorder(shared: &Arc<Shared>) -> Recorder {
         latency: None,
         sample_format: None,
         writer: None,
+        unplaced: None,
         seen: (0, Instant::now()),
     }
 }
@@ -733,7 +749,7 @@ fn a_refused_start_logs_both_clocks_and_latencies() {
 fn finish_after(shared: &Arc<Shared>, take: TakeWriter) -> Takes {
     let mut r = recorder(shared);
     let sh = Arc::clone(shared);
-    r.writer = Some((std::thread::spawn(move || write_takes(&sh, vec![take], 1)), Vec::new()));
+    r.writer = Some((std::thread::spawn(move || (write_takes(&sh, vec![take], 1), None)), Vec::new()));
     r.finish()
 }
 
@@ -893,7 +909,7 @@ fn a_gated_take_locates_its_silence_from_the_applied_start() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 2_000), input_start, placed: false, next: None };
+        let gate = WriterStart::new(reader.clone(), start::History::new(1, 2_000), input_start);
         let mut offset = 0;
         for frames in parts {
             let _lease = shared.begin_capture().unwrap();
@@ -988,7 +1004,7 @@ fn failed_finishes_the_writer_start() {
     let reader = control.prepare().unwrap();
     let ticket = reader.ticket();
     let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let mut gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let mut gate = WriterStart::new(reader.clone(), start::History::new(1, 24), input_start);
     let mut takes: [TakeWriter; 0] = [];
     assert_eq!(gate.finished(), Ok(false), "a pending start waits");
     assert!(publisher.counting_in(ticket));
@@ -1008,37 +1024,4 @@ fn failed_finishes_the_writer_start() {
     assert!(mapping.service(Some(map), Some(now)), "the mapping ends too");
 }
 
-/// What a refused start's captured audio becomes on this tree (the placement design's section e,
-/// "refusal is not discard"): one refusal path, whatever the cause. The audio captured for the
-/// start waits in the writer's bounded history until the start is placed, so the take files hold
-/// no frames; a refusal fails every take of the pass, stops the capture and deletes those files.
-/// The captured audio is not kept.
-#[test]
-fn a_start_refused_while_recording_keeps_none_of_its_captured_audio() {
-    let (key, _map, now) = recording_map();
-    let path = transit_test_support::TestDir::file("refused-start-audio", "wav");
-    let _ = std::fs::remove_file(&path);
-    let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), 48_000).unwrap()];
-    let shared = Shared::new(CaptureRing::new(32));
-    shared.start_capture();
-    {
-        let _lease = shared.begin_capture().unwrap();
-        shared.capture_at(100, &[0.5; 12], 1);
-    }
-    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
-    let reader = control.prepare().unwrap();
-    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let point =
-        start::Point { host_ns: now, output_frame: 900, position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 } };
-    assert!(publisher.start(reader.ticket(), point));
-    // Refused while still recording: no input map, no ordinal, the bounded wait over.
-    assert!(!mapping.service(None, Some(now)));
-    assert!(mapping.service(None, Some(now + start::mapping::WAIT_NS)));
-    assert!(input_start.frame().is_err());
-    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None };
-    let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
-    assert!(!shared.armed(), "the refusal stops the capture");
-    assert!(takes.is_empty(), "a refused start keeps no take");
-    assert!(!path.exists(), "the take's file, which held none of the captured frames, is deleted");
-    assert!(error.as_deref().is_some_and(|e| e.contains("could not be mapped")), "{error:?}");
-}
+mod refused_audio;
