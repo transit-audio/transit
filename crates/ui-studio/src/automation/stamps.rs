@@ -88,6 +88,33 @@ pub(crate) const STOP_WAIT_FRAMES: u32 = 15;
 
 type Key = (TrackId, String);
 
+/// The identity of the one lane point an application may produce (#614 paths, design a.1 and b.5:
+/// `PointId = (play, stage, lane, r)`), as a report tells it to the interface: its track and lane
+/// (the lane names the stage), its run and its read's ordinal. Run identities are fresh for every
+/// run the mix begins (a new play, a jump, a mapping break such as a stage offset change), so within
+/// one run an ordinal names one application. A report made without a block (run 0: tests) carries
+/// no application identity, so its position stands in for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PointId {
+    track: TrackId,
+    lane: StampLane,
+    run: u64,
+    ordinal: i64,
+    at: Option<Samples>,
+}
+
+impl PointId {
+    fn of(x: &WriteStamp) -> PointId {
+        PointId { track: x.track, lane: x.lane, run: x.run, ordinal: x.ordinal.get(), at: (x.run == 0).then_some(x.at) }
+    }
+
+    /// The run it belongs to (tests).
+    #[cfg(test)]
+    pub(crate) fn run(&self) -> u64 {
+        self.run
+    }
+}
+
 /// One point waiting for the mix's report.
 #[derive(Debug, Clone)]
 struct Pending {
@@ -177,6 +204,8 @@ pub(crate) struct Stamps {
     inbox: Vec<WriteStamp>,
     /// Per lane: the run identity of its last report (rule 3.10 as amended, item 5).
     runs: HashMap<Key, u64>,
+    /// Per lane: its open point group (#614 paths, design b.5).
+    groups: HashMap<Key, Group>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
     /// ring's dropped count is `seam_dropped`.
     #[cfg(test)]
@@ -194,6 +223,10 @@ pub(crate) struct Stamps {
     /// checks each against where the report says the move took effect, under its map).
     #[cfg(test)]
     pub(crate) placed: Vec<(WriteStamp, Samples)>,
+    /// Test seam: every lane point the reports wrote (not its updates), with its identity and
+    /// position, in order.
+    #[cfg(test)]
+    pub(crate) written: Vec<(PointId, Samples)>,
     /// Test seam: the test delivers a report below its run's newest point on purpose (the
     /// interface's defense refuses it without its debug assertion), and how many were refused.
     #[cfg(test)]
@@ -320,6 +353,11 @@ pub(super) fn passing_start(app: &StudioApp) -> bool {
 
 /// The pass ended: points still pending are not written, nothing stays named.
 pub(super) fn end(app: &mut StudioApp) {
+    // A group whose last report never came is written (a report confirmed it).
+    let open: Vec<Key> = app.auto.stamps.groups.keys().cloned().collect();
+    for k in &open {
+        flush(app, k);
+    }
     super::grab::pass_ended(app);
     let st = &mut app.auto.stamps;
     st.pending.clear();
@@ -578,6 +616,20 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
         return;
     }
     let Some((key, lane)) = app.auto.stamps.lanes.get(&(x.track, x.lane)).cloned() else { return };
+    // A report of another point while the lane's group is open (a stream that did not mark the
+    // group's end): the open group is written first, so grouping never loses a point.
+    if app.auto.stamps.groups.get(&key).is_some_and(|g| g.id != PointId::of(&x)) {
+        flush(app, &key);
+    }
+    report(app, x, key.clone(), lane);
+    if x.group_end {
+        flush(app, &key);
+    }
+}
+
+/// One lane report's rules (P.8's rules above). A report that writes a point puts it in its group's
+/// pending point ([`put`]); the group's last report writes it ([`flush`]).
+fn report(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     // Another run than the lane's last report's: the mix cut the run (a jump, a report it could not
     // deliver), whether or not the cut's End and Start arrived. Broken here, before this report
     // writes: nothing written later clears across the cut (item 5).
@@ -611,20 +663,20 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     }
     match x.kind {
         StampKind::End => {
-            if app.auto.last.contains_key(&key) {
+            if app.auto.last.contains_key(&key) || pending_point(app, &key) {
                 // The run (and its hold) ends where the stage last read before the jump or the stop.
-                super::pass::write_point(app, &s, key.0, &lane, at, v + glide, true);
+                put(app, &key, &lane, &x, at, v + glide, true);
             }
-            forget_run(app, &key);
+            close(app, &key);
         }
         StampKind::Start => {
             // After a jump, or at the lane's first read of audio played since Play: a run begins.
             forget_run(app, &key);
-            super::pass::write_point(app, &s, key.0, &lane, at, v + glide, true);
+            put(app, &key, &lane, &x, at, v + glide, true);
         }
         StampKind::GlideEnd => {
-            if app.auto.stamps.gliding.remove(&key).is_some() && app.auto.last.contains_key(&key) {
-                super::pass::write_point(app, &s, key.0, &lane, at, v, true);
+            if app.auto.stamps.gliding.remove(&key).is_some() && (app.auto.last.contains_key(&key) || pending_point(app, &key)) {
+                put(app, &key, &lane, &x, at, v, true);
             }
         }
         StampKind::Applied | StampKind::Stopped | StampKind::Took => {}
@@ -695,7 +747,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     if glides {
         // The glide starts here from where the stage stood: the hold (or the glide it interrupts)
         // ends at this report, and the new value lands at the GlideEnd report.
-        super::pass::write_point(app, &s, key.0, &lane, at, value + x.glide_db, closes);
+        put(app, &key, &lane, &x, at, value + x.glide_db, closes);
     } else {
         if moved
             && after_hold
@@ -713,7 +765,7 @@ fn applied(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
         }
         let glide = if app.auto.stamps.gliding.contains_key(&key) { x.glide_db } else { 0.0 };
         // A lane's first report always writes its point (`write_point` writes a run's first point).
-        super::pass::write_point(app, &s, key.0, &lane, at, value + glide, held || closes);
+        put(app, &key, &lane, &x, at, value + glide, held || closes);
     }
     if closes {
         end_run(app, &key, x.lane);
@@ -759,7 +811,7 @@ fn end_run(app: &mut StudioApp, key: &Key, stamp: StampLane) {
         st.release_after.insert(key.clone(), next);
         st.releasing.insert(key.clone(), stamp);
     }
-    forget_run(app, key);
+    close(app, key);
 }
 
 /// The lane's next point starts a new run: nothing between its last point and the next is cleared.
@@ -767,4 +819,57 @@ fn forget_run(app: &mut StudioApp, key: &Key) {
     app.auto.last.remove(key);
     app.auto.last_v.remove(key);
     app.auto.skipped.remove(key);
+}
+
+/// A point group being received (#614 paths, design b.5): the one point its reports write, written
+/// at the group's last report.
+#[derive(Debug, Clone)]
+struct Group {
+    id: PointId,
+    lane: Lane,
+    at: Samples,
+    /// The value the latest point-writing report of the group would write, and whether any of them
+    /// writes whatever the value (a held control, a boundary).
+    point: Option<(f32, bool)>,
+    /// A report of the group ended the lane's run: it ends after the group's point.
+    ends: bool,
+}
+
+/// Whether `key`'s open group has a point to write (an End's "the run has a last point" test sees
+/// it, b.5 item 3).
+fn pending_point(app: &StudioApp, key: &Key) -> bool {
+    app.auto.stamps.groups.get(key).is_some_and(|g| g.point.is_some())
+}
+
+/// A report of the group writes its point: no point is written inside a group (b.5 item 2); the
+/// group's point takes the value of its latest point-writing report.
+fn put(app: &mut StudioApp, key: &Key, lane: &Lane, x: &WriteStamp, at: Samples, v: f32, held: bool) {
+    let g =
+        app.auto.stamps.groups.entry(key.clone()).or_insert_with(|| Group { id: PointId::of(x), lane: lane.clone(), at, point: None, ends: false });
+    let was = g.point.is_some_and(|(_, h)| h);
+    g.at = at;
+    g.point = Some((v, held || was));
+}
+
+/// The lane's run ends: after its open group's point when one is pending (b.5 item 3), else now.
+fn close(app: &mut StudioApp, key: &Key) {
+    match app.auto.stamps.groups.get_mut(key) {
+        Some(g) => g.ends = true,
+        None => forget_run(app, key),
+    }
+}
+
+/// The group's last report: its one point is written, with its guards; then a run it ended ends.
+fn flush(app: &mut StudioApp, key: &Key) {
+    let Some(g) = app.auto.stamps.groups.remove(key) else { return };
+    if let Some((v, held)) = g.point {
+        let s = app.engine.session_arc();
+        if super::pass::write_point(app, &s, key.0, &g.lane, g.at, v, held) {
+            #[cfg(test)]
+            app.auto.stamps.written.push((g.id, g.at));
+        }
+    }
+    if g.ends {
+        forget_run(app, key);
+    }
 }
