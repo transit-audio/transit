@@ -1457,6 +1457,7 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
     assert!(moved(false) > 0, "a bare MIDI-out track still moves with the delayed mix");
 }
 
+mod confirm_paths;
 mod confirm_play;
 mod converter;
 mod count_in;
