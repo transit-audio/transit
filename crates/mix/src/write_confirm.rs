@@ -592,11 +592,14 @@ impl StampWriter {
 
     /// An unproven stretch's cut, from the evidence it was bound to when held, for every lane the
     /// block wrote; none inside a discarded interval, the poisoned hull or an unproven stretch.
-    /// Evidence no longer kept for its End: every run is broken and the loss counted.
+    /// Evidence no longer kept for its End or its Start: every run is broken and the loss counted.
     fn cut_at_source(&mut self, h: Held) {
         let kind = if h.mark == Mark::UnsureEnd { StampKind::End } else { StampKind::Start };
         let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
-            if kind == StampKind::End {
+            // A required boundary whose evidence is gone (an End, or a Start bound to evidence
+            // replaced since) is a loss: counted, and every run broken. A Locate's Start that no
+            // block of its track rendered (the track wrote nothing there) is no boundary at all.
+            if kind == StampKind::End || h.bind.is_some() {
                 self.lost();
             }
             return;
@@ -627,8 +630,8 @@ impl StampWriter {
     /// A cut at a discarded interval's edge, from the evidence it was bound to (the block holding
     /// it), for every lane the block wrote; none inside a discarded interval, the poisoned hull or an
     /// unproven stretch. A Start where the writer already reported one (a material jump at the same
-    /// read) is not made twice. Evidence no longer kept for an End: every run is broken and the
-    /// loss counted.
+    /// read) is not made twice. Evidence no longer kept (an End's, or a bound Start's): every run is
+    /// broken and the loss counted.
     fn cut(&mut self, h: Held, next: usize) {
         let kind = if h.mark == Mark::CutEnd { StampKind::End } else { StampKind::Start };
         let natural = self.confirm.held[next..]
@@ -639,7 +642,10 @@ impl StampWriter {
             return;
         }
         let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
-            if kind == StampKind::End {
+            // A required boundary whose evidence is gone (an End, or a Start bound to evidence
+            // replaced since) is a loss: counted, and every run broken. A Locate's Start that no
+            // block of its track rendered (the track wrote nothing there) is no boundary at all.
+            if kind == StampKind::End || h.bind.is_some() {
                 self.lost();
             }
             return;

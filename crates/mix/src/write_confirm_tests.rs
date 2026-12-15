@@ -4,7 +4,7 @@
 //! that should have been written; an omission is announced, never silent.
 #![allow(clippy::unwrap_used)]
 
-use super::confirm::{DISCARDS, UNSURE};
+use super::confirm::{DISCARDS, EVIDENCE, UNSURE};
 use super::*;
 use crate::heard_tests::Latent;
 use crate::tests::{PlanRig, add_dc_track};
@@ -402,4 +402,69 @@ fn d2_a_locates_start_is_made_from_the_first_block_that_renders_it() {
         got.iter().map(|x| (x.kind, x.serial, x.at, x.ordinal.get())).collect::<Vec<_>>(),
         vec![(StampKind::End, 1, 31, 31), (StampKind::Start, 2, 5_000, 64)]
     );
+}
+
+/// D4: a large device buffer: the callback after a Locate renders 70 blocks of 64 before any of them
+/// is presented. The Locate cut `a` with an End (released with the Locate's own callback, its
+/// evidence kept) and a Start at the first output past the discarded interval, made from the first
+/// block rendered after it. 32 more tracks begin writing at the Locate, so by the time that block
+/// is presented the evidence ring (2,048 blocks) has replaced it: the Start cannot be made. That is
+/// one counted omission, and `a`'s next report begins a fresh run.
+/// Defect at bba8fa86: the missing Start returns silently: nothing counted, the run goes on.
+#[test]
+fn d4_a_start_whose_evidence_is_gone_is_counted_and_breaks_the_run() {
+    let (fillers, blocks) = (32, 70);
+    let mut ids = Vec::new();
+    let mut r = Rig::new(64, 0, |s, _| {
+        for _ in 0..fillers {
+            ids.push(add_dc_track(s, 0.5, 50_000));
+        }
+    });
+    for _ in 0..8 {
+        r.block();
+    }
+    r.step();
+    r.render();
+    let p = r.k - 64;
+    r.locate();
+    r.release();
+    let end: Vec<WriteStamp> = r.of(r.a).into_iter().filter(|x| x.kind == StampKind::End && x.output.get() == p - 1).collect();
+    assert_eq!(end.len(), 1, "the rig: the End at the last presented read was delivered: {:?}", r.of(r.a));
+    let end = end[0];
+    assert!(!end.unheard);
+    for t in &ids {
+        r.s.track_mut(*t).unwrap().mixer.writing = vec![AutoParam::Volume];
+    }
+    let omitted = r.rx.omitted();
+    r.step();
+    assert!(blocks * (fillers + 1) > EVIDENCE, "the rig: the evidence ring turns over");
+    for _ in 0..blocks {
+        r.render();
+    }
+    r.present();
+    r.release();
+    let after: Vec<WriteStamp> = r.of(r.a).into_iter().skip_while(|x| *x != end).skip(1).filter(|x| !x.unheard).collect();
+    assert!(!after.is_empty(), "the rig: a later heard report");
+    assert!(after.iter().all(|x| x.output.get() >= p + 64), "the rig: nothing heard inside the discard: {after:?}");
+    assert_eq!(r.rx.omitted() - omitted, 1, "the missing Start is one counted omission; after the End: {after:?}");
+    assert_ne!(after[0].run, end.run, "the next report begins a fresh run: {:?} after {end:?}", after[0]);
+}
+
+/// D4's exclusion (holds at bba8fa86): a Locate's Start that no block ever renders, because the
+/// track stops writing at the Locate (a genuinely unnamed boundary, not lost evidence), is no
+/// omission: nothing is counted.
+#[test]
+fn d4_a_start_no_block_ever_rendered_is_no_omission() {
+    let mut r = Rig::new(512, 0, |_, _| {});
+    r.block();
+    r.block();
+    r.step();
+    r.render();
+    r.locate();
+    r.s.track_mut(r.a).unwrap().mixer.writing.clear();
+    r.block();
+    r.block();
+    assert!(r.of(r.a).iter().any(|x| x.kind == StampKind::End && !x.unheard), "the rig: the End was delivered");
+    assert!(!r.of(r.a).iter().any(|x| x.kind == StampKind::Start), "no Start: nothing rendered it");
+    assert_eq!(r.rx.omitted(), 0);
 }
