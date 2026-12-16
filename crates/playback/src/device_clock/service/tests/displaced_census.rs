@@ -5,10 +5,9 @@
 use super::displaced_stream::record;
 use super::displaced_sweep::generated;
 use super::displaced_widened::{FAMILIES, widened};
-use crate::record::start::observed::measured_strictly;
 
-fn census(label: &str, strict: bool) {
-    let run = |case: &super::displaced::Case| if strict { measured_strictly(|| record(case)) } else { record(case) };
+fn census(label: &str) {
+    let run = record;
     for period in [256, 1_024, 4_096] {
         for g in generated(period) {
             let r = run(&g.case);
@@ -26,13 +25,5 @@ fn census(label: &str, strict: bool) {
 #[test]
 #[ignore = "a measurement for the maintainer, not a gate"]
 fn census_of_every_generated_start() {
-    census("census", false);
-}
-
-/// The same census under the strict coverage variant (every member of a start's region judged
-/// before Exact; `decide::measured_strictly`): what that variant would cost.
-#[test]
-#[ignore = "a measurement for the maintainer, not a gate"]
-fn census_of_every_generated_start_strictly() {
-    census("strict", true);
+    census("census");
 }

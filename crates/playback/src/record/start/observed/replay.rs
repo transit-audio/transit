@@ -77,7 +77,7 @@ impl Report {
         by
     }
     fn refused(press: &Press) -> bool {
-        !matches!(press.decided, Some((Decision::Exact { .. } | Decision::Approximate { .. }, _)))
+        !matches!(press.decided, Some((Decision::Exact { .. } | Decision::Estimated { .. }, _)))
     }
     /// THE REFUSAL DUTY CYCLE: refused frames over counted frames (each press weighted by its
     /// block's frames).

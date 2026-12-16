@@ -48,10 +48,8 @@
 //! decision consults the excursion records only where it would otherwise publish, and that one
 //! function chooses what an excursion does to the start.
 use super::compare::Group;
-use super::decide::{Cause, Decision, Refusal};
 use super::history::{Entry, Found, History, Interval};
 use super::phase::{L_NS, Phase, S_NS, Scale, Slope, alternates, median2, within_count};
-use super::settle::Settling;
 use super::store::Record;
 
 #[cfg(test)]
@@ -77,29 +75,6 @@ fn measuring_without() -> bool {
     return WITHOUT.with(std::cell::Cell::get);
     #[cfg(not(test))]
     false
-}
-
-/// Where a detected excursion lies against a start that is otherwise ready to place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Excursion {
-    /// It touches the start's region (its frames intersect or abut it).
-    Touching,
-    /// It lies before the region and the start's settling second is not met after it.
-    Unsettled,
-}
-
-/// THE ONE PLACE an excursion's outcome is chosen. The accepted contract (O3: no Exact across an
-/// undeclared displacement step or return above 2 ms; the maintainer's option B: a refused start
-/// keeps its audio as an unplaced take) refuses: `Unstable` where it touches the region, `Changed`
-/// where it lies before it unsettled (design line 8's dispositions). An open product question with
-/// the maintainer asks whether such a start should instead be placed APPROXIMATE, marked, with the
-/// excursion as its stated uncertainty; NOT DECIDED and NOT BUILT. Were it decided, this function is
-/// its only branch (`frame` is the estimate the start would otherwise be placed at).
-pub(crate) fn excursion_outcome(at: Excursion, _frame: u64) -> Decision {
-    match at {
-        Excursion::Touching => Decision::Refused(Refusal::Unstable(Cause::Excursion)),
-        Excursion::Unsettled => Decision::Refused(Refusal::Changed),
-    }
 }
 
 /// What the comparisons found about one evidence entry's `φ` (module comment).
@@ -252,23 +227,6 @@ impl History {
         // Through the one reporting path, so every detection count (the replay's included) holds
         // it.
         self.report(interval, true, false);
-    }
-
-    /// Where an excursion record of `scope` lies against a start whose region spans `[start, end]`
-    /// and whose settling second counts back from `f_hat`: touching it, before it unsettled, or
-    /// (None) neither; with the settled span's first frame where one lay before it, settled.
-    pub(super) fn excursion_at(&self, scope: u64, start: u64, end: u64, f_hat: u64) -> (Option<Excursion>, Option<u64>) {
-        let records = self.store.records().iter().filter(|r| r.scope == scope && r.excursion_only());
-        if records.clone().any(|r| r.touches_region(start, end)) {
-            return (Some(Excursion::Touching), None);
-        }
-        match self.settling_of(f_hat, start, scope, Record::excursion_only) {
-            Settling::NotNeeded => (None, None),
-            Settling::Settled { since } => (None, Some(since)),
-            // The generic settling of the same second has already waited for a dispatch candidate
-            // and refused an evicted one; what remains is a second not met after an excursion.
-            Settling::Short { .. } | Settling::Dispatch | Settling::Evicted => (Some(Excursion::Unsettled), None),
-        }
     }
 
     /// Test builds: entry `j`'s `φ` departure in ns from its before and after neighboring levels

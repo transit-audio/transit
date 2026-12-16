@@ -28,7 +28,7 @@ use super::history::History;
 /// What an estimated placement rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Basis {
-    /// The observed decision's timing basis (today: every check passed on arrival-only timing).
+    /// The observed decision's timing basis (the observed level, labeled estimated).
     Observed,
     /// The eligible duplex input ordinal, after the history check.
     DuplexOrdinal,
@@ -132,7 +132,7 @@ impl Start {
             Decision::Pending(_) if !passed => Placement::Pending,
             // Still pending at the deadline: no usable timing.
             Decision::Pending(_) => self.with_ordinal(history, passed, Placement::Refused(Refusal::NoTiming)),
-            Decision::Approximate { frame, .. } => self.with_ordinal(history, passed, Placement::Estimated { frame, basis: Basis::Observed }),
+            Decision::Estimated { frame, .. } => self.with_ordinal(history, passed, Placement::Estimated { frame, basis: Basis::Observed }),
             Decision::Refused(refusal) => self.with_ordinal(history, passed, Placement::Refused(refusal)),
         }
     }

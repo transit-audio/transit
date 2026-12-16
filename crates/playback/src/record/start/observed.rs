@@ -45,8 +45,6 @@ pub(crate) use place::{Basis, Ordinal, Placement, Start};
 #[cfg(test)]
 pub(crate) use compare::{Group, Outcome, Split};
 #[cfg(test)]
-pub(crate) use decide::measured_strictly;
-#[cfg(test)]
 pub(crate) use decide::{Capacity, Cause, Decision, Verdict};
 #[cfg(test)]
 pub(crate) use excursion::Judgment;
@@ -67,7 +65,7 @@ pub(crate) const CAPACITY: usize = 32_768;
 /// Test builds: the decision gives three outcomes, Exact, Estimated or Unplaced (the maintainer's
 /// ruling of 2026-12-16): the switch the three-outcome expectations are held under.
 #[cfg(test)]
-pub(crate) const THREE_OUTCOMES: bool = false;
+pub(crate) const THREE_OUTCOMES: bool = true;
 /// Estimated stamps may step back by this much without an admission failure: the fitter's
 /// `MAX_ESTIMATE_BACKSTEP_NS` (`device_clock.rs`), restated here rather than imported so the
 /// placement history never depends on the fitter's policy.
