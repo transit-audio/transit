@@ -28,11 +28,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 /// The render's crossfade length, the oracle's own figure (a test pins it to the render's).
-pub(crate) const XFADE: i64 = 256;
+pub const XFADE: i64 = 256;
 
 /// Where an edge delivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum To {
+pub enum To {
     /// A bus, read by every node whose input is it (each later in render order).
     Bus(usize),
     /// The main mix, presented after the master chain.
@@ -46,14 +46,14 @@ pub(crate) enum To {
 /// The writing stage: the fader (Volume, Trim) or its gate (Mute, which a pre-fader send's strip
 /// factor also carries at the render sample it acts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stage {
+pub enum Stage {
     Fader,
     Gate,
 }
 
 /// A piecewise-constant schedule over render ordinals: `(from, value)`, sorted by `from`; the first
 /// value also holds before its `from`.
-pub(crate) type Sched = Vec<(i64, i64)>;
+pub type Sched = Vec<(i64, i64)>;
 
 fn value(s: &Sched, n: i64) -> i64 {
     s.iter().rev().find(|x| x.0 <= n).or(s.first()).map_or(0, |x| x.1)
@@ -65,30 +65,30 @@ fn within(spans: &[(i64, i64)], n: i64) -> bool {
 
 /// One edge of a node: its output (not a send) or a send.
 #[derive(Clone, Debug)]
-pub(crate) struct Edge {
-    pub(crate) to: To,
-    pub(crate) send: bool,
+pub struct Edge {
+    pub to: To,
+    pub send: bool,
     /// Reads the pre-fader line.
-    pub(crate) pre: bool,
+    pub pre: bool,
     /// The delay the edge's tap is asked for; at each change it crossfades from the old delay over
     /// [`XFADE`] samples, starting at the first block start (the scenario's `block`) at which any
     /// crossfade in progress has ended. A longer delay waits until the line holds the history it
     /// needs (since it last went live), so a tap never reads silence the line never held; a
     /// shorter one starts at once.
-    pub(crate) delay: Sched,
+    pub delay: Sched,
     /// Render ordinals `[a, b)` where the send's own factor is exactly 0.
-    pub(crate) closed: Vec<(i64, i64)>,
+    pub closed: Vec<(i64, i64)>,
     /// Render ordinals `[a, b)` where the edge exists (an adoption adds or removes it); empty:
     /// always.
-    pub(crate) exists: Vec<(i64, i64)>,
+    pub exists: Vec<(i64, i64)>,
 }
 
 impl Edge {
-    pub(crate) fn out(to: To, delay: i64) -> Edge {
+    pub fn out(to: To, delay: i64) -> Edge {
         Edge { to, send: false, pre: false, delay: vec![(0, delay)], closed: Vec::new(), exists: Vec::new() }
     }
 
-    pub(crate) fn send(to: To, delay: i64, pre: bool) -> Edge {
+    pub fn send(to: To, delay: i64, pre: bool) -> Edge {
         Edge { to, send: true, pre, delay: vec![(0, delay)], closed: Vec::new(), exists: Vec::new() }
     }
 
@@ -99,28 +99,28 @@ impl Edge {
 
 /// A strip in render order.
 #[derive(Clone, Debug)]
-pub(crate) struct Node {
+pub struct Node {
     /// The bus it reads.
-    pub(crate) input: Option<usize>,
+    pub input: Option<usize>,
     /// Its inserts' latency, in samples the node executes.
-    pub(crate) latency: Sched,
-    pub(crate) edges: Vec<Edge>,
+    pub latency: Sched,
+    pub edges: Vec<Edge>,
     /// Render ordinals `[a, b)` where the node is skipped (recovery, the pool, the tail rule): it
     /// executes nothing, its contents stay where they are, its edges deliver nothing.
-    pub(crate) frozen: Vec<(i64, i64)>,
+    pub frozen: Vec<(i64, i64)>,
     /// Each line's capacity (the longest delay a tap may read).
-    pub(crate) cap: i64,
+    pub cap: i64,
 }
 
 impl Node {
-    pub(crate) fn new(input: Option<usize>, latency: i64, edges: Vec<Edge>) -> Node {
+    pub fn new(input: Option<usize>, latency: i64, edges: Vec<Edge>) -> Node {
         Node { input, latency: vec![(0, latency)], edges, frozen: Vec::new(), cap: 2_048 }
     }
 }
 
 /// The render's block starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Blocks {
+pub enum Blocks {
     /// A block starts at every multiple of the period.
     Every(i64),
     /// A block starts at each listed render ordinal (sorted); 0 is always a start.
@@ -129,7 +129,7 @@ pub(crate) enum Blocks {
 
 impl Blocks {
     /// A block starts at render ordinal `n`.
-    pub(crate) fn starts(&self, n: i64) -> bool {
+    pub fn starts(&self, n: i64) -> bool {
         match self {
             Blocks::Every(b) => n % b == 0,
             Blocks::At(v) => n == 0 || v.binary_search(&n).is_ok(),
@@ -137,7 +137,7 @@ impl Blocks {
     }
 
     /// The start of the block holding render ordinal `n`.
-    pub(crate) fn start_of(&self, n: i64) -> i64 {
+    pub fn start_of(&self, n: i64) -> i64 {
         match self {
             Blocks::Every(b) => n - n.rem_euclid(*b),
             Blocks::At(v) => v.iter().rev().find(|&&a| a <= n).copied().unwrap_or(0),
@@ -147,46 +147,46 @@ impl Blocks {
 
 /// A scenario: the routing as executed, the writing stage and the presentation.
 #[derive(Clone, Debug)]
-pub(crate) struct Scenario {
-    pub(crate) nodes: Vec<Node>,
-    pub(crate) writer: usize,
-    pub(crate) stage: Stage,
+pub struct Scenario {
+    pub nodes: Vec<Node>,
+    pub writer: usize,
+    pub stage: Stage,
     /// The writing stage's offset `Δ` per render ordinal.
-    pub(crate) delta: Sched,
+    pub delta: Sched,
     /// The master chain's latency on Main.
-    pub(crate) master: i64,
+    pub master: i64,
     /// Applications `0..len` are tagged (the lane is written there).
-    pub(crate) len: i64,
+    pub len: i64,
     /// Render ordinals executed (at least `len`; a Stop ends the render at `len`).
-    pub(crate) end: i64,
+    pub end: i64,
     /// Output ordinals below it were given to the device.
-    pub(crate) frontier: i64,
+    pub frontier: i64,
     /// Output ordinals `[a, b)` the converter discarded (Locates, re-anchors).
-    pub(crate) discards: Vec<(i64, i64)>,
+    pub discards: Vec<(i64, i64)>,
     /// The play ended with a Stop at `end`: every line and latent buffer is cleared and everything
     /// at or past the frontier is discarded.
-    pub(crate) stop: bool,
+    pub stop: bool,
     /// The render's block starts: a tap starts a crossfade, and a line's liveness is decided, only
     /// at a block's start, as the render steps them once per block. The engine's blocks are not a
     /// constant period (callback sizes under a converter, Locates, piece splits), so a schedule of
     /// starts is accepted as well as a period ([`Blocks::Every`]`(1)`: at any sample).
-    pub(crate) blocks: Blocks,
+    pub blocks: Blocks,
     /// The presentation frontier in effect when the block at each render ordinal was rendered
     /// (the Player advances it between the blocks of one callback, as it consumes frames:
     /// `fill_inner` and `consumed`). Empty: each block's own start, which is what a Player at equal
     /// rates presents before it renders the next block; a converter's reach makes it lag. Never
     /// above `frontier`.
-    pub(crate) presenting: Sched,
+    pub presenting: Sched,
     /// The capacity-pressure variant (design j.2): the implementation runs with its tables shrunk,
     /// so capacity events may happen. At the default capacities none is permitted (review of #614
     /// paths, step 4.0: the oracle cannot know whether a table really filled, so a capacity event
     /// at default sizes is a violation of its own and excuses nothing).
-    pub(crate) shrunk: bool,
+    pub shrunk: bool,
 }
 
 impl Scenario {
     /// One writing node rendering `len` applications, presented through `frontier`, no discard.
-    pub(crate) fn new(nodes: Vec<Node>, len: i64, frontier: i64) -> Scenario {
+    pub fn new(nodes: Vec<Node>, len: i64, frontier: i64) -> Scenario {
         Scenario {
             nodes,
             writer: 0,
@@ -205,12 +205,12 @@ impl Scenario {
     }
 
     /// The output ordinal `q` was presented.
-    pub(crate) fn presented(&self, q: i64) -> bool {
+    pub fn presented(&self, q: i64) -> bool {
         q < self.frontier && !within(&self.discards, q)
     }
 
     /// The frontier in effect when the block holding render ordinal `n` was rendered.
-    pub(crate) fn frontier_at(&self, n: i64) -> i64 {
+    pub fn frontier_at(&self, n: i64) -> i64 {
         if self.presenting.is_empty() { self.blocks.start_of(n) } else { value(&self.presenting, n) }.min(self.frontier)
     }
 
@@ -288,49 +288,49 @@ impl Scenario {
 
 /// What the model found for one application.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct App {
-    pub(crate) r: i64,
+pub struct App {
+    pub r: i64,
     /// Where its point goes: `r - Δ(r)`.
-    pub(crate) k: i64,
+    pub k: i64,
     /// Every terminal sample that carried it: (terminal, output ordinal).
-    pub(crate) reached: Vec<(To, i64)>,
+    pub reached: Vec<(To, i64)>,
     /// Every terminal sample of a Main or sink terminal that carried it, with the route it took
     /// there: (terminal, output ordinal, the route's nodes and edges as a mask of element bits:
     /// bit `j` for node `j`, then one bit per edge).
-    pub(crate) occurrences: Vec<(To, i64, u64)>,
+    pub occurrences: Vec<(To, i64, u64)>,
     /// Some presented terminal sample carried it.
-    pub(crate) heard: bool,
+    pub heard: bool,
     /// It reached a key input.
-    pub(crate) keyed: bool,
+    pub keyed: bool,
     /// It was in a line or a latent buffer when a Stop cleared them.
-    pub(crate) stored: bool,
+    pub stored: bool,
     /// The last render ordinal at which some storage reachable from the stage could still hold it,
     /// counted structurally: what a send closed by its own factor would have stored is counted as
     /// if it were open (the design's storage set includes closed routes, e, h.2).
-    pub(crate) resident: i64,
+    pub resident: i64,
     /// Movement on the stage's storage (design e and h.2, the resident uncertainty range; h.3, an
     /// added path): a scheduled change on a node of the stage's structural storage set (every node
     /// reachable from the writer over any edge, closed or not, existing now or later) fell inside
     /// `[r, resident]`. Evidence for negative decisions only.
-    pub(crate) moved: bool,
+    pub moved: bool,
     /// Some occurrence's own route changed while it was in flight (design h.2, the path's stretch,
     /// frontier-aware): a change on a node or edge of its route ended after `r` and began while
     /// the occurrence was not yet presented by the frontier in effect at the change; or its tag was
     /// dropped at the input of a skipped node (that route was not steady at its block, a.6).
-    pub(crate) stretched: bool,
+    pub stretched: bool,
     /// Legitimate uncertainty (`moved` or `stretched`): an `unsettled` omission may cite it, unless
     /// a positive proof survives ([`App::confirmed`]).
-    pub(crate) uncertain: bool,
+    pub uncertain: bool,
     /// A surviving positive proof (design b.1 step 3): some presented occurrence none of whose
     /// route's nodes and edges changed while it was in flight. Such an application must be
     /// written, whatever moved elsewhere on the stage (the judging round's ruling (c): resident
     /// uncertainty protects negative decisions only).
-    pub(crate) confirmed: bool,
+    pub confirmed: bool,
 }
 
 impl App {
     /// Any terminal sample (presented or not) or key input carried it.
-    pub(crate) fn consequence(&self) -> bool {
+    pub fn consequence(&self) -> bool {
         self.keyed || !self.reached.is_empty()
     }
 }
@@ -363,7 +363,7 @@ struct Tap {
 }
 
 /// Runs the scenario: one [`App`] per application `0..len`.
-pub(crate) fn run(s: &Scenario) -> Vec<App> {
+pub fn run(s: &Scenario) -> Vec<App> {
     let nn = s.nodes.len();
     let nb = s.nodes.iter().flat_map(|n| n.edges.iter()).filter_map(|e| if let To::Bus(b) = e.to { Some(b + 1) } else { None }).max().unwrap_or(0);
     let ebit = s.element_bits();
@@ -575,7 +575,7 @@ pub(crate) fn run(s: &Scenario) -> Vec<App> {
 
 /// Why an application was not written, as an implementation reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Omit {
+pub enum Omit {
     /// A proven discard: never presented (no count, no notice).
     Unheard,
     /// Announced: the path changed while it could carry the application.
@@ -592,7 +592,7 @@ pub(crate) enum Omit {
 /// What kind of storage limit lost evidence (design j.1: hull widenings, edge-log evictions, arena
 /// or evidence recycling, store drops).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Capacity {
+pub enum Capacity {
     Hull,
     EdgeLog,
     Arena,
@@ -603,31 +603,31 @@ pub(crate) enum Capacity {
 /// A capacity event as the adapter reads it from the implementation's test hook: its kind and the
 /// application range `[a, b)` it lost evidence for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Event {
-    pub(crate) kind: Capacity,
-    pub(crate) range: (i64, i64),
+pub struct Event {
+    pub kind: Capacity,
+    pub range: (i64, i64),
 }
 
 /// What an implementation decided for one scenario, in its release order.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Outcome {
+pub struct Outcome {
     /// Every application's decision, in release order: written (`None`) or the reason it was not.
-    pub(crate) decided: Vec<(i64, Option<Omit>)>,
+    pub decided: Vec<(i64, Option<Omit>)>,
     /// Every lane point written: (application `r`, position).
-    pub(crate) points: Vec<(i64, i64)>,
+    pub points: Vec<(i64, i64)>,
     /// Every run boundary published: (Start or End, application `r`); `true` is a Start.
-    pub(crate) cuts: Vec<(bool, i64)>,
+    pub cuts: Vec<(bool, i64)>,
     /// The capacity events the implementation's test hook reported.
-    pub(crate) capacity: Vec<Event>,
+    pub capacity: Vec<Event>,
     /// The implementation's own loss counters per kind, as the adapter observed them after the
     /// scenario: the source of truth the events are held to (review of #614 paths: `unconfirmed`
     /// only for capacity events the adapter observes the implementation count).
-    pub(crate) counted: Vec<(Capacity, u64)>,
+    pub counted: Vec<(Capacity, u64)>,
 }
 
 /// One violated assertion of design section j.1, with its first counterexample.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Violation {
+pub enum Violation {
     /// (1) a point for an application neither truly heard nor provably without consequence.
     WrittenUnheard(i64),
     /// (1) a point away from its application's `k`.
@@ -690,7 +690,7 @@ impl std::fmt::Display for Violation {
 
 /// The written set's boundaries: an End at `a` where `a` is written and `a + 1` is not, a Start at
 /// `a` where `a - 1` is not and `a` is (within the scenario's applications).
-pub(crate) fn boundaries(len: i64, written: &[bool]) -> Vec<(bool, i64)> {
+pub fn boundaries(len: i64, written: &[bool]) -> Vec<(bool, i64)> {
     let mut v = Vec::new();
     for a in 0..len {
         let w = written[a as usize];
@@ -709,7 +709,7 @@ pub(crate) fn boundaries(len: i64, written: &[bool]) -> Vec<(bool, i64)> {
 /// decided exactly once, a write decision and a point come together, and a truly heard application
 /// that is not justified is a violation whether or not it was decided (an implementation that
 /// silently decides nothing, or decides "write" and writes nothing, fails).
-pub(crate) fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation> {
+pub fn check(s: &Scenario, truth: &[App], out: &Outcome) -> Vec<Violation> {
     let mut v = Vec::new();
     let mut written = vec![false; s.len as usize];
     // An application outside `0..len` is named, never skipped (review of #614 paths, step 4.0).

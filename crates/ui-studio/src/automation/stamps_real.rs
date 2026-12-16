@@ -55,8 +55,11 @@ pub(super) struct Blk {
     pub(super) k0: i64,
     pub(super) n: usize,
     pub(super) pos: i64,
+    pub(super) own: usize,
+    pub(super) other: usize,
     pub(super) s: Arc<Session>,
     pub(super) vol: f32,
+    pub(super) mute: bool,
 }
 
 impl Blk {
@@ -88,11 +91,12 @@ pub(super) struct Real {
     /// The frontier at the Stop, once stopped.
     pub(super) stopped: Option<i64>,
     vol: f32,
+    mute: bool,
 }
 
 impl Real {
     /// The interface plays a Write pass on a new audio track W from the heard sample `floor`
-    /// (ordinal and position), with an old curve of [`OLD`] on its Volume and unmuted on its Mute;
+    /// (ordinal and position), with an old curve of [`OLD`] on its Volume and muted on its Mute (a pass's points differ from both);
     /// another track C carries the padding insert. Every interface seam that would stop at a second
     /// write, a refusal or a boundary below its run counts instead (they are measured).
     pub(super) fn new(t: &mut T, floor: i64, ticks: bool) -> Real {
@@ -114,7 +118,7 @@ impl Real {
         }
         for at in [1, FAR] {
             set_point(t, w, at, OLD);
-            t.app.run("automation.set_point", json!({"track": w.0, "param": "mute", "at": at, "value": 0.0})).unwrap();
+            t.app.run("automation.set_point", json!({"track": w.0, "param": "mute", "at": at, "value": 1.0})).unwrap();
         }
         t.app.heard.seam =
             Some(crate::host::heard::Heard { position: floor, time: floor, approximate: false, playing: true, generation: 1, ordinal: Some(floor) });
@@ -145,6 +149,7 @@ impl Real {
             discards: Vec::new(),
             stopped: None,
             vol: 0.0,
+            mute: false,
         }
     }
 
@@ -178,6 +183,7 @@ impl Real {
         if let Some(m) = mute {
             t.app.run("mix.mute", json!({"tracks": [self.w.0], "value": m})).unwrap();
             t.app.auto.stamps.seam_touch.push((self.w, Lane::Mute));
+            self.mute = m;
         }
         t.still(1);
     }
@@ -194,7 +200,8 @@ impl Real {
         let mut out = vec![vec![0.0f32; n]; self.eng.main_channels().max(2)];
         self.eng.render_active(pos, n, &mut out);
         self.presenting.push((self.k, self.presented));
-        self.blocks.push(Blk { k0: self.k, n, pos, s, vol: self.vol });
+        let (own, other) = (self.own.load(Ordering::Relaxed), self.other.load(Ordering::Relaxed));
+        self.blocks.push(Blk { k0: self.k, n, pos, own, other, s, vol: self.vol, mute: self.mute });
         self.k += n as i64;
     }
 
@@ -264,6 +271,11 @@ impl Real {
         Some(if ticks && b.s.tempo != s.tempo { transit_engine::retime::Conversion::new(&b.s.tempo, &s.tempo, s.sample_rate).at(raw) } else { raw })
     }
 
+    /// The position source ordinal `k` was played at, in the map its block rendered under.
+    pub(super) fn raw(&self, k: i64) -> Option<i64> {
+        self.block_of(k).map(|b| b.pos + (k - b.k0))
+    }
+
     /// Every successful point creation of W's `lane` at application `r`, in order (positions).
     pub(super) fn writes(&self, t: &T, lane: StampLane, r: i64) -> Vec<i64> {
         t.app.auto.stamps.written.iter().filter(|(id, _)| id.at() == (self.w, lane, r)).map(|(_, at)| *at).collect()
@@ -291,6 +303,11 @@ impl Real {
             .collect()
     }
 
+    /// The omissions the writer counted (a cut it could not make, a failed fill).
+    pub(super) fn omitted(&self) -> u64 {
+        self.rx.omitted()
+    }
+
     /// The value of W's `p` lane in the document at `at`.
     pub(super) fn value(&self, t: &T, p: &AutoParam, at: i64) -> Option<f32> {
         t.app.engine.session().track(self.w)?.lane(p).map(|l| l.value_at(at, OLD))
@@ -299,3 +316,6 @@ impl Real {
 
 #[path = "stamps_review_tests.rs"]
 mod review;
+
+#[path = "stamps_property.rs"]
+mod property;

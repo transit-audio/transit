@@ -209,8 +209,11 @@ mod touch_tests;
 mod write_observe;
 #[cfg(test)]
 mod write_observe_tests;
-#[cfg(test)]
-mod write_oracle;
+/// The independent write oracle (#614, design j.1): reachable only with the `oracle` feature, for
+/// the interface's real-writer property; not an API.
+#[cfg(any(test, feature = "oracle"))]
+#[doc(hidden)]
+pub mod write_oracle;
 mod write_paths;
 mod write_stamp;
 
