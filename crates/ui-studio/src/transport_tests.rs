@@ -223,9 +223,9 @@ fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
 }
 
 #[test]
-fn a_take_that_started_without_a_validated_clock_says_so_once_at_stop() {
+fn a_take_whose_start_was_estimated_says_so_once_at_stop_naming_its_track() {
     let mut t = stop_take("approximate", true);
-    assert!(t.app.status.contains("Recorded with approximate alignment: the audio device clock did not validate"), "{}", t.app.status);
+    assert!(t.app.status.ends_with(". Recording start on Audio 1 estimated from the audio device's timing"), "{}", t.app.status);
     assert!(t.app.status.starts_with("Recorded 1 clip"), "{}", t.app.status);
     assert_eq!(t.app.telemetry.approximate_takes, 1);
     t.frames(60);
@@ -235,16 +235,16 @@ fn a_take_that_started_without_a_validated_clock_says_so_once_at_stop() {
 /// #587 review B1: the take writer's finalization can place the start and mark it approximate
 /// while Stop finishes the take; Stop still says so and counts it.
 #[test]
-fn a_take_marked_approximate_while_stop_finishes_it_still_says_so() {
+fn a_take_marked_estimated_while_stop_finishes_it_still_says_so() {
     let t = stop_take_marked("approximate-at-finish", false, true);
-    assert!(t.app.status.contains("Recorded with approximate alignment"), "{}", t.app.status);
+    assert!(t.app.status.contains("Recording start on Audio 1 estimated from the audio device's timing"), "{}", t.app.status);
     assert_eq!(t.app.telemetry.approximate_takes, 1);
 }
 
 #[test]
-fn a_take_on_a_validated_clock_is_not_flagged() {
+fn a_take_placed_exactly_says_nothing_of_its_start() {
     let t = stop_take("validated", false);
-    assert!(!t.app.status.contains("approximate"), "{}", t.app.status);
+    assert!(!t.app.status.contains("estimated") && !t.app.status.contains("Recording start"), "{}", t.app.status);
     assert_eq!(t.app.telemetry.approximate_takes, 0);
 }
 

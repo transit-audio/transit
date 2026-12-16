@@ -705,8 +705,17 @@ impl StudioApp {
         }
         if audio && approximate {
             self.telemetry.approximate_takes += 1;
-            log::warn!("recording: the take was aligned without a validated audio device clock");
-            report = append_note(&report, ". ", APPROXIMATE_TAKE);
+            let s = self.engine.session_arc();
+            let mut tracks: Vec<String> = Vec::new();
+            for (t, _) in pass.audio.iter().filter_map(|id| s.find_clip(*id)) {
+                if let Some(tr) = s.track(t)
+                    && !tracks.contains(&tr.name)
+                {
+                    tracks.push(tr.name.clone());
+                }
+            }
+            log::info!("recording: the start was estimated from the audio device's timing on {tracks:?}");
+            report = append_note(&report, ". ", &estimated_start_note(&tracks));
         }
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
@@ -1008,6 +1017,18 @@ impl StudioApp {
         if let Some((t, _)) = placed.first() {
             self.ui.focus_track = Some(*t);
         }
+    }
+}
+
+/// What the pass's report says, once at Stop, of an audio take whose start was ESTIMATED (placed on
+/// the audio device's observed timing, or, where that timing gave no basis, on an eligible duplex
+/// device's input position), naming its tracks: a routine note, not a warning. An exact start says
+/// nothing; a start that could not be placed has its own note ([`refused_start_note`]).
+pub(crate) fn estimated_start_note(tracks: &[String]) -> String {
+    if tracks.is_empty() {
+        "Recording start estimated from the audio device's timing".into()
+    } else {
+        format!("Recording start on {} estimated from the audio device's timing", tracks.join(", "))
     }
 }
 

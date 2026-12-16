@@ -163,7 +163,7 @@ fn recorded_audio_across_the_stop_matches_the_base() {
 /// device clock): the line says what was recorded and the warning, right after the Stop and after
 /// the Stop completed, as the base says it for the same script.
 #[test]
-fn an_audio_take_ended_by_stop_keeps_its_summary_and_warning() {
+fn an_audio_take_ended_by_stop_keeps_its_summary_and_its_start_note() {
     let driver = scarlett_driver();
     let (mut t, _track, _dir) = armed_audio(&driver);
     t.app.test_approximate_at_finish = true;
@@ -172,7 +172,7 @@ fn an_audio_take_ended_by_stop_keeps_its_summary_and_warning() {
     t.app.run("transport.record", json!({})).unwrap();
     run_duplex(&mut t, &driver, 20, &mut block);
     t.app.run("transport.stop", json!({})).unwrap();
-    let want = "Recorded 1 clip (0.1 s) on Audio 1. Recorded with approximate alignment: the audio device clock did not validate";
+    let want = "Recorded 1 clip (0.1 s) on Audio 1. Recording start on Audio 1 estimated from the audio device's timing";
     assert_eq!(t.app.status, want, "right after the Stop");
     run_duplex(&mut t, &driver, 10, &mut block);
     assert_eq!(t.app.status, want, "after the Stop completed");
@@ -221,7 +221,7 @@ fn when_the_latch_wins_the_take_keeps_its_samples() {
     t.app.run("transport.stop", json!({})).unwrap();
     run_duplex(&mut t, &driver, 5, &mut block);
     assert_eq!(takes(&t, track, &dir), vec![(0, 3840, 0, blocks(0..15))]);
-    assert_eq!(t.app.status, "Recorded 1 clip (0.1 s) on Audio 1. Recorded with approximate alignment: the audio device clock did not validate");
+    assert_eq!(t.app.status, "Recorded 1 clip (0.1 s) on Audio 1. Recording start on Audio 1 estimated from the audio device's timing");
 }
 
 /// A clock wait with `from` present while earlier queued playback still runs: from stopped, Play
