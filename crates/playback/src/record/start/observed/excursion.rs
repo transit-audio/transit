@@ -249,8 +249,9 @@ impl History {
         };
         self.cmp.excursions += 1;
         self.cmp.last_excursion = Some(interval);
-        let (scope, newest, rate) = (self.scope_at_frame(interval.start_frame), self.next_frame.unwrap_or(0), self.rate);
-        self.store.union(interval, scope, true, false, newest, rate);
+        // Through the one reporting path, so every detection count (the replay's included) holds
+        // it.
+        self.report(interval, true, false);
     }
 
     /// Where an excursion record of `scope` lies against a start whose region spans `[start, end]`
