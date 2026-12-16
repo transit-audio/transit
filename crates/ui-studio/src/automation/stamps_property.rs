@@ -495,7 +495,9 @@ const CASES: u64 = 200;
 /// 1, other duplicates 1 to 0 (seed 120: a settled stretch's Start and a Locate's Start at one
 /// application; 108 and 152: a second cut End for an application whose cut End was published
 /// already: in 108 a second Locate at the same frontier; in 152 a later cause, not traced).
-const PINNED: &[(&str, usize)] = &[("Cuts", 1), ("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 21)];
+/// The cut Start after a discard from a track's first output (seed 52: a Locate before anything
+/// was presented): cuts 1 to 0.
+const PINNED: &[(&str, usize)] = &[("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 21)];
 
 /// The oracle's property over histories played through the real mix and the real interface: the
 /// findings per class are exactly the pinned ones (a ratchet: only a fix may lower a count).

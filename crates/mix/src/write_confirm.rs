@@ -569,7 +569,14 @@ impl Confirm {
             }
             // The block holding the track's last presented read, when its reads ran on into the
             // interval (the track wrote there): a cut, End before and Start after.
-            if !ev.covers(from - 1)
+            // Or the track's first output of the play lies in the interval (a discard from the play's
+            // start, or from before the track wrote): no read before it to end, but its run after
+            // the interval begins with a cut Start all the same.
+            let first = !ev.covers(from - 1)
+                && ev.q0() >= from
+                && ev.q0() < to
+                && !self.evidence.iter().any(|e| e.play == ev.play && e.track == ev.track && (e.covers(from - 1) || e.q0() < ev.q0()));
+            if !(ev.covers(from - 1) || first)
                 || !self.evidence.iter().any(|e| e.play == ev.play && e.track == ev.track && e.q0() + i64::try_from(e.frames).unwrap_or(0) > from)
             {
                 continue;
@@ -579,7 +586,9 @@ impl Confirm {
             // Each cut is named by the application of the block it is bound to.
             let bind = usize::try_from(from - 1 - ev.q0()).ok().map(|i| (ev.seq, i));
             let x = bind.map_or(base, |(_, i)| ev.name(base, i));
-            ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false, bind });
+            if !first {
+                ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false, bind });
+            }
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..base };
                 // The first block rendering `to`, when one already has (latency after the stage);
