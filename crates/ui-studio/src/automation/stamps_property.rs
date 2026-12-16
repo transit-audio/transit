@@ -497,7 +497,10 @@ const CASES: u64 = 200;
 /// already: in 108 a second Locate at the same frontier; in 152 a later cause, not traced).
 /// The cut Start after a discard from a track's first output (seed 52: a Locate before anything
 /// was presented): cuts 1 to 0.
-const PINNED: &[(&str, usize)] = &[("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 21)];
+/// The oracle's F1 (codex-judge-614-f1-f2.md: an executed unsteady term covers its last affected
+/// block whole; an idle line's restart is not rounded): unsettled 21 to 3. The three left (seeds 67,
+/// 75, 81) are idle line restarts the writer still takes as unproven (a writer finding, not F1's).
+const PINNED: &[(&str, usize)] = &[("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 3)];
 
 /// The oracle's property over histories played through the real mix and the real interface: the
 /// findings per class are exactly the pinned ones (a ratchet: only a fix may lower a count).

@@ -527,6 +527,61 @@ fn a_skip_is_movement_for_as_long_as_it_lasts() {
     assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[280])), Vec::new(), "Unsettled(280) accepted");
 }
 
+/// F1 (coordination/codex-judge-614-f1-f2.md, the narrower rule): an executed unsteady term covers
+/// the whole of its last affected render block, on the actual schedule. The writer's zero-delay
+/// output feeds a bus read by X, skipped over `[64, 128)` (64-sample blocks): X resumes in the
+/// block `[128, 192)`, unsteady through its end (revision 5), so application 130, carried only
+/// through X, omitted `unsettled` is accepted; the next block is steady (192's omission loses a
+/// heard application). With an independent steady direct output to Main also carrying 130 and
+/// presented, its confirmation survives: the omission is a heard application lost.
+/// Red before F1: `[HeardNotWritten(130)]` for the sole route.
+#[test]
+fn an_executed_skip_is_unsteady_through_the_block_it_resumes_in() {
+    let at = |direct: bool| {
+        let mut x = Node::new(Some(0), 0, vec![Edge::out(To::Main, 0)]);
+        x.frozen = vec![(64, 128)];
+        let mut out = vec![Edge::out(To::Bus(0), 0)];
+        if direct {
+            out.push(Edge::out(To::Main, 0));
+        }
+        let mut s = Scenario::new(vec![Node::new(None, 0, out), x], 300, 600);
+        s.blocks = Blocks::Every(64);
+        s
+    };
+    let s = at(false);
+    let apps = run(&s);
+    assert!(apps[130].heard && apps[130].uncertain && !apps[130].confirmed, "130: through X's resume block only");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[130])), Vec::new(), "Unsettled(130) accepted");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[192])), vec![Violation::HeardNotWritten(192)], "the next block is steady");
+    let s = at(true);
+    let apps = run(&s);
+    assert!(apps[130].confirmed, "130: presented on the direct route, which never moved");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[130])), vec![Violation::HeardNotWritten(130)], "a surviving confirmation");
+}
+
+/// F1's negative control against blanket rounding (codex-judge-614-f1-f2.md (b)): an idle line
+/// that restarts at its new delay executes no crossfade; its nominal delay-change span is not
+/// rounded to the block's end. The writer's output to Main is idle (delay 0) and asks 600 from
+/// 2,880 (96-sample blocks): application 3,140, past the nominal span `[2,880, 3,136)` and
+/// presented at 3,740, must be written exactly once; `unsettled` is a heard application lost
+/// (rounding the nominal span to 3,168 would excuse it).
+#[test]
+fn an_idle_line_restart_is_not_rounded_into_uncertainty() {
+    let mut e = Edge::out(To::Main, 0);
+    e.delay = vec![(0, 0), (2_880, 600)];
+    let mut s = Scenario::new(vec![Node::new(None, 0, vec![e])], 4_000, 5_000);
+    s.blocks = Blocks::Every(96);
+    let apps = run(&s);
+    let a = &apps[3_140];
+    assert_eq!(a.reached, vec![(To::Main, 3_740)]);
+    assert!(a.heard && a.confirmed && !a.uncertain, "steady at its new delay");
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[3_140])), vec![Violation::HeardNotWritten(3_140)]);
+    assert_eq!(check(&s, &apps, &writes_heard(&s, &apps, &[])), Vec::new(), "the point written once");
+    let mut twice = writes_heard(&s, &apps, &[]);
+    twice.points.push((3_140, a.k));
+    assert_eq!(check(&s, &apps, &twice), vec![Violation::Duplicate(3_140)], "exactly one point at k(3,140)");
+}
+
 /// `unconfirmed` is accepted only for a capacity event the implementation counted (review of #614
 /// paths: "accept Unconfirmed only for capacity events the adapter observes"): application 3 of a
 /// plain path, heard, omitted `unconfirmed`. With no event, or an event whose kind the

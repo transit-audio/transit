@@ -214,18 +214,35 @@ impl Scenario {
         if self.presenting.is_empty() { self.blocks.start_of(n) } else { value(&self.presenting, n) }.min(self.frontier)
     }
 
+    /// The exclusive end of the render block holding `c1 - 1`: the first block start at or after
+    /// `c1` on the actual schedule (`c1` itself when it is one, or open). F1 (the judging round on
+    /// block-granular uncertainty, codex-judge-614-f1-f2.md): steadiness is decided per block, so
+    /// an executed unsteady term covers the whole of its last affected block.
+    fn through_block(&self, c1: i64) -> i64 {
+        if c1 == i64::MAX || self.blocks.starts(c1) {
+            return c1;
+        }
+        match &self.blocks {
+            Blocks::Every(b) => c1 - c1.rem_euclid(*b) + b,
+            Blocks::At(v) => v.iter().copied().find(|&a| a >= c1).unwrap_or(self.end).max(c1),
+        }
+    }
+
     /// Every scheduled change: the node whose storage or reads it changes, the edge when it is one
     /// edge's (`None`: the node's, every route through it), and the `[from, to)` render ordinals in
     /// which a read changes (a crossfade spans its samples, a freeze its skipped samples and the
     /// one it resumes at; a latency change and an adoption adding or removing an edge are one
-    /// sample).
+    /// sample). The executed node terms (a freeze, a latency change) are unsteady through the end
+    /// of their last affected block ([`Scenario::through_block`], F1); an edge's nominal delay
+    /// change and an adoption marker are not rounded (F1: a settled newborn path, an idle line
+    /// that restarts at its delay without a crossfade, is steady).
     fn changes(&self) -> Vec<(usize, Option<usize>, i64, i64)> {
         let mut v = Vec::new();
         for (j, n) in self.nodes.iter().enumerate() {
-            v.extend(n.latency.iter().skip(1).map(|x| (j, None, x.0, x.0 + 1)));
+            v.extend(n.latency.iter().skip(1).map(|x| (j, None, x.0, self.through_block(x.0 + 1))));
             // A skipped node is unsteady for every sample it is skipped, and at the sample it
-            // resumes (design h.1).
-            v.extend(n.frozen.iter().map(|&(a, b)| (j, None, a, b.saturating_add(1))));
+            // resumes (design h.1), through the end of the block it resumes in (revision 5).
+            v.extend(n.frozen.iter().map(|&(a, b)| (j, None, a, self.through_block(b.saturating_add(1)))));
             for (ei, e) in n.edges.iter().enumerate() {
                 v.extend(e.delay.iter().skip(1).map(|x| (j, Some(ei), x.0, x.0 + XFADE)));
                 for &(a, b) in &e.exists {
@@ -486,11 +503,14 @@ pub fn run(s: &Scenario) -> Vec<App> {
                 if d == tap.eff {
                     *since_ask = n;
                 } else if s.blocks.starts(n) && x - tap.start >= XFADE && (d < tap.eff || since.is_some_and(|h| hist.len() as i64 - 1 - d >= h)) {
-                    moved.push((j, Some(ei), *since_ask, i64::MAX));
+                    // From the first sample asking for the new delay (F1: the onset is the first
+                    // unsteady sample, not the last one that still matched).
+                    moved.push((j, Some(ei), since_ask.saturating_add(1), i64::MAX));
                     *tap = Tap { eff: d, from: tap.eff, start: x, moving: Some(moved.len() - 1) };
                 }
                 if let Some(m) = tap.moving.filter(|_| x - tap.start >= XFADE) {
-                    moved[m].3 = n;
+                    // Through the end of the block the crossfade ends in (F1).
+                    moved[m].3 = s.through_block(n);
                     tap.moving = None;
                 }
                 let read = |d: i64| -> Tags {
