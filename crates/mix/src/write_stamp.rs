@@ -93,6 +93,52 @@ pub enum StampKind {
     Took,
 }
 
+/// The stage of a track a stamped lane acts at (#614 paths, design b.3): Volume and the trim lane
+/// at the fader stage, Mute at the gate stage. A master's level stage and a VCA's own lanes are
+/// their own tracks' stages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stage {
+    Fader,
+    Gate,
+}
+
+impl Stage {
+    /// The stage `lane` acts at.
+    #[must_use]
+    pub fn of(lane: StampLane) -> Stage {
+        if lane == StampLane::Mute { Stage::Gate } else { Stage::Fader }
+    }
+}
+
+/// The block of evidence an application was made in (#614 paths, design b.3, `AppId.ev`): its
+/// slot in the writer's evidence ring and its generation (the block's sequence number, which no
+/// later block in that slot repeats). [`EvRef::NONE`] when the writer keeps no evidence for it
+/// (no Player confirms presentation, a report made without a block, Took and Stopped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EvRef {
+    pub slot: u32,
+    pub generation: u64,
+}
+
+impl EvRef {
+    pub const NONE: EvRef = EvRef { slot: u32::MAX, generation: 0 };
+}
+
+/// The identity of one application of a written lane (#614 paths, design b.3, `AppId`): the play,
+/// the render ordinal `r` where its stage applied it, the stage, the lane and the evidence block
+/// that produced it. Two applications reading the same source ordinal (a stage offset increase
+/// reads it again) have different `r`; a cut made from evidence names that evidence's application,
+/// never a later block's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AppId {
+    /// The writer's play identity (raised at the first playing block after a stopped one).
+    pub play: u64,
+    pub r: i64,
+    pub stage: Stage,
+    pub lane: StampLane,
+    pub ev: EvRef,
+}
+
 /// One report of the lane `lane` of `track`, named by the snapshot of step `serial`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WriteStamp {
@@ -142,6 +188,9 @@ pub struct WriteStamp {
     /// lane and application published together, which the interface turns into one lane point,
     /// written once at this report. Every report is a group of one today (true).
     pub group_end: bool,
+    /// The application the report is about ([`AppId`]). A report made without a block carries
+    /// play 0, `r` equal to its ordinal and no evidence.
+    pub app: AppId,
 }
 
 /// What a track's last playing block reported last: the read itself and what it was made under,
@@ -165,6 +214,10 @@ struct LastRead {
     lanes: Lanes,
     /// The delay from source to Main output the read was made under.
     after: i64,
+    /// The read's application: the render ordinal where its stage applied it, and the evidence
+    /// block that made it (its `AppId`, with the play and the lane).
+    r: i64,
+    ev: EvRef,
 }
 
 /// The stamped lanes a track names, in order (at most one of each).
@@ -207,7 +260,15 @@ impl WriteStamp {
             unheard: false,
             output: OutputOrd::new(ordinal.get()),
             group_end: true,
+            app: AppId { play: 0, r: ordinal.get(), stage: Stage::of(lane), lane, ev: EvRef::NONE },
         }
+    }
+
+    /// The same report about the application of play `play` applied at render ordinal `r`, made
+    /// in the evidence block `ev`.
+    #[must_use]
+    pub fn of_application(self, play: u64, r: i64, ev: EvRef) -> WriteStamp {
+        WriteStamp { app: AppId { play, r, ev, ..self.app }, ..self }
     }
 
     /// An [`StampKind::Applied`] report outside the lead-in.
@@ -592,7 +653,13 @@ impl StampWriter {
             if st.grab.id != 0 && st.grab.ordinal == at.ordinal.get() {
                 let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
                 let k = SourceOrd::at_stage(at.ordinal, delta);
-                let x = WriteStamp::new(StampKind::Took, self.serial, t.id, StampLane::Volume, st.grab.at, k).floored(floor_of(s));
+                // Its application: the block's first sample at the fader stage; a Took is never
+                // cut, so it names no evidence.
+                let x = WriteStamp::new(StampKind::Took, self.serial, t.id, StampLane::Volume, st.grab.at, k).floored(floor_of(s)).of_application(
+                    self.play,
+                    at.ordinal.get(),
+                    EvRef::NONE,
+                );
                 self.push(WriteStamp { grab: st.grab.id, origin_db: st.grab.origin as f32, ..x }.reaching(main_after(&at)));
             }
             if t.mixer.writing.is_empty() {
@@ -736,14 +803,24 @@ impl StampWriter {
             .then(|| usize::try_from(floor.since(k)).unwrap_or(usize::MAX));
         let land = glide.lands(at.frames);
         let serial = self.serial;
+        // Each report's application (#614 paths, design b.3, `AppId`): the render ordinal where the
+        // stage applied the read (`o + Δ`) and the evidence block that made it: this block's (kept
+        // after its reports, [`confirm::Confirm::next_ref`]), or, for a jump's End at the read just
+        // before the block, the block that read it (the track's last block, when it continued the
+        // render here; none otherwise).
+        let delta_i = i64::try_from(delta).unwrap_or(i64::MAX);
+        let this_ev = self.confirm.next_ref();
+        let last_ev = sr.last.filter(|l| l.play == self.play && l.next == at.ordinal).map_or(EvRef::NONE, |l| l.ev);
         // Every report through the shared path (item 5); a Start begins a new run.
         let push = |w: &mut Self, run: &mut u64, kind: StampKind, x: Samples, o: SourceOrd, g: f32| {
             if kind == StampKind::Start {
                 *run = w.fresh();
             }
+            let ev = if o < k { last_ev } else { this_ev };
             for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
                 let g = if lane == StampLane::Mute { 0.0 } else { g };
-                w.emit(run, WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map).reaching(after));
+                let x = WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map).reaching(after);
+                w.emit(run, x.of_application(w.play, o.get().saturating_add(delta_i), ev));
             }
         };
         let mut run = sr.run;
@@ -805,17 +882,27 @@ impl StampWriter {
         }
         let li = at.frames - 1;
         let last = reads.at(li);
+        let r_last = r0.saturating_add(i64::try_from(li).unwrap_or(i64::MAX));
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
             let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
-            self.cache_end(
-                run,
-                WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map).reaching(after),
-            );
+            let x = WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map).reaching(after);
+            self.cache_end(run, x.of_application(self.play, r_last, this_ev));
         }
         sr.run = run;
         let next = at.ordinal.plus(i64::try_from(at.frames).unwrap_or(i64::MAX));
-        sr.last =
-            Some(LastRead { play: self.play, at: last, ordinal: ord(li), next, serial, map, glide_db: glide.db(li), lanes: named_lanes(t), after });
+        sr.last = Some(LastRead {
+            play: self.play,
+            at: last,
+            ordinal: ord(li),
+            next,
+            serial,
+            map,
+            glide_db: glide.db(li),
+            lanes: named_lanes(t),
+            after,
+            r: r_last,
+            ev: this_ev,
+        });
         let ev = confirm::Evidence {
             play: 0,
             track: t.id,
@@ -830,6 +917,9 @@ impl StampWriter {
             run: run.max(self.epoch),
             lanes: named_lanes(t),
             seq: 0,
+            r0,
+            app_play: self.play,
+            slot: 0,
         };
         self.confirm.note(ev);
     }
@@ -842,7 +932,8 @@ impl StampWriter {
             let g = if lane == StampLane::Mute { 0.0 } else { l.glide_db };
             let x =
                 WriteStamp::new(StampKind::End, l.serial, t.id, lane, l.at, l.ordinal).with_glide(g).floored(floor).mapped(l.map).reaching(l.after);
-            self.emit(run, x);
+            // The old block's application, never the new block's.
+            self.emit(run, x.of_application(l.play, l.r, l.ev));
         }
     }
 }

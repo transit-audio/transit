@@ -112,8 +112,14 @@ pub(super) struct Evidence {
     pub(super) run: u64,
     pub(super) lanes: Lanes,
     /// When it was kept (set when it is kept): the newest of two blocks reading the same source
-    /// ordinal is the later.
+    /// ordinal is the later. Its generation in [`EvRef`].
     pub(super) seq: u64,
+    /// The render ordinal of its first sample (where the stage applied it: `k0` plus the stage's
+    /// offset) and the writer's play identity: with the stage and lane, its applications' [`AppId`].
+    pub(super) r0: i64,
+    pub(super) app_play: u64,
+    /// Its slot in the evidence ring (set when it is kept).
+    pub(super) slot: u32,
 }
 
 impl Evidence {
@@ -142,6 +148,9 @@ impl Evidence {
         let k = self.k0.plus(i64::try_from(i).ok()?);
         let g = if lane == StampLane::Mute { 0.0 } else { self.glide.db(i) };
         let w = WriteStamp::new(kind, self.serial, self.track, lane, x, k).with_glide(g).floored(self.floor).mapped(self.map).reaching(self.after);
+        // The cut names this block's own application at that sample (design b.5, I4).
+        let r = self.r0.saturating_add(i64::try_from(i).ok()?);
+        let w = w.of_application(self.app_play, r, EvRef { slot: self.slot, generation: self.seq });
         Some(WriteStamp { run: self.run, ..w })
     }
 }
@@ -402,13 +411,30 @@ impl Confirm {
             || self.unsure[..self.nu].iter().any(|u| u.play == play && u.track == track && k >= u.from && k < u.to)
     }
 
+    /// Where the next block's evidence will be kept ([`Confirm::note`]): its slot and generation;
+    /// [`EvRef::NONE`] while no Player confirms presentation (nothing is kept).
+    pub(super) fn next_ref(&self) -> EvRef {
+        if !self.on {
+            return EvRef::NONE;
+        }
+        let slot = if self.evidence.len() < self.evidence.capacity() { self.evidence.len() } else { self.next_ev };
+        EvRef { slot: u32::try_from(slot).unwrap_or(u32::MAX), generation: self.seq + 1 }
+    }
+
+    /// The kept evidence `r` names (none: replaced since, or never kept).
+    #[cfg(test)]
+    pub(super) fn kept(&self, r: EvRef) -> Option<Evidence> {
+        self.evidence.get(usize::try_from(r.slot).ok()?).filter(|e| e.seq == r.generation).copied()
+    }
+
     /// A block's evidence (the oldest is replaced when the ring is full).
     pub(super) fn note(&mut self, ev: Evidence) {
         if !self.on {
             return;
         }
+        let at = self.next_ref();
         self.seq += 1;
-        let ev = Evidence { play: self.play, seq: self.seq, ..ev };
+        let ev = Evidence { play: self.play, seq: self.seq, slot: at.slot, ..ev };
         if self.evidence.len() < self.evidence.capacity() {
             self.evidence.push(ev);
         } else {

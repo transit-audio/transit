@@ -342,6 +342,9 @@ fn d2_a_locates_start_inside_a_later_discard_is_not_made() {
 #[path = "write_rank_tests.rs"]
 mod rank;
 
+#[path = "write_identity_tests.rs"]
+mod identity;
+
 /// One block of evidence of track 1, by hand: its reads start at `x`, source ordinals at `k0`.
 fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
     let mut segs = confirm::Segments::default();
@@ -360,6 +363,9 @@ fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
         run,
         lanes: [Some(StampLane::Volume), None, None],
         seq: 0,
+        r0: k0,
+        app_play: 0,
+        slot: 0,
     }
 }
 

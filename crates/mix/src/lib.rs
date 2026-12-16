@@ -285,7 +285,7 @@ use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_m
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
 use touch::TouchRamps;
-pub use write_stamp::{StampKind, StampLane, WRITE_STAMPS, WriteOmissions, WriteStamp, WriteStamps};
+pub use write_stamp::{AppId, EvRef, Stage, StampKind, StampLane, WRITE_STAMPS, WriteOmissions, WriteStamp, WriteStamps};
 
 /// Default (stereo) main mix width. The actual width is [`main_channels`].
 pub const MAIN_CHANNELS: usize = 2;
