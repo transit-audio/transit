@@ -345,6 +345,9 @@ mod rank;
 #[path = "write_identity_tests.rs"]
 mod identity;
 
+#[path = "write_coalesce_tests.rs"]
+mod coalesce;
+
 /// One block of evidence of track 1, by hand: its reads start at `x`, source ordinals at `k0`.
 fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
     let mut segs = confirm::Segments::default();

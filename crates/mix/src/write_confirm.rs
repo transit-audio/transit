@@ -140,6 +140,17 @@ impl Evidence {
         k >= k0 && k < k0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
     }
 
+    /// Whether the reads go on without a boundary from sample `i` to the next read (this block's
+    /// sample `i + 1`, or sample 0 of `next` when `i` is its last): the source ordinal and the read
+    /// both advance by one. `None`: not known (a read not kept, or no next block kept).
+    fn continues(&self, i: usize, next: Option<&Evidence>) -> Option<bool> {
+        let x = self.segs.read(i)?;
+        let k = self.k0.get().saturating_add(i64::try_from(i).ok()?);
+        let (e, j) = if i + 1 < self.frames { (self, i + 1) } else { (next?, 0) };
+        let (y, kk) = (e.segs.read(j)?, e.k0.get().saturating_add(i64::try_from(j).ok()?));
+        Some(y == x.saturating_add(1) && kk == k.saturating_add(1))
+    }
+
     /// `x` named by this block's application at its sample `i` (design b.3, `AppId`).
     fn name(&self, x: WriteStamp, i: usize) -> WriteStamp {
         let r = self.r0.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
@@ -574,6 +585,32 @@ impl Confirm {
     fn evidence_reading(&self, play: u64, track: TrackId, k: i64) -> Option<Evidence> {
         self.evidence.iter().filter(|e| e.play == play && e.track == track && e.reads(k)).max_by_key(|e| e.seq).copied()
     }
+
+    /// Whether the writer itself already reported the boundary the cut `h` of `kind` would make
+    /// (design b.5, coalescence of kinds: at most one Start and one End per `(track, stage, lane,
+    /// r)`; the existing one wins, whichever arrived first). Two ways, both bounded:
+    ///
+    /// - held: a report of the same kind for the cut's application (its track and `r` once bound;
+    ///   unbound, its output ordinal), anywhere in the held store, before or after the cut (a
+    ///   report published in this release is still in the store until the release ends);
+    /// - for an End, already published in an earlier release: the track's reads do not go on from
+    ///   the cut's read (`ev` at sample `i`) to the next one (the same block's next sample, or the
+    ///   first sample of the block whose output begins right after it): the writer reports an End
+    ///   and a Start wherever they do not (a material jump, a mapping break), so that End exists.
+    fn natural(&self, h: &Held, kind: StampKind, at: Option<(&Evidence, usize)>) -> bool {
+        let own = |e: &Held| if h.bind.is_some() { e.x.app.r == h.x.app.r } else { e.q == h.q };
+        if self.held.iter().any(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && e.x.kind == kind && own(e)) {
+            return true;
+        }
+        let Some((ev, i)) = at.filter(|_| kind == StampKind::End) else { return false };
+        let end = ev.q0().saturating_add(i64::try_from(ev.frames).unwrap_or(i64::MAX));
+        let next = if i + 1 < ev.frames {
+            None
+        } else {
+            self.evidence.iter().filter(|e| e.play == ev.play && e.track == ev.track && e.q0() == end).min_by_key(|e| e.seq)
+        };
+        ev.continues(i, next) == Some(false)
+    }
 }
 
 impl StampWriter {
@@ -630,7 +667,7 @@ impl StampWriter {
                     let unheard = (gone || unsure) && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
                     self.publish(WriteStamp { unheard, ..h.x });
                 }
-                Mark::CutEnd | Mark::CutStart if !poisoned => self.cut(h, n),
+                Mark::CutEnd | Mark::CutStart if !poisoned => self.cut(h),
                 Mark::CutEnd | Mark::CutStart => {}
                 // A cut whose own read was discarded is never heard: the stretch's reports stay
                 // unheard and the run is already broken.
@@ -670,6 +707,10 @@ impl StampWriter {
     /// Evidence no longer kept for its End or its Start: every run is broken and the loss counted.
     fn cut_at_source(&mut self, h: Held) {
         let kind = if h.mark == Mark::UnsureEnd { StampKind::End } else { StampKind::Start };
+        // The writer's own boundary at the same application wins, whichever arrived first.
+        if self.confirm.natural(&h, kind, None) {
+            return;
+        }
         let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
             // A required boundary whose evidence is gone (an End, or a Start bound to evidence
             // replaced since) is a loss: counted, and every run broken. A Locate's Start that no
@@ -679,6 +720,9 @@ impl StampWriter {
             }
             return;
         };
+        if self.confirm.natural(&h, kind, Some((&ev, i))) {
+            return;
+        }
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         for lane in ev.lanes.into_iter().flatten() {
             match ev.report(kind, q, lane) {
@@ -704,16 +748,13 @@ impl StampWriter {
 
     /// A cut at a discarded interval's edge, from the evidence it was bound to (the block holding
     /// it), for every lane the block wrote; none inside a discarded interval, the poisoned hull or an
-    /// unproven stretch. A Start where the writer already reported one (a material jump at the same
-    /// read) is not made twice. Evidence no longer kept (an End's, or a bound Start's): every run is
+    /// unproven stretch. A Start or an End where the writer already reported one (a material jump at
+    /// the same read), held before or after the cut or already published, is not made twice
+    /// ([`Confirm::natural`]). Evidence no longer kept (an End's, or a bound Start's): every run is
     /// broken and the loss counted.
-    fn cut(&mut self, h: Held, next: usize) {
+    fn cut(&mut self, h: Held) {
         let kind = if h.mark == Mark::CutEnd { StampKind::End } else { StampKind::Start };
-        let natural = self.confirm.held[next..]
-            .iter()
-            .take_while(|e| (e.play, e.q) == (h.play, h.q))
-            .any(|e| e.mark == Mark::Report && e.x.track == h.x.track && e.x.kind == kind);
-        if natural {
+        if self.confirm.natural(&h, kind, None) {
             return;
         }
         let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
@@ -725,6 +766,9 @@ impl StampWriter {
             }
             return;
         };
+        if self.confirm.natural(&h, kind, Some((&ev, i))) {
+            return;
+        }
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         for lane in ev.lanes.into_iter().flatten() {
             match ev.report(kind, q, lane) {
