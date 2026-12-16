@@ -38,10 +38,10 @@ pub(super) const FAMILIES: [Family; 4] = [Family::GenerationStart, Family::CutAf
 /// strict variant (every member of the region judged) refuses them, but moves 37 design rows'
 /// decision times and refuses the E1 row "Late return at 14, 13 drained alone": a finding for the
 /// maintainer, not built.
-/// The six generation-start Exacts about 2.1 ms off the truth, three per period below: none once
-/// the three outcomes are built (Exact reads the whole second before the start; those starts are
-/// Estimated or Unplaced, measured by the census).
-const GENERATION_START_FAILURES: usize = if crate::record::start::observed::THREE_OUTCOMES { 0 } else { 3 };
+/// The generation-start Exacts about 2.1 ms off the truth (three per period before the three
+/// outcomes): none, since Exact reads the whole second before the start; those starts are
+/// Estimated or Unplaced, measured by the census.
+const GENERATION_START_FAILURES: usize = 0;
 
 const WIDENED_FAILURES: [(u64, Family, usize, usize, usize); 12] = [
     (256, Family::GenerationStart, 1_516, 0, 0),

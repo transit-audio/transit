@@ -1,7 +1,7 @@
 //! The observed decision on recorded and constructed stamps (build plan commit 9): the Focusrite
-//! trace's 982 healthy windows place exactly from eighteen agreeing observations, steadily.
+//! trace's 982 healthy windows place on their level (Estimated), steadily.
 use crate::device_clock::Observation;
-use crate::record::start::observed::{Decision, History, THREE_OUTCOMES, Verdict};
+use crate::record::start::observed::{Decision, History, Verdict};
 
 /// The paired capture time of the middle of `o`'s block (the trace's own timing), in ns.
 fn middle(o: &Observation) -> u64 {
@@ -44,11 +44,9 @@ fn the_focusrite_trace_places_its_982_healthy_windows_on_their_level() {
             let (decision, stats) = transit_rt::testing::measure(|| history.decide(t, Some(now), now + 1_000_000_000));
             assert!(stats.is_zero(), "decide allocated: {stats:?}");
             // The three outcomes: this interface's capture phases sawtooth over 2.7 to 2.8 ms, so
-            // every window is ESTIMATED on its level (the 2 ms Exact range is not met); before
-            // the ruling, every one was Exact from 18 agreeing observations.
+            // every window is ESTIMATED on its level (the 2 ms Exact range is not met).
             let frame = match decision.verdict() {
-                (Verdict::Estimated, Some(frame)) if THREE_OUTCOMES => frame,
-                (Verdict::Exact, Some(frame)) if !THREE_OUTCOMES => frame,
+                (Verdict::Estimated, Some(frame)) => frame,
                 _ => panic!("open {open}, window {c}: {decision:?}"),
             };
             windows += 1;

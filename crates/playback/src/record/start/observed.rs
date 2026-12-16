@@ -62,10 +62,6 @@ pub(crate) use store::{RECORDS, Record};
 /// Entries kept per input generation (one boxed slice, allocated in [`History::new`]): 2.73 s at
 /// 16 frames and 192 kHz. A start whose evidence has been evicted is refused (`Capacity`).
 pub(crate) const CAPACITY: usize = 32_768;
-/// Test builds: the decision gives three outcomes, Exact, Estimated or Unplaced (the maintainer's
-/// ruling of 2026-12-16): the switch the three-outcome expectations are held under.
-#[cfg(test)]
-pub(crate) const THREE_OUTCOMES: bool = true;
 /// Estimated stamps may step back by this much without an admission failure: the fitter's
 /// `MAX_ESTIMATE_BACKSTEP_NS` (`device_clock.rs`), restated here rather than imported so the
 /// placement history never depends on the fitter's policy.

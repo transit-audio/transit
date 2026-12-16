@@ -33,15 +33,10 @@ fn recording_start_refusal_duty_cycle() {
         assert_eq!(report.detections, 0, "open {open}: zero intervals");
         for press in report.presses.iter().filter(|p| (9..=499).contains(&p.block)) {
             // The three outcomes: Estimated on this interface (its capture phases span 2.7 to
-            // 2.8 ms); Exact before the ruling.
-            use crate::record::start::observed::{THREE_OUTCOMES, Verdict};
+            // 2.8 ms, beyond Exact's 2 ms).
+            use crate::record::start::observed::Verdict;
             let verdict = press.decided.map(|(decision, _)| decision.verdict().0);
-            assert!(
-                verdict == Some(if THREE_OUTCOMES { Verdict::Estimated } else { Verdict::Exact }),
-                "open {open}, block {}: {:?}",
-                press.block,
-                press.decided
-            );
+            assert!(verdict == Some(Verdict::Estimated), "open {open}, block {}: {:?}", press.block, press.decided);
         }
     }
 }

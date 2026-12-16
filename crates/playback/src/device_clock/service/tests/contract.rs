@@ -149,16 +149,11 @@ pub(super) fn meets(required: Required, outcome: Outcome) -> Result<(), String> 
     }
 }
 
-/// A row whose requirement the three outcomes change (the maintainer's ruling of 2026-12-16), with
-/// why: held to `required` once the ruling is built; before it, asserted still to fail it.
+/// A row whose requirement the three outcomes changed (the maintainer's ruling of 2026-12-16),
+/// held to `required`, with why it changed.
 pub(super) fn row_changed(name: &'static str, run: &Run, truth: Option<u64>, required: Required, at: Option<u64>, why: &str) {
-    if crate::record::start::observed::THREE_OUTCOMES {
-        eprintln!("contract row \"{name}\" changed by the three outcomes: {why}");
-        row_at(name, run, truth, required, at);
-    } else {
-        let verdict = meets(required, run.outcome).and_then(|()| pending_timing_tightening(at, run.resolved_at));
-        assert!(verdict.is_err(), "{name} meets its three-outcome requirement before the ruling is built ({:?})", run.outcome);
-    }
+    eprintln!("contract row \"{name}\" changed by the three outcomes: {why}");
+    row_at(name, run, truth, required, at);
 }
 
 /// Check one row: the oracle's truth, then the requirement (red rows: still red on main).

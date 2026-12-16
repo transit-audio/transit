@@ -1,22 +1,17 @@
 //! The three outcomes of a recording start (the maintainer's ruling of 2026-12-16; design note
 //! b076e): EXACT only where all the timing evidence of the second before the start through the
 //! decision agrees within 2 ms; ESTIMATED where the start has its positive timing basis; UNPLACED
-//! otherwise. Each test names the check it holds. While [`THREE_OUTCOMES`] is off (the decision
-//! before the ruling) each asserts that the decision still fails it.
+//! otherwise. Each test names the check it holds.
 use super::contract::ms;
 use super::displaced::{Case, Kind, Shift};
 use super::displaced_stream::record;
 use super::observed_feed::{KEY, feed};
-use crate::record::start::observed::{Decision, History, Refusal, THREE_OUTCOMES, Verdict};
+use crate::record::start::observed::{Decision, History, Refusal, Verdict};
 
-/// Hold `verdict` (the three-outcome requirement) once the ruling is built; red before it.
+/// Hold `verdict` (the three-outcome requirement).
 fn three_outcomes(name: &str, decided: Option<Decision>, verdict: bool) {
     eprintln!("three outcomes \"{name}\": decided {decided:?}, meets {verdict}");
-    if THREE_OUTCOMES {
-        assert!(verdict, "{name}: {decided:?}");
-    } else {
-        assert!(!verdict, "{name} meets the three-outcome requirement before the ruling is built: {decided:?}");
-    }
+    assert!(verdict, "{name}: {decided:?}");
 }
 
 fn exact(decided: Option<Decision>, truth: u64) -> bool {
