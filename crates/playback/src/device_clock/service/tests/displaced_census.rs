@@ -1,29 +1,99 @@
-//! A CENSUS of every generated start (the original 15,123 and the widened population): each case's
-//! outcome and the host time it resolved at, one line per case. A MEASUREMENT, not a gate (ignored;
-//! run with `--ignored --nocapture`): two builds' censuses are compared line by line to count the
-//! starts one refuses or delays that the other placed Exact.
-use super::displaced_stream::record;
-use super::displaced_sweep::generated;
+//! THE QUALIFICATION MEASUREMENT of the three outcomes (design note b076e, section f; the
+//! maintainer's ruling of 2026-12-16: "Measure and report the magnitude and frequency of estimated
+//! placement errors"): every generated start (the original 15,123 and the widened 14,071), judged
+//! by the S-D oracle, counted by outcome, with the error of every Estimated start against the
+//! generator's truth. It PRINTS the tables and PINS the counts; an Exact the oracle rejects fails it.
+use super::displaced_sweep::{Tally, generated};
 use super::displaced_widened::{FAMILIES, widened};
 
-fn census(label: &str) {
-    let run = record;
-    for period in [256, 1_024, 4_096] {
-        for g in generated(period) {
-            let r = run(&g.case);
-            println!("{label}\t{period}\toriginal\t{}\t{:?}\t{:?}", g.what, r.outcome, r.resolved_at);
-        }
-        for family in FAMILIES {
-            for w in widened(period, family) {
-                let r = run(&w.case);
-                println!("{label}\t{period}\t{family:?}\t{}\t{:?}\t{:?}", w.what, r.outcome, r.resolved_at);
-            }
-        }
+/// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED at the build of
+/// the three outcomes (b076e-scratch, census log).
+const PINNED: [(&str, u64, [usize; 3]); 6] = [
+    ("original", 256, [18, 175, 4_685]),
+    ("widened", 256, [275, 552, 3_673]),
+    ("original", 1_024, [18, 204, 4_812]),
+    ("widened", 1_024, [314, 564, 3_833]),
+    ("original", 4_096, [19, 96, 5_096]),
+    ("widened", 4_096, [396, 612, 3_852]),
+];
+
+/// The oracle's passing classes of an Exact and an Unplaced start ("estimated" is its own).
+const EXACT: [&str; 5] = ["clean", "E1", "E5", "far", "settling edge"];
+const UNPLACED: [&str; 3] = ["refused", "no timing", "no subsequent"];
+
+/// The displacement's magnitude of a generated case, from its description (`Kind ±ns x...`); none
+/// for a clean control.
+fn magnitude(what: &str) -> Option<u64> {
+    what.split_whitespace().find_map(|word| word.trim_start_matches(['-', '+']).parse::<u64>().ok().filter(|&ns| ns >= 1_000_000))
+}
+
+/// Median, 95th percentile and maximum of `errors` (absolute frames).
+fn spread(errors: &mut [u64]) -> (u64, u64, u64) {
+    if errors.is_empty() {
+        return (0, 0, 0);
     }
+    errors.sort_unstable();
+    let at = |q: usize| errors[((errors.len() - 1) * q).div_ceil(100)];
+    (at(50), at(95), at(100))
+}
+
+/// Print one population's table; its (Exact, Estimated, Unplaced) counts.
+fn report(label: &str, period: u64, tally: &Tally) -> [usize; 3] {
+    let count = |classes: &[&str]| classes.iter().map(|c| tally.classes.get(c).copied().unwrap_or(0)).sum::<usize>();
+    let counts = [count(&EXACT), count(&["estimated"]), count(&UNPLACED)];
+    println!(
+        "census {label} {period}: {} starts; Exact {}, Estimated {}, Unplaced {}; oracle failures {}",
+        tally.cases,
+        counts[0],
+        counts[1],
+        counts[2],
+        tally.failed()
+    );
+    let ms = |frames: u64, rate: u64| frames as f64 * 1_000.0 / rate as f64;
+    for (name, filter) in [("all", None), ("2.1 ms", Some(2_100_000)), ("3.1 ms", Some(3_100_000)), ("20.1 ms", Some(20_100_000))] {
+        let chosen: Vec<&(i64, u64, String)> =
+            tally.estimated.iter().filter(|(_, _, what)| filter.is_none_or(|ns| magnitude(what) == Some(ns))).collect();
+        let mut errors: Vec<u64> = chosen.iter().map(|(error, _, _)| error.unsigned_abs()).collect();
+        let mut errors_ms: Vec<f64> = chosen.iter().map(|(error, rate, _)| ms(error.unsigned_abs(), *rate)).collect();
+        errors_ms.sort_by(f64::total_cmp);
+        let above = errors_ms.iter().filter(|&&e| e > 2.0).count();
+        let exact_zero = errors.iter().filter(|&&e| e == 0).count();
+        let (median, p95, max) = spread(&mut errors);
+        let q = |p: usize| errors_ms.get(((errors_ms.len().max(1) - 1) * p).div_ceil(100)).copied().unwrap_or(0.0);
+        println!(
+            "census {label} {period} estimated error, {name}: n {}, on the truth {exact_zero}, median {median} frames ({:.3} ms), p95 {p95} frames ({:.3} ms), max {max} frames ({:.3} ms), above 2 ms {above}",
+            errors.len(),
+            q(50),
+            q(95),
+            q(100)
+        );
+    }
+    counts
 }
 
 #[test]
-#[ignore = "a measurement for the maintainer, not a gate"]
-fn census_of_every_generated_start() {
-    census("census");
+fn the_census_of_every_generated_start_by_outcome() {
+    let mut measured = Vec::new();
+    for period in [256, 1_024, 4_096] {
+        let mut original = Tally::default();
+        for g in generated(period) {
+            original.add(&g.case, &g.what);
+        }
+        let mut wide = Tally::default();
+        for family in FAMILIES {
+            for w in widened(period, family) {
+                wide.add(&w.case, &w.what);
+            }
+        }
+        for (label, tally) in [("original", &original), ("widened", &wide)] {
+            let counts = report(label, period, tally);
+            // Exact with an oracle failure: none (every failure is logged by kind).
+            tally.log(&format!("census {label} {period}"));
+            let exact_failures = tally.failures.values().flatten().filter(|line| line.contains(": Exact(")).count();
+            assert_eq!(exact_failures, 0, "census {label} {period}: Exact with an oracle failure");
+            assert_eq!(tally.failed(), 0, "census {label} {period}: oracle failures");
+            measured.push((label, period, counts));
+        }
+    }
+    assert_eq!(measured, PINNED.to_vec(), "census (population, period, [Exact, Estimated, Unplaced])");
 }
