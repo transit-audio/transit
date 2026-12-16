@@ -411,3 +411,65 @@ fn an_unstarted_source_keeps_its_taken_outputs_arrival_in_mains_compensation() {
 fn on_the_tail_graph_an_unstarted_source_keeps_its_taken_outputs_arrival_in_mains_compensation() {
     run_session(Miss::Unstarted, 0, true, taken_output_rig, BED, "taken output, ");
 }
+
+/// Bed's compressor lookahead as saved (10 ms: 480 samples at 48 kHz) and as its Read automation
+/// lane holds it from sample zero (5 ms: 240, the monitored strip's own latency).
+const SAVED_MS: f32 = 10.0;
+const LANE_MS: f32 = 5.0;
+/// Low Latency's limit: far above every path here, so it bypasses nothing.
+const NO_BYPASS_MS: f64 = 1_000.0;
+
+/// [`session`] with Bed's latency from a built-in compressor (slot A, a real instance) whose saved
+/// lookahead its automation lane overrides from sample zero, held on its worker by a zero-latency
+/// insert after it (slot B). Published under Low Latency, whose compile applies the saved values to
+/// a fresh instance before any render (so it reports the saved lookahead until the lane's value is
+/// applied): the case a block-start parameter changes the figure the chain reports.
+fn lookahead_rig(hold: &Arc<AtomicBool>) -> (PlanRig, TrackId) {
+    use transit_model::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
+    let (mut s, bed, mon) = session();
+    let t = s.track_mut(bed).unwrap();
+    let mut comp = Insert::new("compressor");
+    comp.params.insert("lookahead".into(), SAVED_MS);
+    t.mixer.inserts[0] = Some(comp);
+    t.mixer.inserts[1] = Some(Insert::new("gain"));
+    t.mixer.automation_mode = AutomationMode::Read;
+    let mut lane = AutomationLane::new(AutoParam::Plugin { slot: 0, param: "lookahead".into() });
+    lane.points.push(AutomationPoint { at: 0, value: LANE_MS });
+    t.automation.push(lane);
+    let gate = Hold { inner: gain(), latency: 0, hold: Arc::clone(hold), entered: Arc::default() };
+    let mut rig = PlanRig::new(BLOCK).fake(bed, 1, gate).fake(mon, 0, delay());
+    rig.comp.set_low_latency(Some(NO_BYPASS_MS));
+    rig.publish(&s);
+    rig.eng.input = vec![vec![INPUT; BLOCK]];
+    (rig, bed)
+}
+
+/// Review finding 1 (#837): the figure a block's preparation notes for a strip is the one a render
+/// of that block reports, its block-start parameters applied: Bed's compressor at its lane's 5 ms
+/// (240), never its saved 10 ms (480), while Bed's first renders miss. The serial render has Main
+/// arrive at 240 in every block; a figure of 480 makes Monitor late, then a crossfade back.
+fn block_start_lookahead(miss: Miss, workers: usize, tail: bool) {
+    run_session(miss, workers, tail, lookahead_rig, OWN, "block-start lookahead, ");
+}
+
+macro_rules! lookahead {
+    ($($name:ident: $miss:expr, $workers:expr, $tail:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                block_start_lookahead($miss, $workers, $tail);
+            }
+        )*
+    };
+}
+
+lookahead! {
+    a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_1_worker: Miss::Held, 1, false;
+    a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_2_workers: Miss::Held, 2, false;
+    a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_4_workers: Miss::Held, 4, false;
+    a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_8_workers: Miss::Held, 8, false;
+    an_unstarted_strip_counts_its_lookahead_at_the_lanes_block_start_value: Miss::Unstarted, 0, false;
+    on_the_tail_graph_a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_1_worker: Miss::Held, 1, true;
+    on_the_tail_graph_a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_8_workers: Miss::Held, 8, true;
+    on_the_tail_graph_an_unstarted_strip_counts_its_lookahead_at_the_lanes_block_start_value: Miss::Unstarted, 0, true;
+}
