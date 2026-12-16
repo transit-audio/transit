@@ -97,6 +97,11 @@ fn vox(app: &mut StudioApp) -> TrackId {
 
 /// The status line after Stop placed the take `file(track)` of the pass `kind` planned.
 fn at_completion(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> String {
+    completed(tag, file, kind).status.to_string()
+}
+
+/// The app after Stop placed the take `file(track)` of the pass `kind` planned.
+fn completed(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> StudioApp {
     let dir = transit_test_support::TestDir::created(&format!("press-reasons-stop-{tag}"));
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
     let track = vox(&mut app);
@@ -109,7 +114,7 @@ fn at_completion(tag: &str, file: impl Fn(TrackId) -> Vec<u8>, kind: Plan) -> St
     app.finished_test_takes = Some((vec![(track, path)], None));
     app.stop_play();
     assert!(app.take_plan.is_none(), "{tag}: the pass was placed: {}", app.status);
-    app.status.to_string()
+    app
 }
 
 /// The status lines of two recoveries, in one app, of the same leftover: the take `file(track)`
@@ -284,18 +289,22 @@ fn a_lead_only_take_placed_at_stop_says_rule_3_3s_notice_on_the_status_line_once
 
 /// Landing condition L2, once: the same lead-only notice said twice while one pass is placed (an
 /// audio take and a MIDI take on one track can give the same sentence) reaches the report once;
-/// two tracks' notices are each said.
+/// two tracks' notices are each said. (Said as the pass's notices since review finding 6: the
+/// status line no longer reads the engine's messages for it.)
 #[test]
 fn a_lead_only_notice_said_twice_for_one_pass_is_reported_once() {
+    use transit_engine::recording_notice::{Reason, Said};
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let (voice, bass_track) = (vox(&mut app), TrackId(app.run("track.new", json!({"name": "Bass"})).unwrap()["tracks"][0].as_u64().unwrap()));
     let mark = app.lap_mark();
     let vox = transit_engine::take_placement::lead_only_note("Vox", 0.5, "1.1.1");
     let bass = transit_engine::take_placement::lead_only_note("Bass", 0.5, "1.1.1");
-    app.engine.warn(vox.clone());
-    app.engine.warn(vox.clone());
-    app.engine.warn(bass.clone());
+    let pass = Some(PassId::from_bits(PASS));
+    app.engine.say_recording_outcomes(pass, &[Said::new(voice, Reason::LeadOnly(vox.clone()))]);
+    app.engine
+        .say_recording_outcomes(pass, &[Said::new(voice, Reason::LeadOnly(vox.clone())), Said::new(bass_track, Reason::LeadOnly(bass.clone()))]);
     let mut report = "Recorded 2 clips".to_string();
-    app.report_lead_only_notes(&mut report, mark);
+    app.report_lap_notes(&mut report, mark);
     says("twice", &report, &[vox.trim_end_matches('.'), bass.trim_end_matches('.')], &[]);
 }
 
@@ -451,4 +460,59 @@ fn an_unplaced_take_is_said_at_stop_beside_a_placed_one() {
     let unplaced = format!("A recording could not be placed automatically. Its file was kept at {}.", pv.display());
     let status = app.status.to_string();
     assert_eq!(status.matches(unplaced.trim_end_matches('.')).count(), 1, "said once: {status}");
+}
+
+/// The leftover a crash of one pass `kind` leaves on the stereo tracks `names`, take `k` the file
+/// `file(track, k)`, with the folder holding it.
+fn leftover_on(
+    tag: &str,
+    names: &[&str],
+    file: impl Fn(TrackId, u32) -> Vec<u8>,
+    kind: Plan,
+) -> (transit_test_support::TestDir, transit_engine::autosave::Leftover) {
+    let dir = transit_test_support::TestDir::new(&format!("press-reasons-recovery-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let folder = root.join(transit_engine::io::sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut takes = Vec::new();
+    for (k, name) in names.iter().enumerate() {
+        let track = TrackId(e.execute("track.new", &json!({"name": name, "format": "stereo"})).unwrap()["tracks"][0].as_u64().unwrap());
+        let path = folder.join(format!("{name}_01.wav"));
+        std::fs::write(&path, file(track, u32::try_from(k).unwrap())).unwrap();
+        takes.push((track, path));
+    }
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan_on(kind, &takes)));
+    drop(w);
+    let mut left = leftovers(&root);
+    assert_eq!(left.len(), 1, "{tag}: one leftover");
+    (dir, left.remove(0))
+}
+
+/// K3 (review finding 5): two tracks recovered with the same partial lead (600 of 1,000 frames,
+/// the same sentence) are two events, and the status line names both tracks.
+#[test]
+fn two_tracks_recovered_with_the_same_partial_lead_are_two_events_both_named() {
+    let want =
+        format!("Recovered {:.2} s from the beginning of this recording. The recording ended before the punch point.", 600.0 / f64::from(RATE));
+    let (_dir, left) = leftover_on("two-partial", &["Vox", "Bass"], |t, k| punch_file(t, k, PASS, 0, 1_000, &[600]), Plan::Decided(1_000));
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.recover(&left);
+    let status = app.status.to_string();
+    says("two partial leads", &status, &[want.trim_end_matches('.')], &[ESTIMATED, SHORTENED, LOST, UNVERIFIED]);
+    let events: Vec<String> = said_events(&app).into_iter().filter(|(_, r)| *r == want).map(|(name, _)| name).collect();
+    assert_eq!(events, ["Vox", "Bass"], "{status}");
+    assert!(status.contains("Vox") && status.contains("Bass"), "{status}");
+}
+
+/// K3 (review finding 6): rule 3.3's lead-only notice at Stop is an event of its track, so the
+/// status line no longer depends on the engine's last 100 messages to say it.
+#[test]
+fn a_lead_only_take_at_stop_is_a_notice_of_its_track() {
+    let app = completed("lead-only-event", |t| lead_only(t, 1_000), Plan::Decided(1_000));
+    let events: Vec<(String, String)> = said_events(&app).into_iter().filter(|(_, r)| r.starts_with("The take on Vox contains only ")).collect();
+    assert_eq!(events.len(), 1, "{events:?}: {}", app.status);
+    assert_eq!(events[0].0, "Vox");
 }

@@ -352,8 +352,9 @@ pub struct PassPlaced {
     pub refused: Option<String>,
     /// The members a refusal tagged with the pass identity its caller named ([`place_pass_as`]).
     pub kept: Option<KeptPass>,
-    /// The MIDI side's outcomes per track, said with the audio's once the pass is placed.
-    pub(crate) midi_notices: Vec<crate::recording_notice::Said>,
+    /// The outcomes the placement said (the MIDI side's per track, each audio take's lead-only
+    /// notice or recovered lead), said with reconciliation's once the pass is placed.
+    pub(crate) notices: Vec<crate::recording_notice::Said>,
 }
 
 /// A refused pass's pending entries, tagged with the identity of the pass (ADR 0039 amendment,
@@ -418,7 +419,7 @@ pub(crate) fn unreadable_kept(e: &mut Engine, why: &str, midi: MidiOutcome) -> P
     log::warn!("recording: the kept recording's listing is not consistent: {why}");
     e.warn(UNREADABLE_KEPT.to_string());
     let refused = Some(UNREADABLE_KEPT.trim_end_matches('.').to_string());
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused, kept: None, midi_notices: Vec::new() }
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused, kept: None, notices: Vec::new() }
 }
 
 /// Why the entries the document `s` lists for the pass `pass` are not consistent with its `plan`
@@ -536,7 +537,7 @@ fn place(
 /// outcome, the MIDI side's first, as its own notice of the pass `pass`.
 fn say_outcomes(e: &mut Engine, pass: Option<transit_model::PassId>, placed: &mut PassPlaced, audio: Vec<crate::recording_notice::Said>) {
     crate::recording_notice::log_texts(&audio).into_iter().for_each(|n| e.warn(n));
-    let mut all = std::mem::take(&mut placed.midi_notices);
+    let mut all = std::mem::take(&mut placed.notices);
     all.extend(audio);
     e.say_recording_outcomes(pass, &all);
 }
@@ -663,10 +664,15 @@ fn place_core(
         // The empty MIDI side's loss, in the log as a placed one says it (once per pass).
         crate::recording_notice::log_texts(&midi_notices).into_iter().for_each(|n| e.warn(n));
     }
+    let mut notices = midi_notices;
     for note in said {
         match note {
             Said::Warn(note) => e.warn(note),
             Said::ShortLap(note) => e.short_lap(note),
+            Said::Outcome(outcome) => {
+                e.warn(outcome.reason.text());
+                notices.push(outcome);
+            }
         }
     }
     e.one_step_since(start, "Record");
@@ -678,7 +684,7 @@ fn place_core(
     // Refused files have no source to undo; their references survive every history step (#192).
     let unreadable: Vec<transit_model::UnplacedTake> = staged.unplaced.into_iter().map(|u| u.entry).collect();
     e.remember_unplaced_takes(&unreadable);
-    Ok(PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None, kept: None, midi_notices })
+    Ok(PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None, kept: None, notices })
 }
 
 /// Why a pass is kept but not placed when an audio track it recorded on is gone.
@@ -756,7 +762,7 @@ fn refuse(e: &mut Engine, staged: StagedAudio, r: Refusal<'_>) -> PassPlaced {
         unresolved: unreadable.iter().map(unplaced_path).collect(),
         journal: listed.map(Path::to_path_buf),
     });
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why), kept, midi_notices: Vec::new() }
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why), kept, notices: Vec::new() }
 }
 
 /// The path an entry lists.
@@ -1100,6 +1106,8 @@ fn unlist_source(s: &mut transit_model::Session, src: transit_model::SourceId) {
 /// A note about a placed take's laps, said once its pass is placed (#25).
 enum Said {
     Warn(String),
+    /// A take's outcome said as its own notice (and its text in the log, as a warning).
+    Outcome(crate::recording_notice::Said),
     /// A last lap too short to be a take: counted as it is said.
     ShortLap(String),
 }
@@ -1166,12 +1174,15 @@ fn place_audio(
                 let s = e.session();
                 let note =
                     crate::take_placement::lead_only_note(&track_name, s.sample_rate.seconds(p.len), &s.format_position(p.at, s.edit.main_counter));
-                said.push(Said::Warn(note));
+                said.push(Said::Outcome(crate::recording_notice::Said::new(tid, crate::recording_notice::Reason::LeadOnly(note)).of_file(path)));
             }
             (LeadOnly::Recovered { at }, Some(_)) => {
-                // The material actually recovered: every piece of the lead placed.
+                // The material actually recovered: every piece of the lead placed. Each take's its
+                // own notice on its track (review finding 5: two tracks recovered with the same
+                // sentence are two events).
                 let recovered = pieces.iter().map(|p| p.len).sum();
-                said.push(Said::Warn(crate::take_placement::recovered_lead_note(e.session().sample_rate.seconds(recovered), at)));
+                let note = crate::take_placement::recovered_lead_note(e.session().sample_rate.seconds(recovered), at);
+                said.push(Said::Outcome(crate::recording_notice::Said::new(tid, crate::recording_notice::Reason::RecoveredLead(note)).of_file(path)));
             }
             _ => {}
         }

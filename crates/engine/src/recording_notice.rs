@@ -27,6 +27,12 @@ pub enum Reason {
     Unplaced(PathBuf),
     /// The MIDI press's replay ring lost events (part 7.7).
     MidiPressLost,
+    /// Crash recovery found only the press lead, or its beginning (part 5's recovery message,
+    /// its words with the seconds recovered).
+    RecoveredLead(String),
+    /// The take holds only material placed before the record start (rule 3.3's notice, its words
+    /// with the track, the length and the position).
+    LeadOnly(String),
 }
 
 const fn class(id: &'static str, headline: &'static str, rank: u8) -> Class {
@@ -41,8 +47,10 @@ pub const SHORTENED_ESTIMATED: Class = class("recording.shortened-estimated", "R
 pub const UNPLACED: Class = class("recording.unplaced", "Recording kept unplaced", 2);
 pub const ESTIMATED: Class = class("recording.estimated", "Recording timing estimated", 3);
 pub const UNVERIFIED: Class = class("recording.unverified", "Recording start not verified", 3);
+pub const ENDED_EARLY: Class = class("recording.ended-early", "Recording ended before the punch point", 1);
+pub const LEAD_ONLY: Class = class("recording.lead-only", "Recording holds only what was played before the start", 3);
 /// Every recording class.
-pub const CLASSES: [Class; 7] = [LOST, MIDI_PRESS_LOST, SHORTENED, SHORTENED_ESTIMATED, UNPLACED, ESTIMATED, UNVERIFIED];
+pub const CLASSES: [Class; 9] = [LOST, MIDI_PRESS_LOST, SHORTENED, SHORTENED_ESTIMATED, ENDED_EARLY, UNPLACED, ESTIMATED, UNVERIFIED, LEAD_ONLY];
 
 impl Reason {
     /// Its class.
@@ -55,6 +63,8 @@ impl Reason {
             Reason::Unverified => UNVERIFIED,
             Reason::Unplaced(_) => UNPLACED,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
+            Reason::RecoveredLead(_) => ENDED_EARLY,
+            Reason::LeadOnly(_) => LEAD_ONLY,
         }
     }
 
@@ -69,6 +79,7 @@ impl Reason {
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
+            Reason::RecoveredLead(text) | Reason::LeadOnly(text) => text.clone(),
         }
     }
 

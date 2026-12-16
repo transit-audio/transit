@@ -650,14 +650,16 @@ pub fn prepare(
     if plan.press.as_ref().is_some_and(|p| p.press_lost) {
         said.push(crate::take_origin::PRESS_LOST.to_string());
     }
+    // Rule 3.3's notice, in the log and as its track's own notice (review finding 6: the status
+    // line reads the notices, never the engine's last 100 messages).
+    let mut lead_only_notices: Vec<Said> = Vec::new();
     for (track, at, span) in lead_only(events, &cut, shifts, end) {
         let s = e.session();
         let name = s.track(track).map_or_else(String::new, |t| t.name.clone());
-        said.push(crate::take_placement::lead_only_note(
-            &name,
-            s.sample_rate.seconds(span),
-            &s.format_position(plan.start + at, s.edit.main_counter),
-        ));
+        let note =
+            crate::take_placement::lead_only_note(&name, s.sample_rate.seconds(span), &s.format_position(plan.start + at, s.edit.main_counter));
+        said.push(note.clone());
+        lead_only_notices.push(Said::new(track, Reason::LeadOnly(note)));
     }
     if unplayable > 0 {
         said.push(unplayable_note(unplayable));
@@ -711,6 +713,7 @@ pub fn prepare(
         }
         notices.extend(lost.into_iter().map(|track| Said::new(track, Reason::MidiPressLost)));
     }
+    notices.extend(lead_only_notices);
     PreparedMidi { built, ends, tracks, journal: plan.midi_journal.clone(), said, notices }
 }
 
