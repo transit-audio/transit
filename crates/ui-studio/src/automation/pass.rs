@@ -242,8 +242,8 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
 }
 
 /// The run's newest point at `pos`, written again by a later report of the same application (#614
-/// paths, design b.5 item 4): its value is set in place, so the lane keeps one point there with the
-/// guards it already has. A value that has not moved writes nothing unless the control is `held`
+/// paths, design b.5 item 4): its value is set in place, so the lane keeps one point there, and its
+/// trailing guard is placed again beside it in the current map. A value that has not moved writes nothing unless the control is `held`
 /// (the hold then runs from it, as [`write_point`] marks it).
 pub(super) fn update_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &Lane, pos: Samples, v: f32, held: bool) {
     let Some(t) = s.track(id) else { return };
@@ -259,6 +259,11 @@ pub(super) fn update_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: 
     }
     if ok {
         app.auto.last_v.insert(key, v);
+        // The curve after the point stays as it was from the very next sample: the guard
+        // `write_point` placed beside it may have moved apart from it since (a tempo edit retimes
+        // each point on its own), so it is restored in the current document map (review of step
+        // 4.1, C2). Where the guard is still beside the point this changes nothing.
+        guard(app, id, lane, pos.saturating_add(1));
         app.auto.pass_mark = app.engine.revision;
     }
 }

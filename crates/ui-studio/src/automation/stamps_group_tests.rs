@@ -172,3 +172,46 @@ fn the_same_application_at_another_position_is_refused() {
     t.held(1);
     assert!(window(&t, a, 1_200, 1_300).contains(&(1_299, OLD)), "the End ended the run: the next point begins a new one");
 }
+
+/// Review of step 4.1, C2: a point written by one group (Start and Applied at 43,200 under 120
+/// BPM, on a bar-timebase lane over a flat old curve at -20 dB) and the cached End of the same
+/// application delivered after a tempo edit to 60 BPM. The edit moves the point to 86,400 and its
+/// trailing guard to 86,402; the End updates the point in place. The curve after the point must
+/// be the old curve from the very next sample: -20 dB at 86,401, never a ramp toward the guard.
+///
+/// Red at 2a379d59: the update writes no guard, so 86,401 interpolates between -6 and -20 (-13).
+/// Negative control: the guard restored at `pos + 2`.
+#[test]
+fn an_update_after_a_tempo_edit_restores_the_trailing_guard() {
+    let old = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
+    let mut t = T::new();
+    t.app.engine.session_mut().tempo = old.clone();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    t.app.engine.session_mut().track_mut(a).unwrap().ticks_timebase = true;
+    // The old curve exists when the pass begins (guards keep only a curve that was there).
+    set_point(&mut t, a, 10_000, OLD);
+    set_point(&mut t, a, 200_000, OLD);
+    t.click(mid(t.row(a).mode_chip));
+    t.menu("Write");
+    t.frames(2);
+    t.key("Space");
+    assert!(t.app.is_playing());
+    let s1 = super::stamps_tests::move_to(&mut t, a, -6.0);
+    let at = |kind, end| WriteStamp { map: old.fingerprint(), ..stamp(kind, s1, a, 43_200, 9, end) };
+    t.app.auto.stamps.deliver(at(StampKind::Start, false));
+    t.app.auto.stamps.deliver(at(StampKind::Applied, true));
+    t.held(1);
+    t.app.run("event.tempo", json!({"bpm": 60.0, "at": 0})).unwrap();
+    t.held(1);
+    t.app.auto.stamps.deliver(at(StampKind::End, true));
+    t.held(1);
+    assert_eq!(t.app.auto.stamps.updated, 1, "the End updated the point");
+    let lane = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    assert_eq!(lane.value_at(86_400, 0.0), -6.0, "the performed point: {:?}", window(&t, a, 86_000, 87_000));
+    for at in [86_397, 86_401, 86_402, 90_000] {
+        let v = lane.value_at(at, 0.0);
+        assert!((v - OLD).abs() < 1e-4, "the old curve at {at}: {v} ({:?})", window(&t, a, 86_000, 87_000));
+    }
+}
