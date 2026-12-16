@@ -346,6 +346,7 @@ mod contract_observed;
 mod contract_pending;
 mod contract_pinning;
 mod contract_startup;
+mod contract_three_outcomes;
 mod displaced;
 mod displaced_census;
 mod displaced_cost;

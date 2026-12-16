@@ -1,6 +1,6 @@
 //! Contract rows: displaced stamps (capture, host, common and backend-clock displacements, steps,
 //! ramps, plateaus and returns) on a continuous stream.
-use super::contract::{Exclusion::*, Reason::*, Required, base, exact, ms, refused, row, stamps};
+use super::contract::{Exclusion::*, Reason::*, Required, base, ms, refused, row, row_changed, stamps};
 use super::displaced::{Cadence, Case, Kind, MS, OPENED, Shape, Shift};
 use super::displaced_stream::{record, record_latched};
 
@@ -150,7 +150,14 @@ fn c_drift() -> Case {
 
 #[test]
 fn c_drift_truthful_slow_line() {
-    row("C-drift", &record(&c_drift()), Some(79_642), exact(79_650, 1));
+    row_changed(
+        "C-drift",
+        &record(&c_drift()),
+        Some(79_642),
+        refused(Unstable),
+        None,
+        "no drift allowance: the 0.5 percent drift moves the level beyond B_LEVEL over the basis span (Unstable, Level)",
+    );
 }
 
 #[test]

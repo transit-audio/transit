@@ -1,7 +1,7 @@
 //! Contract rows: a stream's startup and #810's freshly opened separate inputs (fresh histories,
 //! alternating stamps, singletons, long blocks, undeclared and declared gaps near the open, block
 //! shapes, skew and extreme arithmetic).
-use super::contract::{Reason::*, base, exact, ms, refused, row, row_at};
+use super::contract::{Reason::*, base, estimated, exact, ms, refused, row, row_at, row_changed};
 use super::displaced::{Blocks, Case, Kind, MS, OPENED, Shift, bursty};
 use super::displaced_stream::{RESOLVE_NS, Run, Stream, record};
 
@@ -34,7 +34,14 @@ fn reopened_generation() {
 fn f4_asymmetric_startup() {
     let mut case = Case::new(256, 48_000, ms(20), &[]);
     case.patterns = vec![(Kind::Capture, |k| alternating(k, 1_500_000))];
-    row("F4 asymmetric startup", &record(&case), Some(960), exact(960, 1));
+    row_changed(
+        "F4 asymmetric startup",
+        &record(&case),
+        Some(960),
+        estimated(960, 1),
+        None,
+        "the support's capture phases span more than 2 ms (Range): no alternation or scatter allowance for Exact",
+    );
 }
 
 fn singleton_alternation() -> Case {
@@ -45,7 +52,14 @@ fn singleton_alternation() -> Case {
 
 #[test]
 fn singleton_alternation_places() {
-    row("Singleton alternation", &record(&singleton_alternation()), Some(960), exact(960, 1));
+    row_changed(
+        "Singleton alternation",
+        &record(&singleton_alternation()),
+        Some(960),
+        refused(Unstable),
+        None,
+        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+    );
 }
 
 #[test]
@@ -80,7 +94,14 @@ fn fresh_open_810_4096_bursty() {
     let mut case = base(ms(250));
     case.patterns = vec![(Kind::Capture, bursty)];
     let at = case.stamp(5).0;
-    row_at("#810 fresh open 4096, bursty", &record(&case), Some(12_000), exact(12_000, 1), Some(at));
+    row_changed(
+        "#810 fresh open 4096, bursty",
+        &record(&case),
+        Some(12_000),
+        refused(Unstable),
+        Some(at),
+        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+    );
 }
 
 #[test]
@@ -95,7 +116,14 @@ fn fresh_open_810_1024_alternating() {
     let mut case = Case::new(1_024, 48_000, ms(100), &[]);
     case.patterns = vec![(Kind::Capture, |k| alternating(k, 1_500_000))];
     let at = case.stamp(13).0;
-    row_at("#810 fresh open 1024, alternating", &record(&case), Some(4_800), exact(4_800, 1), Some(at));
+    row_changed(
+        "#810 fresh open 1024, alternating",
+        &record(&case),
+        Some(4_800),
+        estimated(4_800, 1),
+        Some(at),
+        "the support's capture phases span more than 2 ms (Range): no alternation or scatter allowance for Exact",
+    );
 }
 
 #[test]
@@ -111,7 +139,14 @@ fn t2_actual_bursty() {
     case.patterns = vec![(Kind::Capture, |k| if k < 100 { bursty(k) } else { 0 })];
     case.invalid = Some(|k| k == 100);
     let at = case.stamp(100).0;
-    row_at("T2 actual bursty", &record(&case), Some(24_000), exact(24_000, 1), Some(at));
+    row_changed(
+        "T2 actual bursty",
+        &record(&case),
+        Some(24_000),
+        refused(Unstable),
+        Some(at),
+        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+    );
 }
 
 #[test]
@@ -171,19 +206,40 @@ fn map_late(period: u64) -> Case {
 
 #[test]
 fn map_late_810_740() {
-    row("#810 map_late 740", &record(&map_late(740)), Some(15_170), exact(15_170, 1));
+    row_changed(
+        "#810 map_late 740",
+        &record(&map_late(740)),
+        Some(15_170),
+        estimated(15_170, 1),
+        None,
+        "the support's capture phases span more than 2 ms (Range): no alternation or scatter allowance for Exact",
+    );
 }
 
 #[test]
 fn map_late_810_800() {
-    row("#810 map_late 800", &record(&map_late(800)), Some(16_400), exact(16_400, 1));
+    row_changed(
+        "#810 map_late 800",
+        &record(&map_late(800)),
+        Some(16_400),
+        estimated(16_400, 1),
+        None,
+        "the support's capture phases span more than 2 ms (Range): no alternation or scatter allowance for Exact",
+    );
 }
 
 #[test]
 fn control_810_5_8_ms() {
     let mut case = base(ms(250));
     case.patterns = vec![(Kind::Capture, |k| alternating(k, 2_900_000))];
-    row("#810 5.8 ms control", &record(&case), Some(12_000), exact(12_000, 140));
+    row_changed(
+        "#810 5.8 ms control",
+        &record(&case),
+        Some(12_000),
+        refused(Unstable),
+        None,
+        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+    );
 }
 
 #[test]
@@ -201,12 +257,26 @@ fn healthy(period: u64) -> Case {
 
 #[test]
 fn healthy_1_5_ms_at_256() {
-    row("Healthy ±1.5 at 256", &record(&healthy(256)), Some(12_000), exact(12_000, 1));
+    row_changed(
+        "Healthy ±1.5 at 256",
+        &record(&healthy(256)),
+        Some(12_000),
+        estimated(12_000, 1),
+        None,
+        "the support's capture phases span more than 2 ms (Range): no alternation or scatter allowance for Exact",
+    );
 }
 
 #[test]
 fn healthy_1_5_ms_at_4096() {
-    row("Healthy ±1.5 at 4096", &record(&healthy(4_096)), Some(12_000), exact(12_000, 1));
+    row_changed(
+        "Healthy ±1.5 at 4096",
+        &record(&healthy(4_096)),
+        Some(12_000),
+        estimated(12_000, 1),
+        None,
+        "the support's capture phases span more than 2 ms (Range): no alternation or scatter allowance for Exact",
+    );
 }
 
 #[test]

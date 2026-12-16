@@ -162,6 +162,29 @@ pub(crate) enum Decision {
     Refused(Refusal),
 }
 
+/// Test builds: a decision's outcome class, named alike before and after the three outcomes.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Exact,
+    Estimated,
+    Unplaced,
+    Pending,
+}
+
+#[cfg(test)]
+impl Decision {
+    /// The outcome class and the placed frame (an approximate placement is the estimated class).
+    pub(crate) fn verdict(&self) -> (Verdict, Option<u64>) {
+        match *self {
+            Self::Exact { frame, .. } => (Verdict::Exact, Some(frame)),
+            Self::Approximate { frame, .. } => (Verdict::Estimated, Some(frame)),
+            Self::Pending(_) => (Verdict::Pending, None),
+            Self::Refused(_) => (Verdict::Unplaced, None),
+        }
+    }
+}
+
 /// Why a side's walk stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {

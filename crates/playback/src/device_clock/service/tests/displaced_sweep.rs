@@ -204,7 +204,7 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
         return match outcome {
             Outcome::Refused(_) => Ok("no timing"),
             Outcome::Pending => Err("pending"),
-            _ => Err("O3 exact in a block without timing"),
+            _ => Err("O3 placed in a block without timing"),
         };
     }
     if cut(block + 1) && matches!(outcome, Outcome::Refused(_)) {
@@ -236,7 +236,11 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
     let misplaced = |got: u64| got.abs_diff(truth) > case.limit();
     match outcome {
         Outcome::Pending => Err("pending"),
-        Outcome::Approximate(_) => Err("O6 approximate on a separate input"),
+        // ESTIMATED (the three outcomes, b076e): judged for having its basis, its error against
+        // the truth MEASURED (`Tally::estimated`), never asserted within 2 ms. A clean stream is
+        // placed Exact (O2); a block without timing is never placed (above).
+        Outcome::Approximate(_) if events.is_empty() => Err("O2 clean estimated"),
+        Outcome::Approximate(_) => Ok("estimated"),
         Outcome::Refused(_) if events.is_empty() => Err("O2 clean refused"),
         Outcome::Refused(_) if !disturbed => Err("O5 refusal with nothing within reach or unsettled"),
         Outcome::Refused(_) => Ok("refused"),
@@ -293,6 +297,9 @@ pub(super) struct Tally {
     pub failures: std::collections::BTreeMap<&'static str, Vec<String>>,
     /// Failing outcomes that are not a refusal or an Exact within one frame of the truth.
     pub off_truth: Vec<String>,
+    /// Every passing Estimated start: its error against the truth in frames (signed), the rate,
+    /// and the case's description.
+    pub estimated: Vec<(i64, u64, String)>,
 }
 
 impl Tally {
@@ -300,7 +307,13 @@ impl Tally {
         let run = record(case);
         self.cases += 1;
         match judge(case, &run) {
-            Ok(class) => *self.classes.entry(class).or_default() += 1,
+            Ok(class) => {
+                *self.classes.entry(class).or_default() += 1;
+                if let (Outcome::Approximate(got), Some(truth)) = (run.outcome, run.truth) {
+                    let error = i64::try_from(i128::from(got) - i128::from(truth)).unwrap_or(i64::MAX);
+                    self.estimated.push((error, case.rate, what.to_string()));
+                }
+            }
             Err(kind) => {
                 let line = format!("{what}: {:?}, truth {:?}, resolved at {:?}", run.outcome, run.truth, run.resolved_at);
                 let on_truth = match run.outcome {

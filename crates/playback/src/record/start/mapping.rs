@@ -88,12 +88,12 @@ impl Mapping {
                 self.shared.frame.store(frame, Ordering::Relaxed);
                 self.shared.state.store(READY, Ordering::Release);
             }
-            Placement::Approximate { frame, basis: Basis::DuplexOrdinal } => {
-                log::warn!("recording input placed by input frame ordinal (no validated device clock); the take is approximate");
+            Placement::Estimated { frame, basis: Basis::DuplexOrdinal } => {
+                log::warn!("recording input placed by input frame ordinal (no validated device clock); the take is estimated");
                 self.place_approximately(frame);
             }
-            Placement::Approximate { frame, basis: Basis::Arrival } => {
-                log::warn!("recording input placed by arrival-only input timing; the take is approximate");
+            Placement::Estimated { frame, basis: Basis::Observed } => {
+                log::warn!("recording input placed on the observed input timing level; the take is estimated");
                 self.place_approximately(frame);
             }
             Placement::Refused(refusal) => self.refuse(refusal),

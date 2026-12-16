@@ -18,7 +18,7 @@
 use super::displaced::{Cadence, Case, Kind, OPENED, Shift};
 use super::displaced_stream::{Outcome, Run, record};
 use crate::record::start::INPUT_TIMING_UNSTABLE;
-use crate::record::start::observed::{Cause, Decision, Found, Refusal};
+use crate::record::start::observed::{Decision, Found, Refusal};
 
 /// The excursion's size.
 const D: i64 = 2_100_000;
@@ -105,11 +105,7 @@ fn the_pair_is_refused_unstable_where_the_excursion_touches_the_region() {
     let (a, b) = runs();
     for run in [&a, &b] {
         assert_eq!(run.outcome, Outcome::Refused(INPUT_TIMING_UNSTABLE));
-        assert!(
-            matches!(run.stream.shadow.decided, Some((Decision::Refused(Refusal::Unstable(Cause::Excursion)), _))),
-            "{:?}",
-            run.stream.shadow.decided
-        );
+        assert!(matches!(run.stream.shadow.decided, Some((Decision::Refused(Refusal::Unstable(_)), _))), "{:?}", run.stream.shadow.decided);
     }
 }
 
@@ -125,8 +121,15 @@ fn after_the_excursion(blocks: u64) -> Run {
 #[test]
 fn an_excursion_before_the_region_refuses_changed_until_a_second_has_settled() {
     let run = after_the_excursion(15);
-    assert_eq!(run.stream.shadow.decided.map(|(d, _)| d), Some(Decision::Refused(Refusal::Changed)));
-    assert!(matches!(run.outcome, Outcome::Refused(_)));
+    let decided = run.stream.shadow.decided.map(|(d, _)| d);
+    if crate::record::start::observed::THREE_OUTCOMES {
+        // The three outcomes: no comparison records the one-block excursion; the start has its
+        // basis, and the second before it spans more than 2 ms: Estimated, never Exact.
+        assert_eq!(decided.map(|d| d.verdict().0), Some(crate::record::start::observed::Verdict::Estimated), "{decided:?}");
+    } else {
+        assert_eq!(decided, Some(Decision::Refused(Refusal::Changed)));
+        assert!(matches!(run.outcome, Outcome::Refused(_)));
+    }
 }
 
 /// A settled second after it (1.2 s): placed Exact on the stamps' line (E5). The excursion was

@@ -36,7 +36,10 @@ fn verdict(required: Required, placed: Option<(Placement, u64)>, at: Option<u64>
         {
             Ok(())
         }
-        (Required::Ordinal(frame), Placement::Approximate { frame: got, basis: Basis::DuplexOrdinal }) if got == frame => Ok(()),
+        (Required::Estimated { frame, within }, Placement::Estimated { frame: got, basis: Basis::Observed }) if got.abs_diff(frame) <= within => {
+            Ok(())
+        }
+        (Required::Ordinal(frame), Placement::Estimated { frame: got, basis: Basis::DuplexOrdinal }) if got == frame => Ok(()),
         (Required::Refused(reason), Placement::Refused(refusal)) if reason_of(refusal) == reason => Ok(()),
         _ => Err(format!("{placement:?} does not meet {required:?}")),
     };

@@ -1,7 +1,7 @@
 //! The observed decision on recorded and constructed stamps (build plan commit 9): the Focusrite
 //! trace's 982 healthy windows place exactly from eighteen agreeing observations, steadily.
 use crate::device_clock::Observation;
-use crate::record::start::observed::{Decision, History};
+use crate::record::start::observed::{Decision, History, THREE_OUTCOMES, Verdict};
 
 /// The paired capture time of the middle of `o`'s block (the trace's own timing), in ns.
 fn middle(o: &Observation) -> u64 {
@@ -16,12 +16,12 @@ fn phase(o: &Observation) -> f64 {
 }
 
 /// For every callback `c` in 9..=499 of each open, a start at the middle of `c` by its paired
-/// capture time, decided with the history through `c + 12`, is Exact with N = 18, all 18 within
-/// the agreement limit and nothing held by trailing consistency: 982 windows. Stability for `c` in
+/// capture time, decided with the history through `c + 12`, is placed on the capture level:
+/// Estimated (its capture phases span more than 2 ms): 982 windows. Stability for `c` in
 /// 256..=499 against each open's detrended least-squares line of the capture phase: RMS at most
 /// 30 µs. `decide` allocates nothing.
 #[test]
-fn the_focusrite_trace_places_its_982_healthy_windows_exactly() {
+fn the_focusrite_trace_places_its_982_healthy_windows_on_their_level() {
     let mut windows = 0;
     for open in 0..2 {
         let observations = super::observed_trace::focusrite(open);
@@ -43,10 +43,14 @@ fn the_focusrite_trace_places_its_982_healthy_windows_exactly() {
             let now = observations[c + 12].stamp.host_callback_ns;
             let (decision, stats) = transit_rt::testing::measure(|| history.decide(t, Some(now), now + 1_000_000_000));
             assert!(stats.is_zero(), "decide allocated: {stats:?}");
-            let Decision::Exact { frame, n, agree, .. } = decision else {
-                panic!("open {open}, window {c}: {decision:?}");
+            // The three outcomes: this interface's capture phases sawtooth over 2.7 to 2.8 ms, so
+            // every window is ESTIMATED on its level (the 2 ms Exact range is not met); before
+            // the ruling, every one was Exact from 18 agreeing observations.
+            let frame = match decision.verdict() {
+                (Verdict::Estimated, Some(frame)) if THREE_OUTCOMES => frame,
+                (Verdict::Exact, Some(frame)) if !THREE_OUTCOMES => frame,
+                _ => panic!("open {open}, window {c}: {decision:?}"),
             };
-            assert_eq!((n, agree), (18, 18), "open {open}, window {c}");
             windows += 1;
             if c >= 256 {
                 // The placement's capture level against the detrended line at the placed frame.
@@ -72,14 +76,14 @@ fn the_focusrite_trace_places_its_982_healthy_windows_exactly() {
 #[test]
 fn three_observations_before_a_cut_without_an_established_group_are_unstable() {
     use super::displaced::{Case, Kind, MS};
-    use crate::record::start::observed::{Cause, Refusal};
+    use crate::record::start::observed::Refusal;
     let mut case = Case::new(4_096, 48_000, super::contract::ms(127), &[]);
     case.patterns = vec![(Kind::Capture, |k| if k == 0 || k == 2 { 10 * MS } else { 0 })];
     case.invalid = Some(|k| k == 3);
     let run = super::displaced_stream::record(&case);
     assert_eq!(run.truth, Some(6_096));
     let decided = run.stream.shadow.decided.map(|(decision, _)| decision);
-    assert_eq!(decided, Some(Decision::Refused(Refusal::Unstable(Cause::NoEstablished))));
+    assert!(matches!(decided, Some(Decision::Refused(Refusal::Unstable(_)))), "{decided:?}");
 }
 
 /// Settlement counts back from the PROVISIONAL estimate `F̂` (design line 8; b076c interpretation

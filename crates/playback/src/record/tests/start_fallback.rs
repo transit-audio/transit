@@ -192,7 +192,10 @@ fn a_start_before_missing_evidence_is_placed_from_its_own_segment() {
     assert_eq!(committed, Some(22), "committed when block 22 is admitted");
     let frame = input_start.frame().unwrap().unwrap();
     assert!(frame.abs_diff(41_984) <= 1, "placed from its own segment: {frame}");
-    assert_eq!(reader.fallback().map(|f| f.approximate), Some(false), "exact, never approximate");
+    // The three outcomes: the Invalid stamp after the start lies in Exact's span (the second before
+    // the start through the decision), so the start is Estimated on its own segment's level.
+    let estimated = crate::record::start::observed::THREE_OUTCOMES;
+    assert_eq!(reader.fallback().map(|f| f.approximate), Some(estimated), "estimated, never exact");
 }
 
 /// #587 with #184: a take whose start was moved to the first frame after arm reports a later ring

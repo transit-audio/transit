@@ -1,6 +1,6 @@
 //! Contract rows: dropouts (frames lost, ordinals continuous, nothing declared), missing evidence
 //! (invalid stamps and lost publications), declared resets and settlement after them.
-use super::contract::{Exclusion::*, Reason::*, base, exact, ms, refused, row, row_at, stamps};
+use super::contract::{Exclusion::*, Reason::*, base, estimated, exact, ms, refused, row, row_at, row_changed, stamps};
 use super::displaced::{Cadence, Case, Kind, MS, OPENED, Shift};
 use super::displaced_stream::{record, record_at};
 
@@ -281,7 +281,14 @@ fn containing_block_invalid() {
 fn b5_invalid_startup() {
     let mut case = base(ms(250));
     case.invalid = Some(|k| k == 0);
-    row("B5 invalid startup", &record(&case), Some(12_000), exact(12_000, 1));
+    row_changed(
+        "B5 invalid startup",
+        &record(&case),
+        Some(12_000),
+        estimated(12_000, 1),
+        None,
+        "an Invalid stamp in the second before the start: its basis holds, Exact does not (Span)",
+    );
 }
 
 #[test]

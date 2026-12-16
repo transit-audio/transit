@@ -70,7 +70,10 @@ pub(super) enum Required {
     Exact { frame: u64, within: u64 },
     /// Placed exactly by the stamps at `frame` (within `within`) under a measurement limitation.
     Stamps { frame: u64, within: u64, exclusion: Exclusion },
-    /// Placed approximately at the start's duplex input ordinal.
+    /// Placed ESTIMATED on the observed level at `frame`, within `within` frames (the start has a
+    /// timing basis; its error against the truth is measured, not bounded by 2 ms).
+    Estimated { frame: u64, within: u64 },
+    /// Placed estimated at the start's duplex input ordinal.
     Ordinal(u64),
     /// Refused, for this reason.
     Refused(Reason),
@@ -82,6 +85,10 @@ pub(super) const fn exact(frame: u64, within: u64) -> Required {
 
 pub(super) const fn stamps(frame: u64, within: u64, exclusion: Exclusion) -> Required {
     Required::Stamps { frame, within, exclusion }
+}
+
+pub(super) const fn estimated(frame: u64, within: u64) -> Required {
+    Required::Estimated { frame, within }
 }
 
 pub(super) const fn refused(reason: Reason) -> Required {
@@ -135,9 +142,22 @@ pub(super) fn meets(required: Required, outcome: Outcome) -> Result<(), String> 
         {
             Ok(())
         }
+        (Required::Estimated { frame, within }, Outcome::Approximate(got)) if got.abs_diff(frame) <= within => Ok(()),
         (Required::Ordinal(frame), Outcome::Approximate(got)) if got == frame => Ok(()),
         (Required::Refused(reason), Outcome::Refused(error)) => pending_reason_tightening(reason, error),
         _ => Err(format!("{outcome:?} does not meet {required:?}")),
+    }
+}
+
+/// A row whose requirement the three outcomes change (the maintainer's ruling of 2026-12-16), with
+/// why: held to `required` once the ruling is built; before it, asserted still to fail it.
+pub(super) fn row_changed(name: &'static str, run: &Run, truth: Option<u64>, required: Required, at: Option<u64>, why: &str) {
+    if crate::record::start::observed::THREE_OUTCOMES {
+        eprintln!("contract row \"{name}\" changed by the three outcomes: {why}");
+        row_at(name, run, truth, required, at);
+    } else {
+        let verdict = meets(required, run.outcome).and_then(|()| pending_timing_tightening(at, run.resolved_at));
+        assert!(verdict.is_err(), "{name} meets its three-outcome requirement before the ruling is built ({:?})", run.outcome);
     }
 }
 
@@ -149,8 +169,15 @@ pub(super) fn row(name: &'static str, run: &Run, truth: Option<u64>, required: R
 /// As [`row`], with the host time at which the row says the decision commits.
 pub(super) fn row_at(name: &'static str, run: &Run, truth: Option<u64>, required: Required, at: Option<u64>) {
     eprintln!(
-        "contract row \"{name}\": outcome {:?}, required {required:?}, truth {:?}, resolved at {:?}, ordinal {:?}, lost {:?}, pump history cross-checked at {} steps (commit step {})",
-        run.outcome, run.truth, run.resolved_at, run.ordinal, run.stream.lost, run.stream.cross_checked, run.stream.commit_checked
+        "contract row \"{name}\": outcome {:?}, required {required:?}, truth {:?}, resolved at {:?}, decided {:?}, ordinal {:?}, lost {:?}, pump history cross-checked at {} steps (commit step {})",
+        run.outcome,
+        run.truth,
+        run.resolved_at,
+        run.stream.shadow.decided.map(|(decision, _)| decision),
+        run.ordinal,
+        run.stream.lost,
+        run.stream.cross_checked,
+        run.stream.commit_checked
     );
     assert_eq!(run.truth, truth, "{name}: the rig's true line disagrees with the row's truth");
     published_is_the_shadow(name, run);
@@ -175,7 +202,7 @@ fn published_is_the_shadow(name: &str, run: &Run) {
     let same = match (run.outcome, placed) {
         (Outcome::Pending, None) => true,
         (Outcome::Exact(got), Some((Placement::Exact(frame), _))) => got == frame,
-        (Outcome::Approximate(got), Some((Placement::Approximate { frame, .. }, _))) => got == frame,
+        (Outcome::Approximate(got), Some((Placement::Estimated { frame, .. }, _))) => got == frame,
         (Outcome::Refused(text), Some((Placement::Refused(refusal), _))) => refusal_text(REFUSED + refusal.index()) == Some(text),
         _ => false,
     };

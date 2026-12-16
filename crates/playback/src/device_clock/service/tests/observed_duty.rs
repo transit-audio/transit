@@ -24,7 +24,7 @@ fn summary(name: &str, open: u64, report: &Report) {
 }
 
 /// The saved Focusrite trace: zero intervals and zero refusals for every block 9..=499 of each
-/// open (the 982 windows); everything else logged.
+/// open (the 982 windows, Estimated); everything else logged.
 #[test]
 fn recording_start_refusal_duty_cycle() {
     for open in 0..2 {
@@ -32,8 +32,12 @@ fn recording_start_refusal_duty_cycle() {
         summary("focusrite_asio_trace.csv", open, &report);
         assert_eq!(report.detections, 0, "open {open}: zero intervals");
         for press in report.presses.iter().filter(|p| (9..=499).contains(&p.block)) {
+            // The three outcomes: Estimated on this interface (its capture phases span 2.7 to
+            // 2.8 ms); Exact before the ruling.
+            use crate::record::start::observed::{THREE_OUTCOMES, Verdict};
+            let verdict = press.decided.map(|(decision, _)| decision.verdict().0);
             assert!(
-                matches!(press.decided, Some((crate::record::start::observed::Decision::Exact { .. }, _))),
+                verdict == Some(if THREE_OUTCOMES { Verdict::Estimated } else { Verdict::Exact }),
                 "open {open}, block {}: {:?}",
                 press.block,
                 press.decided

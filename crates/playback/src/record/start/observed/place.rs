@@ -25,11 +25,11 @@
 use super::decide::{Decision, Refusal};
 use super::history::History;
 
-/// What an approximate placement rests on.
+/// What an estimated placement rests on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Basis {
-    /// The observed decision passed every check on arrival-only timing.
-    Arrival,
+    /// The observed decision's timing basis (today: every check passed on arrival-only timing).
+    Observed,
     /// The eligible duplex input ordinal, after the history check.
     DuplexOrdinal,
 }
@@ -37,7 +37,7 @@ pub(crate) enum Basis {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     Exact(u64),
-    Approximate { frame: u64, basis: Basis },
+    Estimated { frame: u64, basis: Basis },
     Pending,
     Refused(Refusal),
 }
@@ -132,7 +132,7 @@ impl Start {
             Decision::Pending(_) if !passed => Placement::Pending,
             // Still pending at the deadline: no usable timing.
             Decision::Pending(_) => self.with_ordinal(history, passed, Placement::Refused(Refusal::NoTiming)),
-            Decision::Approximate { frame, .. } => self.with_ordinal(history, passed, Placement::Approximate { frame, basis: Basis::Arrival }),
+            Decision::Approximate { frame, .. } => self.with_ordinal(history, passed, Placement::Estimated { frame, basis: Basis::Observed }),
             Decision::Refused(refusal) => self.with_ordinal(history, passed, Placement::Refused(refusal)),
         }
     }
@@ -142,7 +142,7 @@ impl Start {
     fn with_ordinal(&self, history: &History, passed: bool, fallback: Placement) -> Placement {
         let Some(ordinal) = self.ordinal else { return fallback };
         match history.ordinal_check(ordinal) {
-            OrdinalCheck::Admitted => Placement::Approximate { frame: ordinal.frame, basis: Basis::DuplexOrdinal },
+            OrdinalCheck::Admitted => Placement::Estimated { frame: ordinal.frame, basis: Basis::DuplexOrdinal },
             OrdinalCheck::Ahead if !passed => Placement::Pending,
             OrdinalCheck::Ahead | OrdinalCheck::Fails => fallback,
         }
