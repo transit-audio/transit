@@ -43,7 +43,7 @@
 //! upstream-missed. At most one strip is held at a time with two workers (the other worker stays
 //! free for the rest), any number with none.
 //!
-//! **Seeds.** `TRANSIT_SCHED_SEEDS` (default 32) seeds per topology and worker count; the corpus
+//! **Seeds.** `TRANSIT_SCHED_SEEDS` (default 8; release qualification sets 32) seeds per topology and worker count; the corpus
 //! sessions, whose state is only partly readable, run an eighth of them (at least 4) over a longer
 //! render. `TRANSIT_SCHED_SEED=<n>` runs that one seed. A failing seed is shrunk
 //! ([`Schedule::shrink`]) and printed as a Rust literal with the first divergence; the minimal
