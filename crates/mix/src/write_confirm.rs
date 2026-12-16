@@ -255,9 +255,24 @@ struct Held {
     /// A cut's original evidence: its `seq` and the sample within it (none: a report, or a Locate's
     /// Start no block has rendered yet).
     bind: Option<(u64, usize)>,
-    /// A report: its track's storage moved while the application was still resident in it (step
-    /// 4.7), so a discarded occurrence does not prove it unheard: it is decided `unsettled`.
+    /// A report, or a discard's cut Start: its track's storage moved while the application (for
+    /// the Start, the discarded gap before it) was still resident in it (step 4.7), so a discarded
+    /// occurrence does not prove it unheard: it is decided `unsettled`.
     shaken: bool,
+}
+
+impl Held {
+    /// Step 4.7: the newest output ordinal whose application this entry decides unheard when
+    /// discarded: a report's own; a discard's cut Start's, the gap's last (the gap's applications
+    /// are carried by no report, only by the cut pair around them; the Start decides them).
+    /// None: the entry decides nothing resident.
+    fn decides(&self) -> Option<i64> {
+        match self.mark {
+            Mark::Report => Some(self.q),
+            Mark::CutStart => Some(self.q.saturating_sub(1)),
+            _ => None,
+        }
+    }
 }
 
 /// Why a writing track's stretch is unproven.
@@ -466,8 +481,8 @@ impl Confirm {
     pub(super) fn shake(&mut self, track: TrackId, horizon: i64) -> bool {
         let (play, rendered) = (self.play, self.rendered);
         let mut any = false;
-        for h in self.held.iter_mut().filter(|h| h.play == play && h.mark == Mark::Report && h.x.track == track) {
-            if rendered < h.q.saturating_add(horizon) {
+        for h in self.held.iter_mut().filter(|h| h.play == play && h.x.track == track) {
+            if h.decides().is_some_and(|q| rendered < q.saturating_add(horizon)) {
                 h.shaken = true;
                 any = true;
             }
@@ -778,12 +793,28 @@ impl StampWriter {
             // final only once the application has drained from its track's storage (`q` plus the
             // storage horizon rendered) or the play ended (a Stop clears the lines); until then it
             // waits, and if the storage moved while it was resident it is `unsettled`.
-            let negative = gone && !unsure && h.mark == Mark::Report && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
-            let resident = negative && h.play == self.confirm.play && self.confirm.rendered < h.q.saturating_add(self.buses.horizon(h.x.track));
+            // A discard's cut Start decides the gap before it (applications no report carries) the
+            // same way: it waits while the gap is resident, and carries the announcement.
+            let negative = (gone && !unsure && h.mark == Mark::Report && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped))
+                || (h.mark == Mark::CutStart && !poisoned);
+            let resident = negative
+                && h.play == self.confirm.play
+                && h.decides().is_some_and(|q| self.confirm.rendered < q.saturating_add(self.buses.horizon(h.x.track)));
             if resident && !h.shaken && !pressed {
                 break;
             }
             n += 1;
+            if h.mark == Mark::CutStart && !poisoned {
+                let unsettled = h.shaken || resident;
+                if unsettled && !h.shaken {
+                    forced = true;
+                }
+                if unsettled && h.shaken && self.buses.take_shook(h.x.track) {
+                    self.confirm.count(Reason::Unsettled);
+                }
+                self.cut(Held { shaken: unsettled, ..h });
+                continue;
+            }
             match h.mark {
                 Mark::Report => {
                     let unheard = (gone || unsure) && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
@@ -923,7 +954,9 @@ impl StampWriter {
                 // old automation, so no point is cut into it (nor into what was never presented).
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
                 Some(x) => {
-                    self.publish(x);
+                    // Step 4.7: a Start whose gap's storage moved while it was resident announces
+                    // the gap before it as unproven.
+                    self.publish(WriteStamp { unsettled: h.mark == Mark::CutStart && h.shaken, ..x });
                     made = true;
                 }
                 None => {

@@ -261,12 +261,21 @@ pub(super) fn judge(m: &Real, t: &T, s: &Scenario, truth: &[App], lane: StampLan
     }
     let mut out = Outcome::default();
     // The writer's unproven stretches: reports it published unheard though presented, and (step
-    // 4.7) reports it decided `unsettled` (a discarded occurrence while its storage moved).
+    // 4.7) reports it decided `unsettled` (a discarded occurrence while its storage moved); a
+    // discard's cut Start decided `unsettled` flags the gap just before it (no report carries it).
     let flagged: Vec<i64> = m
         .got
         .iter()
-        .filter(|x| x.track == m.w && x.lane == lane && x.unheard && (s.presented(x.output.get()) || x.unsettled))
-        .map(|x| x.app.r)
+        .filter(|x| x.track == m.w && x.lane == lane)
+        .filter_map(|x| {
+            if x.unheard && (s.presented(x.output.get()) || x.unsettled) {
+                Some(x.app.r)
+            } else if !x.unheard && x.unsettled && x.kind == StampKind::Start {
+                Some(x.app.r - 1)
+            } else {
+                None
+            }
+        })
         .collect();
     let mut r = 0;
     while r < len {
@@ -511,7 +520,9 @@ const CASES: u64 = 200;
 /// Step 4.7 (a negative decision waits while its application is resident in its track's storage,
 /// and is `unsettled` when that storage moves meanwhile): silent 3 to 1 (seeds 111, 147; seed 98
 /// left: its one application is carried by no report, only by the discard's cut pair).
-const PINNED: &[(&str, usize)] = &[("HeardNotWritten/silent", 1)];
+/// The discard's cut Start waits while the gap before it is resident and carries `unsettled` when
+/// the storage moved meanwhile (seed 98): silent 1 to 0. No finding left.
+const PINNED: &[(&str, usize)] = &[];
 
 /// The idle line restarts the property found (STOP 1 of section U, the coordinator's carve-out of
 /// 2026-12-16): seeds 67 (pads 0 to 512), 75 (own 480, pads 64 to 512: W's delay 0 to 32) and 81
@@ -533,11 +544,12 @@ fn idle_line_restarts_are_written() {
 /// writing track's line, and a growing delay later replayed it at a presented output (147:
 /// application 1,805, occurrences 2,005 discarded and 2,665 presented). Each history is clean on
 /// both lanes: the decision waits until the application drained, and is `unsettled` when the
-/// storage moved meanwhile. (Seed 98, the same mechanism for one application that no report
-/// carries, only the discard's cut pair around it, stays pinned: section V.)
+/// storage moved meanwhile. Seed 98: the same for one application (2,147) that no report carries,
+/// only the discard's cut pair around it: the cut Start waits while the gap is resident and
+/// carries `unsettled` when the storage moved.
 #[test]
 fn a_negative_decision_waits_while_the_application_is_resident() {
-    for seed in [111, 147] {
+    for seed in [111, 147, 98] {
         let (shape, lanes, _) = case(seed);
         for (lane, f) in &lanes {
             assert!(f.v.is_empty(), "seed {seed} {lane:?}: {:?} shape {shape:?}", f.v.iter().take(4).collect::<Vec<_>>());

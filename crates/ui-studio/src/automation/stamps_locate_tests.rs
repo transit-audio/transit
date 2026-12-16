@@ -62,6 +62,17 @@ fn a_locates_cut_start_at_a_written_application_writes_one_point() {
     }
     t.still(1);
     mix.callback(&mut t, 4, 512, ride);
+    // The play's end decides what still waits on its storage (step 4.7: the cut Start decides the
+    // discarded gap before it and waits while the gap is resident in the padding's line).
+    mix.eng.reset();
+    mix.eng.release_write_stamps();
+    let mut v = Vec::new();
+    mix.rx.drain(&mut v);
+    for x in v {
+        mix.got.push(x);
+        t.app.auto.stamps.deliver(x);
+    }
+    t.still(1);
     let reports: Vec<(StampKind, i64, i64, bool)> = mix.of(w).iter().map(|x| (x.kind, x.ordinal.get(), x.output.get(), x.unheard)).collect();
     let at_1024: Vec<_> = reports.iter().filter(|x| x.1 == 1_024 && !x.3).collect();
     assert!(

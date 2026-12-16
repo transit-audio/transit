@@ -440,3 +440,42 @@ fn a_discarded_application_resident_while_its_storage_moves_is_unsettled() {
         assert_eq!(x.map(|x| (x.unheard, x.unsettled)), Some((true, moves)), "moves {moves}");
     }
 }
+
+/// Step 4.7 for a gap no report carries (the real-writer property's seed 98): the third block is
+/// rendered and only its first 412 samples presented before a Locate, so `[1,436, 1,536)` is
+/// discarded: applications in the middle of a block, carried only by the discard's cut pair (End
+/// before, Start at 1,536). The gap is resident in the strip's line (padding 300), so the cut
+/// Start, which decides it unheard, waits like a report would. Steady padding: the Start is
+/// published once the gap drained, not flagged, nothing counted. Padding rising to 960 meanwhile:
+/// the Start carries `unsettled` and one omission is counted for it (beside the one the rise's own
+/// unproven stretch counts).
+/// Negative control: the cut Start published at once (not waited for): the moving case's Start is
+/// not flagged.
+#[test]
+fn a_discarded_gap_resident_while_its_storage_moves_is_unsettled_at_its_cut_start() {
+    for moves in [false, true] {
+        let mut p = Pass::new(300, |_, _| {});
+        p.blocks(2);
+        p.render();
+        p.rig.eng.presented_to(p.k - 100);
+        p.rig.eng.discard_unpresented();
+        p.rig.eng.release_write_stamps();
+        p.rx.drain(&mut p.got);
+        p.blocks(2);
+        if moves {
+            p.other.store(960, std::sync::atomic::Ordering::Relaxed);
+        }
+        p.blocks(6);
+        let counted = p.rx.unsettled();
+        p.stop();
+        let starts: Vec<(i64, bool, bool)> = p
+            .got
+            .iter()
+            .filter(|x| x.track == p.a && x.kind == Start && x.output.get() == 1_536)
+            .map(|x| (x.ordinal.get(), x.unheard, x.unsettled))
+            .collect();
+        assert_eq!(starts.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), vec![(false, moves)], "moves {moves}: {starts:?}");
+        // Moving: one for the unproven stretch the rise opens (a live line's crossfade), one for the gap.
+        assert_eq!(counted, if moves { 2 } else { 0 }, "moves {moves}: the omissions counted");
+    }
+}
