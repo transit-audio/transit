@@ -372,6 +372,30 @@ fn every_prefix_of_a_punch_take_written_from_its_press_recovers_by_its_verified_
     assert_eq!(n, 208, "every crash point of the script against every plan (review N6: exact, so a shrinking enumeration fails)");
 }
 
+/// Review N6, the 0-byte row: the writer creates the take file (`create_new`) before its first
+/// write, so a crash between the two leaves an EXISTING file of no bytes (the enumerations above
+/// model "nothing written" as no file). Against every plan: nothing placed or refused, the file kept
+/// (still 0 bytes, never deleted); under a plan naming it, reported in `missing` once as not a take
+/// (as a cut creation header is: ruling A, it holds nothing recorded) and listed nowhere; beside no
+/// plan, named nowhere (as a cut header beside no plan). Pinned as observed: under the dropped plan
+/// (P2, the removed hold's) the lost-press sentence is still said, of a take that placed nothing.
+#[test]
+fn an_existing_take_file_of_no_bytes_against_every_plan_is_kept_and_placed_nowhere() {
+    for kind in PLANS {
+        let tag = format!("empty-{kind:?}");
+        let r = recover_with(&tag, Some(&[]), |vox, path| plan(kind, Take::new(vox, path, CHANNELS), LEAD));
+        let ctx = format!("{tag}: {r:?}");
+        assert!(r.clips.is_empty() && r.refused.is_none(), "nothing placed or refused: {ctx}");
+        assert_eq!(r.after.as_deref(), Some(&[][..]), "the file kept, still empty: {ctx}");
+        assert!(r.unplaced.is_empty(), "listed nowhere: {ctx}");
+        let not_a_take = format!("{}: not a take transit recorded", r.path.display());
+        let expected: Vec<String> = if kind == Plan::Missing { vec![] } else { vec![not_a_take] };
+        assert_eq!(r.missing, expected, "reported missing as not a take exactly under a plan: {ctx}");
+        let said: &[&str] = if kind == Plan::Dropped { &[LOST] } else { &[] };
+        assert_eq!(r.said, said, "{ctx}");
+    }
+}
+
 /// The script that crosses the latch one frame at a time (independent read B1): whole writes end
 /// the file at exactly `LEAD - 1`, `LEAD` and `LEAD + 1` frames, the prefixes ADR 0073 part 2.7
 /// names ("`0 < F = L` gives the entire surviving lead. At `F = L + 1` the first post-latch file
