@@ -143,7 +143,7 @@ pub(crate) fn button(app: &mut StudioApp, ui: &mut Ui) -> Option<ExtDrawn> {
         if rested >= delay {
             let mut content = follow.pane();
             if let Some(tempo) = app.followed_tempo() {
-                content = super::clock_tempo::with_tempo(content, tempo.row());
+                content = super::clock_tempo::with_tempo(content, tempo.text());
             }
             shown = Some((pane(ui.ctx(), id.with("pane"), rect, &content), content));
         } else {

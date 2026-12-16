@@ -100,7 +100,7 @@ pub enum SyncRead {
 }
 pub mod monitor;
 mod native;
-pub use follow::publish::{Clock as FollowClock, DISPLAY_INTERVAL_NS, FollowState, HYSTERESIS_BPM, MasterPosition, Shown};
+pub use follow::publish::{Clock as FollowClock, FollowState, MasterPosition};
 pub use follow::received::Observed;
 pub use native::ButtonEvent;
 pub use native::{GuardPending as MidiGuardPending, GuardSource as MidiGuardSource, GuardUpdate as MidiGuardUpdate, GuardView as MidiGuardView};

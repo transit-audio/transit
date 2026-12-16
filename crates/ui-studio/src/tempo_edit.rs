@@ -337,7 +337,7 @@ fn read_only_field(app: &mut StudioApp, ui: &mut Ui, followed: &crate::midi_sync
     p.rect_filled(r, RADIUS, TOKENS.bg);
     p.rect_stroke(r, RADIUS, egui::Stroke::new(1.0, TOKENS.line_inset), egui::StrokeKind::Inside);
     let font = crate::theme::mono(ui.ctx(), 13.0);
-    let text = followed.field();
+    let text = followed.text();
     let width = p.layout_no_wrap(text.clone(), font.clone(), TOKENS.text).size().x;
     let left = r.center().x - (LOCK + GAP + width) / 2.0;
     crate::icons::paint(p, pos2(left + LOCK / 2.0, r.center().y), Icon::Lock, LOCK, TOKENS.ink_arrow);

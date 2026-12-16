@@ -5,11 +5,10 @@
 //! gains a Tempo row after Mode. Only a build where Transport and Clock is available gets here (the
 //! rig build, and tests).
 //!
-//! What is shown: the ingress worker's shown tempo (`follow::publish::Shown`: whole BPM from a
-//! measured period only, with its hysteresis and rate bound), marked as an estimate. Before this
-//! opening has a measurement (fewer than two distinct Clock stamps), the saved tempo at the start,
-//! labeled as the saved tempo in the Tempo row (item 7's Waiting row): never a value the unit did
-//! not measure. Transit itself still plays at the saved tempo in checkpoint 1a (playback is 1b).
+//! What is shown: the tempo transit is tracking, the same value playback uses (the received
+//! unit's estimate, else its last estimate), in the tempo field's usual form, as it changes; it may
+//! move in its last digits. Before the unit has measured anything, the saved tempo at the start;
+//! after a Stop or with the clock silent, the last tracked value.
 
 use super::*;
 use transit_playback::player::FollowState;
@@ -20,35 +19,17 @@ pub(crate) const TEMPO_FOLLOWS: &str = "Tempo follows the external clock. Switch
 /// The followed tempo as the surfaces read it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FollowedTempo {
-    /// The worker's shown whole BPM (none before a measurement).
-    pub shown: Option<u32>,
+    /// The tracked tempo in BPM (none before the unit measured).
+    pub tracked: Option<f64>,
     /// The saved tempo at the start position.
     pub saved: f64,
 }
 
 impl FollowedTempo {
-    /// The read-only tempo field's text (PROPOSED: `~120 BPM`; the saved fallback in the field's
-    /// usual form).
-    pub(crate) fn field(&self) -> String {
-        match self.shown {
-            Some(bpm) => format!("~{bpm} BPM"),
-            None => format!("{:.2} BPM", self.saved),
-        }
+    /// The text of the read-only tempo field and of EXT's Tempo row: the tempo field's usual form.
+    pub(crate) fn text(&self) -> String {
+        format!("{:.2} BPM", self.tracked.unwrap_or(self.saved))
     }
-
-    /// The EXT pane's Tempo row (PROPOSED: `~120 BPM (estimate)`; the fallback is item 7's text).
-    pub(crate) fn row(&self) -> String {
-        match self.shown {
-            Some(bpm) => format!("~{bpm} BPM (estimate)"),
-            None => format!("{} BPM (saved tempo until clock is measured)", trim_bpm(self.saved)),
-        }
-    }
-}
-
-/// A saved tempo without trailing zeros (120, 120.5, 120.25).
-fn trim_bpm(bpm: f64) -> String {
-    let text = format!("{bpm:.2}");
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// Inserts the Tempo row after Mode (or before State when there is no Mode row).
@@ -70,7 +51,7 @@ impl StudioApp {
             return None;
         }
         let saved = self.engine.session().tempo.tempo_at_tick(0);
-        Some(FollowedTempo { shown: self.midi_sync.follow.clock.and_then(|s| s.clock.shown.bpm), saved })
+        Some(FollowedTempo { tracked: self.midi_sync.follow.clock.and_then(|s| s.tracked_bpm()), saved })
     }
 
     /// Hands the clock follow choice to the Player and reads back what the worker published for
@@ -85,21 +66,10 @@ impl StudioApp {
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
         });
-        let tracker = &mut self.midi_sync.follow;
-        let before = tracker.clock.and_then(|s| s.clock.shown.bpm);
-        tracker.clock = read;
-        let after = read.and_then(|s| s.clock.shown.bpm);
-        if after != before
-            && let Some(state) = read
-        {
-            log::info!(
-                "clock follow: shown tempo {} (measured {:.3} BPM, {} clocks, {} gaps)",
-                after.map_or_else(|| "none".to_owned(), |b| format!("~{b} BPM")),
-                state.measured_bpm().unwrap_or(0.0),
-                state.clock.received,
-                state.clock.gaps
-            );
-        }
+        // A read that overlapped a publication returns nothing: the last state of this generation
+        // stays shown. The tracked tempo is logged once a second by the rig's log line (playback).
+        let kept = self.midi_sync.follow.clock.filter(|s| wanted.is_some() && s.generation == generation);
+        self.midi_sync.follow.clock = read.or(kept);
     }
 
     /// The `midi.sync` reply's `clock` object (only where Transport and Clock is available).
@@ -108,10 +78,8 @@ impl StudioApp {
         let state = self.midi_sync.follow.clock.filter(|_| tempo.is_some());
         json!({
             "following": tempo.is_some(),
-            "field": tempo.map(|t| t.field()),
-            "tempo_row": tempo.map(|t| t.row()),
-            "shown_bpm": state.and_then(|s| s.clock.shown.bpm),
-            "measured_bpm": state.and_then(|s| s.measured_bpm()),
+            "field": tempo.map(|t| t.text()),
+            "bpm": state.and_then(|s| s.tracked_bpm()),
             "transport": state.map(|s| format!("{:?}", s.transport)),
             "clocks": state.map(|s| s.clock.received),
             "gaps": state.map(|s| s.clock.gaps),

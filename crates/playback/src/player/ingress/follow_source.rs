@@ -23,7 +23,6 @@
 
 #[cfg(feature = "clock-follow-rig")]
 use crate::player::audio::follow::{FollowSlot, FollowSnapshot};
-use crate::player::follow::publish::DisplayLine;
 #[cfg(test)]
 use crate::player::follow::publish::MasterPosition;
 use crate::player::follow::publish::{FollowState, Readout};
@@ -61,8 +60,6 @@ pub(crate) struct FollowSource {
     ordinal: u64,
     /// The `seq` of a Start whose first Clock has not come yet.
     start_seq: Option<u64>,
-    /// The display's own longer line (restarted with the estimate's window at a Start).
-    display: DisplayLine,
     state: FollowState,
     readout: Arc<Readout>,
     /// Rig builds: the audio callback's slot (the process's [`crate::player::audio::follow::rig_slot`]).
@@ -82,7 +79,6 @@ impl FollowSource {
             horizon: 0,
             ordinal: 0,
             start_seq: None,
-            display: DisplayLine::default(),
             state: FollowState::opened(config.generation, config.input),
             readout,
             #[cfg(feature = "clock-follow-rig")]
@@ -172,10 +168,8 @@ impl FollowSource {
                 clock.received = clock.received.saturating_add(1);
                 clock.newest_ns = Some(stamp);
                 if let Some(estimate) = self.received.estimate() {
-                    clock.measured_ns = Some(estimate);
+                    clock.tracked_ns = Some(estimate);
                 }
-                self.display.push(stamp);
-                clock.shown.update(self.display.period(), stamp);
                 // A new origin was taken at this Clock: it counts from the Start waiting for it, or
                 // from no Start (a Continue or a running Song Position).
                 if self.received.anchor().is_some() && self.received.anchor() != anchor {
@@ -186,10 +180,7 @@ impl FollowSource {
                 let running = self.received.observed() == Observed::Running;
                 let _ = self.received.apply(input);
                 match input {
-                    Input::Start => {
-                        self.start_seq = Some(seq);
-                        self.display = DisplayLine::default();
-                    }
+                    Input::Start => self.start_seq = Some(seq),
                     Input::Stop | Input::Continue => self.start_seq = None,
                     Input::SongPosition(_) if running => self.start_seq = None,
                     _ => {}
@@ -254,8 +245,7 @@ mod tests {
         f.apply();
         let s = readout.read().unwrap();
         assert_eq!((s.clock.received, s.clock.ticks), (2, Some(2)));
-        assert_eq!(s.measured_bpm().map(f64::round), Some(125.0), "two distinct stamps 20 ms apart: 125 BPM measured: {s:?}");
-        assert_eq!(s.clock.shown.bpm, None, "nothing shown before the window is full: {s:?}");
+        assert_eq!(s.tracked_bpm().map(f64::round), Some(125.0), "two distinct stamps 20 ms apart: 125 BPM tracked: {s:?}");
     }
 
     /// A gap in the sync lane's ordinals is counted, not applied (no Discontinuity in slice 1), and a
@@ -274,6 +264,6 @@ mod tests {
         f.apply();
         let s = readout.read().unwrap();
         assert_eq!((s.transport, s.master_position, s.clock.ticks), (Observed::Stopped, MasterPosition::default(), None), "{s:?}");
-        assert!(s.clock.measured_ns.is_some(), "the clock domain keeps its tempo through the master's Stop: {s:?}");
+        assert!(s.clock.tracked_ns.is_some(), "the clock domain keeps its tempo through the master's Stop: {s:?}");
     }
 }

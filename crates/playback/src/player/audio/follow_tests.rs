@@ -310,7 +310,7 @@ fn the_display_reads_120_then_180_while_the_click_lands_on_every_beat_from_one_p
         }
         let (Some(state), Ok(Some(snapshot))) = (run.readout.read(), run.slot.read()) else { continue };
         assert!(same_publication(&state, &snapshot), "two publications: {state:?} {snapshot:?}");
-        let (Some(bpm), Some(newest)) = (state.measured_bpm(), state.clock.newest_ns) else { continue };
+        let (Some(bpm), Some(newest)) = (state.tracked_bpm(), state.clock.newest_ns) else { continue };
         // Read once the window holds only one tempo's intervals (13 Clocks after the Start or the step).
         if newest > running[24] && newest < step_at {
             at120.push(bpm);
@@ -333,7 +333,7 @@ fn the_display_reads_120_then_180_while_the_click_lands_on_every_beat_from_one_p
     // The display keeps the last tracked tempo after the Stop.
     let stopped = run.readout.read().unwrap();
     assert_eq!(stopped.transport, Observed::Stopped);
-    assert!(stopped.measured_bpm().is_some_and(|b| (b - 180.0).abs() <= tolerance(180.0)), "{stopped:?}");
+    assert!(stopped.tracked_bpm().is_some_and(|b| (b - 180.0).abs() <= tolerance(180.0)), "{stopped:?}");
     // Playback in step the whole time: every beat clicks once, each within the bound.
     assert!(!run.audio.transport.playing, "the Stop did not stop playback");
     let onsets: Vec<u64> = run.onsets().into_iter().filter(|&f| f >= start_frame.unwrap()).collect();
