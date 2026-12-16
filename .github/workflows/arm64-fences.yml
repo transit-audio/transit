@@ -1,0 +1,79 @@
+# A one-off weak-memory control (ADR 0073 S5, landing condition 4): the three test-only ordering
+# mutations of the input history and the record-start press, each run clean and then mutated on
+# the macOS arm64 runner (on x86 the loads stay in order, so the mutations cannot bite there).
+# It runs ONLY when a branch named gate/arm64-fences* is pushed: never on main, pull requests or
+# tags. Each clean run must pass with nonzero observed race counts; each mutated run must fail on
+# its intended assertion. The mutations are cfg values (`transit_history_mutation`), never in a
+# product build.
+name: arm64 fence controls
+
+on:
+  push:
+    branches: ['gate/arm64-fences*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  fence:
+    name: ${{ matrix.mutation }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mutation: reader_fence
+            filter: 'record::history::tests::'
+            exact: ''
+            # input history stress: R reads checked F frames; N reads met an overwrite mid-read
+            races: '([0-9]+) reads met an overwrite mid-read'
+            intended: 'frame [0-9]+ channel [0-9]+ of|bad, first:'
+          - mutation: press_fence
+            filter: 'record::start::press_tests::a_pending_press_is_never_paired_with_another_tickets_press'
+            exact: '--exact'
+            races: ': ([0-9]+) reads saw a pending press'
+            intended: "a ticket paired with another ticket's press"
+          - mutation: reader_press_fence
+            filter: 'record::start::press_tests::a_readers_press_is_never_paired_with_another_tickets_press'
+            exact: '--exact'
+            races: ': ([0-9]+) reads saw a press'
+            intended: "a Reader's press paired with another ticket's"
+    env:
+      MUTATION: ${{ matrix.mutation }}
+      FILTER: ${{ matrix.filter }}
+      EXACT: ${{ matrix.exact }}
+      RACES: ${{ matrix.races }}
+      INTENDED: ${{ matrix.intended }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        shell: bash
+      - name: The runner is arm64
+        shell: bash
+        run: test "$(uname -m)" = arm64
+      - name: Clean run (must pass; every race count nonzero)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p transit-playback --lib -- "$FILTER" $EXACT --nocapture 2>&1 | tee clean.log
+          counts=$(grep -oE "$RACES" clean.log | grep -oE '[0-9]+')
+          echo "race counts: $counts"
+          test -n "$counts" || { echo "no race count printed"; exit 1; }
+          for n in $counts; do test "$n" -gt 0 || { echo "a clean run observed no race: the control proves nothing"; exit 1; }; done
+      - name: Mutated run (must fail on its intended assertion)
+        shell: bash
+        run: |
+          export RUSTFLAGS="--cfg transit_history_mutation=\"$MUTATION\""
+          export CARGO_TARGET_DIR=target-mutated
+          set +e
+          cargo test --locked -p transit-playback --lib -- "$FILTER" $EXACT --nocapture 2>&1 | tee mutated.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          grep -oE "$RACES" mutated.log || true
+          test "$rc" -ne 0 || { echo "the mutation $MUTATION did not bite"; exit 1; }
+          grep -E "$INTENDED" mutated.log || { echo "it failed, but not on its intended assertion"; exit 1; }
