@@ -352,7 +352,7 @@ fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], plans: &[Plan]
 fn every_prefix_of_a_punch_take_written_from_its_press_recovers_by_its_verified_origin() {
     let decision = PressDecision { flags: flags::FINALIZED, lead_frames: LEAD, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
     let (n, _) = enumerate("lead", &decision, &SCRIPT, &PLANS, LEAD);
-    assert!(n > 100, "{n} crash points recovered");
+    assert_eq!(n, 208, "every crash point of the script against every plan (review N6: exact, so a shrinking enumeration fails)");
 }
 
 /// The script that crosses the latch one frame at a time (independent read B1): whole writes end
@@ -411,7 +411,7 @@ fn every_prefix_of_a_punch_take_whose_lead_was_refused_recovers_at_its_latch_sai
     };
     let steps = [Step::Publish, Step::Audio(300), Step::Header, Step::Audio(300), Step::Header];
     let (n, _) = enumerate("lost", &decision, &steps, &[Plan::Prepared, Plan::Dropped, Plan::Missing], 0);
-    assert!(n > 20, "{n} crash points recovered");
+    assert_eq!(n, 45, "every crash point of the script against every plan (review N6: exact)");
 }
 
 /// Independent read N4 (built before the hold was removed): the decided plan (P1, naming the press's

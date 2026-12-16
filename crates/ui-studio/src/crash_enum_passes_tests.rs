@@ -212,15 +212,15 @@ fn enumerate(a: Earlier) -> usize {
 
 #[test]
 fn a_later_punchs_every_prefix_beside_an_earlier_pass_placed_and_saved_recovers_each_by_its_own_identity() {
-    assert!(enumerate(Earlier::Saved) > 40);
+    assert_eq!(enumerate(Earlier::Saved), 52, "every crash point (review N6: exact)");
 }
 
 #[test]
 fn a_later_punchs_every_prefix_beside_an_earlier_pass_whose_autosave_never_landed_places_only_the_later() {
-    assert!(enumerate(Earlier::Unsaved) > 40);
+    assert_eq!(enumerate(Earlier::Unsaved), 52, "every crash point (review N6: exact)");
 }
 
 #[test]
 fn a_rearmed_punchs_every_prefix_beside_its_cancelled_passs_header_places_only_the_rearmed() {
-    assert!(enumerate(Earlier::Cancelled) > 40);
+    assert_eq!(enumerate(Earlier::Cancelled), 52, "every crash point (review N6: exact)");
 }

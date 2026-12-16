@@ -223,7 +223,7 @@ fn every_prefix_of_a_converted_rate_punch_take_recovers_from_its_converted_origi
             n += enumerate(&p, &steps, &expected);
         }
     }
-    assert!(n > 100, "{n} recoveries");
+    assert_eq!(n, 474, "every recovery of both directions (review N6: exact)");
 }
 
 /// A lead across the loop's wrap (the N7 judgment's counterexample, the audio side whole): loop
@@ -250,5 +250,5 @@ fn every_prefix_of_a_punch_take_whose_lead_crosses_the_wrap_recovers_its_pieces_
             _ => vec![(0, 47_000, f)],
         }
     };
-    assert!(enumerate(&p, &steps, &expected) > 30);
+    assert_eq!(enumerate(&p, &steps, &expected), 51, "every crash point (review N6: exact)");
 }
