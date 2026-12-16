@@ -51,6 +51,9 @@ pub(crate) struct Tracker {
     last: Option<(Option<(SyncPort, SyncMode)>, u32, bool)>,
     /// The effective source as handed to the Player now.
     pub(crate) current: Option<MidiGuardSource>,
+    /// The followed source's state the ingress worker published for the current generation (clock
+    /// follow slice 1; `super::clock_tempo`).
+    pub(crate) clock: Option<transit_playback::player::FollowState>,
 }
 
 /// An input mode's name in texts (`<mode>`).
@@ -354,6 +357,7 @@ impl StudioApp {
         if let Some(player) = &self.player {
             player.configure_midi_sync_source(tracker.current.clone());
         }
+        self.push_clock_follow();
     }
 
     /// The followed source as ingress validation sees it (record section 6), built from the

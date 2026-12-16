@@ -14,6 +14,7 @@
 //! outputs handed to the Player every step ([`StudioApp::served_sync_outputs`]) and the status line
 //! shown once per fault identity ([`StudioApp::announce_sync_faults`]).
 
+pub(crate) mod clock_tempo;
 pub(crate) mod commands;
 pub(crate) mod ext;
 pub(crate) mod follow;
@@ -484,7 +485,7 @@ impl StudioApp {
                 })
             })
             .collect();
-        json!({
+        let mut reply = json!({
             "exclusive_ok": view.exclusive_ok,
             "not_exclusive_reason": view.not_exclusive,
             "follow": {
@@ -498,7 +499,12 @@ impl StudioApp {
             },
             "inputs": inputs,
             "outputs": outputs,
-        })
+        });
+        // The followed tempo (clock follow slice 1), only where Transport and Clock is available.
+        if transit_model::midi_sync::clock_follow_available() {
+            reply["clock"] = self.clock_reply();
+        }
+        reply
     }
 
     /// The outputs the hosted transport sender serves (item 2, rule 6): configured sending, within
@@ -548,6 +554,8 @@ impl StudioApp {
     }
 }
 
+#[cfg(test)]
+mod app_clock_tempo_tests;
 #[cfg(test)]
 mod app_follow_admission_tests;
 #[cfg(test)]
