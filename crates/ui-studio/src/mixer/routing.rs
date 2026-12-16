@@ -316,6 +316,7 @@ mod tests {
             track: drums,
             slot: transit_model::SourceSlot::Instrument,
             plugin: "clap:x.drums".into(),
+            plugin_name: "Drum Kit".into(),
             output,
             parked: false,
         });
@@ -326,7 +327,7 @@ mod tests {
         assert_eq!(tip(&s), Some(("Drums is inactive".into(), false)));
         s.track_mut(drums).unwrap().inactive = false;
         s.track_mut(drums).unwrap().instrument = Some(transit_model::Insert::new("clap:x.other"));
-        assert_eq!(tip(&s), Some(("Drums no longer holds x.drums".into(), true)), "disconnected: an alert");
+        assert_eq!(tip(&s), Some(("Drums no longer holds Drum Kit; put it back or pick another input".into(), true)), "disconnected: an alert");
         s.track_mut(drums).unwrap().instrument = Some(transit_model::Insert::new("clap:x.drums"));
         s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = true;
         assert_eq!(tip(&s), Some(("Drums · Snare is free: choose it again to take it".into(), false)), "parked: hover text");

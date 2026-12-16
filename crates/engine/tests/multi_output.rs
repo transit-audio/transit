@@ -87,7 +87,7 @@ fn scene() -> (Engine, TrackId, [TrackId; 3]) {
     let mut e = Engine::new(s);
     let mut p = transit_clap_host::create(ID).unwrap();
     p.prepare(48_000.0, 512, 2);
-    e.set_plugin_outputs(drums, ID, p.outputs());
+    e.set_plugin_outputs(drums, ID, "Multi Out", p.outputs());
     let r = e.execute("track.new_from_outputs", &serde_json::json!({"track": drums.0})).unwrap();
     let ids: Vec<TrackId> = r["tracks"].as_array().unwrap().iter().map(|v| TrackId(v.as_u64().unwrap())).collect();
     let rs = [ids[0], ids[1], ids[2]];

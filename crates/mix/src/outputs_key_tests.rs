@@ -130,6 +130,7 @@ fn demo(tap: Tap) -> Demo {
             track: drums,
             slot: SourceSlot::Instrument,
             plugin: PLUGIN.into(),
+            plugin_name: String::new(),
             output: OutputKey { index: 1, id: Some(2), name: "Kick".into(), channels: 1 },
             parked: false,
         });
