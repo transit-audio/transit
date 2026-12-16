@@ -735,6 +735,39 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, du
     strip.latency = latency.min(MAX_LATENCY);
 }
 
+/// A phase-1 strip's figures as its chain reports them now, counted as `process_strip_inserts`
+/// counts them after a render, without rendering (#837): its latency and its taken outputs'
+/// arrival (`head`). The block's preparation notes them for every home strip, so a strip whose
+/// render misses the block (taken back unrendered, or held by a worker it was sent to with these
+/// figures) keeps its own chain's latency in the delay walk: never 0 before its first render and
+/// never a replaced chain's after an adoption. Reads only (no parameter applied, no plug-in run);
+/// allocation-free, one `latency` read per running slot.
+pub(crate) fn note_chain_latency(t: &Track, strip: &mut Strip, duplex: bool, aligned: bool) {
+    let midi = midi_latency(strip);
+    let mut latency = head_latency(t, strip, duplex, aligned);
+    strip.head = latency.saturating_add(midi).min(MAX_LATENCY);
+    for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        // As `process_strip`: a hardware insert that runs adds its round trip.
+        if let Some(l) = hardware::slot_latency(ins, &strip.hw, i, duplex, aligned) {
+            latency = latency.saturating_add(l);
+            continue;
+        }
+        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get(i)) else { continue };
+        // As `process_strip`: a skipped or failed insert's latency does not count.
+        if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            continue;
+        }
+        // The delay `KeyBank::align` gave the signal before a keyed insert (0 without one).
+        if ins.key.is_some()
+            && let Some(k) = strip.key_in.iter().find(|k| usize::from(k.slot) == i)
+        {
+            latency = latency.saturating_add(k.want.min(k.line.cap()));
+        }
+        latency = latency.saturating_add(slot.plugin.latency());
+    }
+    strip.latency = latency.saturating_add(midi).min(MAX_LATENCY);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
