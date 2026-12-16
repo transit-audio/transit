@@ -39,6 +39,7 @@ pub mod edit_tools;
 mod editor_group;
 mod editor_scale;
 mod editors;
+mod external_card;
 mod external_instrument;
 mod external_measure;
 pub mod fades;
