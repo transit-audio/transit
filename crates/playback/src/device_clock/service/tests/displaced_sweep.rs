@@ -102,22 +102,35 @@ struct Event {
     delivered: u64,
     /// A displacement's return (its plateau ends here).
     returns: bool,
+    /// It moves the host stamps (a host-only or common displacement): host chronology is
+    /// generation-wide (design line 2), so its effect is not confined to a history scope.
+    host: bool,
+    /// The event's size.
+    ns: u64,
 }
 
 /// The generator's events: every displacement's onset (unless it starts with the stream) and
 /// return, and every dropout.
 fn events(case: &Case) -> Vec<Event> {
-    let event = |block: u64, returns: bool| Event { block, at: case.true_ns(case.first_frame(block)), delivered: case.stamp(block).0, returns };
+    let event = |block: u64, returns: bool, host: bool, ns: u64| Event {
+        block,
+        at: case.true_ns(case.first_frame(block)),
+        delivered: case.stamp(block).0,
+        returns,
+        host,
+        ns,
+    };
     let mut all = Vec::new();
     for shift in &case.shifts {
         match shift.kind {
-            Kind::Gap => all.push(event(shift.from, false)),
+            Kind::Gap => all.push(event(shift.from, false, false, shift.ns.unsigned_abs())),
             _ => {
+                let host = matches!(shift.kind, Kind::Host | Kind::Common);
                 if shift.from > 0 {
-                    all.push(event(shift.from, false));
+                    all.push(event(shift.from, false, host, shift.ns.unsigned_abs()));
                 }
                 if let Some(end) = shift.from.checked_add(shift.len).filter(|_| shift.len != u64::MAX) {
-                    all.push(event(end, true));
+                    all.push(event(end, true, host, shift.ns.unsigned_abs()));
                 }
             }
         }
@@ -200,8 +213,17 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
     // A declared reset begins a fresh history scope (design E1 and line 6 vi: nothing is compared
     // across it, the stamps after it are vouched): for a start after it, the events at or before
     // it are not events of its scope. A start before it keeps every event (never fewer checks).
+    // One exception, for refusals only: a host-stamp event at or before the reset whose size
+    // reaches past it (the host chronology is generation-wide, design line 2: a host step back makes
+    // the observations after it fail admission until the host time catches up), so a refusal after
+    // the reset is admissible.
     let scope = case.declared.iter().copied().filter(|&d| d < block).max();
-    let events: Vec<Event> = events(case).into_iter().filter(|e| scope.is_none_or(|d| e.block > d)).collect();
+    let all = events(case);
+    let host_at_reset = scope.is_some_and(|d| all.iter().any(|e| e.block <= d && e.host && e.at + e.ns >= case.true_ns(case.first_frame(d + 1))));
+    if host_at_reset && matches!(outcome, Outcome::Refused(_)) {
+        return Ok("refused");
+    }
+    let events: Vec<Event> = all.into_iter().filter(|e| scope.is_none_or(|d| e.block > d)).collect();
     let after = |e: &Event| e.block > block && e.block - block <= REACH_BLOCKS && e.at.saturating_sub(t) <= WINDOW_NS + longest;
     let unsettled = |e: &Event| e.block <= block && t.saturating_sub(e.at) < SETTLE_NS;
     // E5 is measured from the interval's final end, not from the event: one block beyond the

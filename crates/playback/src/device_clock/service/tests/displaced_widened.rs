@@ -29,15 +29,15 @@ pub(super) enum Family {
 pub(super) const FAMILIES: [Family; 4] = [Family::GenerationStart, Family::CutAfter, Family::DeclaredAfter, Family::SparsePairs];
 
 /// Failures under the oracle per (period, family): (cases, failures, failing placements off the
-/// truth), MEASURED (b076m-scratch).
+/// truth), MEASURED (b076m-scratch) before the fix.
 const WIDENED_FAILURES: [(u64, Family, usize, usize, usize); 12] = [
     (256, Family::GenerationStart, 1_516, 121, 28),
     (256, Family::CutAfter, 606, 63, 0),
-    (256, Family::DeclaredAfter, 808, 401, 0),
+    (256, Family::DeclaredAfter, 808, 357, 0),
     (256, Family::SparsePairs, 1_570, 0, 0),
     (1_024, Family::GenerationStart, 1_562, 116, 8),
     (1_024, Family::CutAfter, 633, 72, 0),
-    (1_024, Family::DeclaredAfter, 844, 500, 0),
+    (1_024, Family::DeclaredAfter, 844, 485, 0),
     (1_024, Family::SparsePairs, 1_672, 0, 0),
     (4_096, Family::GenerationStart, 1_620, 111, 27),
     (4_096, Family::CutAfter, 648, 72, 0),
