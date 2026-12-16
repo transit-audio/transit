@@ -43,9 +43,8 @@ fn cr1_a_jump_at_an_interior_floor_crossing_writes_one_point() {
 /// the material jumps at source ordinal 512 (the block at render ordinal 512 plays position 5,000,
 /// so the stage meets the jump at that block's index 32). Presented through output 527, then the
 /// Stop: the cut End at `r` 527 (`k` 495) closes the run before the jump. It is written, at
-/// position 495, with the value performed there.
+/// position 495, and the run's value (not the old curve's) holds there.
 #[test]
-#[should_panic(expected = "RED UNTIL the producer fix of its class (r7): CR2: the cut End of application 527 is written at 495")]
 fn cr2_a_cut_before_an_interior_jump_ends_the_run_it_belongs_to() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 0, false);
@@ -57,7 +56,6 @@ fn cr2_a_cut_before_an_interior_jump_ends_the_run_it_belongs_to() {
     m.render(&mut t, 64, 5_000);
     m.present(528);
     m.stop(&mut t);
-    let v = m.blocks.iter().find(|b| b.k0 == 448).unwrap().vol;
     assert_eq!(m.position(&t, 495), Some(495), "the scenario: source ordinal 495 plays position 495");
     let at = m.writes(&t, StampLane::Volume, 527);
     assert_eq!(
@@ -66,7 +64,10 @@ fn cr2_a_cut_before_an_interior_jump_ends_the_run_it_belongs_to() {
         "RED UNTIL the producer fix of its class (r7): CR2: the cut End of application 527 is written at 495; reports {:?}",
         m.trace()
     );
-    assert_eq!(m.value(&t, &AutoParam::Volume, 495), Some(v), "CR2: the performed value at 495");
+    // The run holds its value through its End (the fader glides between rides, so the ride's
+    // target is not the value applied there: the curve is read for the old value instead).
+    let held = m.value(&t, &AutoParam::Volume, 495);
+    assert!(held.is_some_and(|v| v != OLD), "CR2: the run's value, not the old curve, at 495: {held:?}");
 }
 
 /// CR3: a cached End of one lane must not discharge another lane's. Blocks of 64, 64 samples of

@@ -69,6 +69,12 @@ pub(super) struct Segments {
     n: usize,
     /// More segments than kept: the block cannot be cut inside past the last one kept.
     over: bool,
+    /// Where a Start renewed the stages' runs inside the block, and the runs from there on (review
+    /// of steps 4.2 and 4.2b, CR2: a cut carries the run of its own sample, not the block's last).
+    renew: [(usize, Runs); SEGMENTS],
+    nr: usize,
+    /// More renewals than kept: no run is known past the last one kept.
+    renew_over: bool,
 }
 
 impl Segments {
@@ -80,6 +86,28 @@ impl Segments {
         } else {
             self.over = true;
         }
+    }
+
+    /// A Start at sample `i` renewed the runs: reports from `i` on carry `run`.
+    pub(super) fn renew(&mut self, i: usize, run: Runs) {
+        if let Some(e) = self.renew[..self.nr].last_mut().filter(|e| e.0 == i) {
+            e.1 = run;
+        } else if self.nr < SEGMENTS {
+            self.renew[self.nr] = (i, run);
+            self.nr += 1;
+        } else {
+            self.renew_over = true;
+        }
+    }
+
+    /// The runs in force at sample `i` (`first`: at the block's first sample, before any renewal
+    /// inside it), when known.
+    fn run_at(&self, i: usize, first: Runs) -> Option<Runs> {
+        let kept = &self.renew[..self.nr];
+        if self.renew_over && kept.last().is_none_or(|e| e.0 <= i) {
+            return None;
+        }
+        Some(kept.iter().rev().find(|e| e.0 <= i).map_or(first, |e| e.1))
     }
 
     /// The read at sample `i`, when kept.
@@ -109,7 +137,7 @@ pub(super) struct Evidence {
     pub(super) serial: u64,
     pub(super) map: u64,
     pub(super) floor: SourceOrd,
-    /// The run of each stage at its end ([`Runs`]).
+    /// The run of each stage at its first sample ([`Runs`]); the renewals inside it are in `segs`.
     pub(super) run: Runs,
     pub(super) lanes: Lanes,
     /// When it was kept (set when it is kept): the newest of two blocks reading the same source
@@ -165,9 +193,10 @@ impl Evidence {
         let x = self.segs.read(i)?;
         let k = self.k0.plus(i64::try_from(i).ok()?);
         let g = if lane == StampLane::Mute { 0.0 } else { self.glide.db(i) };
+        let run = self.segs.run_at(i, self.run)?;
         let w = WriteStamp::new(kind, self.serial, self.track, lane, x, k).with_glide(g).floored(self.floor).mapped(self.map).reaching(self.after);
         // The cut names this block's own application at that sample (design b.5, I4).
-        Some(WriteStamp { run: self.run[Stage::of(lane).index()], ..self.name(w, i) })
+        Some(WriteStamp { run: run[Stage::of(lane).index()], ..self.name(w, i) })
     }
 }
 

@@ -868,6 +868,9 @@ impl StampWriter {
         }
         // The block's read segments: the evidence a cut at any of its samples is made from.
         let mut segs = confirm::Segments::default();
+        // The runs at the block's first read (after a mapping break's Start); each Start inside the
+        // block notes where it renewed them, so a cut at any sample carries that sample's run.
+        let run0 = run.map(|r| r.max(self.epoch));
         loop {
             let (x, end) = reads.segment(i, at.frames);
             segs.note(i, x);
@@ -877,6 +880,7 @@ impl StampWriter {
                 let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
                 push(self, &mut run, StampKind::End, prev, ord(i).plus(-1), g);
                 push(self, &mut run, StampKind::Start, x, ord(i), glide.db(i));
+                segs.renew(i, run.map(|r| r.max(self.epoch)));
             }
             // A crossing at the block's first sample comes before a due step's Applied, so the
             // Applied is the new run's (its value took effect at the run's first read), never a
@@ -884,6 +888,7 @@ impl StampWriter {
             // jump's Start above already begins the run there: one Start per application (I3).
             if i == 0 && cross == Some(0) && !jumped {
                 push(self, &mut run, StampKind::Start, x, ord(0), glide.db(0));
+                segs.renew(0, run.map(|r| r.max(self.epoch)));
             }
             if i == 0 && due {
                 push(self, &mut run, StampKind::Applied, x, ord(0), glide.start_db());
@@ -903,6 +908,9 @@ impl StampWriter {
             }
             for (c, kind) in inside.into_iter().flatten() {
                 push(self, &mut run, kind, reads.at(c), ord(c), if kind == StampKind::GlideEnd { 0.0 } else { glide.db(c) });
+                if kind == StampKind::Start {
+                    segs.renew(c, run.map(|r| r.max(self.epoch)));
+                }
             }
             if end >= at.frames {
                 break;
@@ -944,7 +952,7 @@ impl StampWriter {
             serial,
             map,
             floor,
-            run: run.map(|r| r.max(self.epoch)),
+            run: run0,
             lanes: named_lanes(t),
             seq: 0,
             r0,
