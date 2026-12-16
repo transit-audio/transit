@@ -347,6 +347,7 @@ mod contract_pending;
 mod contract_pinning;
 mod contract_startup;
 mod displaced;
+mod displaced_census;
 mod displaced_cost;
 mod displaced_rig_tests;
 mod displaced_stream;

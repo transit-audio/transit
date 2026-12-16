@@ -11,24 +11,38 @@
 //! transition store, found by [`Found::Excursion`]; the decision then sees it in the region or
 //! before it, and cannot reach `Settling::NotNeeded` across it.
 //!
-//! WHERE THE LINE IS. Evidence entry `j` is an EXCURSION when the group of up to four valid
-//! observations before it (ending at `j - 1`) and the group of up to four after it (beginning at
-//! `j + 1`), each formed exactly as a four-point split forms its groups (sparse sides take two),
-//! BOTH establish a level in `φ`, and `j`'s `φ` departs from EACH of them, carried at that group's
-//! own supported drift to `j`'s first frame, by more than `L` (by more than `S` where `j` itself
-//! demonstrably alternates, as the singleton rule tests it: an adjacent observation deviates the
-//! other way by more than `L` and the pair's center is within `L`; the design's healthy centered
-//! alternation keeps its allowance, a lone outlier does not borrow it). An
-//! observation that departs from one neighboring level only is the edge of a step, which the
-//! four-point split judges; a group that does not establish makes its split not clean, an interval
-//! already. An observation ALONE beside a cut (no valid observation at all between it and a
-//! boundary, the generation's start or the ring's) is judged against the one level beside it: nothing on
-//! the other side can support a new level, so a departure beyond `L` there is an unsupported step
-//! or return (the sweep's host displacements whose late stamp fails the next admissions). The design's tolerance for isolated outliers (line 7, agreement) now holds only for an
-//! observation within `L` (or `S`) of a neighboring established level: an outlier beyond both is
-//! an undeclared step and return above 2 ms, and there O3 governs. Only `φ` is judged: a host-only
-//! or common displacement moves `φ` too, and a displacement of the callback times alone is a
-//! dispatch candidate, cleared only by its own recovery test (unchanged).
+//! THE INVARIANT (the review of this delta, `codex-review-076-excursion.md`, and the coordinator's
+//! direction): Exact is published only when EVERY admitted observation from the start's region to
+//! the newest one on its placement segment has been POSITIVELY JUDGED CONSISTENT in the start's own
+//! history scope ([`Judgment`]; the coverage check in `decide.rs`). An observation not judged yet
+//! (its split's after side unknown) is checked provisionally against the placement level (design
+//! line 12's trailing test, now from the first unjudged observation on) and holds the start until
+//! it is judged; one that cannot be judged (no level beside it) refuses. Excursion detection only
+//! chooses the REASON reported: correctness does not depend on its being complete.
+//!
+//! THE JUDGMENT of evidence entry `j`, made once, when the split after it finalizes or is found
+//! unevaluated (its after side known or cut), from the valid observations beside it on its
+//! segment (up to four before and four after, sparse sides two, exactly as a split forms its
+//! groups), every value carried to `j`'s first frame at the sides' common supported drift:
+//! - CONSISTENT when `j` lies within `L` of a TIGHT neighboring level: a side whose members lie
+//!   within `L` of each other (a lone neighbor beside a cut is a side of one), or that demonstrably
+//!   alternates with every member within `S` (then within `S` where `j` itself alternates) (the edge of a step belongs to its own side; the
+//!   four-point split judges the step). A side holding another displaced observation is not tight,
+//!   so two sparse excursions cannot shield each other (the review's C4).
+//! - Otherwise judged against its SURROUNDING level, the median of every neighbor on both sides
+//!   together (one displaced neighbor cannot move a median of up to eight far, where it moves a
+//!   median of two by half; at a cut, the generation's start included, the one side there is):
+//!   CONSISTENT within `L` (within `S` only where `j` ITSELF demonstrably alternates, the singleton
+//!   rule's test, design line 6 vii); otherwise an EXCURSION, recorded as an uncertain interval
+//!   over its own frames, in the scope of its own frames, found by [`Found::Excursion`].
+//!   Each side is taken in adjacent pairs (a lone neighbor beside a cut is left out), so the
+//!   neighbors of an alternating stream balance (one neighbor alone is always the other phase);
+//!   the level establishes as a group's does, or where a side group beside it establishes.
+//! - UNJUDGEABLE when fewer than two neighbors are left for its surrounding level, or that level
+//!   does not establish.
+//!
+//! Only `φ` is judged: a host-only or common displacement moves `φ` too, and a displacement of the
+//! callback times alone is a dispatch candidate, cleared only by its own recovery test.
 //!
 //! THE OUTCOME, IN ONE PLACE: [`excursion_outcome`]. Detection is common to every outcome; the
 //! decision consults the excursion records only where it would otherwise publish, and that one
@@ -36,7 +50,7 @@
 use super::compare::Group;
 use super::decide::{Cause, Decision, Refusal};
 use super::history::{Entry, Found, History, Interval};
-use super::phase::{L_NS, Phase, S_NS};
+use super::phase::{L_NS, Phase, S_NS, Scale, Slope, alternates, median2, within_count};
 use super::settle::Settling;
 use super::store::Record;
 
@@ -88,6 +102,20 @@ pub(crate) fn excursion_outcome(at: Excursion, _frame: u64) -> Decision {
     }
 }
 
+/// What the comparisons found about one evidence entry's `φ` (module comment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Judgment {
+    /// Not judged yet: the split after it has not finalized (its after side is not known).
+    Pending,
+    /// Within `L` of a tight neighboring level, or of its surrounding level (`S` where it
+    /// demonstrably alternates).
+    Consistent,
+    /// Beyond the limit from its surrounding level and from every tight neighboring level.
+    Excursion,
+    /// No level to judge it against.
+    Unjudgeable,
+}
+
 impl Record {
     /// Whether every member of the record was found by excursion detection alone (such a record
     /// is consulted only by [`History::excursion_at`]).
@@ -102,88 +130,113 @@ impl Record {
 }
 
 impl History {
-    /// Whether evidence entry `j` departs in `φ` beyond the limit from both neighboring established
-    /// levels, or, where a cut leaves fewer than two valid observations on one side, from the one
-    /// level beside it (module comment). False while its after side is not known yet, or where a
-    /// group it is judged against does not establish.
-    pub(crate) fn excursion(&self, j: u64) -> bool {
+    /// The judgment of evidence entry `j` once its after side is known or cut (module comment).
+    /// Bounded: at most eight neighbors, one sort of eight, checked arithmetic (out of range:
+    /// unjudgeable).
+    pub(crate) fn judge(&self, j: u64) -> Judgment {
+        self.judged_as(j).unwrap_or(Judgment::Unjudgeable)
+    }
+
+    fn judged_as(&self, j: u64) -> Option<Judgment> {
         let scale = self.scale();
-        let Some(entry) = self.entry(j).filter(|e| e.is_evidence()).copied() else { return false };
-        let (before_k, before) = match j.checked_sub(1) {
+        let entry = *self.entry(j).filter(|e| e.is_evidence())?;
+        let (bk, before) = match j.checked_sub(1) {
             Some(previous) => self.before_side(previous, i128::from(entry.first_frame)),
             None => (0, [Entry::EMPTY; 4]),
         };
-        // The after side: its group once known; a boundary right after `j` cuts it (no group).
-        let (after_k, after) = match self.entry(j + 1) {
-            None => return false,
+        let (ak, after) = match self.entry(j + 1) {
+            None => return Some(Judgment::Pending),
             Some(next) if !next.is_evidence() => (0, [Entry::EMPTY; 4]),
             Some(_) => match self.after_side(j + 1) {
                 Some(side) => side,
-                None => return false,
+                None => return Some(Judgment::Pending),
             },
         };
+        // The drift carried to `j`: the sides' common supported slope (one side's own where only
+        // one forms a group).
         let group = |k: usize, members: &[Entry; 4]| if k >= 2 { Group::of(scale, &members[..k]) } else { None };
-        // Alone on a side: no valid observation at all between `j` and the cut there.
-        let alone_before = j.checked_sub(1).and_then(|p| self.entry(p)).is_none_or(|e| !e.is_evidence());
-        let alone_after = after_k == 0;
-        match (group(before_k, &before), group(after_k, &after)) {
-            (Some(before), Some(after)) => self.departs(j, &entry, &before) && self.departs(j, &entry, &after),
-            // Alone beside a cut (a boundary, the generation's or the ring's start): the one level
-            // beside it is all there is and nothing on the other side can support a new level, so
-            // a departure from it is a step or return no comparison can see (the singleton rule's
-            // `φ` test, design line 6 vii, applied to every observation, not only the containing
-            // one).
-            (Some(level), None) if alone_after => self.departs(j, &entry, &level),
-            (None, Some(level)) if alone_before => self.departs(j, &entry, &level),
-            _ => false,
+        let slope = match (group(bk, &before), group(ak, &after)) {
+            (Some(b), Some(a)) => Slope::common(b.capture.slope, a.capture.slope),
+            (Some(g), None) | (None, Some(g)) => g.capture.slope,
+            (None, None) => Slope::ZERO,
+        };
+        // Every value kept `den` times over (the slope's denominator), in a scale whose units match.
+        let den = slope.den;
+        let carried = Scale { r: scale.r.checked_mul(den)?, q: scale.q.checked_mul(den)? };
+        let at = i128::from(entry.first_frame);
+        let carry = |m: &Entry| -> Option<i128> {
+            let drift = slope.num.checked_mul(at - i128::from(m.first_frame))?.checked_mul(scale.q)?;
+            scale.value(m, Phase::Capture)?.checked_mul(den)?.checked_add(drift)
+        };
+        let mut values = [0i128; 8];
+        for (value, member) in values.iter_mut().zip(before[..bk].iter().chain(&after[..ak])) {
+            *value = carry(member)?;
         }
+        let x2 = scale.value(&entry, Phase::Capture)?.checked_mul(den)?.checked_mul(2)?;
+        let (l2, s2) = (carried.ns(L_NS)?.checked_mul(2)?, carried.ns(S_NS)?.checked_mul(2)?);
+        // Within `L` of the doubled level `med2`, or within `S` where `j` ITSELF demonstrably
+        // alternates about it (the singleton rule's test, design line 6 vii): an adjacent
+        // observation deviates the other way beyond `L` and the pair's center lies within `L`.
+        let consistent_with = |med2: i128| -> bool {
+            let Some(d) = x2.checked_sub(med2) else { return false };
+            let partner = |p: i128| {
+                p.checked_mul(2)
+                    .and_then(|p2| p2.checked_sub(med2))
+                    .is_some_and(|p| p.signum() == -d.signum() && p.abs() > l2 && d.checked_add(p).is_some_and(|sum| sum.abs() <= 2 * l2))
+            };
+            let alternates_itself = (bk >= 1 && partner(values[bk - 1])) || (ak >= 1 && partner(values[bk]));
+            d.abs() <= l2 || (d.abs() <= s2 && alternates_itself)
+        };
+        // A TIGHT neighboring level beside it (module comment): flat, every member within `L` of
+        // every other (a lone neighbor beside a cut is a side of one), or demonstrably alternating
+        // with every member within `S` of its level.
+        let tight = |side: &[i128]| -> bool {
+            let (Some(&low), Some(&high), Some(med2)) = (side.iter().min(), side.iter().max(), median2(side)) else { return false };
+            let flat = high.checked_sub(low).and_then(|spread| spread.checked_mul(2)).is_some_and(|spread2| spread2 <= l2);
+            let alternating = alternates(carried, side, med2) && within_count(carried, side, med2, S_NS) == side.len();
+            (flat || alternating) && consistent_with(med2)
+        };
+        if tight(&values[..bk]) || tight(&values[bk..bk + ak]) {
+            return Some(Judgment::Consistent);
+        }
+        // The SURROUNDING level: every neighbor on both sides together, each side in adjacent
+        // pairs (a lone neighbor beside a cut left out: an alternating stream's neighbors then
+        // balance, where one neighbor alone is always the other phase).
+        let mut neighbors = [0i128; 8];
+        let mut n = 0;
+        let kept = |k: usize| if k == 1 { 0 } else { k };
+        for &v in values[bk - kept(bk)..bk].iter().chain(&values[bk..bk + kept(ak)]) {
+            neighbors[n] = v;
+            n += 1;
+        }
+        if n < 2 {
+            return Some(Judgment::Unjudgeable);
+        }
+        let neighbors = &neighbors[..n];
+        let med2 = median2(neighbors)?;
+        let need = (2 * n).div_ceil(3);
+        // It establishes as a group does, or a side group beside it establishes (design line 6 i:
+        // an alternating side whose pairing the excluded observation shifts still gives a level).
+        let side_established = |k: usize, members: &[Entry; 4]| group(k, members).is_some_and(|g| g.capture.established);
+        let established = within_count(carried, neighbors, med2, L_NS) >= need
+            || (alternates(carried, neighbors, med2) && within_count(carried, neighbors, med2, S_NS) >= need)
+            || side_established(bk, &before)
+            || side_established(ak, &after);
+        if !established {
+            return Some(Judgment::Unjudgeable);
+        }
+        Some(if consistent_with(med2) { Judgment::Consistent } else { Judgment::Excursion })
     }
 
-    /// Whether `entry` (evidence entry `j`) departs from `group`'s established `φ` level, carried at
-    /// the group's own supported drift from its mean first frame to the entry's, by more than `L`.
-    /// Up to `S` is allowed only where `j` itself demonstrably alternates (the singleton rule's test,
-    /// design line 6 vii): an adjacent observation deviates from the same level in the opposite
-    /// direction by more than `L`, and the pair's center lies within `L` of it. (The group's own
-    /// "alternates" flag is not enough here: one observation beyond `L` beside one a nanosecond the
-    /// other way satisfies it.) A group that does not establish gives no level: false.
-    fn departs(&self, j: u64, entry: &Entry, group: &Group) -> bool {
-        let scale = self.scale();
-        let level = group.level(Phase::Capture);
-        if !level.established {
-            return false;
-        }
-        let at2 = group.frame_sum * 2 / group.count;
-        // Twice the entry's deviation from the level carried to its first frame.
-        let deviation2 = |e: &Entry| -> Option<i128> {
-            let frame = i128::from(e.first_frame);
-            let delta2 = scale.value(e, Phase::Capture)?.checked_mul(2)?.checked_sub(level.med2)?;
-            let drift2 = level.slope.num.checked_mul(2 * frame - at2)?.checked_mul(scale.q)?.checked_div(level.slope.den)?;
-            delta2.checked_sub(drift2)
-        };
-        let (Some(d), Some(l2), Some(s2)) = (deviation2(entry), scale.ns(2 * L_NS), scale.ns(2 * S_NS)) else {
-            // Out of range: no level to depart from (the comparisons refuse such a stream).
-            return false;
-        };
-        if d.abs() <= l2 {
-            return false;
-        }
-        if d.abs() > s2 {
-            return true;
-        }
-        let alternates = |neighbor: Option<u64>| {
-            let partner = neighbor.and_then(|n| self.entry(n)).filter(|e| e.is_evidence()).and_then(deviation2);
-            partner.is_some_and(|p| p.signum() == -d.signum() && p.abs() > l2 && (d + p).abs() <= 2 * l2)
-        };
-        !(alternates(j.checked_sub(1)) || alternates(Some(j + 1)))
-    }
-
-    /// Record the excursion at `j`, if it is one: the interval of its own frames, `[first frame of
-    /// j, first frame of the entry after it)` (its displacement step and its return), final, in
-    /// the history scope of its own frames.
-    /// Called once per entry, when the four-point split after it finalizes or is found
-    /// unevaluated (its after group known, or cut).
-    pub(super) fn excursions(&mut self, j: u64) {
-        if measuring_without() || !self.excursion(j) {
+    /// Judge evidence entry `j` (called once per entry, when the four-point split after it
+    /// finalizes or is found unevaluated), keep the judgment in its entry, and record an
+    /// excursion: the interval of its own frames, `[first frame of j, first frame of the entry
+    /// after it)` (its displacement step and its return), final, in the history scope of its own
+    /// frames.
+    pub(super) fn judge_entry(&mut self, j: u64) {
+        let judgment = if measuring_without() { Judgment::Consistent } else { self.judge(j) };
+        self.set_judgment(j, judgment);
+        if judgment != Judgment::Excursion {
             return;
         }
         let (Some(e), Some(next)) = (self.entry(j).copied(), self.entry(j + 1).copied()) else { return };

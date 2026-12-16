@@ -45,7 +45,11 @@ pub(crate) use place::{Basis, Ordinal, Placement, Start};
 #[cfg(test)]
 pub(crate) use compare::{Group, Outcome, Split};
 #[cfg(test)]
+pub(crate) use decide::measured_strictly;
+#[cfg(test)]
 pub(crate) use decide::{Capacity, Cause, Decision};
+#[cfg(test)]
+pub(crate) use excursion::Judgment;
 #[cfg(test)]
 pub(crate) use excursion::measured_without_excursions;
 #[cfg(test)]

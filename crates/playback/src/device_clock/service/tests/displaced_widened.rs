@@ -29,23 +29,28 @@ pub(super) enum Family {
 pub(super) const FAMILIES: [Family; 4] = [Family::GenerationStart, Family::CutAfter, Family::DeclaredAfter, Family::SparsePairs];
 
 /// Failures under the oracle per (period, family): (cases, failures, failing placements off the
-/// truth), MEASURED (b076m-scratch). Before any fix (8512543f's decision, this oracle) the
-/// failures were 121, 63, 357, 0 (256 frames), 116, 72, 485, 0 (1,024) and 111, 72, 330, 288
-/// (4,096); the declared family fell to 63, 72, 72 when an interval was recorded in the scope of
-/// its own frames (the review's C3).
+/// truth), MEASURED (b076m-scratch). Before any fix (8512543f's decision, this oracle): 121, 63,
+/// 357, 0 (256 frames), 116, 72, 485, 0 (1,024) and 111, 72, 330, 288 (4,096); after the scope fix
+/// (C3) the declared family fell to 63, 72, 72; with the coverage check, six remain: a displacement
+/// present since the generation's first block whose return lies in the start's support, absorbed
+/// as supported drift by the provisional check one drain before the split at the return finalizes
+/// (1,024 frames at 44.1 kHz, x16; 4,096 at 96 kHz, x8; Within; capture, host and common). The
+/// strict variant (every member of the region judged) refuses them, but moves 37 design rows'
+/// decision times and refuses the E1 row "Late return at 14, 13 drained alone": a finding for the
+/// maintainer, not built.
 const WIDENED_FAILURES: [(u64, Family, usize, usize, usize); 12] = [
-    (256, Family::GenerationStart, 1_516, 121, 28),
-    (256, Family::CutAfter, 606, 63, 0),
-    (256, Family::DeclaredAfter, 808, 63, 0),
+    (256, Family::GenerationStart, 1_516, 0, 0),
+    (256, Family::CutAfter, 606, 0, 0),
+    (256, Family::DeclaredAfter, 808, 0, 0),
     (256, Family::SparsePairs, 1_570, 0, 0),
-    (1_024, Family::GenerationStart, 1_562, 116, 8),
-    (1_024, Family::CutAfter, 633, 72, 0),
-    (1_024, Family::DeclaredAfter, 844, 72, 0),
+    (1_024, Family::GenerationStart, 1_562, 3, 3),
+    (1_024, Family::CutAfter, 633, 0, 0),
+    (1_024, Family::DeclaredAfter, 844, 0, 0),
     (1_024, Family::SparsePairs, 1_672, 0, 0),
-    (4_096, Family::GenerationStart, 1_620, 111, 27),
-    (4_096, Family::CutAfter, 648, 72, 0),
-    (4_096, Family::DeclaredAfter, 864, 72, 0),
-    (4_096, Family::SparsePairs, 1_728, 288, 54),
+    (4_096, Family::GenerationStart, 1_620, 3, 3),
+    (4_096, Family::CutAfter, 648, 0, 0),
+    (4_096, Family::DeclaredAfter, 864, 0, 0),
+    (4_096, Family::SparsePairs, 1_728, 0, 0),
 ];
 
 /// One widened case.

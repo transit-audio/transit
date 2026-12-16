@@ -319,3 +319,28 @@ fn no_focusrite_observation_departs_from_both_neighboring_levels() {
         assert!(both <= 2e6, "open {open}: {both} ns");
     }
 }
+
+/// THE INVARIANT ON REAL STAMPS: every observation of both opens of the Focusrite trace is judged
+/// CONSISTENT (none an excursion, none unjudgeable; the last four wait for their after side), so the
+/// coverage check costs a healthy interface nothing. The judgment's own measure is logged: the
+/// largest departure of an observation from its surrounding level where no tight side holds it.
+#[test]
+fn every_focusrite_observation_is_judged_consistent() {
+    use crate::record::start::observed::Judgment;
+    for open in 0..2 {
+        let observations = super::observed_trace::focusrite(open);
+        let mut history = History::new(observations[0].key, 48_000);
+        for &o in &observations {
+            history.push(o);
+        }
+        let mut counts = std::collections::BTreeMap::new();
+        for j in 0..history.pushed() {
+            *counts.entry(format!("{:?}", history.entry(j).unwrap().judged)).or_insert(0usize) += 1;
+        }
+        println!("open {open}: judgments {counts:?}");
+        let pending = counts.get("Pending").copied().unwrap_or(0);
+        assert_eq!(counts.get("Consistent").copied().unwrap_or(0) + pending, observations.len(), "open {open}: {counts:?}");
+        assert!(pending <= 4, "open {open}: only the newest wait for their after side: {counts:?}");
+        assert!(matches!(history.entry(0).unwrap().judged, Judgment::Consistent));
+    }
+}

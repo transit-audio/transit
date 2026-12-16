@@ -309,10 +309,10 @@ impl History {
             self.veto_evidence(s);
             match self.split_after(s) {
                 Outcome::Pending => break,
-                Outcome::Unevaluated => self.excursions(s),
+                Outcome::Unevaluated => self.judge_entry(s),
                 Outcome::Final(split) => {
                     self.finalized(s, split);
-                    self.excursions(s);
+                    self.judge_entry(s);
                 }
             }
             self.cmp.next = s + 1;

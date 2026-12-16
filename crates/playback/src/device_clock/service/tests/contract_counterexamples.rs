@@ -61,6 +61,28 @@ fn assert_not_exact(name: &str, a: &Run, b: &Run) {
     assert!(!matches!(a.outcome, Outcome::Exact(_) | Outcome::Pending), "{name}: an excursion over 2 ms is never placed Exact: {:?}", a.outcome);
 }
 
+/// C1: the second observation of a generation. 960 frames, block 1's capture `D` early, the start
+/// in the middle of block 1 (30 ms after the open). Truths 1440 and 1541.
+#[test]
+fn c1_the_second_observation_of_a_generation_is_never_placed_exact_across() {
+    let displaced = [1];
+    let a = stream_a(960, &displaced, |c| c.middle(1), &[]);
+    let b = stream_b(&a, &displaced);
+    let (ra, rb) = pair(&a, &b, (1_440, 1_541));
+    assert_not_exact("C1", &ra, &rb);
+}
+
+/// C2: the first observation awaiting excursion judgment. 960 frames, block 38's capture `D` early,
+/// the start in the middle of block 32 (650 ms). Truths 31200 and 31301.
+#[test]
+fn c2_the_observation_awaiting_judgment_is_never_placed_exact_across() {
+    let displaced = [38];
+    let a = stream_a(960, &displaced, |c| c.middle(32), &[]);
+    let b = stream_b(&a, &displaced);
+    let (ra, rb) = pair(&a, &b, (31_200, 31_301));
+    assert_not_exact("C2", &ra, &rb);
+}
+
 /// C3: an excursion right before a declared break. 960 frames, block 32's capture `D` early, block
 /// 33 `Invalid` with the declaration, the start in the middle of block 31. Truths 30240 and 30341.
 #[test]
@@ -70,6 +92,17 @@ fn c3_an_excursion_before_a_declared_break_is_never_placed_exact_across() {
     let b = stream_b(&a, &displaced);
     let (ra, rb) = pair(&a, &b, (30_240, 30_341));
     assert_not_exact("C3", &ra, &rb);
+}
+
+/// C4: two sparse excursions shielding each other. 4,096 frames, blocks 32 and 34 `D` early, the
+/// start 1 ms after the middle of block 34. Truths 141360 and 141461.
+#[test]
+fn c4_two_sparse_excursions_are_never_placed_exact_across() {
+    let displaced = [32, 34];
+    let a = stream_a(4_096, &displaced, |c| c.middle(34) + 1_000_000, &[]);
+    let b = stream_b(&a, &displaced);
+    let (ra, rb) = pair(&a, &b, (141_360, 141_461));
+    assert_not_exact("C4", &ra, &rb);
 }
 
 /// C3's second consequence: the excursion before the declared break belongs to the scope that

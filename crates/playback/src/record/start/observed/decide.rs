@@ -3,6 +3,7 @@
 //! arrays), bounded work. The caller sets the deadline when it first sees the start Started and
 //! calls this after every step's drain; a result other than `Pending` is the committed outcome.
 use super::compare::Group;
+use super::excursion::Judgment;
 use super::history::{Entry, History};
 use super::phase::{L_NS, Phase, S_NS, Scale, Slope, alternates, median2, residual_within};
 use super::settle::Settling;
@@ -14,9 +15,50 @@ pub(crate) const W_NS: u64 = 200_000_000;
 pub(crate) const K: usize = 9;
 /// The bounded wait after the start is first seen Started (`mapping::WAIT_NS`, restated).
 pub(crate) const WAIT_NS: u64 = 1_000_000_000;
-/// Trailing observations checked at most (those after the last finalized split; a split waits for
-/// at most four after-side observations, so a handful in practice).
-const TRAILING: u64 = 64;
+/// Observations the coverage check reads at most: the region (at most `2K + 1`) and those after it
+/// up to the newest (a split waits for at most four after-side observations, so a handful of
+/// unjudged ones in practice; a slow drain adds what it delivered at once).
+const RANGE: u64 = 2 * K as u64 + 1 + 64;
+
+/// What the coverage check found over a start's range (`History::coverage`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coverage {
+    /// Every observation judged consistent, or provisionally consistent while not judged yet.
+    Covered,
+    /// A judged excursion.
+    Excursion,
+    /// An observation nothing can judge.
+    Unjudgeable,
+    /// An observation failed admission.
+    Failed,
+    /// An observation not judged yet is not provisionally consistent: wait for its judgment.
+    Held,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds: the strict variant (a region member not judged yet holds the start whatever
+    /// its provisional check), for the cost measurement only.
+    static STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test builds: run `f` on this thread with the strict coverage variant (every member of the
+/// region must be JUDGED consistent; no provisional judgment for them), to measure what it costs.
+#[cfg(test)]
+pub(crate) fn measured_strictly<T>(f: impl FnOnce() -> T) -> T {
+    STRICT.with(|s| s.set(true));
+    let result = f();
+    STRICT.with(|s| s.set(false));
+    result
+}
+
+/// Whether the strict variant is on (never, outside test builds).
+fn strictly_judged() -> bool {
+    #[cfg(test)]
+    return STRICT.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    false
+}
 
 /// Why a start is still pending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +88,11 @@ pub(crate) enum Cause {
     Coverage,
     /// Unresolved at the deadline: what the start was waiting for.
     Deadline(Wait),
-    /// An excursion above `L` touches the region (`excursion.rs`).
+    /// An excursion above `L` touches the region, or lies between it and the newest observation
+    /// (`excursion.rs`).
     Excursion,
+    /// An observation of the range can never be judged (no level beside it).
+    Unjudged,
     /// Arithmetic out of range.
     Arithmetic,
 }
@@ -328,6 +373,28 @@ impl History {
     fn carried_within(&self, value: i128, frame: i128, med2: i128, at: i128, slope: Slope, limit_ns: i128) -> bool {
         let delta2 = value.checked_mul(2).and_then(|v| v.checked_sub(med2));
         delta2.and_then(|d| residual_within(self.scale(), d, slope, frame - at, 1, limit_ns)) == Some(true)
+    }
+
+    /// Twice `value`'s deviation (scaled, at first frame `frame`) from the doubled level `med2`
+    /// placed at frame `at` and carried at `slope` (None on overflow).
+    fn deviation2(&self, value: i128, frame: i128, med2: i128, at: i128, slope: Slope) -> Option<i128> {
+        let drift2 = slope.num.checked_mul(frame - at)?.checked_mul(self.scale().q)?.checked_mul(2)?.checked_div(slope.den)?;
+        value.checked_mul(2)?.checked_sub(med2)?.checked_sub(drift2)
+    }
+
+    /// Whether evidence entry `seq` lies within `S` of the placement level and ITSELF demonstrably
+    /// alternates about it (the singleton rule's test, design line 6 vii, as the judgment applies
+    /// it): an adjacent observation deviates the other way beyond `L` and the pair's center lies
+    /// within `L`. The scatter allowance of a provisional `φ` check, never the used set's flag alone.
+    fn alternates_about(&self, seq: u64, med2: i128, at: i128, slope: Slope) -> bool {
+        let scale = self.scale();
+        let deviation = |s: u64| -> Option<i128> {
+            let e = self.evidence(s)?;
+            self.deviation2(scale.value(e, Phase::Capture)?, i128::from(e.first_frame), med2, at, slope)
+        };
+        let (Some(d), Some(l2), Some(s2)) = (deviation(seq), scale.ns(L_NS).map(|l| 2 * l), scale.ns(S_NS).map(|s| 2 * s)) else { return false };
+        let partner = |n: Option<u64>| n.and_then(deviation).is_some_and(|p| p.signum() == -d.signum() && p.abs() > l2 && (d + p).abs() <= 2 * l2);
+        d.abs() <= s2 && (partner(seq.checked_sub(1)) || partner(Some(seq + 1)))
     }
 
     /// The singleton rule (design line 6 vii) for `c` alone on its before side because of a cut:
@@ -628,9 +695,14 @@ impl History {
             Settling::Dispatch => return waiting(Wait::OpenRun),
             Settling::Evicted => return Decision::Refused(Refusal::Capacity(Capacity::Evicted)),
         };
-        // Trailing consistency (line 12), per phase, at the supported drift.
-        if !self.trailing_consistent(support, first, med2, frame, scatter) {
-            return waiting(Wait::Trailing);
+        // The coverage check (the invariant): every observation from the region to the newest
+        // judged consistent, or provisionally so while not judged yet (line 12's trailing test).
+        match self.coverage(support, (first, last), med2, frame, scatter) {
+            Coverage::Covered => {}
+            Coverage::Excursion => return super::excursion::excursion_outcome(super::excursion::Excursion::Touching, frame),
+            Coverage::Unjudgeable => return unstable(Cause::Unjudged),
+            Coverage::Failed => return unstable(Cause::Touching),
+            Coverage::Held => return waiting(Wait::Trailing),
         }
         // An excursion where O3 forbids Exact: its outcome is chosen in one place.
         let (excursion, excursion_settled) = self.excursion_at(scope, region_start, region_end, f_hat);
@@ -646,19 +718,23 @@ impl History {
         Decision::Exact { frame, quality, n, agree: within, d_ns, scatter, settled }
     }
 
-    /// Every admitted valid observation after the last finalized four-point split on c's segment
-    /// lies within `L` (or `S` where the used set alternates in that phase) of the placement level
-    /// carried at the supported drift: `φ_med` in `φ`; in `ψ`, the used set's level, or the
-    /// recovered level of a cleared dispatch candidate inside the used set.
-    fn trailing_consistent(&self, support: &Support, region_first: u64, med2: i128, frame: u64, scatter: bool) -> bool {
+    /// THE COVERAGE CHECK (the invariant, `excursion.rs` module comment): every admitted valid
+    /// observation from the region's first member to the newest one on `c`'s placement segment, in
+    /// order. A JUDGED one must be consistent: an excursion refuses (its reason), an unjudgeable
+    /// one refuses (nothing can judge it later). One NOT JUDGED YET (its split's after side is
+    /// unknown) must be provisionally consistent with the supported placement level, phase by
+    /// phase (design line 12's trailing test: `φ_med` in `φ`; in `ψ` the used set's level, or the
+    /// recovered level of a cleared dispatch candidate inside the used set; at the supported drift;
+    /// `L`, or `S` where the used set alternates in that phase), and holds the start while it is
+    /// not. Bounded: at most `2K + 1 + TRAILING` entries.
+    fn coverage(&self, support: &Support, (region_first, region_last): (u64, u64), med2: i128, frame: u64, scatter: bool) -> Coverage {
         let n = support.n;
-        let first = self.cmp.next.saturating_add(1).max(region_first);
         let (Some((cap, frames)), Some((cb, _))) = (self.values(support, Phase::Capture), self.values(support, Phase::Callback)) else {
-            return false;
+            return Coverage::Unjudgeable;
         };
         let cap_slope = self.used_slope(&cap[..n], &frames[..n]);
         let cb_slope = self.used_slope(&cb[..n], &frames[..n]);
-        let Some(cb_med2) = median2(&cb[..n]) else { return false };
+        let Some(cb_med2) = median2(&cb[..n]) else { return Coverage::Unjudgeable };
         let cb_scatter = alternates(self.scale(), &cb[..n], cb_med2);
         let used = |s: u64| support.used[..n].contains(&s);
         let (cb_ref, cb_at) = match self.cmp.cleared {
@@ -668,21 +744,39 @@ impl History {
             }
             _ => (cb_med2, i128::from(frame)),
         };
-        let mut seq = first;
-        while seq < self.pushed && seq < first + TRAILING {
-            let Some(e) = self.evidence(seq) else { break };
-            let at = i128::from(e.first_frame);
-            let (Some(p), Some(q)) = (self.scale().value(e, Phase::Capture), self.scale().value(e, Phase::Callback)) else { return false };
-            let cap_limit = if scatter { S_NS } else { L_NS };
-            let cb_limit = if cb_scatter { S_NS } else { L_NS };
-            if !self.carried_within(p, at, med2, i128::from(frame), cap_slope, cap_limit)
-                || !self.carried_within(q, at, cb_ref, cb_at, cb_slope, cb_limit)
-            {
-                return false;
+        let cb_limit = if cb_scatter { S_NS } else { L_NS };
+        let mut held = false;
+        let mut seq = region_first;
+        while seq < self.pushed && seq < region_first + RANGE {
+            // An observation that failed admission contradicts the stamps' chronology: never
+            // judged consistent (its coalesced interval, made at the readmission, begins there).
+            // Missing evidence (a hole, an unusable or declared stamp) ends the segment.
+            let Some(e) = self.entry(seq).filter(|e| e.is_evidence()) else {
+                if self.entry(seq).is_some_and(|e| e.class == super::Class::Failed) {
+                    return Coverage::Failed;
+                }
+                break;
+            };
+            match e.judged {
+                Judgment::Consistent => {}
+                Judgment::Excursion => return Coverage::Excursion,
+                Judgment::Unjudgeable => return Coverage::Unjudgeable,
+                // The strict variant (a measurement only): the region's own members wait for their
+                // judgment, which follows the finalization of the splits on both sides of each.
+                Judgment::Pending if seq <= region_last && strictly_judged() => held = true,
+                Judgment::Pending => {
+                    let at = i128::from(e.first_frame);
+                    let (Some(p), Some(q)) = (self.scale().value(e, Phase::Capture), self.scale().value(e, Phase::Callback)) else {
+                        return Coverage::Unjudgeable;
+                    };
+                    let capture = self.carried_within(p, at, med2, i128::from(frame), cap_slope, L_NS)
+                        || (scatter && self.alternates_about(seq, med2, i128::from(frame), cap_slope));
+                    held |= !capture || !self.carried_within(q, at, cb_ref, cb_at, cb_slope, cb_limit);
+                }
             }
             seq += 1;
         }
-        true
+        if held { Coverage::Held } else { Coverage::Covered }
     }
 }
 
