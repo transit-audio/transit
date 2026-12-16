@@ -31,6 +31,10 @@ enum Plan {
     P0,
     /// The writer's decision and the lead's pieces written.
     P1,
+    /// The writer's decision landed, its pieces not yet: the host writes the plan in two autosaves
+    /// (the decision, then the pieces), so a crash between them leaves the latch's identity and the
+    /// raw lead with no pieces (the independent read's F2).
+    Decision,
     /// An older build's plan naming the lead's pieces, no format declared (the counterexample).
     Legacy,
 }
@@ -113,6 +117,12 @@ fn recovered_with_start(tag: &str, plan: Plan, file: File, start: i64) -> (Vec<(
             take.press_frames = Some(LEAD as u64);
             take.press_lead = pieces;
         }
+        Plan::Decision => {
+            p.pass_id = Some(transit_model::PassId::from_bits(PASS));
+            p.press_format = true;
+            p.latch_id = Some(LatchId { transport: TRANSPORT, output_frame: OUTPUT_FRAME });
+            take.press_frames = Some(LEAD as u64);
+        }
         Plan::Legacy => take.press_lead = pieces,
     }
     p.takes = vec![take];
@@ -153,18 +163,23 @@ fn consistent(file: File, clips: &[(i64, i64, i64)], said: &[String]) -> bool {
 }
 
 /// Every crash point the protocol can leave (the plan on disk, what the file holds).
-const PROTOCOL: [(Plan, File); 8] = [
-    // The latch placed, the descriptor written, no audio yet; P1 not landed, or landed.
+const PROTOCOL: [(Plan, File); 12] = [
+    // The latch placed, the descriptor written, no audio yet; neither plan write landed, the
+    // decision alone landed, or both landed.
     (Plan::P0, File::Empty),
+    (Plan::Decision, File::Empty),
     (Plan::P1, File::Empty),
     // Inside the lead's write.
     (Plan::P0, File::PartLead),
+    (Plan::Decision, File::PartLead),
     (Plan::P1, File::PartLead),
     // Exactly at the latch.
     (Plan::P0, File::WholeLead),
+    (Plan::Decision, File::WholeLead),
     (Plan::P1, File::WholeLead),
     // Past the latch.
     (Plan::P0, File::FromPress),
+    (Plan::Decision, File::FromPress),
     (Plan::P1, File::FromPress),
 ];
 
@@ -175,9 +190,11 @@ fn every_crash_point_of_the_press_lead_recovers_consistently() {
         let (clips, said) = recovered(&format!("p{k}"), plan, file);
         assert!(consistent(file, &clips, &said), "crash with {plan:?} on disk and the file {file:?}: recovered {clips:?}, said {said:?}");
         if file != File::Empty {
-            // Without the plan's pieces the verified lead is placed linearly, marked and said once.
+            // Without the plan's pieces (P0, or the decision alone: its pieces sum to nothing, not
+            // the lead) the verified lead is placed linearly from the file's latch, marked and said
+            // once; only P1 agrees.
             let n = said.iter().filter(|m| m.as_str() == estimated).count();
-            assert_eq!(n, usize::from(plan == Plan::P0), "{plan:?} with {file:?}: the estimate said {n} times: {said:?}");
+            assert_eq!(n, usize::from(plan != Plan::P1), "{plan:?} with {file:?}: the estimate said {n} times: {said:?}");
         }
     }
 }

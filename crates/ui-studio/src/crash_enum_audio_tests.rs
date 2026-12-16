@@ -103,6 +103,11 @@ pub(crate) enum Plan {
     Prepared,
     /// The decision landed (P1): the latch's identity, the raw lead and its pieces.
     Decided,
+    /// The decision landed, its pieces not yet (the host writes the plan in two autosaves: the
+    /// decision, then the pieces; the independent read's F2): the latch's identity and the raw
+    /// lead, no pieces. It does not agree (its pieces sum to nothing): placed linearly from the
+    /// file's latch, estimated.
+    DecisionOnly,
     /// P1 with a lead one frame longer (a disagreeing length).
     WrongLength,
     /// P1 with another transport run's latch identity (a stale latch).
@@ -116,8 +121,8 @@ pub(crate) enum Plan {
     Missing,
 }
 
-pub(crate) const PLANS: [Plan; 7] =
-    [Plan::Prepared, Plan::Decided, Plan::WrongLength, Plan::StaleLatch, Plan::OtherPass, Plan::Dropped, Plan::Missing];
+pub(crate) const PLANS: [Plan; 8] =
+    [Plan::Prepared, Plan::Decided, Plan::DecisionOnly, Plan::WrongLength, Plan::StaleLatch, Plan::OtherPass, Plan::Dropped, Plan::Missing];
 
 pub(crate) fn plan(kind: Plan, take: Take, lead: u64) -> Option<Recording> {
     let decided = !matches!(kind, Plan::Prepared | Plan::Missing);
@@ -126,7 +131,7 @@ pub(crate) fn plan(kind: Plan, take: Take, lead: u64) -> Option<Recording> {
     take.placement = Some(ResolvedPlacement::ZERO);
     if decided && kind != Plan::Dropped {
         take.press_frames = Some(lead + u64::from(kind == Plan::WrongLength));
-        if len > 0 {
+        if len > 0 && kind != Plan::DecisionOnly {
             take.press_lead = vec![LeadPiece { at: LATCH - len, len }];
         }
     }
@@ -377,7 +382,7 @@ fn every_prefix_crossing_the_latch_frame_by_frame_keeps_the_first_post_latch_fra
     for f in [LEAD - 1, LEAD, LEAD + 1] {
         let k = (0..=calls.len()).find(|&k| state(&calls, &prefix(&calls, k, None)) == (Desc::Final, f)).expect("a whole write ends there");
         let file = prefix(&calls, k, None);
-        for kind in [Plan::Decided, Plan::Prepared, Plan::WrongLength, Plan::StaleLatch, Plan::Dropped] {
+        for kind in [Plan::Decided, Plan::DecisionOnly, Plan::Prepared, Plan::WrongLength, Plan::StaleLatch, Plan::Dropped] {
             let tag = format!("edge-{f}-{kind:?}");
             let r = recover_with(&tag, Some(&file), |vox, path| plan(kind, Take::new(vox, path, CHANNELS), LEAD));
             let len = i64::try_from(f).unwrap();
@@ -425,9 +430,10 @@ fn every_prefix_of_a_zero_lead_take_beside_a_decided_plan_naming_a_lead_recovers
         latch_output_frame: OUTPUT_FRAME,
     };
     let steps = [Step::Publish, Step::Audio(1), Step::Audio(299), Step::Header, Step::Audio(300), Step::Header];
-    let (n, reached) = enumerate("lost-p1", &decision, &steps, &[Plan::Decided, Plan::WrongLength, Plan::StaleLatch], LEAD);
+    let plans = [Plan::Decided, Plan::DecisionOnly, Plan::WrongLength, Plan::StaleLatch];
+    let (n, reached) = enumerate("lost-p1", &decision, &steps, &plans, LEAD);
     assert_eq!(reached, vec![0, 1, 151, 300, 450, 600], "the complete frame counts the script reaches");
-    assert_eq!(n, 16 * 3, "every crash point against every decided plan");
+    assert_eq!(n, 16 * plans.len(), "every crash point against every decided plan");
 }
 
 /// The SHORTENED take's writer: its history began 400 frames after the press, so the file's lead
@@ -458,7 +464,13 @@ fn every_prefix_of_a_shortened_take_beside_a_decided_plan_recovers_from_its_own_
     let mut reached = Vec::new();
     let mut n = 0;
     // (plan, the lead it names, placed by its own agreeing pieces)
-    let plans = [(Plan::Decided, SHORT, true), (Plan::Decided, LEAD, false), (Plan::Prepared, SHORT, false), (Plan::Missing, SHORT, false)];
+    let plans = [
+        (Plan::Decided, SHORT, true),
+        (Plan::Decided, LEAD, false),
+        (Plan::DecisionOnly, SHORT, false),
+        (Plan::Prepared, SHORT, false),
+        (Plan::Missing, SHORT, false),
+    ];
     for (k, torn) in crash_points(&calls) {
         let file = prefix(&calls, k, torn);
         let (desc, frames) = state(&calls, &file);
