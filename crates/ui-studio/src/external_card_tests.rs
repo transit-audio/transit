@@ -615,3 +615,61 @@ fn the_card_is_still_without_input_in_every_state() {
         }
     }
 }
+
+/// The Measure again flicker on the maintainer's rig (Focusrite USB ASIO, 64 frames at 48 kHz): the
+/// real clock service's reports of a steady device whose driver services its buffers about every
+/// 3 ms, read at 60 Hz. Its map comes and goes with single fits; the card must not.
+#[test]
+fn the_card_is_still_on_a_steady_device_whose_clock_fits_come_and_go() {
+    use transit_playback::device_clock::service::testing::{steady_asio_stream, ui_reports};
+    let reports = ui_reports(&steady_asio_stream(3_000_000, 100_000, 0x5eed, 5), 60, 0);
+    let map_flips = reports.windows(2).filter(|w| w[0].map.is_some() != w[1].map.is_some()).count();
+    assert!(map_flips > 10, "the stream must exercise maps that come and go ({map_flips} flips)");
+    type Set = fn(&mut Rig);
+    let states: [(&str, Set); 2] = [("not measured", |_| {}), ("measured", |r| r.measure(955, 19.0))];
+    for case in CASES {
+        for (what, set) in states {
+            let mut r = Rig::new(case);
+            set(&mut r);
+            r.app.external_measure.fake.as_mut().unwrap().clock = Some(reports[0]);
+            r.frames(2);
+            let first = still(&r);
+            assert_eq!(r.card().external_measure_blocked, "", "{what}: Measure is available on a settled clock");
+            for (n, report) in reports.iter().enumerate().skip(1) {
+                r.app.external_measure.fake.as_mut().unwrap().clock = Some(*report);
+                r.frame(Vec::new());
+                assert_eq!(still(&r), first, "{what} at {}: frame {n} differs from the first (map {})", case.0, report.map.is_some());
+            }
+        }
+    }
+}
+
+/// Measure's availability is logged when its reason changes, at most once a second: a reason that
+/// flips every frame logs once a second with the count, never once a frame.
+#[test]
+fn measure_availability_is_logged_on_change_at_most_once_a_second() {
+    use crate::external_measure::{BLOCKER_LOG_GAP, BlockerLog};
+    let t = transit_model::TrackId(3);
+    let start = std::time::Instant::now();
+    let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+    let mut log = BlockerLog::default();
+    assert_eq!(log.note(t, None, at(0)).as_deref(), Some("External Instrument card: Measure on track 3 available"));
+    assert_eq!(log.note(t, None, at(16)), None, "no change, no line");
+    let why = "Timing approximate: device clock not settled";
+    let mut lines = Vec::new();
+    for frame in 1..=120u64 {
+        let reason = (frame % 2 == 1).then_some(why);
+        lines.extend(log.note(t, reason, at(frame * 16)));
+    }
+    assert_eq!(lines.len(), 1, "two seconds of per-frame flips log once a second: {lines:?}");
+    assert!(lines[0].contains("changes since the last line"), "{lines:?}");
+    assert!(BLOCKER_LOG_GAP.as_millis() == 1000);
+    // After the gap the latest state is said, once.
+    let line = log.note(t, None, at(5000)).unwrap();
+    assert!(line.starts_with("External Instrument card: Measure on track 3 available"), "{line}");
+    assert_eq!(log.note(t, None, at(7000)), None);
+    assert_eq!(
+        log.note(t, Some(why), at(7016)).as_deref(),
+        Some("External Instrument card: Measure on track 3 unavailable: Timing approximate: device clock not settled")
+    );
+}
