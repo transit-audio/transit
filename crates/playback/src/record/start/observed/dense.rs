@@ -91,7 +91,7 @@ impl History {
         // Scope: both four-point groups dense, or no four-point detection over the span.
         let both_dense = split.before.count == 4 && split.after.count == 4;
         let (start, end) = (members[0].first_frame, members[2 * SIDE - 1].end());
-        let scope = self.scope_start;
+        let scope = self.scope_at_frame(start);
         let overlapped =
             self.store.records().iter().any(|r| r.scope == scope && (r.found(Found::FourPoint) || r.found(Found::Dispatch)) && r.touches(start, end));
         // A pending or cleared dispatch candidate is a stretch of not-clean four-point splits too.

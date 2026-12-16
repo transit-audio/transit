@@ -337,6 +337,7 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
 }
 
 mod contract;
+mod contract_counterexamples;
 mod contract_displaced;
 mod contract_dropouts;
 mod contract_duplex;

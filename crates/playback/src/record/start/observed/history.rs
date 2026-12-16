@@ -153,6 +153,9 @@ pub(crate) struct History {
     pub(super) store: Store,
     /// The sequences of the newest declared breaks (a ring of [`BREAKS`]), for a start's scope.
     pub(super) breaks: [u64; BREAKS],
+    /// The first frame of each remembered declared break (beside [`History::breaks`]): the frames
+    /// before it belong to the scope it closes.
+    pub(super) break_frames: [u64; BREAKS],
     pub(super) break_count: usize,
     /// The rate is the generation's first observation's (a history made before the lane runs).
     adopt_rate: bool,
@@ -183,6 +186,7 @@ impl History {
             cmp: super::compare::Comparisons::default(),
             store: Store::default(),
             breaks: [0; BREAKS],
+            break_frames: [0; BREAKS],
             break_count: 0,
             adopt_rate: false,
         }
@@ -261,6 +265,22 @@ impl History {
             Some(b) => Some(b),
             None if self.break_count <= BREAKS => Some(0),
             None => None,
+        }
+    }
+
+    /// The history scope of the frames from `frame` on (an interval's first frame): the newest
+    /// remembered declared break at or before it, 0 for the generation's own; `u64::MAX` (no start's
+    /// scope) when the break that began it is older than the remembered ones. An interval is
+    /// recorded in the scope of the observations it covers, never in the scope current when its
+    /// comparison finished: a declared break can be admitted before the comparisons of the segment
+    /// it closes are finalized (the review's C3).
+    pub(crate) fn scope_at_frame(&self, frame: u64) -> u64 {
+        let kept = self.break_count.min(BREAKS);
+        let newest = (0..kept).map(|i| (self.break_count - 1 - i) % BREAKS).find(|&slot| self.break_frames[slot] <= frame);
+        match newest {
+            Some(slot) => self.breaks[slot],
+            None if self.break_count <= BREAKS => 0,
+            None => u64::MAX,
         }
     }
 
@@ -356,6 +376,7 @@ impl History {
                 self.close_failures(first, carried);
                 self.scope_start = self.pushed;
                 self.breaks[self.break_count % BREAKS] = self.pushed;
+                self.break_frames[self.break_count % BREAKS] = first;
                 self.break_count += 1;
                 self.backend = None;
                 self.keep(Entry { ordinal_ok, ..Entry::marker(first, o.frames, carried, Class::Declared) });
@@ -446,7 +467,7 @@ impl History {
             last.end_frame = last.end_frame.max(interval.end_frame);
             last.end_host = last.end_host.max(interval.end_host);
         }
-        let (scope, newest, rate) = (self.scope_start, self.next_frame.unwrap_or(0), self.rate);
+        let (scope, newest, rate) = (self.scope_at_frame(interval.start_frame), self.next_frame.unwrap_or(0), self.rate);
         self.store.union(interval, scope, detection, open, newest, rate);
     }
 

@@ -1,0 +1,89 @@
+//! THE REVIEW'S FOUR COUNTEREXAMPLES (`coordination/codex-review-076-excursion.md`, C1 to C4), each
+//! built as the review constructs it, through the paired regression's harness
+//! (`contract_excursion.rs`): stream A displaces some capture stamps by `-D`; stream B is the
+//! indistinguishable buffered stream (acquisition began `D` earlier, its capture estimate ran `D`
+//! late on every block before the last displaced one that A reports on the line, every callback
+//! through the last displaced block came `D` after its audio, and `D` of acquisition was lost
+//! before the next block, which returns B to A's line). Both run with a worker step after every
+//! callback, so their drains are identical too. Whatever the decision gives it gives both, so it
+//! may not be Exact: the two truths differ by 101 frames at 48 kHz (limit 97).
+use super::displaced::{Cadence, Case, Kind, OPENED, Shift};
+use super::displaced_stream::{Outcome, Run, record};
+
+/// The excursion's size.
+const D: i64 = 2_100_000;
+
+/// Stream A: capture stamps of `displaced` (ascending) `D` early; the start `latch` ns after the
+/// open; a declared break at `declared`.
+fn stream_a(period: u64, displaced: &[u64], latch: impl Fn(&Case) -> u64, declared: &[u64]) -> Case {
+    let shifts: Vec<Shift> = displaced.iter().map(|&k| Shift::new(Kind::Capture, -D, k, 1)).collect();
+    let mut case = Case::new(period, 48_000, 0, &shifts);
+    case.cadence = Cadence::EveryCallback;
+    case.declared = declared.to_vec();
+    case.latch = latch(&case);
+    case
+}
+
+/// Stream B, indistinguishable from `a` (module comment).
+fn stream_b(a: &Case, displaced: &[u64]) -> Case {
+    let last = *displaced.last().unwrap();
+    let mut shifts: Vec<Shift> = (0..last).filter(|k| !displaced.contains(k)).map(|k| Shift::new(Kind::Capture, D, k, 1)).collect();
+    shifts.push(Shift::new(Kind::Dispatch, D, 0, last + 1));
+    shifts.push(Shift::gap(D, last + 1));
+    let mut case = Case::new(a.period, a.rate, 0, &shifts);
+    case.opened = OPENED - D as u64;
+    case.cadence = Cadence::EveryCallback;
+    case.declared = a.declared.clone();
+    case.latch = a.at() - case.opened;
+    case
+}
+
+/// Records both streams after asserting they are indistinguishable (every callback's delivery,
+/// frames and stamps; one latch time) and that their truths are `truths`.
+fn pair(a: &Case, b: &Case, truths: (u64, u64)) -> (Run, Run) {
+    for callback in 0..200 {
+        assert_eq!(a.stamp(callback), b.stamp(callback), "callback {callback}: delivery and stamps");
+        assert_eq!((a.first_frame(callback), a.frames(callback)), (b.first_frame(callback), b.frames(callback)), "callback {callback}: frames");
+    }
+    assert_eq!(a.at(), b.at(), "one latch time");
+    assert_eq!((a.truth(a.at()), b.truth(b.at())), (Some(truths.0), Some(truths.1)), "the two truths");
+    (record(a), record(b))
+}
+
+/// One outcome for both, never Exact.
+fn assert_not_exact(name: &str, a: &Run, b: &Run) {
+    eprintln!(
+        "{name}: stream A: {:?} (truth {:?}, decided {:?}); stream B: {:?} (truth {:?}, decided {:?})",
+        a.outcome, a.truth, a.stream.shadow.decided, b.outcome, b.truth, b.stream.shadow.decided
+    );
+    assert_eq!(a.outcome, b.outcome, "{name}: identical observations give one outcome");
+    assert_eq!(a.stream.shadow.decided, b.stream.shadow.decided, "{name}: and one module-level decision");
+    assert!(!matches!(a.outcome, Outcome::Exact(_) | Outcome::Pending), "{name}: an excursion over 2 ms is never placed Exact: {:?}", a.outcome);
+}
+
+/// C3: an excursion right before a declared break. 960 frames, block 32's capture `D` early, block
+/// 33 `Invalid` with the declaration, the start in the middle of block 31. Truths 30240 and 30341.
+#[test]
+fn c3_an_excursion_before_a_declared_break_is_never_placed_exact_across() {
+    let displaced = [32];
+    let a = stream_a(960, &displaced, |c| c.middle(31), &[33]);
+    let b = stream_b(&a, &displaced);
+    let (ra, rb) = pair(&a, &b, (30_240, 30_341));
+    assert_not_exact("C3", &ra, &rb);
+}
+
+/// C3's second consequence: the excursion before the declared break belongs to the scope that
+/// break closes, so a start in the new scope (the middle of block 36, three observations after the
+/// break, well inside a second) inherits no settling requirement from it: Exact on the line (a
+/// declared reset is a fresh history, design E1), and the excursion recorded in scope 0.
+#[test]
+fn a_start_after_a_declared_break_inherits_no_settling_from_the_scope_it_closed() {
+    let a = stream_a(960, &[32], |c| c.middle(36), &[33]);
+    let run = record(&a);
+    let truth = run.truth.unwrap();
+    eprintln!("new scope: {:?} (truth {truth}), decided {:?}", run.outcome, run.stream.shadow.decided);
+    let records = run.stream.shadow.history.store().records();
+    let excursion = records.iter().find(|r| r.found(crate::record::start::observed::Found::Excursion)).expect("the excursion is recorded");
+    assert_eq!((excursion.start_frame, excursion.scope), (32 * 960, 0), "recorded in the scope of its own frames: {records:?}");
+    assert!(matches!(run.outcome, Outcome::Exact(got) if got.abs_diff(truth) <= 1), "{:?}, truth {truth}", run.outcome);
+}

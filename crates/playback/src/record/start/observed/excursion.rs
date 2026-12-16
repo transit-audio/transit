@@ -179,7 +179,7 @@ impl History {
 
     /// Record the excursion at `j`, if it is one: the interval of its own frames, `[first frame of
     /// j, first frame of the entry after it)` (its displacement step and its return), final, in
-    /// the current history scope.
+    /// the history scope of its own frames.
     /// Called once per entry, when the four-point split after it finalizes or is found
     /// unevaluated (its after group known, or cut).
     pub(super) fn excursions(&mut self, j: u64) {
@@ -196,7 +196,7 @@ impl History {
         };
         self.cmp.excursions += 1;
         self.cmp.last_excursion = Some(interval);
-        let (scope, newest, rate) = (self.scope_start, self.next_frame.unwrap_or(0), self.rate);
+        let (scope, newest, rate) = (self.scope_at_frame(interval.start_frame), self.next_frame.unwrap_or(0), self.rate);
         self.store.union(interval, scope, true, false, newest, rate);
     }
 
