@@ -96,6 +96,15 @@ pub(crate) struct Path {
     /// An idle restart taken as steady in the current run: its first read and the delay after the
     /// stage before it. The reads of the run below that read were made under that delay.
     before: Option<(i64, i64)>,
+    /// This block: the history the strip's live delay lines hold (how long an application stays
+    /// resident in them; 0 when idle).
+    store: usize,
+    /// Step 4.7, across the play: the longest the track's storage along its path held (its own
+    /// lines and each bus line after it), never lowered in a play: an application whose output
+    /// ordinal is `q` has left that storage once `q + horizon` is rendered.
+    horizon: i64,
+    /// Its storage moved while held reports were resident, and no omission was counted for it yet.
+    shook: bool,
 }
 
 impl Path {
@@ -160,6 +169,10 @@ impl BusRuns {
             .map(|d| e.eff - d);
         p.eff = Some(e.eff);
         p.delta = delta;
+        // What its lines hold: the history a live line was written with (at most its ring: a
+        // replacement line takes over at most that much); an idle line holds nothing.
+        let held = |l: &DelayLine| if l.live { l.written } else { 0 };
+        p.store = held(&st.tap).max(held(&st.tap_pre));
         p.edge = match target {
             None => Edge::Unrouted,
             Some(d) if e.from == e.eff && e.eff == d => {
@@ -171,6 +184,19 @@ impl BusRuns {
             }
             Some(_) => Edge::Moving,
         };
+    }
+}
+
+impl BusRuns {
+    /// Step 4.7: track `id`'s storage horizon in the current play (0: none known).
+    pub(super) fn horizon(&self, id: TrackId) -> i64 {
+        self.2.iter().find(|p| p.id == id).map_or(0, |p| p.horizon)
+    }
+
+    /// Step 4.7: whether an omission is still to be counted for track `id`'s storage moving while
+    /// reports were resident (true once per movement, then cleared).
+    pub(super) fn take_shook(&mut self, id: TrackId) -> bool {
+        self.2.iter_mut().find(|p| p.id == id).is_some_and(|p| std::mem::take(&mut p.shook))
     }
 }
 
@@ -209,6 +235,28 @@ fn reach(paths: &[Path], s: &Session, i: usize, restart: bool) -> (Reach, bool) 
     (Reach::Unrouted, moved)
 }
 
+/// Step 4.7: the history the delay lines hold along track index `i`'s route to Main (its own and each
+/// bus reader's after it, one hop per track at most): how long an application can stay resident.
+fn storage(paths: &[Path], s: &Session, i: usize) -> usize {
+    let mut sum = 0usize;
+    let mut cur = i;
+    for _ in 0..=s.tracks.len() {
+        let (Some(p), Some(t)) = (paths.get(cur), s.tracks.get(cur)) else { break };
+        if p.id != t.id {
+            break;
+        }
+        sum = sum.saturating_add(p.store);
+        let Route::Bus(b) = &t.mixer.output else { break };
+        match s.tracks.iter().position(|r| {
+            matches!(r.kind, TrackKind::Aux | TrackKind::Folder) && r.audio_from.is_none() && !r.inactive && r.mixer.input == Route::Bus(*b)
+        }) {
+            Some(j) => cur = j,
+            None => break,
+        }
+    }
+    sum
+}
+
 impl StampWriter {
     /// Audio thread, after the strip pass: each VCA's delay through its least delayed steady live
     /// member (`main` less the member's fader offset), and which VCAs have live members at all.
@@ -231,13 +279,31 @@ impl StampWriter {
 
     /// Audio thread, after the strip pass: each writing strip's path (its delay after the stage
     /// `after`) decides whether an unproven stretch of it opens or closes.
+    /// Step 4.7: each track that wrote in the play has its storage horizon raised to its path's
+    /// lines, and a track that did not write this block but whose path moved shakes its held
+    /// reports (a writing track's are shaken by [`StampWriter::settle`]).
     pub(super) fn settle_strips(&mut self, s: &Session, after: i64) {
         for i in 0..self.buses.2.len() {
-            let Path { id, k0, restart, .. } = self.buses.2[i];
-            if let Some(k0) = k0 {
-                let (r, moved) = reach(&self.buses.2, s, i, true);
-                self.settle(i, id, (r, moved, restart), k0, after);
+            let Path { id, k0, restart, start, edge, .. } = self.buses.2[i];
+            if k0.is_none() && start.is_none() {
+                continue;
             }
+            let held = i64::try_from(storage(&self.buses.2, s, i)).unwrap_or(i64::MAX);
+            self.buses.2[i].horizon = self.buses.2[i].horizon.max(held);
+            let (r, moved) = reach(&self.buses.2, s, i, true);
+            if let Some(k0) = k0 {
+                self.settle(i, id, (r, moved, restart), k0, after);
+            } else if self.confirm.on && edge != Edge::Absent && (r == Reach::Moving || moved) {
+                self.shake(i);
+            }
+        }
+    }
+
+    /// Step 4.7: track index `i`'s storage moved; its resident held reports are marked.
+    fn shake(&mut self, i: usize) {
+        let Some(&Path { id, horizon, .. }) = self.buses.2.get(i) else { return };
+        if self.confirm.shake(id, horizon) {
+            self.buses.2[i].shook = true;
         }
     }
 
@@ -304,6 +370,11 @@ impl StampWriter {
         p.prev_ok = r == Reach::Steady;
         p.last_after = Some(after);
         p.start.get_or_insert(k0);
+        // Step 4.7: the storage moved (an edge on the path moved, or the delay after the stage
+        // changed other than by an idle restart): the resident held reports are marked.
+        if r == Reach::Moving || changed {
+            self.shake(i);
+        }
         if let Some((from, end, reason)) = open {
             self.confirm.open(id, from);
             self.confirm.count(reason);

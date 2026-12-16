@@ -38,6 +38,9 @@ fn a_natural_and_a_cut_boundary_coalesce_in_either_order() {
     r.k += 64;
     r.present();
     r.release();
+    // The play's end decides what still waits on its storage (step 4.7).
+    r.stop();
+    r.release();
     let starts = heard(&r, StampKind::Start, 64);
     assert_eq!(starts.len(), 1, "one Start at 64: {:?}", r.of(r.a));
     // The cut held first: no delay after the stage, block 0 presented to 32 when the converter
@@ -51,6 +54,8 @@ fn a_natural_and_a_cut_boundary_coalesce_in_either_order() {
     r.rig.render(5_000);
     r.k += 64;
     r.present();
+    r.release();
+    r.stop();
     r.release();
     let starts = heard(&r, StampKind::Start, 64);
     assert_eq!(starts.len(), 1, "one Start at 64 (cut held first): {:?}", r.of(r.a));

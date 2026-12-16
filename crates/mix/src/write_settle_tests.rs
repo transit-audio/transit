@@ -409,3 +409,34 @@ fn a_second_stretch_in_one_callback_never_ends_the_earlier_run_below_its_reads()
     let ends: Vec<i64> = heard.iter().filter(|x| x.run == r0 && x.kind == End).map(|x| x.ordinal.get()).collect();
     assert_eq!(ends, vec![991], "the first run ends at its last presented read: {shown:?}");
 }
+
+/// Step 4.7, negative finality (STOP 2 of section U; the real-writer property's seeds 98, 111,
+/// 147): 300 samples of padding (the writing strip's line is live), two blocks presented, the third
+/// rendered and discarded by a Locate (its Applied 1,024 has `q` 1,324 in `[1,024, 1,536)`). That
+/// application is still resident in the strip's line (it holds its whole written history up to its
+/// ring), so its unheard decision waits. Two more blocks are presented (the frontier passes 1,324,
+/// so a stretch opening later starts above 1,024). With the padding steady the decision is final
+/// at the play's end: unheard, not unsettled. With the padding rising to 960 then (the storage
+/// moves while it is resident, and the longer delay can pass it again at a presented output) it is
+/// decided `unsettled`: unheard and flagged.
+/// Negative control: storage movement ignored (nothing marked): the moving case's Applied 1,024 is
+/// final unheard, not unsettled.
+#[test]
+fn a_discarded_application_resident_while_its_storage_moves_is_unsettled() {
+    for moves in [false, true] {
+        let mut p = Pass::new(300, |_, _| {});
+        p.blocks(2);
+        p.render();
+        p.rig.eng.discard_unpresented();
+        p.rig.eng.release_write_stamps();
+        p.rx.drain(&mut p.got);
+        p.blocks(2);
+        if moves {
+            p.other.store(960, std::sync::atomic::Ordering::Relaxed);
+        }
+        p.blocks(6);
+        p.stop();
+        let x = p.got.iter().find(|x| x.track == p.a && x.kind == Applied && x.ordinal.get() == 1_024).copied();
+        assert_eq!(x.map(|x| (x.unheard, x.unsettled)), Some((true, moves)), "moves {moves}");
+    }
+}

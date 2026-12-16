@@ -255,6 +255,9 @@ struct Held {
     /// A cut's original evidence: its `seq` and the sample within it (none: a report, or a Locate's
     /// Start no block has rendered yet).
     bind: Option<(u64, usize)>,
+    /// A report: its track's storage moved while the application was still resident in it (step
+    /// 4.7), so a discarded occurrence does not prove it unheard: it is decided `unsettled`.
+    shaken: bool,
 }
 
 /// Why a writing track's stretch is unproven.
@@ -361,7 +364,7 @@ impl Confirm {
             let q = x.output.get();
             (q, q.max(self.last_order(play, x.track)))
         };
-        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false, bind: None })
+        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false, bind: None, shaken: false })
     }
 
     /// The release place of the last held report of `track` in `play` (`i64::MIN`: none).
@@ -447,13 +450,29 @@ impl Confirm {
         let found = self.evidence_reading(self.play, track, k).and_then(|e| Some((e, usize::try_from(k - e.k0.get()).ok()?)));
         let bind = found.map(|(e, i)| (e.seq, i));
         let x = found.map_or(x, |(e, i)| e.name(x, i));
-        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind })
+        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind, shaken: false })
     }
 
     /// Counts one omission for `reason`.
     pub(super) fn count(&self, reason: Reason) {
         let c = if reason == Reason::Unsettled { &self.unsettled } else { &self.unrouted };
         c.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Step 4.7: `track`'s storage moved (its path is not steady this block) while the reports
+    /// still resident in it (`q + horizon` not yet rendered) were held: each is marked, so a
+    /// discarded occurrence no longer decides it unheard (bounded by the held store).
+    /// True when any report was marked.
+    pub(super) fn shake(&mut self, track: TrackId, horizon: i64) -> bool {
+        let (play, rendered) = (self.play, self.rendered);
+        let mut any = false;
+        for h in self.held.iter_mut().filter(|h| h.play == play && h.mark == Mark::Report && h.x.track == track) {
+            if rendered < h.q.saturating_add(horizon) {
+                h.shaken = true;
+                any = true;
+            }
+        }
+        any
     }
 
     /// The presentation frontier of the current play.
@@ -601,7 +620,7 @@ impl Confirm {
             let bind = usize::try_from(qe - ev.q0()).ok().map(|i| (ev.seq, i));
             let x = bind.map_or(base, |(_, i)| ev.name(base, i));
             if !first {
-                ok &= self.insert(Held { x, play: self.play, q: qe, order: qe, mark: Mark::CutEnd, void: false, bind });
+                ok &= self.insert(Held { x, play: self.play, q: qe, order: qe, mark: Mark::CutEnd, void: false, bind, shaken: false });
             }
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..base };
@@ -612,7 +631,7 @@ impl Confirm {
                 let bind = found.map(|(e, i)| (e.seq, i));
                 let x = found.map_or(x, |(e, i)| e.name(x, i));
                 self.unbound += usize::from(bind.is_none());
-                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false, bind });
+                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false, bind, shaken: false });
             }
         }
         ok
@@ -742,6 +761,10 @@ impl StampWriter {
     /// to the ring in order; the first undecided one and everything after it wait.
     pub(crate) fn release(&mut self) {
         let mut n = 0;
+        // Step 4.7 at the held store's bound: past three quarters full, a resident negative decision
+        // is not waited for: it is decided `unsettled` (counted once per release), never dropped.
+        let pressed = self.confirm.held.len().saturating_mul(4) >= self.confirm.held.capacity().saturating_mul(3);
+        let mut forced = false;
         while n < self.confirm.held.len() {
             let h = self.confirm.held[n];
             // Poisoned (a discard the table could not hold): never presented, as a discard.
@@ -751,11 +774,27 @@ impl StampWriter {
             if !(gone || unsure || h.play < self.confirm.play || h.q < self.confirm.presented) {
                 break;
             }
+            // Step 4.7, negative finality: a report whose occurrence was discarded (a Locate) is
+            // final only once the application has drained from its track's storage (`q` plus the
+            // storage horizon rendered) or the play ended (a Stop clears the lines); until then it
+            // waits, and if the storage moved while it was resident it is `unsettled`.
+            let negative = gone && !unsure && h.mark == Mark::Report && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
+            let resident = negative && h.play == self.confirm.play && self.confirm.rendered < h.q.saturating_add(self.buses.horizon(h.x.track));
+            if resident && !h.shaken && !pressed {
+                break;
+            }
             n += 1;
             match h.mark {
                 Mark::Report => {
                     let unheard = (gone || unsure) && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
-                    self.publish(WriteStamp { unheard, ..h.x });
+                    let unsettled = negative && (h.shaken || resident);
+                    if unsettled && !h.shaken {
+                        forced = true;
+                    }
+                    if unsettled && h.shaken && self.buses.take_shook(h.x.track) {
+                        self.confirm.count(Reason::Unsettled);
+                    }
+                    self.publish(WriteStamp { unheard, unsettled, ..h.x });
                 }
                 Mark::CutEnd | Mark::CutStart if !poisoned => self.cut(h),
                 Mark::CutEnd | Mark::CutStart => {}
@@ -766,6 +805,9 @@ impl StampWriter {
             }
         }
         self.confirm.held.drain(..n);
+        if forced {
+            self.confirm.count(Reason::Unsettled);
+        }
         // A discarded interval no held entry can fall in any more is forgotten.
         let (held, mut k) = (&self.confirm.held, 0);
         for j in 0..self.confirm.nd {
