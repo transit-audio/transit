@@ -40,6 +40,7 @@ mod editor_group;
 mod editor_scale;
 mod editors;
 mod external_card;
+mod external_card_model;
 mod external_instrument;
 mod external_measure;
 pub mod fades;
@@ -841,6 +842,8 @@ mod context_menu_reclick_tests;
 mod context_menu_tests;
 #[cfg(test)]
 mod dialog_chrome_tests;
+#[cfg(test)]
+mod external_card_tests;
 #[cfg(test)]
 mod external_measure_tests;
 #[cfg(test)]

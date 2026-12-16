@@ -29,6 +29,15 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// Said when a result belongs to another input, output or rate than the device open now.
 pub const DEVICE_CHANGED: &str = "The audio device changed since this measurement: nothing kept. Measure again.";
+/// Its short form on the card.
+pub(crate) const DEVICE_CHANGED_SHORT: &str = "Audio device changed: nothing kept";
+/// The short form of a cancelled run on the card ([`CANCELLED`] or [`CANCELLED_REOPEN`] its hover).
+pub(crate) const CANCELLED_SHORT: &str = "Measurement cancelled";
+
+/// What a cancelled run of `track` leaves on the card: `say`, stored nothing.
+fn cancelled(track: TrackId, say: &str, keep_on: (String, String)) -> Outcome {
+    Outcome { track, text: say.into(), short: CANCELLED_SHORT.into(), error: false, keep: None, stored: false, keep_on }
+}
 
 /// A Measure the card started and has not collected yet.
 #[derive(Debug, Clone)]
@@ -54,6 +63,11 @@ pub struct Outcome {
     pub track: TrackId,
     /// The result or the refusal, as said.
     pub text: String,
+    /// The card's short form of `text` (its status row; `text` is the hover and the status bar).
+    pub short: String,
+    /// The run failed, was refused or its result cannot be kept: an error. A cancelled run, a
+    /// stored result and one waiting for Keep are not.
+    pub error: bool,
     /// A result whose spread is above 1 ms, stored only when the user presses Keep.
     pub keep: Option<ExternalLatency>,
     /// The result was stored: the card's state line says it ("Measured ... on ..."), not this.
@@ -379,15 +393,32 @@ impl StudioApp {
                 let said = result_text(&m, r.rate);
                 if m.needs_keep(r.rate) {
                     let text = format!("{said}. {}", spread_text(m.spread_ms(r.rate)));
-                    Outcome { track: r.track, text, keep: Some(record), stored: false, keep_on: r.output.clone() }
+                    let short = format!("Spread {:.1} ms is high: not stored", m.spread_ms(r.rate));
+                    Outcome { track: r.track, text, short, error: false, keep: Some(record), stored: false, keep_on: r.output.clone() }
                 } else if self.measured_here(&record, &r.output) {
                     self.store_external(record);
-                    Outcome { track: r.track, text: said, keep: None, stored: true, keep_on: r.output.clone() }
+                    Outcome { track: r.track, short: said.clone(), text: said, error: false, keep: None, stored: true, keep_on: r.output.clone() }
                 } else {
-                    Outcome { track: r.track, text: DEVICE_CHANGED.into(), keep: None, stored: false, keep_on: r.output.clone() }
+                    Outcome {
+                        track: r.track,
+                        text: DEVICE_CHANGED.into(),
+                        short: DEVICE_CHANGED_SHORT.into(),
+                        error: true,
+                        keep: None,
+                        stored: false,
+                        keep_on: r.output.clone(),
+                    }
                 }
             }
-            Err(e) => Outcome { track: r.track, text: error_text(&e, &r.ret), keep: None, stored: false, keep_on: r.output.clone() },
+            Err(e) => Outcome {
+                track: r.track,
+                text: error_text(&e, &r.ret),
+                short: crate::external_card_model::error_short(&e, &r.ret),
+                error: true,
+                keep: None,
+                stored: false,
+                keep_on: r.output.clone(),
+            },
         };
         self.status.set(&outcome.text);
         self.external_measure.outcome = Some(outcome);
@@ -419,6 +450,8 @@ impl StudioApp {
         if !self.measured_here(&record, &on) {
             if let Some(o) = self.external_measure.outcome.as_mut() {
                 o.text = DEVICE_CHANGED.into();
+                o.short = DEVICE_CHANGED_SHORT.into();
+                o.error = true;
             }
             return Err(DEVICE_CHANGED.into());
         }
@@ -440,19 +473,21 @@ impl StudioApp {
             if let Some(o) = self.external_measure.outcome.as_mut().filter(|o| o.keep.is_some()) {
                 o.keep = None;
                 o.text = say.into();
+                o.short = CANCELLED_SHORT.into();
+                o.error = false;
             }
             return;
         };
         #[cfg(test)]
         if let Some(f) = self.external_measure.fake.as_mut() {
             f.cancelled += 1;
-            self.external_measure.outcome = Some(Outcome { track: r.track, text: say.into(), keep: None, stored: false, keep_on: r.output.clone() });
+            self.external_measure.outcome = Some(cancelled(r.track, say, r.output.clone()));
             return;
         }
         if let Some(p) = &self.player {
             p.cancel_external_measure();
         }
-        self.external_measure.outcome = Some(Outcome { track: r.track, text: say.into(), keep: None, stored: false, keep_on: r.output });
+        self.external_measure.outcome = Some(cancelled(r.track, say, r.output));
     }
 
     /// `instrument.measure_external {track?, action?}`: start (returns at once), cancel, keep, or
