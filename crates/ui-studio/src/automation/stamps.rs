@@ -926,7 +926,15 @@ fn point(app: &mut StudioApp, key: &Key, g: &Group, v: f32, held: bool) {
                 w.last = Some((g.id, g.raw));
                 w.all.insert(g.id);
                 #[cfg(test)]
-                app.auto.stamps.written.push((g.id, g.at));
+                {
+                    // The write boundary's own check (review of step 4.1, C3), independent of the
+                    // identity cache above (which a run's end clears): over the whole log of
+                    // successful point writes, a mix identity (run nonzero) is written at most once.
+                    let st = &mut app.auto.stamps;
+                    let again: Vec<(PointId, Samples)> = st.written.iter().copied().filter(|(id, _)| *id == g.id && id.run != 0).collect();
+                    assert!(again.is_empty(), "a second point write for {:?} at {} (written before at {again:?})", g.id, g.at);
+                    st.written.push((g.id, g.at));
+                }
             }
         }
     }

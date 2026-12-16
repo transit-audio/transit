@@ -51,7 +51,9 @@ fn window(t: &T, a: TrackId, from: i64, to: i64) -> Vec<(i64, f32)> {
 ///
 /// Red at 35a05c7e plus the seam: three point writes at 1,050 (Start, Applied, End each wrote).
 /// Negative control: the group written at every report instead of at its end ("interface writes
-/// per report", design j.5).
+/// per report", design j.5). Since the point identity (2a379d59) that mutation writes once and
+/// updates twice, which the write count alone accepts; the test also asserts no update (review of
+/// step 4.1, C3).
 #[test]
 fn a_one_sample_island_writes_one_point() {
     let mut t = T::new();
@@ -67,6 +69,8 @@ fn a_one_sample_island_writes_one_point() {
     let w = written(&t, 9);
     assert_eq!(w.len(), 1, "one point write for the island: {w:?}");
     assert_eq!(w[0].1, 1_050);
+    // No point written inside the group: neither a second write nor an update of the first.
+    assert_eq!(t.app.auto.stamps.updated, 0, "the island's point was written inside its group and updated after");
     assert_eq!(
         window(&t, a, 1_000, 1_200),
         vec![(1_037, OLD), (1_049, OLD), (1_050, -6.0), (1_051, OLD), (1_137, OLD)],
