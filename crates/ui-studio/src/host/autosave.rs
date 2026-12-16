@@ -260,10 +260,19 @@ impl StudioApp {
                     Err(e) => report = format!("{report} The MIDI take couldn't be recovered: {e}"),
                 }
                 // What the engine said that the musician must hear of (an interrupted punch's
-                // MIDI, a recording kept where it was found): each once, in the order said.
+                // MIDI, a recording kept where it was found): each once, in the order said. A
+                // sentence a recording notice of this pass says (a take kept unplaced) is said by
+                // the notices that lead the report, never a second time here.
+                let noticed: Vec<String> = self
+                    .engine
+                    .notices()
+                    .since(said.notices)
+                    .filter(|e| transit_engine::recording_notice::is_recording(e))
+                    .map(|e| e.reason.clone())
+                    .collect();
                 let mut forwarded: Vec<String> = Vec::new();
                 for m in self.engine.messages_since(said.messages).iter().filter(|m| transit_engine::autosave::reported_at_recovery(m)) {
-                    if !forwarded.contains(m) {
+                    if !forwarded.contains(m) && !noticed.contains(m) {
                         forwarded.push(m.clone());
                     }
                 }

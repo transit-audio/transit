@@ -399,3 +399,56 @@ fn the_same_leftover_recovered_twice_is_one_event() {
     let groups = transit_engine::notice::grouped(events.iter().copied());
     assert_eq!(transit_engine::notice::subjects_text(&groups[0]), "Vox");
 }
+
+/// The file the real writer leaves for take `member` of the pass `pass` on `track`: a decision of
+/// `lead` frames under `flags`, then the audio blocks `audio` (lead first), the header rewritten.
+fn punch_file(track: TrackId, member: u32, pass: u128, flags: u16, lead: u64, audio: &[u64]) -> Vec<u8> {
+    use transit_playback::record::press::PassOrigin;
+    use transit_playback::record::write_log::{PunchTake, punch_take_writes};
+    let decision =
+        PressDecision { flags: flags::FINALIZED | flags, lead_frames: lead, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let origin = PassOrigin { pass: PassId::from_bits(pass), session_rate: RATE };
+    let take = PunchTake { track, channels: CHANNELS, file_rate: RATE, member, origin, decision };
+    let mut steps = vec![Step::Publish];
+    steps.extend(audio.iter().map(|&n| Step::Audio(n)));
+    steps.push(Step::Header);
+    let calls = punch_take_writes(&take, &steps, sample).unwrap();
+    prefix(&calls, calls.len(), None)
+}
+
+/// The plan of one pass `kind` over the takes `takes` (each track's file), members in order.
+fn plan_on(kind: Plan, takes: &[(TrackId, PathBuf)]) -> Recording {
+    let mut p = plan(kind, takes[0].0, takes[0].1.clone());
+    let first = p.takes[0].clone();
+    for (track, path) in &takes[1..] {
+        let mut take = first.clone();
+        take.track = *track;
+        take.path = path.clone();
+        p.takes.push(take);
+    }
+    p
+}
+
+/// K2 (review finding 4): at Stop, a take whose file belongs to another pass is kept unplaced while
+/// another take of the pass is placed; the status line says the unplaced one, with its path, once.
+#[test]
+fn an_unplaced_take_is_said_at_stop_beside_a_placed_one() {
+    let dir = transit_test_support::TestDir::created("press-reasons-stop-unplaced");
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let bass = TrackId(app.run("track.new", json!({"name": "Bass", "format": "stereo"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let voice = vox(&mut app);
+    let (pb, pv) = (dir.join("Bass_01.wav"), dir.join("Vox_01.wav"));
+    std::fs::write(&pb, punch_file(bass, 0, PASS, 0, 1_000, &[1_000, 400])).unwrap();
+    std::fs::write(&pv, punch_file(voice, 1, crate::crash_enum_audio_tests::OTHER_PASS, 0, 1_000, &[1_000, 400])).unwrap();
+    app.record_start = LATCH;
+    app.take_plan = Some(plan_on(Plan::Decided(1_000), &[(bass, pb.clone()), (voice, pv.clone())]));
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(LATCH + 2_000, None, None);
+    app.finished_test_takes = Some((vec![(bass, pb), (voice, pv.clone())], None));
+    app.stop_play();
+    assert!(app.take_plan.is_none(), "the pass was placed: {}", app.status);
+    assert_eq!(app.engine.session().track(bass).unwrap().clips().len(), 1, "Bass placed: {}", app.status);
+    let unplaced = format!("A recording could not be placed automatically. Its file was kept at {}.", pv.display());
+    let status = app.status.to_string();
+    assert_eq!(status.matches(unplaced.trim_end_matches('.')).count(), 1, "said once: {status}");
+}

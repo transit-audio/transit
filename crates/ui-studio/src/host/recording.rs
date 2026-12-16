@@ -858,14 +858,14 @@ impl StudioApp {
         // first, after the tracks it happened on ("Bass, Keys: The beginning of this recording
         // was unavailable. ..."; past three tracks "Bass, Keys and 7 more"), each reason once.
         // They LEAD the report, so no width hides a loss or an estimate. A take kept unplaced is
-        // said with its path by the recovery's own report; the complete message, every track
-        // with its reason, is `transit_engine::notice::report`.
+        // one of them, with its path, at Stop as at recovery (review finding 4: never left out
+        // because another take of the pass was placed); the complete message, every track with
+        // its reason, is `transit_engine::notice::report`.
         let events: Vec<&transit_engine::notice::Event> =
             self.engine.notices().since(mark.notices).filter(|e| transit_engine::recording_notice::is_recording(e)).collect();
         let groups = transit_engine::notice::grouped(events.iter().copied());
         let outcomes: Vec<String> = groups
             .iter()
-            .filter(|g| g.class.id != transit_engine::recording_notice::UNPLACED.id)
             .map(|g| {
                 let mut reasons: Vec<&str> = Vec::new();
                 for r in g.events.iter().map(|e| e.reason.trim_end_matches('.')) {
@@ -1184,7 +1184,7 @@ pub(crate) struct LapMark {
     pub(crate) messages: u64,
     short: u64,
     /// The engine's notice log before the placement: this pass's notices are those after it.
-    notices: transit_engine::notice::EventId,
+    pub(crate) notices: transit_engine::notice::EventId,
 }
 
 /// A captured event as the journal keeps it (device frame, not yet placed); None for what
