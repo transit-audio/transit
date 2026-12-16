@@ -268,6 +268,9 @@ struct Muted {
 pub(super) struct Native {
     buttons: transport::Buttons,
     worker: ingress::Worker,
+    /// Clock follow (rig builds): the thin feed's control side and the rig's log line.
+    #[cfg(feature = "clock-follow-rig")]
+    rig: ingress::follow_feed::RigLink,
     /// The MIDI output thread (#61) and, until the audio side takes it, its playback producer.
     out: midi_out::Out,
     playback: Option<midi_out::Producer>,
@@ -318,6 +321,8 @@ impl Native {
         Ok(Self {
             buttons: transport::Buttons::default(),
             worker,
+            #[cfg(feature = "clock-follow-rig")]
+            rig: ingress::follow_feed::RigLink::default(),
             out,
             playback: Some(playback),
             io: None,
@@ -661,6 +666,17 @@ impl Native {
     pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
         // The hosted transport sender's guard request (the maps reach it through the book).
         self.settle_sync_guard();
+        // Clock follow (rig builds): the in-force sync source's opening to the worker's thin feed.
+        #[cfg(feature = "clock-follow-rig")]
+        {
+            let view = self.guard_view();
+            let config = view
+                .source_opening
+                .zip(view.source.map(|s| s.generation))
+                .map(|((input, _), generation)| ingress::follow_feed::FeedConfig { input, generation });
+            let worker = &self.worker;
+            self.rig.service(config, |feed| worker.set_follow_feed(feed));
+        }
         // No route of this runtime before the worker has taken all of it (#760).
         if !self.bind() {
             return;

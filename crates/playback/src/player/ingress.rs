@@ -15,6 +15,8 @@ use transit_midi_io::{InputBoundary, InputConsumer, InputEvent};
 use transit_mix::{EngineEpoch, EventOutcome, Message, NoteId, SlotBinding, Source};
 
 const BATCH: usize = 256;
+#[cfg(feature = "clock-follow-rig")]
+pub(in crate::player) mod follow_feed;
 mod transport;
 /// A port with no admitting route that holds more than this many events (all already shown by the
 /// MIDI Monitor) is trimmed to half of it.
@@ -285,9 +287,10 @@ impl Mon {
     /// Drains the port's sync lane into the clock follower and publishes each snapshot to the
     /// input's slot. Runs every step for every input, monitor open or not: bounded by one lane,
     /// allocation-free and lock-free.
-    fn follow_clock(&mut self, id: u64, consumer: &mut InputConsumer) {
+    fn follow_clock(&mut self, id: u64, consumer: &mut InputConsumer, mut pulse: impl FnMut(transit_midi_io::ClockPulse)) {
         let Self { follow, slot, .. } = self;
-        follow.drain(consumer, id, |snapshot| {
+        follow.drain(consumer, id, |clock, snapshot| {
+            pulse(clock);
             if let Some((shared, slot)) = slot.as_ref() {
                 shared.publish_clock(*slot, snapshot);
             }
@@ -360,6 +363,9 @@ pub(super) enum Update {
         token: u64,
         cutoffs: Vec<(u64, u64)>,
     },
+    /// Clock follow (rig builds): the followed source's thin feed, made on control; `None`: none.
+    #[cfg(feature = "clock-follow-rig")]
+    FollowFeed(Option<Box<follow_feed::FollowFeed>>),
 }
 
 /// Control-side handle. Drop closes admission immediately and wakes the worker;
@@ -411,6 +417,8 @@ impl Worker {
             maps: None,
             map_out,
             resumed: 0,
+            #[cfg(feature = "clock-follow-rig")]
+            feed: None,
             #[cfg(test)]
             between_check_and_push: None,
             #[cfg(test)]
@@ -602,6 +610,15 @@ impl Worker {
         Ok(())
     }
 
+    /// Clock follow (rig builds): hands the worker the followed source's feed (or none). `Err`:
+    /// the queue was full; control hands it over again.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn set_follow_feed(&self, feed: Option<follow_feed::FollowFeed>) -> Result<(), &'static str> {
+        self.attach.try_send(Update::FollowFeed(feed.map(Box::new))).map_err(|_| "clock follow feed queue unavailable")?;
+        self.thread.thread().unpark();
+        Ok(())
+    }
+
     /// Tests: when `hold`, the worker's next pass stops after it took its queued updates and
     /// before its transport scan, until released ([`Self::scan_held`] says when it is there).
     #[cfg(any(test, feature = "test-hooks"))]
@@ -760,6 +777,9 @@ struct Pump {
     map_out: rtrb::Producer<MapEvent>,
     /// The last handover whose boundary the worker applied ([`Update::Resume`]).
     resumed: u64,
+    /// Clock follow (rig builds): the followed source's thin feed.
+    #[cfg(feature = "clock-follow-rig")]
+    feed: Option<Box<follow_feed::FollowFeed>>,
     /// Tests: runs after the route check and before the echo push, where a preemption can land.
     #[cfg(test)]
     between_check_and_push: Option<Box<dyn FnMut() + Send>>,

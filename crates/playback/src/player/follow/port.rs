@@ -41,7 +41,7 @@ impl PortFollow {
 
     /// Drains up to one lane's worth of Clocks, publishing a snapshot after each. Returns how many
     /// were taken. Bounded, allocation-free and lock-free.
-    pub fn drain(&mut self, consumer: &mut InputConsumer, opening: u64, mut publish: impl FnMut(&Snapshot)) -> usize {
+    pub fn drain(&mut self, consumer: &mut InputConsumer, opening: u64, mut publish: impl FnMut(transit_midi_io::ClockPulse, &Snapshot)) -> usize {
         // The sticky flag only says the lane was full; the ordinals say where, so it is cleared here
         // and the gap does the work when the next Clock arrives.
         let _ = consumer.take_sync_loss();
@@ -49,7 +49,7 @@ impl PortFollow {
         for _ in 0..SYNC_CAPACITY {
             let Some(pulse) = consumer.pop_clock() else { break };
             let snapshot = self.push(pulse, opening);
-            publish(&snapshot);
+            publish(pulse, &snapshot);
             taken += 1;
         }
         taken

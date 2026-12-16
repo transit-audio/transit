@@ -99,6 +99,13 @@ impl Pump {
                 }
                 Ok(Update::Maps(maps)) => self.maps = Some(maps),
                 Ok(Update::Lane(lane)) => self.lane = Some(*lane),
+                #[cfg(feature = "clock-follow-rig")]
+                Ok(Update::FollowFeed(feed)) => {
+                    if let Some(old) = self.feed.take() {
+                        old.withdraw();
+                    }
+                    self.feed = feed;
+                }
                 Ok(Update::Resume { token, cutoffs }) => {
                     for input in &mut self.inputs {
                         if let Some((_, cutoff)) = cutoffs.iter().find(|(id, _)| *id == input.id) {
@@ -228,8 +235,18 @@ impl Pump {
         }
         // The clock follower of every input (ADR 0043 amendment 2026-12-10 (2), item 1.3). A Clock
         // sends nothing to the audio thread, so it does not count as work that needs the linger.
+        // Clock follow (rig builds): the followed source's Clocks also go to its thin feed.
+        #[cfg(feature = "clock-follow-rig")]
+        let feed_input = self.feed.as_ref().map(|f| f.config.input);
         for input in &mut self.inputs {
-            input.mon.follow_clock(input.id, &mut input.consumer);
+            #[cfg(feature = "clock-follow-rig")]
+            if Some(input.id) == feed_input
+                && let Some(feed) = self.feed.as_deref_mut()
+            {
+                input.mon.follow_clock(input.id, &mut input.consumer, |pulse| feed.clock(pulse));
+                continue;
+            }
+            input.mon.follow_clock(input.id, &mut input.consumer, |_| {});
         }
         // MIDI Learn (ADR 0028): zero cost without mappings or an armed learn (two loads and a
         // flag). Otherwise every open port is read without popping, so a controller no track
@@ -252,7 +269,15 @@ impl Pump {
         let learning = self.shared.learn.load(Ordering::Acquire);
         for input in &mut self.inputs {
             let Input { id, consumer, mon, boundary, .. } = input;
+            #[cfg(feature = "clock-follow-rig")]
+            let mut feed = self.feed.as_deref_mut().filter(|f| f.config.input == *id);
             consumer.scan_transport(|raw, independent| {
+                // Clock follow (rig builds): the followed source's thin feed sees every transport
+                // copy of its port.
+                #[cfg(feature = "clock-follow-rig")]
+                if independent && let Some(feed) = feed.as_deref_mut() {
+                    feed.transport(&raw);
+                }
                 let short = InputEvent {
                     bytes: [raw.bytes[0], raw.bytes[1], raw.bytes[2]],
                     len: raw.len,
@@ -290,6 +315,15 @@ impl Pump {
                     worked = true;
                 }
             });
+        }
+        // Clock follow (rig builds): the source's Clocks drained once more after its transport scan
+        // (the ordering rule of `follow_feed`), then the feed applies this pass in `seq` order.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(feed) = self.feed.as_deref_mut() {
+            if let Some(input) = self.inputs.iter_mut().find(|i| i.id == feed.config.input) {
+                input.mon.follow_clock(input.id, &mut input.consumer, |pulse| feed.clock(pulse));
+            }
+            feed.apply();
         }
         let pass_on = !suspended
             && (learning
@@ -496,6 +530,8 @@ impl Drop for Pump {
                 Ok(Update::Maps(maps)) => drop(maps),
                 Ok(Update::Buttons(buttons)) => drop(buttons),
                 Ok(Update::Lane(lane)) => drop(lane),
+                #[cfg(feature = "clock-follow-rig")]
+                Ok(Update::FollowFeed(feed)) => drop(feed),
                 Ok(Update::Resume { .. }) => {}
                 Ok(Update::Routes { routes, .. }) => {
                     for (permit, _) in routes {

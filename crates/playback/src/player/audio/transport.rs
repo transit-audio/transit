@@ -66,7 +66,7 @@ impl Transport {
     }
 
     /// The host time presenting `output_frame`, when the device clock map is valid.
-    fn presented(&self, output_frame: u64) -> Option<u64> {
+    pub(super) fn presented(&self, output_frame: u64) -> Option<u64> {
         match (self.clock_map, self.clock_now) {
             (Some(map), Some(now)) => map.frame_to_host(self.clock_key, output_frame, now).ok(),
             _ => None,
@@ -329,7 +329,7 @@ impl Transport {
     }
 
     /// Drop a count-in under way, withdrawing its recording start.
-    fn end_count_in(&mut self) {
+    pub(super) fn end_count_in(&mut self) {
         if let Some(waiting) = self.waiting.take() {
             self.record_start.cancel(waiting.ticket);
         }
@@ -359,7 +359,7 @@ impl Transport {
     /// frames after the next consumed one, and the playhead shows it until then. A lead the
     /// timeline cannot represent (a start within it of the earliest position) restarts the
     /// converter instead, so the position is presented on the next consumed frame.
-    fn lead_in(&mut self, from: Samples, ahead: u64) {
+    pub(super) fn lead_in(&mut self, from: Samples, ahead: u64) {
         match self.timeline.lead_in(ahead) {
             Ok(()) if ahead == 0 => self.realign = true,
             Ok(()) => {

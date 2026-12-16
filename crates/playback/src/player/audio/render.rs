@@ -71,6 +71,11 @@ impl Audio {
                 frames = frames.min(usize::try_from(end - state.render_position).map_err(|_| timeline_map::MapError::Arithmetic)?);
             }
         }
+        // Clock follow (rig builds): a start or stop by the followed source at this boundary, and
+        // the session samples the block covers while following plays.
+        #[cfg(feature = "clock-follow-rig")]
+        let follow_span = self.follow_boundary(frames)?;
+        let state = &mut self.transport;
         let counting = state.count_in;
         if let Some(c) = counting {
             frames = frames.min(usize::try_from(c.left).unwrap_or(usize::MAX));
@@ -82,6 +87,8 @@ impl Audio {
         // is not delay-compensated and is never part of a bounce (ADR 0027 decision 1).
         let gain = if self.render_tap.as_ref().is_some_and(|t| t.busy()) { 0.0 } else { gain };
         self.plans.set_metronome(gain, click);
+        #[cfg(feature = "clock-follow-rig")]
+        self.plans.set_follow_span(follow_span);
         if let Some(marker) = &self.marker {
             marker.enter(crate::telemetry::Phase::MidiDispatch, None);
         }
@@ -170,9 +177,14 @@ impl Audio {
             self.publish_count_in();
         }
         let state = &mut self.transport;
+        // While following plays the block covers the session samples of its musical span.
+        #[cfg(feature = "clock-follow-rig")]
+        let covered = follow_span.unwrap_or(frames as i64);
+        #[cfg(not(feature = "clock-follow-rig"))]
+        let covered = frames as i64;
         if state.playing {
             state.render_position =
-                state.render_position.checked_add(frames as i64).filter(|p| *p <= MAX_POSITION).ok_or(timeline_map::MapError::Arithmetic)?;
+                state.render_position.checked_add(covered).filter(|p| *p <= MAX_POSITION).ok_or(timeline_map::MapError::Arithmetic)?;
         }
         Ok(())
     }
