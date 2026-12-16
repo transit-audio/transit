@@ -862,6 +862,15 @@ fn the_track_header_column_matches_tokens_json_both_ways() {
     assert_eq!((crate::theme::text_on(DARK.record), light), (DARK.ink_dark, LIGHT.ink_light), "the writing chip's ink in each set");
 }
 
+/// A locked clip's mark (#841): `clipLock`, every number and string both ways; the glyph is an
+/// icon the app ships.
+#[test]
+fn the_clip_lock_glyph_matches_tokens_json_both_ways() {
+    use tokens::clip_lock as cl;
+    same_block(&json(), "clipLock", cl::METRICS, cl::STRINGS);
+    assert_eq!(crate::icons::Icon::Lock.name(), cl::ICON, "the glyph is the shipped lock icon");
+}
+
 /// One block's numbers and strings both ways: every leaf in the file has its constant and no
 /// constant lacks its leaf.
 fn same_block(v: &Value, key: &str, metrics: &[(&str, f32)], strings: &[(&str, &str)]) {
