@@ -854,8 +854,11 @@ impl StudioApp {
         // This pass's recording outcomes (ADR 0073 amendment 2026-12-13, part 5, and part 7.7's
         // MIDI press loss), each take's its own notice with its track (the recording-notice
         // rulings of 2026-12-15), said from their grouped view: one sentence per outcome, worst
-        // first, after the tracks it happened on ("Bass, Keys: The beginning of this recording
-        // was unavailable. ..."; past three tracks "Bass, Keys and 7 more"), each reason once.
+        // first, the outcome and then the tracks it happened on ("The beginning of this recording
+        // was unavailable. ... Tracks: Bass, Keys"; past three tracks "Bass, Keys and 7 more"),
+        // each reason once. Known limit (review finding 2): very long track names in a narrow
+        // window can still push names past the bar's edge; the outcome itself comes first, and the
+        // notice surface (a separate job) is where every name is shown in full.
         // They LEAD the report, so no width hides a loss or an estimate. A take kept unplaced is
         // one of them, with its path, at Stop as at recovery (review finding 4: never left out
         // because another take of the pass was placed); the complete message, every track with
@@ -872,7 +875,16 @@ impl StudioApp {
                         reasons.push(r);
                     }
                 }
-                format!("{}: {}", transit_engine::notice::subjects_text(g), reasons.join(". "))
+                // The outcome first, then whom (review finding 2): a clipped status bar shows
+                // what went wrong before the names.
+                let tracks = g.subjects().iter().all(|(s, _)| matches!(s, transit_engine::notice::Subject::Track { .. }));
+                let label = match (tracks, g.subjects().len() > 1) {
+                    (true, false) => "Track",
+                    (true, true) => "Tracks",
+                    (false, false) => "Recording",
+                    (false, true) => "Recordings",
+                };
+                format!("{}. {label}: {}", reasons.join(". "), transit_engine::notice::subjects_text(g))
             })
             .collect();
         if files > 2 || u64::try_from(short.len()).unwrap_or(u64::MAX) != files {

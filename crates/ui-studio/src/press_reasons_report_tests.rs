@@ -355,8 +355,9 @@ fn a_late_latch_placed_at_stop_with_its_agreeing_plan_says_the_shortened_beginni
 
 /// The recording-notice rulings of 2026-12-15 on the status line: twelve tracks shortened in one
 /// pass and one estimated (an audio take and a MIDI track's estimate, two events of one class).
-/// The report LEADS with each outcome after its tracks, worst first, so no width hides the loss:
-/// "Track 0, Track 1 and 10 more: <shortened>. Synth, Vox: <estimated>."; each reason once; the
+/// The report LEADS with each outcome, then its tracks, worst first, so no width hides the loss:
+/// "<shortened> Tracks: Track 0, Track 1 and 10 more. <estimated> Tracks: Synth, Vox."; each
+/// reason once (the order changed by review finding 2, K6); the
 /// complete message (`notice::report`) names every track with its reason.
 #[test]
 fn a_loss_on_many_tracks_leads_the_status_line_and_the_full_message_names_every_track() {
@@ -374,7 +375,7 @@ fn a_loss_on_many_tracks_leads_the_status_line_and_the_full_message_names_every_
     app.engine.say_recording_outcomes(Some(PassId::from_bits(PASS)), &said);
     let mut report = "Recorded 14 clips".to_string();
     app.report_lap_notes(&mut report, mark);
-    let lead = format!("Track 0, Track 1 and 10 more: {SHORTENED} Synth, Vox: {ESTIMATED} Recorded 14 clips");
+    let lead = format!("{SHORTENED} Tracks: Track 0, Track 1 and 10 more. {ESTIMATED} Tracks: Synth, Vox. Recorded 14 clips");
     assert!(report.starts_with(&lead), "{report}");
     says("many tracks", &report, &[SHORTENED, ESTIMATED], &[LOST, UNVERIFIED]);
     let full = transit_engine::notice::report(app.engine.notices().events());
@@ -515,4 +516,33 @@ fn a_lead_only_take_at_stop_is_a_notice_of_its_track() {
     let events: Vec<(String, String)> = said_events(&app).into_iter().filter(|(_, r)| r.starts_with("The take on Vox contains only ")).collect();
     assert_eq!(events.len(), 1, "{events:?}: {}", app.status);
     assert_eq!(events[0].0, "Vox");
+}
+
+/// Twelve tracks shortened and an audio and a MIDI estimate said in one pass; the status report.
+fn fourteen_tracks(app: &mut StudioApp) -> String {
+    use transit_engine::recording_notice::{Reason, Said};
+    let shortened: Vec<TrackId> = (0..12)
+        .map(|k| TrackId(app.run("track.new", json!({"name": format!("Track {k}"), "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap()))
+        .collect();
+    let voice = vox(app);
+    let synth = TrackId(app.run("track.new", json!({"name": "Synth", "kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mark = app.lap_mark();
+    let mut said: Vec<Said> = vec![Said::new(synth, Reason::Estimated)];
+    said.extend(shortened.iter().map(|&track| Said::new(track, Reason::Shortened)));
+    said.push(Said::new(voice, Reason::Estimated));
+    app.engine.say_recording_outcomes(Some(PassId::from_bits(PASS)), &said);
+    let mut report = "Recorded 14 clips".to_string();
+    app.report_lap_notes(&mut report, mark);
+    report
+}
+
+/// K6 (review finding 2, the cheap half): within each segment the outcome comes before the tracks
+/// it happened on, so a clipped status bar shows what went wrong before whom; each reason once.
+#[test]
+fn each_outcome_comes_before_its_track_names_on_the_status_line() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let report = fourteen_tracks(&mut app);
+    let lead = format!("{SHORTENED} Tracks: Track 0, Track 1 and 10 more. {ESTIMATED} Tracks: Synth, Vox. Recorded 14 clips");
+    assert!(report.starts_with(&lead), "{report}");
+    says("outcome first", &report, &[SHORTENED, ESTIMATED], &[LOST, UNVERIFIED]);
 }
