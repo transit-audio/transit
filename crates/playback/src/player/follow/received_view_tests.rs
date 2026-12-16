@@ -6,7 +6,7 @@
 //! mark. The consumer's half (the published snapshot, the applied lifecycle's receipt, the parked
 //! position where playback stopped and a local Locate moving it) is F5's; here the unit must give
 //! it values it cannot confuse. Synthetic streams at 120 BPM; no test reads the host clock.
-use super::received::{Base, Input, Observed, Omission, Pending, PendingKind, Position, Received, Transport, View};
+use super::received::{Base, Input, Observed, Omission, Pending, PendingKind, Phase, Position, Received, Transport, View};
 
 const T: u64 = 20_833_333;
 
@@ -131,4 +131,38 @@ fn a_marked_stop_continues_marked() {
     let v = r.clocks(1);
     assert_eq!((v.reference.unwrap().origin, v.reference.unwrap().newest()), (at(8, true), 8));
     assert!(v.anchor.is_some(), "a marked Continue must establish a running anchor");
+}
+
+/// The renderer's read (Round 11): while the source runs, the view says "running at tick n with
+/// period p, as of time t": the newest stamped running Clock's tick (the reference's newest) and its
+/// stamp, and the period (the estimate, else the held period). A known omission moves the
+/// reference on, not that point; a Stop and a new Start withdraw it until their first Clock; a
+/// running Song Position's first Clock takes the new reference.
+#[test]
+fn the_view_says_running_at_tick_n_with_period_p_as_of_time_t() {
+    let mut r = R { f: Received::open(Some(T)), now: 1_000_000_000 };
+    let v = r.send(Input::Start);
+    assert_eq!((v.phase, v.period_ns), (None, Some(T as f64)), "pending: no point yet; the provisional period is held");
+    let v = r.clocks(1);
+    assert_eq!(v.phase, Some(Phase { tick: 0, stamp_ns: r.now }), "the Start's first Clock is tick 0 at its stamp");
+    assert_eq!(v.period_ns, Some(T as f64), "one stamp: no estimate, the held (provisional) period");
+    let v = r.clocks(12);
+    assert_eq!(v.phase, Some(Phase { tick: 12, stamp_ns: r.now }));
+    assert_eq!(v.reference.unwrap().newest(), 12);
+    let p = v.period_ns.unwrap();
+    assert!((p - T as f64).abs() < 1.0, "the estimate of an even 20,833,333 ns grid: {p}");
+    let stamped = r.now;
+    let v = r.send(Input::Discontinuity { omission: Omission::Known(3), transport: Transport::Intact });
+    assert_eq!(v.reference.unwrap().newest(), 15, "three omitted Clocks count");
+    assert_eq!(v.phase, Some(Phase { tick: 12, stamp_ns: stamped }), "an omission has no stamp: the point stays");
+    let v = r.clocks(1);
+    assert_eq!(v.phase, Some(Phase { tick: 16, stamp_ns: r.now }));
+    let v = r.send(Input::SongPosition(4));
+    assert_eq!(v.phase, Some(Phase { tick: 16, stamp_ns: r.now }), "a Locate waits for its Clock");
+    let v = r.clocks(1);
+    assert_eq!(v.phase, Some(Phase { tick: 24, stamp_ns: r.now }), "the Locate's first Clock is its address");
+    assert_eq!(r.send(Input::Stop).phase, None, "stopped: no running point");
+    assert!(r.send(Input::Stop).period_ns.is_some(), "the period is kept through a Stop");
+    assert_eq!(r.send(Input::Start).phase, None);
+    assert_eq!(r.clocks(1).phase, Some(Phase { tick: 0, stamp_ns: r.now }));
 }

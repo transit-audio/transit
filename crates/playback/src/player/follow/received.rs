@@ -263,12 +263,26 @@ pub struct Pending {
     pub origin: Position,
 }
 
+/// Where the running reference is in time (Round 11 of the F1 note: the read a renderer lacks):
+/// the newest running Clock that carried a stamp is at `tick` (the reference's own count) and
+/// arrived at `stamp_ns`. With a period `p` the reference is at `tick + (t - stamp_ns) / p` at host
+/// time `t`. Known omissions after that Clock move the reference on without moving this point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Phase {
+    pub tick: u64,
+    pub stamp_ns: u64,
+}
+
 /// One consistent read of what the unit keeps, for a consumer to publish (gap 1): the observed
 /// transport; the running reference with its anchor (what a join uses: the anchor is `None` while
 /// none is usable, during a receipt stall included); the pending origin with its kind; and the
 /// retained source position (where a Continue resumes), each with its own mark. The rendered
 /// position and where playback actually stopped (parked) are the consumer's and are not here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// The renderer's read (clock follow slice 1): `phase`, the newest stamped running Clock while a
+/// reference exists, and `period_ns`, the period a consumer uses (the estimate, else the held
+/// period): "running at tick n with period p, as of time t".
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     pub observed: Observed,
     pub reference: Option<Reference>,
@@ -276,6 +290,8 @@ pub struct View {
     pub pending: Option<Pending>,
     pub retained: Option<Position>,
     pub stalled: bool,
+    pub phase: Option<Phase>,
+    pub period_ns: Option<f64>,
 }
 
 /// One window point: the Clock's ordinal (received Clocks plus known omissions), its stamp, and its
@@ -393,6 +409,8 @@ pub struct Received {
     provisional: Option<f64>,
     newest_receipt: Option<u64>,
     stall: Option<Stall>,
+    /// The newest stamped running Clock of the current reference ([`Phase`]).
+    phase: Option<Phase>,
 }
 
 fn valid_period(ns_per_tick: f64) -> Option<f64> {
@@ -416,6 +434,7 @@ impl Received {
             provisional: provisional_ns_per_tick.and_then(|p| valid_period(p as f64)),
             newest_receipt: None,
             stall: None,
+            phase: None,
         }
     }
 
@@ -552,6 +571,7 @@ impl Received {
     fn exhaust(&mut self) {
         self.unknown();
         self.reference = None;
+        self.phase = None;
     }
 
     /// A Clock: expiry is evaluated against its own receipt before the receipt updates the newest
@@ -568,6 +588,7 @@ impl Received {
         }
         if self.observed != Observed::Stopped {
             self.count(1);
+            self.phase = self.reference.map(|r| Phase { tick: r.newest(), stamp_ns: stamp });
         }
     }
 
@@ -617,6 +638,7 @@ impl Received {
     fn start(&mut self) {
         self.restart_window();
         self.reference = None;
+        self.phase = None;
         self.anchor = None;
         self.pending = Some(Pending { kind: PendingKind::Start, origin: Position { base: Base::Source, tick: 0, marked: false } });
         self.observed = Observed::StartPending;
@@ -638,6 +660,7 @@ impl Received {
             }
         }
         self.reference = None;
+        self.phase = None;
         self.anchor = None;
         self.observed = Observed::Stopped;
     }
@@ -688,7 +711,19 @@ impl Received {
             pending: self.pending,
             retained: self.retained,
             stalled: self.stall.is_some(),
+            phase: self.phase(),
+            period_ns: self.period(),
         }
+    }
+
+    /// The newest stamped running Clock of the current reference: its tick and stamp.
+    pub fn phase(&self) -> Option<Phase> {
+        self.phase.filter(|_| self.reference.is_some())
+    }
+
+    /// The period a consumer uses (nanoseconds per tick): the estimate, else the held period.
+    pub fn period(&self) -> Option<f64> {
+        self.estimate.or(self.held_period())
     }
 
     /// The retained source position: transit's next reference position for Continue.
