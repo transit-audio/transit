@@ -427,3 +427,6 @@ fn an_end_below_the_runs_newest_point_edits_nothing() {
 
 #[path = "stamps_locate_tests.rs"]
 mod locate;
+
+#[path = "stamps_real.rs"]
+mod real;

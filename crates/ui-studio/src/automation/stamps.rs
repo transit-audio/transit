@@ -113,6 +113,12 @@ impl PointId {
     pub(crate) fn play(&self) -> u64 {
         self.play
     }
+
+    /// Its track, lane and application render ordinal (tests).
+    #[cfg(test)]
+    pub(crate) fn at(&self) -> (TrackId, StampLane, i64) {
+        (self.track, self.lane, self.r)
+    }
 }
 
 /// One point waiting for the mix's report.
@@ -245,6 +251,10 @@ pub(crate) struct Stamps {
     pub(crate) seam_behind: bool,
     #[cfg(test)]
     pub(crate) behind: usize,
+    /// Test seam: a test that measures second writes of one application (#614, the real-writer
+    /// property) keeps every write in `written` instead of stopping at the first second one.
+    #[cfg(test)]
+    pub(crate) seam_again: bool,
 }
 
 impl Stamps {
@@ -942,7 +952,7 @@ fn point(app: &mut StudioApp, key: &Key, g: &Group, v: f32, held: bool) {
                     // its position, and they may name one position again in a later run, as laps do.)
                     let st = &mut app.auto.stamps;
                     let again: Vec<(PointId, Samples)> = st.written.iter().copied().filter(|(id, _)| *id == g.id && id.play != 0).collect();
-                    assert!(again.is_empty(), "a second point write for {:?} at {} (written before at {again:?})", g.id, g.at);
+                    assert!(again.is_empty() || st.seam_again, "a second point write for {:?} at {} (written before at {again:?})", g.id, g.at);
                     st.written.push((g.id, g.at));
                 }
             }
