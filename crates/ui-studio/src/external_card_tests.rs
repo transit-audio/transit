@@ -557,3 +557,61 @@ fn a_failed_measure_never_hides_the_buffer_warning() {
     assert_eq!(r.view().status, "Buffer now 128, measured at 64", "the warning outranks the new failure");
     assert!(r.app.status.contains("The return clipped: lower the synth"), "the failure's sentence is in the status bar: {}", r.app.status);
 }
+
+/// What the card shows in one frame: its parts' rectangles, the view (Measure's label and
+/// blocker, the status row, the figure) and the shapes painted over the card, as text.
+fn still(r: &Rig) -> (String, String) {
+    let card = r.card();
+    let c = rect(card.rect);
+    let shapes: Vec<String> =
+        r.shapes.iter().filter(|s| s.shape.visual_bounding_rect().intersects(c)).map(|s| format!("{:?} {:?}", s.clip_rect, s.shape)).collect();
+    (format!("{card:?}"), shapes.join("\n"))
+}
+
+/// The maintainer's preview: "Measure again" flickered by itself. With the card held in each state
+/// and no input at all, every frame draws the same card: Measure's label, availability and
+/// rectangle, the status row and every shape over the card.
+#[test]
+fn the_card_is_still_without_input_in_every_state() {
+    type Set = fn(&mut Rig);
+    let states: [(&str, Set); 7] = [
+        ("not measured", |_| {}),
+        ("measured", |r| r.measure(955, 19.0)),
+        ("stale by buffer", |r| {
+            r.measure(955, 19.0);
+            r.buffer(128);
+        }),
+        ("stale by rate", |r| {
+            r.measure(955, 19.0);
+            let mut io = r.app.engine.io_map().clone();
+            io.external_latency.iter_mut().for_each(|m| m.rate = 44_100);
+            r.app.engine.set_io_map(io);
+            r.frames(3);
+        }),
+        ("a failed outcome over a stale figure", |r| {
+            r.measure(955, 19.0);
+            r.fail(clipped());
+            r.buffer(128);
+            r.fail(clipped());
+        }),
+        ("a failed outcome", |r| r.fail(clipped())),
+        ("measuring", |r| {
+            r.click(r.card().external_measure);
+            r.app.external_measure.fake.as_mut().unwrap().progress = Some(Progress { note: 3, of: 8, level: 0.5 });
+            r.frames(2);
+        }),
+    ];
+    for case in CASES {
+        for (what, set) in states {
+            let mut r = Rig::new(case);
+            set(&mut r);
+            r.frames(2);
+            let first = still(&r);
+            assert!(!first.1.is_empty(), "{what}: something is drawn");
+            for n in 0..30 {
+                r.frame(Vec::new());
+                assert_eq!(still(&r), first, "{what} at {}: frame {n} differs from the first", case.0);
+            }
+        }
+    }
+}
