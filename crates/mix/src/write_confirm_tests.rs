@@ -339,6 +339,9 @@ fn d2_a_locates_start_inside_a_later_discard_is_not_made() {
     assert_eq!(r.rx.omitted(), 0, "both discards proven: nothing omitted");
 }
 
+#[path = "write_rank_tests.rs"]
+mod rank;
+
 /// One block of evidence of track 1, by hand: its reads start at `x`, source ordinals at `k0`.
 fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
     let mut segs = confirm::Segments::default();

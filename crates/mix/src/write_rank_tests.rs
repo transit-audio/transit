@@ -1,0 +1,57 @@
+//! Step 4.2 of #614's presentation across paths (design b.5, "Same-sample rank"): at one
+//! application of one track the held entries leave as Start, Applied, GlideEnd, End, whether the
+//! cut was held by a discard (a Locate, a Stop) or by an unproven stretch. The interface writes an
+//! End with the value in force when it arrives, so a cut End after an Applied of the same sample
+//! carries the new value; a cut Start before it begins the run the Applied's point belongs to.
+
+use super::*;
+
+/// The published reports as (kind, source ordinal).
+fn kinds(rx: &mut WriteStamps) -> Vec<(StampKind, i64)> {
+    let mut got = Vec::new();
+    rx.drain(&mut got);
+    got.iter().map(|x| (x.kind, x.ordinal.get())).collect()
+}
+
+/// The discard path (review of step 4.1, C1, at the writer): track 1 reaches Main 64 samples after
+/// its stage. Block A reads source ordinals 0 to 63 (output 64 to 127), block B 64 to 127 (output
+/// 128 to 191) with a new step: its Applied at 64 is held at output 128. Presented to 100, the
+/// converter restarts: `[100, 128)` is discarded, so the Locate's Start lies at output 128, the
+/// Applied's own application. The Start leaves before the Applied.
+/// Red at 88f47088: the cut is held after the Applied (equal place), so it is published after it.
+/// Negative control: the rank ignored in `insert` ("cuts placed after an equal-ordinal Applied").
+#[test]
+fn a_cut_start_precedes_an_applied() {
+    let (mut w, mut rx) = StampWriter::new();
+    w.confirm.on = true;
+    w.confirm.note(confirm::Evidence { after: 64, ..evidence(0, 0, 1, 1) });
+    w.confirm.note(confirm::Evidence { after: 64, ..evidence(64, 64, 2, 1) });
+    assert!(w.confirm.hold(WriteStamp::new(StampKind::Applied, 2, TrackId(1), StampLane::Volume, 64, SourceOrd::new(64)).reaching(64)));
+    w.confirm.rendered_to(128);
+    w.confirm.presented_to(100);
+    w.discard_unpresented();
+    w.confirm.rendered_to(192);
+    w.confirm.presented_to(192);
+    w.release();
+    assert_eq!(kinds(&mut rx), vec![(StampKind::End, 35), (StampKind::Start, 64), (StampKind::Applied, 64)]);
+}
+
+/// The unproven-stretch path: an Applied held at source ordinal 120 (block from 100, no delay
+/// after the stage), then the stretch's cut End at 120 (the track's last presented read before an
+/// unproven stretch). The End leaves after the Applied, so the interface ends the run with the
+/// value the Applied put in force there.
+/// Red at 88f47088: `insert_at_source` puts the cut before the first report reading 120 or later,
+/// so the End leaves first and carries the old value.
+/// Negative control: the rank ignored in `insert_at_source`.
+#[test]
+fn a_cut_at_an_applied_sample_carries_the_new_value() {
+    let (mut w, mut rx) = StampWriter::new();
+    w.confirm.on = true;
+    w.confirm.note(evidence(100, 1_000, 5, 7));
+    assert!(w.confirm.hold(WriteStamp::new(StampKind::Applied, 5, TrackId(1), StampLane::Volume, 1_020, SourceOrd::new(120))));
+    assert!(w.confirm.hold_cut(TrackId(1), 120, 120, false));
+    w.confirm.rendered_to(164);
+    w.confirm.presented_to(164);
+    w.release();
+    assert_eq!(kinds(&mut rx), vec![(StampKind::Applied, 120), (StampKind::End, 120)]);
+}

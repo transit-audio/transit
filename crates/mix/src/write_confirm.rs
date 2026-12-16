@@ -162,6 +162,21 @@ enum Mark {
     UnsureStart,
 }
 
+/// The same-sample rank of a held entry (design b.5): at one application of one lane, a Start (the
+/// writer's or a cut) leaves first, then the Applied, the GlideEnd, the End (the writer's or a cut).
+fn rank(h: &Held) -> u8 {
+    match h.mark {
+        Mark::CutStart | Mark::UnsureStart => 1,
+        Mark::CutEnd | Mark::UnsureEnd => 4,
+        Mark::Report => match h.x.kind {
+            StampKind::Start => 1,
+            StampKind::GlideEnd => 3,
+            StampKind::End => 4,
+            StampKind::Applied | StampKind::Took | StampKind::Stopped => 2,
+        },
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Held {
     x: WriteStamp,
@@ -292,23 +307,42 @@ impl Confirm {
         self.held.iter().rev().find(|e| e.play == play && e.mark == Mark::Report && e.x.track == track).map_or(i64::MIN, |e| e.order)
     }
 
+    /// Holds `h` after every held entry at the same place or earlier; a cut goes before the reports
+    /// of its own application (its track, its output ordinal) that rank after it (design b.5,
+    /// same-sample rank: a cut Start before an Applied of that sample).
     fn insert(&mut self, h: Held) -> bool {
         if self.held.len() >= self.held.capacity() {
             return false;
         }
-        let at = self.held.iter().rposition(|e| (e.play, e.order) <= (h.play, h.order)).map_or(0, |i| i + 1);
+        let end = self.held.iter().rposition(|e| (e.play, e.order) <= (h.play, h.order)).map_or(0, |i| i + 1);
+        let at = if h.mark == Mark::Report {
+            end
+        } else {
+            let from = self.held[..end].iter().rposition(|e| (e.play, e.order) != (h.play, h.order)).map_or(0, |i| i + 1);
+            (from..end)
+                .find(|&i| {
+                    let e = &self.held[i];
+                    e.mark == Mark::Report && e.x.track == h.x.track && e.q == h.q && rank(e) > rank(&h)
+                })
+                .unwrap_or(end)
+        };
         self.held.insert(at, h);
         true
     }
 
     /// Holds an unproven stretch's cut `h` (its track and source ordinal in `h.x`) just before the
-    /// first held report of its track reading at or after that ordinal, or after the track's last.
+    /// first held report of its track reading after that ordinal, or reading it and ranking after
+    /// the cut (design b.5: an End after an Applied of the same sample, a Start before it), or after
+    /// the track's last.
     fn insert_at_source(&mut self, mut h: Held) -> bool {
         if self.held.len() >= self.held.capacity() {
             return false;
         }
-        let k = h.x.ordinal.get();
-        let first = self.held.iter().position(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && e.x.ordinal.get() >= k);
+        let (k, r) = (h.x.ordinal.get(), rank(&h));
+        let first = self
+            .held
+            .iter()
+            .position(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && (e.x.ordinal.get(), rank(e)) > (k, r));
         match first {
             Some(i) => {
                 h.order = self.held[i].order;

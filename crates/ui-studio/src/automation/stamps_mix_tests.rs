@@ -424,3 +424,6 @@ fn an_end_below_the_runs_newest_point_edits_nothing() {
     assert_eq!(t.points(a, &AutoParam::Volume), before, "an End below the run's newest point edits nothing");
     assert_eq!(t.app.auto.stamps.behind, 1, "refused once");
 }
+
+#[path = "stamps_locate_tests.rs"]
+mod locate;
