@@ -771,6 +771,7 @@ fn measure_button(app: &mut StudioApp, ui: &mut Ui, pc: &egui::Painter, clip: Re
         return;
     }
     let blocked = if set { app.external_measure_blocker(t) } else { Some(CHOOSE_FIRST.to_string()) };
+    app.note_external_measure_blocker(t, blocked.as_deref());
     let label = model::measure_label(false, again);
     let resp = ui.interact(b.intersect(clip), ui.id().with(("ext_measure", t.0)), Sense::click());
     paint_button(pc, b, label, font, &resp, blocked.is_none());

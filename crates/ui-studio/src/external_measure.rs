@@ -106,6 +106,45 @@ pub(crate) struct FakeMeasure {
     pub buffer: Option<u32>,
     /// The output map has not settled.
     pub unsettled: bool,
+    /// The clock service's report this frame, read in place of `unsettled` when set (a test drives
+    /// the real report of a steady device frame by frame).
+    pub clock: Option<transit_playback::device_clock::ClockReport>,
+}
+
+/// The least time between two log lines about Measure's availability ([`BlockerLog`]).
+pub(crate) const BLOCKER_LOG_GAP: Duration = Duration::from_secs(1);
+
+/// Logs Measure's availability on the card when its reason changes (the Measure again flicker,
+/// 2026-12-16: if it ever alternates again on a tester's machine, the log names the input). At
+/// most one line per [`BLOCKER_LOG_GAP`]: changes in between are counted and said with the next
+/// line, so a reason that flips every frame logs once a second, never once a frame.
+#[derive(Debug, Default)]
+pub(crate) struct BlockerLog {
+    last: Option<(TrackId, Option<String>)>,
+    logged_at: Option<Instant>,
+    unlogged: u32,
+}
+
+impl BlockerLog {
+    /// The line to log for Measure on `track` blocked by `reason` (`None`: available) at `now`, if any.
+    pub(crate) fn note(&mut self, track: TrackId, reason: Option<&str>, now: Instant) -> Option<String> {
+        let changed = self.last.as_ref().is_none_or(|(t, r)| *t != track || r.as_deref() != reason);
+        if changed {
+            self.last = Some((track, reason.map(str::to_owned)));
+            self.unlogged += 1;
+        }
+        if self.unlogged == 0 || self.logged_at.is_some_and(|at| now.duration_since(at) < BLOCKER_LOG_GAP) {
+            return None;
+        }
+        let state = reason.map_or_else(|| "available".to_owned(), |why| format!("unavailable: {why}"));
+        let more = match self.unlogged {
+            0 | 1 => String::new(),
+            n => format!(" ({} changes since the last line)", n),
+        };
+        self.logged_at = Some(now);
+        self.unlogged = 0;
+        Some(format!("External Instrument card: Measure on track {} {state}{more}", track.0))
+    }
 }
 
 /// The card's Measure state.
@@ -113,6 +152,7 @@ pub(crate) struct FakeMeasure {
 pub struct MeasureState {
     pub running: Option<Running>,
     pub outcome: Option<Outcome>,
+    pub(crate) blocker_log: BlockerLog,
     #[cfg(test)]
     pub(crate) fake: Option<FakeMeasure>,
 }
@@ -288,12 +328,9 @@ impl StudioApp {
             port,
             ret,
             ret_found,
-            settled: self
-                .player
-                .as_ref()
-                .and_then(|p| p.midi_status().ok())
-                .and_then(|m| m.timing_quality)
-                .is_some_and(|q| q != transit_playback::device_clock::Quality::Invalid),
+            // The clock service's settled judgment, not whether a map is valid this instant: single
+            // fits come and go on a steady device (bunched USB ASIO callbacks), and Measure with them.
+            settled: self.player.as_ref().and_then(|p| p.midi_status().ok()).is_some_and(|m| m.timing_settled),
             busy: self.external_measure.running.is_some()
                 || self.audio_devices.measuring.is_some()
                 || self.player.as_ref().is_some_and(|p| p.external_measure_running() || p.hardware_probe_running() || p.loop_calibration_running()),
@@ -301,7 +338,8 @@ impl StudioApp {
         #[cfg(test)]
         if let Some(f) = &self.external_measure.fake {
             let port = if matches!(track.midi_output, MidiOutput::External { .. }) { None } else { c.port.clone() };
-            return Conditions { live: true, duplex: true, settled: !f.unsettled, busy: self.external_measure.running.is_some(), port, ..c };
+            let settled = f.clock.map_or(!f.unsettled, |r| r.settled);
+            return Conditions { live: true, duplex: true, settled, busy: self.external_measure.running.is_some(), port, ..c };
         }
         c
     }
@@ -309,6 +347,13 @@ impl StudioApp {
     /// Why Measure on `t` is off now; `None` when it can run.
     pub(crate) fn external_measure_blocker(&self, t: TrackId) -> Option<String> {
         measure_blocker(&self.measure_conditions(t))
+    }
+
+    /// The card drew Measure on `t` with `blocked`: logged when its reason changes ([`BlockerLog`]).
+    pub(crate) fn note_external_measure_blocker(&mut self, t: TrackId, blocked: Option<&str>) {
+        if let Some(line) = self.external_measure.blocker_log.note(t, blocked, Instant::now()) {
+            log::info!("{line}");
+        }
     }
 
     /// The card's Measure (and `instrument.measure_external`): check, then start the run and
