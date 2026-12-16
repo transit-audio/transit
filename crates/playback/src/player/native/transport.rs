@@ -370,6 +370,32 @@ impl Native {
         }
     }
 
+    /// Clock follow (slice 1): `wanted` is control's choice for the effective source (`Some` with
+    /// item 1.4's provisional period in nanoseconds per tick while its mode is Transport and Clock,
+    /// else `None`). The ingress worker follows the in-force source's attached opening under the
+    /// in-force source generation, so a source is followed only once its guard revision is in force;
+    /// a change of the opening or the generation (or of the choice) hands the worker a new follower,
+    /// a newly opened source. The provisional period is taken when the follower is made and does not
+    /// reopen it. Control calls this every frame: an equal source changes nothing, and a hand-over
+    /// the worker's queue refused is tried again.
+    pub(crate) fn configure_clock_follow(&mut self, wanted: Option<Option<u64>>) {
+        let view = self.guard_view();
+        let config = wanted.and_then(|provisional| {
+            let source = view.source.as_ref()?;
+            let (input, _) = view.source_opening?;
+            Some(super::ingress::FollowConfig { input, generation: source.generation, provisional_ns_per_tick: provisional })
+        });
+        let identity = |c: &Option<super::ingress::FollowConfig>| c.map(|c| (c.input, c.generation));
+        if identity(&config) != identity(&self.follow_sent) && self.worker.set_follow(config).is_ok() {
+            self.follow_sent = config;
+        }
+    }
+
+    /// The followed source's state as the ingress worker last published it.
+    pub(crate) fn followed_clock(&self) -> Option<crate::player::follow::publish::FollowState> {
+        self.worker.followed()
+    }
+
     /// The input port of the attached opening `id` (`None`: closed, lost or unknown).
     pub(crate) fn input_port(&self, id: u64) -> Option<PortKey> {
         self.inputs.iter().find(|i| !i.closed && !i.lost && i.attached.as_ref().is_some_and(|(open, _)| *open == id)).map(|i| i.key.clone())

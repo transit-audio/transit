@@ -8,6 +8,7 @@
 //! - `readout`: the per-port single-slot readout to control (item 1.5).
 //! - `received`: received-pulse following (the maintainer's decision of 2026-12-15), a pure unit
 //!   beside the 3a estimator, which it does not read.
+//! - `publish`: the received unit's state for readers (slice 1), and the display rule.
 //!
 //! Nothing here changes what transit plays: transport and playback follow from installment 3b.
 
@@ -15,6 +16,7 @@ mod display;
 mod estimator;
 mod fit;
 mod port;
+pub mod publish;
 mod readout;
 pub mod received;
 

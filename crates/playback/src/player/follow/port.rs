@@ -39,9 +39,9 @@ impl PortFollow {
         self.estimator.push(pulse.host_ns, opening)
     }
 
-    /// Drains up to one lane's worth of Clocks, publishing a snapshot after each. Returns how many
-    /// were taken. Bounded, allocation-free and lock-free.
-    pub fn drain(&mut self, consumer: &mut InputConsumer, opening: u64, mut publish: impl FnMut(&Snapshot)) -> usize {
+    /// Drains up to one lane's worth of Clocks, handing each Clock and the snapshot after it to
+    /// `publish`. Returns how many were taken. Bounded, allocation-free and lock-free.
+    pub fn drain(&mut self, consumer: &mut InputConsumer, opening: u64, mut publish: impl FnMut(ClockPulse, &Snapshot)) -> usize {
         // The sticky flag only says the lane was full; the ordinals say where, so it is cleared here
         // and the gap does the work when the next Clock arrives.
         let _ = consumer.take_sync_loss();
@@ -49,7 +49,7 @@ impl PortFollow {
         for _ in 0..SYNC_CAPACITY {
             let Some(pulse) = consumer.pop_clock() else { break };
             let snapshot = self.push(pulse, opening);
-            publish(&snapshot);
+            publish(pulse, &snapshot);
             taken += 1;
         }
         taken

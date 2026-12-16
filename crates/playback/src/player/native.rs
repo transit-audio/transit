@@ -299,6 +299,8 @@ pub(super) struct Native {
     guard_view: transport::GuardTransition,
     /// Closes the device thread's full queue refused at a handover, sent again before any open.
     closing: Vec<u64>,
+    /// The followed source last handed to the ingress worker for clock follow (slice 1).
+    follow_sent: Option<ingress::FollowConfig>,
 }
 
 impl Native {
@@ -335,6 +337,7 @@ impl Native {
             closing: Vec::new(),
             sync_guard: None,
             guard_view: transport::GuardTransition::default(),
+            follow_sent: None,
         })
     }
 

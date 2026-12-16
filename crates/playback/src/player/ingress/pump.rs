@@ -99,6 +99,12 @@ impl Pump {
                 }
                 Ok(Update::Maps(maps)) => self.maps = Some(maps),
                 Ok(Update::Lane(lane)) => self.lane = Some(*lane),
+                Ok(Update::Follow(source)) => {
+                    if source.is_none() {
+                        self.follow_readout.clear();
+                    }
+                    self.follow = source;
+                }
                 Ok(Update::Resume { token, cutoffs }) => {
                     for input in &mut self.inputs {
                         if let Some((_, cutoff)) = cutoffs.iter().find(|(id, _)| *id == input.id) {
@@ -228,8 +234,16 @@ impl Pump {
         }
         // The clock follower of every input (ADR 0043 amendment 2026-12-10 (2), item 1.3). A Clock
         // sends nothing to the audio thread, so it does not count as work that needs the linger.
+        // The followed source (clock follow slice 1): its port's horizon is read before either of
+        // its lanes is (the ordering rule of `follow_source`).
+        if let Some(follow) = self.follow.as_deref_mut()
+            && let Some(input) = self.inputs.iter().find(|i| i.id == follow.config.input)
+        {
+            follow.begin(input.consumer.horizon());
+        }
         for input in &mut self.inputs {
-            input.mon.follow_clock(input.id, &mut input.consumer);
+            let source = self.follow.as_deref_mut().filter(|f| f.config.input == input.id);
+            input.mon.follow_clock(input.id, &mut input.consumer, source);
         }
         // MIDI Learn (ADR 0028): zero cost without mappings or an armed learn (two loads and a
         // flag). Otherwise every open port is read without popping, so a controller no track
@@ -252,7 +266,12 @@ impl Pump {
         let learning = self.shared.learn.load(Ordering::Acquire);
         for input in &mut self.inputs {
             let Input { id, consumer, mon, boundary, .. } = input;
+            let mut source = self.follow.as_deref_mut().filter(|f| f.config.input == *id);
             consumer.scan_transport(|raw, independent| {
+                // The followed source sees every transport-lane copy of its port, in the scan.
+                if independent && let Some(source) = source.as_deref_mut() {
+                    source.transport(&raw);
+                }
                 let short = InputEvent {
                     bytes: [raw.bytes[0], raw.bytes[1], raw.bytes[2]],
                     len: raw.len,
@@ -290,6 +309,9 @@ impl Pump {
                     worked = true;
                 }
             });
+        }
+        if let Some(follow) = self.follow.as_deref_mut() {
+            follow.apply();
         }
         let pass_on = !suspended
             && (learning
@@ -496,6 +518,7 @@ impl Drop for Pump {
                 Ok(Update::Maps(maps)) => drop(maps),
                 Ok(Update::Buttons(buttons)) => drop(buttons),
                 Ok(Update::Lane(lane)) => drop(lane),
+                Ok(Update::Follow(source)) => drop(source),
                 Ok(Update::Resume { .. }) => {}
                 Ok(Update::Routes { routes, .. }) => {
                     for (permit, _) in routes {

@@ -2,6 +2,7 @@
 //! consumers and a bounded action producer, never devices, plug-ins or editors.
 //! Main retains the input handles; closing one invalidates its source first.
 use super::follow::PortFollow;
+use super::follow::publish::{FollowState, Readout};
 use super::midi_map::{self, MapEvent, Snapshot};
 use super::monitor::{self, Dir, MonitorEvent, Tap};
 use super::{ActionResult, PlayedMidi, PlayedNote, RuntimeControl, midi_out, sources};
@@ -15,7 +16,10 @@ use transit_midi_io::{InputBoundary, InputConsumer, InputEvent};
 use transit_mix::{EngineEpoch, EventOutcome, Message, NoteId, SlotBinding, Source};
 
 const BATCH: usize = 256;
+mod follow_source;
 mod transport;
+pub use follow_source::FollowConfig;
+use follow_source::FollowSource;
 /// A port with no admitting route that holds more than this many events (all already shown by the
 /// MIDI Monitor) is trimmed to half of it.
 const MONITOR_TRIM: usize = 512;
@@ -283,11 +287,15 @@ impl Mon {
     }
 
     /// Drains the port's sync lane into the clock follower and publishes each snapshot to the
-    /// input's slot. Runs every step for every input, monitor open or not: bounded by one lane,
+    /// input's slot; each Clock also goes to `source` when this input is the followed source (clock
+    /// follow slice 1). Runs every step for every input, monitor open or not: bounded by one lane,
     /// allocation-free and lock-free.
-    fn follow_clock(&mut self, id: u64, consumer: &mut InputConsumer) {
+    fn follow_clock(&mut self, id: u64, consumer: &mut InputConsumer, mut source: Option<&mut FollowSource>) {
         let Self { follow, slot, .. } = self;
-        follow.drain(consumer, id, |snapshot| {
+        follow.drain(consumer, id, |pulse, snapshot| {
+            if let Some(source) = source.as_deref_mut() {
+                source.clock(pulse);
+            }
             if let Some((shared, slot)) = slot.as_ref() {
                 shared.publish_clock(*slot, snapshot);
             }
@@ -360,6 +368,8 @@ pub(super) enum Update {
         token: u64,
         cutoffs: Vec<(u64, u64)>,
     },
+    /// The followed source for clock follow (slice 1), made on control; `None`: none is followed.
+    Follow(Option<Box<FollowSource>>),
 }
 
 /// Control-side handle. Drop closes admission immediately and wakes the worker;
@@ -374,6 +384,8 @@ pub struct Worker {
     tap: RefCell<rtrb::Consumer<Stamped>>,
     /// MIDI Learn events for Main (ADR 0028).
     maps: RefCell<rtrb::Consumer<MapEvent>>,
+    /// The followed source's state as the worker publishes it (clock follow slice 1).
+    follow: Arc<Readout>,
 }
 impl Worker {
     pub fn start(lane: action_lane::Control<Packet, ActionResult>) -> std::io::Result<Self> {
@@ -398,6 +410,7 @@ impl Worker {
         let (tap, tap_receive) = rtrb::RingBuffer::new(TAP_CAPACITY);
         let (map_out, map_receive) = rtrb::RingBuffer::new(MAP_CAPACITY);
         let (transport_out, transport) = transport::pair();
+        let follow = Arc::new(Readout::default());
         let mut pump = Pump {
             transport_out,
             lane,
@@ -411,6 +424,8 @@ impl Worker {
             maps: None,
             map_out,
             resumed: 0,
+            follow: None,
+            follow_readout: Arc::clone(&follow),
             #[cfg(test)]
             between_check_and_push: None,
             #[cfg(test)]
@@ -449,7 +464,22 @@ impl Worker {
             thread,
             tap: RefCell::new(tap_receive),
             maps: RefCell::new(map_receive),
+            follow,
         })
+    }
+
+    /// Hands the followed source to the worker (clock follow slice 1): a new follower of a newly
+    /// opened source for `config`, or none. The follower is made here, so the worker allocates
+    /// nothing. `Err`: the worker's queue was full; control hands it over again.
+    pub(super) fn set_follow(&self, config: Option<FollowConfig>) -> Result<(), &'static str> {
+        let source = config.map(|config| Box::new(FollowSource::new(config, Arc::clone(&self.follow))));
+        self.attach.try_send(Update::Follow(source)).map_err(|_| "clock follow queue unavailable")
+    }
+
+    /// The followed source's state as the worker last published it (none: no source followed, or
+    /// a publication kept overlapping the read).
+    pub(super) fn followed(&self) -> Option<FollowState> {
+        self.follow.read()
     }
 
     /// Open the input with this runtime's HostOrigin before attaching. The caller
@@ -760,6 +790,9 @@ struct Pump {
     map_out: rtrb::Producer<MapEvent>,
     /// The last handover whose boundary the worker applied ([`Update::Resume`]).
     resumed: u64,
+    /// The followed source (clock follow slice 1) and the readout it publishes to.
+    follow: Option<Box<FollowSource>>,
+    follow_readout: Arc<Readout>,
     /// Tests: runs after the route check and before the echo push, where a preemption can land.
     #[cfg(test)]
     between_check_and_push: Option<Box<dyn FnMut() + Send>>,
