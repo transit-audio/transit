@@ -262,6 +262,10 @@ fn named_lanes(t: &Track) -> Lanes {
 pub(crate) struct StripRun {
     run: Runs,
     last: Option<LastRead>,
+    /// A step became due in a block the strip did not process (skipped: recovery, the pool): its
+    /// fader applied nothing then, so the step's Applied is reported at the strip's next processed
+    /// block, where the stage applied it and its glide began (review of #614 r8, (c)).
+    due: bool,
 }
 
 impl WriteStamp {
@@ -697,6 +701,15 @@ impl StampWriter {
                 st.stamp_run.last = None;
                 continue;
             }
+            // The strip did not process this block (a skip): its stages applied nothing and its
+            // glide state is the last processed block's, so nothing is reported from it; a step due
+            // now is applied, and reported, at its next processed block (review of #614 r8, (c):
+            // written is what was applied and heard).
+            if st.obs_proc.processed_at == 0 || st.obs_proc.processed_ord != at.ordinal.get() {
+                st.stamp_run.due |= due;
+                continue;
+            }
+            let due = due || std::mem::take(&mut st.stamp_run.due);
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
             if self.take_break(t.id) {
@@ -748,7 +761,7 @@ impl StampWriter {
                     // Not the storage of this session (no plan adopted since the ring was made):
                     // the track keeps no state, and its reports begin a new run at every block
                     // (more is cut, nothing continues across a cut it did not see).
-                    let mut sr = StripRun { run: [self.fresh(), self.fresh()], last: None };
+                    let mut sr = StripRun { run: [self.fresh(), self.fresh()], last: None, due: false };
                     self.lanes(&at, t, (0, 0), (at.history, 0), due, Glide::NONE, map, &mut sr);
                 }
             }

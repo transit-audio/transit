@@ -479,3 +479,71 @@ fn a_discarded_gap_resident_while_its_storage_moves_is_unsettled_at_its_cut_star
         assert_eq!(counted, if moves { 2 } else { 0 }, "moves {moves}: the omissions counted");
     }
 }
+
+/// The review of #614 r8 (codex-review-614-r8.md), (c), the wrong recorded value, as stated: 48
+/// kHz, blocks of 64; 64 samples at 0 dB; the writing strip skipped for one block (the scheduling
+/// seam's skip, as recovery and the pool skip a strip) while the session adopts -6 dB; two more
+/// blocks rendered; everything presented; the Stop. The fader's glide toward -6 dB runs from the
+/// block the strip resumes in. The confirmed End at source ordinal 255 must write what was heard
+/// there: the step's value plus where the glide stood, as the interface reads the reports (the
+/// value of the newest Applied's step; its glide only when that Applied moved the lane and named a
+/// glide start), against the level the strip actually played at 255 (decoded from Main: the other
+/// track's constant share taken out; the writing strip's share at sample 10 is 0 dB).
+/// Red at c8c6d00c exactly as the review derived it: the skipped block reported the step's Applied
+/// at 64 with the stale idle glide (0), so the End wrote -6 dB where -0.598 dB was heard. Now the
+/// skipped block reports nothing (the run's cached End at 63 closes it) and the Applied is reported
+/// at 128, where the stage applied the step and its glide started (+6 dB from the target).
+/// Negative control: a skipped strip reported as if processed: -6 dB again.
+#[test]
+fn a_skipped_block_writes_the_value_heard_after_it() {
+    let mut p = Pass::with(64, 0, |_, _| {});
+    let mut out = Vec::new();
+    for b in 0..4 {
+        if b < 2 {
+            p.s.track_mut(p.a).unwrap().mixer.volume_db = if b == 0 { 0.0 } else { -6.0 };
+            p.s.write_serial += 1;
+        }
+        let s = p.s.clone();
+        p.rig.publish(&s);
+        if b == 1 {
+            let table = p.rig.eng.plan.as_deref().unwrap().tables.strip_of(p.a).unwrap();
+            p.rig.eng.mute_next_block(&[(table, crate::sched_seam::Mute::Skip)]);
+        }
+        out.extend_from_slice(&p.rig.render(p.k)[0]);
+        p.rig.eng.mutes.clear();
+        p.k += 64;
+        p.rig.eng.presented_to(p.k);
+        p.rig.eng.release_write_stamps();
+        p.rx.drain(&mut p.got);
+    }
+    p.stop();
+    let other = out[64 + 10];
+    let own = out[10] - other;
+    let heard = |i: usize| 20.0 * ((out[i] - other) / own).log10();
+    let step = |serial: u64| if serial <= 1 { 0.0f32 } else { -6.0 };
+    let (mut value, mut serial, mut gliding) = (None, 0, false);
+    let mut written = None;
+    for x in p.got.iter().filter(|x| x.track == p.a && x.lane == StampLane::Volume) {
+        match x.kind {
+            Applied => {
+                let moved = x.serial != serial;
+                serial = x.serial;
+                value = Some(step(x.serial));
+                if moved {
+                    gliding = x.glide_db != 0.0;
+                }
+            }
+            StampKind::GlideEnd => gliding = false,
+            End if x.ordinal.get() == 255 && !x.unheard => written = value.map(|v| v + if gliding { x.glide_db } else { 0.0 }),
+            _ => {}
+        }
+    }
+    let shown: Vec<_> = p
+        .got
+        .iter()
+        .filter(|x| x.track == p.a && x.lane == StampLane::Volume)
+        .map(|x| (x.kind, x.ordinal.get(), x.serial, x.glide_db, x.unheard))
+        .collect();
+    let w = written.unwrap_or_else(|| panic!("no heard End at 255: {shown:?}"));
+    assert!((w - heard(255)).abs() < 0.05, "written {w} dB at 255, heard {} dB: {shown:?}", heard(255));
+}
