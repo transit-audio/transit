@@ -490,3 +490,12 @@ url = "https://github.com/transit-audio/transit/compare/7453aef9b9c31739093df11f
 bullets = [
   "Low Latency (#739): changing Low Latency while a Play, Locate or Record start is still pending no longer replaces what that start was waiting for; the start goes ahead and the change applies right after it. During a take the control refuses the change with its message.",
 ]
+
+[[entries]]
+id = "landing-0882a216"
+kind = "landing"
+date = 2026-12-15T22:49:18Z
+url = "https://github.com/transit-audio/transit/compare/c6f30bd932372e797a5f8cd0fce7989d9e43e546...0882a216e6e557b2d5e6e3617cd5d9bbb967024c"
+bullets = [
+  "Outputs button (#365): the outputs chip on an instrument card is now an Outputs button under the format line. Its list opens upward with New Track from Output on top, and Enter or Space opens it, the arrow keys move, Enter picks and Escape closes. Holding Enter or Space makes one track, not several.",
+]
