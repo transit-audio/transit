@@ -41,6 +41,9 @@ pub struct ExternalView {
     pub status_hover: String,
     pub status_action: String,
     pub status_action_rect: [f32; 4],
+    /// The status row's action's widget (for the keyboard).
+    #[serde(skip)]
+    pub status_action_id: Option<egui::Id>,
     /// The device line: short form ("" when empty), hover, its action and rect.
     pub line: String,
     pub line_hover: String,
@@ -393,15 +396,28 @@ pub(crate) fn card(
     let progress = if running { app.external_measure_progress() } else { None };
     let kept = kept_measurement(app, t, rate);
     let pending = outcome.as_ref().filter(|o| !o.stored);
-    let status = match (&port, &report, pending) {
-        _ if running => {
-            Status::Measuring { note: progress.map_or(0, |p| p.note), of: progress.map_or(transit_playback::external_probe::NOTES as u32, |p| p.of) }
-        }
-        _ if !live => Status::NoDevice,
-        (Some(p), _, _) if p.is_empty() => Status::NoPortChosen,
-        (Some(p), _, _) => Status::PortMissing(p),
-        (None, _, Some(o)) => Status::Outcome { short: &o.short, text: &o.text, error: o.error, keep: o.keep.is_some() },
-        (None, Some(r), None) => match r.state {
+    // Every status that holds; the row shows the highest (`model::rank`): a past attempt's outcome
+    // never hides a warning about the present.
+    let mut holding = Vec::with_capacity(5);
+    if running {
+        holding.push(Status::Measuring {
+            note: progress.map_or(0, |p| p.note),
+            of: progress.map_or(transit_playback::external_probe::NOTES as u32, |p| p.of),
+        });
+    }
+    if !live {
+        holding.push(Status::NoDevice);
+    }
+    match &port {
+        Some(p) if p.is_empty() => holding.push(Status::NoPortChosen),
+        Some(p) => holding.push(Status::PortMissing(p)),
+        None => {}
+    }
+    if let Some(o) = pending {
+        holding.push(Status::Outcome { short: &o.short, text: &o.text, error: o.error, keep: o.keep.is_some() });
+    }
+    holding.push(match &report {
+        Some(r) => match r.state {
             ExternalState::NoReturn | ExternalState::NoPort => Status::NoReturn,
             ExternalState::MissingReturn => Status::ReturnMissing(&r.ret),
             ExternalState::NoInput => Status::NoDuplex,
@@ -430,8 +446,10 @@ pub(crate) fn card(
                 _ => Status::Unmeasured,
             },
         },
-        (None, None, None) => Status::NoReturn,
-    };
+        None => Status::NoReturn,
+    });
+    let status = model::pick(holding).unwrap_or(Status::NoReturn);
+    let outcome_shown = matches!(status, Status::Outcome { .. });
     let line = model::status(&status);
     let level = progress.map(|p| {
         let db = if p.level > 0.0 { 20.0 * p.level.log10() } else { crate::widgets::fader::FLOOR_DB };
@@ -441,6 +459,7 @@ pub(crate) fn card(
     let act = status_row(&ctx, ui, pc, clip, (rows.status_glyph, rows.status), &line, level, ("ext_status_action", t.0));
     (v.status, v.status_hover) = (line.short.clone(), line.hover.clone());
     (v.status_action, v.status_action_rect) = act.as_ref().map_or((String::new(), [0.0; 4]), |(l, r, _)| (l.clone(), *r));
+    v.status_action_id = act.is_some().then(|| ui.id().with(("ext_status_action", t.0)));
     if matches!(line.action, Some(Action::Keep)) {
         c.external_keep = v.status_action_rect;
     }
@@ -451,15 +470,22 @@ pub(crate) fn card(
                 let _ = app.keep_external_measure(t);
             }
             Some(Action::Use { .. }) => change = Some(json!({"manual_ms": Value::Null})),
+            Some(Action::Dismiss) => {
+                app.dismiss_external_outcome(t);
+            }
             _ => {}
         }
     }
-    // The full sentence goes to the status bar when a warning or an error appears.
+    // The full sentence goes to the status bar when a warning or an error appears. A Measure in
+    // between does not count as a change: the warning it ran under is not said again over the
+    // Measure's own outcome.
     let said = ui.id().with(("ext_said", t.0));
     if line.severity.is_some() && ctx.data(|d| d.get_temp::<String>(said)).as_deref() != Some(line.hover.as_str()) {
         app.status.set(&line.hover);
     }
-    ctx.data_mut(|d| d.insert_temp(said, if line.severity.is_some() { line.hover.clone() } else { String::new() }));
+    if !running {
+        ctx.data_mut(|d| d.insert_temp(said, if line.severity.is_some() { line.hover.clone() } else { String::new() }));
+    }
 
     // Gain on the return: edited locally, one command when the drag or typing ends.
     gain_field(ui, lane, t, e, rows.gain, &mut change);
@@ -479,7 +505,7 @@ pub(crate) fn card(
         }
     }
     c.external_status = r4(rows.line);
-    c.external_state = outcome.filter(|o| !o.stored).map_or(state, |o| o.text);
+    c.external_state = outcome.filter(|o| !o.stored && outcome_shown).map_or(state, |o| o.text);
     c.external_stale = stale || elsewhere.is_some();
     c.external_severity = line.severity;
     c.external = Some(v);
@@ -535,7 +561,8 @@ fn status_row(
     let font = tokens::LABEL_CAPTION.font_id(ctx);
     let action = line.action.as_ref().map(|a| {
         let label = a.label();
-        let w = pc.layout_no_wrap(label.clone(), small_button_font(ctx), TOKENS.text).size().x + 20.0;
+        let w =
+            if *a == Action::Dismiss { row.height() } else { pc.layout_no_wrap(label.clone(), small_button_font(ctx), TOKENS.text).size().x + 20.0 };
         (a, label, Rect::from_min_max(pos2(row.max.x - w, row.min.y), row.max))
     });
     let end = action.as_ref().map_or(row.max.x, |(_, _, b)| b.min.x - 8.0);
@@ -560,7 +587,16 @@ fn status_row(
         .on_hover_text(&line.hover);
     let (a, label, b) = action?;
     let resp = ui.interact(b.intersect(clip), ui.id().with(salt), Sense::click());
-    paint_button(pc, b, &label, small_button_font(ctx), &resp, true);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+    if *a == Action::Dismiss {
+        // Card status row › Dismiss: the Remove glyph, no face; a ring while it has the keyboard.
+        if resp.has_focus() {
+            pc.rect_stroke(b, c::RADIUS_CONTROL, Stroke::new(c::FOCUS_RING_WIDTH, TOKENS.signal), StrokeKind::Inside);
+        }
+        crate::icons::paint(pc, b.center(), Icon::Remove, 12.0, if resp.hovered() { TOKENS.text } else { TOKENS.text_dim });
+    } else {
+        paint_button(pc, b, &label, small_button_font(ctx), &resp, true);
+    }
     let clicked = resp.on_hover_text(a.hover()).clicked();
     Some((label, r4(b), clicked))
 }

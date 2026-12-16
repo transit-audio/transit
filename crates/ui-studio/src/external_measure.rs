@@ -36,7 +36,7 @@ pub(crate) const CANCELLED_SHORT: &str = "Measurement cancelled";
 
 /// What a cancelled run of `track` leaves on the card: `say`, stored nothing.
 fn cancelled(track: TrackId, say: &str, keep_on: (String, String)) -> Outcome {
-    Outcome { track, text: say.into(), short: CANCELLED_SHORT.into(), error: false, keep: None, stored: false, keep_on }
+    Outcome { track, text: say.into(), short: CANCELLED_SHORT.into(), error: false, keep: None, stored: false, keep_on, basis: None }
 }
 
 /// A Measure the card started and has not collected yet.
@@ -57,7 +57,22 @@ pub struct Running {
     device_rate: Option<u32>,
 }
 
-/// What the card says after a Measure, until the next one on that track.
+/// The conditions a Measure's outcome was said under: the track's MIDI output, return and manual
+/// latency, and the device's rate, buffer and input timing. When any of them changes the attempt no
+/// longer describes the card, and a failed or cancelled outcome is cleared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Basis {
+    output: MidiOutput,
+    ret: String,
+    manual_ms: Option<f32>,
+    rate: u32,
+    device_rate: Option<u32>,
+    buffer: Option<u32>,
+    alignment: transit_model::Alignment,
+}
+
+/// What the card says after a Measure, until the musician acts on that track (see [`Basis`] and
+/// `StudioApp::dismiss_external_outcome`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub track: TrackId,
@@ -75,6 +90,8 @@ pub struct Outcome {
     /// The output device's table key the held result was measured on (`keep` carries its input
     /// and rate); Keep stores it only while all three are still the open ones.
     pub keep_on: (String, String),
+    /// The conditions it was said under, taken at the first frame after it (`None` until then).
+    pub basis: Option<Basis>,
 }
 
 /// A stand-in for the Player's Measure, driven by tests.
@@ -366,9 +383,57 @@ impl StudioApp {
         None
     }
 
+    /// The conditions an outcome on `t` is said under now ([`Basis`]); `None` without the track.
+    fn outcome_basis(&self, t: TrackId) -> Option<Basis> {
+        let s = self.engine.session();
+        let track = s.track(t)?;
+        let e = track.external_instrument();
+        Some(Basis {
+            output: track.midi_output.clone(),
+            ret: e.map(|e| e.ret.clone()).unwrap_or_default(),
+            manual_ms: e.and_then(transit_model::ExternalInstrument::manual_ms),
+            rate: s.sample_rate.hz(),
+            device_rate: self.device_rate(),
+            buffer: self.device_buffer(),
+            alignment: self.input_alignment(),
+        })
+    }
+
+    /// A failed or cancelled outcome (nothing held for Keep, nothing stored) is about one attempt.
+    fn dismissable(o: &Outcome) -> bool {
+        !o.stored && o.keep.is_none()
+    }
+
+    /// Per frame, while no Measure runs: an outcome takes the conditions it is said under; a failed
+    /// or cancelled one is cleared when they change (another MIDI Out or Return, a typed or cleared
+    /// latency, Use, the device's rate, buffer or input timing). Nothing clears it on a timer.
+    fn follow_outcome(&mut self) {
+        let Some(t) = self.external_measure.outcome.as_ref().map(|o| o.track) else { return };
+        let now = self.outcome_basis(t);
+        let Some(o) = self.external_measure.outcome.as_mut() else { return };
+        match (&o.basis, now) {
+            (None, Some(now)) => o.basis = Some(now),
+            (Some(was), now) if Some(was) != now.as_ref() && Self::dismissable(o) => self.external_measure.outcome = None,
+            _ => {}
+        }
+    }
+
+    /// Dismiss on the status row: clear `t`'s failed or cancelled outcome (no data changes).
+    /// Returns whether there was one.
+    pub(crate) fn dismiss_external_outcome(&mut self, t: TrackId) -> bool {
+        let gone = self.external_measure.outcome.as_ref().is_some_and(|o| o.track == t && Self::dismissable(o));
+        if gone {
+            self.external_measure.outcome = None;
+        }
+        gone
+    }
+
     /// Per frame: collect a finished Measure, store it (or hold it for Keep) and say it.
     pub(crate) fn step_external_measure(&mut self) {
-        let Some(r) = self.external_measure.running.clone() else { return };
+        let Some(r) = self.external_measure.running.clone() else {
+            self.follow_outcome();
+            return;
+        };
         let Some(done) = self.poll_external(&r) else { return };
         self.external_measure.running = None;
         let outcome = match done {
@@ -394,10 +459,19 @@ impl StudioApp {
                 if m.needs_keep(r.rate) {
                     let text = format!("{said}. {}", spread_text(m.spread_ms(r.rate)));
                     let short = format!("Spread {:.1} ms is high: not stored", m.spread_ms(r.rate));
-                    Outcome { track: r.track, text, short, error: false, keep: Some(record), stored: false, keep_on: r.output.clone() }
+                    Outcome { track: r.track, text, short, error: false, keep: Some(record), stored: false, keep_on: r.output.clone(), basis: None }
                 } else if self.measured_here(&record, &r.output) {
                     self.store_external(record);
-                    Outcome { track: r.track, short: said.clone(), text: said, error: false, keep: None, stored: true, keep_on: r.output.clone() }
+                    Outcome {
+                        track: r.track,
+                        short: said.clone(),
+                        text: said,
+                        error: false,
+                        keep: None,
+                        stored: true,
+                        keep_on: r.output.clone(),
+                        basis: None,
+                    }
                 } else {
                     Outcome {
                         track: r.track,
@@ -407,6 +481,7 @@ impl StudioApp {
                         keep: None,
                         stored: false,
                         keep_on: r.output.clone(),
+                        basis: None,
                     }
                 }
             }
@@ -418,6 +493,7 @@ impl StudioApp {
                 keep: None,
                 stored: false,
                 keep_on: r.output.clone(),
+                basis: None,
             },
         };
         self.status.set(&outcome.text);

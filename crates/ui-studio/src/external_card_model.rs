@@ -102,6 +102,9 @@ pub(crate) enum Action {
     Use { ms: String },
     /// Unmute an input the feedback detector muted, by its port's name.
     Reenable { port: String },
+    /// Clear a past attempt's outcome from the row (Card status row: an attempt's outcome and its
+    /// dismiss): the Remove glyph in a 22 square, no data changes.
+    Dismiss,
 }
 
 impl Action {
@@ -111,6 +114,7 @@ impl Action {
             Action::Keep => "Keep".into(),
             Action::Use { ms } => format!("Use {ms} ms"),
             Action::Reenable { .. } => "Re-enable".into(),
+            Action::Dismiss => "Dismiss".into(),
         }
     }
 
@@ -120,6 +124,7 @@ impl Action {
             Action::Keep => "Store this measurement although its spread is high".into(),
             Action::Use { ms } => format!("Clear the manual latency and use the measured {ms} ms"),
             Action::Reenable { port } => format!("Unmute {port}'s input; the feedback detector keeps watching it"),
+            Action::Dismiss => "Dismiss this message (it is about the last Measure only)".into(),
         }
     }
 }
@@ -165,7 +170,8 @@ pub(crate) enum Origin<'a> {
     Stale { m: &'a ExternalLatency },
 }
 
-/// What the status row reports, in the code's priority order (the card picks the first that holds).
+/// What the status row reports. More than one may hold; the row shows the one of highest rank
+/// ([`pick`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Status<'a> {
     NoDevice,
@@ -179,8 +185,10 @@ pub(crate) enum Status<'a> {
         note: u32,
         of: u32,
     },
-    /// The last Measure's outcome, until the next one: its short form and whole text, whether it
-    /// failed (an error) or waits for Keep (a warning), or neither (cancelled).
+    /// The last Measure's outcome, until the musician acts (a new Measure, Keep, Dismiss, a typed
+    /// latency, another MIDI Out or Return, a change of the device's buffer, rate or timing): its
+    /// short form and whole text, whether it failed (an error) or waits for Keep (a warning), or
+    /// neither (cancelled).
     Outcome {
         short: &'a str,
         text: &'a str,
@@ -252,9 +260,9 @@ pub(crate) fn status(s: &Status<'_>) -> Line {
             if *keep {
                 Line::warning(*short, format!("{text} Keep stores it anyway; Measure again tries again.")).with(Action::Keep)
             } else if *error {
-                Line::error(*short, *text)
+                Line::error(*short, *text).with(Action::Dismiss)
             } else {
-                Line::neutral(*short, *text)
+                Line::neutral(*short, *text).with(Action::Dismiss)
             }
         }
         Status::Elsewhere(words) => {
@@ -266,6 +274,38 @@ pub(crate) fn status(s: &Status<'_>) -> Line {
         ),
         Status::Playing { origin, rate, buffer } => playing(origin, *rate, *buffer),
     }
+}
+
+/// The status row's precedence, highest first (rank 0):
+/// 1. Measuring.
+/// 2. No audio device.
+/// 3. The MIDI port: none chosen, or missing.
+/// 4. The return: none chosen, missing, or no duplex input.
+/// 5. A warning about the present state of the figure: stale (buffer, rate or both), the device
+///    rate changed, the timing changed.
+/// 6. The last Measure's outcome (failed, cancelled, or waiting for Keep).
+/// 7. The standing state: Not measured, measured elsewhere, Manual, Measured.
+///
+/// A past attempt's outcome never hides a warning about the present (5 above 6); it does explain
+/// why the standing state is still what it is (6 above 7: "Not measured" after a failed Measure
+/// shows the failure).
+#[must_use]
+pub(crate) fn rank(s: &Status<'_>) -> u8 {
+    match s {
+        Status::Measuring { .. } => 0,
+        Status::NoDevice => 1,
+        Status::NoPortChosen | Status::PortMissing(_) => 2,
+        Status::NoReturn | Status::ReturnMissing(_) | Status::NoDuplex => 3,
+        Status::Playing { .. } if status(s).severity.is_some() => 4,
+        Status::Outcome { .. } => 5,
+        Status::Playing { .. } | Status::Elsewhere(_) | Status::Unmeasured => 6,
+    }
+}
+
+/// The status the row shows of those that hold: the highest [`rank`], the first of equals.
+#[must_use]
+pub(crate) fn pick<'a>(holding: impl IntoIterator<Item = Status<'a>>) -> Option<Status<'a>> {
+    holding.into_iter().enumerate().min_by_key(|(i, s)| (rank(s), *i)).map(|(_, s)| s)
 }
 
 fn playing(origin: &Origin<'_>, rate: u32, buffer: Option<u32>) -> Line {

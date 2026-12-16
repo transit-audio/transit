@@ -21,6 +21,8 @@ struct Rig {
     t: TrackId,
     window: [f32; 2],
     shapes: Vec<ClippedShape>,
+    /// The platform output's events of every frame since the last [`Rig::take_events`].
+    events: Vec<egui::output::OutputEvent>,
 }
 
 impl Rig {
@@ -38,7 +40,7 @@ impl Rig {
         app.focus(t);
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::fonts::bundled_for_tests());
-        let mut rig = Rig { app, ctx, time: 0.0, t, window, shapes: Vec::new() };
+        let mut rig = Rig { app, ctx, time: 0.0, t, window, shapes: Vec::new(), events: Vec::new() };
         rig.frames(3);
         rig.ctx.set_pixels_per_point(ppp);
         rig.frames(4);
@@ -62,6 +64,28 @@ impl Rig {
         });
         out.textures_delta.clear();
         self.shapes = out.shapes;
+        self.events.extend(out.platform_output.events);
+    }
+
+    /// Frames over `secs` of the stepped clock, a second a frame: nothing on a timer may act.
+    fn wait(&mut self, secs: usize) {
+        for _ in 0..secs {
+            self.time += 1.0;
+            self.frame(Vec::new());
+        }
+    }
+
+    /// Measure, and the run fails with `e`.
+    fn fail(&mut self, e: MeasureError) {
+        self.click(self.card().external_measure);
+        self.app.external_measure.fake.as_mut().unwrap().result = Some(Err(e));
+        self.frames(3);
+    }
+
+    /// The device's buffer is now `b` (Audio Devices).
+    fn buffer(&mut self, b: u32) {
+        self.app.external_measure.fake.as_mut().unwrap().buffer = Some(b);
+        self.frames(3);
     }
 
     fn frames(&mut self, n: usize) {
@@ -314,4 +338,222 @@ fn the_midi_out_list_opens_upward_and_takes_the_keyboard() {
         r.key(Key::Enter);
         assert!(r.app.engine.session().track(r.t).unwrap().midi_output.is_internal(), "Enter picked the instrument at {}", case.0);
     }
+}
+
+// ---- A past Measure's outcome (the maintainer's preview test, 2026-12-16: "there is no way to get
+// rid of 'return clipped'"; "that clipped message might be suppressing the buffer latency measure
+// again message"). ----
+
+const CLIPPED: &str = "The return clipped";
+
+fn clipped() -> MeasureError {
+    MeasureError::Clipped { peak: 1.0 }
+}
+
+/// What the musician's data is: the manual value, the return, the MIDI output, the stored
+/// measurements and the undo history's length.
+fn data(r: &mut Rig) -> (Option<f32>, String, transit_model::MidiOutput, Vec<transit_model::ExternalLatency>, usize) {
+    let out = r.app.engine.session().track(r.t).unwrap().midi_output.clone();
+    let table = r.app.engine.io_map().external_latency.clone();
+    (r.manual(), r.ret(), out, table, undo_len(&mut r.app))
+}
+
+/// A failed Measure is about one attempt: it stays until the musician acts. Not on a timer, not
+/// on a focus change, not when the Devices pane closes and opens again; Measure again stays
+/// available, and the card says what to do (the hover, and the status bar when it appears).
+#[test]
+fn a_failed_measure_stays_until_the_musician_acts() {
+    let mut r = Rig::new(CASES[1]);
+    r.fail(clipped());
+    assert_eq!((r.view().status.as_str(), r.card().external_severity), (CLIPPED, Some(crate::chrome::Severity::Error)));
+    assert!(r.app.status.contains("lower the synth or the input gain and measure again"), "the status bar says what to do: {}", r.app.status);
+    assert!(r.view().status_hover.contains("lower the synth or the input gain"), "{}", r.view().status_hover);
+    r.wait(120);
+    assert_eq!(r.view().status, CLIPPED, "two minutes of frames");
+    r.focus(r.view().out_id);
+    r.focus(r.view().ret_id);
+    r.ctx.memory_mut(|m| m.stop_text_input());
+    r.ctx.memory_mut(|m| m.surrender_focus(r.view().ret_id.unwrap()));
+    r.frames(3);
+    assert_eq!(r.view().status, CLIPPED, "a focus change");
+    r.app.ui.show_devices = false;
+    r.frames(3);
+    r.app.ui.show_devices = true;
+    r.frames(3);
+    assert_eq!(r.view().status, CLIPPED, "the pane closed and opened again");
+    assert_eq!((r.card().external_measure_text.as_str(), r.card().external_measure_blocked.as_str()), ("Measure again", ""));
+}
+
+/// A second failed attempt replaces the first: one message on the row, one in the status bar.
+#[test]
+fn a_second_failed_measure_shows_one_message() {
+    let mut r = Rig::new(CASES[0]);
+    r.fail(clipped());
+    r.fail(clipped());
+    assert_eq!(r.view().status, CLIPPED);
+    assert_eq!(r.texts(CLIPPED).len(), 1, "drawn once");
+    r.fail(MeasureError::NoSound { found: 0, sent: 8 });
+    assert_eq!(r.view().status, "No sound came back on In 1");
+    assert!(r.texts(CLIPPED).is_empty(), "the first attempt's message is gone");
+}
+
+/// Each act of the musician clears a failed (or cancelled) attempt's message, and the row shows
+/// the state the card is really in.
+#[test]
+fn each_act_clears_a_failed_measure_to_the_true_state() {
+    let not_measured = "Not measured: the synth sounds late";
+    type Act = fn(&mut Rig);
+    let acts: [(&str, Act, &str); 8] = [
+        ("dismiss by mouse", |r| r.click(r.view().status_action_rect), not_measured),
+        (
+            "dismiss by keyboard",
+            |r| {
+                r.focus(r.view().status_action_id);
+                r.key(Key::Enter);
+            },
+            not_measured,
+        ),
+        (
+            "typing a latency",
+            |r| {
+                r.click(r.card().external_latency);
+                r.frame(vec![Event::Text("20".into())]);
+                r.key(Key::Enter);
+            },
+            "Manual \u{b7} 960 samples",
+        ),
+        (
+            "committing a latency by command",
+            |r| {
+                r.app.run("instrument.external", json!({"track": r.t.0, "manual_ms": 20.0})).unwrap();
+                r.frames(3);
+            },
+            "Manual \u{b7} 960 samples",
+        ),
+        (
+            "changing the Return",
+            |r| {
+                r.app.run("instrument.external", json!({"track": r.t.0, "return": "In 2"})).unwrap();
+                r.frames(3);
+            },
+            not_measured,
+        ),
+        (
+            "changing MIDI Out",
+            |r| {
+                r.app.run("midi.output", json!({"track": r.t.0, "port": "internal"})).unwrap();
+                r.frames(3);
+            },
+            "Not playing: no MIDI port",
+        ),
+        ("the buffer size", |r| r.buffer(128), not_measured),
+        (
+            "measuring again",
+            |r| {
+                r.click(r.card().external_measure);
+                r.app.external_measure.fake.as_mut().unwrap().result =
+                    Some(Ok(Measured { frames: 955, spread: 19.0, found: 8, sent: 8, latencies: vec![955; 8], backlog: None, term: false }));
+                r.frames(3);
+            },
+            "Measured \u{b7} 955 samples \u{b7} 48 kHz / 64",
+        ),
+    ];
+    for (what, act, then) in acts {
+        for e in [clipped(), MeasureError::NoSound { found: 0, sent: 8 }, MeasureError::DeviceLost] {
+            let mut r = Rig::new(CASES[1]);
+            r.fail(e);
+            assert_ne!(r.view().status, then, "{what}: the failure shows first");
+            act(&mut r);
+            assert_eq!(r.view().status, then, "{what} after {e:?}");
+        }
+    }
+    // A cancelled run's neutral message goes the same ways.
+    let mut r = Rig::new(CASES[1]);
+    r.click(r.card().external_measure);
+    r.click(r.card().external_measure);
+    assert_eq!((r.view().status.as_str(), r.view().status_action.as_str()), ("Measurement cancelled", "Dismiss"));
+    r.click(r.view().status_action_rect);
+    assert_eq!(r.view().status, not_measured);
+}
+
+/// Dismiss clears the row only: the latency, the selections, the stored measurements and the undo
+/// history are as they were. It is a focusable button named "Dismiss".
+#[test]
+fn dismiss_changes_nothing_but_the_row() {
+    let mut r = Rig::new(CASES[1]);
+    r.measure(955, 19.0);
+    r.app.run("instrument.external", json!({"track": r.t.0, "manual_ms": 20.0})).unwrap();
+    r.frames(3);
+    r.fail(clipped());
+    let v = r.view();
+    assert_eq!((v.status.as_str(), v.status_action.as_str()), (CLIPPED, "Dismiss"));
+    let before = data(&mut r);
+    // Tab from MIDI Out reaches it, and it is announced by its name.
+    r.focus(v.out_id);
+    r.events.clear();
+    let dismiss = v.status_action_id.expect("the dismiss widget");
+    for _ in 0..12 {
+        if r.ctx.memory(|m| m.has_focus(dismiss)) {
+            break;
+        }
+        r.key(Key::Tab);
+    }
+    assert!(r.ctx.memory(|m| m.has_focus(dismiss)), "Tab reaches Dismiss");
+    let named = r.events.iter().any(|e| matches!(e, egui::output::OutputEvent::FocusGained(w) if w.label.as_deref() == Some("Dismiss")));
+    assert!(named, "it is named Dismiss: {:?}", r.events);
+    r.key(Key::Space);
+    assert_eq!(r.view().status, "Manual \u{b7} 960 samples", "the row shows the true state");
+    assert_eq!(r.view().status_action, "Use 19.9 ms");
+    assert_eq!(data(&mut r), before, "nothing else changed");
+}
+
+/// The dismiss control fits the row at 100 and 150 percent and moves nothing: every part of the card
+/// is where it was before the failure, the control sits at the row's trailing edge, and the short
+/// form ends before it.
+#[test]
+fn the_dismiss_control_fits_the_row_without_moving_anything() {
+    for case in CASES {
+        let mut r = Rig::new(case);
+        let parts = |c: &crate::mixer::DeviceCard| {
+            [c.rect, c.external_out, c.external_return, c.external_latency, c.external_measure, c.external_result, c.external_gain, c.external_status]
+        };
+        let before = parts(&r.card());
+        r.fail(clipped());
+        let after = parts(&r.card());
+        assert_eq!(before, after, "nothing moved at {}", case.0);
+        let row = rect(r.card().external_result);
+        let x = rect(r.view().status_action_rect);
+        assert_eq!(x, Rect::from_min_max(pos2(row.max.x - 22.0, row.min.y), row.max), "a 22 square at the row's end at {}", case.0);
+        let text = r.texts(CLIPPED);
+        assert!(text.len() == 1 && !text[0].1, "the short form whole at {}: {text:?}", case.0);
+        assert!(text[0].0.max.x <= x.min.x, "the short form ends before the control at {}", case.0);
+        // The other failures' short forms fit whole beside it; the longest, "Input alignment
+        // changed: measure again", is ellipsized after its meaning (its whole sentence is the hover
+        // and the status bar's).
+        for e in [MeasureError::NotQuiet { peak: 0.5 }, MeasureError::DeviceLost, MeasureError::NoSound { found: 0, sent: 8 }] {
+            r.fail(e);
+            let short = crate::external_card_model::error_short(&e, "In 1");
+            let text = r.texts(&short);
+            assert!(text.len() == 1 && !text[0].1 && text[0].0.max.x <= x.min.x, "{short} whole at {}: {text:?}", case.0);
+        }
+        r.fail(MeasureError::InputAlignmentChanged { first: 1, last: 2 });
+        assert_eq!(r.view().status, "Input alignment changed: measure again");
+        assert_eq!(rect(r.view().status_action_rect), x, "the control stays put at {}", case.0);
+    }
+}
+
+/// A message about one past attempt never hides a warning about the present: a buffer change
+/// after a failure clears the failure, and a failure made while the figure is already stale shows
+/// the stale warning on the row (the failure's sentence stays in the status bar).
+#[test]
+fn a_failed_measure_never_hides_the_buffer_warning() {
+    let mut r = Rig::new(CASES[1]);
+    r.measure(955, 19.0);
+    r.fail(clipped());
+    assert_eq!(r.view().status, CLIPPED);
+    r.buffer(128);
+    assert_eq!((r.view().status.as_str(), r.card().external_severity), ("Buffer now 128, measured at 64", Some(crate::chrome::Severity::Warning)));
+    r.fail(clipped());
+    assert_eq!(r.view().status, "Buffer now 128, measured at 64", "the warning outranks the new failure");
+    assert!(r.app.status.contains("The return clipped: lower the synth"), "the failure's sentence is in the status bar: {}", r.app.status);
 }
