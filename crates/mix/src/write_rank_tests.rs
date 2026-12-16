@@ -62,7 +62,7 @@ fn a_cut_at_an_applied_sample_carries_the_new_value() {
 /// from render ordinal 100) and holds an Applied at `k` 130 (`r` 130); block D rereads from 110
 /// after a stage offset increase (applied from 300) and holds an Applied at `k` 120 (`r` 310). The
 /// stretch's cut End at `k` 125, made from D (`r` 315), leaves after both applications.
-/// Red at the `AppId` commit: keyed by source ordinal, the End goes before C's Applied at 130.
+/// Red at 1fbb2240: keyed by source ordinal, the End goes before C's Applied at 130.
 /// Negative control: the source-ordinal key restored in `insert_at_source`.
 #[test]
 fn a_stretch_cut_takes_its_place_by_application_not_by_source_ordinal() {
