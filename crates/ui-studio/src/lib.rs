@@ -267,6 +267,11 @@ pub struct StudioApp {
     /// Synthetic recorder output for tests that must not open an input device.
     #[cfg(test)]
     finished_test_takes: Option<transit_playback::record::Takes>,
+    /// The writer's press lead beside `finished_test_takes` (no recorder in that seam): what
+    /// `Recorder::press_lead` would have said, so the plan's pieces are kept as production keeps
+    /// them when the writer wrote its lead.
+    #[cfg(test)]
+    pub(crate) test_press_lead: Option<transit_playback::record::press::PressLead>,
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
@@ -508,6 +513,8 @@ impl StudioApp {
             recorder: None,
             #[cfg(test)]
             finished_test_takes: None,
+            #[cfg(test)]
+            test_press_lead: None,
             #[cfg(test)]
             finished_test_midi: None,
             #[cfg(test)]

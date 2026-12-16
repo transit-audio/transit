@@ -6,6 +6,9 @@
 //! a playable file.
 
 pub mod history;
+/// The late-latch path through the production writer, for other crates' tests (never a release build).
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod late_latch;
 pub mod press;
 pub mod start;
 #[cfg(feature = "test-hooks")]

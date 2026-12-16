@@ -113,7 +113,10 @@ impl StudioApp {
     /// take file holds, or none.
     pub(super) fn plan_press_lead(&mut self, plan: &mut transit_engine::io::Recording) {
         self.plan_press_decision(plan);
-        match self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead) {
+        let lead = self.recorder.as_ref().map(transit_playback::record::Recorder::press_lead);
+        #[cfg(test)]
+        let lead = lead.or(self.test_press_lead);
+        match lead {
             Some(PressLead::Written { .. }) => {
                 if plan.takes.iter().any(|t| t.press_lead.is_empty())
                     && let Some(pieces) = self.press_pieces()

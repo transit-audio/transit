@@ -5,41 +5,16 @@
 //! waits for Main (ADR 0073 amendment 2026-12-13, part 6). Never a refusal where recording worked
 //! before.
 use super::*;
-use crate::device_clock::{self, Direction};
+use crate::device_clock;
 use transit_audio_backend as ab;
 
-pub(super) const RATE: u64 = 48_000;
-pub(super) const BLOCK: u64 = 256;
-
-/// Mono frames whose value is their device frame, scaled into range (exact in `f32` here).
-pub(super) fn frames(range: std::ops::Range<u64>) -> Vec<f32> {
-    range.map(|f| f as f32 / 1e6).collect()
-}
+// The late-latch fixture lives beside the writer (`record::late_latch`, also built for other
+// crates' tests with `test-hooks`); these tests run the same functions.
+pub(super) use crate::record::late_latch::{BLOCK, RATE, frames, gate, pumped};
+use crate::record::late_latch::{history_then_writer, input_key};
 
 fn point() -> start::Point {
-    start::Point { host_ns: 0, output_frame: 9_000, position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 } }
-}
-
-fn input_key() -> device_clock::ClockKey {
-    let (_, clock) = device_clock::stream_clock(Direction::Input, RATE as u32).unwrap();
-    clock.key()
-}
-
-/// A recorder on the scripted fake, its real capture callback fed `armed_at` blocks with nothing
-/// armed, then `after` blocks armed: the history holds every block, the FIFO those after the arm.
-pub(super) fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBackend, Recorder) {
-    let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ASIO", "duplex").with_capture(1, false);
-    let recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
-    let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
-    let pump = |k: u64| {
-        let data = frames(k * BLOCK..(k + 1) * BLOCK);
-        assert!(fake.pump_capture(BLOCK as usize, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 1 }));
-    };
-    (0..armed_at).for_each(pump);
-    recorder.shared.start_capture();
-    (armed_at..armed_at + after).for_each(pump);
-    recorder.shared.stop_capture();
-    (fake, recorder)
+    crate::record::late_latch::point(0)
 }
 
 /// A degraded duplex start (no validated clock): the latch at its ordinal `latch`, the press at its
@@ -69,11 +44,6 @@ pub(super) fn clocked_start(latch: u64, press: u64) -> (start::Reader, start::ma
     assert_eq!(input_start.frame(), Ok(Some(latch)));
     assert!(!approximate(&reader), "a validated start");
     (reader, input_start)
-}
-
-pub(super) fn gate(reader: &start::Reader, input_start: start::mapping::InputStart) -> WriterStart {
-    let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
-    WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() }
 }
 
 /// The take file (removed when the returned guard drops) and its writer.
@@ -164,17 +134,6 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     assert!(approximate(&reader));
 }
 
-/// The writer's input as production delivers it: the block `range` (frame-index samples) is
-/// committed to the input's history before the writer receives it (the capture callback's order,
-/// `the_callback_commits_each_block_to_the_history_before_the_capture_fifo`), so the history is
-/// never behind the writer (the independent read's F1: these fixtures once froze it behind).
-fn history_then_writer(recorder: &Recorder, gate: &mut WriterStart, takes: &mut [TakeWriter], range: std::ops::Range<u64>) -> Result<(), String> {
-    let block = frames(range.clone());
-    recorder.shared.history.write(range.start, &block);
-    assert!(recorder.input_history().committed().is_some_and(|c| c.end >= range.end), "the history holds the block before the writer");
-    gate.write(&recorder.shared, takes, &block, 1)
-}
-
 /// The writer's pre-start buffer holds exactly the span the input's history holds, at every rate
 /// and width, the 2^25-sample cap included (the independent read's F1): one definition
 /// (`history::frames_for`) sizes both, so when the buffer has let go of frames after the arm the
@@ -222,40 +181,16 @@ struct LateLatch {
 /// frame the buffer still held from its oldest on.
 fn latch_with_held(name: &str, held_before_latch: u64) -> LateLatch {
     use transit_audio_io::take_origin::flags;
-    let (_fake, recorder) = pumped(40, 4);
-    let arm = 40 * BLOCK;
-    let latch = arm + 2_000;
-    let (reader, input_start, mut mapping, map, now) = late_clocked_start(latch, arm - 500);
-    // A punch take of the press protocol: its descriptor reserved, finalized at the latch.
     let path = transit_test_support::TestDir::file(name, "wav");
-    let _ = std::fs::remove_file(&path);
-    let origin = press::PassOrigin { pass: transit_model::PassId::from_bits(0x73), session_rate: RATE as u32 };
-    let mut takes = vec![TakeWriter::create_origin(TrackId(1), vec![0], path.to_path_buf(), RATE as u32, Some((0, origin))).unwrap()];
-    let mut gate = gate(&reader, input_start);
-    // The buffer holds 4 s: once `held` frames since the arm passed it, it keeps `held - 4 s` on.
-    let held = 4 * RATE + (latch - held_before_latch - arm);
-    let end = arm + held + 4 * BLOCK;
-    for first in (arm..arm + held).step_by(BLOCK as usize) {
-        history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(arm + held)).unwrap();
-    }
-    assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
-    assert!(mapping.service(Some(map), Some(now)));
-    for first in (arm + held..end).step_by(BLOCK as usize) {
-        let written = history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(end));
-        assert!(written.is_ok(), "a late latch never fails the take: what the buffer holds is kept: {written:?}");
-    }
-    takes[0].write_header();
-    drop(takes);
-    assert_eq!(arm + held - 4 * RATE, latch - held_before_latch, "the buffer's oldest frame");
-    let decision = recorder.press_decision().expect("decided");
+    let l = crate::record::late_latch::latch_with_held(&path, TrackId(1), transit_model::PassId::from_bits(0x73), 0, held_before_latch);
     let pick = |(f, lead): (u16, u64)| (f & (flags::SHORTENED | flags::PRESS_LOST), lead);
     LateLatch {
-        lead: recorder.press_lead(),
-        decision: pick((decision.flags, decision.lead_frames)),
+        lead: l.lead,
+        decision: pick((l.decision.flags, l.decision.lead_frames)),
         descriptor: pick(descriptor(&path)),
         file: decode(&path)[0].clone(),
-        held: frames(latch - held_before_latch..end),
-        approximate: approximate(&reader),
+        held: l.held,
+        approximate: l.approximate,
     }
 }
 
@@ -289,17 +224,7 @@ fn a_late_latch_with_nothing_before_it_still_held_loses_the_press_and_keeps_the_
 
 /// [`clocked_start`] whose input mapping is serviced later, by the caller (`mapping.service(map, now)`).
 fn late_clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, device_clock::ClockMap, u64) {
-    let key = input_key();
-    let map = device_clock::ClockMap::linear_for_test(key, 1_000_000_000, RATE as u32);
-    let now = 1_000_000_000;
-    let host = |frame: u64| map.frame_to_host(key, frame, now).unwrap();
-    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(75));
-    let reader = control.prepare_pressed(start::Press { host_ns: host(press), fallback: None }).unwrap();
-    let (mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let point = start::Point { host_ns: host(latch), ..point() };
-    assert!(publisher.start(reader.ticket(), point));
-    assert_eq!(input_start.frame(), Ok(None), "not mapped yet");
-    (reader, input_start, mapping, map, now)
+    crate::record::late_latch::late_clocked_start(latch, press, 0)
 }
 
 /// Never a refusal: a press older than what the history keeps starts the take at the earliest

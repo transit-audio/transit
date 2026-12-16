@@ -295,3 +295,48 @@ fn a_lead_only_notice_said_twice_for_one_pass_is_reported_once() {
     app.report_lead_only_notes(&mut report, mark);
     says("twice", &report, &[vox.trim_end_matches('.'), bass.trim_end_matches('.')], &[]);
 }
+
+/// The step 7 review's Stop agreement (ADR 0073 amendment 2026-12-13, parts 5 and 6): a latch placed
+/// after the writer's bounded buffer let go of the press lead's start, run through the PRODUCTION
+/// writer (`transit_playback::record::late_latch`), leaves a SHORTENED take and decision; the plan
+/// carrying that decision and its lead's pieces (as `plan_press_decision` and the pieces at Stop give
+/// it) agrees with the file, so Stop says the shortened beginning alone, once, and places every
+/// frame the buffer held once, from the earliest one on.
+#[test]
+fn a_late_latch_placed_at_stop_with_its_agreeing_plan_says_the_shortened_beginning_alone() {
+    use transit_playback::record::late_latch;
+    let dir = transit_test_support::TestDir::created("press-reasons-stop-late-latch");
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let track = vox(&mut app);
+    let path = dir.join("Vox_01.wav");
+    let l = late_latch::latch_with_held(&path, track, PassId::from_bits(PASS), LATCH, 1_000);
+    let d = l.decision;
+    assert_eq!((d.flags & flags::SHORTENED != 0, d.flags & flags::PRESS_LOST != 0, d.lead_frames), (true, false, 1_000), "{d:?}");
+    assert_eq!(d.latch, LATCH);
+    let lead = i64::try_from(d.lead_frames).unwrap();
+    let mut take = Take::new(track, path.clone(), 1);
+    take.placement = Some(ResolvedPlacement::ZERO);
+    take.press_frames = Some(d.lead_frames);
+    take.press_lead = vec![LeadPiece { at: d.latch - lead, len: lead }];
+    app.take_plan = Some(Recording {
+        takes: vec![take],
+        rate: RATE,
+        count_in: Some(0),
+        pass_id: Some(PassId::from_bits(PASS)),
+        press_format: true,
+        latch_id: Some(LatchId { transport: d.transport, output_frame: d.latch_output_frame }),
+        ..Recording::new(d.latch)
+    });
+    app.test_press_lead = Some(l.lead);
+    app.record_start = d.latch;
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(LATCH + 2_000, None, None);
+    app.finished_test_takes = Some((vec![(track, path)], None));
+    app.stop_play();
+    assert!(app.take_plan.is_none(), "the pass was placed: {}", app.status);
+    says("late latch, stop", &app.status.to_string(), &[SHORTENED], &[SHORTENED_ESTIMATED, ESTIMATED, LOST, UNVERIFIED]);
+    let s = app.engine.session();
+    let clips: Vec<(i64, i64)> = s.track(track).unwrap().clips().iter().map(|c| (c.start, c.length)).collect();
+    let held = i64::try_from(l.held.len()).unwrap();
+    assert_eq!(clips, [(LATCH - lead, held)], "every frame held, once, from the earliest one");
+}
