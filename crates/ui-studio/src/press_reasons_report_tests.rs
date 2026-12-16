@@ -265,3 +265,33 @@ fn no_reason_is_held_back_because_of_another_sentence_in_the_report() {
     app.report_lap_notes(&mut report, mark);
     says("another sentence", &report, &[UNVERIFIED, LOST], &[ESTIMATED, SHORTENED]);
 }
+
+/// Landing condition L2 (ADR 0073 rule 3.3, said "with the status line"): a take holding only
+/// what was played before the record start, placed at Stop (the writer's lead and nothing after
+/// the latch), says the rule's notice on the status line once, in the rule's words, and never
+/// part 5's recovery message (recovery's alone). Asserted by the sentence's fixed parts.
+#[test]
+fn a_lead_only_take_placed_at_stop_says_rule_3_3s_notice_on_the_status_line_once() {
+    let status = at_completion("lead-only", |t| lead_only(t, 1_000), Plan::Decided(1_000));
+    let says = |s: &str| status.matches(s).count();
+    assert_eq!(says("The take on Vox contains only "), 1, "said once: {status}");
+    assert_eq!(says(" of material placed before the record start. It was kept at "), 1, "said once: {status}");
+    assert_eq!(says(" from the beginning of this recording. "), 0, "never part 5's recovery message at Stop: {status}");
+}
+
+/// Landing condition L2, once: the same lead-only notice said twice while one pass is placed (an
+/// audio take and a MIDI take on one track can give the same sentence) reaches the report once;
+/// two tracks' notices are each said.
+#[test]
+fn a_lead_only_notice_said_twice_for_one_pass_is_reported_once() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let mark = app.lap_mark();
+    let vox = transit_engine::take_placement::lead_only_note("Vox", 0.5, "1.1.1");
+    let bass = transit_engine::take_placement::lead_only_note("Bass", 0.5, "1.1.1");
+    app.engine.warn(vox.clone());
+    app.engine.warn(vox.clone());
+    app.engine.warn(bass.clone());
+    let mut report = "Recorded 2 clips".to_string();
+    app.report_lead_only_notes(&mut report, mark);
+    says("twice", &report, &[vox.trim_end_matches('.'), bass.trim_end_matches('.')], &[]);
+}

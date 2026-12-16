@@ -790,6 +790,7 @@ impl StudioApp {
         }
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
+        self.report_lead_only_notes(&mut report, said);
         if !report.is_empty() {
             self.status.set(report.as_str());
         }
@@ -866,6 +867,22 @@ impl StudioApp {
         }
         if !notes.is_empty() {
             *report = append_note(report, ". ", &format!("{}.", notes.join(". ")));
+        }
+    }
+
+    /// ADR 0073 rule 3.3 at Stop: a take holding only material placed before the record start is
+    /// said "with the status line", in the rule's words, each notice once (landing condition L2).
+    /// Crash recovery says part 5's recovery message in its place (`reported_at_recovery`).
+    pub(crate) fn report_lead_only_notes(&self, report: &mut String, mark: LapMark) {
+        let said = self.engine.messages_since(mark.messages);
+        let mut notes: Vec<&str> = Vec::new();
+        for m in said.iter().map(String::as_str).filter(|m| transit_engine::take_placement::is_lead_only_note(m)) {
+            if !notes.contains(&m) {
+                notes.push(m);
+            }
+        }
+        for note in notes {
+            *report = append_note(report, ". ", note);
         }
     }
 

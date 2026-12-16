@@ -188,7 +188,16 @@ impl Shifts<'_> {
 /// record's words (ADR 0073 rule 3.3 as corrected at 86e62dc4): kept where it was played, never
 /// reported empty.
 pub fn lead_only_note(track: &str, seconds: f64, at: &str) -> String {
-    format!("The take on {track} contains only {seconds:.2} s of material placed before the record start. It was kept at {at}.")
+    format!("{LEAD_ONLY}{track}{LEAD_ONLY_LENGTH}{seconds:.2} s{LEAD_ONLY_MIDDLE}{at}.")
+}
+
+const LEAD_ONLY: &str = "The take on ";
+const LEAD_ONLY_LENGTH: &str = " contains only ";
+const LEAD_ONLY_MIDDLE: &str = " of material placed before the record start. It was kept at ";
+
+/// Is `m` a [`lead_only_note`] (for the Stop report that carries it to the status line)?
+pub fn is_lead_only_note(m: &str) -> bool {
+    m.starts_with(LEAD_ONLY) && m.contains(LEAD_ONLY_LENGTH) && m.contains(LEAD_ONLY_MIDDLE) && m.ends_with('.')
 }
 
 /// Part 5's recovery message (ADR 0073 amendment 2026-12-13) for a take file holding its verified
