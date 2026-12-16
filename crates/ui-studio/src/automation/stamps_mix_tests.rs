@@ -419,7 +419,7 @@ fn an_end_below_the_runs_newest_point_edits_nothing() {
     let before = t.points(a, &AutoParam::Volume);
     assert!(before.contains(&(1_000, -3.0)) && before.contains(&(2_000, -6.0)), "the ride is written: {before:?}");
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::End, serial, a, transit_mix::StampLane::Volume, 1_500, transit_mix::SourceOrd::new(0)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::End, serial, a, transit_mix::StampLane::Volume, 1_500, transit_mix::SourceOrd::new(0)));
     t.still(1);
     assert_eq!(t.points(a, &AutoParam::Volume), before, "an End below the run's newest point edits nothing");
     assert_eq!(t.app.auto.stamps.behind, 1, "refused once");

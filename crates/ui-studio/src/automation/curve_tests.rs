@@ -41,7 +41,7 @@ fn scene(t: &mut T, original: &[(&str, i64, f32)], thin: bool) -> TrackId {
 /// A report of `kind` of `lane` at `at` under the step in force.
 fn deliver(t: &mut T, a: TrackId, lane: StampLane, kind: StampKind, at: i64) {
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, lane, at, SourceOrd::new(0)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(kind, serial, a, lane, at, SourceOrd::new(0)));
     t.held(1);
 }
 

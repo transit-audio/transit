@@ -65,7 +65,7 @@
 use super::*;
 use std::collections::HashSet;
 use std::sync::Arc;
-use transit_mix::{StampKind, StampLane, WriteStamp};
+use transit_mix::{Stage, StampKind, StampLane, WriteStamp};
 use transit_time::TempoMap;
 
 /// The pass's status line when its ring dropped a report (P.8, L9).
@@ -88,30 +88,30 @@ pub(crate) const STOP_WAIT_FRAMES: u32 = 15;
 
 type Key = (TrackId, String);
 
-/// The identity of the one lane point an application may produce (#614 paths, design a.1 and b.5:
-/// `PointId = (play, stage, lane, r)`), as a report tells it to the interface: its track and lane
-/// (the lane names the stage), its run and its read's ordinal. Run identities are fresh for every
-/// run the mix begins (a new play, a jump, a mapping break such as a stage offset change), so within
-/// one run an ordinal names one application. A report made without a block (run 0: tests) carries
-/// no application identity, so its position stands in for it.
+/// The identity of the one lane point an application may produce (#614 paths, design a.1 and b.5):
+/// exactly `PointId = (play, stage, lane, r)` of the application every report names
+/// (`WriteStamp::app`), on its track (lanes are kept per track). The evidence block the report was
+/// made from (`AppId::ev`) is not part of it: two confirmations of one application are one point,
+/// and an application read again (a stage offset increase rereads a source ordinal) has another
+/// `r`, so it is another point. Neither the run nor the position is part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PointId {
     track: TrackId,
+    play: u64,
+    stage: Stage,
     lane: StampLane,
-    run: u64,
-    ordinal: i64,
-    at: Option<Samples>,
+    r: i64,
 }
 
 impl PointId {
     fn of(x: &WriteStamp) -> PointId {
-        PointId { track: x.track, lane: x.lane, run: x.run, ordinal: x.ordinal.get(), at: (x.run == 0).then_some(x.at) }
+        PointId { track: x.track, play: x.app.play, stage: x.app.stage, lane: x.app.lane, r: x.app.r }
     }
 
-    /// The run it belongs to (tests).
+    /// The play it belongs to (tests).
     #[cfg(test)]
-    pub(crate) fn run(&self) -> u64 {
-        self.run
+    pub(crate) fn play(&self) -> u64 {
+        self.play
     }
 }
 
@@ -263,6 +263,14 @@ impl Stamps {
     #[cfg(test)]
     pub(crate) fn deliver(&mut self, x: WriteStamp) {
         self.inbox.push(x);
+    }
+
+    /// Test seam: a hand-made report (no block made it), naming its application explicitly as play
+    /// 0 at its position (`r` = `at`): each position the stream reports is one application, the
+    /// stream's own statement of which reports are about the same application.
+    #[cfg(test)]
+    pub(crate) fn deliver_hand(&mut self, x: WriteStamp) {
+        self.deliver(x.of_application(0, x.at, transit_mix::EvRef::NONE));
     }
 
     /// The step numbers of the pending points, oldest first (tests).
@@ -929,9 +937,11 @@ fn point(app: &mut StudioApp, key: &Key, g: &Group, v: f32, held: bool) {
                 {
                     // The write boundary's own check (review of step 4.1, C3), independent of the
                     // identity cache above (which a run's end clears): over the whole log of
-                    // successful point writes, a mix identity (run nonzero) is written at most once.
+                    // successful point writes, an application of a play is written at most once. (Play
+                    // 0 is no play: only hand-made test streams report it, naming each application by
+                    // its position, and they may name one position again in a later run, as laps do.)
                     let st = &mut app.auto.stamps;
-                    let again: Vec<(PointId, Samples)> = st.written.iter().copied().filter(|(id, _)| *id == g.id && id.run != 0).collect();
+                    let again: Vec<(PointId, Samples)> = st.written.iter().copied().filter(|(id, _)| *id == g.id && id.play != 0).collect();
                     assert!(again.is_empty(), "a second point write for {:?} at {} (written before at {again:?})", g.id, g.at);
                     st.written.push((g.id, g.at));
                 }

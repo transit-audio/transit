@@ -67,7 +67,7 @@ fn a_proven_discard_and_an_earlier_pass_say_nothing() {
     report(&mut t, a, s1, 10_000);
     let s2 = move_to(&mut t, a, -9.0);
     let x = WriteStamp { unheard: true, ..WriteStamp::new(StampKind::Applied, s2, a, StampLane::Volume, 20_000, SourceOrd::new(20_000)) };
-    t.app.auto.stamps.deliver(x);
+    t.app.auto.stamps.deliver_hand(x);
     t.held(3);
     assert_eq!(status(&t), None, "nothing said");
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(10_000, -6.0)], "the unheard report writes no point");

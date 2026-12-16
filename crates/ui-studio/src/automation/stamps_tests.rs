@@ -74,14 +74,14 @@ pub(super) fn move_to(t: &mut T, a: TrackId, db: f32) -> u64 {
 }
 
 pub(super) fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
-    t.app.auto.stamps.deliver(WriteStamp::applied(serial, a, StampLane::Volume, at));
+    t.app.auto.stamps.deliver_hand(WriteStamp::applied(serial, a, StampLane::Volume, at));
     t.held(1);
 }
 
 /// A report of `kind` for `a`'s Volume under the published step.
 fn report_kind(t: &mut T, a: TrackId, kind: StampKind, at: i64, lead_in: bool) {
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(if lead_in { -1 } else { 0 })));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(if lead_in { -1 } else { 0 })));
     t.held(1);
 }
 
@@ -91,7 +91,7 @@ fn report_named(t: &mut T, at: i64) {
     let s = t.app.engine.session_arc();
     for tr in &s.tracks {
         for lane in tr.mixer.writing.iter().filter_map(StampLane::of) {
-            t.app.auto.stamps.deliver(WriteStamp::applied(s.write_serial, tr.id, lane, at));
+            t.app.auto.stamps.deliver_hand(WriteStamp::applied(s.write_serial, tr.id, lane, at));
         }
     }
     t.held(1);
@@ -474,12 +474,12 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     assert!(t.app.auto.stamps.is_waiting(), "the pass waits for the mix");
     report(&mut t, a, s, 20_000);
     report_kind(&mut t, a, StampKind::End, 40_000, false);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, 0, a, StampLane::Volume, 0, SourceOrd::new(0)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Stopped, 0, a, StampLane::Volume, 0, SourceOrd::new(0)));
     t.held(1);
     // Stopped under step 0: not a step of this pass.
     assert!(t.app.auto.stamps.is_waiting(), "a Stopped report of another pass ends nothing");
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, serial, a, StampLane::Volume, 0, SourceOrd::new(0)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Stopped, serial, a, StampLane::Volume, 0, SourceOrd::new(0)));
     t.held(1);
     assert!(!t.app.auto.stamps.is_waiting(), "this pass's Stopped report ends the wait");
     assert_eq!(
@@ -501,7 +501,7 @@ fn a_stopped_pass_writes_the_reports_still_on_their_way() {
     assert!(!t.app.auto.stamps.is_waiting(), "the bound ends the wait");
     // Play again at once: the earlier pass's Stopped report arrives late, during the new pass.
     t.key("Space");
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Stopped, old, a, StampLane::Volume, 0, SourceOrd::new(0)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Stopped, old, a, StampLane::Volume, 0, SourceOrd::new(0)));
     t.held(1);
     move_to(&mut t, a, -3.0);
     t.app.run("transport.stop", json!({})).unwrap();
@@ -671,7 +671,7 @@ fn a_retouch_before_the_release_report_keeps_the_new_touchs_points() {
     let newest = *second.last().expect("the new touch's moves");
     assert!(newest > release);
     // The release step's report comes first, then the new touch's.
-    t.app.auto.stamps.deliver(WriteStamp::applied(release, a, StampLane::Volume, 100_000));
+    t.app.auto.stamps.deliver_hand(WriteStamp::applied(release, a, StampLane::Volume, 100_000));
     t.held(1);
     assert!(t.app.auto.stamps.pending_for(a).contains(&newest), "the new touch's points are kept");
     report(&mut t, a, newest, 110_000);
@@ -712,7 +712,7 @@ fn a_moves_glide_is_written_from_where_it_started_to_where_it_landed() {
     report_named(&mut t, 10_000);
     t.frames(10);
     let glide = |t: &mut T, kind: StampKind, serial: u64, at: i64, db: f32| {
-        t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(0)).with_glide(db));
+        t.app.auto.stamps.deliver_hand(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(0)).with_glide(db));
         t.held(1);
     };
     let s1 = move_to(&mut t, a, -6.0);
@@ -794,7 +794,7 @@ fn a_ride_across_a_tempo_edit_is_written_on_the_beats_it_was_heard_at() {
     set_point(&mut t, a, 10_000, -20.0);
     set_point(&mut t, a, 300_000, -1.0);
     let deliver = |t: &mut T, x: WriteStamp, map: &transit_time::TempoMap| {
-        t.app.auto.stamps.deliver(WriteStamp { map: map.fingerprint(), ..x });
+        t.app.auto.stamps.deliver_hand(WriteStamp { map: map.fingerprint(), ..x });
         t.held(1);
     };
     let s1 = move_to(&mut t, a, -6.0);
@@ -836,7 +836,7 @@ fn a_jump_reported_under_the_old_map_after_a_tempo_edit_lands_on_its_beat() {
     let a = stamped_pass(&mut t, 0);
     t.app.engine.session_mut().track_mut(a).unwrap().ticks_timebase = true;
     let s1 = move_to(&mut t, a, -6.0);
-    t.app.auto.stamps.deliver(WriteStamp { map: old.fingerprint(), ..WriteStamp::applied(s1, a, StampLane::Volume, 24_000) });
+    t.app.auto.stamps.deliver_hand(WriteStamp { map: old.fingerprint(), ..WriteStamp::applied(s1, a, StampLane::Volume, 24_000) });
     t.held(1);
     t.frames(5);
     t.app.run("event.tempo", json!({"bpm": 60.0, "at": 0})).unwrap();
@@ -897,7 +897,7 @@ fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_i
             t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
             t.steps(2, false, hand);
             let s1 = *t.app.auto.stamps.pending_for(a).last().expect("the move is named");
-            t.app.auto.stamps.deliver(WriteStamp::applied(s1, a, StampLane::Volume, 24_000));
+            t.app.auto.stamps.deliver_hand(WriteStamp::applied(s1, a, StampLane::Volume, 24_000));
             t.steps(1, false, hand);
             // The hand holds still over the old point at 30,000; the tempo command at old 48,000.
             t.steps(10, true, hand);
@@ -907,7 +907,7 @@ fn a_ride_across_a_tempo_command_keeps_the_retimed_ride_and_replaces_only_what_i
             t.app.run("mix.volume", json!({"tracks": [a.0], "db": -9.0})).unwrap();
             t.steps(2, false, hand);
             let s2 = *t.app.auto.stamps.pending_for(a).last().expect("the move is named");
-            t.app.auto.stamps.deliver(WriteStamp::applied(s2, a, StampLane::Volume, conv(60_000)));
+            t.app.auto.stamps.deliver_hand(WriteStamp::applied(s2, a, StampLane::Volume, conv(60_000)));
             t.steps(1, false, hand);
             t.app.run("transport.stop", json!({})).unwrap();
             t.held(1);
@@ -960,7 +960,7 @@ fn a_second_release_before_the_first_ones_report_closes_its_own_run() {
     let r2 = t.app.engine.session().write_serial;
     assert!(r2 > s2, "the second release is published");
     for (serial, at) in [(s1, 10_000), (r1, 20_000), (s2, 30_000), (r2, 40_000)] {
-        t.app.auto.stamps.deliver(WriteStamp::applied(serial, a, StampLane::Volume, at));
+        t.app.auto.stamps.deliver_hand(WriteStamp::applied(serial, a, StampLane::Volume, at));
         t.held(1);
     }
     assert_eq!(
@@ -1024,7 +1024,7 @@ fn heard_pass(t: &mut T, a: TrackId, from: i64, heard: i64, ordinal: i64) {
 /// A report of `kind` for `a`'s Volume under the published step, at `at` with render ordinal `k`.
 fn report_at(t: &mut T, a: TrackId, kind: StampKind, at: i64, k: i64) {
     let serial = t.app.engine.session().write_serial;
-    t.app.auto.stamps.deliver(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(k)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(k)));
     t.held(1);
 }
 
@@ -1050,11 +1050,11 @@ fn the_write_pass_floor_is_the_heard_position() {
     assert_eq!(t.app.auto.stamps.pass_floor(), 47_000, "with the ordinal of its sample");
     assert_eq!(t.app.engine.session().write_floor, 47_000, "the mix floors at the same ordinal");
     let s = move_to(&mut t, a, -3.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 94_900, SourceOrd::new(46_900)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 94_900, SourceOrd::new(46_900)));
     t.held(1);
     assert!(t.points(a, &AutoParam::Volume).is_empty(), "a read below the floor is not written");
     let s = move_to(&mut t, a, -5.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 48_400, SourceOrd::new(48_400)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 48_400, SourceOrd::new(48_400)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(48_400, -5.0)], "the read after the wrap, where it falls; nothing at 95,000");
     // The pass ends: the floor goes with it.
@@ -1066,7 +1066,7 @@ fn the_write_pass_floor_is_the_heard_position() {
     let a = t.with_lane();
     heard_pass(&mut t, a, 48_000, 95_000, 47_000);
     let s = move_to(&mut t, a, -4.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 95_000, SourceOrd::new(47_000)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 95_000, SourceOrd::new(47_000)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(95_000, -4.0)], "the floor's own read");
     // A pass begun in a Locate's lead-in.
@@ -1074,10 +1074,10 @@ fn the_write_pass_floor_is_the_heard_position() {
     let a = t.with_lane();
     heard_pass(&mut t, a, 20_000, 20_000, 10_000);
     let s = move_to(&mut t, a, -3.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 59_000, SourceOrd::new(9_000)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 59_000, SourceOrd::new(9_000)));
     t.held(1);
     let s = move_to(&mut t, a, -6.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 20_100, SourceOrd::new(10_100)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 20_100, SourceOrd::new(10_100)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(20_100, -6.0)], "the lead-in's move is dropped, the first after the Locate written");
 }
@@ -1105,7 +1105,7 @@ fn the_stretch_before_a_lanes_first_stamp_keeps_prior_automation() {
     // The curve protection's guard (#614) before the first report holds the old curve there.
     let guard = t.app.engine.session().track(a).unwrap().lane(&AutoParam::Volume).unwrap().value_at(101_999, 0.0);
     let s = move_to(&mut t, a, -12.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 102_000, SourceOrd::new(7_000)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 102_000, SourceOrd::new(7_000)));
     t.held(1);
     let pts = t.points(a, &AutoParam::Volume);
     let before: Vec<(i64, f32)> = pts.iter().copied().filter(|p| p.0 < 102_000).collect();
@@ -1188,8 +1188,8 @@ fn a_grab_writes_from_the_origin_the_stage_took_over_at() {
         let origin = -11.392f32;
         let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000));
         t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
-        t.app.auto.stamps.deliver(WriteStamp { grab: grab.id, origin_db: origin, ..took });
-        t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000)));
+        t.app.auto.stamps.deliver_hand(WriteStamp { grab: grab.id, origin_db: origin, ..took });
+        t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000)));
         t.held(1);
         let m = &t.app.engine.session().track(a).unwrap().mixer;
         assert!((m.volume_db - (origin + d)).abs() < 1e-6, "d {d}: the control follows the acquired value: {}", m.volume_db);
@@ -1224,7 +1224,7 @@ fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
     crate::automation::grab::end(&mut t.app, a);
     assert!(t.app.engine.session().track(a).unwrap().mixer.grab.is_some(), "named until its Took");
     let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000));
-    t.app.auto.stamps.deliver(WriteStamp { grab: id, origin_db: origin, ..took });
+    t.app.auto.stamps.deliver_hand(WriteStamp { grab: id, origin_db: origin, ..took });
     t.held(1);
     let m = &t.app.engine.session().track(a).unwrap().mixer;
     assert!((m.volume_db - (origin + d)).abs() < 1e-6, "the released value is rebased: {}", m.volume_db);
@@ -1238,11 +1238,11 @@ fn a_grab_released_before_its_reports_still_lands_on_its_origin() {
     let id = t.app.engine.session().track(a).unwrap().mixer.grab.unwrap().id;
     let serial = *t.app.auto.stamps.pending_for(a).last().unwrap();
     let took = WriteStamp::new(StampKind::Took, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000));
-    t.app.auto.stamps.deliver(WriteStamp { grab: id, origin_db: origin, ..took });
+    t.app.auto.stamps.deliver_hand(WriteStamp { grab: id, origin_db: origin, ..took });
     t.held(1);
     crate::automation::grab::end(&mut t.app, a);
     t.app.auto.stamps.seam_touch.push((a, Lane::Volume));
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, serial, a, StampLane::Volume, 50_000, SourceOrd::new(10_000)));
     t.held(1);
     let pts = t.points(a, &AutoParam::Volume);
     let written = pts.iter().find(|p| p.0 == 50_000).map(|p| p.1);
@@ -1325,11 +1325,11 @@ fn a_changed_run_breaks_the_lane_before_anything_later_is_written() {
     let a = stamped_pass(&mut t, 0);
     set_point(&mut t, a, 3_000, -20.0);
     let s = move_to(&mut t, a, -1.0);
-    t.app.auto.stamps.deliver(WriteStamp { run: 1, ..WriteStamp::applied(s, a, StampLane::Volume, 1_000) });
+    t.app.auto.stamps.deliver_hand(WriteStamp { run: 1, ..WriteStamp::applied(s, a, StampLane::Volume, 1_000) });
     t.held(1);
     let s = move_to(&mut t, a, -2.0);
     // The cut's End and Start were lost: only the run identity says the reads were cut.
-    t.app.auto.stamps.deliver(WriteStamp { run: 2, ..WriteStamp::applied(s, a, StampLane::Volume, 5_000) });
+    t.app.auto.stamps.deliver_hand(WriteStamp { run: 2, ..WriteStamp::applied(s, a, StampLane::Volume, 5_000) });
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(1_000, -1.0), (3_000, -20.0), (5_000, -2.0)], "nothing cleared across the cut");
     assert_eq!(t.app.pass_spans(a).len(), 2, "two runs");
@@ -1347,9 +1347,9 @@ fn an_unheard_report_keeps_its_value_and_writes_no_point() {
     let a = stamped_pass(&mut t, 0);
     set_point(&mut t, a, 1_105, -20.0);
     let s = move_to(&mut t, a, -1.0);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 1_000, SourceOrd::new(1_000)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 1_000, SourceOrd::new(1_000)));
     t.held(1);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::End, s, a, StampLane::Volume, 1_097, SourceOrd::new(1_097)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::End, s, a, StampLane::Volume, 1_097, SourceOrd::new(1_097)));
     t.held(1);
     let s = move_to(&mut t, a, -5.0);
     t.app
@@ -1357,7 +1357,7 @@ fn an_unheard_report_keeps_its_value_and_writes_no_point() {
         .stamps
         .deliver(WriteStamp { unheard: true, ..WriteStamp::new(StampKind::Applied, s, a, StampLane::Volume, 1_100, SourceOrd::new(1_100)) });
     t.held(1);
-    t.app.auto.stamps.deliver(WriteStamp::new(StampKind::Start, s, a, StampLane::Volume, 1_115, SourceOrd::new(1_115)));
+    t.app.auto.stamps.deliver_hand(WriteStamp::new(StampKind::Start, s, a, StampLane::Volume, 1_115, SourceOrd::new(1_115)));
     t.held(1);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(1_000, -1.0), (1_097, -1.0), (1_105, -20.0), (1_115, -5.0)], "the hole keeps its old point");
 }

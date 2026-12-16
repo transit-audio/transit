@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::automation::stamps::PointId;
-use transit_mix::{SourceOrd, StampKind, StampLane, WriteStamp};
+use transit_mix::{EvRef, SourceOrd, StampKind, StampLane, WriteStamp};
 
 /// The old curve's value.
 const OLD: f32 = -20.0;
@@ -30,14 +30,17 @@ fn pass_over_old(t: &mut T) -> TrackId {
     a
 }
 
-/// A report of `a`'s Volume read at `at` (ordinal `at`) in run `run`, the last of its group or not.
+/// A report of `a`'s Volume read at `at` (ordinal `at`) in run `run`, the last of its group or not,
+/// about the application of play `run` applied at `at` (`PointId` names it exactly: play, stage,
+/// lane and `r`; a test that means another application at the same read names it itself).
 fn stamp(kind: StampKind, serial: u64, a: TrackId, at: i64, run: u64, group_end: bool) -> WriteStamp {
-    WriteStamp { run, group_end, ..WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(at)) }
+    let x = WriteStamp { run, group_end, ..WriteStamp::new(kind, serial, a, StampLane::Volume, at, SourceOrd::new(at)) };
+    x.of_application(run, at, EvRef::NONE)
 }
 
-/// The points the pass wrote for run `run` (not their updates).
-fn written(t: &T, run: u64) -> Vec<(PointId, i64)> {
-    t.app.auto.stamps.written.iter().copied().filter(|(id, _)| id.run() == run).collect()
+/// The points the pass wrote for play `play` (not their updates).
+fn written(t: &T, play: u64) -> Vec<(PointId, i64)> {
+    t.app.auto.stamps.written.iter().copied().filter(|(id, _)| id.play() == play).collect()
 }
 
 /// The lane's points in `[from, to]`.
@@ -218,4 +221,32 @@ fn an_update_after_a_tempo_edit_restores_the_trailing_guard() {
         let v = lane.value_at(at, 0.0);
         assert!((v - OLD).abs() < 1e-4, "the old curve at {at}: {v} ({:?})", window(&t, a, 86_000, 87_000));
     }
+}
+
+/// The interface's point key is the application (design a.1 and b.5, `PointId = (play, stage, lane,
+/// r)`; review of step 4.1, (a)): two applications that read the same source ordinal in one run (a
+/// stage offset increase while the strip was not named keeps its run and rereads the ordinal) are
+/// two points, written where each was applied. Each report names its application as the mix does
+/// (`WriteStamp::app`); the run and the ordinal are equal.
+///
+/// Red at fa800f79: keyed by the interim (track, lane, run, ordinal), the second application is
+/// taken for the first one at another position and refused (no point at 1,300).
+/// Negative control: the interim key restored in `PointId::of`.
+#[test]
+fn two_applications_reading_one_source_ordinal_are_two_points() {
+    let mut t = T::new();
+    let a = pass_over_old(&mut t);
+    t.app.auto.stamps.seam_refuse = true;
+    let s1 = super::stamps_tests::move_to(&mut t, a, -6.0);
+    t.app.auto.stamps.deliver(stamp(StampKind::Applied, s1, a, 1_050, 9, true));
+    t.held(1);
+    let s2 = super::stamps_tests::move_to(&mut t, a, -9.0);
+    // The same run and source ordinal, read again 250 samples later (another application).
+    let reread = WriteStamp { at: 1_300, ..stamp(StampKind::Applied, s2, a, 1_050, 9, true) }.of_application(9, 1_300, EvRef::NONE);
+    t.app.auto.stamps.deliver(reread);
+    t.held(1);
+    assert_eq!(t.app.auto.stamps.refused, 0, "nothing refused");
+    let w = written(&t, 9);
+    assert_eq!(w.iter().map(|p| p.1).collect::<Vec<_>>(), vec![1_050, 1_300], "one point per application: {w:?}");
+    assert_eq!(window(&t, a, 1_000, 1_400), vec![(1_037, OLD), (1_049, OLD), (1_050, -6.0), (1_300, -9.0), (1_301, OLD), (1_337, OLD)]);
 }
