@@ -5,8 +5,11 @@
 //!
 //! The ordinal is used only when the latch carried one (eligibility is fixed where the recorder is
 //! built: a paired input whose capture does not precede its render publishes none) and THE HISTORY
-//! CHECK passes. It is never used before the observed decision has had its chance: an exact
-//! decision wins.
+//! CHECK passes. It is never used before the observed decision has had its chance. PRECEDENCE
+//! (the maintainer's ruling of 2026-12-16): observed Exact; else observed Estimated (its basis
+//! holds); else the eligible ordinal as the FALLBACK (estimated, never exact); else Unplaced. The
+//! ordinal gives callback-relative alignment with no physical latency correction, so block-scale
+//! error is possible on healthy hardware; a supported observed level is the better estimate.
 //!
 //! The ordinal's admission is NOT timestamp admission (the ordinal ruling: requiring timestamp
 //! validity for it is a category error). It rests on the backend's guaranteed same-cycle capture
@@ -132,7 +135,8 @@ impl Start {
             Decision::Pending(_) if !passed => Placement::Pending,
             // Still pending at the deadline: no usable timing.
             Decision::Pending(_) => self.with_ordinal(history, passed, Placement::Refused(Refusal::NoTiming)),
-            Decision::Estimated { frame, .. } => self.with_ordinal(history, passed, Placement::Estimated { frame, basis: Basis::Observed }),
+            // Precedence: an observed Estimated wins over the ordinal (the ruling's one line).
+            Decision::Estimated { frame, .. } => Placement::Estimated { frame, basis: Basis::Observed },
             Decision::Refused(refusal) => self.with_ordinal(history, passed, Placement::Refused(refusal)),
         }
     }

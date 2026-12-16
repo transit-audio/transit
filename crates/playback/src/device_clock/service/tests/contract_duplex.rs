@@ -157,6 +157,44 @@ fn f6b_eligible_duplex() {
     row("F6b eligible duplex", &run, Some(12_000), Required::Ordinal(run.ordinal.unwrap()));
 }
 
+/// PRECEDENCE (the maintainer's ruling of 2026-12-16): an observed ESTIMATED placement takes
+/// precedence over the duplex ordinal; the ordinal is the fallback where the observed basis fails.
+/// Reason: the ordinal gives callback-relative alignment with no physical latency correction, so
+/// block-scale error is possible on healthy hardware; a supported observed level is the better
+/// estimate. 256 frames at 48 kHz on an eligible duplex device, one block about half a second
+/// before the start displaced 2.05 ms in its capture stamp: the start has its observed basis (no
+/// comparison records one block) but not Exact's range, so it is Estimated on the level, which is
+/// the truth; the latch's ordinal lies elsewhere.
+#[test]
+fn an_observed_estimate_takes_precedence_over_the_duplex_ordinal() {
+    let mut case = Case::new(256, 48_000, 0, &[Shift::new(Kind::Capture, 2_050_000, 100, 1)]);
+    case.shape = Shape::Eligible;
+    case.latch = case.middle(190);
+    let run = record(&case);
+    let truth = run.truth.expect("captured");
+    let ordinal = run.ordinal.expect("the eligible latch carries an ordinal");
+    assert_ne!(ordinal, truth, "the ordinal and the observed level differ, so the precedence shows");
+    assert!(
+        matches!(run.stream.shadow.decided, Some((crate::record::start::observed::Decision::Estimated { .. }, _))),
+        "the observed basis holds: {:?}",
+        run.stream.shadow.decided
+    );
+    row("Precedence: observed Estimated over the duplex ordinal", &run, Some(truth), Required::Estimated { frame: truth, within: 0 });
+}
+
+/// PRECEDENCE, the fallback: where the observed basis fails (four blocks 20 ms early around the
+/// start), the eligible ordinal places the start, reported as estimated, never exact.
+#[test]
+fn the_duplex_ordinal_is_the_fallback_where_the_observed_basis_fails() {
+    let run = record(&four_displaced(Shape::Eligible));
+    assert!(
+        matches!(run.stream.shadow.decided, Some((crate::record::start::observed::Decision::Refused(_), _))),
+        "the observed basis fails: {:?}",
+        run.stream.shadow.decided
+    );
+    row("Precedence: the duplex ordinal as the fallback", &run, Some(12_000), Required::Ordinal(run.ordinal.unwrap()));
+}
+
 /// Latch a zero start time (the output had no map) at `latch_at`, carrying `ordinal`.
 fn zero_t(case: &Case, latch_at: u64, ordinal: Option<u64>) -> Run {
     let mut stream = Stream::open(case);
