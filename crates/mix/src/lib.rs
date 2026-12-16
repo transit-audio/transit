@@ -1059,6 +1059,11 @@ pub struct MixEngine {
     pub input_aligned: bool,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
+    /// Clock follow (rig builds, slice 1 checkpoint 1b): the session samples the next block covers
+    /// when the followed rate makes them differ from its frames. Click onsets and MIDI clip events
+    /// are placed by musical position inside it; audio clips are silent; the block is not split at
+    /// tempo changes. `None` (always outside following): the block covers its frames.
+    pub follow_span: Option<i64>,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
     /// Options > Monitor Armed Tracks (a per-machine preference, on by default): a record-armed audio
@@ -1131,6 +1136,7 @@ impl MixEngine {
             input: Vec::new(),
             input_aligned: false,
             monitor_only: false,
+            follow_span: None,
             recording: false,
             monitor_armed: true,
             no_suspend: false,

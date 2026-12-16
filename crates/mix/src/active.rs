@@ -448,6 +448,8 @@ impl MixEngine {
         let ActivePlan { id, session, gain_indexes, tables, status, .. } = plan;
         let sample_rate = id.target.sample_rate;
         let s: &Session = session;
+        // Clock follow (rig builds): the session samples this block covers; its frames otherwise.
+        let follow_span = self.follow_span.filter(|_| !self.monitor_only);
         // A seek or loop wrap releases what the clips play; live sources keep sounding (F10).
         if pos != self.last_end && !self.monitor_only {
             for st in tables.strips.iter_mut() {
@@ -470,7 +472,7 @@ impl MixEngine {
         let frame = self.events.next_frame;
         let host_frame = frame.saturating_sub(offset as u64);
         self.events.next_frame = frame.saturating_add(frames as u64);
-        self.last_end = pos.saturating_add(frames as i64);
+        self.last_end = pos.saturating_add(follow_span.unwrap_or(frames as i64));
         if let Some(m) = self.marker.as_deref() {
             m.enter(Phase::Mixdown, None);
         }
@@ -510,6 +512,7 @@ impl MixEngine {
             input: &self.input,
             input_offset: offset,
             monitor_only: self.monitor_only,
+            follow_span,
             recording: self.recording,
             monitor_armed: self.monitor_armed,
             no_suspend: self.no_suspend,
@@ -747,7 +750,7 @@ impl MixEngine {
             }
         }
         if ticking {
-            click::render(s, pos, frames, main, self.metronome_gain);
+            click::render(s, pos, frames, follow_span, main, self.metronome_gain);
         }
         if let Some(c) = self.count_in {
             click::render_count_in(s, c, frames, main, self.metronome_gain);

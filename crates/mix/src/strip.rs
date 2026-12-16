@@ -35,6 +35,8 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) input: &'a [Vec<f32>],
     pub(crate) input_offset: usize,
     pub(crate) monitor_only: bool,
+    /// [`MixEngine::follow_span`] while playing: the session samples the block covers.
+    pub(crate) follow_span: Option<i64>,
     pub(crate) recording: bool,
     /// [`MixEngine::monitor_armed`]: an armed audio track hears its input.
     pub(crate) monitor_armed: bool,
@@ -126,7 +128,8 @@ fn audio_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let steady = gate.steady();
     // The clips (and their clip effects) run for exactly the samples their weight is not zero.
     let clip_frames = gate.clip_frames(frames);
-    if clip_frames > 0 && !live.monitor_only {
+    // Audio clips are silent while following (clock follow slice 2 places them).
+    if clip_frames > 0 && !live.monitor_only && live.follow_span.is_none() {
         render_audio_clips(s, t, strip, pos, clip_frames);
     }
     if steady == Some(false) {
@@ -246,7 +249,7 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     if std::mem::take(&mut strip.chase) && internal {
                         chase_controllers(s, t, pos, inst);
                     }
-                    schedule_notes(s, t, pos, frames, live.frame, inst, internal, &mut strip.own);
+                    schedule_notes(s, t, pos, frames, live.follow_span, live.frame, inst, internal, &mut strip.own);
                 }
                 // Deliver the remaining live events, including when stopped (F10).
                 if let Some(e) = inst.events.as_deref_mut() {
