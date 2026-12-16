@@ -171,7 +171,6 @@ fn cr5_two_cut_starts_of_one_application_write_one_point() {
 /// to 960 at once; application 2,047 (`k` 2,047, presented at output 2,047) ends the run; the next
 /// block renders and the Stop comes at frontier 2,560. The End at 2,047 is written.
 #[test]
-#[should_panic(expected = "RED UNTIL the producer fix of its class (r7): CR6: the End of application 2,047 is written: []")]
 fn cr6_a_jump_end_keeps_its_own_blocks_confirmation() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 0, false);
@@ -184,10 +183,5 @@ fn cr6_a_jump_end_keeps_its_own_blocks_confirmation() {
     m.present(2_560);
     m.stop(&mut t);
     let w = m.writes(&t, StampLane::Volume, 2_047);
-    assert_eq!(
-        w.len(),
-        1,
-        "RED UNTIL the producer fix of its class (r7): CR6: the End of application 2,047 is written: {w:?}; reports {:?}",
-        m.trace()
-    );
+    assert_eq!(w.len(), 1, "CR6: the End of application 2,047 is written: {w:?}; reports {:?}", m.trace());
 }

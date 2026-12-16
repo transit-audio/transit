@@ -488,7 +488,10 @@ const CASES: u64 = 200;
 /// The real-writer property's findings over the default histories, pinned as measured (step 4 of
 /// the review's adapter: measure before fixing). Each entry: a class and how many histories show
 /// it. A fix lowers its class's count here in the same commit; a new class or a higher count fails.
-const PINNED: &[(&str, usize)] = &[("Cuts", 7), ("Duplicate/other", 1), ("HeardNotWritten/silent", 5), ("HeardNotWritten/unsettled", 21)];
+/// CR6's class fixed (a jump End at a block's first sample made from its own block's report): cuts
+/// 7 to 4 (seeds 83, 184: no End for a lane newly named at the jump; 180: the End no longer lost),
+/// silent losses 5 to 4 (seed 180).
+const PINNED: &[(&str, usize)] = &[("Cuts", 4), ("Duplicate/other", 1), ("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 21)];
 
 /// The oracle's property over histories played through the real mix and the real interface: the
 /// findings per class are exactly the pinned ones (a ratchet: only a fix may lower a count).

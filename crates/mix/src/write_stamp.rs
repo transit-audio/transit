@@ -858,7 +858,7 @@ impl StampWriter {
         // with the old run's evidence, and the new one starts at its first read, or at the floor
         // crossing where its first read lies below the floor (one Start on the floor, not two).
         if let Some(l) = sr.last.filter(|l| l.play == self.play && l.next == at.ordinal && l.ordinal.plus(1) != k) {
-            self.end_last(&mut run, t, l, floor);
+            self.end_last(&mut run, t, l, floor, false);
             let x0 = reads.at(0);
             let crossing = k == floor && (delta > 0 || first);
             if !crossing && k >= floor {
@@ -876,9 +876,21 @@ impl StampWriter {
             segs.note(i, x);
             let jumped = x != prev.saturating_add(1);
             if jumped {
-                // At the block's first sample the glide's place before it is the previous block's.
-                let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
-                push(self, &mut run, StampKind::End, prev, ord(i).plus(-1), g);
+                match i.checked_sub(1) {
+                    Some(j) => push(self, &mut run, StampKind::End, prev, ord(i).plus(-1), glide.db(j)),
+                    // At the block's first sample the End is the previous block's last application:
+                    // made from that block's own report (its step, map, glide and output delay, and
+                    // only for the lanes it named), never this block's (review of steps 4.2 and
+                    // 4.2b, CR6). A lane this block names and the previous did not has no
+                    // application there to end; one it no longer names is ended by its cached End
+                    // ([`Self::end_unnamed`]). With no last read kept (a track whose state is not
+                    // kept, a lane not named before), the End is made from the read before the
+                    // block, as it was.
+                    None => match sr.last.filter(|l| l.play == self.play && l.next == at.ordinal) {
+                        Some(l) => self.end_last(&mut run, t, l, floor, true),
+                        None => push(self, &mut run, StampKind::End, prev, ord(0).plus(-1), glide.before_db()),
+                    },
+                }
                 push(self, &mut run, StampKind::Start, x, ord(i), glide.db(i));
                 segs.renew(i, run.map(|r| r.max(self.epoch)));
             }
@@ -965,8 +977,13 @@ impl StampWriter {
     /// The End of every lane the old run of `t` wrote at the read its last block reported last
     /// (`l`), in the run `run`: where a mapping that changed at a block boundary ended. It carries
     /// the old block's step, map and glide, never the new block's.
-    fn end_last(&mut self, run: &mut Runs, t: &Track, l: LastRead, floor: SourceOrd) {
+    /// With `still`, only the lanes `t` names now (one it no longer names is ended by its cached
+    /// End, [`Self::end_unnamed`]).
+    fn end_last(&mut self, run: &mut Runs, t: &Track, l: LastRead, floor: SourceOrd, still: bool) {
         for lane in l.lanes.into_iter().flatten() {
+            if still && !t.mixer.writing.iter().filter_map(StampLane::of).any(|x| x == lane) {
+                continue;
+            }
             let g = if lane == StampLane::Mute { 0.0 } else { l.glide_db };
             let x =
                 WriteStamp::new(StampKind::End, l.serial, t.id, lane, l.at, l.ordinal).with_glide(g).floored(floor).mapped(l.map).reaching(l.after);
