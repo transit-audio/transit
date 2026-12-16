@@ -290,6 +290,15 @@ pub struct StudioApp {
     /// The journals of finished passes, oldest first, each until a durable save holds its clips
     /// (K13; the invariant is on `hold_journal`).
     pub(crate) held_journals: Vec<host::PlacedJournal>,
+    /// The input opening ([`transit_playback::record::Recorder::opening`]) on which an estimated
+    /// start was last said in a take's summary: said once per opened input, recorded every time.
+    estimated_note_said: Option<u64>,
+    /// Stands in for the recorder's input opening in tests.
+    #[cfg(test)]
+    test_input_opening: Option<u64>,
+    /// Every take's start outcome as recorded in the log, in order (tests read it).
+    #[cfg(test)]
+    start_outcomes: Vec<String>,
     /// Makes the next Stop see an approximate start, standing in for the recorder's latch.
     #[cfg(test)]
     test_approximate_start: bool,
@@ -517,6 +526,11 @@ impl StudioApp {
             midi_live_tick: 0,
             midi_journal: None,
             held_journals: Vec::new(),
+            estimated_note_said: None,
+            #[cfg(test)]
+            test_input_opening: None,
+            #[cfg(test)]
+            start_outcomes: Vec::new(),
             #[cfg(test)]
             test_approximate_start: false,
             #[cfg(test)]

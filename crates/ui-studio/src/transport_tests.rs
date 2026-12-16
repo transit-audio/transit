@@ -194,9 +194,16 @@ fn stop_take(tag: &str, approximate: bool) -> T {
 
 /// [`stop_take`], with `at_finish` marking the start approximate only while Stop finishes the take.
 fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
-    let take = TakeFile::new(tag);
     let mut t = T::new();
     let track = TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    take_on(&mut t, track, tag, approximate, at_finish);
+    assert_eq!(t.app.engine.session().track(track).unwrap().clips().len(), 1);
+    t
+}
+
+/// One more one-second audio take on `track`, stopped.
+fn take_on(t: &mut T, track: TrackId, tag: &str, approximate: bool, at_finish: bool) {
+    let take = TakeFile::new(tag);
     t.app.record_start = 48_000;
     t.app.take_plan = Some(transit_engine::io::Recording {
         start: 48_000,
@@ -218,8 +225,29 @@ fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
     crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.start_play(96_000, None, None);
     t.stop(1);
-    assert_eq!(t.app.engine.session().track(track).unwrap().clips().len(), 1);
-    t
+}
+
+/// Ruling R-C: the first estimated start on an opened input is said once in the take's summary;
+/// a later one on the same opened input says nothing in the status line but is recorded; opening
+/// the input again says it again. Every take's outcome is recorded.
+#[test]
+fn an_estimated_start_is_said_once_per_opened_input_and_recorded_every_time() {
+    const NOTE: &str = "Recording start on Audio 1 estimated from the audio device's timing";
+    let mut t = T::new();
+    let track = TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    t.app.test_input_opening = Some(7);
+    take_on(&mut t, track, "once-1", true, false);
+    assert!(t.app.status.ends_with(&format!(". {NOTE}")), "first: {}", t.app.status);
+    take_on(&mut t, track, "once-2", true, false);
+    assert!(t.app.status.starts_with("Recorded 1 clip") && !t.app.status.contains("estimated"), "second: {}", t.app.status);
+    take_on(&mut t, track, "once-3", false, false);
+    assert!(!t.app.status.contains("estimated"), "exact: {}", t.app.status);
+    t.app.test_input_opening = Some(8);
+    take_on(&mut t, track, "once-4", true, false);
+    assert!(t.app.status.ends_with(&format!(". {NOTE}")), "reopened: {}", t.app.status);
+    let estimated = "Estimated on Audio 1 from the audio device's timing";
+    assert_eq!(t.app.start_outcomes, [estimated, estimated, "Exact on Audio 1", estimated], "every take recorded");
+    assert_eq!(t.app.telemetry.approximate_takes, 3);
 }
 
 #[test]

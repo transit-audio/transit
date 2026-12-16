@@ -703,19 +703,20 @@ impl StudioApp {
                 || self.midi_transport.sim_resume.is_some();
             self.midi_transport.record_pass_pushes = (one_step && resuming).then(|| self.engine.undo_pushes());
         }
+        // Every take's start outcome is recorded (the log, which Diagnostics shows); an estimated
+        // start is said in the summary once per opened input, an unplaced one every time.
         if audio && approximate {
             self.telemetry.approximate_takes += 1;
-            let s = self.engine.session_arc();
-            let mut tracks: Vec<String> = Vec::new();
-            for (t, _) in pass.audio.iter().filter_map(|id| s.find_clip(*id)) {
-                if let Some(tr) = s.track(t)
-                    && !tracks.contains(&tr.name)
-                {
-                    tracks.push(tr.name.clone());
-                }
+            let tracks = self.clip_track_names(&pass.audio);
+            self.record_start_outcome(format!("Estimated on {} from the audio device's timing", tracks.join(", ")));
+            let opening = self.input_opening();
+            if opening.is_none() || self.estimated_note_said != opening {
+                self.estimated_note_said = opening;
+                report = append_note(&report, ". ", &estimated_start_note(&tracks));
             }
-            log::info!("recording: the start was estimated from the audio device's timing on {tracks:?}");
-            report = append_note(&report, ". ", &estimated_start_note(&tracks));
+        } else if audio && unplaced.is_none() && !pass.audio.is_empty() {
+            let tracks = self.clip_track_names(&pass.audio);
+            self.record_start_outcome(format!("Exact on {}", tracks.join(", ")));
         }
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
@@ -724,6 +725,7 @@ impl StudioApp {
             // rewrites it, the MIDI pass's included.
             let kept: Vec<std::path::PathBuf> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
             transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
+            self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
             report = append_note(&report, ". ", &refused_start_note(unplaced));
         }
         if !report.is_empty() {
@@ -831,6 +833,37 @@ impl StudioApp {
         // the status line (tables E).
         let report = self.pass_report.take().unwrap_or_default();
         self.status.set(append_note(&report, ". ", &format!("{note}.")));
+    }
+
+    /// The opened input's identity (`Recorder::opening`), when an input is open.
+    fn input_opening(&self) -> Option<u64> {
+        #[cfg(test)]
+        if self.test_input_opening.is_some() {
+            return self.test_input_opening;
+        }
+        self.recorder.as_ref().map(transit_playback::record::Recorder::opening)
+    }
+
+    /// The names of the tracks holding `clips`, each once, in order.
+    fn clip_track_names(&self, clips: &[transit_model::ClipId]) -> Vec<String> {
+        let s = self.engine.session_arc();
+        let mut tracks: Vec<String> = Vec::new();
+        for (t, _) in clips.iter().filter_map(|id| s.find_clip(*id)) {
+            if let Some(tr) = s.track(t)
+                && !tracks.contains(&tr.name)
+            {
+                tracks.push(tr.name.clone());
+            }
+        }
+        tracks
+    }
+
+    /// Record one take's start outcome where a report finds it afterwards: the log (Diagnostics
+    /// shows its tail; an estimated start's basis is the line the recorder logged before it).
+    fn record_start_outcome(&mut self, outcome: String) {
+        log::info!("recording: take start {outcome}");
+        #[cfg(test)]
+        self.start_outcomes.push(outcome);
     }
 
     /// Did this pass start without a validated audio device clock (see

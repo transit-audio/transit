@@ -176,6 +176,15 @@ fn an_audio_take_ended_by_stop_keeps_its_summary_and_its_start_note() {
     assert_eq!(t.app.status, want, "right after the Stop");
     run_duplex(&mut t, &driver, 10, &mut block);
     assert_eq!(t.app.status, want, "after the Stop completed");
+    // A second estimated take on the same opened input (the recorder's own opening, not a test
+    // stand-in): recorded, not said again (ruling R-C).
+    t.app.run("transport.record", json!({})).unwrap();
+    run_duplex(&mut t, &driver, 20, &mut block);
+    t.app.run("transport.stop", json!({})).unwrap();
+    run_duplex(&mut t, &driver, 10, &mut block);
+    assert!(t.app.status.starts_with("Recorded 1 clip") && !t.app.status.contains("estimated"), "{}", t.app.status);
+    assert_eq!(t.app.start_outcomes.len(), 2, "{:?}", t.app.start_outcomes);
+    assert!(t.app.start_outcomes.iter().all(|o| o.starts_with("Estimated on Audio 1")), "{:?}", t.app.start_outcomes);
 }
 
 /// Recorded audio across a take-safe locate (a Locate while recording), with an edit and a deferred

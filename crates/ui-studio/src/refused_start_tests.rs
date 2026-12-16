@@ -73,6 +73,22 @@ fn a_refused_audio_start_beside_a_placed_midi_pass_is_said_once_after_the_midi_r
     assert_eq!(s.unplaced_takes, vec![listed], "listed once, never retried, with the reason");
 }
 
+/// Ruling R-C: an unplaced start says its loss every time, on the same opened input too (unlike
+/// an estimated one), and each is recorded.
+#[test]
+fn an_unplaced_start_is_said_every_time_on_one_opened_input() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    app.test_input_opening = Some(3);
+    for n in 1..=2 {
+        let kept = transit_test_support::TestDir::file(&format!("host-refused-every-{n}"), "wav").with_file_name(format!("Vox_0{n} unplaced.wav"));
+        let unplaced = Unplaced { reason: REASON.into(), kept: vec![(vox, kept)], ..Unplaced::default() };
+        record(&mut app, (Vec::new(), None), Some(unplaced), None);
+        assert!(app.status.contains(&format!("Vox_0{n} unplaced.wav; it was not placed")), "take {n}: {}", app.status);
+    }
+    assert_eq!(app.start_outcomes, [format!("Unplaced: {REASON}"), format!("Unplaced: {REASON}")]);
+}
+
 /// Refused at Stop with nothing captured: no entry, and still told; refused with the disk failing:
 /// what could not be kept is said, and nothing is claimed kept.
 #[test]

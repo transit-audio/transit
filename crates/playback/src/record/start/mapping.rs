@@ -89,11 +89,11 @@ impl Mapping {
                 self.shared.state.store(READY, Ordering::Release);
             }
             Placement::Estimated { frame, basis: Basis::DuplexOrdinal } => {
-                log::warn!("recording input placed by input frame ordinal (no validated device clock); the take is estimated");
+                log::info!("recording start Estimated from the output device's count of input frames (the input's own timing gave no basis)");
                 self.place_approximately(frame);
             }
             Placement::Estimated { frame, basis: Basis::Observed } => {
-                log::warn!("recording input placed on the observed input timing level; the take is estimated");
+                log::info!("recording start Estimated from the audio input's own timing (steady, but not within 2 ms for Exact)");
                 self.place_approximately(frame);
             }
             Placement::Refused(refusal) => self.refuse(refusal),

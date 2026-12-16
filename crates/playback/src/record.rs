@@ -123,12 +123,18 @@ struct Shared {
     failed: Mutex<Option<String>>,
     /// A recording start refused while recording (the reason's text), until it's reported.
     refused: Mutex<Option<String>>,
+    /// This opening of the input, unique in the process ([`Recorder::opening`]).
+    opening: u64,
 }
+
+/// Openings of an input so far in the process.
+static OPENINGS: AtomicU64 = AtomicU64::new(0);
 
 impl Shared {
     fn new(ring: CaptureRing) -> Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
         Shared {
+            opening: OPENINGS.fetch_add(1, Ordering::Relaxed),
             capture_state: AtomicU64::new(0),
             ring,
             first_frame: AtomicU64::new(u64::MAX),
@@ -628,6 +634,12 @@ impl Recorder {
     /// [`start::Reader::fallback`])? Such a take is approximate by up to one audio block.
     pub fn start_approximate(&self) -> bool {
         self.record_start.as_ref().and_then(start::Reader::fallback).is_some_and(|f| f.approximate)
+    }
+
+    /// Which opening of the input this recorder is: a new value each time an input stream is
+    /// built, kept while the opened input moves between the app and the player (held on ASIO).
+    pub fn opening(&self) -> u64 {
+        self.shared.opening
     }
 
     /// The applied origin survives Stop until the caller has collected the take.
