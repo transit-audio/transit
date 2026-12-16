@@ -593,7 +593,11 @@ fn place_core(
     // The command journal as it is before the pass: a refusal leaves nothing of it there (#25).
     let journal_len = e.journal.len();
     let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten(), recovered);
-    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts)).filter(|m| !m.is_empty());
+    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts));
+    // A MIDI side that built no clip places nothing, but what its press lost is still said, of the
+    // tracks it armed, once the pass is placed (review finding 1: never discarded with it).
+    let empty_notices = midi.as_ref().filter(|m| m.is_empty()).map(|m| m.notices().to_vec()).unwrap_or_default();
+    let midi = midi.filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
     // The take files become sources first: a placed pass and a refused one keep them alike. The
     // whole pass is one "Record" step against the history as it is now.
@@ -617,7 +621,8 @@ fn place_core(
     // What the placement says of its laps waits for the pass to be placed (#25): a refused pass
     // emits no lap notices; file diagnostics may already have been said during preparation.
     let midi_said = midi.as_ref().map(|m| m.said().to_vec()).unwrap_or_default();
-    let midi_notices = midi.as_ref().map(|m| m.notices().to_vec()).unwrap_or_default();
+    let midi_built = midi.is_some();
+    let midi_notices = midi.as_ref().map_or(empty_notices, |m| m.notices().to_vec());
     let (ids, laps, said) = match place_audio(e, &staged, &numbers) {
         Ok(placed) => placed,
         Err(why) => {
@@ -653,6 +658,10 @@ fn place_core(
     }
     for note in midi_said {
         e.warn(note);
+    }
+    if !midi_built {
+        // The empty MIDI side's loss, in the log as a placed one says it (once per pass).
+        crate::recording_notice::log_texts(&midi_notices).into_iter().for_each(|n| e.warn(n));
     }
     for note in said {
         match note {

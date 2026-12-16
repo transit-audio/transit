@@ -714,8 +714,15 @@ impl StudioApp {
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
+        // Each armed MIDI track's shift, 0 until activation, as the journal header writes them
+        // (ADR 0073 rule 3.12): placement reads the same shifts, and the press's loss is said of
+        // every armed track, also one that built no clip (review finding 1).
+        let shifts: Vec<transit_engine::take_placement::TrackShift> = midi
+            .as_ref()
+            .map(|m| m.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: 0 }).collect())
+            .unwrap_or_default();
         let midi_pass = midi.as_ref().map(|_| transit_engine::io::MidiPass {
-            shifts: Default::default(),
+            shifts: transit_engine::take_placement::Shifts(&shifts),
             plan: &plan,
             events: &events,
             stop: midi_end - plan.start,

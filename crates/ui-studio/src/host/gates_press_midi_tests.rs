@@ -151,3 +151,39 @@ fn a_stopped_start_a_count_in_an_autopunch_and_a_resumed_midi_pass_carry_no_pres
     );
     assert_eq!(press(&app), None, "a count-in start");
 }
+
+/// Review finding 1 (part 7.7): the press's replay ring lost MIDI while Keys kept its notes and
+/// Bass played nothing that survived (its only note-on evicted): the loss is said of every armed
+/// MIDI track of the pass, Bass by name, not only of the tracks that built a clip; and a pass where
+/// no track built a clip still says it, never discarded with the empty MIDI side.
+#[test]
+fn a_midi_press_loss_is_said_of_every_armed_track_even_one_with_no_clip() {
+    use transit_engine::recording_notice::MIDI_PRESS_LOST;
+    for keys_plays in [true, false] {
+        let (mut app, _dir) = armed();
+        let keys = app.engine.session().tracks[0].id;
+        let bass = TrackId(app.run("track.new", json!({"kind": "midi", "name": "Bass"})).unwrap()["tracks"][0].as_u64().unwrap());
+        app.run("mix.record_arm", json!({"tracks": [bass.0], "value": true})).unwrap();
+        let keys_name = app.engine.session().track(keys).unwrap().name.clone();
+        cmd(&mut app, "transport.play", json!({})).unwrap();
+        until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Playing);
+        steps(&mut app, 3);
+        let (_, latch) = punch(&mut app, true);
+        if keys_plays {
+            player(&app).inject_midi_capture(event(latch.output_frame + 10, keys, 60, true, false));
+            player(&app).inject_midi_capture(event(latch.output_frame + 50, keys, 60, false, false));
+        }
+        steps(&mut app, 4);
+        let from = app.engine.notices().mark();
+        cmd(&mut app, "transport.stop", json!({})).unwrap();
+        until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Stopped);
+        let report = app.pass_report.clone().unwrap_or_default();
+        let mut named: Vec<String> =
+            app.engine.notices().since(from).filter(|e| e.class.id == MIDI_PRESS_LOST.id).map(|e| e.subject.name().to_string()).collect();
+        named.sort();
+        let mut want = vec![keys_name, "Bass".to_string()];
+        want.sort();
+        assert_eq!(named, want, "Keys plays: {keys_plays}; report: {report}");
+        assert_eq!(report.matches("may be missing").count(), 1, "Keys plays: {keys_plays}; said once: {report}");
+    }
+}

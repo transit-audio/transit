@@ -693,10 +693,24 @@ pub fn prepare(
         };
         tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
     }
-    // The estimate and the loss are the pass's, said of every MIDI track it places: each its own
-    // notice, never merged with an audio take's (the recording-notice rulings of 2026-12-15).
-    let pressed = [estimated.then_some(Reason::Estimated), plan.press.as_ref().is_some_and(|p| p.press_lost).then_some(Reason::MidiPressLost)];
-    let notices = pressed.into_iter().flatten().flat_map(|reason| tracks.iter().map(move |t| Said::new(t.track, reason.clone()))).collect();
+    // The estimate is said of every MIDI track the pass places; the loss of every MIDI track the
+    // pass armed (the tracks its shifts list, every armed track's, ADR 0073 rule 3.12) and every
+    // track it places: the replay ring may have evicted a track's only note-on, so a track with no
+    // clip can be the one that lost MIDI (review finding 1). Each its own notice, never merged with
+    // an audio take's (the recording-notice rulings of 2026-12-15).
+    let mut notices: Vec<Said> = Vec::new();
+    if estimated {
+        notices.extend(tracks.iter().map(|t| Said::new(t.track, Reason::Estimated)));
+    }
+    if plan.press.as_ref().is_some_and(|p| p.press_lost) {
+        let mut lost: Vec<TrackId> = shifts.0.iter().map(|s| s.track).collect();
+        for t in &tracks {
+            if !lost.contains(&t.track) {
+                lost.push(t.track);
+            }
+        }
+        notices.extend(lost.into_iter().map(|track| Said::new(track, Reason::MidiPressLost)));
+    }
     PreparedMidi { built, ends, tracks, journal: plan.midi_journal.clone(), said, notices }
 }
 
