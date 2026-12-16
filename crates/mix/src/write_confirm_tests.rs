@@ -363,7 +363,7 @@ fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
         serial,
         map: 0,
         floor: SourceOrd::PLAY_START,
-        run,
+        run: [run; 2],
         lanes: [Some(StampLane::Volume), None, None],
         seq: 0,
         r0: k0,

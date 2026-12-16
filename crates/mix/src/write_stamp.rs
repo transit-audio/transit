@@ -108,6 +108,24 @@ impl Stage {
     pub fn of(lane: StampLane) -> Stage {
         if lane == StampLane::Mute { Stage::Gate } else { Stage::Fader }
     }
+
+    /// Its place in a track's [`Runs`].
+    fn index(self) -> usize {
+        match self {
+            Stage::Fader => 0,
+            Stage::Gate => 1,
+        }
+    }
+}
+
+/// A track's runs, one per stage (design b.5, "Runs per `(track, stage)`"): the fader stage's
+/// (Volume, the trim lane) and the gate stage's (Mute). A boundary renews only the runs of the
+/// stages it reaches; a report carries its own stage's run.
+pub(crate) type Runs = [u64; 2];
+
+/// The run `lane`'s stage is in.
+fn stage_run(runs: &mut Runs, lane: StampLane) -> &mut u64 {
+    &mut runs[Stage::of(lane).index()]
 }
 
 /// The block of evidence an application was made in (#614 paths, design b.3, `AppId.ev`): its
@@ -232,11 +250,12 @@ fn named_lanes(t: &Track) -> Lanes {
     v
 }
 
-/// A track's report state across blocks (rule 3.10 as amended, item 5): the run its reports belong
-/// to and its last read. Kept in the strip (it goes on across plan adoptions with it).
+/// A track's report state across blocks (rule 3.10 as amended, item 5): the run each of its stages'
+/// reports belong to and its last read. Kept in the strip (it goes on across plan adoptions with
+/// it).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StripRun {
-    run: u64,
+    run: Runs,
     last: Option<LastRead>,
 }
 
@@ -671,7 +690,7 @@ impl StampWriter {
             let glide = Glide { run: st.ramps.fader_last, target: st.ramps.fader.last_target() };
             let map = *map.get_or_insert_with(|| s.tempo.fingerprint());
             if self.take_break(t.id) {
-                st.stamp_run.run = self.fresh();
+                st.stamp_run.run = [self.fresh(), self.fresh()];
             }
             let delta = crate::strip::fader_offset(t, st, at.busses, s, false);
             #[cfg(test)]
@@ -709,7 +728,7 @@ impl StampWriter {
             match self.buses.0.get(j).copied().filter(|(id, _)| *id == t.id) {
                 Some((id, mut sr)) => {
                     if self.take_break(t.id) {
-                        sr.run = self.fresh();
+                        sr.run = [self.fresh(), self.fresh()];
                     }
                     self.lanes(&at, t, (0, after), (at.history, 0), due, Glide::NONE, map, &mut sr);
                     self.buses.0[j] = (id, sr);
@@ -719,7 +738,7 @@ impl StampWriter {
                     // Not the storage of this session (no plan adopted since the ring was made):
                     // the track keeps no state, and its reports begin a new run at every block
                     // (more is cut, nothing continues across a cut it did not see).
-                    let mut sr = StripRun { run: self.fresh(), last: None };
+                    let mut sr = StripRun { run: [self.fresh(), self.fresh()], last: None };
                     self.lanes(&at, t, (0, 0), (at.history, 0), due, Glide::NONE, map, &mut sr);
                 }
             }
@@ -811,16 +830,23 @@ impl StampWriter {
         let delta_i = i64::try_from(delta).unwrap_or(i64::MAX);
         let this_ev = self.confirm.next_ref();
         let last_ev = sr.last.filter(|l| l.play == self.play && l.next == at.ordinal).map_or(EvRef::NONE, |l| l.ev);
-        // Every report through the shared path (item 5); a Start begins a new run.
-        let push = |w: &mut Self, run: &mut u64, kind: StampKind, x: Samples, o: SourceOrd, g: f32| {
+        // Every report through the shared path (item 5); a Start begins a new run of each stage it
+        // reaches, once per stage (its lanes of one stage share it).
+        let push = |w: &mut Self, run: &mut Runs, kind: StampKind, x: Samples, o: SourceOrd, g: f32| {
             if kind == StampKind::Start {
-                *run = w.fresh();
+                let mut renewed = [false; 2];
+                for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
+                    let s = Stage::of(lane).index();
+                    if !std::mem::replace(&mut renewed[s], true) {
+                        run[s] = w.fresh();
+                    }
+                }
             }
             let ev = if o < k { last_ev } else { this_ev };
             for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
                 let g = if lane == StampLane::Mute { 0.0 } else { g };
                 let x = WriteStamp::new(kind, serial, t.id, lane, x, o).with_glide(g).floored(floor).mapped(map).reaching(after);
-                w.emit(run, x.of_application(w.play, o.get().saturating_add(delta_i), ev));
+                w.emit(stage_run(run, lane), x.of_application(w.play, o.get().saturating_add(delta_i), ev));
             }
         };
         let mut run = sr.run;
@@ -886,7 +912,7 @@ impl StampWriter {
         for lane in t.mixer.writing.iter().filter_map(StampLane::of) {
             let g = if lane == StampLane::Mute { 0.0 } else { glide.db(li) };
             let x = WriteStamp::new(StampKind::End, serial, t.id, lane, last, ord(li)).with_glide(g).floored(floor).mapped(map).reaching(after);
-            self.cache_end(run, x.of_application(self.play, r_last, this_ev));
+            self.cache_end(*stage_run(&mut run, lane), x.of_application(self.play, r_last, this_ev));
         }
         sr.run = run;
         let next = at.ordinal.plus(i64::try_from(at.frames).unwrap_or(i64::MAX));
@@ -914,7 +940,7 @@ impl StampWriter {
             serial,
             map,
             floor,
-            run: run.max(self.epoch),
+            run: run.map(|r| r.max(self.epoch)),
             lanes: named_lanes(t),
             seq: 0,
             r0,
@@ -927,13 +953,13 @@ impl StampWriter {
     /// The End of every lane the old run of `t` wrote at the read its last block reported last
     /// (`l`), in the run `run`: where a mapping that changed at a block boundary ended. It carries
     /// the old block's step, map and glide, never the new block's.
-    fn end_last(&mut self, run: &mut u64, t: &Track, l: LastRead, floor: SourceOrd) {
+    fn end_last(&mut self, run: &mut Runs, t: &Track, l: LastRead, floor: SourceOrd) {
         for lane in l.lanes.into_iter().flatten() {
             let g = if lane == StampLane::Mute { 0.0 } else { l.glide_db };
             let x =
                 WriteStamp::new(StampKind::End, l.serial, t.id, lane, l.at, l.ordinal).with_glide(g).floored(floor).mapped(l.map).reaching(l.after);
             // The old block's application, never the new block's.
-            self.emit(run, x.of_application(l.play, l.r, l.ev));
+            self.emit(stage_run(run, lane), x.of_application(l.play, l.r, l.ev));
         }
     }
 }

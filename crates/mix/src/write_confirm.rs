@@ -109,7 +109,8 @@ pub(super) struct Evidence {
     pub(super) serial: u64,
     pub(super) map: u64,
     pub(super) floor: SourceOrd,
-    pub(super) run: u64,
+    /// The run of each stage at its end ([`Runs`]).
+    pub(super) run: Runs,
     pub(super) lanes: Lanes,
     /// When it was kept (set when it is kept): the newest of two blocks reading the same source
     /// ordinal is the later. Its generation in [`EvRef`].
@@ -166,7 +167,7 @@ impl Evidence {
         let g = if lane == StampLane::Mute { 0.0 } else { self.glide.db(i) };
         let w = WriteStamp::new(kind, self.serial, self.track, lane, x, k).with_glide(g).floored(self.floor).mapped(self.map).reaching(self.after);
         // The cut names this block's own application at that sample (design b.5, I4).
-        Some(WriteStamp { run: self.run, ..self.name(w, i) })
+        Some(WriteStamp { run: self.run[Stage::of(lane).index()], ..self.name(w, i) })
     }
 }
 

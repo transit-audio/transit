@@ -81,3 +81,34 @@ fn an_offset_increase_rereading_k_cuts_from_the_original_application() {
         vec![(StampKind::End, 31, app(1_031, 0, 1)), (StampKind::Start, 64, app(2_064, 1, 2))]
     );
 }
+
+/// Runs per stage (design b.5, "Runs per `(track, stage)`"): one material jump reaches a track
+/// writing Volume, the trim lane and Mute at once (64-sample blocks, no delay after the stage;
+/// block 0 reads position 0, block 1 jumps to 5,000). Each stage ends its run and begins a new one
+/// exactly once: the fader stage's two lanes end one run and share their one new run, and the gate
+/// stage's Mute begins a run of its own.
+/// Red at 3e0a1a6b: one run per track, the Mute's Start carries the fader stage's new run.
+/// Negative control: one run per track (a Start renews one run for every stage).
+#[test]
+fn simultaneous_lane_boundaries_cut_each_stage_once() {
+    let mut r = Rig::new(64, 0, |s, a| s.track_mut(a).unwrap().mixer.writing = vec![AutoParam::Volume, StampLane::Trim.param(), AutoParam::Mute]);
+    r.step();
+    r.render();
+    r.rig.render(5_000);
+    r.k += 64;
+    r.present();
+    r.release();
+    let xs = r.of(r.a);
+    let run = |kind: StampKind, lane: StampLane| {
+        let k = if kind == StampKind::End { 63 } else { 64 };
+        let v: Vec<&WriteStamp> = xs.iter().filter(|x| x.kind == kind && x.lane == lane && x.ordinal.get() == k).collect();
+        assert_eq!(v.len(), 1, "one {kind:?} of {lane:?} at {k}: {xs:?}");
+        v[0].run
+    };
+    let (ev, et, em) = (run(StampKind::End, StampLane::Volume), run(StampKind::End, StampLane::Trim), run(StampKind::End, StampLane::Mute));
+    let (sv, st, sm) = (run(StampKind::Start, StampLane::Volume), run(StampKind::Start, StampLane::Trim), run(StampKind::Start, StampLane::Mute));
+    assert_eq!(ev, et, "the fader stage's lanes end one run");
+    assert_eq!(sv, st, "the fader stage begins one new run for both its lanes");
+    assert!(sv != ev && sm != em, "each stage begins a new run: fader {ev} to {sv}, gate {em} to {sm}");
+    assert_ne!(sm, sv, "the gate stage begins a run of its own, not the fader stage's");
+}
