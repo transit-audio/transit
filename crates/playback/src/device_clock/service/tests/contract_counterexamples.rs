@@ -120,3 +120,76 @@ fn a_start_after_a_declared_break_inherits_no_settling_from_the_scope_it_closed(
     assert_eq!((excursion.start_frame, excursion.scope), (32 * 960, 0), "recorded in the scope of its own frames: {records:?}");
     assert!(matches!(run.outcome, Outcome::Exact(got) if got.abs_diff(truth) <= 1), "{:?}, truth {truth}", run.outcome);
 }
+
+/// The review's six further shapes D1 to D6 (`coordination/codex-review-076-invariant.md` section
+/// 2), D1's declared-reset variant and the review's above-cap drift control, under the three
+/// outcomes: none is Exact. Each outcome is printed with its error against the rig's truth in
+/// frames (an Estimated start's error is measured, not bounded: the maintainer's ruling).
+#[test]
+fn the_review_s_d_shapes_and_the_drift_control_are_never_exact() {
+    let every = |period: u64, shifts: Vec<Shift>, latch_block: u64| {
+        let mut case = Case::new(period, 48_000, 0, &shifts);
+        case.cadence = Cadence::EveryCallback;
+        case.latch = case.middle(latch_block);
+        case
+    };
+    let mut shapes: Vec<(&str, Case)> = Vec::new();
+    // D1: 960 frames, block 41 alone -2.1 ms, latch mid 32; and with a declared reset at 27.
+    let d1 = every(960, vec![Shift::new(Kind::Capture, -D, 41, 1)], 32);
+    let mut d1r = d1.clone();
+    d1r.declared = vec![27];
+    shapes.push(("D1 block 41 alone", d1));
+    shapes.push(("D1 with a declared reset at 27", d1r));
+    // D2: 240 frames, latch mid 32, a service through 31 then one draining 32 to 107; 107 -2.1 ms.
+    let mut d2 = Case::new(240, 48_000, 0, &[Shift::new(Kind::Capture, -D, 107, 1)]);
+    d2.latch = d2.middle(32);
+    d2.cadence = Cadence::Steps(vec![d2.stamp(31).0, d2.stamp(107).0]);
+    shapes.push(("D2 one drain of 76, block 107 displaced", d2));
+    // D3: 768 frames, blocks 0 to 43 -2.1 ms, 48 declared, latch mid 32; services through 31, then 48.
+    let mut d3 = Case::new(768, 48_000, 0, &[Shift::new(Kind::Capture, -D, 0, 44)]);
+    d3.declared = vec![48];
+    d3.latch = d3.middle(32);
+    d3.cadence = Cadence::Steps(vec![d3.stamp(31).0, d3.stamp(48).0]);
+    shapes.push(("D3 displaced from block 0, return outside the support", d3));
+    // D4: 960, every callback, latch mid 32: 32 -2.1 ms, 33 to 36 -0.2 ms.
+    shapes.push((
+        "D4 sharp departure then a shallow plateau",
+        every(960, vec![Shift::new(Kind::Capture, -D, 32, 1), Shift::new(Kind::Capture, -200_000, 33, 4)], 32),
+    ));
+    // D5: 4096, fresh, 1 and 3 -2.1 ms, 5 declared, latch mid 2, one service after block 5.
+    let mut d5 = Case::new(4_096, 48_000, 0, &[Shift::new(Kind::Capture, -D, 1, 1), Shift::new(Kind::Capture, -D, 3, 1)]);
+    d5.declared = vec![5];
+    d5.latch = d5.middle(2);
+    d5.cadence = Cadence::Steps(vec![d5.stamp(5).0]);
+    shapes.push(("D5 two sparse excursions in a short segment", d5));
+    // D6: 960, latch mid 32: 32 -2.2, 33 +2.9, 34 and 35 -1.9 ms.
+    shapes.push((
+        "D6 centered pair then a disagreeing pair",
+        every(
+            960,
+            vec![
+                Shift::new(Kind::Capture, -2_200_000, 32, 1),
+                Shift::new(Kind::Capture, 2_900_000, 33, 1),
+                Shift::new(Kind::Capture, -1_900_000, 34, 2),
+            ],
+            32,
+        ),
+    ));
+    // The review's above-cap drift control: 0.15 ms per callback at 960 frames.
+    let mut drift = every(960, vec![], 32);
+    drift.patterns = vec![(Kind::Capture, |k| -(k as i64) * 150_000)];
+    shapes.push(("drift 0.15 ms per callback", drift));
+    let mut exact = Vec::new();
+    for (name, case) in &shapes {
+        let run = record(case);
+        let error = match (run.outcome, run.truth) {
+            (Outcome::Exact(got) | Outcome::Approximate(got), Some(truth)) => Some(got as i64 - truth as i64),
+            _ => None,
+        };
+        println!("shape {name}: {:?}, truth {:?}, error {error:?} frames, decided {:?}", run.outcome, run.truth, run.stream.shadow.decided);
+        if matches!(run.outcome, Outcome::Exact(_) | Outcome::Pending) {
+            exact.push(*name);
+        }
+    }
+    assert!(exact.is_empty(), "never Exact: {exact:?}");
+}
