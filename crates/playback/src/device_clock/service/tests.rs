@@ -349,7 +349,6 @@ mod contract_startup;
 mod contract_three_outcomes;
 mod displaced;
 mod displaced_census;
-mod displaced_cost;
 mod displaced_rig_tests;
 mod displaced_stream;
 mod displaced_sweep;

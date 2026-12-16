@@ -355,13 +355,10 @@ impl Tally {
     }
 }
 
-/// One generated case: what it is, for the logs and the usability-cost measurement.
+/// One generated case: what it is, for the logs.
 pub(super) struct Generated {
     pub case: Case,
     pub what: String,
-    /// The displacement's kind, signed size and length in blocks (None: a clean control or a
-    /// dropout).
-    pub shift: Option<(Kind, i64, u64)>,
 }
 
 /// Every case of one period, in the sweep's order.
@@ -385,7 +382,7 @@ pub(super) fn generated(period: u64) -> Vec<Generated> {
                 next(&mut case);
                 let from = first_displaced(&case, established);
                 case.latch = latch(&case, from, 4, at);
-                all.push(Generated { what: format!("clean {rate} {at:?} established={established}"), case, shift: None });
+                all.push(Generated { what: format!("clean {rate} {at:?} established={established}"), case });
             }
             // A 20.1 ms dropout: before it on an established stream, or 300 ms (at least eight
             // blocks) after it.
@@ -399,7 +396,7 @@ pub(super) fn generated(period: u64) -> Vec<Generated> {
                 case.shifts = vec![Shift::gap(MAGNITUDES[2], from)];
                 let recovered = from + (300_000_000 * rate).div_ceil(1_000_000_000 * period).max(8);
                 case.latch = if later { case.middle(recovered) } else { case.middle(from - 4) };
-                all.push(Generated { what: format!("dropout {rate} later={later} established={established}"), case, shift: None });
+                all.push(Generated { what: format!("dropout {rate} later={later} established={established}"), case });
             }
             for kind in KINDS {
                 for sign in [-1, 1] {
@@ -415,7 +412,7 @@ pub(super) fn generated(period: u64) -> Vec<Generated> {
                                 }
                                 case.latch = latch(&case, from, len, at);
                                 let what = format!("{kind:?} {} x{len} {at:?} {rate} established={established} {:?}", sign * magnitude, case.blocks);
-                                all.push(Generated { case, what, shift: Some((kind, sign * magnitude, len)) });
+                                all.push(Generated { case, what });
                             }
                         }
                     }

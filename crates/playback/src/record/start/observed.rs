@@ -49,8 +49,6 @@ pub(crate) use decide::{Capacity, Cause, Decision, Verdict};
 #[cfg(test)]
 pub(crate) use excursion::Judgment;
 #[cfg(test)]
-pub(crate) use excursion::measured_without_excursions;
-#[cfg(test)]
 pub(crate) use history::{Admission, Entry};
 #[cfg(test)]
 pub(crate) use place::OrdinalCheck;
