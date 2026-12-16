@@ -104,8 +104,14 @@ session.
 
 ## Locked clips
 
-**Clip > Time Lock/Unlock** (Ctrl+Alt+L) and **Clip > Edit Lock/Unlock** (Cmd+L) protect a clip.
-Yes means the operation is allowed:
+Right-click a clip in the arrangement and choose **Lock Position** (a time lock) or **Lock
+Editing** (an edit lock); the same rows read **Unlock Position** and **Unlock Editing** while every
+selected clip holds that lock. They act on the selected clips: a right-click on a clip outside the
+selection selects it first, and a selection where only some clips hold the lock reads Lock and
+locks them all. Each is one undo step, and neither has a keyboard shortcut. With the arrangement
+focused, Shift+F10 opens the same menu for the selection. A locked clip shows a lock before its
+name; hovering it says which lock it holds (on a clip too narrow for both, the name keeps the
+room). Yes means the operation is allowed:
 
 | Operation | Time lock | Edit lock |
 |---|---|---|

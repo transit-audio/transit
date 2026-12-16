@@ -427,6 +427,7 @@ Every icon the app draws is a Lucide glyph (lucide-static 1.50.0, ISC, unmodifie
 | Link | `link` | MIDI Mappings target picker: a target that already has a mapping | 11 | `text.faint` |
 | Unlink | `unlink` | MIDI Mappings Target cell: a mapping whose device is gone from its slot | 13 | `text.muted` |
 | Scan | `scan` | The audio clip editor's Zoom to Clip (26 square button) | 14 | `text.muted` |
+| Lock | `lock` | A locked clip's name strip in the arrangement, before the name | 10 | the clip name's ink |
 
 The unsaved-changes marker in the menu bar is a 6 px dot painted in `text`, not a glyph.
 
@@ -543,6 +544,15 @@ A pattern for a region that cannot take input right now: hatch means "can't take
 - **Use:** inactive tracks (header and lane hatched, clips to ghost outlines in `ink.ghost` with an 18 percent fill, the color bar `ink.ghost`); suspended or missing plug-ins (the hatch fills the panel; the reason and the way out sit on a solid card with a Resume or Retry button); frozen lanes; unavailable insert slots; beyond a MIDI clip's end in the piano roll (ADR 0067 decision 5.13: in the audio clip editor the source beyond the region is dim, never hatched, since a trim brings it back); an audio clip editor's well whose file is missing; the ghosts of a move or copy drag whose drop would be refused because a locked clip lies where they would land, and the locked clip that blocks it (#819: every ghost and the blocking clip are hatched, the drop changes nothing, and the status line names the track). A ghost or clip narrower than `minSize` shows no hatch; the status line still says why at release.
 - **Never:** a disabled-but-editable section (it dims to 40 percent), a muted track, a single small control (ghost it instead). Track headers and lanes hatch at every height down to ADR 0044's 24 px floor (a 24 px row still shows three stripes at the 8 px pitch); `minSize` (16 px on the short side) only keeps slivers from being hatched.
 - In code `widgets/hatch.rs` (`hatch::paint`, a `HatchLayout` with the lines it drew). Its first uses are the inactive track and the device card of a plug-in that does not answer; frozen lanes, unavailable insert slots and the editor's space past a clip's end move to it in their migrations (today a frozen lane is tinted `signal` at 12 percent, and the piano roll dims past the clip's end with `overlay`).
+
+### Locked clip mark
+A clip that holds a time lock, an edit lock or both (#819) shows the Lucide `lock` glyph in its name strip in the arrangement (#841).
+
+- **Look:** 10 square (`clipLock.size`), vertically centered in the name strip, where the name would start (4 in from the clip's visible left edge); the name follows 3 after it (`clipLock.gap`). It takes the name's ink, so it reads on every clip color and on an inactive track's ghost outline (`text.faint` there), and it stays clear of the loop corner on the right.
+- **One glyph for either lock:** the hover text names it: "Position locked", "Editing locked" or "Position and editing locked". The clip editor's dimming of an edit-locked clip is unchanged.
+- **Narrow clips:** the glyph shows only while the name keeps at least 24 points after it (`clipLock.nameFloor`, measured to the name's room end: the clip's visible right edge, or the loop corner when drawn); narrower, the glyph goes first and the name keeps the whole strip from its usual start. A strip too short for a legible glyph draws none.
+- **The rows that set it:** the clip's right-click menu (and Shift+F10 on the focused timeline) carries Lock Position or Unlock Position and Lock Editing or Unlock Editing for the selected clips; a row reads Unlock only while every selected clip holds that lock.
+- In code: `arrange/clip_locks.rs` (`glyph_rect`, `menu_rows`, `tip`), drawn by `arrange::clips::draw_clip` and recorded as `Layout::clip_locks`; `clipLock` in `tokens.json`, mirrored in `tokens::clip_lock`.
 
 ## Device chain (the Devices pane)
 
