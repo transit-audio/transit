@@ -895,10 +895,23 @@ impl StudioApp {
         if !notes.is_empty() {
             *report = append_note(report, ". ", &format!("{}.", notes.join(". ")));
         }
+        // The complete message (every track with its reason), once per pass, to the log the
+        // status line's sentences already go to (`transit.log`, which Help > Debug Logging names
+        // and Copy diagnostics ends with), so "and 10 more" can be looked up (review finding 3;
+        // interim until the notice surface exists).
+        if !events.is_empty() {
+            write_full_report(&transit_engine::notice::report(events.iter().copied()));
+        }
         if !outcomes.is_empty() {
             let lead = outcomes.join(". ");
             *report = if report.is_empty() { format!("{lead}.") } else { format!("{lead}. {report}") };
         }
+    }
+
+    /// Test only: the complete messages written so far on this thread, taken.
+    #[cfg(test)]
+    pub(crate) fn take_full_reports() -> Vec<String> {
+        FULL_REPORTS.with(|r| std::mem::take(&mut *r.borrow_mut()))
     }
 
     /// The most laps a cycle recording pass records ([`transit_engine::take_laps::MAX_LAPS`]);
@@ -1180,6 +1193,23 @@ pub(crate) struct LapMark {
     short: u64,
     /// The engine's notice log before the placement: this pass's notices are those after it.
     pub(crate) notices: transit_engine::notice::EventId,
+}
+
+/// Write a pass's complete outcome message to the log (a warning: it says what was lost or is
+/// uncertain), one record, every line of it.
+fn write_full_report(text: &str) {
+    log::warn!(
+        "recording: what this pass's recordings came to, every track with its reason:
+{text}"
+    );
+    #[cfg(test)]
+    FULL_REPORTS.with(|r| r.borrow_mut().push(text.to_string()));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the complete messages of the passes' outcomes written on this thread.
+    static FULL_REPORTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A captured event as the journal keeps it (device frame, not yet placed); None for what

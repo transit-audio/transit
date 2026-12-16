@@ -155,7 +155,9 @@ impl Default for NoticeLog {
 }
 
 impl NoticeLog {
-    /// The default bound: far more than one pass of every track says.
+    /// The default bound: far more than one pass of every track says. Known limit (review
+    /// finding 7): a single pass that says more than this many events evicts its own earliest
+    /// ones before a reader sees them; [`NoticeLog::evicted`] counts them.
     pub const CAPACITY: usize = 1_024;
 
     /// A log holding at most `capacity` events (at least one).

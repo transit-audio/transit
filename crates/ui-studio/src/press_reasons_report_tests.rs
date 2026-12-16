@@ -546,3 +546,28 @@ fn each_outcome_comes_before_its_track_names_on_the_status_line() {
     assert!(report.starts_with(&lead), "{report}");
     says("outcome first", &report, &[SHORTENED, ESTIMATED], &[LOST, UNVERIFIED]);
 }
+
+/// K7 (review finding 3, until the notice surface exists): the complete message of a pass's
+/// outcomes (every track with its reason) is written to the log the status line's messages already
+/// go to, once per pass, at Stop and at recovery, so "and 10 more" can be looked up there.
+#[test]
+fn the_complete_message_of_a_pass_is_written_to_the_log_once() {
+    let _ = StudioApp::take_full_reports();
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let report = fourteen_tracks(&mut app);
+    assert!(report.contains("and 10 more"), "{report}");
+    let full = StudioApp::take_full_reports();
+    assert_eq!(full.len(), 1, "once for the pass: {full:?}");
+    for k in 0..12 {
+        assert!(full[0].contains(&format!("Track {k}: {SHORTENED}")), "{}", full[0]);
+    }
+    assert!(full[0].contains(&format!("Vox: {ESTIMATED}")) && full[0].contains(&format!("Synth: {ESTIMATED}")), "{}", full[0]);
+    assert!(!full[0].contains("recording."), "no class id: {}", full[0]);
+    // Stop and recovery: one complete message each.
+    let _ = at_completion("full-message", |t| written(t, flags::SHORTENED, 600), Plan::Prepared);
+    assert_eq!(StudioApp::take_full_reports().len(), 1, "Stop: once");
+    let [_, _] = at_recovery("full-message", |t| written(t, flags::SHORTENED, 600), Plan::Decided(600));
+    let full = StudioApp::take_full_reports();
+    assert_eq!(full.len(), 2, "each of two recoveries: once: {full:?}");
+    assert!(full.iter().all(|w| w.contains(&format!("Vox: {SHORTENED}"))), "{full:?}");
+}
