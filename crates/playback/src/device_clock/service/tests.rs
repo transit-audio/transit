@@ -350,6 +350,7 @@ mod displaced_cost;
 mod displaced_rig_tests;
 mod displaced_stream;
 mod displaced_sweep;
+mod displaced_widened;
 mod observed_compare;
 mod observed_decide;
 mod observed_duty;

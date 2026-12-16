@@ -122,6 +122,8 @@ pub(super) struct Case {
     pub latch: u64,
     /// Callbacks whose stamps are invalid (no declaration).
     pub invalid: Option<fn(u64) -> bool>,
+    /// These callbacks' stamps are invalid too (no declaration): a generated cut.
+    pub unusable: Vec<u64>,
     /// Callbacks whose stamps declare a reset of acquisition (invalid with the declaration).
     pub declared: Vec<u64>,
     /// Callbacks whose observation is lost from publication (the ordinal still advances).
@@ -152,6 +154,7 @@ impl Case {
             patterns: Vec::new(),
             latch,
             invalid: None,
+            unusable: Vec::new(),
             declared: Vec::new(),
             dropped: None,
             opened: OPENED,
@@ -291,7 +294,7 @@ impl Case {
         let woke = self.opened + self.line(end) + self.lost_before(first) + WAKE;
         let (capture, backend, host, delivery) = self.displacement(callback);
         let due = u64::try_from(i128::from(woke) + i128::from(delivery)).expect("the rig's delivery time is positive");
-        let invalid = self.invalid.is_some_and(|invalid| invalid(callback));
+        let invalid = self.invalid.is_some_and(|invalid| invalid(callback)) || self.unusable.contains(&callback);
         let stamp = Stamp {
             host_callback_ns: u64::try_from(i128::from(due) + i128::from(host)).expect("the rig's host stamp is positive"),
             backend_callback_ns: self.backend_ns(due, backend),

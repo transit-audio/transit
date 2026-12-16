@@ -25,9 +25,9 @@ use super::contract::PLACEMENT_FROM_OBSERVATIONS;
 use super::displaced::{Blocks, Cadence, Case, Kind, Shift};
 use super::displaced_stream::{Outcome, Run, record};
 
-const RATES: [u64; 3] = [44_100, 48_000, 96_000];
-const KINDS: [Kind; 3] = [Kind::Capture, Kind::Host, Kind::Common];
-const MAGNITUDES: [i64; 3] = [2_100_000, 3_100_000, 20_100_000];
+pub(super) const RATES: [u64; 3] = [44_100, 48_000, 96_000];
+pub(super) const KINDS: [Kind; 3] = [Kind::Capture, Kind::Host, Kind::Common];
+pub(super) const MAGNITUDES: [i64; 3] = [2_100_000, 3_100_000, 20_100_000];
 /// The window (design W).
 const WINDOW_NS: u64 = 200_000_000;
 /// The settling second of acquisition (design SETTLE).
@@ -71,7 +71,7 @@ const MAIN_FAILURES: [(u64, usize, usize); 3] = [(256, 4_860, 4_878), (1_024, 5_
 const OBSERVED_FAILURES: [(u64, usize); 3] = [(256, 0), (1_024, 0), (4_096, 0)];
 
 #[derive(Clone, Copy, Debug)]
-enum Latch {
+pub(super) enum Latch {
     Before,
     Within,
     After,
@@ -79,11 +79,11 @@ enum Latch {
 
 /// The first displaced callback: 2 on a fresh stream; on an established one, the first after 700 ms
 /// (and at least the eighth).
-fn first_displaced(case: &Case, established: bool) -> u64 {
+pub(super) fn first_displaced(case: &Case, established: bool) -> u64 {
     if established { case.callback_at(700_000_000).max(8) } else { 2 }
 }
 
-fn latch(case: &Case, from: u64, len: u64, at: Latch) -> u64 {
+pub(super) fn latch(case: &Case, from: u64, len: u64, at: Latch) -> u64 {
     match at {
         Latch::Before => case.middle(from - 1),
         Latch::Within => case.middle(from + len / 2),
@@ -182,7 +182,26 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
     let frame = truth - case.base_frame;
     let block = (0..).find(|&k| case.first_frame(k + 1) > frame).unwrap();
     let longest = (case.period * 5 / 4) * 1_000_000_000 / case.rate;
-    let events = events(case);
+    // Generated cuts (the widened families, `displaced_widened.rs`; none in the original
+    // population). A start in a block whose stamp is invalid has no timing (design line 3:
+    // `NoTiming`), and one whose successor's is invalid has no subsequent observation on its
+    // segment (line 3, confirmation 1c): a refusal is admissible there, Exact never in the first.
+    let cut = |k: u64| case.unusable.contains(&k) || case.declares(k);
+    if cut(block) {
+        return match outcome {
+            Outcome::Refused(_) => Ok("no timing"),
+            Outcome::Pending => Err("pending"),
+            _ => Err("O3 exact in a block without timing"),
+        };
+    }
+    if cut(block + 1) && matches!(outcome, Outcome::Refused(_)) {
+        return Ok("no subsequent");
+    }
+    // A declared reset begins a fresh history scope (design E1 and line 6 vi: nothing is compared
+    // across it, the stamps after it are vouched): for a start after it, the events at or before
+    // it are not events of its scope. A start before it keeps every event (never fewer checks).
+    let scope = case.declared.iter().copied().filter(|&d| d < block).max();
+    let events: Vec<Event> = events(case).into_iter().filter(|e| scope.is_none_or(|d| e.block > d)).collect();
     let after = |e: &Event| e.block > block && e.block - block <= REACH_BLOCKS && e.at.saturating_sub(t) <= WINDOW_NS + longest;
     let unsettled = |e: &Event| e.block <= block && t.saturating_sub(e.at) < SETTLE_NS;
     // E5 is measured from the interval's final end, not from the event: one block beyond the
@@ -246,16 +265,16 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
 }
 
 #[derive(Default)]
-struct Tally {
-    cases: usize,
-    classes: std::collections::BTreeMap<&'static str, usize>,
-    failures: std::collections::BTreeMap<&'static str, Vec<String>>,
+pub(super) struct Tally {
+    pub cases: usize,
+    pub classes: std::collections::BTreeMap<&'static str, usize>,
+    pub failures: std::collections::BTreeMap<&'static str, Vec<String>>,
     /// Failing outcomes that are not a refusal or an Exact within one frame of the truth.
-    off_truth: Vec<String>,
+    pub off_truth: Vec<String>,
 }
 
 impl Tally {
-    fn add(&mut self, case: &Case, what: &str) {
+    pub(super) fn add(&mut self, case: &Case, what: &str) {
         let run = record(case);
         self.cases += 1;
         match judge(case, &run) {
@@ -274,17 +293,21 @@ impl Tally {
             }
         }
     }
-    fn failed(&self) -> usize {
+    pub(super) fn failed(&self) -> usize {
         self.failures.values().map(Vec::len).sum()
     }
-    fn assert_judged(&self, period: u64) {
-        eprintln!("sweep {period}: {} cases; passing classes {:?}; {} failures", self.cases, self.classes, self.failed());
+    /// Logs the classes and every failure under `label`.
+    pub(super) fn log(&self, label: &str) {
+        eprintln!("{label}: {} cases; passing classes {:?}; {} failures", self.cases, self.classes, self.failed());
         for (kind, cases) in &self.failures {
-            eprintln!("sweep {period}: {kind}: {} (first: {})", cases.len(), cases[0]);
+            eprintln!("{label}: {kind}: {} (first: {})", cases.len(), cases[0]);
             for case in cases {
-                eprintln!("sweep {period} case: {kind}: {case}");
+                eprintln!("{label} case: {kind}: {case}");
             }
         }
+    }
+    fn assert_judged(&self, period: u64) {
+        self.log(&format!("sweep {period}"));
         let (_, main, cases) = MAIN_FAILURES.iter().copied().find(|&(p, _, _)| p == period).unwrap();
         assert_eq!(self.cases, cases, "the generator's case count");
         if PLACEMENT_FROM_OBSERVATIONS {
