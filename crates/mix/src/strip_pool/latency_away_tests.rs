@@ -145,10 +145,13 @@ fn block(rig: &mut PlanRig, b: usize) -> (Vec<f32>, usize) {
 }
 
 /// The same session rendered serially (no pool): every strip renders in every block.
-fn reference() -> Vec<(Vec<f32>, usize)> {
-    let (mut rig, _) = rig(&Arc::default());
+fn reference(make: MakeRig) -> Vec<(Vec<f32>, usize)> {
+    let (mut rig, _) = make(&Arc::default());
     (0..BLOCKS).map(|b| block(&mut rig, b)).collect()
 }
+
+/// A published session whose Bed is held while the flag is set, and Bed's track.
+type MakeRig = fn(&Arc<AtomicBool>) -> (PlanRig, TrackId);
 
 /// The first sample index (over the whole run) that is not silent.
 fn onset(run: &[(Vec<f32>, usize)]) -> Option<usize> {
@@ -165,13 +168,19 @@ enum Miss {
 }
 
 fn run(miss: Miss, workers: usize, tail: bool) {
+    run_session(miss, workers, tail, rig, BED, "");
+}
+
+/// [`run`] for the session `make` publishes, whose serial render has Main arrive at `arrival` in
+/// every block (Monitor first heard there); `what` names the session in a failure.
+fn run_session(miss: Miss, workers: usize, tail: bool, make: MakeRig, arrival: usize, what: &str) {
     let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
     MixEngine::force_tail(tail);
-    let want = reference();
-    assert_eq!(onset(&want), Some(BED), "the reference: Monitor is heard Bed's latency late (its own {OWN} plus {})", BED - OWN);
-    assert!(want.iter().all(|(_, a)| *a == BED), "the reference: Main arrives at Bed's latency in every block");
+    let want = reference(make);
+    assert_eq!(onset(&want), Some(arrival), "the reference: Monitor is heard at Main's arrival (its own {OWN} plus {})", arrival - OWN);
+    assert!(want.iter().all(|(_, a)| *a == arrival), "the reference: Main arrives at {arrival} in every block: {want:?}");
     let hold = Arc::new(AtomicBool::new(matches!(miss, Miss::Held)));
-    let (mut rig, bed) = rig(&hold);
+    let (mut rig, bed) = make(&hold);
     assert_eq!(rig.eng.start_render_workers_with(16, workers), workers);
     let at = rig.eng.strip_index(bed).unwrap();
     // No cost history: never rendered inline while it is to miss, only by a worker.
@@ -228,7 +237,7 @@ fn run(miss: Miss, workers: usize, tail: bool) {
     };
     assert_eq!(outcomes[..MISSED].iter().map(|o| o.unwrap()).collect::<Vec<_>>(), missed, "Bed misses its first blocks: {outcomes:?}");
     assert!(outcomes[MISSED..].iter().all(|o| matches!(o, Some(Outcome::Mixed | Outcome::Inline))), "then renders: {outcomes:?}");
-    compare(&got, &want, &format!("{miss:?}, {workers} workers, {}", if tail { "tail graph" } else { "render workers" }));
+    compare(&got, &want, &format!("{what}{miss:?}, {workers} workers, {}", if tail { "tail graph" } else { "render workers" }));
 }
 
 /// `got` equals `want` block for block: Main's arrival and the monitored output, sample for sample.
@@ -359,4 +368,46 @@ changes! {
     after_an_insert_change_a_strip_held_on_8_workers_counts_its_new_latency: 8, false;
     on_the_tail_graph_after_an_insert_change_a_strip_held_on_1_worker_counts_its_new_latency: 1, true;
     on_the_tail_graph_after_an_insert_change_a_strip_held_on_8_workers_counts_its_new_latency: 8, true;
+}
+
+/// A multi-output instrument ("Drums", [`BED`] samples of instrument latency, silent: its one
+/// impulse is past the run) whose second output a receiving aux takes and plays into Main; its
+/// main output goes to a bus nothing reads, so Main's compensation counts Drums' latency only
+/// through the taken output's arrival (`Strip::head`). With Monitor and the two muted monitoring
+/// tracks: four phase-1 strips, so the pool path.
+fn taken_output_rig(_: &Arc<AtomicBool>) -> (PlanRig, TrackId) {
+    use crate::outputs_tests::{MultiOut, Seen, scene};
+    let (mut s, src, rs) = scene();
+    s.edit.delay_compensation = true;
+    s.edit.click = false;
+    s.track_mut(rs[1]).unwrap().mixer.output = Route::Main;
+    let mon = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Monitor"));
+    let m = s.track_mut(mon).unwrap();
+    m.mixer.input_monitor = true;
+    m.mixer.inserts[0] = Some(Insert::new("gain"));
+    for name in ["One", "Two"] {
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let t = s.track_mut(t).unwrap();
+        t.mixer.input_monitor = true;
+        t.mixer.mute = true;
+    }
+    let drums = MultiOut::new(BED, Some(1 << 40), Seen::default());
+    let mut rig = PlanRig::new(BLOCK).fake(src, INSTRUMENT_SLOT, drums).fake(mon, 0, delay());
+    rig.publish(&s);
+    rig.eng.input = vec![vec![INPUT; BLOCK]];
+    (rig, src)
+}
+
+/// Review of b608fcfc (#837, the `head` gap): a source whose first renders miss (`Unstarted`: no
+/// worker, no cost history) keeps its taken outputs' arrival, its instrument's latency, in the
+/// delay walk, so the receiving track and Main's compensation are as in the serial render from the
+/// first block (Main at [`BED`], Monitor first heard there), never 0 then a crossfade.
+#[test]
+fn an_unstarted_source_keeps_its_taken_outputs_arrival_in_mains_compensation() {
+    run_session(Miss::Unstarted, 0, false, taken_output_rig, BED, "taken output, ");
+}
+
+#[test]
+fn on_the_tail_graph_an_unstarted_source_keeps_its_taken_outputs_arrival_in_mains_compensation() {
+    run_session(Miss::Unstarted, 0, true, taken_output_rig, BED, "taken output, ");
 }
