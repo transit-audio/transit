@@ -3,9 +3,11 @@
 //! day one (the maintainer's notification direction, 2026-12-15); its first consumer is the
 //! recording outcome report (ADR 0073 amendment 2026-12-13, part 5; `recording_notice`).
 //!
-//! - Every event keeps its identity: its own id, its class, its occurrence (the recording pass or
-//!   a device occurrence) and ONE subject. Grouping ([`grouped`]) is a view: it never merges,
-//!   drops or renumbers events.
+//! - Every event keeps its identity: its class, its occurrence (the recording pass or a device
+//!   occurrence) and ONE subject (a track by its id), with its own id. Saying an identity the log
+//!   holds again is that event said again, never a second one (the same leftover recovered twice
+//!   is one recording outcome); the same subject in another occurrence is another event. Grouping
+//!   ([`grouped`]) is a view: it never merges, drops or renumbers events.
 //! - Read, resolved and dismissed are independent properties: `read` is the musician's
 //!   ([`NoticeLog::mark_read`]), `resolved` the system's and only a condition's
 //!   ([`NoticeLog::resolve`]), and `dismissed` belongs to a [`Presentation`] (one surface), never
@@ -77,6 +79,14 @@ pub enum Subject {
 }
 
 impl Subject {
+    /// The same subject: a track by its id (whatever it is called now), anything else by its words.
+    pub fn same(&self, other: &Subject) -> bool {
+        match (self, other) {
+            (Subject::Track { id: a, .. }, Subject::Track { id: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+
     /// The musician's name for it.
     pub fn name(&self) -> &str {
         match self {
@@ -100,6 +110,8 @@ pub struct Event {
     pub at: u64,
     read: bool,
     resolved: bool,
+    /// Its latest saying (its own id when said once): what [`NoticeLog::since`] reads.
+    said: EventId,
 }
 
 impl Event {
@@ -147,15 +159,25 @@ impl NoticeLog {
         Self { events: VecDeque::new(), capacity, next: 1, evicted: 0 }
     }
 
-    /// Say an event; returns its new id. Every call is a new event: nothing is merged.
+    /// Say an event; returns its id. An identity the log holds (the same class, occurrence and
+    /// subject, [`Subject::same`]) said again is that event said again, not a new one: its id is
+    /// returned, its reason and stamp are the latest, its read and resolved properties are
+    /// untouched, and a reader marked before this saying finds it again ([`NoticeLog::since`]).
+    /// Any other saying is a new event.
     pub fn say(&mut self, class: Class, occurrence: Occurrence, subject: Subject, reason: impl Into<String>, at: u64) -> EventId {
         let id = EventId(self.next);
         self.next += 1;
+        if let Some(e) = self.events.iter_mut().find(|e| e.class.id == class.id && e.occurrence == occurrence && e.subject.same(&subject)) {
+            e.said = id;
+            e.reason = reason.into();
+            e.at = at;
+            return e.id;
+        }
         if self.events.len() == self.capacity {
             self.events.pop_front();
             self.evicted += 1;
         }
-        self.events.push_back(Event { id, class, occurrence, subject, reason: reason.into(), at, read: false, resolved: false });
+        self.events.push_back(Event { id, class, occurrence, subject, reason: reason.into(), at, read: false, resolved: false, said: id });
         id
     }
 
@@ -188,12 +210,12 @@ impl NoticeLog {
         self.events.iter()
     }
 
-    /// The events said from `mark` ([`NoticeLog::mark`]) on, oldest first.
+    /// The events said, or said again, from `mark` ([`NoticeLog::mark`]) on, oldest first.
     pub fn since(&self, mark: EventId) -> impl Iterator<Item = &Event> {
-        self.events.iter().filter(move |e| e.id >= mark)
+        self.events.iter().filter(move |e| e.said >= mark)
     }
 
-    /// The id the next event will get.
+    /// Where the next saying stands (the id a new event would get; a saying again uses it up too).
     pub fn mark(&self) -> EventId {
         EventId(self.next)
     }

@@ -376,3 +376,27 @@ fn a_loss_on_many_tracks_leads_the_status_line_and_the_full_message_names_every_
     assert!(full.contains(&format!("Vox: {ESTIMATED}")) && full.contains(&format!("Synth: {ESTIMATED}")), "{full}");
     assert!(!report.contains("recording.") && !full.contains("recording."), "no class id: {report}\n{full}");
 }
+
+/// The recording events said so far: (track or file name, reason).
+fn said_events(app: &StudioApp) -> Vec<(String, String)> {
+    app.engine
+        .notices()
+        .events()
+        .filter(|e| transit_engine::recording_notice::is_recording(e))
+        .map(|e| (e.subject.name().to_string(), e.reason.clone()))
+        .collect()
+}
+
+/// K4 (review finding 9): the same leftover recovered twice in one run is one event of its pass and
+/// track, never "Vox (2 takes)"; each recovery's status line still says it (above).
+#[test]
+fn the_same_leftover_recovered_twice_is_one_event() {
+    let (_dir, left) = leftover("same-identity", |t| written(t, flags::SHORTENED, 600), Plan::Decided(600));
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.recover(&left);
+    app.recover(&left);
+    assert_eq!(said_events(&app), [("Vox".to_string(), SHORTENED.to_string())]);
+    let events: Vec<&transit_engine::notice::Event> = app.engine.notices().events().collect();
+    let groups = transit_engine::notice::grouped(events.iter().copied());
+    assert_eq!(transit_engine::notice::subjects_text(&groups[0]), "Vox");
+}

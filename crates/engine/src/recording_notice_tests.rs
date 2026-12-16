@@ -108,3 +108,26 @@ fn passes_without_an_identity_are_told_apart() {
     assert_ne!(events[0].occurrence, events[1].occurrence);
     assert_eq!(summary(&grouped(events.iter().copied())[0]), "Recording timing estimated (2): Track 0 (2 takes)");
 }
+
+/// Review finding 9: an event's identity is (class, pass, subject). Saying the same identity again
+/// (the same leftover recovered twice in one run) is not a second event and never a "(2 takes)"
+/// count, while a reader marked before the second saying still finds it (the second report says it
+/// again). The same track in another pass is another event.
+#[test]
+fn saying_the_same_identity_again_is_not_a_second_event() {
+    let mut e = Engine::default();
+    let ids = tracks(&mut e, 1);
+    let said = [Said { track: ids[0], reason: Reason::Shortened }];
+    let pass = |bits: u128| Some(transit_model::PassId::from_bits(bits));
+    e.say_recording_outcomes(pass(1), &said);
+    let again = e.notices().mark();
+    e.say_recording_outcomes(pass(1), &said);
+    let events: Vec<&Event> = e.notices().events().collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(summary(&grouped(events.iter().copied())[0]), "Recording start shortened: Track 0");
+    assert_eq!(e.notices().since(again).count(), 1, "said again: the later report still finds it");
+    e.say_recording_outcomes(pass(2), &said);
+    let events: Vec<&Event> = e.notices().events().collect();
+    assert_eq!(events.len(), 2, "another pass is another event");
+    assert_eq!(summary(&grouped(events.iter().copied())[0]), "Recording start shortened (2): Track 0 (2 takes)");
+}
