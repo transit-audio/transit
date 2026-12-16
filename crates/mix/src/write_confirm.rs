@@ -153,6 +153,10 @@ pub(super) struct Evidence {
     /// sample (a jump or mapping break at the next block's start, a lane no longer named, the
     /// Stop's cached Ends): set when that End is held ([`Confirm::ended`]).
     pub(super) ended: u8,
+    /// The sample plus one of the last cut End (`[0]`) and cut Start (`[1]`) made from it (0:
+    /// none): a cut is made once per application, whichever cause asked for it first (review of
+    /// steps 4.2 and 4.2b, CR5) ([`Confirm::cut_made`]).
+    pub(super) cut: [usize; 2],
 }
 
 impl Evidence {
@@ -495,6 +499,13 @@ impl Confirm {
         }
     }
 
+    /// A cut of `kind` was published from sample `i` of the kept block `ev` (CR5). O(1).
+    fn cut_made(&mut self, ev: &Evidence, kind: StampKind, i: usize) {
+        if let Some(e) = self.evidence.get_mut(usize::try_from(ev.slot).unwrap_or(usize::MAX)).filter(|e| e.seq == ev.seq) {
+            e.cut[usize::from(kind == StampKind::Start)] = i.saturating_add(1);
+        }
+    }
+
     /// A block's evidence (the oldest is replaced when the ring is full).
     pub(super) fn note(&mut self, ev: Evidence) {
         if !self.on {
@@ -774,6 +785,11 @@ impl StampWriter {
             return;
         };
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+        // Another cause's cut of this side was made at this application already (CR5).
+        if ev.cut[usize::from(kind == StampKind::Start)] == i.saturating_add(1) {
+            return;
+        }
+        let mut made = false;
         for lane in ev.lanes.into_iter().flatten() {
             // The writer's own boundary for this lane's application wins, whichever arrived first.
             if self.confirm.natural(&h, kind, Some((&ev, i)), Some(lane)) {
@@ -781,12 +797,18 @@ impl StampWriter {
             }
             match ev.report(kind, q, lane) {
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
-                Some(x) => self.publish(x),
+                Some(x) => {
+                    self.publish(x);
+                    made = true;
+                }
                 None => {
                     self.lost();
                     return;
                 }
             }
+        }
+        if made {
+            self.confirm.cut_made(&ev, kind, i);
         }
     }
 
@@ -819,6 +841,12 @@ impl StampWriter {
             return;
         };
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+        // Another cause's cut of this side was made at this application already (an unproven
+        // stretch's, an earlier discard's from the same frontier): one per application (CR5).
+        if ev.cut[usize::from(kind == StampKind::Start)] == i.saturating_add(1) {
+            return;
+        }
+        let mut made = false;
         for lane in ev.lanes.into_iter().flatten() {
             // The writer's own boundary for this lane's application wins (one lane's never stands
             // for another's: CR3).
@@ -829,12 +857,18 @@ impl StampWriter {
                 // A discard's cut inside an unproven stretch of its track: the stretch keeps its
                 // old automation, so no point is cut into it (nor into what was never presented).
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
-                Some(x) => self.publish(x),
+                Some(x) => {
+                    self.publish(x);
+                    made = true;
+                }
                 None => {
                     self.lost();
                     return;
                 }
             }
+        }
+        if made {
+            self.confirm.cut_made(&ev, kind, i);
         }
     }
 

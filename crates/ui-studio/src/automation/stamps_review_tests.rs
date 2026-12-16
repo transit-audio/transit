@@ -134,7 +134,6 @@ fn cr4_a_re_anchor_is_no_proof_of_a_published_end() {
 /// when the converter restarts (discarding `[3,055, 3,072)`: the Locate's cut Start at output 3,072
 /// is the same application); then presented on. One point for that application.
 #[test]
-#[should_panic(expected = "RED UNTIL the producer fix of its class (r7): CR5: an application written more than once: [(Volume, 2560, [2560, 2560])]")]
 fn cr5_two_cut_starts_of_one_application_write_one_point() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 0, false);
@@ -153,11 +152,7 @@ fn cr5_two_cut_starts_of_one_application_write_one_point() {
     }
     m.stop(&mut t);
     let again = m.again(&t);
-    assert!(
-        again.is_empty(),
-        "RED UNTIL the producer fix of its class (r7): CR5: an application written more than once: {again:?}; reports {:?}",
-        m.trace()
-    );
+    assert!(again.is_empty(), "CR5: an application written more than once: {again:?}; reports {:?}", m.trace());
 }
 
 /// CR6: a jump's End at the block boundary must carry its own block's output delay. Blocks of

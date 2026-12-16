@@ -491,7 +491,11 @@ const CASES: u64 = 200;
 /// CR6's class fixed (a jump End at a block's first sample made from its own block's report): cuts
 /// 7 to 4 (seeds 83, 184: no End for a lane newly named at the jump; 180: the End no longer lost),
 /// silent losses 5 to 4 (seed 180).
-const PINNED: &[(&str, usize)] = &[("Cuts", 4), ("Duplicate/other", 1), ("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 21)];
+/// CR5's class fixed (a cut is made once per application, whichever cause asked first): cuts 4 to
+/// 1, other duplicates 1 to 0 (seed 120: a settled stretch's Start and a Locate's Start at one
+/// application; 108 and 152: a second cut End for an application whose cut End was published
+/// already: in 108 a second Locate at the same frontier; in 152 a later cause, not traced).
+const PINNED: &[(&str, usize)] = &[("Cuts", 1), ("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 21)];
 
 /// The oracle's property over histories played through the real mix and the real interface: the
 /// findings per class are exactly the pinned ones (a ratchet: only a fix may lower a count).
