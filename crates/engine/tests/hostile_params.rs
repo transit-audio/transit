@@ -83,8 +83,15 @@ fn hostile_value() -> impl Strategy<Value = Value> {
     ]
 }
 
+/// Random cases per run: 2 by default (each runs every command on a fresh demo engine), 6 with
+/// `TRANSIT_RELEASE_SWEEPS` set (release qualification). The shrunk cases in
+/// `hostile_params.proptest-regressions` run first either way.
+fn cases() -> u32 {
+    if std::env::var_os("TRANSIT_RELEASE_SWEEPS").is_some() { 6 } else { 2 }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 6, .. ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(), .. ProptestConfig::default() })]
     #[test]
     fn no_command_panics_on_hostile_params(fields in proptest::collection::vec((0usize..KEYS.len(), hostile_value()), 0..6)) {
         let mut params = serde_json::Map::new();
