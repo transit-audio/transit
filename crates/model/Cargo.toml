@@ -21,6 +21,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
+[features]
+# Clock follow slice 1 rig builds only (never shipped; xtask layers refuses it in the shipped
+# binaries): Transport and Clock becomes selectable.
+clock-follow-rig = []
+
 [dev-dependencies]
 transit-test-support.workspace = true
 

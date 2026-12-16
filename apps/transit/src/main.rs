@@ -681,6 +681,10 @@ fn main() -> eframe::Result {
                     install_update_check(&mut app.services, &cc.egui_ctx);
                     app.about.app_version = env!("CARGO_PKG_VERSION").to_string();
                     app.about.build = env!("TRANSIT_BUILD").to_string();
+                    // A rig build says so wherever the build is shown (clock follow slice 1, #733).
+                    if cfg!(feature = "clock-follow-rig") {
+                        app.about.build.push_str(" (rig build: clock follow)");
+                    }
                     if let Some(port) = control_port {
                         let rx = control_server::start(port, cc.egui_ctx.clone());
                         app = app.with_control(rx);

@@ -61,8 +61,9 @@ pub const FOLLOW_AMBIGUOUS: &str = "More than one input is set to follow sync. C
 pub const FOLLOW_NO_SOURCE: &str = "No sync source is chosen. Choose one in Audio Devices > MIDI.";
 /// Clock output (Clock and Idle clock) is available in this build (from slice 2).
 pub const CLOCK_OUTPUT_AVAILABLE: bool = true;
-/// Input delay and Transport and Clock are available in this build (from slice 3).
-pub const CLOCK_FOLLOW_AVAILABLE: bool = false;
+/// Input delay and Transport and Clock are available in this build (from slice 3). Only a rig build
+/// (feature `clock-follow-rig`, clock follow slice 1) makes them available; it never ships.
+pub const CLOCK_FOLLOW_AVAILABLE: bool = cfg!(feature = "clock-follow-rig");
 
 /// A MIDI port as sync preferences name it: backend, name, ordinal among same-name ports, and the
 /// backend's stable id when it has one. Identity ([`SyncPort::same_port`]): within one backend a
@@ -550,9 +551,10 @@ impl SyncPrefs {
 
     /// Apply `changes` as one transaction: all of them, or (refused) none. `exclusive_ok` is the
     /// host's capability (ADR 0062 section 8). An attempted Transport and Clock activation is
-    /// refused first: no host state makes it available. Then every change needs `exclusive_ok`.
+    /// refused first outside a rig build: no host state makes it available. Then every change
+    /// needs `exclusive_ok`.
     pub fn transact(&mut self, changes: &[SyncChange], exclusive_ok: bool) -> Result<(), SyncRefusal> {
-        if changes.iter().any(|c| matches!(c, SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. })) {
+        if !CLOCK_FOLLOW_AVAILABLE && changes.iter().any(|c| matches!(c, SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. })) {
             return Err(SyncRefusal::ClockFollowUnavailable);
         }
         if !exclusive_ok {

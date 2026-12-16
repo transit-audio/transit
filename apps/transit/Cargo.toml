@@ -23,6 +23,9 @@ default = ["update-check"]
 update-check = ["dep:ureq", "dep:semver"]
 # The native JACK backend (ADR 0021, Linux): the "Native JACK" choice when Audio system is JACK.
 native-jack = ["transit-playback/native-jack"]
+# Clock follow slice 1 rig builds only (#733): Transport and Clock selectable, playback follows a
+# received MIDI Clock. Never shipped: `cargo xtask layers` refuses it in a shipped program's tree.
+clock-follow-rig = ["transit-playback/clock-follow-rig"]
 
 [dependencies]
 transit-engine.workspace = true

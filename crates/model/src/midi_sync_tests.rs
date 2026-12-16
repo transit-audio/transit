@@ -599,3 +599,20 @@ fn the_absent_outputs_are_the_configured_sending_ones_not_connected() {
     assert_eq!(absent[0], port("Gone clock").out_port());
     assert!(p.absent_outputs(&[port("Here"), port("Gone clock"), port("Gone transport")]).is_empty());
 }
+
+/// The default build (no `clock-follow-rig`, clock follow slice 1's rig switch) refuses Transport
+/// and Clock exactly as before the switch existed: the availability is off, the mode is
+/// unavailable, and both the checked and the plain transaction refuse it, leaving nothing changed.
+#[cfg(not(feature = "clock-follow-rig"))]
+#[test]
+fn the_default_build_still_refuses_transport_and_clock() {
+    const { assert!(!CLOCK_FOLLOW_AVAILABLE) };
+    assert!(!mode_available(SyncMode::TransportAndClock));
+    let before = configured();
+    for exclusive_ok in [false, true] {
+        let mut p = before.clone();
+        assert_eq!(p.transact(&[mode("B", SyncMode::TransportAndClock)], exclusive_ok), Err(SyncRefusal::ClockFollowUnavailable));
+        assert_eq!(p.transact_admissible(&[mode("B", SyncMode::TransportAndClock)], exclusive_ok), Err(SyncRefusal::ClockFollowUnavailable));
+        assert_eq!(p, before);
+    }
+}
