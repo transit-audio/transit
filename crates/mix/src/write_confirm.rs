@@ -149,6 +149,10 @@ pub(super) struct Evidence {
     pub(super) app_play: u64,
     /// Its slot in the evidence ring (set when it is kept).
     pub(super) slot: u32,
+    /// The lanes (bits by their place in `lanes`) for which the writer made an End at its last
+    /// sample (a jump or mapping break at the next block's start, a lane no longer named, the
+    /// Stop's cached Ends): set when that End is held ([`Confirm::ended`]).
+    pub(super) ended: u8,
 }
 
 impl Evidence {
@@ -169,15 +173,15 @@ impl Evidence {
         k >= k0 && k < k0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
     }
 
-    /// Whether the reads go on without a boundary from sample `i` to the next read (this block's
-    /// sample `i + 1`, or sample 0 of `next` when `i` is its last): the source ordinal and the read
-    /// both advance by one. `None`: not known (a read not kept, or no next block kept).
-    fn continues(&self, i: usize, next: Option<&Evidence>) -> Option<bool> {
-        let x = self.segs.read(i)?;
-        let k = self.k0.get().saturating_add(i64::try_from(i).ok()?);
-        let (e, j) = if i + 1 < self.frames { (self, i + 1) } else { (next?, 0) };
-        let (y, kk) = (e.segs.read(j)?, e.k0.get().saturating_add(i64::try_from(j).ok()?));
-        Some(y == x.saturating_add(1) && kk == k.saturating_add(1))
+    /// Whether the reads go on without a boundary from sample `i` to the block's next sample (`i`
+    /// not its last): the read advances by one. `None`: not known (a read not kept, or `i` its
+    /// last sample: across blocks only [`Evidence::ended`] tells, CR4).
+    fn continues(&self, i: usize) -> Option<bool> {
+        if i + 1 >= self.frames {
+            return None;
+        }
+        let (x, y) = (self.segs.read(i)?, self.segs.read(i + 1)?);
+        Some(y == x.saturating_add(1))
     }
 
     /// `x` named by this block's application at its sample `i` (design b.3, `AppId`).
@@ -476,6 +480,21 @@ impl Confirm {
         self.evidence.get(usize::try_from(r.slot).ok()?).filter(|e| e.seq == r.generation).copied()
     }
 
+    /// The writer held its End `x`: when it ends the last application of the kept block it names,
+    /// that block records the End for its lane (review of steps 4.2 and 4.2b, CR4: the boundary
+    /// after a block is known published only when the writer made it; continuity of raw positions
+    /// across blocks proves nothing after a re-anchor). O(1) and at most three lanes.
+    pub(super) fn ended(&mut self, x: &WriteStamp) {
+        let Some(e) = self.evidence.get_mut(usize::try_from(x.app.ev.slot).unwrap_or(usize::MAX)) else { return };
+        let last = e.r0.saturating_add(i64::try_from(e.frames).unwrap_or(i64::MAX)).saturating_sub(1);
+        if e.seq != x.app.ev.generation || x.app.r != last {
+            return;
+        }
+        if let Some(p) = e.lanes.iter().position(|l| *l == Some(x.lane)) {
+            e.ended |= 1 << p;
+        }
+    }
+
     /// A block's evidence (the oldest is replaced when the ring is full).
     pub(super) fn note(&mut self, ev: Evidence) {
         if !self.on {
@@ -623,10 +642,11 @@ impl Confirm {
     /// - held: a report of the same kind for the cut's application (its track and `r` once bound;
     ///   unbound, its output ordinal), anywhere in the held store, before or after the cut (a
     ///   report published in this release is still in the store until the release ends);
-    /// - for an End, already published in an earlier release: the track's reads do not go on from
-    ///   the cut's read (`ev` at sample `i`) to the next one (the same block's next sample, or the
-    ///   first sample of the block whose output begins right after it): the writer reports an End
-    ///   and a Start wherever they do not (a material jump, a mapping break), so that End exists.
+    /// - for an End, already published in an earlier release: inside the block, the track's reads
+    ///   do not go on from the cut's read (`ev` at sample `i`) to the block's next sample (the
+    ///   writer reports an End and a Start wherever they do not); at the block's last sample, the
+    ///   writer recorded that it made that lane's End there ([`Evidence::ended`]; review of steps
+    ///   4.2 and 4.2b, CR4: raw positions across blocks are no proof after a re-anchor).
     ///
     /// Per lane (review of steps 4.2 and 4.2b, CR3): with `lane`, only that lane's report stands for
     /// its boundary (one lane's End never discharges another's); without, any lane's (where the
@@ -638,13 +658,14 @@ impl Confirm {
             return true;
         }
         let Some((ev, i)) = at.filter(|_| kind == StampKind::End) else { return false };
-        let end = ev.q0().saturating_add(i64::try_from(ev.frames).unwrap_or(i64::MAX));
-        let next = if i + 1 < ev.frames {
-            None
-        } else {
-            self.evidence.iter().filter(|e| e.play == ev.play && e.track == ev.track && e.q0() == end).min_by_key(|e| e.seq)
-        };
-        ev.continues(i, next) == Some(false)
+        if i + 1 < ev.frames {
+            // Inside the block: the writer reports an End wherever its own reads do not go on.
+            return ev.continues(i) == Some(false);
+        }
+        // At its last sample: only an End the writer made there (CR4), for this lane; without a
+        // lane (none is known here), any lane's.
+        let bits = ev.lanes.iter().enumerate().filter(|(_, l)| l.is_some() && lane.is_none_or(|x| **l == Some(x))).fold(0u8, |b, (p, _)| b | 1 << p);
+        ev.ended & bits != 0
     }
 }
 

@@ -530,6 +530,10 @@ impl StampWriter {
         let ok = if self.confirm.on { self.confirm.hold(x) } else { self.tx.push(x).is_ok() };
         if !ok {
             self.dropped.fetch_add(1, Ordering::Relaxed);
+        } else if self.confirm.on && x.kind == StampKind::End {
+            // An End at a kept block's last application: that block's boundary is the writer's own
+            // (CR4).
+            self.confirm.ended(&x);
         }
         ok
     }
@@ -970,6 +974,7 @@ impl StampWriter {
             r0,
             app_play: self.play,
             slot: 0,
+            ended: 0,
         };
         self.confirm.note(ev);
     }

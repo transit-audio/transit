@@ -111,7 +111,6 @@ fn cr3_one_lanes_end_never_discharges_anothers() {
 /// adopted live and re-anchored at A's end; B renders on under the new map; presented through A's
 /// output (frontier 256), then the Stop. A's last application (`r` 191) ends the run: written.
 #[test]
-#[should_panic(expected = "RED UNTIL the producer fix of its class (r7): CR4: the Stop's End at A's last application 191 is written: []")]
 fn cr4_a_re_anchor_is_no_proof_of_a_published_end() {
     let mut t = T::new();
     t.app.engine.session_mut().tempo = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
@@ -126,12 +125,7 @@ fn cr4_a_re_anchor_is_no_proof_of_a_published_end() {
     m.present(256);
     m.stop(&mut t);
     let w = m.writes(&t, StampLane::Volume, 191);
-    assert_eq!(
-        w.len(),
-        1,
-        "RED UNTIL the producer fix of its class (r7): CR4: the Stop's End at A's last application 191 is written: {w:?}; reports {:?}",
-        m.trace()
-    );
+    assert_eq!(w.len(), 1, "CR4: the Stop's End at A's last application 191 is written: {w:?}; reports {:?}", m.trace());
 }
 
 /// CR5: two cut Starts generated independently for one application. Blocks of 512; Main's

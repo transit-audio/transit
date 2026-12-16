@@ -369,6 +369,7 @@ fn evidence(k0: i64, x: Samples, serial: u64, run: u64) -> confirm::Evidence {
         r0: k0,
         app_play: 0,
         slot: 0,
+        ended: 0,
     }
 }
 
