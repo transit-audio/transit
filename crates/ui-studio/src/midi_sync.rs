@@ -553,6 +553,8 @@ mod app_follow_admission_tests;
 #[cfg(test)]
 mod app_follow_ingress_tests;
 #[cfg(test)]
+mod app_follow_rig_tests;
+#[cfg(test)]
 mod app_follow_tests;
 #[cfg(test)]
 mod app_idle_tempo_tests;
