@@ -7,14 +7,14 @@ use super::displaced_sweep::{Tally, generated};
 use super::displaced_widened::{FAMILIES, widened};
 
 /// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED at the build of
-/// the three outcomes (b076e-scratch, census log).
+/// the three outcomes with the own-block ruling (3 ms plus 1 ns; b076f-scratch r2-census.log).
 const PINNED: [(&str, u64, [usize; 3]); 6] = [
-    ("original", 256, [18, 175, 4_685]),
-    ("widened", 256, [275, 552, 3_673]),
-    ("original", 1_024, [18, 204, 4_812]),
-    ("widened", 1_024, [314, 564, 3_833]),
-    ("original", 4_096, [19, 96, 5_096]),
-    ("widened", 4_096, [396, 612, 3_852]),
+    ("original", 256, [18, 223, 4_637]),
+    ("widened", 256, [275, 668, 3_557]),
+    ("original", 1_024, [18, 252, 4_764]),
+    ("widened", 1_024, [314, 690, 3_707]),
+    ("original", 4_096, [19, 120, 5_072]),
+    ("widened", 4_096, [396, 746, 3_718]),
 ];
 
 /// The oracle's passing classes of an Exact and an Unplaced start ("estimated" is its own).

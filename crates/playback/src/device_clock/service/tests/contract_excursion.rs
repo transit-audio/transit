@@ -17,8 +17,7 @@
 //! Both run with a worker step after every callback, so their drains are identical too.
 use super::displaced::{Cadence, Case, Kind, OPENED, Shift};
 use super::displaced_stream::{Outcome, Run, record};
-use crate::record::start::INPUT_TIMING_UNSTABLE;
-use crate::record::start::observed::{Decision, Found, Refusal};
+use crate::record::start::observed::{Decision, Found};
 
 /// The excursion's size.
 const D: i64 = 2_100_000;
@@ -97,16 +96,18 @@ fn the_pair_s_excursion_is_detected_in_both_histories() {
     }
 }
 
-/// THE OUTCOME under the accepted contract (chosen in `excursion::excursion_outcome`): the start
-/// is refused Unstable, the excursion touching its region; its audio is kept as an unplaced take
-/// (option B: `record::tests::refused_audio`).
+/// THE OUTCOME under the own-block ruling (coordinator's ruling R-A, 2026-12-16): one outcome for
+/// both streams, never Exact: Estimated 34304, on stream A's truth and 101 frames (2.1 ms) before
+/// stream B's. The evidence cannot tell the pair apart; an Estimated placement 2.1 ms off is the
+/// usable recording the maintainer's rule asks for, labeled Estimated and never Exact.
 #[test]
-fn the_pair_is_refused_unstable_where_the_excursion_touches_the_region() {
+fn the_pair_gets_one_estimated_start_never_exact() {
     let (a, b) = runs();
     for run in [&a, &b] {
-        assert_eq!(run.outcome, Outcome::Refused(INPUT_TIMING_UNSTABLE));
-        assert!(matches!(run.stream.shadow.decided, Some((Decision::Refused(Refusal::Unstable(_)), _))), "{:?}", run.stream.shadow.decided);
+        assert_eq!(run.outcome, Outcome::Approximate(34_304), "truth {:?}", run.truth);
+        assert!(matches!(run.stream.shadow.decided, Some((Decision::Estimated { frame: 34_304, .. }, _))), "{:?}", run.stream.shadow.decided);
     }
+    assert_eq!((a.truth, b.truth), (Some(34_304), Some(34_405)), "errors 0 and -101 frames");
 }
 
 /// Stream A latched `blocks` after the excursion's last block.

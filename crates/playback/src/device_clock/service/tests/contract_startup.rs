@@ -56,9 +56,9 @@ fn singleton_alternation_places() {
         "Singleton alternation",
         &record(&singleton_alternation()),
         Some(960),
-        refused(Unstable),
+        estimated(960, 0),
         None,
-        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+        "Range: the support's capture phases span more than 2 ms; the start's own block within the 3 ms scatter limit of the level around it (the own-block ruling)",
     );
 }
 
@@ -72,7 +72,17 @@ fn singleton_alternation_callback_step() {
 #[test]
 fn singleton_step_control() {
     let case = Case::new(4_096, 48_000, ms(20), &[Shift::new(Kind::Capture, 3 * MS, 0, 1)]);
-    row("Singleton step control", &record(&case), Some(960), refused(Unstable));
+    // 72 frames (1.5 ms) early: the isolated 3 ms capture-stamp displacement of the start's own
+    // block, with no physical gap and no callback contradiction, moves the level; within the 3 ms
+    // own-block limit, an honest Estimated.
+    row_changed(
+        "Singleton step control",
+        &record(&case),
+        Some(960),
+        estimated(888, 0),
+        None,
+        "the start's own block 3 ms from the level around it, within the own-block limit (3 ms plus 1 ns); placed on the level it moves, 72 frames early",
+    );
 }
 
 #[test]
@@ -98,9 +108,9 @@ fn fresh_open_810_4096_bursty() {
         "#810 fresh open 4096, bursty",
         &record(&case),
         Some(12_000),
-        refused(Unstable),
+        estimated(12_000, 0),
         Some(at),
-        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+        "Range: the support's capture phases span more than 2 ms; the start's own block within the 3 ms scatter limit of the level around it (the own-block ruling)",
     );
 }
 
@@ -143,9 +153,9 @@ fn t2_actual_bursty() {
         "T2 actual bursty",
         &record(&case),
         Some(24_000),
-        refused(Unstable),
+        estimated(24_000, 0),
         Some(at),
-        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+        "Range: the support's capture phases span more than 2 ms; the start's own block within the 3 ms scatter limit of the level around it (the own-block ruling)",
     );
 }
 
@@ -236,9 +246,9 @@ fn control_810_5_8_ms() {
         "#810 5.8 ms control",
         &record(&case),
         Some(12_000),
-        refused(Unstable),
+        estimated(12_000, 0),
         None,
-        "the start's own block lies more than 2 ms from the level around it (Unstable, Level): no scatter allowance",
+        "Range: the support's capture phases span more than 2 ms; the start's own block within the 3 ms scatter limit of the level around it (the own-block ruling)",
     );
 }
 

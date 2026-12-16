@@ -14,8 +14,9 @@
 //! observations in the basis span; (2) the span read through, nothing skipped and no work bound
 //! but the ring (an evicted entry is Unplaced); (3) the LEVEL stable: the
 //! even medians of `φ` over every window of [`level_window`] consecutive observations lie within
-//! [`B_LEVEL_NS`] of each other; (4) the CALLBACK agrees: no observation's `ψ` earlier than the
-//! used set's callback level by more than `L` (a callback cannot precede the frames it delivers);
+//! [`B_LEVEL_NS`] of each other, and the start's own block within [`OWN_BLOCK_NS`] of the level
+//! around it; (4) the CALLBACK agrees: no observation's `ψ` earlier than the callback level
+//! around the start by more than `L` (a callback cannot precede the frames it delivers);
 //! (5) no recorded contradiction: no interval of the comparisons touches the region, the settling
 //! second is met after every interval before it, no pending dispatch candidate touches it, and a
 //! segment beginning at a generic boundary has had its veto evaluated.
@@ -51,6 +52,10 @@ pub(crate) const N_MIN: usize = 3;
 pub(crate) const B_LEVEL_NS: i128 = 2_000_000;
 /// The level check's widest window: 18 observations (two of the trace's nine-callback periods).
 const WINDOW: usize = 18;
+/// The start's own block may deviate from the level around it by at most this (the maintainer's
+/// ruling of 2026-12-16): the design's existing scatter magnitude `S` as one universal limit, plus
+/// 1 ns for timestamp quantization at the boundary. Beyond it the start is Unplaced.
+pub(crate) const OWN_BLOCK_NS: i128 = super::phase::S_NS + 1;
 
 /// Why a start is still pending.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,7 +565,7 @@ impl History {
         }
         // Check 3: the start's own block on the level around it.
         let Some(around2) = self.level_around(c, first, newest, Phase::Capture) else { return unstable(Cause::Arithmetic) };
-        match self.phase(c, Phase::Capture).and_then(|v| v.checked_mul(2)?.checked_sub(around2)).zip(scale_l2(self)) {
+        match self.phase(c, Phase::Capture).and_then(|v| v.checked_mul(2)?.checked_sub(around2)).zip(doubled(self, OWN_BLOCK_NS)) {
             Some((d, l2)) if d.abs() <= l2 => {}
             Some(_) => return unstable(Cause::Level),
             None => return unstable(Cause::Arithmetic),
@@ -673,9 +678,9 @@ impl History {
     }
 }
 
-/// `L` doubled in `history`'s scaled units.
-fn scale_l2(history: &History) -> Option<i128> {
-    history.scale().ns(L_NS)?.checked_mul(2)
+/// `ns` doubled in `history`'s scaled units.
+fn doubled(history: &History, ns: i128) -> Option<i128> {
+    history.scale().ns(ns)?.checked_mul(2)
 }
 
 /// The lower of two stamp qualities (Arrival below BackendEstimate below Measured).
