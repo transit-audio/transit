@@ -344,3 +344,31 @@ fn every_focusrite_observation_is_judged_consistent() {
         assert!(matches!(history.entry(0).unwrap().judged, Judgment::Consistent));
     }
 }
+
+/// KNOWN ISSUE, DOCUMENTED (the review of the excursion delta, section 2): a healthy sawtooth peak
+/// beside an evidence boundary is judged an excursion. Open 0 of the Focusrite trace with
+/// observation 24's stamp `Invalid` (no declaration, frames kept): observation 25 (the sawtooth's
+/// peak, about 2.24 ms above the following level) becomes the first valid observation after the
+/// boundary, and the one level beside it is the following one. Today it is an EXCURSION, recorded
+/// over its own frames; a start whose range holds it is refused, and a later one within a second
+/// is refused `Changed`. Not a timing change in the input: the 2 ms threshold is kept, the
+/// frequency on real hardware is to be measured in qualification.
+#[test]
+fn a_sawtooth_peak_beside_a_boundary_is_judged_an_excursion_today() {
+    use crate::device_clock::Quality;
+    use crate::record::start::observed::Judgment;
+    let mut observations = super::observed_trace::focusrite(0);
+    observations[24].stamp.quality = Quality::Invalid;
+    let mut history = History::new(observations[0].key, 48_000);
+    for &o in &observations {
+        history.push(o);
+    }
+    let judged: Vec<_> = (22..=28).map(|j| (j, history.entry(j).unwrap().judged)).collect();
+    println!("judgments 22 to 28 with 24 Invalid: {judged:?}");
+    assert_eq!(history.entry(25).unwrap().judged, Judgment::Excursion, "{judged:?}");
+    // Recorded over its own frames, the only excursion of the open (its record is pruned once
+    // settled for every later start, so the detection is read, not the store).
+    let peak = *history.entry(25).unwrap();
+    let (count, newest) = history.excursions_found();
+    assert_eq!((count, newest.map(|i| i.start_frame)), (1, Some(peak.first_frame)));
+}
