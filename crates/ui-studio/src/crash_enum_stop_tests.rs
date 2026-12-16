@@ -179,7 +179,10 @@ fn a_crash_after_the_placed_write_of_a_converted_rate_pass_places_its_audio_once
         let tag = format!("converted-{step:?}");
         let (at_stop, r, _, _, _, _) = run(&tag, step, 44_100);
         assert_eq!(at_stop.notes, notes(), "{tag}");
-        assert_eq!(at_stop.audio.len(), 1, "{tag}: Stop placed the audio once: {at_stop:?}");
+        // Where (review N6): the lead and the file's 1,600 frames converted to 48 kHz by the pinned
+        // conversion, the clip from the converted lead before the latch.
+        let q = |n: u64| i64::try_from((u128::from(n) * u128::from(RATE) * 2 + 44_100) / (44_100 * 2)).unwrap();
+        assert_eq!(at_stop.audio, vec![(LATCH - q(LEAD), q(1_600), 0)], "{tag}: Stop placed the audio once, at its converted origin");
         assert_eq!(r, at_stop, "{tag}: recovered once, as Stop placed it, nothing twice");
     }
 }
