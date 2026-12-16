@@ -76,9 +76,9 @@ fn gain() -> Box<dyn Plugin> {
     crate::create_instance("gain", None, 48_000.0, BLOCK, 1).unwrap().plugin
 }
 
-/// Bed (latent, held when asked), Monitor (input monitoring, its own delay) and two muted
-/// monitoring tracks: four phase-1 strips, so the block takes the pool path.
-fn rig(hold: &Arc<AtomicBool>) -> (PlanRig, TrackId) {
+/// Bed (an insert), Monitor (input monitoring, an insert) and two muted monitoring tracks: four
+/// phase-1 strips, so the block takes the pool path.
+fn session() -> (Session, TrackId, TrackId) {
     let mut s = Session::default();
     s.edit.delay_compensation = true;
     s.edit.click = false;
@@ -96,12 +96,45 @@ fn rig(hold: &Arc<AtomicBool>) -> (PlanRig, TrackId) {
     let m = s.track_mut(mon).unwrap();
     m.mixer.input_monitor = true;
     m.mixer.inserts[0] = Some(Insert::new("gain"));
-    let held = Hold { inner: gain(), latency: BED, hold: Arc::clone(hold), entered: Arc::default() };
-    let delay = Delay { inner: gain(), n: OWN, line: vec![vec![0.0; OWN]; 2], at: 0 };
-    let mut rig = PlanRig::new(BLOCK).fake(bed, 0, held).fake(mon, 0, delay);
+    (s, bed, mon)
+}
+
+/// Bed's latent insert, held while `hold` is set.
+fn held(hold: &Arc<AtomicBool>) -> Hold {
+    Hold { inner: gain(), latency: BED, hold: Arc::clone(hold), entered: Arc::default() }
+}
+
+/// Monitor's own delay.
+fn delay() -> Delay {
+    Delay { inner: gain(), n: OWN, line: vec![vec![0.0; OWN]; 2], at: 0 }
+}
+
+/// [`session`] published: Bed's insert the latent one (held when asked), Monitor's its delay.
+fn rig(hold: &Arc<AtomicBool>) -> (PlanRig, TrackId) {
+    let (s, bed, mon) = session();
+    let mut rig = PlanRig::new(BLOCK).fake(bed, 0, held(hold)).fake(mon, 0, delay());
     rig.publish(&s);
     rig.eng.input = vec![vec![INPUT; BLOCK]];
     (rig, bed)
+}
+
+/// Bed's latency before the insert change: not 0, so a rule that only fills a figure of 0 (a strip
+/// never rendered) leaves the replaced chain's.
+const OLD: usize = 100;
+
+/// [`session`] published with Bed's insert an [`OLD`]-sample one (never held), and the session that
+/// replaces it with a new insert (a new identity, so a fresh instance): the latent one, held when
+/// asked.
+fn rig_before_a_change(hold: &Arc<AtomicBool>) -> (PlanRig, TrackId, Session) {
+    let (s, bed, mon) = session();
+    let old = Hold { inner: gain(), latency: OLD, hold: Arc::default(), entered: Arc::default() };
+    let mut rig = PlanRig::new(BLOCK).fake(bed, 0, old).fake(mon, 0, delay());
+    rig.publish(&s);
+    rig.eng.input = vec![vec![INPUT; BLOCK]];
+    rig.fakes.push((bed, 0, Box::new(held(hold))));
+    let mut next = s;
+    next.track_mut(bed).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+    (rig, bed, next)
 }
 
 /// One block: Main's left channel and Main's arrival.
@@ -195,15 +228,19 @@ fn run(miss: Miss, workers: usize, tail: bool) {
     };
     assert_eq!(outcomes[..MISSED].iter().map(|o| o.unwrap()).collect::<Vec<_>>(), missed, "Bed misses its first blocks: {outcomes:?}");
     assert!(outcomes[MISSED..].iter().all(|o| matches!(o, Some(Outcome::Mixed | Outcome::Inline))), "then renders: {outcomes:?}");
+    compare(&got, &want, &format!("{miss:?}, {workers} workers, {}", if tail { "tail graph" } else { "render workers" }));
+}
+
+/// `got` equals `want` block for block: Main's arrival and the monitored output, sample for sample.
+fn compare(got: &[(Vec<f32>, usize)], want: &[(Vec<f32>, usize)], what: &str) {
     let arrivals: Vec<usize> = got.iter().map(|(_, a)| *a).collect();
-    for (b, ((o, a), (w, wa))) in got.iter().zip(&want).enumerate() {
+    for (b, ((o, a), (w, wa))) in got.iter().zip(want).enumerate() {
         assert!(
             a == wa && o == w,
-            "{miss:?}, {workers} workers, {}: block {b}: Main arrives at {a} (want {wa}); Monitor is first heard at sample {:?} (want {:?}); \
+            "{what}: block {b}: Main arrives at {a} (want {wa}); Monitor is first heard at sample {:?} (want {:?}); \
              Main's arrival per block: {arrivals:?}",
-            if tail { "tail graph" } else { "render workers" },
-            onset(&got),
-            onset(&want),
+            onset(got),
+            onset(want),
         );
     }
 }
@@ -230,4 +267,96 @@ counts! {
     on_the_tail_graph_a_strip_held_on_4_workers_keeps_its_latency_in_mains_compensation: Miss::Held, 4, true;
     on_the_tail_graph_a_strip_held_on_8_workers_keeps_its_latency_in_mains_compensation: Miss::Held, 8, true;
     on_the_tail_graph_an_unstarted_strip_keeps_its_latency_in_mains_compensation: Miss::Unstarted, 0, true;
+}
+
+/// Blocks Bed plays its plain gain before the change.
+const BEFORE: usize = 4;
+
+/// After an insert change: Bed plays an [`OLD`]-sample insert, then the next plan replaces it with a
+/// fresh 2,400-sample one, and Bed's first render under that plan misses (held on a worker:
+/// `Late`, then `Busy`). The adoption moves Bed's running state into the new strip, with the figure
+/// its old chain reported ([`OLD`]); Main's compensation counts the new chain's 2,400 from the plan's
+/// first block, as the serial reference (where Bed renders) does. A device change or a reset
+/// reaches the delay walk the same way: an adoption whose new chain has not rendered yet.
+fn after_an_insert_change(workers: usize, tail: bool) {
+    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    MixEngine::force_tail(tail);
+    let want = {
+        let (mut rig, _, next) = rig_before_a_change(&Arc::default());
+        let mut out: Vec<(Vec<f32>, usize)> = (0..BEFORE).map(|b| block(&mut rig, b)).collect();
+        rig.publish(&next);
+        out.extend((BEFORE..BLOCKS).map(|b| block(&mut rig, b)));
+        out
+    };
+    assert!(want[..BEFORE].iter().all(|(_, a)| *a == OWN) && want[BEFORE..].iter().all(|(_, a)| *a == BED), "the reference: {want:?}");
+    let hold = Arc::new(AtomicBool::new(false));
+    let (mut rig, bed, next) = rig_before_a_change(&hold);
+    assert_eq!(rig.eng.start_render_workers_with(16, workers), workers);
+    let release = Arc::clone(&hold);
+    let (got, outcomes, paths) = as_callback(move || {
+        rig.eng.set_block_deadline(None);
+        rig.eng.set_strip_deadline(Some(STALL));
+        let (mut got, mut outcomes, mut paths) = (Vec::new(), Vec::new(), Vec::new());
+        for b in 0..BLOCKS {
+            if b == BEFORE {
+                rig.publish(&next);
+                assert!(rig.fakes.is_empty(), "the new insert is a fresh instance: the latent one");
+                release.store(true, Ordering::Release);
+            }
+            let at = rig.eng.strip_index(bed).unwrap();
+            if b == BEFORE + MISSED {
+                release.store(false, Ordering::Release);
+                let t0 = Instant::now();
+                while rig.eng.strip_claimed(at) {
+                    assert!(t0.elapsed() < STALL, "the worker never returned");
+                    std::thread::yield_now();
+                }
+            }
+            let held = [at];
+            let missing = (BEFORE..BEFORE + MISSED).contains(&b);
+            rig.eng.hold_until_alone(if missing { &held[..] } else { &[] });
+            got.push(block(&mut rig, b));
+            outcomes.push(rig.eng.strip_outcomes()[at]);
+            paths.push(rig.eng.strip_faults().unwrap().snapshot().render_path & 0xff);
+        }
+        rig.eng.clock_deadline();
+        release.store(false, Ordering::Release);
+        let PlanRig { eng, .. } = rig;
+        drop(eng.into_retired());
+        (got, outcomes, paths)
+    });
+    MixEngine::force_tail(crate::graph::TAIL_DEFAULT);
+    let path = if tail { PATH_TAIL } else { PATH_WORKERS };
+    assert!(paths.iter().all(|p| *p == path), "every block on path {path}: {paths:?}");
+    let missed = [Outcome::Overrun(OverrunCause::Late), Outcome::Overrun(OverrunCause::Busy), Outcome::Overrun(OverrunCause::Busy)];
+    assert_eq!(outcomes[BEFORE..BEFORE + MISSED].iter().map(|o| o.unwrap()).collect::<Vec<_>>(), missed, "{outcomes:?}");
+    assert!(
+        outcomes
+            .iter()
+            .enumerate()
+            .filter(|(b, _)| !(BEFORE..BEFORE + MISSED).contains(b))
+            .all(|(_, o)| matches!(o, Some(Outcome::Mixed | Outcome::Inline))),
+        "Bed renders in every other block: {outcomes:?}"
+    );
+    compare(&got, &want, &format!("after an insert change, {workers} workers, {}", if tail { "tail graph" } else { "render workers" }));
+}
+
+macro_rules! changes {
+    ($($name:ident: $workers:expr, $tail:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                after_an_insert_change($workers, $tail);
+            }
+        )*
+    };
+}
+
+changes! {
+    after_an_insert_change_a_strip_held_on_1_worker_counts_its_new_latency: 1, false;
+    after_an_insert_change_a_strip_held_on_2_workers_counts_its_new_latency: 2, false;
+    after_an_insert_change_a_strip_held_on_4_workers_counts_its_new_latency: 4, false;
+    after_an_insert_change_a_strip_held_on_8_workers_counts_its_new_latency: 8, false;
+    on_the_tail_graph_after_an_insert_change_a_strip_held_on_1_worker_counts_its_new_latency: 1, true;
+    on_the_tail_graph_after_an_insert_change_a_strip_held_on_8_workers_counts_its_new_latency: 8, true;
 }
