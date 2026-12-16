@@ -55,3 +55,33 @@ fn a_cut_at_an_applied_sample_carries_the_new_value() {
     w.release();
     assert_eq!(kinds(&mut rx), vec![(StampKind::Applied, 120), (StampKind::End, 120)]);
 }
+
+/// Rank by application (design b.4 claim 4, b.5: each track's held entries in `(play, r, rank)`
+/// order): an unproven stretch's cut takes its place among its track's held entries by the
+/// application it names, not by its source ordinal. Block C reads source ordinals from 100 (applied
+/// from render ordinal 100) and holds an Applied at `k` 130 (`r` 130); block D rereads from 110
+/// after a stage offset increase (applied from 300) and holds an Applied at `k` 120 (`r` 310). The
+/// stretch's cut End at `k` 125, made from D (`r` 315), leaves after both applications.
+/// Red at the `AppId` commit: keyed by source ordinal, the End goes before C's Applied at 130.
+/// Negative control: the source-ordinal key restored in `insert_at_source`.
+#[test]
+fn a_stretch_cut_takes_its_place_by_application_not_by_source_ordinal() {
+    let (mut w, mut rx) = StampWriter::new();
+    w.confirm.on = true;
+    w.confirm.note(evidence(100, 1_000, 5, 7));
+    let c = WriteStamp::new(StampKind::Applied, 5, TrackId(1), StampLane::Volume, 1_030, SourceOrd::new(130));
+    assert!(w.confirm.hold(c.of_application(0, 130, EvRef { slot: 0, generation: 1 })));
+    w.confirm.note(confirm::Evidence { r0: 300, ..evidence(110, 2_000, 9, 11) });
+    let d = WriteStamp::new(StampKind::Applied, 9, TrackId(1), StampLane::Volume, 2_010, SourceOrd::new(120));
+    assert!(w.confirm.hold(d.of_application(0, 310, EvRef { slot: 1, generation: 2 })));
+    assert!(w.confirm.hold_cut(TrackId(1), 125, 125, false));
+    w.confirm.rendered_to(174);
+    w.confirm.presented_to(174);
+    w.release();
+    let mut got = Vec::new();
+    rx.drain(&mut got);
+    assert_eq!(
+        got.iter().map(|x| (x.kind, x.ordinal.get(), x.app.r)).collect::<Vec<_>>(),
+        vec![(StampKind::Applied, 130, 130), (StampKind::Applied, 120, 310), (StampKind::End, 125, 315)]
+    );
+}

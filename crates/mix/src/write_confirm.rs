@@ -140,6 +140,12 @@ impl Evidence {
         k >= k0 && k < k0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
     }
 
+    /// `x` named by this block's application at its sample `i` (design b.3, `AppId`).
+    fn name(&self, x: WriteStamp, i: usize) -> WriteStamp {
+        let r = self.r0.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+        x.of_application(self.app_play, r, EvRef { slot: self.slot, generation: self.seq })
+    }
+
     /// The report of `kind` for each of its lanes at output ordinal `q` (inside it), when its read
     /// there is kept.
     fn report(&self, kind: StampKind, q: i64, lane: StampLane) -> Option<WriteStamp> {
@@ -149,9 +155,7 @@ impl Evidence {
         let g = if lane == StampLane::Mute { 0.0 } else { self.glide.db(i) };
         let w = WriteStamp::new(kind, self.serial, self.track, lane, x, k).with_glide(g).floored(self.floor).mapped(self.map).reaching(self.after);
         // The cut names this block's own application at that sample (design b.5, I4).
-        let r = self.r0.saturating_add(i64::try_from(i).ok()?);
-        let w = w.of_application(self.app_play, r, EvRef { slot: self.slot, generation: self.seq });
-        Some(WriteStamp { run: self.run, ..w })
+        Some(WriteStamp { run: self.run, ..self.name(w, i) })
     }
 }
 
@@ -317,8 +321,9 @@ impl Confirm {
     }
 
     /// Holds `h` after every held entry at the same place or earlier; a cut goes before the reports
-    /// of its own application (its track, its output ordinal) that rank after it (design b.5,
-    /// same-sample rank: a cut Start before an Applied of that sample).
+    /// of its own application (its track and `r`; a Locate's Start not yet bound to evidence, whose
+    /// `r` is not known yet: its output ordinal) that rank after it (design b.5, same-sample rank: a
+    /// cut Start before an Applied of that sample).
     fn insert(&mut self, h: Held) -> bool {
         if self.held.len() >= self.held.capacity() {
             return false;
@@ -328,10 +333,11 @@ impl Confirm {
             end
         } else {
             let from = self.held[..end].iter().rposition(|e| (e.play, e.order) != (h.play, h.order)).map_or(0, |i| i + 1);
+            let own = |e: &Held| if h.bind.is_some() { e.x.app.r == h.x.app.r } else { e.q == h.q };
             (from..end)
                 .find(|&i| {
                     let e = &self.held[i];
-                    e.mark == Mark::Report && e.x.track == h.x.track && e.q == h.q && rank(e) > rank(&h)
+                    e.mark == Mark::Report && e.x.track == h.x.track && own(e) && rank(e) > rank(&h)
                 })
                 .unwrap_or(end)
         };
@@ -339,19 +345,17 @@ impl Confirm {
         true
     }
 
-    /// Holds an unproven stretch's cut `h` (its track and source ordinal in `h.x`) just before the
-    /// first held report of its track reading after that ordinal, or reading it and ranking after
-    /// the cut (design b.5: an End after an Applied of the same sample, a Start before it), or after
-    /// the track's last.
+    /// Holds an unproven stretch's cut `h` (its track and application in `h.x`) just before the
+    /// first held report of its track whose application comes after the cut's, or is the cut's and
+    /// ranks after it (design b.4 claim 4 and b.5: each track's entries in `(play, r, rank)` order;
+    /// an End after an Applied of the same sample, a Start before it), or after the track's last.
     fn insert_at_source(&mut self, mut h: Held) -> bool {
         if self.held.len() >= self.held.capacity() {
             return false;
         }
-        let (k, r) = (h.x.ordinal.get(), rank(&h));
-        let first = self
-            .held
-            .iter()
-            .position(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && (e.x.ordinal.get(), rank(e)) > (k, r));
+        let (r, rk) = (h.x.app.r, rank(&h));
+        let first =
+            self.held.iter().position(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && (e.x.app.r, rank(e)) > (r, rk));
         match first {
             Some(i) => {
                 h.order = self.held[i].order;
@@ -388,8 +392,12 @@ impl Confirm {
     pub(super) fn hold_cut(&mut self, track: TrackId, k: i64, q: i64, start: bool) -> bool {
         let x = WriteStamp::new(if start { StampKind::Start } else { StampKind::End }, 0, track, StampLane::Volume, 0, SourceOrd::new(k));
         let mark = if start { Mark::UnsureStart } else { Mark::UnsureEnd };
-        // Bound now to the block that read `k` (for the Start, the block just rendered).
-        let bind = self.evidence_reading(self.play, track, k).and_then(|e| Some((e.seq, usize::try_from(k - e.k0.get()).ok()?)));
+        // Bound now to the block that read `k` (for the Start, the block just rendered), and named
+        // by that block's application there (unbound: its source ordinal stands in, as for a report
+        // made without a block; such a cut publishes nothing).
+        let found = self.evidence_reading(self.play, track, k).and_then(|e| Some((e, usize::try_from(k - e.k0.get()).ok()?)));
+        let bind = found.map(|(e, i)| (e.seq, i));
+        let x = found.map_or(x, |(e, i)| e.name(x, i));
         self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind })
     }
 
@@ -448,6 +456,9 @@ impl Confirm {
             for h in self.held.iter_mut().filter(|h| h.mark == Mark::CutStart && h.bind.is_none()) {
                 if h.play == ev.play && h.x.track == ev.track && ev.covers(h.q) {
                     h.bind = usize::try_from(h.q - ev.q0()).ok().map(|i| (ev.seq, i));
+                    if let Some((_, i)) = h.bind {
+                        h.x = ev.name(h.x, i);
+                    }
                 } else {
                     left += 1;
                 }
@@ -493,15 +504,19 @@ impl Confirm {
                 continue;
             }
             let lane = ev.lanes[0].unwrap_or(StampLane::Volume);
-            let x = WriteStamp { output: OutputOrd::new(from - 1), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
+            let base = WriteStamp { output: OutputOrd::new(from - 1), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
+            // Each cut is named by the application of the block it is bound to.
             let bind = usize::try_from(from - 1 - ev.q0()).ok().map(|i| (ev.seq, i));
+            let x = bind.map_or(base, |(_, i)| ev.name(base, i));
             ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false, bind });
             if to < i64::MAX {
-                let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..x };
+                let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..base };
                 // The first block rendering `to`, when one already has (latency after the stage);
-                // otherwise bound when it does.
+                // otherwise bound (and named) when it does.
                 let first = self.evidence.iter().filter(|e| e.play == self.play && e.track == ev.track && e.covers(to)).min_by_key(|e| e.seq);
-                let bind = first.and_then(|e| Some((e.seq, usize::try_from(to - e.q0()).ok()?)));
+                let found = first.and_then(|e| Some((*e, usize::try_from(to - e.q0()).ok()?)));
+                let bind = found.map(|(e, i)| (e.seq, i));
+                let x = found.map_or(x, |(e, i)| e.name(x, i));
                 self.unbound += usize::from(bind.is_none());
                 ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false, bind });
             }
