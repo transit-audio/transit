@@ -29,6 +29,8 @@ const LANE_PAD: f32 = 8.0;
 /// A stock card's height: the pane of old, less its padding.
 const STOCK_H: f32 = PANE_H - 2.0 * LANE_PAD;
 const CARD_W: f32 = 168.0;
+/// The flow arrow's size between two items of the row.
+const FLOW_ARROW: f32 = 12.0;
 
 /// A device being dragged by its title: the insert slot it started in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,8 +286,9 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
                 layout.cards.push(DeviceCard { slot, plugin, name, bypass, rect: r4(r), ..DeviceCard::default() });
             }
         }
-        // An arrow between devices: the signal flows left to right.
-        crate::icons::paint(&pc, pos2(r.max.x + GAP / 2.0, r.center().y), Icon::ChevronRight, 14.0, TOKENS.text_dim);
+        // The chain's flow arrow between devices (Device chain › Flow arrow): the signal flows left
+        // to right; 12 in `ink.arrow`, so it reads as the chain's, not as a control of the card.
+        crate::icons::paint(&pc, pos2(r.max.x + GAP / 2.0, r.center().y), Icon::ChevronRight, FLOW_ARROW, TOKENS.ink_arrow);
         x += size.x + GAP;
     }
     drag_devices(app, ui, &p, lane, tid, &mut layout);
