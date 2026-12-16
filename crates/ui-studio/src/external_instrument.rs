@@ -8,7 +8,9 @@
 use crate::StudioApp;
 use serde_json::{Value, json};
 use transit_mix::{ExternalReport, ExternalState};
-use transit_model::{ExternalInstrument, IoDirection, MAX_EXTERNAL_LATENCY_MS, TrackId};
+#[cfg(test)]
+use transit_model::ExternalInstrument;
+use transit_model::{IoDirection, MAX_EXTERNAL_LATENCY_MS, TrackId};
 
 /// What the instrument menu's entry reads.
 pub const MENU_LABEL: &str = "External Instrument";
@@ -70,8 +72,10 @@ fn plain_state(report: Option<&ExternalReport>, port: Option<&str>, rate: u32) -
     }
 }
 
-/// The text of the manual latency field for `e`: the value in ms, written exactly (`12.34`, where
-/// one decimal would read `12.3`), empty when unset (#778).
+/// The text of the manual latency for `e`: the value in ms, written exactly (`12.34`, where one
+/// decimal would read `12.3`), empty when unset (#778). The card's field shows it while a manual
+/// value is set ([`crate::external_card_model::figure`] writes it the same way).
+#[cfg(test)]
 #[must_use]
 pub fn manual_text(e: &ExternalInstrument) -> String {
     e.manual_ms().map_or_else(String::new, crate::fine::exact_text)
