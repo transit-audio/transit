@@ -134,6 +134,80 @@ fn concurrent_reads_never_return_a_torn_or_overwritten_frame() {
     assert!(frames > 0, "the reads returned frames: {reads} reads");
 }
 
+/// The reader's fence on a weakly ordered CPU (landing condition 4): the race the fence closes is
+/// a claim load satisfied before the slot loads it must follow. In the test above a read loads
+/// about 3,000 slots (997 frames, three channels) and the frames the writer overwrites are the
+/// OLDEST, loaded first, thousands of loads before the claim: far outside any core's reorder
+/// window, so removing the fence cannot show there (the arm64 run's mutated build passed it).
+/// Here the ring holds 4 frames of one channel and the writer writes one or two frames at a time,
+/// so every read is four slot loads next to the claim load, and every write overwrites the slot
+/// a read loads first: a claim read early (stale) beside a slot already overwritten returns the
+/// wrong frame. Read at 1, 2 and 4 reading threads; the reads that met an overwrite are counted
+/// and printed as evidence the race ran.
+#[test]
+fn short_reads_of_a_tiny_ring_never_return_an_overwritten_frame() {
+    const CAP: u64 = 4;
+    const FRAMES: u64 = 4_000_000;
+    let (mut reads, mut raced, mut bad) = (0u64, 0u64, Vec::new());
+    for readers in [1usize, 2, 4] {
+        let h = Arc::new(InputHistory::with_frames(48_000, 1, CAP as usize));
+        let done = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let threads: Vec<_> = (0..readers)
+            .map(|_| {
+                let (h, done, ready) = (Arc::clone(&h), Arc::clone(&done), Arc::clone(&ready));
+                std::thread::spawn(move || {
+                    let (mut reads, mut raced, mut bad, mut out) = (0u64, 0u64, Vec::new(), Vec::with_capacity(CAP as usize));
+                    ready.fetch_add(1, Ordering::AcqRel);
+                    while !done.load(Ordering::Acquire) {
+                        let Some(c) = h.committed() else {
+                            std::hint::spin_loop();
+                            continue;
+                        };
+                        let from = c.end.saturating_sub(CAP);
+                        let span = h.read(c.generation, from, &mut out).unwrap();
+                        reads += 1;
+                        if span.from > from.max(span.to.saturating_sub(CAP)) {
+                            raced += 1;
+                        }
+                        for (k, x) in out.iter().enumerate() {
+                            let f = span.from + k as u64;
+                            if *x != sample(f, 0, 1) && bad.len() < 5 {
+                                bad.push(format!("frame {f} channel 0 of {span:?} held frame {x}"));
+                            }
+                        }
+                    }
+                    (reads, raced, bad)
+                })
+            })
+            .collect();
+        // Every reading thread runs before the writer starts: a handshake, not a wait on the clock.
+        while ready.load(Ordering::Acquire) < readers {
+            std::hint::spin_loop();
+        }
+        let mut first = 0u64;
+        let mut data = [0f32; 2];
+        while first < FRAMES {
+            let size = 1 + (first % 2) as usize;
+            for (k, x) in data.iter_mut().enumerate().take(size) {
+                *x = sample(first + k as u64, 0, 1);
+            }
+            h.write(first, &data[..size]);
+            first += size as u64;
+        }
+        done.store(true, Ordering::Release);
+        for t in threads {
+            let (r, n, b) = t.join().unwrap();
+            reads += r;
+            raced += n;
+            bad.extend(b);
+        }
+    }
+    println!("tiny ring stress: {reads} reads; {raced} reads met an overwrite mid-read");
+    assert!(reads > 0, "the readers read");
+    assert!(bad.is_empty(), "{} bad, first: {:?}", bad.len(), bad.first());
+}
+
 #[test]
 fn a_block_that_does_not_follow_starts_a_new_run_and_nothing_before_it_is_returned() {
     let h = InputHistory::with_frames(48_000, 1, 1_000);
