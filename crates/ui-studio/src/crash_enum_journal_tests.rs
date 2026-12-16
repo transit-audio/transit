@@ -304,6 +304,19 @@ fn check(tag: &str, kind: Plan, whole: &[u8], kept: usize, lines: usize, torn: b
             // is no punch (a start from stop, ADR 0039 O.5.3), so nothing is refused, and the file
             // is listed for discovery (above).
             assert!(r.notes.is_empty(), "{ctx}");
+            // Review N6, the AUDIO outcome, PINNED AS OBSERVED and sent for a ruling: the pass's take
+            // is placed as if no MIDI had been expected (from its verified origin, every frame, not
+            // estimated), and nothing is said of the audio or of the missing MIDI beyond the journal's
+            // own sentence ("could not be placed automatically", with its path) and its listing as
+            // unreadable (above). No MIDI clip is made.
+            assert_eq!(r.midi_clips, 0, "{ctx}");
+            if let Some(frames) = audio.filter(|f| *f > 0) {
+                assert_eq!(r.audio, vec![(LATCH - LEAD as i64, i64::try_from(frames).unwrap(), 0)], "the take placed from its origin: {ctx}");
+            } else {
+                assert!(r.audio.is_empty(), "{ctx}");
+            }
+            assert_eq!(r.said, vec![format!("A recording could not be placed automatically. Its file was kept at {}.", r.journal)], "{ctx}");
+            assert!(!r.unplaced.iter().any(|u| u.contains("Vox_01.wav")), "the take not listed: {ctx}");
             assert!(r.refused.is_none(), "{ctx}");
         }
         return;
