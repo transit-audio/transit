@@ -219,13 +219,105 @@ fn a_midi_only_punch_carries_its_press_in_host_time_with_or_without_an_audio_inp
     }
 }
 
+/// `n` render callbacks with no capture block, each followed by a host frame: the transport runs
+/// and latches, but no input reaches the audio take's writer, so it cannot decide (its decision
+/// waits for the first frame the capture FIFO delivers after the arm, `press::Lead::begin`).
+fn render_only(r: &mut Rig, n: usize) {
+    for _ in 0..n {
+        let block = r.block;
+        let driver = &r.driver;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut out = [0.0f32; 512];
+                driver.pump_render(256, stamp(Clock::Degraded, block, true), &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+            })
+            .join()
+            .unwrap();
+        });
+        r.block += 1;
+        r.t.frames(1);
+    }
+}
+
+/// N7 ruling 2 (ADR 0073 amendment 2026-12-13, part 7): a mixed punch's MIDI journal is written at
+/// the first host frames after its latch, its header naming the pass and the transport identity of
+/// the latch (the shared ticket and the latch's output frame), every plan write held. The records
+/// reach the disk at the journal's own flush (its periodic flush, called here directly, so no wall
+/// clock decides anything) while the audio is still UNDECIDED: from Record on no input reaches the
+/// audio writer (render callbacks only), so its decision cannot exist yet (the independent read's
+/// F3, the property the hold used to give deterministically). Nothing in that path waits for the
+/// audio.
+#[test]
+fn a_mixed_punchs_midi_journal_reaches_the_disk_while_the_audio_is_undecided() {
+    use super::press_host_tests::pump;
+    use transit_mix::{Message, NoteId};
+    let mut r = rig(Reference::Heard, true, Clock::Degraded, "press-midi-journal-undecided");
+    r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
+    pump(&mut r, 10);
+    r.cmd("transport.play", json!({"from": 0}));
+    pump(&mut r, 10);
+    r.cmd("transport.record", json!({}));
+    r.t.app.autosaver.as_ref().expect("Record wrote the plan").set_test_gate(transit_engine::autosave::TestGate::Held);
+    let undecided = |r: &Rig| r.t.app.recorder.as_ref().expect("the pass records").press_decision().is_none();
+    let mut latch = None;
+    for _ in 0..40 {
+        render_only(&mut r, 1);
+        latch = r.t.app.player.as_ref().unwrap().midi_recording_latch();
+        if latch.is_some() {
+            break;
+        }
+    }
+    let latch = latch.expect("the pass latched within 40 render callbacks");
+    assert!(undecided(&r), "no input reached the audio writer: it has not decided");
+    let player = r.t.app.player.as_ref().unwrap();
+    player.inject_midi_capture(keys_event(&r, latch.output_frame - 100, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 50, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
+    r.t.frames(3);
+    // Observed while the audio is undecided; asserted below, once the take reached its end state.
+    let still_undecided = undecided(&r);
+    let journal = r.t.app.midi_journal.as_mut().expect("the pass's journal");
+    let started = journal.started();
+    let flushed = journal.flush();
+    let path = journal.path().to_path_buf();
+    let read = transit_engine::midi_journal::read(&path);
+    let on_disk_undecided = undecided(&r);
+    let ticket = r.t.app.player.as_ref().unwrap().midi_recording_reader().unwrap().ticket().sequence();
+    let audio_ticket = r.t.app.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader).unwrap().ticket().sequence();
+    let pass_id = r.t.app.pass_id;
+    // Then input resumes so the take reaches its end state before any assertion (a failing one
+    // then never leaves the writer waiting for input in the rig's teardown). With the input
+    // withheld from Record to past the latch, the latch lies before the first frame captured
+    // since the arm, so the take ends as any start outside the retained input does (reported,
+    // its file kept): the audio's outcome is not this test's subject;
+    // `a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_decides` reads
+    // the journal again after a decision with input flowing.
+    transit_rt::testing::stall::until("the audio take decides or ends", || {
+        pump(&mut r, 1);
+        r.t.app.pass_id.is_none() || r.t.app.recorder.as_ref().is_some_and(|rec| rec.press_decision().is_some())
+    });
+    assert!(still_undecided, "the audio is still undecided");
+    assert!(started, "the journal's header was written before the audio decided");
+    assert!(flushed.is_ok(), "the journal flushes: {flushed:?}");
+    let read = read.expect("the journal read from disk while the audio was undecided");
+    assert_eq!(ticket, audio_ticket, "one ticket for the pass");
+    assert_eq!(read.header.pass_id, pass_id, "the header names the pass");
+    let latch_id = transit_engine::take_placement::LatchId { transport: ticket, output_frame: latch.output_frame };
+    assert_eq!(read.header.latch_id, Some(latch_id), "the header names the latch's transport identity");
+    let frames: Vec<u64> = read.records.iter().map(|rec| rec.frame).collect();
+    assert_eq!(frames, vec![latch.output_frame - 100, latch.output_frame + 50], "the records on disk");
+    assert!(on_disk_undecided, "the header and the records reached the disk while the audio was undecided");
+}
+
 /// N7 ruling 2 (ADR 0073 amendment 2026-12-13, part 7): a mixed punch's MIDI journal is written at
 /// the first host frames after its latch, its header naming the pass and the transport identity of
 /// the latch (the shared ticket and the latch's output frame), every plan write held. The records
 /// reach the disk at the journal's own flush (its periodic flush, called here directly, so no wall
 /// clock decides anything); nothing in that path waits for the audio, and the audio's decision
 /// (since the hold was removed, made by its writer at the latch whenever input reaches it) changes
-/// nothing the journal says: read again once the audio decided, it is the same.
+/// nothing the journal says: read again once the audio decided, it is the same. With input flowing
+/// all along, as in a session (the undecided state itself is
+/// `a_mixed_punchs_midi_journal_reaches_the_disk_while_the_audio_is_undecided`), the writer keeps
+/// its lead.
 #[test]
 fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_decides() {
     use super::press_host_tests::{press_lead, pump, wait};
