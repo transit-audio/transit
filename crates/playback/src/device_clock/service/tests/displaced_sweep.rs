@@ -34,6 +34,12 @@ const WINDOW_NS: u64 = 200_000_000;
 const SETTLE_NS: u64 = 1_000_000_000;
 /// Nine candidates, the region's edge split and nine more for the dense comparison.
 const REACH_BLOCKS: u64 = 19;
+/// Candidates per side (design K).
+const CANDIDATES: u64 = 9;
+/// A side is sparse when its fourth-nearest observation starts beyond this (design line 6 i).
+const SPARSE_NS: u64 = 100_000_000;
+/// Observations per side of a dense comparison.
+const DENSE_SIDE: u64 = 9;
 /// How far past an event's first block its interval's final end can lie, in blocks, plus one block
 /// for the start's own position (the settling second counts back from the estimate). Where four
 /// of the shortest blocks can start within 100 ms (dense groups), a dense comparison sees the
@@ -54,15 +60,15 @@ fn final_end_blocks(case: &Case) -> u64 {
 /// cases), 15,019 of 15,123.
 const MAIN_FAILURES: [(u64, usize, usize); 3] = [(256, 4_860, 4_878), (1_024, 5_016, 5_034), (4_096, 5_143, 5_211)];
 
-/// What observed placement gives on each period, MEASURED: (failures, cases), 1 of 15,123
-/// (b076k-scratch logs every case). At the switch it was 1,071 (392, 462, 217): 1,070 Exacts across
-/// an undeclared excursion above 2 ms of one or two blocks, which the robust levels outvoted and no
-/// interval recorded (the sweep ruling: DECISION WRONG; corrected by excursion detection,
-/// `record/start/observed/excursion.rs`: every one is now refused). The one left (4096 frames,
-/// 44.1 kHz) is a refusal of a start four blocks before a 20.1 ms dropout whose edge split the
-/// oracle's reach does not reconstruct (the ruling: ORACLE; the oracle's fix is the next commit).
-/// Each failing Exact is also held to the truth within one frame ([`Tally::off_truth`]).
-const OBSERVED_FAILURES: [(u64, usize); 3] = [(256, 0), (1_024, 0), (4_096, 1)];
+/// What observed placement gives on each period, MEASURED: zero failures of 15,123 (b076k-scratch
+/// logs every case's class). At the switch it was 1,071 (392, 462, 217): 1,070 Exacts across an
+/// undeclared excursion above 2 ms of one or two blocks, which the robust levels outvoted and no
+/// interval recorded (the sweep ruling's DECISION WRONG; corrected by excursion detection,
+/// `record/start/observed/excursion.rs`), and one refusal whose edge split the oracle's reach did
+/// not reconstruct (ORACLE; corrected by [`edge_reach`]). No exemption: every case is judged.
+/// Any failing outcome must still be a refusal or an Exact within one frame of the truth
+/// ([`Tally::off_truth`]).
+const OBSERVED_FAILURES: [(u64, usize); 3] = [(256, 0), (1_024, 0), (4_096, 0)];
 
 #[derive(Clone, Copy, Debug)]
 enum Latch {
@@ -119,6 +125,43 @@ fn events(case: &Case) -> Vec<Event> {
     all
 }
 
+/// O5's reach past the region's AFTER EDGE (the sweep ruling, section 3: the 200 ms window governs
+/// candidate selection; it does not bound the observations an edge split compares). Reconstructed
+/// from the generator's own truth, never from the decision: the candidates after `T` are the up to
+/// nine blocks whose TRUE centers lie after `T` and within `W` (extended once by the longest block
+/// among the candidates where a side has fewer than two); the region ends with the last of them,
+/// `r`; the edge split `r|r+1` compares the after group of blocks `r+1..=r+k`, `k` four where block
+/// `r+4` starts within 100 ms of `r+1` (dense) and otherwise two (sparse); a dense comparison at a
+/// split `s` spans blocks `s-8..=s+9` and touches the region when `s-8 <= r+1`. An event whose step
+/// lies in the edge split's after group, or inside such a dense span, can make the start refuse
+/// Unstable, but only once the observations that carry it are DELIVERED by the decision's
+/// commitment (the worker's drain cadence decides which are): the event's block for the edge split,
+/// the span's last block for a dense comparison. Outside this reach O5 still refuses a refusal.
+fn edge_reach(case: &Case, block: u64, resolved_at: Option<u64>, e: &Event) -> bool {
+    let Some(resolved) = resolved_at else { return false };
+    if e.block <= block || e.delivered > resolved {
+        return false;
+    }
+    let t = case.at();
+    let center = |k: u64| case.opened + case.middle(k);
+    let ns = |frames: u64| frames * 1_000_000_000 / case.rate;
+    let first_after = if center(block) > t { block } else { block + 1 };
+    let after = |w: u64| (first_after..first_after + CANDIDATES).take_while(|&k| center(k) - t <= w).collect::<Vec<u64>>();
+    let before = |w: u64| (0..first_after).rev().take(CANDIDATES as usize).take_while(|&k| t - center(k) <= w).collect::<Vec<u64>>();
+    let (b, mut a) = (before(WINDOW_NS), after(WINDOW_NS));
+    if a.len() < 2 || b.len() < 2 {
+        let longest = a.iter().chain(&b).map(|&k| case.frames(k)).max().unwrap_or(case.period);
+        // Only the after side's extension moves the region's after edge.
+        a = after(WINDOW_NS + ns(longest));
+    }
+    let r = a.last().copied().unwrap_or(block).max(block);
+    let k = if ns(case.first_frame(r + 4) - case.first_frame(r + 1)) <= SPARSE_NS { 4 } else { 2 };
+    let edge_split = (r + 1..=r + k).contains(&e.block);
+    let s = e.block.saturating_sub(DENSE_SIDE).max(DENSE_SIDE - 1);
+    let dense = s <= r + DENSE_SIDE && s + 1 - (DENSE_SIDE - 1) <= e.block && case.stamp(s + DENSE_SIDE).0 <= resolved;
+    edge_split || dense
+}
+
 /// The frame the stamps' line gives at the start: the truth moved by the paired capture phase's
 /// displacement of the block that holds it.
 fn stamps_frame(case: &Case, truth: u64, block: u64) -> u64 {
@@ -146,7 +189,7 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
     // event is not enough (RULING 1: the dense union ends up to 74.67 ms past a 256-frame step).
     let gray = |e: &Event| e.block <= block && (SETTLE_NS..SETTLE_NS + final_end_blocks(case) * longest).contains(&t.saturating_sub(e.at));
     let in_reach: Vec<&Event> = events.iter().filter(|e| after(e)).collect();
-    let disturbed = !in_reach.is_empty() || events.iter().any(|e| unsettled(e) || gray(e));
+    let disturbed = !in_reach.is_empty() || events.iter().any(|e| unsettled(e) || gray(e) || edge_reach(case, block, resolved_at, e));
     let on_stamps = |got: u64| got.abs_diff(stamps_frame(case, truth, block)) <= 1;
     // Further from the truth than 2 ms at the input rate plus a frame of rounding.
     let misplaced = |got: u64| got.abs_diff(truth) > case.limit();
@@ -350,4 +393,42 @@ fn the_sweep_oracle_settles_from_the_final_interval_end() {
     let (case, truth) = at(1_130_000_000);
     assert_eq!(judge_outcome(&case, Outcome::Refused("refused"), truth, None), Err("O5 refusal with nothing within reach or unsettled"));
     assert_eq!(judge_outcome(&case, Outcome::Exact(truth.unwrap()), truth, None), Ok("E5"));
+}
+
+/// The sweep's one refused dropout (the ruling, section 3), as an explicit fixture: 4,096 frames at
+/// 44.1 kHz, `Eighths` blocks, a worker that drains every third callback, a 20.1 ms dropout before
+/// block 8 and the start in the middle of block 4 (truth 18176). The candidates are blocks 2 to 6
+/// (block 6's true center 191.6 ms after `T`, block 7's 272.8 ms), so the region is
+/// `[7168, 28672)` with the edge split `6|7`; its sparse after group `{7, 8}` holds the dropout's
+/// resumption; the drain at block 8's delivery admits blocks 6, 7 and 8 together, and the split's
+/// uncertain interval at frame 28672 abuts the region: Refused Unstable (touching) at that
+/// delivery. The oracle's reach reconstructs exactly that split; a commitment before block 8's
+/// delivery, or a start beyond the split's group, keeps O5's refusal protection.
+#[test]
+fn a_dropout_in_the_region_s_sparse_edge_split_refuses_unstable() {
+    use crate::record::start::observed::{Cause, Decision, Found, Refusal};
+    let mut case = Case::new(4_096, 44_100, 0, &[]);
+    case.blocks = Blocks::Eighths;
+    case.cadence = Cadence::EveryThird;
+    let from = first_displaced(&case, true);
+    assert_eq!(from, 8);
+    case.shifts = vec![Shift::gap(MAGNITUDES[2], from)];
+    case.latch = case.middle(from - 4);
+    let run = record(&case);
+    assert_eq!(run.truth, Some(18_176));
+    let committed = case.stamp(8).0;
+    assert_eq!(committed, 1_856_518_367, "block 8's delivery");
+    assert_eq!(run.stream.shadow.decided, Some((Decision::Refused(Refusal::Unstable(Cause::Touching)), committed)));
+    assert_eq!(run.resolved_at, Some(committed));
+    let records = run.stream.shadow.history.store().records();
+    assert!(records.iter().any(|r| r.found(Found::FourPoint) && r.start_frame == 28_672), "the split 6|7 interval at 28672: {records:?}");
+    assert_eq!(judge(&case, &run), Ok("refused"), "within the edge split's reach");
+    // Protection kept: committed before block 8 is delivered, the same refusal is inadmissible...
+    let before = case.stamp(7).0;
+    assert_eq!(judge_outcome(&case, run.outcome, run.truth, Some(before)), Err("O5 refusal with nothing within reach or unsettled"));
+    // ... and a start two blocks earlier (region ends at 4, its after group {5, 6}) is not reached.
+    let mut earlier = case.clone();
+    earlier.latch = case.middle(from - 6);
+    let truth = earlier.truth(earlier.at());
+    assert_eq!(judge_outcome(&earlier, run.outcome, truth, Some(committed)), Err("O5 refusal with nothing within reach or unsettled"));
 }
