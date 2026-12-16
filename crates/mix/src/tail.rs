@@ -160,7 +160,7 @@ impl PlanTables {
                     // replaced chain's. A render that completes notes the same figure again. The
                     // auxes note theirs in the walk itself (`fold_latency`).
                     if i < phase1 {
-                        strip::note_chain_latency(t, st, duplex, aligned);
+                        strip::note_chain_latency(s, t, st, pos, duplex, aligned);
                     }
                 });
             }
