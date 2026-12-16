@@ -393,7 +393,7 @@ fn card_body(
             return c;
         }
         if let Some(e) = &ext {
-            crate::external_instrument::card(app, ui, &pc, lane, t, e, r, title.max.y, menu, &mut c);
+            crate::external_card::card(app, ui, &pc, lane, t, e, r, title.max.y, menu, &mut c);
             return c;
         }
     }
