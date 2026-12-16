@@ -57,16 +57,22 @@ fn report(label: &str, period: u64, tally: &Tally) -> [usize; 3] {
         let mut errors_ms: Vec<f64> = chosen.iter().map(|(error, rate, _)| ms(error.unsigned_abs(), *rate)).collect();
         errors_ms.sort_by(f64::total_cmp);
         let above = errors_ms.iter().filter(|&&e| e > 2.0).count();
+        let above5 = errors_ms.iter().filter(|&&e| e > 5.0).count();
         let exact_zero = errors.iter().filter(|&&e| e == 0).count();
         let (median, p95, max) = spread(&mut errors);
         let q = |p: usize| errors_ms.get(((errors_ms.len().max(1) - 1) * p).div_ceil(100)).copied().unwrap_or(0.0);
         println!(
-            "census {label} {period} estimated error, {name}: n {}, on the truth {exact_zero}, median {median} frames ({:.3} ms), p95 {p95} frames ({:.3} ms), max {max} frames ({:.3} ms), above 2 ms {above}",
+            "census {label} {period} estimated error, {name}: n {}, on the truth {exact_zero}, median {median} frames ({:.3} ms), p95 {p95} frames ({:.3} ms), max {max} frames ({:.3} ms), above 2 ms {above}, above 5 ms {above5}",
             errors.len(),
             q(50),
             q(95),
             q(100)
         );
+    }
+    // Every Estimated start more than 5 ms from its truth, by its case (the shapes behind the
+    // largest errors, for the qualification report).
+    for (error, rate, what) in tally.estimated.iter().filter(|(error, rate, _)| ms(error.unsigned_abs(), *rate) > 5.0) {
+        println!("census {label} {period} estimated beyond 5 ms: {error} frames ({:.3} ms): {what}", ms(error.unsigned_abs(), *rate));
     }
     counts
 }
