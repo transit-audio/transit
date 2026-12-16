@@ -270,18 +270,25 @@ pub const SUMMARY_NAMES: usize = 3;
 /// "Recording kept unplaced (9): Bass, Keys and 7 more"). However many subjects, it keeps the
 /// headline and the count, so a loss or an uncertainty is never truncated away. No class id.
 pub fn summary(g: &Group<'_>) -> String {
+    let on = subjects_text(g);
+    match g.count() {
+        1 => format!("{}: {on}", g.class.headline),
+        n => format!("{} ({n}): {on}", g.class.headline),
+    }
+}
+
+/// A group's subjects in words, at most [`SUMMARY_NAMES`] named, a subject with several events
+/// with their number ("Bass (2 takes), Keys"), past the limit two named and the remaining events
+/// counted ("Bass, Keys and 7 more"): built, never clipped, so every event is accounted for.
+pub fn subjects_text(g: &Group<'_>) -> String {
     let subjects = g.subjects();
     let name = |(s, n): &(&Subject, usize)| if *n > 1 { format!("{} ({n} {})", s.name(), g.class.plural) } else { s.name().to_string() };
-    let on = if subjects.len() > SUMMARY_NAMES {
+    if subjects.len() > SUMMARY_NAMES {
         let named: Vec<String> = subjects[..2].iter().map(name).collect();
         let rest: usize = subjects[2..].iter().map(|(_, n)| n).sum();
         format!("{} and {rest} more", named.join(", "))
     } else {
         subjects.iter().map(name).collect::<Vec<_>>().join(", ")
-    };
-    match g.count() {
-        1 => format!("{}: {on}", g.class.headline),
-        n => format!("{} ({n}): {on}", g.class.headline),
     }
 }
 

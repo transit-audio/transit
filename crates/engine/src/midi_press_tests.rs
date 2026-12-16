@@ -186,3 +186,29 @@ fn a_press_note_before_the_latch_is_never_reported_as_played_before_recording_be
     let unpressed = Recording { press: None, ..plan };
     assert_eq!(played_before_count_in(&unpressed, &events), 1, "without a press a note before the latch still is");
 }
+
+/// The recording-notice rulings of 2026-12-15: the MIDI side's estimate and its press loss are
+/// said of every MIDI track the pass places, each its own outcome with its track (never merged
+/// with an audio take's estimate, which has its own track); the log text is unchanged.
+#[test]
+fn the_midi_sides_estimate_and_loss_are_one_notice_per_midi_track() {
+    use crate::recording_notice::{Reason, Said};
+    let mut e = crate::Engine::default();
+    e.execute("track.new", &serde_json::json!({"kind": "midi"})).unwrap();
+    e.execute("track.new", &serde_json::json!({"kind": "midi"})).unwrap();
+    let (a, b) = (e.session().tracks[0].id, e.session().tracks[1].id);
+    let events: Vec<RecEvent> = [(a, on(-500, 60)), (a, off(500, 60)), (b, on(-400, 62)), (b, off(600, 62))]
+        .into_iter()
+        .map(|(track, ev)| RecEvent { track, ..ev })
+        .collect();
+    let press = PassPress { pieces: vec![LeadPiece { at: 47_000, len: 900 }], len: 1_000, press_lost: true };
+    let plan = Recording { start: 48_000, count_in: Some(0), punch_in: true, press: Some(press), ..Recording::new(48_000) };
+    let prepared = prepare(&mut e, &plan, &events, &[], 4_800, None, Shifts::default());
+    let count = |text: &str| prepared.said.iter().filter(|s| *s == text).count();
+    assert_eq!((count(crate::take_origin::ESTIMATED), count(crate::take_origin::PRESS_LOST)), (1, 1), "the log, as before");
+    let said = |track, reason| Said { track, reason };
+    assert_eq!(
+        prepared.notices(),
+        [said(a, Reason::Estimated), said(b, Reason::Estimated), said(a, Reason::MidiPressLost), said(b, Reason::MidiPressLost)]
+    );
+}

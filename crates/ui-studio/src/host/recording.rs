@@ -817,7 +817,7 @@ impl StudioApp {
     /// Where the engine's messages and its count of short last laps stand before a placement, for
     /// [`StudioApp::report_lap_notes`] after it.
     pub(crate) fn lap_mark(&self) -> LapMark {
-        LapMark { messages: self.engine.message_pushes(), short: self.engine.short_laps() }
+        LapMark { messages: self.engine.message_pushes(), short: self.engine.short_laps(), notices: self.engine.notices().mark() }
     }
 
     /// End `report` with what the engine said, since `mark`, about laps of this pass that
@@ -845,21 +845,30 @@ impl StudioApp {
             }
         }
         let short: Vec<String> = said.iter().filter(|m| m.starts_with(SHORT_LAP_NOTE)).map(|m| m.trim_end_matches('.').to_string()).collect();
-        // A press whose replay ring lost MIDI, once per pass (N7 ruling 5; part 7.7).
-        if said.iter().any(|m| m == transit_engine::take_placement::PRESS_LOST_NOTE) {
-            notes.push(transit_engine::take_placement::PRESS_LOST_NOTE.trim_end_matches('.').to_string());
-        }
-        // The reasons a press lead's origin gives (ADR 0073 amendment 2026-12-13, part 5: an
-        // estimate, the MIDI side's or an audio take's; a shortened beginning; no press lead
-        // surviving; an unverified start), each once per pass, in the order said (N7 judgment
-        // section 3; independent read N1). None is held back because of another sentence of the
-        // report: each is this pass's own reason.
-        for m in said.iter().filter(|m| transit_engine::take_placement::PRESS_ORIGIN_NOTES.contains(&m.as_str())) {
-            let m = m.trim_end_matches('.').to_string();
-            if !notes.contains(&m) {
-                notes.push(m);
-            }
-        }
+        // This pass's recording outcomes (ADR 0073 amendment 2026-12-13, part 5, and part 7.7's
+        // MIDI press loss), each take's its own notice with its track (the recording-notice
+        // rulings of 2026-12-15), said from their grouped view: one sentence per outcome, worst
+        // first, after the tracks it happened on ("Bass, Keys: The beginning of this recording
+        // was unavailable. ..."; past three tracks "Bass, Keys and 7 more"), each reason once.
+        // They LEAD the report, so no width hides a loss or an estimate. A take kept unplaced is
+        // said with its path by the recovery's own report; the complete message, every track
+        // with its reason, is `transit_engine::notice::report`.
+        let events: Vec<&transit_engine::notice::Event> =
+            self.engine.notices().since(mark.notices).filter(|e| transit_engine::recording_notice::is_recording(e)).collect();
+        let groups = transit_engine::notice::grouped(events.iter().copied());
+        let outcomes: Vec<String> = groups
+            .iter()
+            .filter(|g| g.class.id != transit_engine::recording_notice::UNPLACED.id)
+            .map(|g| {
+                let mut reasons: Vec<&str> = Vec::new();
+                for r in g.events.iter().map(|e| e.reason.trim_end_matches('.')) {
+                    if !reasons.contains(&r) {
+                        reasons.push(r);
+                    }
+                }
+                format!("{}: {}", transit_engine::notice::subjects_text(g), reasons.join(". "))
+            })
+            .collect();
         if files > 2 || u64::try_from(short.len()).unwrap_or(u64::MAX) != files {
             notes.push(format!("{SHORT_LAP_NOTE}: {files} take files keep such a lap (see the log)"));
         } else {
@@ -867,6 +876,10 @@ impl StudioApp {
         }
         if !notes.is_empty() {
             *report = append_note(report, ". ", &format!("{}.", notes.join(". ")));
+        }
+        if !outcomes.is_empty() {
+            let lead = outcomes.join(". ");
+            *report = if report.is_empty() { format!("{lead}.") } else { format!("{lead}. {report}") };
         }
     }
 
@@ -1163,6 +1176,8 @@ pub(crate) const HALF_SPEED_WHILE_RECORDING: &str = "Half-Speed Playback is not 
 pub(crate) struct LapMark {
     pub(crate) messages: u64,
     short: u64,
+    /// The engine's notice log before the placement: this pass's notices are those after it.
+    notices: transit_engine::notice::EventId,
 }
 
 /// A captured event as the journal keeps it (device frame, not yet placed); None for what

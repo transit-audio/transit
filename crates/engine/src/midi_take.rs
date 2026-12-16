@@ -26,6 +26,7 @@
 
 use crate::Engine;
 use crate::io::Recording;
+use crate::recording_notice::{Reason, Said};
 use crate::take_placement::Shifts;
 use serde_json::json;
 use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
@@ -492,6 +493,8 @@ pub struct PreparedMidi {
     /// What to say of its laps once it is placed (a final take past the lap limit), never for a
     /// refused pass (#25).
     said: Vec<String>,
+    /// The press's estimate and loss, one outcome per MIDI track of the pass (said with `said`).
+    notices: Vec<crate::recording_notice::Said>,
 }
 
 impl PreparedMidi {
@@ -503,6 +506,11 @@ impl PreparedMidi {
     /// What to say of its laps once the pass is placed.
     pub fn said(&self) -> &[String] {
         &self.said
+    }
+
+    /// The press's outcomes per MIDI track (see `notices`).
+    pub fn notices(&self) -> &[crate::recording_notice::Said] {
+        &self.notices
     }
 
     /// The journal its plan names (the MIDI's copy on disk while it is not placed).
@@ -685,7 +693,12 @@ pub fn prepare(
         };
         tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
     }
-    PreparedMidi { built, ends, tracks, journal: plan.midi_journal.clone(), said }
+    // The estimate and the loss are the pass's, said of every MIDI track it places: each its own
+    // notice, never merged with an audio take's (the recording-notice rulings of 2026-12-15).
+    let pressed = [estimated.then_some(Reason::Estimated), plan.press.as_ref().is_some_and(|p| p.press_lost).then_some(Reason::MidiPressLost)];
+    let notices =
+        pressed.into_iter().flatten().flat_map(|reason| tracks.iter().map(move |t| Said { track: t.track, reason: reason.clone() })).collect();
+    PreparedMidi { built, ends, tracks, journal: plan.midi_journal.clone(), said, notices }
 }
 
 /// Place a prepared MIDI pass with the pass's `numbers` (the caller makes the pass one undo step,

@@ -257,10 +257,14 @@ fn a_dropped_lead_in_the_plan_is_said_as_the_lost_press_once_at_each_recovery() 
 /// there): whatever the report already says, each reason this pass gave is carried, once.
 #[test]
 fn no_reason_is_held_back_because_of_another_sentence_in_the_report() {
+    use transit_engine::recording_notice::{Reason, Said};
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let track = vox(&mut app);
     let mark = app.lap_mark();
-    app.engine.warn(LOST.to_string());
-    app.engine.warn(UNVERIFIED.to_string());
+    // The pass's outcomes as the engine says them (each take's its own notice); the log's text
+    // alone no longer reaches the status line (the recording-notice rulings of 2026-12-15).
+    app.engine
+        .say_recording_outcomes(Some(PassId::from_bits(PASS)), &[Said { track, reason: Reason::Lost }, Said { track, reason: Reason::Unverified }]);
     let mut report = "Recorded 2 clips. The audio on Vox starts at the punch: the audio from the Record press was not kept".to_string();
     app.report_lap_notes(&mut report, mark);
     says("another sentence", &report, &[UNVERIFIED, LOST], &[ESTIMATED, SHORTENED]);
@@ -339,4 +343,36 @@ fn a_late_latch_placed_at_stop_with_its_agreeing_plan_says_the_shortened_beginni
     let clips: Vec<(i64, i64)> = s.track(track).unwrap().clips().iter().map(|c| (c.start, c.length)).collect();
     let held = i64::try_from(l.held.len()).unwrap();
     assert_eq!(clips, [(LATCH - lead, held)], "every frame held, once, from the earliest one");
+}
+
+/// The recording-notice rulings of 2026-12-15 on the status line: twelve tracks shortened in one
+/// pass and one estimated (an audio take and a MIDI track's estimate, two events of one class).
+/// The report LEADS with each outcome after its tracks, worst first, so no width hides the loss:
+/// "Track 0, Track 1 and 10 more: <shortened>. Synth, Vox: <estimated>."; each reason once; the
+/// complete message (`notice::report`) names every track with its reason.
+#[test]
+fn a_loss_on_many_tracks_leads_the_status_line_and_the_full_message_names_every_track() {
+    use transit_engine::recording_notice::{Reason, Said};
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let shortened: Vec<TrackId> = (0..12)
+        .map(|k| TrackId(app.run("track.new", json!({"name": format!("Track {k}"), "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap()))
+        .collect();
+    let voice = vox(&mut app);
+    let synth = TrackId(app.run("track.new", json!({"name": "Synth", "kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mark = app.lap_mark();
+    let mut said: Vec<Said> = vec![Said { track: synth, reason: Reason::Estimated }];
+    said.extend(shortened.iter().map(|&track| Said { track, reason: Reason::Shortened }));
+    said.push(Said { track: voice, reason: Reason::Estimated });
+    app.engine.say_recording_outcomes(Some(PassId::from_bits(PASS)), &said);
+    let mut report = "Recorded 14 clips".to_string();
+    app.report_lap_notes(&mut report, mark);
+    let lead = format!("Track 0, Track 1 and 10 more: {SHORTENED} Synth, Vox: {ESTIMATED} Recorded 14 clips");
+    assert!(report.starts_with(&lead), "{report}");
+    says("many tracks", &report, &[SHORTENED, ESTIMATED], &[LOST, UNVERIFIED]);
+    let full = transit_engine::notice::report(app.engine.notices().events());
+    for k in 0..12 {
+        assert!(full.contains(&format!("Track {k}: {SHORTENED}")), "{full}");
+    }
+    assert!(full.contains(&format!("Vox: {ESTIMATED}")) && full.contains(&format!("Synth: {ESTIMATED}")), "{full}");
+    assert!(!report.contains("recording.") && !full.contains("recording."), "no class id: {report}\n{full}");
 }

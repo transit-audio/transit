@@ -12,6 +12,7 @@
 
 use crate::Engine;
 use crate::io::{Recording, Take};
+use crate::recording_notice::{Reason, Said};
 use crate::take_placement::{LatchId, LeadPiece};
 use std::path::{Path, PathBuf};
 use transit_audio_io::take_origin::{Origin, TakeOrigin, flags};
@@ -167,23 +168,21 @@ pub(crate) struct Unplaced {
 
 /// `plan` and its takes `audio` (each a file at `path_of`) reconciled, each file's origin read: the
 /// plan as placement reads it (each take's pieces, its raw lead and, when a file verified it, the
-/// latch), the takes still to place, those kept unplaced, and what to say once the pass is placed.
+/// latch), the takes still to place, those kept unplaced, and each take's outcome with its track.
 /// A take is the plan's take on its track with its path, else the plan's take on its track.
 pub(crate) fn reconciled<T>(
     rate: u32,
     plan: &Recording,
     audio: Vec<(TrackId, T)>,
     path_of: impl Fn(&T) -> &Path,
-) -> (Recording, Vec<(TrackId, T)>, Vec<Unplaced>, Vec<String>) {
+) -> (Recording, Vec<(TrackId, T)>, Vec<Unplaced>, Vec<Said>) {
     let mut adjusted = plan.clone();
     let mut kept = Vec::with_capacity(audio.len());
     let mut unplaced = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    let say = |notes: &mut Vec<String>, n: String| {
-        if !notes.contains(&n) {
-            notes.push(n);
-        }
-    };
+    // Every take's outcome with its track, never merged (the recording-notice rulings of
+    // 2026-12-15): the engine's log says each distinct text once (`log_texts`), the notices one
+    // event per take.
+    let mut said: Vec<Said> = Vec::new();
     for (track, item) in audio {
         let path = path_of(&item).to_path_buf();
         let member = plan.takes.iter().position(|t| t.track == track && t.path == path).or_else(|| plan.takes.iter().position(|t| t.track == track));
@@ -206,18 +205,21 @@ pub(crate) fn reconciled<T>(
                     adjusted.start = latch;
                 }
                 if let Some(n) = p.note {
-                    say(&mut notes, n.to_string());
+                    match Reason::of_note(n) {
+                        Some(reason) => said.push(Said { track, reason }),
+                        None => log::error!("recording: take {member}'s note has no recording reason: {n}"),
+                    }
                 }
                 kept.push((track, item));
             }
             Outcome::Unplaced(why) => {
                 log::warn!("recording: {}: not placed: {why}", path.display());
-                say(&mut notes, unplaced_text(&path));
+                said.push(Said { track, reason: Reason::Unplaced(path.clone()) });
                 unplaced.push(Unplaced { track, path, member, why });
             }
         }
     }
-    (adjusted, kept, unplaced, notes)
+    (adjusted, kept, unplaced, said)
 }
 
 /// Lists the takes reconciliation kept unplaced in `e`'s document, tagged with the pass `pass`

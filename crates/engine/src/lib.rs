@@ -34,6 +34,7 @@ mod plugin_hosts;
 pub mod presets;
 pub(crate) mod press_lead;
 mod punch_edges;
+pub mod recording_notice;
 pub mod retime;
 pub mod score;
 pub mod slice_detect;
@@ -266,6 +267,10 @@ pub struct Engine {
     /// Take files placed with a last lap too short to be a take (#634), counted since creation:
     /// exact however many messages the 100-entry list has dropped since.
     short_laps: u64,
+    /// What the engine said to the musician as notices (`notice`; recording outcomes first).
+    notices: notice::NoticeLog,
+    /// Ordinals given to recording passes without an identity, for their notices' occurrence.
+    local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
     /// Kept out of the document so selecting never marks the session modified.
     pub last_selection: Option<(transit_time::Range, Vec<TrackId>)>,
@@ -349,6 +354,8 @@ impl Engine {
             undo_pushes: 0,
             message_pushes: 0,
             short_laps: 0,
+            notices: notice::NoticeLog::default(),
+            local_passes: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
             transport_requests: Vec::new(),

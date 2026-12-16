@@ -627,6 +627,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     };
     let before = e.session_arc();
     let said = e.message_pushes();
+    let noticed = e.notices().mark();
     // Placed as Stop places it: material under the take stays as the previous take (#25).
     let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
     crate::orphan_takes::keep(e, orphans, pass_id);
@@ -646,13 +647,28 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // pass, as reconciliation says it of a file whose descriptor records a lost press (never a
     // second time beside it). A take whose file verifies its origin is not counted: its descriptor
     // says what it holds, whatever the plan says (4.3).
-    let dropped = plan
+    // Each such take is its own notice on its track (the recording-notice rulings of 2026-12-15),
+    // never a second one for a track reconciliation already said lost; the log says it once.
+    let dropped: Vec<transit_model::TrackId> = plan
         .takes
         .iter()
-        .any(|t| t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_)));
+        .filter(|t| t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_)))
+        .map(|t| t.track)
+        .collect();
     let lost = crate::take_placement::PRESS_LEAD_LOST_NOTE;
-    if placed.refused.is_none() && dropped && !e.messages_since(said).iter().any(|m| m == lost) {
-        e.warn(lost.to_string());
+    if placed.refused.is_none() && !dropped.is_empty() {
+        if !e.messages_since(said).iter().any(|m| m == lost) {
+            e.warn(lost.to_string());
+        }
+        let said_lost = |track: transit_model::TrackId, ev: &crate::notice::Event| {
+            ev.class.id == crate::recording_notice::LOST.id && matches!(&ev.subject, crate::notice::Subject::Track { id, .. } if *id == track)
+        };
+        let new: Vec<crate::recording_notice::Said> = dropped
+            .into_iter()
+            .filter(|&t| !e.notices().since(noticed).any(|ev| said_lost(t, ev)))
+            .map(|track| crate::recording_notice::Said { track, reason: crate::recording_notice::Reason::Lost })
+            .collect();
+        e.say_recording_outcomes(pass_id, &new);
     }
     let midi = Ok(match (pass, placed.midi) {
         (None, _) => no_midi(),
