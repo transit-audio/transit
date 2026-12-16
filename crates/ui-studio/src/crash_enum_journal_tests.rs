@@ -347,8 +347,10 @@ fn every_prefix_of_a_midi_only_passs_journal_crossed_with_every_plan_recovers_it
     assert_eq!(n, 14 * 4, "{n} recoveries");
 }
 
-/// A mixed pass: the take file whole (written from its press), and holding no frame (the descriptor
-/// final, the crash before the first audio write).
+/// A mixed pass: the take file whole (written from its press), holding no frame (the descriptor
+/// final, the crash before the first audio write), and its creation header only, the descriptor
+/// still PENDING (review N6: the crash before the decision published it; nothing recorded, part
+/// 2.7): beside a valid journal its MIDI is placed and nothing of the audio, the pass not refused.
 #[test]
 fn every_prefix_of_a_mixed_passs_journal_beside_its_take_recovers_both_or_refuses_the_pass_whole() {
     let (_, vox) = ids();
@@ -357,9 +359,12 @@ fn every_prefix_of_a_mixed_passs_journal_beside_its_take_recovers_both_or_refuse
     let full = prefix(&calls, calls.len(), None);
     let frames = SCRIPT.iter().map(|s| if let transit_playback::record::write_log::Step::Audio(n) = s { *n } else { 0 }).sum::<u64>();
     let empty = prefix(&calls, 2, None);
+    let pending = prefix(&calls, 1, None);
+    assert_eq!(crate::crash_enum_audio_tests::state(&calls, &pending), (crate::crash_enum_audio_tests::Desc::Pending, 0), "the pending row");
     let mut n = enumerate("mixed-full", Some((&full, frames)));
     n += enumerate("mixed-empty", Some((&empty, 0)));
-    assert_eq!(n, 2 * 14 * 4, "{n} recoveries");
+    n += enumerate("mixed-pending", Some((&pending, 0)));
+    assert_eq!(n, 3 * 14 * 4, "{n} recoveries");
 }
 
 /// The path `p` as recovery shows it: canonical, without Windows' verbatim prefix.
