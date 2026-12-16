@@ -681,6 +681,21 @@ impl History {
         }
     }
 
+    /// The take writer's pre-start buffer for an input at `rate` with `channels` channels: exactly
+    /// the span the input's history holds ([`super::history::frames_for`], one definition for
+    /// both). The press lead relies on it (`press::Lead::begin`): once this buffer has let go of
+    /// frames after the arm, the history holds nothing before the arm either, so nothing it still
+    /// holds is discarded.
+    pub(super) fn for_input(rate: u32, channels: usize) -> Self {
+        Self::new(channels, super::history::frames_for(rate, channels))
+    }
+
+    /// Frames it holds at most.
+    #[cfg(test)]
+    pub(super) fn capacity_frames(&self) -> u64 {
+        (self.capacity / self.channels) as u64
+    }
+
     pub(super) fn set_start(&mut self, frame: u64) {
         self.start = Some(frame);
     }

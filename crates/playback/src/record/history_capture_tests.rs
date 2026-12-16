@@ -341,3 +341,35 @@ fn the_history_holds_the_system_audio_pair_beside_the_device_channels() {
     // frames depend on its fill trim (review r2 N6).
     assert!(out.chunks(4).any(|frame| frame[2] > 0.25 && frame[3] < -0.25), "the loopback reached the history");
 }
+
+/// The capture callback commits each block to the input's history before the capture FIFO
+/// receives it, whatever the block and its chunking (the independent read's F1): the history is
+/// never behind what the take writer reads, which the press lead relies on when the writer's
+/// buffer has let go of its start (`press::Lead::begin`, the `oldest` block).
+#[test]
+fn the_callback_commits_each_block_to_the_history_before_the_capture_fifo() {
+    for block in [1usize, 64, 256, 1024] {
+        for mid in [block, block / 2 + 1] {
+            let shared = Arc::new(Shared::with_history(CaptureRing::new(1 << 18), InputHistory::new(48_000, CH)));
+            let monitor = InputRing::new(CH, 48_000);
+            let (clock, _reader) = crate::device_clock::stream_clock(crate::device_clock::Direction::Input, 48_000).unwrap();
+            let (mut capture, _error) = capture_callbacks(&shared, &monitor, clock, None, None, None);
+            shared.start_capture();
+            for k in 0..6 {
+                let data = frames((k * block) as u64, block, CH, 0);
+                let mut nothing = || {};
+                let mut source = Split { data: &data, channels: CH, at: mid, between: &mut nothing };
+                capture(&mut ab::CaptureBlock::new(block, ab::Stamp::INVALID, format(), &mut source));
+            }
+            transit_mix::unmark_audio_thread();
+            let mut live = Vec::new();
+            shared.ring.pop_all(&mut live);
+            assert_eq!(live.len(), 6 * block * CH, "block {block}, split at {mid}: the FIFO received every block");
+            assert_eq!(
+                shared.fifo_before_history.load(Ordering::Relaxed),
+                0,
+                "block {block}, split at {mid}: no block reached the FIFO before the history held it"
+            );
+        }
+    }
+}

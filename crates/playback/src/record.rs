@@ -130,6 +130,10 @@ struct Shared {
     history: history::InputHistory,
     /// The press lead of the pass under way, between the writer and Main (ADR 0073 rule 3.13).
     lead: press::LeadShared,
+    /// Tests: blocks the capture FIFO received before the input's history had committed them
+    /// ([`Shared::note_feed_order`]); the callback feeds the history first, so this stays 0.
+    #[cfg(test)]
+    fifo_before_history: AtomicU64,
 }
 
 impl Shared {
@@ -160,6 +164,19 @@ impl Shared {
             fail_writes: std::sync::atomic::AtomicBool::new(false),
             history,
             lead: press::LeadShared::new(),
+            #[cfg(test)]
+            fifo_before_history: AtomicU64::new(0),
+        }
+    }
+
+    /// Tests: count a block of `frames` from `first` that reaches the capture FIFO while the
+    /// input's history has not committed it yet. The press lead relies on the callback's order
+    /// (`press::Lead::begin`): the history is never behind what the writer receives.
+    #[cfg(test)]
+    fn note_feed_order(&self, first: u64, frames: u64) {
+        let end = first.saturating_add(frames);
+        if self.history.capacity() > 0 && self.history.committed().is_none_or(|c| c.end < end) {
+            self.fifo_before_history.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -230,6 +247,8 @@ impl Shared {
     /// and starts at input frame `first_frame`. Returns how many samples the full ring refused;
     /// the first refused frame is where the take's silence begins (#184).
     fn capture_at(&self, first_frame: u64, data: &[f32], channels: usize) -> usize {
+        #[cfg(test)]
+        self.note_feed_order(first_frame, (data.len() / channels.max(1)) as u64);
         let _ = self.first_frame.compare_exchange(u64::MAX, first_frame, Ordering::Release, Ordering::Relaxed);
         let refused = self.queue(data);
         if refused > 0 {
@@ -648,8 +667,7 @@ impl Recorder {
             let input_start = clock.prepare_recording(start.clone())?;
             let gate = WriterStart {
                 reader: start,
-                history: start::History::new(self.channels, (self.sample_rate as usize).saturating_mul(RING_SECONDS))
-                    .with_early_cap(u64::from(self.sample_rate) / 10),
+                history: start::History::for_input(self.sample_rate, self.channels).with_early_cap(u64::from(self.sample_rate) / 10),
                 input_start,
                 placed: false,
                 next: None,

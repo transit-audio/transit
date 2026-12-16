@@ -145,14 +145,13 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     let mut gate = gate(&reader, input_start);
     let held = 4 * RATE + 1_000;
     let end = arm + held + 4 * BLOCK;
-    let fifo = frames(arm..end);
-    for chunk in fifo[..held as usize].chunks(BLOCK as usize) {
-        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
+    for first in (arm..arm + held).step_by(BLOCK as usize) {
+        history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(arm + held)).unwrap();
     }
     assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
     assert!(mapping.service(Some(map), Some(now)));
-    for chunk in fifo[held as usize..].chunks(BLOCK as usize) {
-        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
+    for first in (arm + held..end).step_by(BLOCK as usize) {
+        history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(end)).unwrap();
     }
     takes[0].write_header();
     drop(takes);
@@ -163,6 +162,37 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     assert_eq!((decision.flags & transit_audio_io::take_origin::flags::SHORTENED != 0, decision.lead_frames), (true, latch - kept));
     assert_eq!(decode(&path)[0], frames(kept..end), "from the earliest frame held, each once");
     assert!(approximate(&reader));
+}
+
+/// The writer's input as production delivers it: the block `range` (frame-index samples) is
+/// committed to the input's history before the writer receives it (the capture callback's order,
+/// `the_callback_commits_each_block_to_the_history_before_the_capture_fifo`), so the history is
+/// never behind the writer (the independent read's F1: these fixtures once froze it behind).
+fn history_then_writer(recorder: &Recorder, gate: &mut WriterStart, takes: &mut [TakeWriter], range: std::ops::Range<u64>) -> Result<(), String> {
+    let block = frames(range.clone());
+    recorder.shared.history.write(range.start, &block);
+    assert!(recorder.input_history().committed().is_some_and(|c| c.end >= range.end), "the history holds the block before the writer");
+    gate.write(&recorder.shared, takes, &block, 1)
+}
+
+/// The writer's pre-start buffer holds exactly the span the input's history holds, at every rate
+/// and width, the 2^25-sample cap included (the independent read's F1): one definition
+/// (`history::frames_for`) sizes both, so when the buffer has let go of frames after the arm the
+/// history holds nothing before it, and the press lead discards nothing still held.
+#[test]
+fn the_writers_pre_start_buffer_spans_exactly_what_the_input_history_holds() {
+    for rate in [44_100u32, 48_000, 96_000, 192_000] {
+        for channels in [1usize, 2, 87, 88, 175, 191, 256] {
+            let buffer = start::History::for_input(rate, channels).capacity_frames();
+            assert_eq!(buffer, history::frames_for(rate, channels) as u64, "{rate} Hz, {channels} channels");
+        }
+    }
+    // The histories an input opens with (allocated: widths below the cap only).
+    for (rate, channels) in [(44_100u32, 1usize), (48_000, 2), (96_000, 8)] {
+        let ring = history::InputHistory::new(rate, channels).capacity();
+        assert_eq!(start::History::for_input(rate, channels).capacity_frames(), ring, "{rate} Hz, {channels} channels");
+        assert_eq!(ring, u64::from(rate) * 4, "four seconds");
+    }
 }
 
 /// The take writer's file at `path` as its descriptor reads it: the flags and the lead in frames.
@@ -205,14 +235,13 @@ fn latch_with_held(name: &str, held_before_latch: u64) -> LateLatch {
     // The buffer holds 4 s: once `held` frames since the arm passed it, it keeps `held - 4 s` on.
     let held = 4 * RATE + (latch - held_before_latch - arm);
     let end = arm + held + 4 * BLOCK;
-    let fifo = frames(arm..end);
-    for chunk in fifo[..held as usize].chunks(BLOCK as usize) {
-        gate.write(&recorder.shared, &mut takes, chunk, 1).unwrap();
+    for first in (arm..arm + held).step_by(BLOCK as usize) {
+        history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(arm + held)).unwrap();
     }
     assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
     assert!(mapping.service(Some(map), Some(now)));
-    for chunk in fifo[held as usize..].chunks(BLOCK as usize) {
-        let written = gate.write(&recorder.shared, &mut takes, chunk, 1);
+    for first in (arm + held..end).step_by(BLOCK as usize) {
+        let written = history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(end));
         assert!(written.is_ok(), "a late latch never fails the take: what the buffer holds is kept: {written:?}");
     }
     takes[0].write_header();

@@ -238,6 +238,18 @@ impl Lead {
             );
             reader.mark_approximate();
             (from, fifo_start) = (oldest, oldest);
+            // Nothing is discarded here: the input history spans what this buffer spans
+            // (`start::History::for_input`) and the capture callback commits every block to it
+            // before the FIFO, so once the buffer has let go of frames after the arm the history
+            // holds nothing before the arm (its read gave none above). A history part still held
+            // means that invariant broke: said, and in a debug build a failure.
+            if !history.is_empty() {
+                log::error!(
+                    "recording: the input history still held {} frames before the arm when the writer's buffer had let go of frames after it; they are not written (no gap in a take)",
+                    history.len() / channels.max(1)
+                );
+            }
+            debug_assert!(history.is_empty(), "the input history is never behind the writer's buffer");
             history.clear();
         }
         if from >= latch {
