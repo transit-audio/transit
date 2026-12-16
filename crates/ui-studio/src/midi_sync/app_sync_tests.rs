@@ -105,6 +105,11 @@ impl Rig {
         self.clock.step_to(at);
     }
 
+    /// Output frames rendered so far.
+    pub(super) fn frames(&self) -> u64 {
+        self.frames
+    }
+
     pub(super) fn steps(&mut self, n: usize) {
         for _ in 0..n {
             self.step();

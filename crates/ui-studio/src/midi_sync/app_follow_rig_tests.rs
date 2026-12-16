@@ -35,3 +35,54 @@ fn under_transport_and_clock_the_host_path_admits_none_of_the_sources_transport(
     }
 }
 
+/// ESCAPED DEFECT (rig run 5, 2026-12-16; class: the end-to-end tests drove the Player and the
+/// callback without the app's per-frame host loop): a followed Start played for six blocks and was
+/// then stopped while the master still ran. Here the real host frame loop runs beside the real
+/// callback (device-free Player, fake port, real ingress worker) for hundreds of frames after a
+/// followed Start: playback goes on, the host shows playing, and transit's own Stop still stops.
+#[test]
+fn a_followed_start_keeps_playing_through_the_host_frame_loop_and_a_local_stop_stops() {
+    if !transit_model::midi_sync::RIG_BUILD {
+        eprintln!("not a rig build: Transport and Clock is refused; nothing to check");
+        return;
+    }
+    const CLOCK: u8 = 0xf8;
+    let period = 60e9 / (24.0 * 120.0);
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let mut r = Rig::new(fake, "rig-follow-frame-loop");
+    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    // The device's Clocks on the callback's own timeline: stamps at the presentation of the frames
+    // rendered so far, a Start after half a second of Clocks.
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut started = None;
+    let mut playing_steps = 0;
+    for step in 0..900 {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        while next <= now {
+            if clocks == 24 && started.is_none() {
+                assert!(r.fake.input_port(&drum).unwrap().deliver_at(0, next as u64 - 1_000_000, &[START]));
+                started = Some(step);
+            }
+            assert!(r.fake.input_port(&drum).unwrap().deliver_at(0, next as u64, &[CLOCK]));
+            clocks += 1;
+            next += period;
+        }
+        r.step();
+        std::thread::yield_now();
+        if r.app.is_playing() {
+            playing_steps += 1;
+        } else if playing_steps > 0 {
+            panic!("followed playback stopped at step {step} after {playing_steps} playing steps (status: {})", r.app.status);
+        }
+    }
+    assert!(playing_steps > 600, "followed playback never ran steadily: {playing_steps} playing steps");
+    assert!(r.app.lifecycle.phase == crate::host::lifecycle::TransportPhase::Playing, "the host does not show playing: {:?}", r.app.lifecycle.phase);
+    // Transit's own Stop still stops.
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped by the local Stop", |r| !r.app.is_playing());
+}
