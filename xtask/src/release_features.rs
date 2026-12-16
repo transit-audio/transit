@@ -16,9 +16,9 @@ pub const SHIPPED: &[&str] = &["transit", "audio-bench"];
 /// The host crates whose `test-hooks` restrict plug-in scans to the tests' folders.
 pub const HOSTS: &[&str] = &["transit-vst3-host", "transit-clap-host"];
 
-/// Clock follow slice 1's rig-only switch (`transit-model`'s `clock-follow-rig`): never in a
-/// shipped program's normal feature set.
-pub const RIG: &str = "transit-model feature \"clock-follow-rig\"";
+/// The crates whose `clock-follow-rig` feature makes a rig build (clock follow slice 1, #733): never
+/// enabled by a shipped program's normal dependencies.
+pub const RIG: &[&str] = &["transit", "transit-ui-studio", "transit-playback", "transit-model"];
 
 /// The lines of `tree` (a `cargo tree -e normal,features --prefix none` listing) that activate a
 /// host's `test-hooks` or the rig switch ([`RIG`]), deduplicated, in order.
@@ -26,7 +26,8 @@ pub const RIG: &str = "transit-model feature \"clock-follow-rig\"";
 pub fn offending(tree: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for line in tree.lines().map(str::trim) {
-        let hit = HOSTS.iter().any(|h| line.starts_with(&format!("{h} feature \"test-hooks\""))) || line.starts_with(RIG);
+        let hit = HOSTS.iter().any(|h| line.starts_with(&format!("{h} feature \"test-hooks\"")))
+            || RIG.iter().any(|c| line.starts_with(&format!("{c} feature \"clock-follow-rig\"")));
         if hit && !found.iter().any(|f| f == line) {
             found.push(line.to_string());
         }
@@ -75,6 +76,8 @@ mod tests {
             "{tree}transit-clap-host feature \"test-hooks\"\ntransit-vst3-host feature \"test-hooks\"\ntransit-clap-host feature \"test-hooks\"\n"
         );
         assert_eq!(offending(&bad), vec!["transit-clap-host feature \"test-hooks\"", "transit-vst3-host feature \"test-hooks\""]);
+        let rig = format!("{tree}transit-model feature \"clock-follow-rig\"\n");
+        assert_eq!(offending(&rig), vec!["transit-model feature \"clock-follow-rig\""], "a rig build never ships");
     }
 
     #[test]

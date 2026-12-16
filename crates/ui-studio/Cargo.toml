@@ -29,8 +29,8 @@ image.workspace = true
 toml.workspace = true
 
 [features]
-# Clock follow slice 1's rig-only switch (transit-model's `clock-follow-rig`).
-clock-follow-rig = ["transit-model/clock-follow-rig"]
+# Clock follow slice 1's rig-only switch: playback's (which turns on transit-model's).
+clock-follow-rig = ["transit-playback/clock-follow-rig"]
 
 [dev-dependencies]
 transit-test-support.workspace = true

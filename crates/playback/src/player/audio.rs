@@ -25,6 +25,8 @@ pub(in crate::player) use external::FRAME_CLOCK_BASE;
 pub(in crate::player) use external::FRAME_PRESENTATION;
 #[cfg(test)]
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
+#[cfg(feature = "clock-follow-rig")]
+pub(in crate::player) mod follow;
 mod midi;
 mod render;
 mod tempo;
@@ -283,6 +285,10 @@ pub(super) struct Audio {
     panic_payload: RetainedPanic,
     clock_reader: Option<device_clock::service::SnapshotReader>,
     clock_origin: device_clock::HostOrigin,
+    /// Clock follow (rig builds, slice 1 checkpoint 1b): the followed source and transit's
+    /// arrangement position while following.
+    #[cfg(feature = "clock-follow-rig")]
+    follow: follow::Follow,
 }
 
 /// Payload ownership follows Audio back to Main. This separate field wrapper
@@ -398,6 +404,8 @@ impl Audio {
                 panic_payload: RetainedPanic(None),
                 clock_reader: None,
                 clock_origin: device_clock::HostOrigin::default(),
+                #[cfg(feature = "clock-follow-rig")]
+                follow: follow::Follow::with_slot(follow::rig_slot()),
                 transport: Transport {
                     timeline,
                     history: timeline_map::History::default(),
@@ -656,7 +664,15 @@ impl Audio {
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
+        // Clock follow (rig builds): while a source is followed its master owns the transport
+        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops.
+        #[cfg(feature = "clock-follow-rig")]
+        let following = self.follow.active();
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
+            #[cfg(feature = "clock-follow-rig")]
+            if following && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_), .. }) {
+                return ActionResult::Applied;
+            }
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
                 && !sources.permits(note.source.port, note.source.generation)
             {
@@ -773,5 +789,7 @@ pub(crate) fn next_loop_revision() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_tests;
 #[cfg(test)]
 mod tests;

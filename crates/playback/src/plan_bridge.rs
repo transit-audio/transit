@@ -1049,6 +1049,11 @@ impl Audio {
         self.mix.metronome_gain = gain;
         self.mix.count_in = count_in;
     }
+    /// Clock follow (rig builds): the session samples the next block covers while following plays.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_follow_span(&mut self, span: Option<i64>) {
+        self.mix.follow_span = span;
+    }
     pub fn reset(&mut self) {
         if !self.faulted() {
             self.mix.reset();

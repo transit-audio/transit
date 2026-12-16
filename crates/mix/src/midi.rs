@@ -26,19 +26,26 @@ pub(crate) fn midi_offset(s: &Session, t: &Track) -> i64 {
 ///
 /// The events come through the track's [`MidiOwnership`] (ADR 0066 section 3): today's events
 /// while it holds no cursors, the owned ones across a tempo re-anchor.
+///
+/// `span` (clock follow, rig builds): the block covers that many session samples instead of
+/// `frames`; each event is delivered at the frame of its musical place in it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn schedule_notes(
     s: &Session,
     t: &Track,
     pos: Samples,
     frames: usize,
+    span: Option<i64>,
     render_frame: u64,
     inst: &mut PluginSlot,
     internal: bool,
     own: &mut MidiOwnership,
 ) {
     let rack = s.rack_of(t);
-    crate::midi_own::owned_events(s, t, own, pos, frames, render_frame, &mut |at, from_rack, event| {
+    let warp = span.filter(|n| *n != frames as i64 && *n > 0 && frames > 0).map(|n| n as f64 / frames as f64);
+    let scan = warp.and(span).map_or(frames, |n| usize::try_from(n).unwrap_or(frames));
+    crate::midi_own::owned_events(s, t, own, pos, scan, render_frame, &mut |at, from_rack, event| {
+        let at = warp.map_or(at, |w| ((at as f64 / w) as usize).min(frames.saturating_sub(1)));
         let event = match (from_rack, event, rack) {
             (true, ClipEvent::On(key, velocity, release, channel), Some((_, member))) => match member.velocity(key, velocity) {
                 Some(v) => ClipEvent::On(key, v, release, channel),
