@@ -10,9 +10,10 @@
 //! Position). Transit's own arrangement position is not here: this publication never owns it.
 //!
 //! The display rule ([`Shown`]) runs on the worker for every Clock, so what is shown does not
-//! depend on how often a reader looks: the shown tempo is whole beats per minute from a measured
-//! period only (the estimate, else this opening's last estimate; never the provisional period, so
-//! nothing is shown from fewer than two distinct stamps); it changes only when the measurement is
+//! depend on how often a reader looks: the shown tempo is whole beats per minute from the display
+//! line ([`DisplayLine`], 48 intervals) only, once it is full since its last restart (never one
+//! interval: a single arrival interval can be off by a sixth of a period on the rig; never the
+//! provisional period); while it refills it holds its value; it changes only when its value is
 //! at least [`HYSTERESIS_BPM`] away from it and at least [`DISPLAY_INTERVAL_NS`] of Clock stamps
 //! after its last change (PROPOSED: no flicker at a rounding edge, at most four changes a second).
 //!
@@ -27,6 +28,67 @@ use std::sync::atomic::{AtomicU64, Ordering, fence};
 pub const DISPLAY_INTERVAL_NS: u64 = 250_000_000;
 /// The shown tempo changes only when the measurement is at least this far from it, in BPM.
 pub const HYSTERESIS_BPM: f64 = 0.6;
+
+/// The shown tempo's line: the least-squares period over the newest [`DISPLAY_POINTS`] Clock stamps
+/// since its restart (a Start, the opening), and none until it holds them all. Longer than the
+/// estimate's 12 intervals (PROPOSED, M3's 48 intervals): on a 1 ms grid at 180 BPM the 12-interval
+/// estimate's noise is about 0.3 BPM, enough to move a whole-BPM display between 179, 180 and 181
+/// (the e2e test's first run); over 48 intervals it is about 0.04 BPM. It only feeds the display:
+/// the period consumers use is the unit's estimate.
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayLine {
+    stamps: [u64; DISPLAY_POINTS],
+    len: usize,
+}
+
+/// The display line's points (48 intervals).
+pub const DISPLAY_POINTS: usize = 49;
+
+impl Default for DisplayLine {
+    fn default() -> Self {
+        Self { stamps: [0; DISPLAY_POINTS], len: 0 }
+    }
+}
+
+impl DisplayLine {
+    /// One Clock's stamp; a stamp earlier than the newest is a rollback and is not a point.
+    pub fn push(&mut self, stamp: u64) {
+        if self.len > 0 && self.stamps.get(self.len - 1).is_some_and(|newest| stamp < *newest) {
+            return;
+        }
+        if self.len < DISPLAY_POINTS {
+            if let Some(slot) = self.stamps.get_mut(self.len) {
+                *slot = stamp;
+            }
+            self.len += 1;
+        } else {
+            self.stamps.rotate_left(1);
+            if let Some(slot) = self.stamps.last_mut() {
+                *slot = stamp;
+            }
+        }
+    }
+
+    /// The period (nanoseconds per tick) once the line holds all its points and they span time.
+    #[must_use]
+    pub fn period(&self) -> Option<f64> {
+        if self.len < DISPLAY_POINTS {
+            return None;
+        }
+        let first = *self.stamps.first()?;
+        let n = DISPLAY_POINTS as f64;
+        let mx = (n - 1.0) / 2.0;
+        let my = self.stamps.iter().map(|s| (s - first) as f64).sum::<f64>() / n;
+        let (mut sxx, mut sxy) = (0.0, 0.0);
+        for (i, s) in self.stamps.iter().enumerate() {
+            let (x, y) = (i as f64 - mx, (s - first) as f64 - my);
+            sxx += x * x;
+            sxy += x * y;
+        }
+        let period = sxy / sxx;
+        (period.is_finite() && period > 0.0).then_some(period)
+    }
+}
 
 /// The display rule's state: the shown whole BPM, when it last changed and how often.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
