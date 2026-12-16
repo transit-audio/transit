@@ -72,6 +72,7 @@ fn plan(take: Take, pass: u128, latch: i64, transport: u64, output_frame: u64, d
 struct Recovered {
     clips: Vec<(i64, i64, i64, String)>,
     said: Vec<String>,
+    unplaced: Vec<String>,
     refused: Option<String>,
     a_after: Option<Vec<u8>>,
     b_after: Option<Vec<u8>>,
@@ -146,6 +147,7 @@ fn recover_with(tag: &str, a: Earlier, b: Option<&[u8]>, decided: bool) -> Recov
     let out = Recovered {
         clips: clips(&r),
         said: r.messages_since(0).to_vec(),
+        unplaced: r.session().unplaced_takes.iter().map(|u| format!("{u:?}")).collect(),
         refused: result.refused.clone(),
         a_after: std::fs::read(&a_path).ok(),
         b_after: std::fs::read(&b_path).ok(),
@@ -199,6 +201,15 @@ fn enumerate(a: Earlier) -> usize {
                 usize::from(a != Earlier::Saved),
                 "the earlier pass's file said once exactly when nothing accounts for it: {ctx}"
             );
+            // Review N6, pinned as observed (no specific ruling; a task line): said as an UNPLACED
+            // RECORDING, in part 5's words, and listed once for discovery, though the cancelled
+            // pass's header holds nothing recorded.
+            if a != Earlier::Saved {
+                let unplaced = format!("A recording could not be placed automatically. Its file was kept at {}.", r.a_path);
+                assert_eq!(r.said.iter().filter(|m| **m == unplaced).count(), 1, "said as an unplaced recording: {ctx}");
+                let listed = r.unplaced.iter().filter(|u| u.contains("Vox_01.wav\", reason")).collect::<Vec<_>>();
+                assert!(listed.len() == 1 && listed[0].contains(transit_engine::autosave::DISCOVERED_TAKE), "listed once for discovery: {ctx}");
+            }
             let estimated = r.said.iter().filter(|m| m.as_str() == ESTIMATED).count();
             assert_eq!(estimated, usize::from(placed && !decided), "estimated once exactly for the prepared plan: {ctx}");
             if placed {
