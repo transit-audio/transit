@@ -17,7 +17,8 @@
 //! at least [`HYSTERESIS_BPM`] away from it and at least [`DISPLAY_INTERVAL_NS`] of Clock stamps
 //! after its last change (PROPOSED: no flicker at a rounding edge, at most four changes a second).
 //!
-//! Checkpoint 1b adds the audio callback's queue of these snapshots; 1a's only reader is control.
+//! In a rig build the follower publishes the same state to the audio callback's slot too
+//! (`audio::follow::FollowSnapshot::of`): the display and playback read one publication.
 //!
 //! [`Received`]: super::received::Received
 

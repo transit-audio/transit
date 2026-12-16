@@ -14,6 +14,8 @@ use transit_model::{MidiInput, MidiOutPort, MidiPort};
 type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
 const LOOKAHEAD: u32 = 128;
+#[cfg(feature = "clock-follow-rig")]
+mod follow_log;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;
@@ -301,6 +303,9 @@ pub(super) struct Native {
     closing: Vec<u64>,
     /// The followed source last handed to the ingress worker for clock follow (slice 1).
     follow_sent: Option<ingress::FollowConfig>,
+    /// Clock follow (rig builds): the rig's log of the followed source and the callback.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_log: follow_log::FollowLog,
 }
 
 impl Native {
@@ -338,6 +343,8 @@ impl Native {
             sync_guard: None,
             guard_view: transport::GuardTransition::default(),
             follow_sent: None,
+            #[cfg(feature = "clock-follow-rig")]
+            follow_log: follow_log::FollowLog::default(),
         })
     }
 
@@ -664,6 +671,11 @@ impl Native {
     pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
         // The hosted transport sender's guard request (the maps reach it through the book).
         self.settle_sync_guard();
+        // Clock follow (rig builds): the rig's log line.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(slot) = crate::player::audio::follow::rig_slot() {
+            self.follow_log.service(self.follow_sent.map(|c| (c.input, c.generation)), &slot);
+        }
         // No route of this runtime before the worker has taken all of it (#760).
         if !self.bind() {
             return;

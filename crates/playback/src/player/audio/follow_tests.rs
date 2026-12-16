@@ -1,6 +1,6 @@
-//! Clock follow slice 1, checkpoint 1b, end to end: a scripted source through the worker-side feed
-//! (`ingress/follow_feed.rs`) and the slot into the real audio callback, block by block (rig builds
-//! only). The source: Clocks at 120 BPM with up to 0.5 ms of arrival jitter, the device's Start,
+//! Clock follow slice 1, end to end: a scripted source through the ingress worker's follower
+//! (`ingress/follow_source.rs`, the one that also feeds the tempo display's readout) and the
+//! callback's slot into the real audio callback, block by block (rig builds only). The source: Clocks at 120 BPM with up to 0.5 ms of arrival jitter, the device's Start,
 //! a step to 180 BPM, its Stop. The device clock is the test's linear presentation map (output
 //! frame `f` is presented at `BASE + f / 48 kHz`); each callback runs `LATENCY` before its first
 //! frame is presented and sees the inputs that arrived by then. No wall clock is read.
@@ -8,7 +8,9 @@
 use super::follow::{Arrangement, FollowSlot};
 use super::tests::{fixture_session, make};
 use super::*;
-use crate::player::ingress::follow_feed::{FeedConfig, FollowFeed};
+use crate::player::follow::publish::{FollowState, Readout};
+use crate::player::follow::received::{Observed, WINDOW_INTERVALS};
+use crate::player::ingress::follow_source::{FollowConfig, FollowSource};
 use transit_midi_io::{ClockPulse, TransportEnvelope};
 use transit_model::Session;
 
@@ -61,9 +63,14 @@ fn script(beats120: u64, beats180: u64, jitter_ns: u64, stop: bool) -> (Vec<(u64
 struct Run {
     audio: Audio,
     control: Control<Command, ActionResult>,
-    feed: FollowFeed,
+    /// The ingress worker's follower: it publishes to the readout (the display's) and the slot.
+    source: FollowSource,
+    readout: Arc<Readout>,
+    slot: Arc<FollowSlot>,
     left: Vec<f32>,
     seq: u64,
+    /// The sync lane's Clock ordinal.
+    ordinal: u64,
     next: usize,
     /// Heap use of the callbacks measured ([`Run::block`] with `measure`).
     heap: Vec<transit_rt::testing::AllocStats>,
@@ -82,20 +89,25 @@ impl Run {
         control.service(&mut make);
         let slot = Arc::new(FollowSlot::default());
         audio.set_follow(Some(Arc::clone(&slot)));
-        let feed = FollowFeed::new(FeedConfig { input: 1, generation: 1 }, slot);
+        let readout = Arc::new(Readout::default());
+        let config = FollowConfig { input: 1, generation: 1, provisional_ns_per_tick: None };
+        let source = FollowSource::new(config, Arc::clone(&readout)).with_slot(Some(Arc::clone(&slot)));
         external::FRAME_PRESENTATION.set(Some(BASE));
-        Self { audio, control, feed, left: Vec::new(), seq: 0, next: 0, heap: Vec::new() }
+        Self { audio, control, source, readout, slot, left: Vec::new(), seq: 0, ordinal: 0, next: 0, heap: Vec::new() }
     }
 
     fn push(&mut self, ev: Ev, at: u64) {
         self.seq += 1;
         let seq = self.seq;
         match ev {
-            Ev::Clock => self.feed.clock(ClockPulse { seq, ordinal: seq, host_ns: at }),
+            Ev::Clock => {
+                self.ordinal += 1;
+                self.source.clock(ClockPulse { seq, ordinal: self.ordinal, host_ns: at });
+            }
             Ev::Start | Ev::Stop => {
                 let mut bytes = [0; 13];
                 bytes[0] = if ev == Ev::Start { 0xfa } else { 0xfc };
-                self.feed.transport(&TransportEnvelope { bytes, len: 1, seq, host_arrival_ns: at });
+                self.source.transport(&TransportEnvelope { bytes, len: 1, seq, host_arrival_ns: at });
             }
         }
     }
@@ -113,7 +125,9 @@ impl Run {
             self.push(ev, at);
             self.next += 1;
         }
-        self.feed.apply();
+        // One worker pass: everything offered so far is in the lanes (the port's horizon).
+        self.source.begin(self.seq + 1);
+        self.source.apply();
         let mut out = [0.0f32; BLOCK * 2];
         let mut fill = || self.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
         if measure {
@@ -254,4 +268,79 @@ fn clock_silence_runs_on_until_a_stop_and_a_second_stop_changes_nothing() {
     }
     assert_eq!((run.audio.transport.playing, run.audio.transport.render_position), (false, parked), "the second Stop moved the transport");
     assert_eq!((run.audio.follow.starts, run.audio.follow.stops), (1, 1));
+}
+
+/// The callback's snapshot and the display's readout are one publication of the same follower:
+/// the same generation, clock (ticks, period), master transport and master position.
+fn same_publication(state: &FollowState, snapshot: &super::follow::FollowSnapshot) -> bool {
+    use super::follow::MasterTransport;
+    let transport = match state.transport {
+        Observed::Running => MasterTransport::Running,
+        Observed::StartPending | Observed::ContinuePending => MasterTransport::Pending,
+        Observed::Stopped => MasterTransport::Stopped,
+    };
+    snapshot.generation == state.generation
+        && snapshot.clock.ticks == state.clock.ticks
+        && snapshot.clock.period_ns == state.clock.period_ns
+        && snapshot.transport == transport
+        && snapshot.master.origin == state.master_position.origin.map(|o| o.tick)
+        && snapshot.master.start_seq == state.master_position.start_seq
+        && snapshot.master.anchor == state.master_position.anchor
+}
+
+/// The joined slice in one run: the tempo the display reads (the readout) is 120 and then 180 within
+/// the estimate's own tolerance (the script's jitter span over the unit's 12-interval window), while
+/// the click lands on every received beat in step; at every block the callback's snapshot and the
+/// display's state are the same publication.
+#[test]
+fn the_display_reads_120_then_180_while_the_click_lands_on_every_beat_from_one_publication() {
+    let (beats120, beats180) = (60usize, 60usize);
+    let jitter = 500_000u64;
+    let (script, running) = script(beats120 as u64, beats180 as u64, jitter, true);
+    let stop_at = script.iter().find(|(_, e)| *e == Ev::Stop).unwrap().0;
+    let step_at = running[24 * beats120];
+    let tolerance = |bpm: f64| bpm * (2 * jitter) as f64 / (WINDOW_INTERVALS as f64 * 60e9 / (24.0 * bpm));
+    let mut run = Run::new();
+    let (mut at120, mut at180) = (Vec::new(), Vec::new());
+    let mut start_frame = None;
+    while presented(run.next_frame()) < stop_at + 1_000_000_000 {
+        run.block(&script, false);
+        if start_frame.is_none() && run.audio.transport.playing {
+            start_frame = Some(run.left.len() as u64 - BLOCK as u64);
+        }
+        let (Some(state), Ok(Some(snapshot))) = (run.readout.read(), run.slot.read()) else { continue };
+        assert!(same_publication(&state, &snapshot), "two publications: {state:?} {snapshot:?}");
+        let (Some(bpm), Some(newest)) = (state.measured_bpm(), state.clock.newest_ns) else { continue };
+        // Read once the window holds only one tempo's intervals (13 Clocks after the Start or the step).
+        if newest > running[24] && newest < step_at {
+            at120.push(bpm);
+        } else if newest > running[24 * beats120 + 24] && state.transport == Observed::Running {
+            at180.push(bpm);
+        }
+    }
+    let worst = |v: &[f64], bpm: f64| v.iter().map(|b| (b - bpm).abs()).fold(0.0, f64::max);
+    let (w120, w180) = (worst(&at120, 120.0), worst(&at180, 180.0));
+    eprintln!(
+        "display: {} reads at 120 (worst {w120:.3} BPM, bound {:.3}), {} at 180 (worst {w180:.3} BPM, bound {:.3})",
+        at120.len(),
+        tolerance(120.0),
+        at180.len(),
+        tolerance(180.0)
+    );
+    assert!(at120.len() > 100 && at180.len() > 100, "too few reads: {} {}", at120.len(), at180.len());
+    assert!(w120 <= tolerance(120.0), "the display at 120 beyond the estimate's tolerance: {w120}");
+    assert!(w180 <= tolerance(180.0), "the display at 180 beyond the estimate's tolerance: {w180}");
+    // The display keeps the last tracked tempo after the Stop.
+    let stopped = run.readout.read().unwrap();
+    assert_eq!(stopped.transport, Observed::Stopped);
+    assert!(stopped.measured_bpm().is_some_and(|b| (b - 180.0).abs() <= tolerance(180.0)), "{stopped:?}");
+    // Playback in step the whole time: every beat clicks once, each within the bound.
+    assert!(!run.audio.transport.playing, "the Stop did not stop playback");
+    let onsets: Vec<u64> = run.onsets().into_iter().filter(|&f| f >= start_frame.unwrap()).collect();
+    let errs = errors(&onsets, &running);
+    let beats: Vec<usize> = errs.iter().map(|(b, _)| *b).collect();
+    assert_eq!(beats, (0..beats120 + beats180).collect::<Vec<_>>(), "every received beat clicks once");
+    let settled = errs[4..beats120].iter().chain(&errs[beats120 + 24..]).map(|(_, e)| e.unsigned_abs()).max().unwrap();
+    eprintln!("click phase error worst after settling: {:.3} ms", settled as f64 / 1e6);
+    assert!((settled as f64 / 1e6) < BOUND_MS, "phase error beyond {BOUND_MS} ms");
 }

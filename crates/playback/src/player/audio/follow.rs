@@ -17,7 +17,8 @@
 //! CLOCK (ticks since the origin, the newest pulse's host time, the period), the master's TRANSPORT,
 //! and the MASTER POSITION (the origin and the Start that set it). Transit's own arrangement position
 //! is the callback's ([`Arrangement`]) and is never in the snapshot. Whatever feeds the slot calls
-//! [`FollowSlot::publish`]; checkpoint 1a's worker publication does it at merge.
+//! [`FollowSlot::publish`]: the ingress worker's follower (`ingress/follow_source.rs`), beside the
+//! display's readout, from the same state ([`FollowSnapshot::of`]).
 
 use super::*;
 use std::sync::atomic::{AtomicU64, fence};
@@ -74,6 +75,29 @@ pub struct FollowSnapshot {
 }
 
 impl FollowSnapshot {
+    /// The callback's view of the follower's published state: the three domains as the display's
+    /// readout has them, with the newest pulse's host time taken from the unit's renderer read
+    /// (`phase`, the newest stamped RUNNING Clock of the current reference) rather than
+    /// `state.clock.newest_ns`, which also counts Clocks received while the master is stopped.
+    #[must_use]
+    pub fn of(state: &crate::player::follow::publish::FollowState, phase: Option<crate::player::follow::received::Phase>) -> Self {
+        use crate::player::follow::received::Observed;
+        Self {
+            generation: state.generation,
+            clock: ClockDomain { ticks: state.clock.ticks, newest_ns: phase.map(|p| p.stamp_ns), period_ns: state.clock.period_ns },
+            transport: match state.transport {
+                Observed::Running => MasterTransport::Running,
+                Observed::StartPending | Observed::ContinuePending => MasterTransport::Pending,
+                Observed::Stopped => MasterTransport::Stopped,
+            },
+            master: MasterPosition {
+                origin: state.master_position.origin.map(|o| o.tick),
+                start_seq: state.master_position.start_seq,
+                anchor: state.master_position.anchor,
+            },
+        }
+    }
+
     /// The musical target at host time `t` in ticks since the origin: the newest tick plus the
     /// time since its pulse over the period. `None` without a running count, a stamp or a period.
     #[must_use]
@@ -160,7 +184,7 @@ pub struct Rendered {
     pub stops: u64,
 }
 
-/// The slot a rig build's worker feed and callback share (`None` in tests: each test makes its own).
+/// The slot a rig build's ingress follower and callback share (`None` in tests: each test makes its own).
 #[must_use]
 pub fn rig_slot() -> Option<Arc<FollowSlot>> {
     #[cfg(test)]

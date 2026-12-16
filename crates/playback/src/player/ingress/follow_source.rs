@@ -14,9 +14,15 @@
 //! Clock ordinals is counted for the diagnostics only, and a full list drops what does not fit
 //! (counted with the gaps).
 //!
+//! In a rig build (feature `clock-follow-rig`) the same publication also goes to the audio
+//! callback's slot ([`FollowSlot`]) as a [`FollowSnapshot`]: one follower, one `Received`, read by
+//! both the display and playback.
+//!
 //! Nothing here allocates, locks or waits: the list's storage is reserved when control makes the
 //! follower, and the unit does constant work per input.
 
+#[cfg(feature = "clock-follow-rig")]
+use crate::player::audio::follow::{FollowSlot, FollowSnapshot};
 use crate::player::follow::publish::DisplayLine;
 #[cfg(test)]
 use crate::player::follow::publish::MasterPosition;
@@ -59,13 +65,16 @@ pub(crate) struct FollowSource {
     display: DisplayLine,
     state: FollowState,
     readout: Arc<Readout>,
+    /// Rig builds: the audio callback's slot (the process's [`crate::player::audio::follow::rig_slot`]).
+    #[cfg(feature = "clock-follow-rig")]
+    slot: Option<Arc<FollowSlot>>,
     /// Something was applied since the last publication.
     dirty: bool,
 }
 
 impl FollowSource {
     /// Made on control (it allocates its list here); the worker only moves it in.
-    pub(crate) fn new(config: FollowConfig, readout: Arc<Readout>) -> Self {
+    pub(in crate::player) fn new(config: FollowConfig, readout: Arc<Readout>) -> Self {
         Self {
             config,
             received: Received::open(config.provisional_ns_per_tick),
@@ -76,12 +85,31 @@ impl FollowSource {
             display: DisplayLine::default(),
             state: FollowState::opened(config.generation, config.input),
             readout,
+            #[cfg(feature = "clock-follow-rig")]
+            slot: crate::player::audio::follow::rig_slot(),
             dirty: true,
         }
     }
 
+    /// Tests: publishes to `slot` instead of the process's slot.
+    #[cfg(all(test, feature = "clock-follow-rig"))]
+    #[must_use]
+    pub(in crate::player) fn with_slot(mut self, slot: Option<Arc<FollowSlot>>) -> Self {
+        self.slot = slot;
+        self
+    }
+
+    /// This follower is replaced or withdrawn: the callback sees no source until the next one
+    /// publishes (the display's readout is cleared by the worker when none follows).
+    pub(in crate::player) fn withdraw(&self) {
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(slot) = &self.slot {
+            slot.clear();
+        }
+    }
+
     /// The start of a pass: everything the port offered below `horizon` is in its lanes now.
-    pub(super) fn begin(&mut self, horizon: u64) {
+    pub(in crate::player) fn begin(&mut self, horizon: u64) {
         self.horizon = self.horizon.max(horizon);
     }
 
@@ -94,7 +122,7 @@ impl FollowSource {
     }
 
     /// One Clock from the source's sync lane.
-    pub(super) fn clock(&mut self, pulse: ClockPulse) {
+    pub(in crate::player) fn clock(&mut self, pulse: ClockPulse) {
         if pulse.ordinal != self.ordinal.wrapping_add(1) {
             self.state.clock.gaps = self.state.clock.gaps.saturating_add(1);
         }
@@ -104,7 +132,7 @@ impl FollowSource {
 
     /// One transport copy of the source (the transport lane's): Start, Continue, Stop and Song
     /// Position are kept; anything else is not the unit's.
-    pub(super) fn transport(&mut self, raw: &TransportEnvelope) {
+    pub(in crate::player) fn transport(&mut self, raw: &TransportEnvelope) {
         let input = match raw.message() {
             [0xfa] => Input::Start,
             [0xfb] => Input::Continue,
@@ -117,7 +145,7 @@ impl FollowSource {
 
     /// Applies, in `seq` order, every kept message below the horizon, then publishes when anything
     /// changed. Allocation-free (an unstable sort and a drain of the front).
-    pub(super) fn apply(&mut self) {
+    pub(in crate::player) fn apply(&mut self) {
         self.waiting.sort_unstable_by_key(|(seq, _)| *seq);
         let ready = self.waiting.iter().take_while(|(seq, _)| *seq < self.horizon).count();
         for i in 0..ready {
@@ -128,6 +156,10 @@ impl FollowSource {
         if self.dirty {
             self.dirty = false;
             self.readout.publish(&self.state);
+            #[cfg(feature = "clock-follow-rig")]
+            if let Some(slot) = &self.slot {
+                slot.publish(&FollowSnapshot::of(&self.state, self.received.phase()));
+            }
         }
     }
 

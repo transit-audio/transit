@@ -100,6 +100,9 @@ impl Pump {
                 Ok(Update::Maps(maps)) => self.maps = Some(maps),
                 Ok(Update::Lane(lane)) => self.lane = Some(*lane),
                 Ok(Update::Follow(source)) => {
+                    if let Some(old) = self.follow.take() {
+                        old.withdraw();
+                    }
                     if source.is_none() {
                         self.follow_readout.clear();
                     }

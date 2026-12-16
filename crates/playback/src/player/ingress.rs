@@ -16,7 +16,7 @@ use transit_midi_io::{InputBoundary, InputConsumer, InputEvent};
 use transit_mix::{EngineEpoch, EventOutcome, Message, NoteId, SlotBinding, Source};
 
 const BATCH: usize = 256;
-mod follow_source;
+pub(in crate::player) mod follow_source;
 mod transport;
 pub use follow_source::FollowConfig;
 use follow_source::FollowSource;
