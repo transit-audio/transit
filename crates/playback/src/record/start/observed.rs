@@ -47,6 +47,8 @@ pub(crate) use compare::{Group, Outcome, Split};
 #[cfg(test)]
 pub(crate) use decide::{Capacity, Cause, Decision};
 #[cfg(test)]
+pub(crate) use excursion::measured_without_excursions;
+#[cfg(test)]
 pub(crate) use history::{Admission, Entry};
 #[cfg(test)]
 pub(crate) use place::OrdinalCheck;

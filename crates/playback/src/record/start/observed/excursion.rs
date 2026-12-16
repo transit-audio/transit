@@ -40,6 +40,31 @@ use super::phase::{L_NS, Phase, S_NS};
 use super::settle::Settling;
 use super::store::Record;
 
+#[cfg(test)]
+thread_local! {
+    /// Test builds: excursion detection off on this thread (the usability-cost measurement only).
+    static WITHOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test builds: run `f` on this thread with excursion detection off, as the decision was before it
+/// (`4d0b7fe8`), to measure which starts it now refuses. The clock worker's pump and the rig's
+/// shadow both run on the test's thread.
+#[cfg(test)]
+pub(crate) fn measured_without_excursions<T>(f: impl FnOnce() -> T) -> T {
+    WITHOUT.with(|w| w.set(true));
+    let result = f();
+    WITHOUT.with(|w| w.set(false));
+    result
+}
+
+/// Whether excursion detection is off on this thread (never, outside test builds).
+fn measuring_without() -> bool {
+    #[cfg(test)]
+    return WITHOUT.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
 /// Where a detected excursion lies against a start that is otherwise ready to place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Excursion {
@@ -158,7 +183,7 @@ impl History {
     /// Called once per entry, when the four-point split after it finalizes or is found
     /// unevaluated (its after group known, or cut).
     pub(super) fn excursions(&mut self, j: u64) {
-        if !self.excursion(j) {
+        if measuring_without() || !self.excursion(j) {
             return;
         }
         let (Some(e), Some(next)) = (self.entry(j).copied(), self.entry(j + 1).copied()) else { return };

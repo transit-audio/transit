@@ -297,8 +297,18 @@ impl Tally {
     }
 }
 
-fn sweep(period: u64) {
-    let mut tally = Tally::default();
+/// One generated case: what it is, for the logs and the usability-cost measurement.
+pub(super) struct Generated {
+    pub case: Case,
+    pub what: String,
+    /// The displacement's kind, signed size and length in blocks (None: a clean control or a
+    /// dropout).
+    pub shift: Option<(Kind, i64, u64)>,
+}
+
+/// Every case of one period, in the sweep's order.
+pub(super) fn generated(period: u64) -> Vec<Generated> {
+    let mut all = Vec::new();
     let mut variant = 0u64;
     for rate in RATES {
         for established in [false, true] {
@@ -317,7 +327,7 @@ fn sweep(period: u64) {
                 next(&mut case);
                 let from = first_displaced(&case, established);
                 case.latch = latch(&case, from, 4, at);
-                tally.add(&case, &format!("clean {rate} {at:?} established={established}"));
+                all.push(Generated { what: format!("clean {rate} {at:?} established={established}"), case, shift: None });
             }
             // A 20.1 ms dropout: before it on an established stream, or 300 ms (at least eight
             // blocks) after it.
@@ -331,7 +341,7 @@ fn sweep(period: u64) {
                 case.shifts = vec![Shift::gap(MAGNITUDES[2], from)];
                 let recovered = from + (300_000_000 * rate).div_ceil(1_000_000_000 * period).max(8);
                 case.latch = if later { case.middle(recovered) } else { case.middle(from - 4) };
-                tally.add(&case, &format!("dropout {rate} later={later} established={established}"));
+                all.push(Generated { what: format!("dropout {rate} later={later} established={established}"), case, shift: None });
             }
             for kind in KINDS {
                 for sign in [-1, 1] {
@@ -346,16 +356,22 @@ fn sweep(period: u64) {
                                     continue;
                                 }
                                 case.latch = latch(&case, from, len, at);
-                                tally.add(
-                                    &case,
-                                    &format!("{kind:?} {} x{len} {at:?} {rate} established={established} {:?}", sign * magnitude, case.blocks),
-                                );
+                                let what = format!("{kind:?} {} x{len} {at:?} {rate} established={established} {:?}", sign * magnitude, case.blocks);
+                                all.push(Generated { case, what, shift: Some((kind, sign * magnitude, len)) });
                             }
                         }
                     }
                 }
             }
         }
+    }
+    all
+}
+
+fn sweep(period: u64) {
+    let mut tally = Tally::default();
+    for g in generated(period) {
+        tally.add(&g.case, &g.what);
     }
     tally.assert_judged(period);
 }
