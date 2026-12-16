@@ -60,6 +60,8 @@ pub(crate) struct FollowSource {
     ordinal: u64,
     /// The `seq` of a Start whose first Clock has not come yet.
     start_seq: Option<u64>,
+    /// The same for a Continue.
+    continue_seq: Option<u64>,
     state: FollowState,
     readout: Arc<Readout>,
     /// Rig builds: the audio callback's slot (the process's [`crate::player::audio::follow::rig_slot`]).
@@ -79,6 +81,7 @@ impl FollowSource {
             horizon: 0,
             ordinal: 0,
             start_seq: None,
+            continue_seq: None,
             state: FollowState::opened(config.generation, config.input),
             readout,
             #[cfg(feature = "clock-follow-rig")]
@@ -170,23 +173,28 @@ impl FollowSource {
                 if let Some(estimate) = self.received.estimate() {
                     clock.tracked_ns = Some(estimate);
                 }
-                // A new origin was taken at this Clock: it counts from the Start waiting for it, or
-                // from no Start (a Continue or a running Song Position).
+                // A new origin was taken at this Clock: it counts from the Start or the Continue
+                // waiting for it, or from neither (a running Song Position).
                 if self.received.anchor().is_some() && self.received.anchor() != anchor {
                     self.state.master_position.start_seq = self.start_seq.take();
+                    self.state.master_position.continue_seq = self.continue_seq.take();
                 }
             }
             Item::Instruction(input) => {
                 let running = self.received.observed() == Observed::Running;
                 let _ = self.received.apply(input);
                 match input {
-                    Input::Start => self.start_seq = Some(seq),
-                    Input::Stop | Input::Continue => self.start_seq = None,
-                    Input::SongPosition(_) if running => self.start_seq = None,
+                    Input::Start => (self.start_seq, self.continue_seq) = (Some(seq), None),
+                    // A Continue while running changes nothing; while stopped it waits for its
+                    // first Clock like a Start.
+                    Input::Continue if !running => (self.start_seq, self.continue_seq) = (None, Some(seq)),
+                    Input::Stop => (self.start_seq, self.continue_seq) = (None, None),
+                    Input::SongPosition(_) if running => (self.start_seq, self.continue_seq) = (None, None),
                     _ => {}
                 }
                 if self.received.observed() != Observed::Running {
                     self.state.master_position.start_seq = None;
+                    self.state.master_position.continue_seq = None;
                 }
             }
         }

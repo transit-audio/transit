@@ -52,6 +52,8 @@ pub struct MasterPosition {
     pub origin: Option<Position>,
     /// The `seq` of the Start that established `origin` (none: no Start did).
     pub start_seq: Option<u64>,
+    /// The `seq` of the Continue that established `origin` (none: no Continue did).
+    pub continue_seq: Option<u64>,
     /// The running anchor's identity while a usable one exists.
     pub anchor: Option<u64>,
 }
@@ -92,7 +94,7 @@ impl FollowState {
     }
 }
 
-const WORDS: usize = 12;
+const WORDS: usize = 13;
 /// Reads a control thread tries before it gives up for this frame.
 const TRIES: usize = 16;
 const PRESENT: u64 = 1 << 63;
@@ -120,7 +122,8 @@ fn encode(s: &FollowState) -> [u64; WORDS] {
         | u64::from(c.period_ns.is_some()) << 8
         | u64::from(c.estimated) << 9
         | u64::from(c.tracked_ns.is_some()) << 10
-        | u64::from(c.ticks.is_some()) << 11;
+        | u64::from(c.ticks.is_some()) << 11
+        | u64::from(m.continue_seq.is_some()) << 12;
     [
         flags,
         s.generation,
@@ -134,6 +137,7 @@ fn encode(s: &FollowState) -> [u64; WORDS] {
         c.tracked_ns.unwrap_or(0.0).to_bits(),
         c.received,
         c.gaps,
+        m.continue_seq.unwrap_or(0),
     ]
 }
 
@@ -163,7 +167,12 @@ fn decode(w: [u64; WORDS]) -> Option<FollowState> {
             gaps: w[11],
         },
         transport,
-        master_position: MasterPosition { origin: bit(3).then_some(origin), start_seq: bit(6).then_some(w[6]), anchor: bit(2).then_some(w[3]) },
+        master_position: MasterPosition {
+            origin: bit(3).then_some(origin),
+            start_seq: bit(6).then_some(w[6]),
+            continue_seq: bit(12).then_some(w[12]),
+            anchor: bit(2).then_some(w[3]),
+        },
     })
 }
 
@@ -238,8 +247,12 @@ mod tests {
             received: 500,
             gaps: 1,
         };
-        state.master_position =
-            MasterPosition { origin: Some(Position { base: Base::Transit, tick: 96, marked: true }), start_seq: Some(41), anchor: Some(2) };
+        state.master_position = MasterPosition {
+            origin: Some(Position { base: Base::Transit, tick: 96, marked: true }),
+            start_seq: Some(41),
+            continue_seq: None,
+            anchor: Some(2),
+        };
         readout.publish(&state);
         assert_eq!(readout.read(), Some(state));
         assert_eq!(state.master_position.newest_tick(&state.clock), Some(100), "origin 96 plus the fifth Clock");
