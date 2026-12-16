@@ -31,6 +31,9 @@ pub struct Status {
     pub timing_quality: Option<crate::device_clock::Quality>,
     /// The bound of a `Measured` map: the calibration's uncertainty in nanoseconds.
     pub timing_uncertainty_ns: Option<u64>,
+    /// The output device clock has settled ([`crate::device_clock::ClockReport::settled`]): one
+    /// steady answer while single fits come and go. What the External Instrument's Measure gates on.
+    pub timing_settled: bool,
     /// External MIDI destinations (#61): output ports, per-track state, counters.
     pub output: midi_out::OutputStatus,
     /// Input ports muted by the feedback storm detector (#99), until the user re-enables them.
