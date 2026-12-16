@@ -627,9 +627,14 @@ impl Confirm {
     ///   the cut's read (`ev` at sample `i`) to the next one (the same block's next sample, or the
     ///   first sample of the block whose output begins right after it): the writer reports an End
     ///   and a Start wherever they do not (a material jump, a mapping break), so that End exists.
-    fn natural(&self, h: &Held, kind: StampKind, at: Option<(&Evidence, usize)>) -> bool {
+    ///
+    /// Per lane (review of steps 4.2 and 4.2b, CR3): with `lane`, only that lane's report stands for
+    /// its boundary (one lane's End never discharges another's); without, any lane's (where the
+    /// cut's evidence is gone and its lanes are not known).
+    fn natural(&self, h: &Held, kind: StampKind, at: Option<(&Evidence, usize)>, lane: Option<StampLane>) -> bool {
         let own = |e: &Held| if h.bind.is_some() { e.x.app.r == h.x.app.r } else { e.q == h.q };
-        if self.held.iter().any(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && e.x.kind == kind && own(e)) {
+        let of = |e: &Held| lane.is_none_or(|l| e.x.lane == l);
+        if self.held.iter().any(|e| e.play == h.play && e.mark == Mark::Report && e.x.track == h.x.track && e.x.kind == kind && own(e) && of(e)) {
             return true;
         }
         let Some((ev, i)) = at.filter(|_| kind == StampKind::End) else { return false };
@@ -737,24 +742,22 @@ impl StampWriter {
     /// Evidence no longer kept for its End or its Start: every run is broken and the loss counted.
     fn cut_at_source(&mut self, h: Held) {
         let kind = if h.mark == Mark::UnsureEnd { StampKind::End } else { StampKind::Start };
-        // The writer's own boundary at the same application wins, whichever arrived first.
-        if self.confirm.natural(&h, kind, None) {
-            return;
-        }
         let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
             // A required boundary whose evidence is gone (an End, or a Start bound to evidence
-            // replaced since) is a loss: counted, and every run broken. A Locate's Start that no
-            // block of its track rendered (the track wrote nothing there) is no boundary at all.
-            if kind == StampKind::End || h.bind.is_some() {
+            // replaced since) is a loss: counted, and every run broken, unless the writer reported
+            // that boundary itself. A Locate's Start that no block of its track rendered (the track
+            // wrote nothing there) is no boundary at all.
+            if (kind == StampKind::End || h.bind.is_some()) && !self.confirm.natural(&h, kind, None, None) {
                 self.lost();
             }
             return;
         };
-        if self.confirm.natural(&h, kind, Some((&ev, i))) {
-            return;
-        }
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         for lane in ev.lanes.into_iter().flatten() {
+            // The writer's own boundary for this lane's application wins, whichever arrived first.
+            if self.confirm.natural(&h, kind, Some((&ev, i)), Some(lane)) {
+                continue;
+            }
             match ev.report(kind, q, lane) {
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
                 Some(x) => self.publish(x),
@@ -784,23 +787,23 @@ impl StampWriter {
     /// broken and the loss counted.
     fn cut(&mut self, h: Held) {
         let kind = if h.mark == Mark::CutEnd { StampKind::End } else { StampKind::Start };
-        if self.confirm.natural(&h, kind, None) {
-            return;
-        }
         let Some((ev, i)) = h.bind.and_then(|(s, i)| Some((self.confirm.evidence_seq(s)?, i))) else {
             // A required boundary whose evidence is gone (an End, or a Start bound to evidence
-            // replaced since) is a loss: counted, and every run broken. A Locate's Start that no
-            // block of its track rendered (the track wrote nothing there) is no boundary at all.
-            if kind == StampKind::End || h.bind.is_some() {
+            // replaced since) is a loss: counted, and every run broken, unless the writer reported
+            // that boundary itself. A Locate's Start that no block of its track rendered (the track
+            // wrote nothing there) is no boundary at all.
+            if (kind == StampKind::End || h.bind.is_some()) && !self.confirm.natural(&h, kind, None, None) {
                 self.lost();
             }
             return;
         };
-        if self.confirm.natural(&h, kind, Some((&ev, i))) {
-            return;
-        }
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         for lane in ev.lanes.into_iter().flatten() {
+            // The writer's own boundary for this lane's application wins (one lane's never stands
+            // for another's: CR3).
+            if self.confirm.natural(&h, kind, Some((&ev, i)), Some(lane)) {
+                continue;
+            }
             match ev.report(kind, q, lane) {
                 // A discard's cut inside an unproven stretch of its track: the stretch keeps its
                 // old automation, so no point is cut into it (nor into what was never presented).

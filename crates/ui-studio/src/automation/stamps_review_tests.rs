@@ -75,7 +75,6 @@ fn cr2_a_cut_before_an_interior_jump_ends_the_run_it_belongs_to() {
 /// longer names Mute (B), the cached Mute End of the block before (A) goes out; presented through
 /// A's output only, then the Stop: Volume's cut End at A's last application is written.
 #[test]
-#[should_panic(expected = "RED UNTIL the producer fix of its class (r7): CR3: Volume's End at A's last application 255 is written: []")]
 fn cr3_one_lanes_end_never_discharges_anothers() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 0, false);
