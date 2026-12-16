@@ -194,3 +194,49 @@ fn the_latency_field_shows_the_figure_in_use() {
     assert_eq!(figure(None, None, 48_000, true), Figure { text: "0.0".into(), in_force: false }, "no figure: a default, faint");
     assert_eq!((measure_label(true, true), measure_label(false, true), measure_label(false, false)), ("Cancel", "Measure again", "Measure"));
 }
+
+/// A failed or cancelled outcome offers Dismiss; one waiting for Keep offers Keep only.
+#[test]
+fn a_past_attempts_outcome_offers_dismiss() {
+    let failed = status(&Status::Outcome { short: "The return clipped", text: "The return clipped: lower it.", error: true, keep: false });
+    assert_eq!(failed.action, Some(Action::Dismiss));
+    assert_eq!(Action::Dismiss.label(), "Dismiss");
+    let cancelled = status(&Status::Outcome { short: "Measurement cancelled", text: "Cancelled.", error: false, keep: false });
+    assert_eq!(cancelled.action, Some(Action::Dismiss));
+    let spread = status(&Status::Outcome { short: "Spread", text: "22.1 ms.", error: false, keep: true });
+    assert_eq!(spread.action, Some(Action::Keep));
+}
+
+/// The status row's precedence (`rank`'s list), each adjacent pair in both orders: the higher
+/// always shows.
+#[test]
+fn the_status_rows_precedence_holds_for_each_adjacent_pair() {
+    let m = record(48_000, 64, 955);
+    let stale = Status::Playing { origin: Origin::Stale { m: &m }, rate: 48_000, buffer: Some(128) };
+    let rate_hint =
+        Status::Playing { origin: Origin::Measured { frames: 955, m: &m, hint: Some(LatencyHint::MeasureAgain) }, rate: 48_000, buffer: Some(64) };
+    let timing = Status::Playing { origin: Origin::Manual { frames: 960, kept: None, timing_changed: true }, rate: 48_000, buffer: Some(64) };
+    let failed = Status::Outcome { short: "The return clipped", text: "The return clipped.", error: true, keep: false };
+    let keep = Status::Outcome { short: "Spread", text: "Spread.", error: false, keep: true };
+    let measured = Status::Playing { origin: Origin::Measured { frames: 955, m: &m, hint: None }, rate: 48_000, buffer: Some(64) };
+    let manual = Status::Playing { origin: Origin::Manual { frames: 960, kept: None, timing_changed: false }, rate: 48_000, buffer: Some(64) };
+    // Each tier, with every member (the tiers of `rank`, highest first).
+    let tiers: Vec<Vec<Status<'_>>> = vec![
+        vec![Status::Measuring { note: 1, of: 8 }],
+        vec![Status::NoDevice],
+        vec![Status::NoPortChosen, Status::PortMissing("MODEL D")],
+        vec![Status::NoReturn, Status::ReturnMissing("In 9"), Status::NoDuplex],
+        vec![stale, rate_hint, timing],
+        vec![failed, keep],
+        vec![Status::Unmeasured, Status::Elsewhere("Measured through another input"), measured, manual],
+    ];
+    for (i, pair) in tiers.windows(2).enumerate() {
+        for hi in &pair[0] {
+            for lo in &pair[1] {
+                assert_eq!(pick([hi.clone(), lo.clone()]).as_ref(), Some(hi), "tier {i} over tier {} ({hi:?} over {lo:?})", i + 1);
+                assert_eq!(pick([lo.clone(), hi.clone()]).as_ref(), Some(hi), "tier {i} over tier {} in either order", i + 1);
+            }
+        }
+    }
+    assert_eq!(pick(Vec::<Status<'_>>::new()), None);
+}
