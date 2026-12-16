@@ -879,8 +879,9 @@ impl StampWriter {
             }
             // A crossing at the block's first sample comes before a due step's Applied, so the
             // Applied is the new run's (its value took effect at the run's first read), never a
-            // point of the run the crossing closes.
-            if i == 0 && cross == Some(0) {
+            // point of the run the crossing closes. Where the reads also jump at that sample, the
+            // jump's Start above already begins the run there: one Start per application (I3).
+            if i == 0 && cross == Some(0) && x == prev.saturating_add(1) {
                 push(self, &mut run, StampKind::Start, x, ord(0), glide.db(0));
             }
             if i == 0 && due {

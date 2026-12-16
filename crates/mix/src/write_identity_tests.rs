@@ -112,3 +112,27 @@ fn simultaneous_lane_boundaries_cut_each_stage_once() {
     assert!(sv != ev && sm != em, "each stage begins a new run: fader {ev} to {sv}, gate {em} to {sm}");
     assert_ne!(sm, sv, "the gate stage begins a run of its own, not the fader stage's");
 }
+
+/// I3 in the writer itself (review of step 4.1, producer identity limits: "a jump at the floor
+/// crossing gives one application two Starts"): 512-sample blocks, the writing track's stage 1,024
+/// behind (its insert), the pass's floor at source ordinal 512, and the material jumping at render
+/// ordinal 512 (block 1 renders position 5,000). The stage reads that jump at its block from render
+/// ordinal 1,536, whose first read is source ordinal 512: the floor crossing and the jump at one
+/// read. The writer reports one Start there (at most one Start per `(track, stage, lane, r)`).
+/// Red at fe1fdebd: two Starts at 512 (the jump's and the crossing's), each beginning a new run.
+/// Negative control: the crossing's Start made whatever the jump reported.
+#[test]
+fn a_jump_at_the_floor_crossing_reports_one_start() {
+    let mut r = Rig::new(512, 0, |s, _| s.write_floor = 512);
+    r.own.store(1_024, O::Relaxed);
+    r.step();
+    r.rig.render(0);
+    for pos in [5_000, 5_512, 6_024, 6_536] {
+        r.rig.render(pos);
+    }
+    r.k += 5 * 512;
+    r.present();
+    r.release();
+    let starts: Vec<WriteStamp> = r.of(r.a).into_iter().filter(|x| x.kind == StampKind::Start && x.ordinal.get() == 512).collect();
+    assert_eq!(starts.len(), 1, "one Start at the floor crossing's jump: {:?}", r.of(r.a));
+}
