@@ -145,17 +145,18 @@ fn a_path_change_omits_the_unproven_stretch_and_writes_the_rest() {
     assert_eq!((p.rx.unsettled(), p.rx.unrouted(), p.rx.omitted()), (1, 0, 0), "one omission, for the path change");
 }
 
-/// The reverse: the padding rises to 960 at 2,048, from 0 (the edge's line was idle: the tap
-/// starts at the new delay at once) and from 480 (the line is live: the tap crossfades). The ride
-/// ends at its last read presented on the old path (End 2,047; from 480, End 1,567: `k = 2,048 -
-/// 480`), the block that moved is omitted, and the run starts again at 2,560, the first block wholly
-/// on the settled path, going on behind 960 samples of delay; the Stop clears the delay lines, so
-/// the last presented read ends it (End 4,671) and what follows is unheard (a proven discard, not
-/// an omission).
+/// The reverse: the padding rises to 960 at 2,048 from 480 (the line is live: the tap crossfades).
+/// The ride ends at its last read presented on the old path (End 1,567: `k = 2,048 - 480`), the
+/// block that moved is omitted, and the run starts again at 2,560, the first block wholly on the
+/// settled path, going on behind 960 samples of delay; the Stop clears the delay lines, so the last
+/// presented read ends it (End 4,671) and what follows is unheard (a proven discard, not an
+/// omission). (The rise from 0, an idle line's restart, was a row here until the coordinator's
+/// carve-out of 2026-12-16: it is steady now, below.)
 /// Negative control: no invalidation: 2,048 arrives heard.
 #[test]
 fn a_path_that_grows_its_delay_is_unproven_until_it_has_settled() {
-    for (from, end) in [(0usize, 2_047i64), (480, 1_567)] {
+    {
+        let (from, end) = (480usize, 1_567i64);
         let mut p = Pass::new(from, |_, _| {});
         p.blocks(4);
         p.other.store(960, std::sync::atomic::Ordering::Relaxed);
@@ -181,6 +182,81 @@ fn a_path_that_grows_its_delay_is_unproven_until_it_has_settled() {
         assert_eq!(p.of(p.a), want, "from {from}");
         assert_eq!((p.rx.unsettled(), p.rx.unrouted(), p.rx.omitted()), (1, 0, 0), "from {from}");
     }
+}
+
+/// The coordinator's carve-out from C3 (2026-12-16; the real-writer property's seeds 67, 75, 81 and
+/// 121): the padding rises to 960 at 2,048 from 0. The writing strip's output edge read at delay 0,
+/// so its line was idle (nothing of an earlier block resident in it); the line restarts at 960 from
+/// silence with no crossfade, and the delay after the stage grows by exactly the edge's growth.
+/// Every application is heard once (before the change at delay 0, after it at 960): all are
+/// written, no stretch opens, nothing is cut but the Stop's End, nothing is counted.
+/// Negative control: the carve-out off (the restart taken as a change): End 2,047, 2,048 unheard,
+/// one omission (the row this case had in the test above).
+#[test]
+fn an_idle_line_restarting_at_a_longer_delay_is_steady() {
+    let mut p = Pass::new(0, |_, _| {});
+    p.blocks(4);
+    p.other.store(960, std::sync::atomic::Ordering::Relaxed);
+    p.blocks(7);
+    p.stop();
+    let want = vec![
+        (Applied, 0, H),
+        (Applied, 512, H),
+        (Applied, 1_024, H),
+        (Applied, 1_536, H),
+        (Applied, 2_048, H),
+        (Applied, 2_560, H),
+        (Applied, 3_072, H),
+        (Applied, 3_584, H),
+        (Applied, 4_096, H),
+        (Applied, 4_608, H),
+        (End, 4_671, H),
+        (Applied, 5_120, U),
+        (End, 5_631, U),
+    ];
+    assert_eq!(p.of(p.a), want);
+    assert_eq!((p.rx.unsettled(), p.rx.unrouted(), p.rx.omitted()), (0, 0, 0));
+}
+
+/// The hole an idle restart leaves in the track's output (the real-writer property's seeds 29, 108,
+/// 115 and 121 once the carve-out was in): the padding rises 0 to 960 at 2,048, the restart block
+/// renders (its output from 3,008) and the play stops with everything rendered presented (2,560).
+/// Nothing of the track lies in `[2,048, 3,008)`, so the track's last presented read is the last before the restart: the
+/// Stop's cut End is made there (End 2,047 heard) and the restart block's report is unheard.
+/// Negative control: the cut End only where a block's output covers `from - 1` (the rule before
+/// the hole): no heard End, and the run's last point is the Applied at 1,536.
+#[test]
+fn a_stop_in_an_idle_restarts_hole_ends_the_run_at_its_last_presented_read() {
+    let mut p = Pass::new(0, |_, _| {});
+    p.blocks(4);
+    p.other.store(960, std::sync::atomic::Ordering::Relaxed);
+    p.render();
+    p.rig.eng.presented_to(p.k);
+    p.stop();
+    let want =
+        vec![(Applied, 0, H), (Applied, 512, H), (Applied, 1_024, H), (Applied, 1_536, H), (End, 2_047, H), (Applied, 2_048, U), (End, 2_559, U)];
+    assert_eq!(p.of(p.a), want);
+    assert_eq!((p.rx.unsettled(), p.rx.unrouted(), p.rx.omitted()), (0, 0, 0));
+}
+
+/// What the carve-out still takes as unproven, inside the same run: after an idle restart (0 to
+/// 300 at 1,024), a live line's change (300 to 600 at 2,048, a crossfade) opens a stretch whose
+/// reads below the restart were made under the delay before it. Blocks of 512, every block
+/// presented at its end, so the frontier at 2,048 is 2,048: `P - 300 = 1,748` (the reads from the
+/// restart's 1,024 on were made under 300): the ride ends at 1,747, one omission is counted.
+/// Negative control: the carve-out widened to any delay change: no End at 1,747, nothing counted.
+#[test]
+fn a_live_line_change_after_an_idle_restart_is_still_unproven() {
+    let mut p = Pass::new(0, |_, _| {});
+    p.blocks(2);
+    p.other.store(300, std::sync::atomic::Ordering::Relaxed);
+    p.blocks(2);
+    p.other.store(600, std::sync::atomic::Ordering::Relaxed);
+    p.blocks(4);
+    p.stop();
+    let heard: Vec<(StampKind, i64)> = p.of(p.a).into_iter().filter(|x| !x.2 && x.0 != Applied).map(|x| (x.0, x.1)).collect();
+    assert_eq!(heard.first(), Some(&(End, 1_747)), "{:?}", p.of(p.a));
+    assert_eq!(p.rx.unsettled(), 1);
 }
 
 /// A settled path never omits: 960 samples of padding throughout, every application written, the
@@ -295,19 +371,21 @@ fn a_vca_is_proven_through_a_settled_member_only() {
 
 /// Review B1 of #614 paths (commits 0 to 3), the mix's half: two unproven stretches open for one
 /// track inside one device callback (128-sample blocks, a 2,048-frame callback over `[1,024,
-/// 3,072)`, the frontier 1,024 from the callback before). Main's padding rises 0 to 300 at 1,152
-/// (stretch 1 from 1,024: the ride ends at its last presented read, End 1,023); the path settles and
+/// 3,072)`, the frontier 1,024 from the callback before). Main's padding rises 32 to 300 at 1,152
+/// (stretch 1 from `1,024 - 32 = 992`: the ride ends at its last presented read, End 991; the
+/// padding starts at 32, not 0, since the coordinator's carve-out of 2026-12-16: a rise from 0
+/// restarts an idle line and opens no stretch, and this case needs two); the path settles and
 /// the stretch closes (a Start, its run's first read); the padding rises again, 300 to 600, at
 /// 1,792. Every read before the second run's first read was either presented under the earlier
 /// delay (frontier 1,024 at padding 0) or lies in stretch 1, so stretch 2 starts no earlier than
 /// that first read. Its End must never land inside the first run: the heard reports of each run
-/// arrive in non-decreasing source order, and the first run ends exactly at 1,023.
+/// arrive in non-decreasing source order, and the first run ends exactly at 991.
 /// Negative control: `from` not clamped to the run's first read (`P - D_after` taken with the
 /// current delay for reads made under an earlier one): stretch 2 starts at 724 and blocks the End
-/// at 1,023, and its own End at 723 is published heard after the first run's Applied at 896.
+/// at 991, and its own End at 723 is published heard after the first run's Applied at 896.
 #[test]
 fn a_second_stretch_in_one_callback_never_ends_the_earlier_run_below_its_reads() {
-    let mut p = Pass::with(128, 0, |_, _| {});
+    let mut p = Pass::with(128, 32, |_, _| {});
     p.callback(8, |_, _| {});
     p.callback(16, |p, k| match k {
         1_152 => p.other.store(300, std::sync::atomic::Ordering::Relaxed),
@@ -329,5 +407,5 @@ fn a_second_stretch_in_one_callback_never_ends_the_earlier_run_below_its_reads()
     }
     let r0 = heard[0].run;
     let ends: Vec<i64> = heard.iter().filter(|x| x.run == r0 && x.kind == End).map(|x| x.ordinal.get()).collect();
-    assert_eq!(ends, vec![1_023], "the first run ends at its last presented read: {shown:?}");
+    assert_eq!(ends, vec![991], "the first run ends at its last presented read: {shown:?}");
 }

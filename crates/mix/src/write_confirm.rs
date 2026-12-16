@@ -576,18 +576,32 @@ impl Confirm {
                 && ev.q0() >= from
                 && ev.q0() < to
                 && !self.evidence.iter().any(|e| e.play == ev.play && e.track == ev.track && (e.covers(from - 1) || e.q0() < ev.q0()));
-            if !(ev.covers(from - 1) || first)
+            // Or its output ends before the interval and the track's next block (rendered right
+            // after it) begins inside the interval: an idle line restarted at a longer delay between
+            // them (the C3 carve-out), and the hole in the output holds nothing of the track's: its
+            // last presented read is this block's last.
+            let end = ev.q0() + i64::try_from(ev.frames).unwrap_or(0);
+            let hole = end < from
+                && self.evidence.iter().any(|e| {
+                    e.play == ev.play
+                        && e.track == ev.track
+                        && e.r0 == ev.r0 + i64::try_from(ev.frames).unwrap_or(0)
+                        && e.q0() > from - 1
+                        && e.q0() < to
+                });
+            if !(ev.covers(from - 1) || first || hole)
                 || !self.evidence.iter().any(|e| e.play == ev.play && e.track == ev.track && e.q0() + i64::try_from(e.frames).unwrap_or(0) > from)
             {
                 continue;
             }
             let lane = ev.lanes[0].unwrap_or(StampLane::Volume);
-            let base = WriteStamp { output: OutputOrd::new(from - 1), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
+            let qe = if hole { end - 1 } else { from - 1 };
+            let base = WriteStamp { output: OutputOrd::new(qe), ..WriteStamp::new(StampKind::End, ev.serial, ev.track, lane, 0, ev.k0) };
             // Each cut is named by the application of the block it is bound to.
-            let bind = usize::try_from(from - 1 - ev.q0()).ok().map(|i| (ev.seq, i));
+            let bind = usize::try_from(qe - ev.q0()).ok().map(|i| (ev.seq, i));
             let x = bind.map_or(base, |(_, i)| ev.name(base, i));
             if !first {
-                ok &= self.insert(Held { x, play: self.play, q: from - 1, order: from - 1, mark: Mark::CutEnd, void: false, bind });
+                ok &= self.insert(Held { x, play: self.play, q: qe, order: qe, mark: Mark::CutEnd, void: false, bind });
             }
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..base };

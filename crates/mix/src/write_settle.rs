@@ -24,6 +24,9 @@
 //! counted (by reason). The stretch closes at the first block that renders wholly on a steady path
 //! (the block before it ended steady, and nothing changed in it): a real Start is cut at its first
 //! read. Reports inside are delivered unheard, so the stretch keeps its previous automation.
+//! One change opens nothing (the coordinator's carve-out of 2026-12-16): the strip's output edge
+//! restarting from an idle line at a longer delay, when the delay after the stage grew by exactly
+//! that much ([`StampWriter::settle`] states the condition and what stays unproven).
 //!
 //! Real-time safety: the path table is made with each plan on the control thread (one entry per
 //! track of its session, in [`BusRuns`]); the audio thread only rewrites entries. The work per block
@@ -85,6 +88,14 @@ pub(crate) struct Path {
     start: Option<i64>,
     /// An unproven stretch is open.
     open: bool,
+    /// This block: the output edge restarted from an idle line at a longer delay, by this many
+    /// samples (the idle restart, below).
+    restart: Option<usize>,
+    /// The strip's own latency the block before (an idle restart is taken only while it holds).
+    own: Option<usize>,
+    /// An idle restart taken as steady in the current run: its first read and the delay after the
+    /// stage before it. The reads of the run below that read were made under that delay.
+    before: Option<(i64, i64)>,
 }
 
 impl Path {
@@ -98,6 +109,7 @@ impl Path {
         self.edge = Edge::Absent;
         self.members = 0;
         self.k0 = None;
+        self.restart = None;
         if self.play != play {
             *self = Path { id: self.id, play, prev_ok: true, ..Path::default() };
         }
@@ -137,6 +149,15 @@ impl BusRuns {
         let Some(p) = self.path(i, t.id) else { return };
         let e = st.edges[0];
         let changed = p.eff.is_some_and(|d| d != e.eff);
+        // The idle restart: the post-fader line (the output edge's) was idle before this block and
+        // was written this block (`fresh`: its write zeroed the ring first), so nothing of an
+        // earlier block was resident in it; the tap started at its new, longer delay with no
+        // crossfade, and the strip's own latency held.
+        let own = p.own.replace(st.pdc_out);
+        p.restart = p
+            .eff
+            .filter(|d| changed && st.tap.live && st.tap.fresh && e.eff > *d && e.from == e.eff && own.is_none_or(|o| o == st.pdc_out))
+            .map(|d| e.eff - d);
         p.eff = Some(e.eff);
         p.delta = delta;
         p.edge = match target {
@@ -154,8 +175,10 @@ impl BusRuns {
 }
 
 /// Where the path of track index `i` stands at the block's end, and whether an edge on it moved
-/// during the block: its edges walked to Main, one hop per track at most.
-fn reach(paths: &[Path], s: &Session, i: usize) -> (Reach, bool) {
+/// during the block: its edges walked to Main, one hop per track at most. With `restart`, the
+/// track's own edge's idle restart is not a movement here (its writer decides it against the delay
+/// after the stage); every other edge's change is.
+fn reach(paths: &[Path], s: &Session, i: usize, restart: bool) -> (Reach, bool) {
     let mut moved = false;
     let mut cur = i;
     for _ in 0..=s.tracks.len() {
@@ -166,7 +189,7 @@ fn reach(paths: &[Path], s: &Session, i: usize) -> (Reach, bool) {
         match p.edge {
             Edge::Absent | Edge::Unrouted => return (Reach::Unrouted, moved),
             Edge::Moving => return (Reach::Moving, true),
-            Edge::Changed => moved = true,
+            Edge::Changed => moved |= !(restart && cur == i && p.restart.is_some()),
             Edge::Steady => {}
         }
         match &t.mixer.output {
@@ -193,7 +216,7 @@ impl StampWriter {
         for (i, t) in s.tracks.iter().enumerate() {
             let Some(v) = t.mixer.vca.filter(|_| !t.inactive) else { continue };
             let Some(delta) = self.buses.2.get(i).filter(|p| p.id == t.id && p.edge != Edge::Absent).map(|p| p.delta) else { continue };
-            let (r, moved) = reach(&self.buses.2, s, i);
+            let (r, moved) = reach(&self.buses.2, s, i, false);
             if let Some(j) = s.tracks.iter().position(|x| x.id == TrackId(v))
                 && let Some(p) = self.buses.path(j, TrackId(v))
             {
@@ -210,10 +233,10 @@ impl StampWriter {
     /// `after`) decides whether an unproven stretch of it opens or closes.
     pub(super) fn settle_strips(&mut self, s: &Session, after: i64) {
         for i in 0..self.buses.2.len() {
-            let Path { id, k0, .. } = self.buses.2[i];
+            let Path { id, k0, restart, .. } = self.buses.2[i];
             if let Some(k0) = k0 {
-                let (r, moved) = reach(&self.buses.2, s, i);
-                self.settle(i, id, (r, moved), k0, after);
+                let (r, moved) = reach(&self.buses.2, s, i, true);
+                self.settle(i, id, (r, moved, restart), k0, after);
             }
         }
     }
@@ -227,18 +250,29 @@ impl StampWriter {
             TrackKind::Vca if !figure && members != 0 => Reach::Unrouted,
             _ => Reach::Steady,
         };
-        self.settle(i, t.id, (r, false), k0, after);
+        self.settle(i, t.id, (r, false, None), k0, after);
     }
 
-    /// One writing track's block: `r` where its path stands at the block's end and whether it
-    /// moved during the block.
-    fn settle(&mut self, i: usize, id: TrackId, (r, moved): (Reach, bool), k0: i64, after: i64) {
+    /// One writing track's block: `r` where its path stands at the block's end, whether it moved
+    /// during the block, and its own edge's idle restart (by how much its delay grew).
+    ///
+    /// The idle restart (the coordinator's carve-out from C3, 2026-12-16): the output edge's line
+    /// was idle before this block (nothing of an earlier block resident in it), the tap started at
+    /// its new delay with no crossfade, and the delay after the stage grew by exactly the edge's
+    /// growth (no other term on the path changed). Every application is then heard once, the ones
+    /// before at the old delay and the ones from this block at the new one: nothing is unproven,
+    /// and no stretch opens. What stays unproven: a live line's delay change (a crossfade, signal
+    /// in flight), a restart whose growth differs from the delay after the stage's (another term
+    /// moved), a restart with no earlier block to compare with, a second restart in one run, and a
+    /// change of the strip's own latency.
+    fn settle(&mut self, i: usize, id: TrackId, (r, moved, restart): (Reach, bool, Option<usize>), k0: i64, after: i64) {
         if !self.confirm.on {
             return;
         }
         let frontier = self.confirm.frontier();
         let Some(p) = self.buses.path(i, id) else { return };
-        let changed = moved || p.last_after.is_some_and(|a| a != after);
+        let absorbed = restart.is_some_and(|j| p.before.is_none() && p.last_after.is_some_and(|a| after - a == i64::try_from(j).unwrap_or(i64::MAX)));
+        let changed = moved || (restart.is_some() && !absorbed) || p.last_after.is_some_and(|a| a != after && !absorbed);
         let ok = r == Reach::Steady && !changed;
         // (open: from, the cut End's read and output ordinal; close: the Start's).
         let mut open = None;
@@ -246,17 +280,26 @@ impl StampWriter {
         if !ok && !p.open {
             p.open = true;
             // `P - D_after` holds for the reads of the current run only (they were made under
-            // `last_after`): the stretch never starts below the run's first read.
-            let from = match (p.start, p.last_after) {
-                (Some(b), Some(a)) => k0.min(frontier.saturating_sub(a)).max(b),
+            // `last_after`): the stretch never starts below the run's first read. Below an idle
+            // restart taken in the run, the reads were made under the delay before it.
+            let from = match (p.start, p.last_after, p.before) {
+                (Some(b), Some(_), Some((k1, a0))) if frontier.saturating_sub(a0) < k1 => frontier.saturating_sub(a0).max(b),
+                (Some(_), Some(a), Some((k1, _))) => k0.min(frontier.saturating_sub(a)).max(k1),
+                (Some(b), Some(a), None) => k0.min(frontier.saturating_sub(a)).max(b),
                 _ => k0,
             };
-            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| (from - 1, from - 1 + a));
+            let at = |k: i64, a: i64| p.before.filter(|x| k < x.0).map_or(a, |x| x.1);
+            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| (from - 1, from - 1 + at(from - 1, a)));
             open = Some((from, end, if r == Reach::Unrouted { Reason::Unrouted } else { Reason::Unsettled }));
+            p.before = None;
         } else if ok && p.open && p.prev_ok {
             p.open = false;
             p.start = Some(k0);
+            p.before = None;
             close = Some((k0, k0.saturating_add(after)));
+        }
+        if absorbed && !p.open && close.is_none() {
+            p.before = p.last_after.map(|a| (k0, a));
         }
         p.prev_ok = r == Reach::Steady;
         p.last_after = Some(after);

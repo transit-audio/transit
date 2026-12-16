@@ -500,7 +500,25 @@ const CASES: u64 = 200;
 /// The oracle's F1 (codex-judge-614-f1-f2.md: an executed unsteady term covers its last affected
 /// block whole; an idle line's restart is not rounded): unsettled 21 to 3. The three left (seeds 67,
 /// 75, 81) are idle line restarts the writer still takes as unproven (a writer finding, not F1's).
-const PINNED: &[(&str, usize)] = &[("HeardNotWritten/silent", 4), ("HeardNotWritten/unsettled", 3)];
+/// The idle restart carved out of C3 (the coordinator's ruling of 2026-12-16), with the cut End at
+/// the hole it leaves in the track's output (seeds 29, 108, 115, 121): unsettled 3 to 0, silent 4
+/// to 3 (seed 121).
+const PINNED: &[(&str, usize)] = &[("HeardNotWritten/silent", 3)];
+
+/// The idle line restarts the property found (STOP 1 of section U, the coordinator's carve-out of
+/// 2026-12-16): seeds 67 (pads 0 to 512), 75 (own 480, pads 64 to 512: W's delay 0 to 32) and 81
+/// (pads 0 to 512) were omitted `unsettled`, and seed 121 (own 480, pads 300 to 960: 0 to 480) the
+/// same, counted silent because the stretch's only unheard report fell in a later discard. Each
+/// history is clean on both lanes.
+#[test]
+fn idle_line_restarts_are_written() {
+    for seed in [67, 75, 81, 121] {
+        let (shape, lanes, _) = case(seed);
+        for (lane, f) in &lanes {
+            assert!(f.v.is_empty(), "seed {seed} {lane:?}: {:?} shape {shape:?}", f.v.iter().take(4).collect::<Vec<_>>());
+        }
+    }
+}
 
 /// The oracle's property over histories played through the real mix and the real interface: the
 /// findings per class are exactly the pinned ones (a ratchet: only a fix may lower a count).
