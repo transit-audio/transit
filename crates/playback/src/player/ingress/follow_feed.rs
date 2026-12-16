@@ -41,6 +41,9 @@ pub(crate) struct FollowFeed {
     /// The `seq` of a Start waiting for its first Clock, then of the Start that set the origin.
     start_seq: Option<u64>,
     origin_start: Option<u64>,
+    /// The same for a Continue.
+    continue_seq: Option<u64>,
+    origin_continue: Option<u64>,
     slot: Arc<FollowSlot>,
     dirty: bool,
 }
@@ -54,6 +57,8 @@ impl FollowFeed {
             items: Vec::with_capacity(2 * SYNC_CAPACITY + TRANSPORT_CAPACITY),
             start_seq: None,
             origin_start: None,
+            continue_seq: None,
+            origin_continue: None,
             slot,
             dirty: true,
         }
@@ -107,17 +112,25 @@ impl FollowFeed {
                 let _ = self.received.apply(Input::Clock { stamp_ns: stamp, receipt_ns: stamp });
                 if self.received.anchor().is_some() && self.received.anchor() != before {
                     self.origin_start = self.start_seq.take();
+                    self.origin_continue = self.continue_seq.take();
                 }
             }
             Item::Instruction(input) => {
                 let _ = self.received.apply(input);
                 match input {
-                    Input::Start => self.start_seq = Some(seq),
-                    Input::Stop | Input::Continue | Input::SongPosition(_) => self.start_seq = None,
+                    Input::Start => (self.start_seq, self.continue_seq) = (Some(seq), None),
+                    // A Continue while running changes nothing in the unit; while stopped it waits
+                    // for its first Clock like a Start.
+                    Input::Continue if !matches!(self.received.observed(), Observed::Running) => {
+                        (self.start_seq, self.continue_seq) = (None, Some(seq));
+                    }
+                    Input::Continue => {}
+                    Input::Stop | Input::SongPosition(_) => (self.start_seq, self.continue_seq) = (None, None),
                     _ => {}
                 }
                 if self.received.observed() != Observed::Running {
                     self.origin_start = None;
+                    self.origin_continue = None;
                 }
             }
         }
@@ -136,7 +149,12 @@ impl FollowFeed {
             generation: self.config.generation,
             clock: ClockDomain { ticks: view.reference.map(|r| r.clocks), newest_ns: view.phase.map(|p| p.stamp_ns), period_ns: view.period_ns },
             transport,
-            master: MasterPosition { origin: view.reference.map(|r| r.origin.tick), start_seq: self.origin_start, anchor: view.anchor },
+            master: MasterPosition {
+                origin: view.reference.map(|r| r.origin.tick),
+                start_seq: self.origin_start,
+                continue_seq: self.origin_continue,
+                anchor: view.anchor,
+            },
         }
     }
 }
@@ -148,7 +166,7 @@ impl FollowFeed {
 #[derive(Default)]
 pub(crate) struct RigLink {
     handed: Option<FeedConfig>,
-    last: Option<(MasterTransport, u64, u64)>,
+    last: Option<(MasterTransport, u64, u64, crate::player::audio::follow::Why)>,
     logged: Option<std::time::Instant>,
 }
 
@@ -170,7 +188,7 @@ impl RigLink {
         }
         let snapshot = slot.read().ok().flatten();
         let rendered = slot.rendered();
-        let key = (snapshot.map_or(MasterTransport::Stopped, |s| s.transport), rendered.starts, rendered.stops);
+        let key = (snapshot.map_or(MasterTransport::Stopped, |s| s.transport), rendered.starts, rendered.stops, rendered.why);
         let second = self.logged.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(1));
         if self.last != Some(key) || second {
             self.last = Some(key);
@@ -178,8 +196,23 @@ impl RigLink {
             let tick = snapshot.and_then(|s| s.clock.ticks).map_or(-1, |n| n as i64 - 1);
             let bpm = snapshot.and_then(|s| s.clock.period_ns).map_or(0.0, |p| 60e9 / (24.0 * p));
             log::info!(
-                "clock follow (rig): master {:?} tick {tick} tempo {bpm:.2} BPM; transit starts {} stops {} position {:.2} ticks rate {:.6} ticks/frame phase error {:.3} ticks",
+                "clock follow (rig): master {:?} origin {} gen {} tick {tick} tempo {bpm:.2} BPM; callback gen {} blocks {} why {:?} presentation {:?} t-pulse {:.3} ms; transit starts {} stops {} position {:.2} ticks rate {:.6} ticks/frame phase error {:.3} ticks",
                 key.0,
+                snapshot.map_or_else(
+                    || "none".to_owned(),
+                    |s| match (s.master.start_seq, s.master.continue_seq) {
+                        (Some(seq), _) => format!("Start(seq {seq})"),
+                        (None, Some(seq)) => format!("Continue(seq {seq})"),
+                        (None, None) if s.master.origin.is_some() => "SongPosition".to_owned(),
+                        _ => "none".to_owned(),
+                    }
+                ),
+                snapshot.map_or(0, |s| s.generation),
+                rendered.generation,
+                rendered.blocks,
+                rendered.why,
+                rendered.presentation,
+                rendered.since_pulse_ns as f64 / 1e6,
                 rendered.starts,
                 rendered.stops,
                 rendered.q,

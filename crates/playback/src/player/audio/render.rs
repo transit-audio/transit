@@ -286,6 +286,8 @@ impl Audio {
             self.transport.clock_now = map.frame_to_host(self.transport.clock_key, self.transport.timeline.next_output(), 0).ok();
             self.transport.clock_map = Some(map);
         }
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_entry();
         if let Some(external) = &mut self.external {
             let now = self.transport.clock_now.or_else(|| self.clock_origin.now_ns());
             #[cfg(test)]

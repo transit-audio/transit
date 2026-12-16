@@ -4,8 +4,8 @@
 //! a step to 180 BPM, its Stop. The device clock is the test's linear presentation map (output
 //! frame `f` is presented at `BASE + f / 48 kHz`); each callback runs `LATENCY` before its first
 //! frame is presented and sees the inputs that arrived by then. No wall clock is read.
-#![allow(clippy::unwrap_used, clippy::panic)]
-use super::follow::{Arrangement, FollowSlot};
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use super::follow::{Arrangement, FollowSlot, Presentation, Why};
 use super::tests::{fixture_session, make};
 use super::*;
 use crate::player::ingress::follow_feed::{FeedConfig, FollowFeed};
@@ -25,6 +25,7 @@ enum Ev {
     Clock,
     Start,
     Stop,
+    Continue,
 }
 
 /// The script: half a second of Clocks while stopped, the Start 1 ms before a Clock, `beats120`
@@ -62,6 +63,7 @@ struct Run {
     audio: Audio,
     control: Control<Command, ActionResult>,
     feed: FollowFeed,
+    slot: Arc<FollowSlot>,
     left: Vec<f32>,
     seq: u64,
     next: usize,
@@ -75,16 +77,23 @@ fn presented(f: u64) -> u64 {
 }
 
 impl Run {
-    fn new() -> Self {
+    /// `clock`: where the callback's presentation time comes from. ESCAPED DEFECT (rig, 2026-12-16,
+    /// f4bf6e42): the first build was tested only with a valid device clock map, the test's
+    /// always-valid presentation line; on the rig the callback never started. Every scenario here
+    /// runs under each source the device path can have.
+    fn new(clock: Presentation) -> Self {
         let mut s = Session::default();
         s.edit.click = true;
         let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(s));
         control.service(&mut make);
         let slot = Arc::new(FollowSlot::default());
         audio.set_follow(Some(Arc::clone(&slot)));
-        let feed = FollowFeed::new(FeedConfig { input: 1, generation: 1 }, slot);
-        external::FRAME_PRESENTATION.set(Some(BASE));
-        Self { audio, control, feed, left: Vec::new(), seq: 0, next: 0, heap: Vec::new() }
+        let feed = FollowFeed::new(FeedConfig { input: 1, generation: 1 }, Arc::clone(&slot));
+        // The map: the frame-derived presentation line. The entry: no map, the callback's entry
+        // host time on the same line (the device path's fallback when its clock never fits).
+        external::FRAME_PRESENTATION.set((clock == Presentation::Map).then_some(BASE));
+        external::FRAME_CLOCK_BASE.set((clock == Presentation::Entry).then_some(BASE));
+        Self { audio, control, feed, slot, left: Vec::new(), seq: 0, next: 0, heap: Vec::new() }
     }
 
     fn push(&mut self, ev: Ev, at: u64) {
@@ -92,9 +101,13 @@ impl Run {
         let seq = self.seq;
         match ev {
             Ev::Clock => self.feed.clock(ClockPulse { seq, ordinal: seq, host_ns: at }),
-            Ev::Start | Ev::Stop => {
+            Ev::Start | Ev::Stop | Ev::Continue => {
                 let mut bytes = [0; 13];
-                bytes[0] = if ev == Ev::Start { 0xfa } else { 0xfc };
+                bytes[0] = match ev {
+                    Ev::Start => 0xfa,
+                    Ev::Continue => 0xfb,
+                    _ => 0xfc,
+                };
                 self.feed.transport(&TransportEnvelope { bytes, len: 1, seq, host_arrival_ns: at });
             }
         }
@@ -164,10 +177,16 @@ fn errors(onsets: &[u64], running: &[u64]) -> Vec<(usize, i64)> {
 /// Stop stops with no later Clock; the callback allocates nothing while following.
 #[test]
 fn followed_start_clock_and_stop_drive_the_click_on_the_received_beats() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        start_clock_and_stop(clock);
+    }
+}
+
+fn start_clock_and_stop(clock: Presentation) {
     let (beats120, beats180) = (300usize, 120usize);
     let (script, running) = script(beats120 as u64, beats180 as u64, 500_000, true);
     let stop_at = script.iter().find(|(_, e)| *e == Ev::Stop).unwrap().0;
-    let mut run = Run::new();
+    let mut run = Run::new(clock);
     // Nothing plays until the callback has seen the Start's first Clock.
     let block_ns = (BLOCK as f64 * 1e9 / RATE) as u64;
     while !run.audio.transport.playing {
@@ -178,6 +197,7 @@ fn followed_start_clock_and_stop_drive_the_click_on_the_received_beats() {
             assert!(shown >= running[0] + LATENCY, "started before the callback could have seen the Start's first Clock");
             assert!(shown < running[0] + LATENCY + block_ns, "started later than the first callback after the Start's first Clock");
             assert!(matches!(run.audio.follow.arrangement, Arrangement::Playing { .. }));
+            assert_eq!(run.audio.follow.presentation, clock, "the presentation source");
             assert!(run.audio.follow.error.abs() < 1e-9, "the start is on phase by construction: {}", run.audio.follow.error);
         }
     }
@@ -211,7 +231,7 @@ fn followed_start_clock_and_stop_drive_the_click_on_the_received_beats() {
     let early = window(4, 54);
     let late = window(beats120 - 50, beats120);
     let after = window(beats120 + 24, beats120 + beats180);
-    eprintln!("phase error (ms, mean / worst): 120 early {early:?}, 120 late {late:?}, 180 after the step {after:?}");
+    eprintln!("{clock:?}: phase error (ms, mean / worst): 120 early {early:?}, 120 late {late:?}, 180 after the step {after:?}");
     // MEASURED (see the coordination note); the bounds are the test's, not a product threshold.
     assert!(early.1 < BOUND_MS && late.1 < BOUND_MS && after.1 < BOUND_MS, "phase error beyond {BOUND_MS} ms");
     assert!((late.0 - early.0).abs() < DRIFT_MS, "the phase error accumulated: {early:?} then {late:?}");
@@ -227,12 +247,18 @@ const DRIFT_MS: f64 = 0.5;
 /// master's Stop, which stops at once; a second Stop changes nothing (no rewind).
 #[test]
 fn clock_silence_runs_on_until_a_stop_and_a_second_stop_changes_nothing() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        silence_then_stops(clock);
+    }
+}
+
+fn silence_then_stops(clock: Presentation) {
     let (mut script, running) = script(8, 0, 0, false);
     let silent_from = *running.last().unwrap();
     let stop = silent_from + 3_000_000_000;
     script.push((stop, Ev::Stop));
     script.push((stop + 500_000_000, Ev::Stop));
-    let mut run = Run::new();
+    let mut run = Run::new(clock);
     // Until the callback has adopted the last Clock (it runs `LATENCY` ahead of its presentation).
     while presented(run.next_frame()) < silent_from + LATENCY + 50_000_000 {
         run.block(&script, false);
@@ -254,4 +280,206 @@ fn clock_silence_runs_on_until_a_stop_and_a_second_stop_changes_nothing() {
     }
     assert_eq!((run.audio.transport.playing, run.audio.transport.render_position), (false, parked), "the second Stop moved the transport");
     assert_eq!((run.audio.follow.starts, run.audio.follow.stops), (1, 1));
+}
+
+/// The pulses' stamps on another timebase than the callback's presentation (an hour apart): the
+/// callback never jumps the transport to a position far from the Start and never faults; it says
+/// why (`Implausible`), under each presentation source.
+#[test]
+fn stamps_on_another_timebase_never_start_and_never_fault() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        let (script, _) = script(8, 0, 0, true);
+        let hour = 3_600_000_000_000u64;
+        let mut run = Run::new(clock);
+        while run.next < script.len() {
+            let now = presented(run.next_frame()).saturating_sub(LATENCY);
+            while let Some(&(at, ev)) = script.get(run.next).filter(|(at, _)| *at <= now) {
+                // Delivered on time, stamped an hour late.
+                run.push(ev, at + hour);
+                run.next += 1;
+            }
+            run.block(&[], false);
+            assert!(!run.audio.transport.playing, "{clock:?}: started from a pulse an hour away");
+        }
+        assert_eq!(run.audio.follow.starts, 0);
+        assert!(matches!(run.audio.follow.why, Why::Implausible | Why::Waiting), "{clock:?}: {:?}", run.audio.follow.why);
+    }
+}
+
+/// ESCAPED DEFECT (rig, 2026-12-16, f4bf6e42; class: "the callback's state outlives the source it
+/// was about"): the followed source reconfigured while transit runs (the same port bound again
+/// under a new identity, or another port) is a new source with a new generation and a new received
+/// unit, whose anchors count from one again. Its next Start must play, under each presentation
+/// source, whether the reconfiguration comes while stopped or while following plays.
+#[test]
+fn a_source_reconfigured_live_plays_on_its_next_start() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        for (input, while_playing) in [(1, false), (2, false), (1, true), (2, true)] {
+            reconfigured(clock, input, while_playing);
+        }
+    }
+}
+
+fn reconfigured(clock: Presentation, input: u64, while_playing: bool) {
+    let label = format!("{clock:?}, input {input}, while playing {while_playing}");
+    let (first, _) = script(8, 0, 0, !while_playing);
+    let mut run = Run::new(clock);
+    let end = first.last().unwrap().0 + 500_000_000;
+    while presented(run.next_frame()) < end {
+        run.block(&first, false);
+    }
+    assert_eq!(run.audio.follow.starts, 1, "{label}: the first source's Start");
+    assert_eq!(run.audio.transport.playing, while_playing, "{label}");
+    // The reconfiguration, as the worker applies it: the old feed withdrawn, the new one installed.
+    run.feed.withdraw();
+    run.feed = FollowFeed::new(FeedConfig { input, generation: 2 }, Arc::clone(&run.slot));
+    run.next = 0;
+    let quiet = presented(run.next_frame()) + 200_000_000;
+    while presented(run.next_frame()) < quiet {
+        run.block(&[], false);
+    }
+    assert!(!run.audio.transport.playing, "{label}: following went on from a source that is gone");
+    // The new source: the same script a second later on the timeline.
+    let shift = quiet + 1_000_000_000 - BASE;
+    let second: Vec<(u64, Ev)> = first.iter().map(|&(at, e)| (at + shift, e)).collect();
+    let started = second.iter().find(|(_, e)| *e == Ev::Start).unwrap().0;
+    while presented(run.next_frame()) < started + 500_000_000 {
+        run.block(&second, false);
+    }
+    assert!(run.audio.transport.playing, "{label}: the new source's Start did not play (why {:?})", run.audio.follow.why);
+    assert_eq!(run.audio.follow.starts, 2, "{label}");
+}
+
+/// Transport edges faster than callbacks and presses at 2 to 5 a second (rig run 3: "I can't get
+/// it to start following again"): (a) a Stop then a Start between two callbacks restarts from the
+/// top on the new anchor; (b) a Start then a Stop between two callbacks starts nothing; (c) ten
+/// seconds of alternation: 50 ms after every press transit plays exactly when the master runs, and
+/// after the last Stop it is stopped; (d) every master Stop that ends followed playback is counted.
+#[test]
+fn transport_edges_between_callbacks_and_rapid_presses_keep_transit_with_the_master() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        rapid_edges(clock);
+    }
+}
+
+fn rapid_edges(clock: Presentation) {
+    // Clocks for 14 s at 120; the presses: alternation at 200 to 500 ms, then the two
+    // sub-callback pairs (a block is 5.3 ms), then a last Start and Stop.
+    let mut presses: Vec<(u64, Ev)> = Vec::new();
+    let mut at = BASE + 500_000_000;
+    let gaps = [200u64, 350, 500, 250, 450, 300, 200, 400, 500, 220];
+    let mut start = true;
+    while at < BASE + 10_500_000_000 {
+        presses.push((at, if start { Ev::Start } else { Ev::Stop }));
+        start = !start;
+        at += gaps[presses.len() % gaps.len()] * 1_000_000;
+    }
+    if !start {
+        presses.push((at, Ev::Stop));
+        at += 300_000_000;
+    }
+    // (b) Start then Stop 1 ms apart, between two callbacks.
+    let b = at;
+    presses.push((b, Ev::Start));
+    presses.push((b + 1_000_000, Ev::Stop));
+    // A Start, then (a) Stop then Start 1 ms apart while playing.
+    let a = b + 300_000_000;
+    presses.push((a, Ev::Start));
+    presses.push((a + 400_000_000, Ev::Stop));
+    presses.push((a + 401_000_000, Ev::Start));
+    let last_stop = a + 1_400_000_000;
+    presses.push((last_stop, Ev::Stop));
+    let mut script: Vec<(u64, Ev)> = presses.clone();
+    let mut t = BASE as f64;
+    while (t as u64) < last_stop + 1_000_000_000 {
+        script.push((t as u64, Ev::Clock));
+        t += P120;
+    }
+    script.sort_by_key(|(at, _)| *at);
+    let mut run = Run::new(clock);
+    let mut running = false;
+    let mut checks = 0;
+    let mut stops_by_master = 0u64;
+    for (i, &(when, ev)) in presses.iter().enumerate() {
+        let next = presses.get(i + 1).map_or(u64::MAX, |p| p.0);
+        let was_playing = run.audio.transport.playing;
+        let stops_before = run.audio.follow.stops;
+        // 50 ms after the press, unless the next press comes sooner.
+        let check = when + 50_000_000;
+        while presented(run.next_frame()) < check.min(next) {
+            run.block(&script, false);
+        }
+        running = ev == Ev::Start;
+        if check < next {
+            checks += 1;
+            assert_eq!(run.audio.transport.playing, running, "{clock:?}: 50 ms after the {ev:?} at {} ms", (when - BASE) / 1_000_000);
+            if ev == Ev::Stop && was_playing {
+                assert_eq!(run.audio.follow.stops, stops_before + 1, "{clock:?}: (d) the master's Stop was not counted");
+                stops_by_master += 1;
+            }
+        }
+    }
+    while presented(run.next_frame()) < last_stop + 500_000_000 {
+        run.block(&script, false);
+    }
+    assert!(!running && !run.audio.transport.playing, "{clock:?}: playing after the last Stop");
+    assert!(checks > 20, "{clock:?}: {checks} checks");
+    let f = &run.audio.follow;
+    assert_eq!(f.starts, f.stops, "{clock:?}: starts {} stops {} (every start ended)", f.starts, f.stops);
+    assert!(stops_by_master > 10);
+}
+
+/// The master's pause gesture (the Digitakt's Play while playing sends Stop, again sends Continue):
+/// Stop retains transit's position (it is not reset); Continue resumes there on the master's beat
+/// grid from the Continue's first Clock; a second Stop changes nothing; a Start plays from the top.
+#[test]
+fn stop_retains_and_continue_resumes_on_the_masters_grid_and_start_returns_to_the_top() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        pause_and_resume(clock);
+    }
+}
+
+fn pause_and_resume(clock: Presentation) {
+    let at = |s: f64| BASE + (s * 1e9) as u64;
+    let mut script = vec![
+        (at(0.51), Ev::Start),
+        (at(4.51), Ev::Stop),
+        (at(5.01), Ev::Stop),
+        (at(6.01), Ev::Continue),
+        (at(9.01), Ev::Stop),
+        (at(10.01), Ev::Start),
+    ];
+    let mut t = BASE as f64;
+    while t < at(12.0) as f64 {
+        script.push((t as u64 + 300_000, Ev::Clock));
+        t += P120;
+    }
+    script.sort_by_key(|(at, _)| *at);
+    let mut run = Run::new(clock);
+    let until = |run: &mut Run, script: &[(u64, Ev)], to: u64| {
+        while presented(run.next_frame()) < to {
+            run.block(script, false);
+        }
+    };
+    until(&mut run, &script, at(4.4));
+    assert!(run.audio.transport.playing, "{clock:?}: the Start played");
+    until(&mut run, &script, at(4.6));
+    assert!(!run.audio.transport.playing, "{clock:?}: the Stop stopped");
+    let kept = run.audio.follow.retained.expect("the Stop retains the position");
+    assert!((kept - 4.0 * 48.0).abs() < 3.0, "{clock:?}: retained {kept} ticks, not about 4 s at 120 BPM (192)");
+    until(&mut run, &script, at(5.9));
+    assert_eq!(run.audio.follow.retained, Some(kept), "{clock:?}: the second Stop moved the retained position");
+    assert!(!run.audio.transport.playing);
+    until(&mut run, &script, at(6.1));
+    assert!(run.audio.transport.playing, "{clock:?}: the Continue did not resume (why {:?})", run.audio.follow.why);
+    let Arrangement::Playing { q, base } = run.audio.follow.arrangement else { panic!("not following") };
+    assert!((base - kept).abs() <= 12.0 && base % 24.0 == 0.0, "{clock:?}: resumed at {base}, retained {kept}: on the master's beat grid");
+    assert!(q > base && q < base + 6.0, "{clock:?}: q {q} right after the Continue's first Clock");
+    until(&mut run, &script, at(9.1));
+    let resumed = run.audio.follow.retained.unwrap();
+    assert!((resumed - (kept + 3.0 * 48.0)).abs() < 13.0, "{clock:?}: three more seconds from the retained position: {resumed}");
+    until(&mut run, &script, at(10.1));
+    let Arrangement::Playing { q, base } = run.audio.follow.arrangement else { panic!("the Start did not play") };
+    assert!(base == 0.0 && q < 6.0, "{clock:?}: a Start plays from the top: q {q}");
+    assert_eq!((run.audio.follow.starts, run.audio.follow.stops), (3, 2), "{clock:?}");
 }

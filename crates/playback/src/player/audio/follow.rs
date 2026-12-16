@@ -59,6 +59,8 @@ pub struct MasterPosition {
     pub origin: Option<u64>,
     /// The `seq` of the Start that set the origin (none: no Start did).
     pub start_seq: Option<u64>,
+    /// The `seq` of the Continue that set the origin (none: no Continue did).
+    pub continue_seq: Option<u64>,
     /// The running anchor's identity (a new one at every origin).
     pub anchor: Option<u64>,
 }
@@ -103,7 +105,8 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         | u64::from(c.period_ns.is_some()) << 4
         | u64::from(m.origin.is_some()) << 5
         | u64::from(m.start_seq.is_some()) << 6
-        | u64::from(m.anchor.is_some()) << 7;
+        | u64::from(m.anchor.is_some()) << 7
+        | u64::from(m.continue_seq.is_some()) << 8;
     [
         flags,
         s.generation,
@@ -113,7 +116,7 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         m.origin.unwrap_or(0),
         m.start_seq.unwrap_or(0),
         m.anchor.unwrap_or(0),
-        0,
+        m.continue_seq.unwrap_or(0),
     ]
 }
 
@@ -132,7 +135,12 @@ fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
         generation: w[1],
         clock: ClockDomain { ticks: bit(2).then_some(w[2]), newest_ns: bit(3).then_some(w[3]), period_ns: bit(4).then(|| f64::from_bits(w[4])) },
         transport,
-        master: MasterPosition { origin: bit(5).then_some(w[5]), start_seq: bit(6).then_some(w[6]), anchor: bit(7).then_some(w[7]) },
+        master: MasterPosition {
+            origin: bit(5).then_some(w[5]),
+            start_seq: bit(6).then_some(w[6]),
+            continue_seq: bit(8).then_some(w[8]),
+            anchor: bit(7).then_some(w[7]),
+        },
     })
 }
 
@@ -144,8 +152,61 @@ fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
 pub struct FollowSlot {
     seq: AtomicU64,
     words: [AtomicU64; WORDS],
-    rendered: [AtomicU64; 5],
+    rendered: [AtomicU64; RENDERED],
 }
+
+const RENDERED: usize = 10;
+
+/// Why the callback did what it did at its last block while a source was followed (the rig's
+/// log reads it: the first thing to look at when playback does not follow).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Why {
+    /// No source followed (or never read).
+    #[default]
+    Off,
+    /// Following, not playing: the master is not running from a Start this callback has not
+    /// played yet.
+    Waiting,
+    /// A start is due but no presentation time exists for the block (no device clock map and no
+    /// callback-entry time).
+    NoPresentation,
+    /// A start is due but the snapshot gives no target (no running count, stamp or period).
+    NoTarget,
+    /// A start is due but the block's presentation is implausibly far from the newest pulse
+    /// (over [`PLAUSIBLE_NS`]): two clock domains disagree; nothing starts rather than jump.
+    Implausible,
+    Started,
+    Playing,
+    Stopped,
+}
+
+impl Why {
+    fn code(self) -> u64 {
+        self as u64
+    }
+
+    fn of(code: u64) -> Self {
+        [Self::Off, Self::Waiting, Self::NoPresentation, Self::NoTarget, Self::Implausible, Self::Started, Self::Playing, Self::Stopped]
+            .get(usize::try_from(code).unwrap_or(0))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+/// Where the block's presentation time came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Presentation {
+    #[default]
+    None,
+    /// The device clock map (the intended source).
+    Map,
+    /// No valid map: the callback's entry host time plus the frames to the block (no output
+    /// latency: the click then lags the master by the device's output latency).
+    Entry,
+}
+
+/// A start needs the block's presentation within this of the newest pulse's stamp (one second).
+pub const PLAUSIBLE_NS: u64 = 1_000_000_000;
 
 /// What the callback last did while following, for the rig's log line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -158,6 +219,14 @@ pub struct Rendered {
     pub error: f64,
     pub starts: u64,
     pub stops: u64,
+    /// Blocks the callback stepped while following (moves while the callback runs).
+    pub blocks: u64,
+    /// The source generation of the last snapshot the callback adopted.
+    pub generation: u64,
+    pub why: Why,
+    pub presentation: Presentation,
+    /// The last block's presentation time minus the newest pulse's stamp (ns; 0 without both).
+    pub since_pulse_ns: i64,
 }
 
 /// The slot a rig build's worker feed and callback share (`None` in tests: each test makes its own).
@@ -197,7 +266,23 @@ impl FollowSlot {
 
     /// The callback's diagnostics (relaxed stores; the audio thread only).
     fn render_report(&self, r: &Rendered) {
-        let words = [r.q.to_bits(), r.v_seg.to_bits(), r.error.to_bits(), r.starts, r.stops];
+        let presentation = match r.presentation {
+            Presentation::None => 0,
+            Presentation::Map => 1,
+            Presentation::Entry => 2,
+        };
+        let words = [
+            r.q.to_bits(),
+            r.v_seg.to_bits(),
+            r.error.to_bits(),
+            r.starts,
+            r.stops,
+            r.blocks,
+            r.generation,
+            r.why.code(),
+            presentation,
+            r.since_pulse_ns as u64,
+        ];
         for (slot, word) in self.rendered.iter().zip(words) {
             slot.store(word, Ordering::Relaxed);
         }
@@ -206,8 +291,24 @@ impl FollowSlot {
     /// The callback's last diagnostics (may mix two blocks' values; for the log only).
     #[must_use]
     pub fn rendered(&self) -> Rendered {
-        let w: [u64; 5] = std::array::from_fn(|i| self.rendered.get(i).map_or(0, |a| a.load(Ordering::Relaxed)));
-        Rendered { q: f64::from_bits(w[0]), v_seg: f64::from_bits(w[1]), error: f64::from_bits(w[2]), starts: w[3], stops: w[4] }
+        let w: [u64; RENDERED] = std::array::from_fn(|i| self.rendered.get(i).map_or(0, |a| a.load(Ordering::Relaxed)));
+        let presentation = match w[8] {
+            1 => Presentation::Map,
+            2 => Presentation::Entry,
+            _ => Presentation::None,
+        };
+        Rendered {
+            q: f64::from_bits(w[0]),
+            v_seg: f64::from_bits(w[1]),
+            error: f64::from_bits(w[2]),
+            starts: w[3],
+            stops: w[4],
+            blocks: w[5],
+            generation: w[6],
+            why: Why::of(w[7]),
+            presentation,
+            since_pulse_ns: w[9] as i64,
+        }
     }
 
     /// The newest snapshot: `Ok(None)` when no source is followed, `Err(())` when a publication
@@ -237,7 +338,7 @@ pub(in crate::player) enum Arrangement {
     Idle,
     /// Playing: `q` is the musical position of the next block's first frame, in Clock ticks from
     /// the session's top (the Start's origin is the session's tick 0).
-    Playing { q: f64 },
+    Playing { q: f64, base: f64 },
 }
 
 /// The callback's follow state: the three domains as last adopted, kept apart, and transit's
@@ -251,9 +352,11 @@ pub(in crate::player) struct Follow {
     fresh: bool,
     /// The anchor whose Start was consumed (played, or seen already running when following began):
     /// a later start needs a new one.
-    consumed: Option<u64>,
-    /// The slot has been read since the source appeared.
-    primed: bool,
+    /// An anchor identity is the received unit's own count, from one again in every new feed: it
+    /// is kept with the source generation it belongs to (a live reconfiguration is a new source).
+    consumed: Option<(u64, u64)>,
+    /// The source generation the slot was last read for (none: no source followed).
+    primed: Option<u64>,
     pub(in crate::player) arrangement: Arrangement,
     /// Clock ticks per render frame for the current segment.
     pub(in crate::player) v_seg: f64,
@@ -262,6 +365,17 @@ pub(in crate::player) struct Follow {
     /// Starts and stops applied by following (diagnostics and tests).
     pub(in crate::player) starts: u64,
     pub(in crate::player) stops: u64,
+    /// Diagnostics: blocks stepped, why the last one did what it did, its presentation source and
+    /// its presentation minus the newest pulse.
+    pub(in crate::player) blocks: u64,
+    pub(in crate::player) why: Why,
+    pub(in crate::player) presentation: Presentation,
+    pub(in crate::player) since_pulse_ns: i64,
+    /// The callback's entry: its host time and its first output frame (the presentation fallback).
+    pub(in crate::player) entry: Option<(u64, u64)>,
+    /// Transit's arrangement position (Clock ticks from the top) where followed playback last
+    /// stopped: a master Continue resumes there. Transit's own; never published to the slot.
+    pub(in crate::player) retained: Option<f64>,
 }
 
 /// What the callback does with this block.
@@ -284,6 +398,11 @@ impl Follow {
         Self { slot, ..Self::default() }
     }
 
+    /// The running anchor's identity across sources: (generation, anchor).
+    fn key(s: &FollowSnapshot) -> Option<(u64, u64)> {
+        s.master.anchor.map(|a| (s.generation, a))
+    }
+
     /// Following is in force (a source is followed): local Play and Locate do not move the
     /// transport while it is.
     pub(in crate::player) fn active(&self) -> bool {
@@ -299,20 +418,19 @@ impl Follow {
         match slot.read() {
             Ok(None) => {
                 self.adopted = None;
-                self.primed = false;
+                self.primed = None;
             }
             Ok(Some(s)) => {
                 if self.adopted != Some(s) {
                     self.adopted = Some(s);
                     self.fresh = true;
                 }
-                if !self.primed {
-                    // Following begins: a master already running is not joined (slice 4); its
-                    // anchor counts as consumed until a new Start.
-                    self.primed = true;
-                    if s.transport == MasterTransport::Running {
-                        self.consumed = s.master.anchor;
-                    }
+                if self.primed != Some(s.generation) {
+                    // Following begins, or a new source (generation) replaced the one followed: a
+                    // master already running is not joined (slice 4); its anchor counts as consumed
+                    // until a new Start. Nothing of the previous source's anchors carries over.
+                    self.primed = Some(s.generation);
+                    self.consumed = (s.transport == MasterTransport::Running).then_some(Self::key(&s)).flatten();
                 }
             }
             Err(()) => {}
@@ -331,6 +449,25 @@ impl Follow {
         sample_of: impl Fn(f64) -> f64,
     ) -> Step {
         self.adopt();
+        self.blocks = self.blocks.wrapping_add(1);
+        self.since_pulse_ns = match (t, self.adopted.and_then(|s| s.clock.newest_ns)) {
+            (Some(t), Some(stamp)) => i64::try_from(i128::from(t) - i128::from(stamp)).unwrap_or(i64::MAX),
+            _ => 0,
+        };
+        let step = self.decide(playing, t, frames, ns_per_frame, sample_of);
+        if let Some(why) = match step {
+            Step::Off => Some(Why::Off),
+            Step::Start(_) => Some(Why::Started),
+            Step::Stop => Some(Why::Stopped),
+            Step::Play(_) => Some(Why::Playing),
+            Step::Idle => None,
+        } {
+            self.why = why;
+        }
+        step
+    }
+
+    fn decide(&mut self, playing: bool, t: Option<u64>, frames: usize, ns_per_frame: f64, sample_of: impl Fn(f64) -> f64) -> Step {
         let Some(s) = self.adopted else {
             if let Arrangement::Playing { .. } = std::mem::take(&mut self.arrangement) {
                 // The source went away while following played: stop.
@@ -339,67 +476,100 @@ impl Follow {
             }
             return Step::Off;
         };
-        if let Arrangement::Playing { q } = self.arrangement {
+        if let Arrangement::Playing { q, base } = self.arrangement {
             if !playing {
-                // Stopped locally (or by the master's Stop through the host): stay stopped until a
-                // new Start.
+                // Stopped by transit's own Stop (the host path admits none of the master's
+                // transport while following): stay stopped until a new Start. Counted with the
+                // stops, so every end of followed playback is.
                 self.arrangement = Arrangement::Idle;
+                self.retained = Some(q);
+                self.stops += 1;
+                self.why = Why::Waiting;
                 return Step::Idle;
             }
-            if s.transport != MasterTransport::Running || s.master.anchor != self.consumed {
+            if s.transport != MasterTransport::Running || Self::key(&s) != self.consumed {
                 // The master's Stop (or a new Start's origin): stop at once. Idempotent: a second
                 // Stop finds nothing playing and rewinds nothing.
+                // Transit's arrangement position is retained for the master's Continue.
                 self.arrangement = Arrangement::Idle;
+                self.retained = Some(q);
                 self.stops += 1;
                 return Step::Stop;
             }
             if std::mem::take(&mut self.fresh) {
-                self.rate(&s, q, t, ns_per_frame);
+                self.rate(&s, q, base, t, ns_per_frame);
             }
-            return self.advance(q, frames, &sample_of);
+            return self.advance(q, base, frames, &sample_of);
         }
-        let startable =
-            s.transport == MasterTransport::Running && s.master.start_seq.is_some() && s.master.anchor.is_some() && s.master.anchor != self.consumed;
+        // A Start plays from the session's top; a Continue resumes transit's retained position (its
+        // own arrangement position where following last stopped; the top when none).
+        let base = if s.master.start_seq.is_some() {
+            Some(0.0)
+        } else if s.master.continue_seq.is_some() {
+            // On the master's beat grid: the master resumes at its own retained tick (the
+            // Continue's origin); transit resumes at the position nearest its retained one whose
+            // beat phase is the master's, so the clicks stay on the master's beats.
+            let retained = self.retained.unwrap_or(0.0);
+            let origin = s.master.origin.map_or(retained, |o| o as f64);
+            let beat = 24.0;
+            Some((origin + beat * ((retained - origin) / beat).round()).max(0.0))
+        } else {
+            None
+        };
+        let startable = s.transport == MasterTransport::Running && base.is_some() && Self::key(&s).is_some() && Self::key(&s) != self.consumed;
         if !startable {
+            self.why = Why::Waiting;
             return Step::Idle;
         }
-        // Held until the device clock presents the block (as recording starts are).
-        let Some(t) = t else { return Step::Idle };
-        let Some(q) = s.target(t) else { return Step::Idle };
-        let q = q.max(0.0);
-        self.consumed = s.master.anchor;
+        // Held until the block has a presentation time.
+        let Some(t) = t else {
+            self.why = Why::NoPresentation;
+            return Step::Idle;
+        };
+        let base = base.unwrap_or(0.0);
+        let Some(q) = s.target(t).map(|since| base + since.max(0.0)) else {
+            self.why = Why::NoTarget;
+            return Step::Idle;
+        };
+        if self.since_pulse_ns.unsigned_abs() > PLAUSIBLE_NS || !q.is_finite() {
+            // Two clock domains disagree: never jump the transport to a position far from the
+            // Start (and never fault the callback on an unrepresentable one).
+            self.why = Why::Implausible;
+            return Step::Idle;
+        }
+        self.consumed = Self::key(&s);
         self.fresh = false;
         self.starts += 1;
-        self.rate(&s, q, Some(t), ns_per_frame);
+        self.rate(&s, q, base, Some(t), ns_per_frame);
         let from = sample_of(q).round() as Samples;
-        self.arrangement = Arrangement::Playing { q };
+        self.arrangement = Arrangement::Playing { q, base };
         Step::Start(from)
     }
 
     /// The segment's rate at an adoption: `v + clamp(e/W, -1% v, +1% v)` in ticks per render frame,
     /// `e` the target minus the position at the block's presentation. Without a presentation time
     /// or a target the correction is off (`v` alone); without a period the rate is kept.
-    fn rate(&mut self, s: &FollowSnapshot, q: f64, t: Option<u64>, ns_per_frame: f64) {
+    fn rate(&mut self, s: &FollowSnapshot, q: f64, base: f64, t: Option<u64>, ns_per_frame: f64) {
         let Some(period) = s.clock.period_ns.filter(|p| p.is_finite() && *p > 0.0) else { return };
         let v = ns_per_frame / period;
-        let e = t.and_then(|t| s.target(t)).map_or(0.0, |target| target - q);
+        let e = t.and_then(|t| s.target(t)).map_or(0.0, |target| base + target - q);
         self.error = e;
         let w = W_TICKS * period / ns_per_frame;
         let cap = CAP * v;
         self.v_seg = v + (e / w).clamp(-cap, cap);
     }
 
-    fn advance(&mut self, q: f64, frames: usize, sample_of: &impl Fn(f64) -> f64) -> Step {
+    fn advance(&mut self, q: f64, base: f64, frames: usize, sample_of: &impl Fn(f64) -> f64) -> Step {
         let end = q + self.v_seg * frames as f64;
         let span = (sample_of(end).round() - sample_of(q).round()) as i64;
-        self.arrangement = Arrangement::Playing { q: end };
+        self.arrangement = Arrangement::Playing { q: end, base };
         Step::Play(span.max(0))
     }
 
     /// The span of the block after a start (the start's own block).
     pub(in crate::player) fn first_span(&mut self, frames: usize, sample_of: impl Fn(f64) -> f64) -> i64 {
         match self.arrangement {
-            Arrangement::Playing { q } => match self.advance(q, frames, &sample_of) {
+            Arrangement::Playing { q, base } => match self.advance(q, base, frames, &sample_of) {
                 Step::Play(span) => span,
                 _ => frames as i64,
             },
@@ -413,10 +583,22 @@ impl Follow {
     fn report(&self) {
         if let Some(slot) = &self.slot {
             let q = match self.arrangement {
-                Arrangement::Playing { q } => q,
-                Arrangement::Idle => 0.0,
+                Arrangement::Playing { q, .. } => q,
+                // Stopped: the retained position (where a Continue resumes).
+                Arrangement::Idle => self.retained.unwrap_or(0.0),
             };
-            slot.render_report(&Rendered { q, v_seg: self.v_seg, error: self.error, starts: self.starts, stops: self.stops });
+            slot.render_report(&Rendered {
+                q,
+                v_seg: self.v_seg,
+                error: self.error,
+                starts: self.starts,
+                stops: self.stops,
+                blocks: self.blocks,
+                generation: self.adopted.map_or(0, |s| s.generation),
+                why: self.why,
+                presentation: self.presentation,
+                since_pulse_ns: self.since_pulse_ns,
+            });
         }
     }
 }
@@ -430,12 +612,36 @@ impl Audio {
 
     /// The host time presenting render frame 0 of the block about to render: the device clock
     /// map's time of the next output frame plus the converter's lead (as the external MIDI block's).
-    fn follow_presentation(&self) -> Option<u64> {
+    /// Without a valid map (a driver whose stamps never fit, or a map still warming up), the
+    /// callback's entry host time plus the output frames from the callback's first frame to the
+    /// block, the same fallback the external MIDI block uses; it leaves out the device's output
+    /// latency. Both are on the runtime's host origin, the MIDI arrival stamps' timebase.
+    fn follow_presentation(&self) -> (Option<u64>, Presentation) {
         let state = &self.transport;
-        let base = state.presented(state.timeline.next_output())?;
+        let next = state.timeline.next_output();
+        let ns_per_output = 1e9 / f64::from(self.device_rate.max(1));
+        let (base, source) = match state.presented(next) {
+            Some(base) => (base, Presentation::Map),
+            None => match self.follow.entry {
+                Some((now, first)) => {
+                    let ahead = next.saturating_sub(first) as f64 * ns_per_output;
+                    (now.saturating_add(ahead as u64), Presentation::Entry)
+                }
+                None => return (None, Presentation::None),
+            },
+        };
         let step = u64::from(self.sample_rate) * u64::from(state.speed);
-        let lead = self.read.lead(step) * 1e9 / f64::from(self.device_rate.max(1));
-        Some(if lead < 0.0 { base.saturating_sub((-lead) as u64) } else { base.saturating_add(lead as u64) })
+        let lead = self.read.lead(step) * ns_per_output;
+        (Some(if lead < 0.0 { base.saturating_sub((-lead) as u64) } else { base.saturating_add(lead as u64) }), source)
+    }
+
+    /// The callback's entry for the presentation fallback (one clock read per callback).
+    pub(super) fn follow_entry(&mut self) {
+        let first = self.transport.timeline.next_output();
+        let now = self.clock_origin.now_ns();
+        #[cfg(test)]
+        let now = external::frame_clock_now(first, self.device_rate).or(now);
+        self.follow.entry = now.map(|now| (now, first));
     }
 
     /// The follow step at a block boundary of `frames` (the render path, before the mix): starts or
@@ -446,7 +652,8 @@ impl Audio {
         if self.transport.count_in.is_some() || self.transport.waiting.is_some() {
             return Ok(None);
         }
-        let t = self.follow_presentation();
+        let (t, presentation) = self.follow_presentation();
+        self.follow.presentation = presentation;
         let ns_per_frame = 1e9 / f64::from(self.sample_rate.max(1));
         let playing = self.transport.playing;
         let (step, first) = {
