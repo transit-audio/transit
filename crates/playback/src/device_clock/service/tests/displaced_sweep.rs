@@ -63,8 +63,8 @@ const MAIN_FAILURES: [(u64, usize, usize); 3] = [(256, 4_860, 4_878), (1_024, 5_
 /// What observed placement gives on each period, MEASURED: zero failures of 15,123 (b076k-scratch
 /// logs every case's class). At the switch it was 1,071 (392, 462, 217): 1,070 Exacts across an
 /// undeclared excursion above 2 ms of one or two blocks, which the robust levels outvoted and no
-/// interval recorded (the sweep ruling's DECISION WRONG; corrected by excursion detection,
-/// `record/start/observed/excursion.rs`), and one refusal whose edge split the oracle's reach did
+/// interval recorded (the sweep ruling's DECISION WRONG; corrected then by excursion detection,
+/// since replaced by the three outcomes' Exact span), and one refusal whose edge split the oracle's reach did
 /// not reconstruct (ORACLE; corrected by [`edge_reach`]). No exemption: every case is judged.
 /// Any failing outcome must still be a refusal or an Exact within one frame of the truth
 /// ([`Tally::off_truth`]).

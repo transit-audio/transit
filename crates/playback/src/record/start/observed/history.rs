@@ -1,6 +1,5 @@
 //! An input generation's observation history: the fixed-capacity ring, admission, the
 //! non-evidence classes and the search keys (design section a line 2, section f).
-use super::excursion::Judgment;
 use super::store::Store;
 use super::{CAPACITY, MAX_ESTIMATE_BACKSTEP_NS, RATES};
 use crate::device_clock::{ClockKey, Observation, Quality};
@@ -38,9 +37,6 @@ pub(crate) struct Entry {
     /// is not before the previous entry's end, its end is representable, and its nominal rate is
     /// the generation's (within 8 to 768 kHz). False for a hole and for a substituted ordinal.
     pub ordinal_ok: bool,
-    /// What the comparisons judged of an evidence entry (`excursion.rs`): pending until the split
-    /// after it finalizes or is found unevaluated.
-    pub judged: Judgment,
 }
 
 impl Entry {
@@ -54,7 +50,6 @@ impl Entry {
         quality: Quality::Invalid,
         class: Class::Unusable,
         ordinal_ok: false,
-        judged: Judgment::Pending,
     };
     fn marker(first_frame: u64, frames: u32, host_ns: u64, class: Class) -> Self {
         Self { first_frame, frames, host_ns, class, ..Self::EMPTY }
@@ -85,8 +80,6 @@ pub(crate) enum Found {
     Veto,
     Admission,
     Dispatch,
-    /// One observation beyond `L` from both neighboring established levels (`excursion.rs`).
-    Excursion,
 }
 
 /// An uncertain interval: frames `[start_frame, end_frame)`, with host times for the log.
@@ -333,16 +326,6 @@ impl History {
     pub(crate) fn admission_found(&self) -> (u64, Option<Interval>) {
         self.admission_found
     }
-    /// Keep entry `j`'s judgment (while it is in the ring).
-    pub(super) fn set_judgment(&mut self, j: u64, judgment: Judgment) {
-        if j >= self.oldest()
-            && j < self.pushed
-            && let Some(entry) = self.entries.get_mut((j % CAPACITY as u64) as usize)
-        {
-            entry.judged = judgment;
-        }
-    }
-
     /// Entry `seq`, unless it was never stored or has been evicted.
     pub(crate) fn entry(&self, seq: u64) -> Option<&Entry> {
         if seq < self.oldest() || seq >= self.pushed {
@@ -420,7 +403,6 @@ impl History {
                     quality: stamp.quality,
                     class: Class::Evidence,
                     ordinal_ok,
-                    judged: Judgment::Pending,
                 });
                 Admission::Admitted
             }

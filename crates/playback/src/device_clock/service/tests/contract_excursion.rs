@@ -17,7 +17,7 @@
 //! Both run with a worker step after every callback, so their drains are identical too.
 use super::displaced::{Cadence, Case, Kind, OPENED, Shift};
 use super::displaced_stream::{Outcome, Run, record};
-use crate::record::start::observed::{Decision, Found};
+use crate::record::start::observed::Decision;
 
 /// The excursion's size.
 const D: i64 = 2_100_000;
@@ -78,24 +78,6 @@ fn the_indistinguishable_pair_gets_one_outcome_and_it_is_not_exact() {
     assert!(!matches!(a.outcome, Outcome::Exact(_) | Outcome::Pending), "an excursion over 2 ms is never placed Exact: {:?}", a.outcome);
 }
 
-/// DETECTION, asserted apart from the outcome: each history records the excursion of blocks 32
-/// and 33 (each beyond 2 ms of both neighboring four-point levels) as one final interval over
-/// their frames, found by excursion detection; the robust levels around it are unchanged.
-#[test]
-fn the_pair_s_excursion_is_detected_in_both_histories() {
-    let (a, b) = runs();
-    for run in [&a, &b] {
-        let history = &run.stream.shadow.history;
-        let (count, newest) = history.excursions_found();
-        assert_eq!(count, 2, "blocks 32 and 33 are each an excursion");
-        assert_eq!(newest.map(|i| (i.start_frame, i.end_frame)), Some((33 * 1_024, 34 * 1_024)));
-        let records = history.store().records();
-        let record = records.iter().find(|r| r.found(Found::Excursion)).expect("the excursion is recorded");
-        assert_eq!((record.start_frame, record.end_frame, record.final_end()), (FROM * 1_024, (FROM + 2) * 1_024, true), "{records:?}");
-        assert!(record.excursion_only(), "no other comparison found it: {records:?}");
-    }
-}
-
 /// THE OUTCOME under the own-block ruling (coordinator's ruling R-A, 2026-12-16): one outcome for
 /// both streams, never Exact: Estimated 34304, on stream A's truth and 101 frames (2.1 ms) before
 /// stream B's. The evidence cannot tell the pair apart; an Estimated placement 2.1 ms off is the
@@ -117,25 +99,21 @@ fn after_the_excursion(blocks: u64) -> Run {
     record(&case)
 }
 
-/// Before the region and within the settling second: Refused Changed (the region, 320 ms after the
-/// excursion, does not reach it).
+/// Before the region and within the second before the start (the region, 320 ms after the
+/// excursion, does not reach it): no comparison records the one-block excursion, so the start has
+/// its basis; the second before it spans more than 2 ms: Estimated, never Exact.
 #[test]
-fn an_excursion_before_the_region_refuses_changed_until_a_second_has_settled() {
+fn an_excursion_before_the_region_is_estimated_never_exact() {
     let run = after_the_excursion(15);
     let decided = run.stream.shadow.decided.map(|(d, _)| d);
-    // The three outcomes: no comparison records the one-block excursion; the start has its basis,
-    // and the second before it spans more than 2 ms: Estimated, never Exact.
     assert_eq!(decided.map(|d| d.verdict().0), Some(crate::record::start::observed::Verdict::Estimated), "{decided:?}");
 }
 
-/// A settled second after it (1.2 s): placed Exact on the stamps' line (E5). The excursion was
-/// recorded, and its record pruned once settled for every later start (nothing pins it: the start
-/// came later).
+/// A clean second after it (1.2 s): placed Exact on the stamps' line.
 #[test]
 fn an_excursion_settled_before_the_start_is_e5() {
     let run = after_the_excursion(56);
     let truth = run.truth.unwrap();
     assert!(matches!(run.outcome, Outcome::Exact(got) if got.abs_diff(truth) <= 1), "{:?}, truth {truth}", run.outcome);
-    assert_eq!(run.stream.shadow.history.excursions_found().0, 2, "detected");
     assert!(matches!(run.stream.shadow.decided, Some((Decision::Exact { .. }, _))), "{:?}", run.stream.shadow.decided);
 }

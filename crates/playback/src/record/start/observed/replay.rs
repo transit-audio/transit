@@ -33,7 +33,7 @@ pub(crate) struct Logged {
     pub end_frame: u64,
     pub start_host: u64,
     pub end_host: u64,
-    pub found_by: [bool; 6],
+    pub found_by: [bool; 5],
 }
 
 /// The replay of one open.
@@ -208,7 +208,7 @@ pub(crate) fn duty_cycle(observations: &[Observation]) -> Report {
             end_frame: r.end_frame,
             start_host: r.start_host,
             end_host: r.end_host,
-            found_by: [Found::FourPoint, Found::Dense, Found::Veto, Found::Admission, Found::Dispatch, Found::Excursion].map(|f| r.found(f)),
+            found_by: [Found::FourPoint, Found::Dense, Found::Veto, Found::Admission, Found::Dispatch].map(|f| r.found(f)),
         })
         .collect();
     Report { presses, intervals, detections: history.found().0 }

@@ -150,16 +150,3 @@ fn the_declaration_column_never_invalidates_a_valid_stamp() {
     let seen: Vec<(Quality, bool)> = rows.iter().map(|o| (o.stamp.quality, o.stamp.discontinuity)).collect();
     assert_eq!(seen, [(Quality::BackendEstimate, true), (Quality::Invalid, true), (Quality::Measured, false), (Quality::Arrival, false)]);
 }
-
-/// The replay's accounting counts excursion detections (the review's known issue): open 0 of the
-/// Focusrite trace with one observation's capture stamp 3.5 ms early (block 200, a lone
-/// excursion) reports one detection, and its record found by excursion detection.
-#[test]
-fn the_replay_counts_an_excursion_among_its_detections() {
-    let mut observations = super::observed_trace::focusrite(0);
-    observations[200].stamp.backend_frame_ns -= 3_500_000;
-    let report = duty_cycle(&observations);
-    summary("focusrite with one excursion", 0, &report);
-    assert_eq!(report.detections, 1, "the excursion is a detection");
-    assert!(report.intervals.iter().any(|i| i.found_by[5]), "{:?}", report.intervals);
-}

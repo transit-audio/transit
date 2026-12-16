@@ -107,17 +107,14 @@ fn c4_two_sparse_excursions_are_never_placed_exact_across() {
 
 /// C3's second consequence: the excursion before the declared break belongs to the scope that
 /// break closes, so a start in the new scope (the middle of block 36, three observations after the
-/// break, well inside a second) inherits no settling requirement from it: Exact on the line (a
-/// declared reset is a fresh history, design E1), and the excursion recorded in scope 0.
+/// break, well inside a second) inherits no settling requirement from it and reads no evidence of
+/// it: Exact on the line (a declared reset is a fresh history, design E1).
 #[test]
 fn a_start_after_a_declared_break_inherits_no_settling_from_the_scope_it_closed() {
     let a = stream_a(960, &[32], |c| c.middle(36), &[33]);
     let run = record(&a);
     let truth = run.truth.unwrap();
     eprintln!("new scope: {:?} (truth {truth}), decided {:?}", run.outcome, run.stream.shadow.decided);
-    let records = run.stream.shadow.history.store().records();
-    let excursion = records.iter().find(|r| r.found(crate::record::start::observed::Found::Excursion)).expect("the excursion is recorded");
-    assert_eq!((excursion.start_frame, excursion.scope), (32 * 960, 0), "recorded in the scope of its own frames: {records:?}");
     assert!(matches!(run.outcome, Outcome::Exact(got) if got.abs_diff(truth) <= 1), "{:?}, truth {truth}", run.outcome);
 }
 

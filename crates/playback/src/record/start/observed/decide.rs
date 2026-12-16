@@ -486,9 +486,7 @@ impl History {
     /// Whether an interval of `scope` touches the region (a veto only from the start's side after
     /// its missing evidence: the asymmetric veto).
     fn region_touched(&self, support: &Support, scope: u64) -> bool {
-        self.region(support).is_some_and(|(_, start, end)| {
-            self.store.records().iter().any(|r| r.scope == scope && !r.excursion_only() && r.touches_region(start, end))
-        })
+        self.region(support).is_some_and(|(_, start, end)| self.store.records().iter().any(|r| r.scope == scope && r.touches_region(start, end)))
     }
 
     /// `frame` is the final estimate `F`; `f_hat` the provisional `F̂`, from which the settling

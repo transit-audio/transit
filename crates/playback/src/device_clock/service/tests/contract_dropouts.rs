@@ -260,7 +260,19 @@ fn e5_invalid_later_latch() {
 fn drops_around_a_transition() {
     let mut case = with(base(ms(250)), &[Shift::new(Kind::Capture, -20 * MS, 2, 4)]);
     case.dropped = Some(|k| k == 3);
-    row("Drops around a transition", &record(&case), Some(12_000), refused(Unstable));
+    // Ruling R-B (2026-12-16, the excursion judgment removed): still Unplaced, audio kept. The
+    // row's only record, [8192, 16384), was found by the veto comparison AND excursion detection;
+    // without excursion detection nothing records it, so the start waits and is refused at 2255 ms
+    // because the dropped block left its timing unavailable (Capacity, Dropped), where it was
+    // refused at 1515 ms as unstable (Unstable, Touching).
+    row_changed(
+        "Drops around a transition",
+        &record(&case),
+        Some(12_000),
+        refused(CapacityDropped),
+        None,
+        "the timing information needed to place the take was unavailable (decided at 2255 ms; was Unstable at 1515 ms, its record found by the veto and excursion detection)",
+    );
 }
 
 #[test]

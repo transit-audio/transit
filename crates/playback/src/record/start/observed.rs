@@ -23,7 +23,6 @@ mod compare;
 mod compare_tests;
 mod decide;
 mod dense;
-mod excursion;
 mod history;
 #[cfg(test)]
 mod history_tests;
@@ -46,8 +45,6 @@ pub(crate) use place::{Basis, Ordinal, Placement, Start};
 pub(crate) use compare::{Group, Outcome, Split};
 #[cfg(test)]
 pub(crate) use decide::{Capacity, Cause, Decision, Verdict};
-#[cfg(test)]
-pub(crate) use excursion::Judgment;
 #[cfg(test)]
 pub(crate) use history::{Admission, Entry};
 #[cfg(test)]
