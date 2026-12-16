@@ -24,7 +24,6 @@ fn step(m: &mut Real, t: &mut T, n: usize, pos: i64, vol: f32) {
 /// ordinals 32 to 543, and both the jump and the floor crossing fall at its index 480 (render
 /// ordinal 992). One point is written for that application.
 #[test]
-#[should_panic(expected = "RED UNTIL the producer fix of its class (r7): CR1: an application written more than once: [(Volume, 992, [5000, 5000])]")]
 fn cr1_a_jump_at_an_interior_floor_crossing_writes_one_point() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 512, false);

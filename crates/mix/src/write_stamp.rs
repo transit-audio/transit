@@ -871,7 +871,8 @@ impl StampWriter {
         loop {
             let (x, end) = reads.segment(i, at.frames);
             segs.note(i, x);
-            if x != prev.saturating_add(1) {
+            let jumped = x != prev.saturating_add(1);
+            if jumped {
                 // At the block's first sample the glide's place before it is the previous block's.
                 let g = i.checked_sub(1).map_or_else(|| glide.before_db(), |j| glide.db(j));
                 push(self, &mut run, StampKind::End, prev, ord(i).plus(-1), g);
@@ -881,15 +882,17 @@ impl StampWriter {
             // Applied is the new run's (its value took effect at the run's first read), never a
             // point of the run the crossing closes. Where the reads also jump at that sample, the
             // jump's Start above already begins the run there: one Start per application (I3).
-            if i == 0 && cross == Some(0) && x == prev.saturating_add(1) {
+            if i == 0 && cross == Some(0) && !jumped {
                 push(self, &mut run, StampKind::Start, x, ord(0), glide.db(0));
             }
             if i == 0 && due {
                 push(self, &mut run, StampKind::Applied, x, ord(0), glide.start_db());
             }
-            // The crossing and the landing inside this segment, in sample order.
+            // The crossing and the landing inside this segment, in sample order. A crossing at the
+            // segment's first read where the reads jump is the jump's Start already (I3, at any
+            // sample of the block: review of steps 4.2 and 4.2b, CR1).
             let mut inside = [
-                cross.filter(|c| *c > 0 && (i..end).contains(c)).map(|c| (c, StampKind::Start)),
+                cross.filter(|c| *c > 0 && (i..end).contains(c) && !(jumped && *c == i)).map(|c| (c, StampKind::Start)),
                 land.filter(|l| (i..end).contains(l)).map(|l| (l, StampKind::GlideEnd)),
             ];
             // Two at most: one compare puts them in order (a crossing first when both fall at once).
