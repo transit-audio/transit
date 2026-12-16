@@ -236,9 +236,17 @@ pub(crate) fn recovered_lead_said(said: &[String], placed: i64, rate: u32, frame
     assert_eq!(any, exact, "in no other form: {ctx}");
 }
 
-fn named(r: &Recovered) -> bool {
+/// A file holding audio that recovery did not place is said once with its full path AND listed
+/// once (review N6: ruling A requires the listing, so a sentence alone no longer passes); with no
+/// plan, listed for discovery with its reason. (The listed entry's path is matched by the file's
+/// name: the entry is shown with `Debug`, which doubles a Windows path's separators.)
+fn named(r: &Recovered, kind: Plan) -> bool {
     let p = r.path.display().to_string();
-    r.said.iter().chain(&r.missing).chain(&r.unplaced).any(|s| s.contains(&p))
+    let file = r.path.file_name().unwrap().to_string_lossy().into_owned();
+    let said = r.said.iter().filter(|s| s.contains(&p)).count();
+    let listed: Vec<&String> = r.unplaced.iter().filter(|u| u.contains(&format!("{file}\", reason"))).collect();
+    let reason = kind != Plan::Missing || listed.iter().all(|u| u.contains(transit_engine::autosave::DISCOVERED_TAKE));
+    said == 1 && listed.len() == 1 && reason
 }
 
 /// The recovered file's samples, decoded, against what the writer wrote for its first `frames`.
@@ -287,13 +295,22 @@ fn check(tag: &str, kind: Plan, desc: Desc, frames: u64, lead: u64, lost: bool, 
     if desc != Desc::NoHeader {
         assert!(r.after.is_some(), "the take file is kept: {ctx}");
     }
+    // A creation header not wholly on disk (or no file) under a plan naming it is reported in
+    // `missing` once, and only there (ruling A: sufficient, nothing recorded); with no plan,
+    // nothing names it.
+    let reported = r.missing.iter().filter(|m| m.contains(&r.path.display().to_string())).count();
+    assert_eq!(
+        reported,
+        usize::from(desc == Desc::NoHeader && kind != Plan::Missing),
+        "reported missing exactly for a cut header under a plan: {ctx}"
+    );
     let placeable = desc == Desc::Final && frames > 0 && !matches!(kind, Plan::OtherPass | Plan::Missing);
     if !placeable {
         assert!(r.clips.is_empty(), "no clip is invented: {ctx}");
         if frames > 0 {
-            // A file holding audio is kept and named with its path (unplaced, missing or said), never a
-            // silent empty success. A file with no complete frame holds nothing recorded (part 2.7).
-            assert!(named(r), "the kept file is named with its path: {ctx}");
+            // A file holding audio is kept, said with its path and listed, never a silent empty
+            // success. A file with no complete frame holds nothing recorded (part 2.7).
+            assert!(named(r, kind), "the kept file is said with its path and listed once: {ctx}");
         }
         return;
     }
@@ -489,7 +506,7 @@ fn every_prefix_of_a_shortened_take_beside_a_decided_plan_recovers_from_its_own_
             if desc != Desc::Final || frames == 0 || kind == Plan::Missing {
                 assert!(r.clips.is_empty(), "no clip is invented: {ctx}");
                 if frames > 0 {
-                    assert!(named(&r), "the kept file is named with its path: {ctx}");
+                    assert!(named(&r, kind), "the kept file is said with its path and listed once: {ctx}");
                 }
                 continue;
             }

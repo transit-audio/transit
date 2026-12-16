@@ -252,8 +252,13 @@ fn expected_notes(records: usize) -> Vec<(i64, u8, i64)> {
     v
 }
 
+/// The take file `file` of a refused pass is listed once, tagged with its pass (review N6: ruling A
+/// requires the listing, so a mention in some other sentence no longer passes; the refusal's
+/// sentence names the folder, "Take files remain in Audio Files"). The entry is matched by its
+/// path's end, as `Debug` shows it.
 fn named(r: &Recovered, file: &str) -> bool {
-    r.said.iter().chain(&r.missing).chain(&r.unplaced).chain(r.refused.iter()).any(|s| s.contains(file))
+    let entries: Vec<&String> = r.unplaced.iter().filter(|u| u.contains(&format!("{file}\", reason"))).collect();
+    entries.len() == 1 && entries[0].contains(&format!("pass: Some(PassId({PASS}))"))
 }
 
 /// The outcome of one cut (`kept` bytes holding `lines` whole lines, `torn` when it ends inside a
@@ -264,6 +269,9 @@ fn check(tag: &str, kind: Plan, whole: &[u8], kept: usize, lines: usize, torn: b
     assert_eq!(r.journal_after.as_ref().map(|b| b.0.as_slice()), Some(&whole[..kept]), "the journal is never changed by recovery: {ctx}");
     let header = lines > 0 || (kept > 0 && kept == whole.iter().position(|b| *b == b'\n').unwrap());
     let ours = matches!(kind, Plan::Named | Plan::Found);
+    // Every file here is readable or listed: nothing is reported missing (a mention there no longer
+    // stands in for the listing, review N6).
+    assert!(r.missing.is_empty(), "nothing reported missing: {ctx}");
     let once = |s: &str| r.said.iter().filter(|m| m.as_str() == s).count();
     // Listed once: by its refused pass when the plan names it and it cannot be read; for discovery
     // only when no plan accounts for it (the judge's ruling A); never when it is the pass's own.
@@ -289,7 +297,7 @@ fn check(tag: &str, kind: Plan, whole: &[u8], kept: usize, lines: usize, torn: b
             assert!(r.notes.is_empty() && r.audio.is_empty(), "nothing placed without its required journal: {ctx}");
             assert!(r.refused.is_some(), "the pass is refused, saying why: {ctx}");
             if audio.is_some_and(|f| f > 0) {
-                assert!(named(r, "Vox_01.wav"), "the take file is kept and named: {ctx}");
+                assert!(named(r, "Vox_01.wav"), "the take file is kept, named and listed once: {ctx}");
             }
         } else {
             // Found by identity, the header unreadable: no identity, so no journal is found; this pass
