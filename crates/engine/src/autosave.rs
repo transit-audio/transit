@@ -649,11 +649,11 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // says what it holds, whatever the plan says (4.3).
     // Each such take is its own notice on its track (the recording-notice rulings of 2026-12-15),
     // never a second one for a track reconciliation already said lost; the log says it once.
-    let dropped: Vec<transit_model::TrackId> = plan
+    let dropped: Vec<(transit_model::TrackId, std::path::PathBuf)> = plan
         .takes
         .iter()
         .filter(|t| t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_)))
-        .map(|t| t.track)
+        .map(|t| (t.track, t.path.clone()))
         .collect();
     let lost = crate::take_placement::PRESS_LEAD_LOST_NOTE;
     if placed.refused.is_none() && !dropped.is_empty() {
@@ -665,8 +665,8 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         };
         let new: Vec<crate::recording_notice::Said> = dropped
             .into_iter()
-            .filter(|&t| !e.notices().since(noticed).any(|ev| said_lost(t, ev)))
-            .map(|track| crate::recording_notice::Said { track, reason: crate::recording_notice::Reason::Lost })
+            .filter(|(t, _)| !e.notices().since(noticed).any(|ev| said_lost(*t, ev)))
+            .map(|(track, path)| crate::recording_notice::Said::new(track, crate::recording_notice::Reason::Lost).of_file(&path))
             .collect();
         e.say_recording_outcomes(pass_id, &new);
     }

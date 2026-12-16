@@ -73,8 +73,13 @@ pub enum Occurrence {
 /// What it happened to: exactly one per event. A track keeps the name it had when it was said.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Subject {
-    Track { id: TrackId, name: String },
+    Track {
+        id: TrackId,
+        name: String,
+    },
     Device(String),
+    /// A recording known by its file name (its track no longer exists).
+    File(String),
     Session,
 }
 
@@ -90,7 +95,7 @@ impl Subject {
     /// The musician's name for it.
     pub fn name(&self) -> &str {
         match self {
-            Subject::Track { name, .. } | Subject::Device(name) => name,
+            Subject::Track { name, .. } | Subject::Device(name) | Subject::File(name) => name,
             Subject::Session => "this session",
         }
     }

@@ -206,7 +206,7 @@ fn the_midi_sides_estimate_and_loss_are_one_notice_per_midi_track() {
     let prepared = prepare(&mut e, &plan, &events, &[], 4_800, None, Shifts::default());
     let count = |text: &str| prepared.said.iter().filter(|s| *s == text).count();
     assert_eq!((count(crate::take_origin::ESTIMATED), count(crate::take_origin::PRESS_LOST)), (1, 1), "the log, as before");
-    let said = |track, reason| Said { track, reason };
+    let said = |track, reason| Said::new(track, reason);
     assert_eq!(
         prepared.notices(),
         [said(a, Reason::Estimated), said(b, Reason::Estimated), said(a, Reason::MidiPressLost), said(b, Reason::MidiPressLost)]

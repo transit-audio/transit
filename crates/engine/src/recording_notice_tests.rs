@@ -54,7 +54,7 @@ fn each_reason_says_the_records_words_and_has_its_own_class() {
 fn no_recording_class_id_in_any_musician_facing_text() {
     let mut e = Engine::default();
     let ids = tracks(&mut e, 4);
-    let said: Vec<Said> = reasons().iter().flat_map(|r| ids.iter().map(|&track| Said { track, reason: r.clone() })).collect();
+    let said: Vec<Said> = reasons().iter().flat_map(|r| ids.iter().map(|&track| Said::new(track, r.clone()))).collect();
     e.say_recording_outcomes(Some(PassId::from_bits(7)), &said);
     let groups = grouped(e.notices().events());
     assert_eq!(groups.len(), CLASSES.len());
@@ -77,7 +77,7 @@ fn a_loss_on_many_tracks_is_never_truncated_away() {
     let mut e = Engine::default();
     let ids = tracks(&mut e, 12);
     let pass = PassId::from_bits(0x73);
-    let said: Vec<Said> = ids.iter().map(|&track| Said { track, reason: Reason::Shortened }).collect();
+    let said: Vec<Said> = ids.iter().map(|&track| Said::new(track, Reason::Shortened)).collect();
     e.say_recording_outcomes(Some(pass), &said);
     let events: Vec<&Event> = e.notices().events().collect();
     assert_eq!(events.len(), 12);
@@ -100,7 +100,7 @@ fn a_loss_on_many_tracks_is_never_truncated_away() {
 fn passes_without_an_identity_are_told_apart() {
     let mut e = Engine::default();
     let ids = tracks(&mut e, 1);
-    let said = [Said { track: ids[0], reason: Reason::Estimated }];
+    let said = [Said::new(ids[0], Reason::Estimated)];
     e.say_recording_outcomes(None, &said);
     e.say_recording_outcomes(None, &said);
     let events: Vec<&Event> = e.notices().events().collect();
@@ -117,7 +117,7 @@ fn passes_without_an_identity_are_told_apart() {
 fn saying_the_same_identity_again_is_not_a_second_event() {
     let mut e = Engine::default();
     let ids = tracks(&mut e, 1);
-    let said = [Said { track: ids[0], reason: Reason::Shortened }];
+    let said = [Said::new(ids[0], Reason::Shortened)];
     let pass = |bits: u128| Some(transit_model::PassId::from_bits(bits));
     e.say_recording_outcomes(pass(1), &said);
     let again = e.notices().mark();

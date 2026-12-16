@@ -158,3 +158,22 @@ fn each_tracks_outcome_is_its_own_notice_event_and_the_log_says_it_once() {
     assert_eq!((groups.len(), groups[0].count()), (1, 3));
     assert_eq!(summary(&groups[0]), "Recording timing estimated (3): Vox (2 takes), Bass");
 }
+
+/// Review finding 8: a take whose destination track was deleted is refused with its pass, and its
+/// outcome (the shortened beginning its file records) names the recording by its file name, never
+/// an empty subject.
+#[test]
+fn an_outcome_whose_track_is_gone_names_the_recording_by_its_file() {
+    let dir = transit_test_support::TestDir::new("origin-notice-track-gone");
+    let mut e = Engine::default();
+    let vox = armed(&mut e);
+    let pv = dir.join("Audio Files/Vox_01.wav");
+    write_take(&pv, 3_000, &TakeOrigin { flags: flags::FINALIZED | flags::SHORTENED, ..origin(vox) });
+    let p = plan(vox, &pv, 48_000, vec![LeadPiece { at: 47_000, len: 1_000 }]);
+    e.execute("track.delete", &json!({"tracks": [vox.0]})).unwrap();
+    let from = e.notices().mark();
+    let placed = place_pass(&mut e, &p, vec![(vox, pv.clone())], true, None);
+    assert!(placed.refused.is_some(), "the track is gone: the pass is refused");
+    let names: Vec<String> = e.notices().since(from).map(|ev| ev.subject.name().to_string()).collect();
+    assert_eq!(names, ["Vox_01.wav"]);
+}

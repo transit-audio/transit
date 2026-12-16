@@ -206,7 +206,7 @@ pub(crate) fn reconciled<T>(
                 }
                 if let Some(n) = p.note {
                     match Reason::of_note(n) {
-                        Some(reason) => said.push(Said { track, reason }),
+                        Some(reason) => said.push(Said::new(track, reason).of_file(&path)),
                         None => log::error!("recording: take {member}'s note has no recording reason: {n}"),
                     }
                 }
@@ -214,7 +214,7 @@ pub(crate) fn reconciled<T>(
             }
             Outcome::Unplaced(why) => {
                 log::warn!("recording: {}: not placed: {why}", path.display());
-                said.push(Said { track, reason: Reason::Unplaced(path.clone()) });
+                said.push(Said::new(track, Reason::Unplaced(path.clone())).of_file(&path));
                 unplaced.push(Unplaced { track, path, member, why });
             }
         }

@@ -263,8 +263,7 @@ fn no_reason_is_held_back_because_of_another_sentence_in_the_report() {
     let mark = app.lap_mark();
     // The pass's outcomes as the engine says them (each take's its own notice); the log's text
     // alone no longer reaches the status line (the recording-notice rulings of 2026-12-15).
-    app.engine
-        .say_recording_outcomes(Some(PassId::from_bits(PASS)), &[Said { track, reason: Reason::Lost }, Said { track, reason: Reason::Unverified }]);
+    app.engine.say_recording_outcomes(Some(PassId::from_bits(PASS)), &[Said::new(track, Reason::Lost), Said::new(track, Reason::Unverified)]);
     let mut report = "Recorded 2 clips. The audio on Vox starts at the punch: the audio from the Record press was not kept".to_string();
     app.report_lap_notes(&mut report, mark);
     says("another sentence", &report, &[UNVERIFIED, LOST], &[ESTIMATED, SHORTENED]);
@@ -360,9 +359,9 @@ fn a_loss_on_many_tracks_leads_the_status_line_and_the_full_message_names_every_
     let voice = vox(&mut app);
     let synth = TrackId(app.run("track.new", json!({"name": "Synth", "kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
     let mark = app.lap_mark();
-    let mut said: Vec<Said> = vec![Said { track: synth, reason: Reason::Estimated }];
-    said.extend(shortened.iter().map(|&track| Said { track, reason: Reason::Shortened }));
-    said.push(Said { track: voice, reason: Reason::Estimated });
+    let mut said: Vec<Said> = vec![Said::new(synth, Reason::Estimated)];
+    said.extend(shortened.iter().map(|&track| Said::new(track, Reason::Shortened)));
+    said.push(Said::new(voice, Reason::Estimated));
     app.engine.say_recording_outcomes(Some(PassId::from_bits(PASS)), &said);
     let mut report = "Recorded 14 clips".to_string();
     app.report_lap_notes(&mut report, mark);

@@ -87,12 +87,29 @@ impl Reason {
     }
 }
 
-/// One outcome: the take on `track` came to `reason`.
+/// One outcome: the take on `track` came to `reason`; `file`, the take's file when there is one
+/// (it names the recording when its track no longer exists).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
     pub track: TrackId,
     pub reason: Reason,
+    pub file: Option<PathBuf>,
 }
+
+impl Said {
+    /// The outcome `reason` of the take on `track`.
+    pub fn new(track: TrackId, reason: Reason) -> Said {
+        Said { track, reason, file: None }
+    }
+
+    /// The same, of the take whose file is at `path`.
+    pub fn of_file(self, path: &std::path::Path) -> Said {
+        Said { file: Some(path.to_path_buf()), ..self }
+    }
+}
+
+/// What an outcome on a track that no longer exists, with no file to name it by, is said of.
+pub const DELETED_TRACK: &str = "a deleted track";
 
 /// Is `e` a recording outcome (one of [`CLASSES`])?
 pub fn is_recording(e: &Event) -> bool {
@@ -117,7 +134,8 @@ impl Engine {
     }
 
     /// Say each outcome of one pass as its own event: the track (by the name it has now) is the
-    /// subject, the pass `pass` the occurrence (a pass without an identity gets an ordinal of its
+    /// subject, or, when the track no longer exists, the recording by its file name (review
+    /// finding 8: never an empty subject), the pass `pass` the occurrence (a pass without an identity gets an ordinal of its
     /// own). Nothing is merged; the engine's message list is not touched here.
     pub fn say_recording_outcomes(&mut self, pass: Option<PassId>, said: &[Said]) {
         if said.is_empty() {
@@ -132,8 +150,14 @@ impl Engine {
         };
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         for s in said {
-            let name = self.session().track(s.track).map_or_else(String::new, |t| t.name.clone());
-            self.notices.say(s.reason.class(), occurrence, Subject::Track { id: s.track, name }, s.reason.text(), at);
+            let subject = match (self.session().track(s.track), &s.file) {
+                (Some(t), _) => Subject::Track { id: s.track, name: t.name.clone() },
+                (None, Some(file)) => {
+                    Subject::File(file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned()))
+                }
+                (None, None) => Subject::Track { id: s.track, name: DELETED_TRACK.to_string() },
+            };
+            self.notices.say(s.reason.class(), occurrence, subject, s.reason.text(), at);
         }
     }
 }
