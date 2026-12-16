@@ -95,3 +95,90 @@ fn a_pending_press_is_never_paired_with_another_tickets_press() {
     println!("pending press stress: {seen} reads saw a pending press over {tickets} tickets");
     assert!(wrong.is_empty(), "a ticket paired with another ticket's press: {wrong:?}");
 }
+
+/// Review N2: `Reader::press` never pairs its ticket's state with another ticket's press. Main
+/// prepares pressed tickets back to back (each its own press time, fallback generation and frame)
+/// and hands each ticket's Reader to `readers` reading threads, which read `press()` of the newest
+/// Reader they hold while Main supersedes it: every press read is that Reader's own ticket's, or
+/// None. On x86 the loads stay in order, so the mutation that removes the fence between the
+/// field loads and the state recheck (`--cfg transit_history_mutation="reader_press_fence"`) can
+/// only fail this test on a weakly ordered CPU (arm64); the count of reads that saw a press is
+/// printed as evidence the race ran. Qualified at 1, 2, 4 and 8 reading threads.
+///
+/// STATUS: the fence and this stress test are in; the mutation `reader_press_fence` does NOT bite
+/// on x86 (built and run on the main machine: it passes at every reader count, because loads stay
+/// in order there). Its control is OWED on arm64: landing condition 4, run beside `reader_fence`
+/// and `press_fence` on the macOS arm64 runner (a clean build and the mutated build, both read
+/// counts read; the mutated build must fail there).
+#[test]
+fn a_readers_press_is_never_paired_with_another_tickets_press() {
+    for readers in [1usize, 2, 4, 8] {
+        reader_press_stress(readers);
+    }
+}
+
+fn reader_press_stress(readers: usize) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::mpsc;
+    const MOST: u64 = 2_000_000;
+    const READS: usize = 1_000;
+    const TICKETS: u64 = 200_000;
+    // Ticket `i` (from 0) has sequence `(i + 1) * (FLAGS + 1)` and this press.
+    let press_of = |i: u64| Press { host_ns: 1_000 + i * 7, fallback: Some(PressFallback { generation: i + 3, frame: i * 5 + 11 }) };
+    let (mut control, _publisher) = pair(EngineEpoch(1));
+    let done = Arc::new(AtomicBool::new(false));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let ready = Arc::new(AtomicUsize::new(0));
+    let mut senders = Vec::new();
+    let mut threads = Vec::new();
+    for _ in 0..readers {
+        let (send, receive) = mpsc::channel::<Reader>();
+        senders.push(send);
+        let (done, reads, ready) = (Arc::clone(&done), Arc::clone(&reads), Arc::clone(&ready));
+        threads.push(std::thread::spawn(move || {
+            let (mut seen, mut wrong) = (0usize, Vec::new());
+            let mut newest: Option<Reader> = None;
+            ready.fetch_add(1, Ordering::AcqRel);
+            while !done.load(Ordering::Acquire) {
+                while let Ok(r) = receive.try_recv() {
+                    newest = Some(r);
+                }
+                if let Some(r) = &newest
+                    && let Some(press) = r.press()
+                {
+                    seen += 1;
+                    let expected = (r.ticket().sequence / (FLAGS + 1)).checked_sub(1).map(press_of);
+                    if expected != Some(press) && wrong.len() < 5 {
+                        wrong.push((r.ticket(), press));
+                    }
+                    reads.fetch_add(1, Ordering::AcqRel);
+                }
+                std::hint::spin_loop();
+            }
+            (seen, wrong)
+        }));
+    }
+    // Every reading thread runs before Main prepares anything: a handshake, not a wait on the clock.
+    while ready.load(Ordering::Acquire) < readers {
+        std::hint::spin_loop();
+    }
+    let mut tickets = 0;
+    for i in 0..MOST {
+        if i >= TICKETS && reads.load(Ordering::Acquire) >= READS * readers {
+            break;
+        }
+        tickets = i + 1;
+        let r = control.prepare_pressed(press_of(i)).unwrap();
+        assert_eq!(r.ticket().sequence, (i + 1) * (FLAGS + 1), "the sequence stride the readers check by");
+        for s in &senders {
+            s.send(r.clone()).unwrap();
+        }
+    }
+    done.store(true, Ordering::Release);
+    for (k, t) in threads.into_iter().enumerate() {
+        let (seen, wrong) = t.join().unwrap();
+        println!("reader press stress, {readers} readers, reader {k}: {seen} reads saw a press over {tickets} tickets");
+        assert!(wrong.is_empty(), "{readers} readers: a Reader's press paired with another ticket's: {wrong:?}");
+    }
+}

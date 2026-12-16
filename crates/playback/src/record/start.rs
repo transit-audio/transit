@@ -574,6 +574,13 @@ impl Reader {
         let host_ns = self.shared.press_ns.load(Ordering::Relaxed);
         let generation = self.shared.press_generation.load(Ordering::Relaxed);
         let frame = self.shared.press_frame.load(Ordering::Relaxed);
+        // The field loads are ordered before the state recheck (review N2), as in `pending_press`:
+        // without it a weakly ordered CPU can pair this ticket's state with the next ticket's
+        // press. The test-only mutation `--cfg transit_history_mutation="reader_press_fence"`
+        // removes it (never in a product build); only an arm64 run of
+        // `a_readers_press_is_never_paired_with_another_tickets_press` can catch that.
+        #[cfg(not(transit_history_mutation = "reader_press_fence"))]
+        std::sync::atomic::fence(Ordering::Acquire);
         let fallback = (frame != NO_FRAME).then_some(PressFallback { generation, frame });
         (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence).then_some(Press { host_ns, fallback })
     }
