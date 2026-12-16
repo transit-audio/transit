@@ -28,8 +28,14 @@ log.workspace = true
 image.workspace = true
 toml.workspace = true
 
+[features]
+# Clock follow slice 1's rig-only switch (transit-model's `clock-follow-rig`).
+clock-follow-rig = ["transit-model/clock-follow-rig"]
+
 [dev-dependencies]
 transit-test-support.workspace = true
+# Tests make Transport and Clock available on their own thread (clock follow slice 1).
+transit-model = { workspace = true, features = ["test-hooks"] }
 # Offline renders make their hosted instances on a test's host with a test's factory (ADR 0018 G.2).
 transit-engine = { workspace = true, features = ["test-hooks"] }
 transit-playback = { workspace = true, features = ["test-hooks"] }

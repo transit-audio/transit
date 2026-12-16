@@ -63,6 +63,34 @@ pub const FOLLOW_NO_SOURCE: &str = "No sync source is chosen. Choose one in Audi
 pub const CLOCK_OUTPUT_AVAILABLE: bool = true;
 /// Input delay and Transport and Clock are available in this build (from slice 3).
 pub const CLOCK_FOLLOW_AVAILABLE: bool = false;
+/// This is a rig build (the `clock-follow-rig` feature, clock follow slice 1): Transport and Clock
+/// can be chosen and followed for the hardware test rig. It never ships: the release and package
+/// builds refuse the feature (`apps/transit/build.rs`, `cargo xtask layers`).
+pub const RIG_BUILD: bool = cfg!(feature = "clock-follow-rig");
+
+/// Whether Transport and Clock can be chosen and followed: [`CLOCK_FOLLOW_AVAILABLE`], or a rig
+/// build ([`RIG_BUILD`]), or, with the `test-hooks` feature (tests only), a test thread that turned
+/// it on ([`set_clock_follow_available_for_tests`]). Input delay stays [`CLOCK_FOLLOW_AVAILABLE`]'s
+/// alone: slice 1 does not build it.
+#[must_use]
+pub fn clock_follow_available() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if TEST_CLOCK_FOLLOW.with(std::cell::Cell::get) {
+        return true;
+    }
+    CLOCK_FOLLOW_AVAILABLE || RIG_BUILD
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static TEST_CLOCK_FOLLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests only: Transport and Clock available on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn set_clock_follow_available_for_tests(on: bool) {
+    TEST_CLOCK_FOLLOW.with(|c| c.set(on));
+}
 
 /// A MIDI port as sync preferences name it: backend, name, ordinal among same-name ports, and the
 /// backend's stable id when it has one. Identity ([`SyncPort::same_port`]): within one backend a
@@ -299,7 +327,7 @@ pub fn mode_available(mode: SyncMode) -> bool {
     match mode {
         SyncMode::Off => true,
         SyncMode::Transport => FOLLOW_AVAILABLE,
-        SyncMode::TransportAndClock => CLOCK_FOLLOW_AVAILABLE,
+        SyncMode::TransportAndClock => clock_follow_available(),
     }
 }
 
@@ -399,7 +427,7 @@ impl SyncPrefs {
     pub fn admissible(&self, changes: &[SyncChange]) -> Result<(), SyncRefusal> {
         for change in changes {
             match change {
-                SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. } if !CLOCK_FOLLOW_AVAILABLE => {
+                SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. } if !clock_follow_available() => {
                     return Err(SyncRefusal::ClockFollowUnavailable);
                 }
                 SyncChange::InputMode { mode: SyncMode::Transport, .. } if !FOLLOW_AVAILABLE => return Err(SyncRefusal::FollowUnavailable),
@@ -550,9 +578,10 @@ impl SyncPrefs {
 
     /// Apply `changes` as one transaction: all of them, or (refused) none. `exclusive_ok` is the
     /// host's capability (ADR 0062 section 8). An attempted Transport and Clock activation is
-    /// refused first: no host state makes it available. Then every change needs `exclusive_ok`.
+    /// refused first where it is not available ([`clock_follow_available`]): no host state makes it
+    /// available. Then every change needs `exclusive_ok`.
     pub fn transact(&mut self, changes: &[SyncChange], exclusive_ok: bool) -> Result<(), SyncRefusal> {
-        if changes.iter().any(|c| matches!(c, SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. })) {
+        if !clock_follow_available() && changes.iter().any(|c| matches!(c, SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. })) {
             return Err(SyncRefusal::ClockFollowUnavailable);
         }
         if !exclusive_ok {

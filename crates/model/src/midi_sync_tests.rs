@@ -599,3 +599,16 @@ fn the_absent_outputs_are_the_configured_sending_ones_not_connected() {
     assert_eq!(absent[0], port("Gone clock").out_port());
     assert!(p.absent_outputs(&[port("Here"), port("Gone clock"), port("Gone transport")]).is_empty());
 }
+
+/// Clock follow slice 1's rig switch leaves the default build as it was: Transport and Clock is
+/// refused in a transaction, in its admission check and as a stored request, and input delay too.
+#[cfg(not(feature = "clock-follow-rig"))]
+#[test]
+fn the_default_build_still_refuses_transport_and_clock() {
+    assert!(!RIG_BUILD && !clock_follow_available() && !mode_available(SyncMode::TransportAndClock));
+    let mut p = SyncPrefs::default();
+    assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Err(SyncRefusal::ClockFollowUnavailable));
+    assert_eq!(p.transact(&[mode("A", SyncMode::TransportAndClock)], true), Err(SyncRefusal::ClockFollowUnavailable));
+    assert_eq!(p, SyncPrefs::default(), "a refused transaction changes nothing");
+    assert_eq!(p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }]), Err(SyncRefusal::InputDelayUnavailable));
+}

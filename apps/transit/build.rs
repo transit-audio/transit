@@ -33,7 +33,17 @@ fn build_id() -> String {
 }
 
 fn main() {
-    println!("cargo:rustc-env=TRANSIT_BUILD={}", build_id());
+    // Clock follow slice 1's rig-only switch never ships: a release or package build (they set
+    // TRANSIT_RELEASE) refuses it, and a rig build says so in its build id (`--report`, About).
+    println!("cargo:rerun-if-env-changed=TRANSIT_RELEASE");
+    let rig = std::env::var_os("CARGO_FEATURE_CLOCK_FOLLOW_RIG").is_some();
+    if rig && std::env::var_os("TRANSIT_RELEASE").is_some() {
+        eprintln!("error: the clock-follow-rig feature is for the hardware test rig only; a release or package build refuses it");
+        std::process::exit(1);
+    }
+    let id = build_id();
+    let id = if rig { format!("{id} rig build: clock follow") } else { id };
+    println!("cargo:rustc-env=TRANSIT_BUILD={id}");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/app-icon/transit.ico");
     println!("cargo:rerun-if-env-changed=TRANSIT_REQUIRE_WINRES");
