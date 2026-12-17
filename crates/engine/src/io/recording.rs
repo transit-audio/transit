@@ -534,9 +534,15 @@ fn place(
     }
     // The recorder could not place the pass's start on its audio (#846): kept whole, not placed,
     // at every placement (live Stop and recovery alike), never placed at a start it refused.
+    // A refusal like any other (R2): the MIDI side's prepared notices (its press's loss) are said.
     if let Some(why) = &plan.unplaced {
         let journal = midi.as_ref().and_then(|m| m.plan.midi_journal.clone()).or_else(|| plan.midi_journal.clone());
-        return keep_pass(e, plan, audio, why.clone(), journal.as_deref());
+        let notices = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap, m.shifts).notices().to_vec());
+        let mut kept = keep_pass(e, plan, audio, why.clone(), journal.as_deref());
+        kept.notices = notices.unwrap_or_default();
+        crate::recording_notice::log_texts(&kept.notices).into_iter().for_each(|n| e.warn(n));
+        say_outcomes(e, pass.or(plan.pass_id), &mut kept, Vec::new());
+        return kept;
     }
     // Each take file's origin reconciled with the plan before anything is cut (ADR 0073 amendment
     // 2026-12-13, 4.1).

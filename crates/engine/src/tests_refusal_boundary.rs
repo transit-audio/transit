@@ -116,3 +116,28 @@ fn a_refused_pass_still_says_the_midi_press_loss_it_prepared() {
         assert_eq!(lost, vec!["Keys".to_string()], "keys built {keys_built}: the prepared loss said once on Keys");
     }
 }
+
+/// R2 (a refusal adds to the report and never replaces it), the pass kept unplaced for its start
+/// (#846): a mixed pass whose press lost MIDI on Keys and whose plan is marked unplaced is kept
+/// whole, nothing placed, and still says the loss on Keys, once. Base: the mark's early return
+/// prepared no MIDI notices.
+#[test]
+fn a_pass_kept_unplaced_for_its_start_still_says_the_midi_press_loss_it_prepared() {
+    use crate::recording_notice::MIDI_PRESS_LOST;
+    use crate::take_placement::{LeadPiece, PassPress, Shifts, TrackShift};
+    let dir = transit_test_support::TestDir::new("refusal-boundary-unplaced-press-loss");
+    let mut e = Engine::default();
+    let (a, keys) = (track(&mut e, "A", "audio"), track(&mut e, "Keys", "midi"));
+    let fa = take(&dir, a, 1, L);
+    let press = PassPress { press_lost: true, ..PassPress::new(vec![LeadPiece { at: -1_000, len: 1_000 }]) };
+    let p = Recording { press: Some(press), unplaced: Some("recording start fell outside retained input history".into()), ..plan(0, None, L) };
+    let events = notes(keys, &[0], L / 2);
+    let shifts = [TrackShift { track: keys, shift: 0 }];
+    let from = e.notices().mark();
+    let placed =
+        place_pass(&mut e, &p, vec![fa], true, Some(MidiPass { shifts: Shifts(&shifts), plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+    assert!(placed.refused.is_some(), "kept, not placed");
+    assert!(e.session().tracks.iter().all(|t| t.clips().is_empty()), "nothing placed");
+    let lost: Vec<String> = e.notices().since(from).filter(|ev| ev.class.id == MIDI_PRESS_LOST.id).map(|ev| ev.subject.name().to_string()).collect();
+    assert_eq!(lost, vec!["Keys".to_string()], "the prepared loss said once on Keys");
+}
