@@ -34,6 +34,14 @@ enum Ev {
 /// beats at 120 and `beats180` at 180, and the Stop 2 ms after the last Clock (when `stop`).
 /// Returns the inputs by arrival and the nominal (unjittered) time of every Clock after the Start.
 fn script(beats120: u64, beats180: u64, jitter_ns: u64, stop: bool) -> (Vec<(u64, Ev)>, Vec<u64>) {
+    script_at((120.0, beats120), (180.0, beats180), jitter_ns, stop)
+}
+
+/// [`script`] at any two tempos: half a second of Clocks at the first while stopped, the Start,
+/// `a.1` beats at `a.0` BPM and `b.1` at `b.0`, the Stop.
+fn script_at(a: (f64, u64), b: (f64, u64), jitter_ns: u64, stop: bool) -> (Vec<(u64, Ev)>, Vec<u64>) {
+    let (pa, pb) = (60e9 / (24.0 * a.0), 60e9 / (24.0 * b.0));
+    let (beats120, beats180) = (a.1, b.1);
     let mut out = Vec::new();
     let mut running = Vec::new();
     let mut t = BASE as f64;
@@ -44,15 +52,15 @@ fn script(beats120: u64, beats180: u64, jitter_ns: u64, stop: bool) -> (Vec<(u64
         rng ^= rng << 17;
         rng % (2 * jitter_ns + 1)
     };
-    for _ in 0..24 {
+    while t < BASE as f64 + 0.5e9 {
         out.push((t as u64 + jitter(), Ev::Clock));
-        t += P120;
+        t += pa;
     }
     out.push((t as u64 - 1_000_000, Ev::Start));
     for k in 0..24 * (beats120 + beats180) {
         running.push(t as u64);
         out.push((t as u64 + jitter(), Ev::Clock));
-        t += if k < 24 * beats120 { P120 } else { P180 };
+        t += if k < 24 * beats120 { pa } else { pb };
     }
     if stop {
         out.push((*running.last().unwrap() + 2_000_000, Ev::Stop));
@@ -644,4 +652,86 @@ fn published_playhead(clock: Presentation) {
         run.audio.transport.playing && (0..12 * 1000).contains(&top),
         "{clock:?}: a Start plays from the top (90 ms in: about 6.5 ticks): playhead {top}"
     );
+}
+
+/// The maintainer's envelope (2026-12-16): following is tested from 30 to 300 BPM. A Start at 30
+/// and a Start at 300: every received beat clicks once and the click is on the beat from the
+/// second (MEASURED; the bound is the test's).
+#[test]
+fn a_start_at_thirty_and_at_three_hundred_bpm_stays_on_the_beat() {
+    for (a, b) in [((30.0, 16), (30.0, 8)), ((300.0, 120), (300.0, 24))] {
+        let (first, _) = envelope(Presentation::Map, a, b);
+        assert!(first.1 < BOUND_MS, "a Start at {} BPM: phase error {first:?} ms (mean, worst) beyond {BOUND_MS} ms", a.0);
+    }
+}
+
+/// KNOWN DEFECT (Round 4, 2026-12-16; not ruled): an instant step between 30 and 300 BPM. Up, the
+/// rate lags the step while the unit's 12-interval window fills, transit falls about ten ticks
+/// behind (80 ms), and the correction, capped at 1% of the rate, recovers slowly (still 62 ms worst
+/// two to twenty seconds later). Down, transit runs ahead at the old rate and plays the next beat's
+/// click early (one beat clicks twice), then can slow by only 1%. The 120 to 180 step settles.
+#[test]
+#[ignore = "known defect: a 30 <-> 300 BPM step settles beyond 2 ms for many seconds (the correction's 1% cap)"]
+fn a_step_between_thirty_and_three_hundred_bpm_settles_on_the_beat() {
+    let settled: Vec<_> =
+        [((30.0, 16), (300.0, 120)), ((300.0, 120), (30.0, 16))].into_iter().map(|(a, b)| (a.0, b.0, envelope(Presentation::Map, a, b).1)).collect();
+    assert!(
+        settled.iter().all(|(_, _, after)| after.1 < BOUND_MS),
+        "settled phase error (from, to, (mean, worst) ms) beyond {BOUND_MS} ms: {settled:?}"
+    );
+}
+
+/// Runs a Start at `a.0` BPM for `a.1` beats, a step to `b.0` for `b.1` beats and the Stop;
+/// returns the phase error (ms, mean and worst) at the first tempo from its second beat, and at
+/// the second from two seconds (at least four beats) after the step.
+fn envelope(clock: Presentation, a: (f64, u64), b: (f64, u64)) -> ((f64, f64), (f64, f64)) {
+    let (script, running) = script_at(a, b, 500_000, true);
+    let stop_at = script.iter().find(|(_, e)| *e == Ev::Stop).unwrap().0;
+    let mut run = Run::new(clock);
+    while !run.audio.transport.playing {
+        assert!(presented(run.next_frame()) < BASE + 3_000_000_000, "{a:?}: never started");
+        run.block(&script, false);
+    }
+    let started = presented(run.next_frame()) as i64 - BLOCK as i64 * 1_000_000_000 / RATE as i64;
+    let start_frame = run.left.len() as u64 - BLOCK as u64;
+    while presented(run.next_frame()) < stop_at + 1_000_000_000 {
+        run.block(&script, false);
+    }
+    assert!(!run.audio.transport.playing, "{a:?}: the Stop did not stop playback");
+    // A click the master never played: the next beat after its last Clock, when the Stop reaches
+    // the callback only after that beat was rendered (rendering runs a callback's latency and a
+    // block ahead of presentation, so at 300 BPM, a tick of 8.3 ms, the beat one tick after the
+    // last Clock is already out when a Stop 2 ms after that Clock arrives). Counted and bounded.
+    let last_clock = *running.last().unwrap();
+    let block_ns = BLOCK as u64 * 1_000_000_000 / RATE as u64;
+    let (onsets, extra): (Vec<u64>, Vec<u64>) =
+        run.onsets().into_iter().filter(|&f| f >= start_frame).partition(|&f| presented(f) < last_clock + 1_000_000);
+    assert!(extra.len() <= 1, "{a:?} then {b:?}: {} clicks after the master's last Clock", extra.len());
+    assert!(extra.iter().all(|&f| presented(f) < stop_at + LATENCY + block_ns), "{a:?} then {b:?}: a click after the Stop reached the callback");
+    let errs = errors(&onsets, &running);
+    let beats: Vec<usize> = errs.iter().map(|(b, _)| *b).collect();
+    let (na, nb) = (a.1 as usize, b.1 as usize);
+    assert_eq!(beats, (0..na + nb).collect::<Vec<_>>(), "{a:?} then {b:?}: every received beat clicks once");
+    let ms = |ns: i64| ns as f64 / 1e6;
+    let window = |from: usize, to: usize| {
+        let e: Vec<i64> = errs[from..to].iter().map(|(_, e)| *e).collect();
+        let mean = e.iter().sum::<i64>() as f64 / e.len() as f64;
+        (ms(mean as i64), ms(e.iter().map(|x| x.unsigned_abs()).max().unwrap() as i64))
+    };
+    // Settled: from the second beat at the first tempo; after the step, from the beat that is two
+    // seconds (or four beats, whichever is later) past it.
+    let settle_b = ((2.0 * b.0 / 60.0).ceil() as usize).max(4);
+    let first = window(1, na);
+    let step = window(na, na + settle_b);
+    let after = window(na + settle_b, na + nb);
+    eprintln!(
+        "{clock:?}: {} -> {} BPM: start {:.3} ms after the first Clock; phase error (ms, mean / worst): at {} {first:?}, the step's first {settle_b} beats {step:?}, at {} after them {after:?}; clicks after the last Clock {}",
+        a.0,
+        b.0,
+        ms(started - running[0] as i64),
+        a.0,
+        b.0,
+        extra.len()
+    );
+    (first, after)
 }
