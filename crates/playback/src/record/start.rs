@@ -17,6 +17,19 @@ mod press_tests;
 #[cfg(test)]
 mod stage_tests;
 
+// Tests: the reads of `Reader::press` on this thread whose first state check passed and whose
+// recheck failed (a later ticket's preparation fell between them: the race window its fence guards).
+#[cfg(test)]
+thread_local! {
+    static RECHECK_MISSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: [`RECHECK_MISSES`] on this thread so far.
+#[cfg(test)]
+fn recheck_misses() -> u64 {
+    RECHECK_MISSES.with(std::cell::Cell::get)
+}
+
 const FLAGS: u64 = 7;
 const CANCELLED: u64 = 0;
 const PENDING: u64 = 1;
@@ -582,7 +595,12 @@ impl Reader {
         #[cfg(not(transit_history_mutation = "reader_press_fence"))]
         std::sync::atomic::fence(Ordering::Acquire);
         let fallback = (frame != NO_FRAME).then_some(PressFallback { generation, frame });
-        (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence).then_some(Press { host_ns, fallback })
+        let current = host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence;
+        #[cfg(test)]
+        if host_ns != NO_FRAME && !current {
+            RECHECK_MISSES.with(|c| c.set(c.get() + 1));
+        }
+        current.then_some(Press { host_ns, fallback })
     }
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
