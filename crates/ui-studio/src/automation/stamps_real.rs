@@ -323,6 +323,11 @@ impl Real {
             .collect()
     }
 
+    /// The `unsettled` omissions the writer counted (r13 measurement and adapter).
+    pub(super) fn unsettled_count(&self) -> u64 {
+        self.rx.unsettled()
+    }
+
     /// The omissions the writer counted (a cut it could not make, a failed fill).
     pub(super) fn omitted(&self) -> u64 {
         self.rx.omitted()

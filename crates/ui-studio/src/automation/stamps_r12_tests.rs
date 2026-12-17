@@ -317,3 +317,111 @@ fn one_undo_removes_a_whole_pass_with_a_mute_press_in_it() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The r13 measurement (claude-b073-a1c3.md section Z, run by hand: `--ignored --nocapture`;
+/// `TRANSIT_R7_WIDE=1` for the widened population): over the property's histories, per lane, (H)
+/// heard applications not written (announced `unsettled` or silent), as events (contiguous
+/// stretches), each classed by the discontinuity next to it, in this order: a discarded occurrence
+/// replayed by a later movement of the track's storage (`storage-movement`); a change of W's path
+/// delay within two blocks (`idle-restart` when W's line was idle before it, else `latency-live`);
+/// an occurrence within a block of a Locate's discarded interval (`locate`) or of the Stop's
+/// frontier (`stop`); else `other`. The histories have no skipped block of the writing strip and
+/// the rig asserts the ring dropped nothing, so `skipped-block` and `full-ring` are fixture-only
+/// kinds here. (D) as in r12, only to show its exclusion.
+#[test]
+#[ignore = "measurement: prints (H) by kind of discontinuity; run with --ignored --nocapture"]
+fn measure_heard_by_kind() {
+    use super::property::{history_with, judge, scenario};
+    use transit_mix::write_oracle::{Violation, run};
+    let wide = std::env::var("TRANSIT_R7_WIDE").is_ok_and(|x| x == "1");
+    let kinds = ["latency-live", "storage-movement", "idle-restart", "locate", "stop", "skipped-block", "full-ring", "other"];
+    let mut events: Vec<(&str, i64, u64)> = Vec::new();
+    let (mut d_total, mut hist_d) = (0usize, 0usize);
+    let mut unsettled_counts = 0u64;
+    for seed in 0..200u64 {
+        let mut t = T::new();
+        let (m, shape) = history_with(seed, &mut t, wide);
+        let s = scenario(&m);
+        let truth = run(&s);
+        unsettled_counts += m.unsettled_count();
+        let delay = |b: &Blk| (b.other.max(b.own) - b.own) as i64;
+        let changes: Vec<(i64, i64, i64)> =
+            m.blocks.windows(2).filter(|w| delay(&w[0]) != delay(&w[1])).map(|w| (w[1].k0, delay(&w[0]), delay(&w[1]))).collect();
+        let in_discard = |q: i64| m.discards.iter().any(|d| q >= d.0 && q < d.1);
+        let mut any_d = false;
+        for lane in [StampLane::Volume, StampLane::Mute] {
+            let f = judge(&m, &t, &s, &truth, lane, shape.floor);
+            let mut h: Vec<i64> = f.unsettled.clone();
+            h.extend(f.v.iter().filter_map(|v| if let Violation::HeardNotWritten(r) = v { Some(*r) } else { None }));
+            h.sort_unstable();
+            h.dedup();
+            let mut j = 0;
+            while j < h.len() {
+                let a = h[j];
+                while j + 1 < h.len() && h[j + 1] == h[j] + 1 {
+                    j += 1;
+                }
+                let b = h[j];
+                j += 1;
+                let apps = || (a..=b).filter_map(|r| truth.get(usize::try_from(r).ok()?));
+                let qs: Vec<i64> = apps().flat_map(|x| x.occurrences.iter().map(|o| o.1)).collect();
+                let near_block = |p: i64| qs.iter().any(|q| (q - p).abs() <= MAXB as i64);
+                let kind = if apps().any(|x| x.occurrences.iter().any(|o| in_discard(o.1))) {
+                    "storage-movement"
+                } else if let Some(c) = changes.iter().find(|c| c.0 - 2 * MAXB as i64 <= b && a <= c.0 + 2 * MAXB as i64 + c.1.max(c.2)) {
+                    if c.1 == 0 { "idle-restart" } else { "latency-live" }
+                } else if m.discards.iter().any(|d| near_block(d.0) || near_block(d.1)) {
+                    "locate"
+                } else if m.stopped.is_some_and(near_block) {
+                    "stop"
+                } else {
+                    "other"
+                };
+                events.push((kind, b - a + 1, seed));
+            }
+            let p = lane.param();
+            let named = |r: i64| m.block_of(r).is_some_and(|b| b.names(m.w, &p));
+            let d = truth.iter().filter(|x| !x.heard && x.k >= shape.floor.max(0) && named(x.r)).count();
+            d_total += d;
+            any_d |= d > 0;
+        }
+        hist_d += usize::from(any_d);
+    }
+    let stats = |mut v: Vec<i64>| -> String {
+        if v.is_empty() {
+            return "events 0".into();
+        }
+        v.sort_unstable();
+        let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        let ms = |x: i64| x as f64 / 48.0;
+        format!(
+            "events {} applications {} median {} ({:.1} ms) p95 {} ({:.1} ms) max {} ({:.1} ms)",
+            v.len(),
+            v.iter().sum::<i64>(),
+            at(0.5),
+            ms(at(0.5)),
+            at(0.95),
+            ms(at(0.95)),
+            at(1.0),
+            ms(at(1.0))
+        )
+    };
+    for kind in kinds {
+        let v: Vec<i64> = events.iter().filter(|e| e.0 == kind).map(|e| e.1).collect();
+        let mut seeds: Vec<u64> = events.iter().filter(|e| e.0 == kind).map(|e| e.2).collect();
+        seeds.dedup();
+        let hist = {
+            let mut h = seeds.clone();
+            h.sort_unstable();
+            h.dedup();
+            h.len()
+        };
+        println!("WIDE {wide} H {kind}: histories {hist} {} seeds {:?}", stats(v), seeds.iter().take(12).collect::<Vec<_>>());
+    }
+    let all: Vec<i64> = events.iter().map(|e| e.1).collect();
+    let mut hs: Vec<u64> = events.iter().map(|e| e.2).collect();
+    hs.sort_unstable();
+    hs.dedup();
+    println!("WIDE {wide} H all: histories {} {}", hs.len(), stats(all));
+    println!("WIDE {wide} D: applications {d_total} in {hist_d} histories; unsettled omissions counted {unsettled_counts}");
+}
