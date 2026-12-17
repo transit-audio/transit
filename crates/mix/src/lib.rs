@@ -102,6 +102,8 @@ mod follow_clips;
 #[cfg(test)]
 mod follow_clips_tests;
 #[cfg(test)]
+mod follow_midi_tests;
+#[cfg(test)]
 mod frozen_state_tests;
 mod gate;
 #[cfg(test)]
