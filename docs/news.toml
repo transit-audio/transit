@@ -538,3 +538,12 @@ bullets = [
   "Replaced instruments (#838): when an instrument whose extra output feeds another track is replaced, that track's input tip now names the instrument by its name instead of an internal code, and says what to do: put it back or pick another input.",
   "Edit-locked clips (#848): Separate, Heal or a trim next to an edit-locked clip could leave a track's clips out of time order; they now stay in order. Not in any released version.",
 ]
+
+[[entries]]
+id = "landing-0d7bfc4b"
+kind = "landing"
+date = 2026-12-17T13:19:01Z
+url = "https://github.com/transit-audio/transit/compare/814d38d6fe6a1626c1326e107e78e39cf8361728...0d7bfc4b54d77183eac099ef4e404cb4460bd880"
+bullets = [
+  "A hardware sequencer following transit with a negative Delay no longer drifts late after the first loop (#804).",
+]
