@@ -764,7 +764,7 @@ impl StudioApp {
         // An interruption the audio thread already marked is said with this pass's outcomes; one
         // marked later, at the pass's receipts (B3).
         if let (Some(reader), Some(m)) = (watched, midi.as_ref().filter(|m| m.start.is_some())) {
-            self.watch_press(reader, m.tracks.clone(), plan.pass_id);
+            self.watch_press(reader, m.tracks.clone(), plan.pass_id, plan.press.as_ref().is_some_and(|p| p.press_lost));
         }
         let mut placed = Vec::new();
         // The audio sentence names its clips (not a loop pass's bare take count, which the MIDI

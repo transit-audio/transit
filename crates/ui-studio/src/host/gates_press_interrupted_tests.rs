@@ -94,6 +94,69 @@ fn an_interruption_of_a_pass_started_from_stop_is_said() {
     assert_eq!(noticed(&app, from, false).len(), 1, "one notice");
 }
 
+const LOST: &str = "more arrived than could be held";
+
+/// Qualifying review 2A: the ring overflow's mark set by a stalled callback AFTER a live journal
+/// update froze the press into the plan with no loss, and before the Stop: the placement reads the
+/// mark again and says it, once, on the pass's MIDI track; the frozen value never hides it.
+#[test]
+fn a_ring_overflow_marked_after_the_press_was_frozen_is_said_with_the_placement() {
+    let (mut app, _dir) = armed();
+    let t = app.engine.session().tracks[0].id;
+    cmd(&mut app, "transport.play", json!({})).unwrap();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Playing);
+    steps(&mut app, 3);
+    let from = app.engine.notices().mark();
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    let reader = player(&app).midi_recording_reader().expect("prepared");
+    assert!(reader.press().is_some(), "a punch in on the fly is pressed");
+    let latch = latched(&mut app);
+    player(&app).inject_midi_capture(note(latch.output_frame + 10, t, 60, true));
+    steps(&mut app, 3);
+    let frozen = app.take_plan.as_ref().and_then(|p| p.press.as_ref()).map(|p| p.press_lost);
+    assert_eq!(frozen, Some(false), "a live journal update froze the press with no loss");
+    reader.mark_press_lost_for_test();
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    assert!(app.take_plan.is_none(), "the pass is placed");
+    let name = app.engine.session().track(t).unwrap().name.clone();
+    assert_eq!(noticed(&app, from, true), vec![name], "said with the placement, on the pass's MIDI track");
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    steps(&mut app, 5);
+    assert_eq!(noticed(&app, from, true).len(), 1, "never said twice");
+    let report = app.pass_report.clone().unwrap_or_default();
+    assert_eq!(report.matches(LOST).count(), 1, "the report says it once: {report}");
+}
+
+/// Qualifying review 2A, the late case: the ring overflow's mark set after the placement (before the
+/// Stop's receipt) is said at the receipt, once, leading the report, as a late interruption is.
+#[test]
+fn a_ring_overflow_marked_after_the_placement_is_said_at_the_receipt_that_follows_it() {
+    let (mut app, _dir) = armed();
+    let t = app.engine.session().tracks[0].id;
+    cmd(&mut app, "transport.play", json!({})).unwrap();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Playing);
+    steps(&mut app, 3);
+    let from = app.engine.notices().mark();
+    cmd(&mut app, "transport.record", json!({})).unwrap();
+    let reader = player(&app).midi_recording_reader().expect("prepared");
+    let latch = latched(&mut app);
+    player(&app).inject_midi_capture(note(latch.output_frame + 10, t, 60, true));
+    steps(&mut app, 3);
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    assert!(app.take_plan.is_none(), "the pass is placed before the Stop's receipt");
+    assert!(noticed(&app, from, true).is_empty(), "nothing marked yet");
+    reader.mark_press_lost_for_test();
+    until(&mut app, 200, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    let report = app.pass_report.clone().unwrap_or_default();
+    assert_eq!(report.matches(LOST).count(), 1, "said once, at the receipt: {report}");
+    assert!(report.starts_with(transit_engine::take_placement::PRESS_LOST_NOTE), "it leads the report: {report}");
+    assert_eq!(app.status.to_string(), report, "the status line says it");
+    let name = app.engine.session().track(t).unwrap().name.clone();
+    assert_eq!(noticed(&app, from, true), vec![name], "one notice, on the pass's MIDI track");
+    steps(&mut app, 5);
+    assert_eq!(noticed(&app, from, true).len(), 1, "never said twice");
+}
+
 /// No false positive in the Studio host's order (the assessment's claim, proved): 200 rounds of a
 /// punch in on the fly, a punch out and an immediate re-punch, then a punch out, through the real
 /// host frame loop on the device-free Player, with the host's frames and the audio blocks

@@ -36,11 +36,16 @@ pub(crate) struct PressPass {
 /// interruption the audio thread marks after the placement read its state (review delta4 section 2:
 /// the mark follows Main's drain, and the pass's end receipt follows the mark) is still said; read
 /// for every ticketed MIDI pass, pressed or started from stop (sections 3A and 3B).
+/// The ring-overflow mark (`press_lost`) is watched the same way (qualifying review 2A): one the
+/// audio thread sets after a live journal update froze the plan's value is said once, never
+/// suppressed by the frozen value.
 pub(crate) struct PressWatch {
     reader: transit_playback::record::start::Reader,
     tracks: Vec<transit_model::TrackId>,
     pass: Option<transit_model::PassId>,
     said: bool,
+    /// The overflow mark was said (with the placement, from the plan, or later here).
+    lost_said: bool,
 }
 
 impl PressPass {
@@ -147,37 +152,58 @@ impl StudioApp {
 impl StudioApp {
     /// At the placement of a latched MIDI pass whose ticket `reader` names: watch it, and say an
     /// interruption already marked with the pass's other outcomes (the report is built after).
+    /// `lost_said`: the placement already said the press's overflow loss (its plan carried it).
     pub(super) fn watch_press(
         &mut self,
         reader: transit_playback::record::start::Reader,
         tracks: Vec<transit_model::TrackId>,
         pass: Option<transit_model::PassId>,
+        lost_said: bool,
     ) {
-        self.press_pass.watch = Some(PressWatch { reader, tracks, pass, said: false });
-        self.say_press_interrupted();
+        self.press_pass.watch = Some(PressWatch { reader, tracks, pass, said: false, lost_said });
+        self.say_press_marks();
     }
 
-    /// The watched pass's interruption, once: a notice on each of its MIDI tracks. True when said now.
-    fn say_press_interrupted(&mut self) -> bool {
-        let Some(w) = self.press_pass.watch.as_mut().filter(|w| !w.said && w.reader.press_interrupted()) else { return false };
-        w.said = true;
+    /// Either of the watched pass's marks set and not said yet.
+    fn press_marks_due(&self) -> bool {
+        self.press_pass.watch.as_ref().is_some_and(|w| (!w.said && w.reader.press_interrupted()) || (!w.lost_said && w.reader.press_lost()))
+    }
+
+    /// The watched pass's marks, each once: the ring overflow's (review 2A) and the interruption's, a
+    /// notice on each of its MIDI tracks. True when one was said now.
+    fn say_press_marks(&mut self) -> bool {
+        let Some(w) = self.press_pass.watch.as_mut() else { return false };
+        let interrupted = !w.said && w.reader.press_interrupted();
+        let lost = !w.lost_said && w.reader.press_lost();
+        if !interrupted && !lost {
+            return false;
+        }
+        w.said |= interrupted;
+        w.lost_said |= lost;
         use transit_engine::recording_notice::{Reason, Said};
-        let said: Vec<Said> = w.tracks.iter().map(|&t| Said::new(t, Reason::MidiPressInterrupted)).collect();
+        let mut said: Vec<Said> = Vec::new();
+        if lost {
+            said.extend(w.tracks.iter().map(|&t| Said::new(t, Reason::MidiPressLost)));
+            log::warn!("recording: {}", transit_engine::take_placement::PRESS_LOST_NOTE);
+        }
+        if interrupted {
+            said.extend(w.tracks.iter().map(|&t| Said::new(t, Reason::MidiPressInterrupted)));
+            log::warn!("recording: {}", transit_engine::take_placement::PRESS_INTERRUPTED_NOTE);
+        }
         let pass = w.pass;
-        log::warn!("recording: {}", transit_engine::take_placement::PRESS_INTERRUPTED_NOTE);
         self.engine.say_recording_outcomes(pass, &said);
         true
     }
 
     /// At every action receipt (the pass's Record, record-off or Stop receipt among them, each sent
-    /// after the audio thread's look that marks it): an interruption marked after the placement is
-    /// said now, leading the pass's report as its other outcomes do.
+    /// after the audio thread's look that marks it): an interruption or a ring overflow marked after
+    /// the placement is said now, leading the pass's report as its other outcomes do.
     pub(crate) fn follow_press_interrupted(&mut self) {
-        if !self.press_pass.watch.as_ref().is_some_and(|w| !w.said && w.reader.press_interrupted()) {
+        if !self.press_marks_due() {
             return;
         }
         let mark = self.lap_mark();
-        self.say_press_interrupted();
+        self.say_press_marks();
         let mut report = self.pass_report.clone().unwrap_or_default();
         self.report_lap_notes(&mut report, mark);
         self.status.set(report.as_str());
@@ -205,6 +231,8 @@ impl StudioApp {
         plan: &transit_engine::io::Recording,
     ) -> transit_engine::io::Recording {
         let mut plan = plan.clone();
+        // The press is frozen here once; an overflow mark the audio thread sets after it is read
+        // again by the pass's watch, at the placement and at every receipt (qualifying review 2A).
         if let Some(press) = self.take_plan.as_ref().and_then(|p| p.press.clone()) {
             plan.press = Some(press);
             return plan;
