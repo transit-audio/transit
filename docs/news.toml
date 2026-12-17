@@ -517,3 +517,12 @@ url = "https://github.com/transit-audio/transit/compare/23a6e3678df926f78293b4f8
 bullets = [
   "Latency compensation (#837): under heavy CPU load, a track whose plug-ins add latency could be left out of the mix's compensation for the first blocks of playback or right after its plug-ins changed, so other parts, monitored returns and recorded takes included, were heard and placed early by that track's latency and then jumped back. A track's plug-in latency now always counts, from the first block.",
 ]
+
+[[entries]]
+id = "landing-5bfabd2f"
+kind = "landing"
+date = 2026-12-17T04:48:56Z
+url = "https://github.com/transit-audio/transit/compare/35c17380ab588b6bff5504275d3d548ae0e4063f...5bfabd2fa7152379da227f30b33deac92e5f710b"
+bullets = [
+  "⚠️ Recordings could be lost (#846): in v0.6.2 through v0.7.6, pressing Record right after arming a track could discard the take, with a misleading message telling you to check the disk. On some audio setups this could happen at any buffer size, and at large buffer sizes on any setup. Now the take is placed where the timing allows: a start up to one audio buffer early is placed, marked approximate. Otherwise the take is always kept and listed as kept but not placed, including after a crash. One gap remains: a crash within about a second of a take being kept brings it back placed at the wrong time instead of listed; the audio itself is kept.",
+]
