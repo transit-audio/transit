@@ -43,12 +43,29 @@ enum Clock {
     Validated,
 }
 
+/// A measured figure stored for "Synth Out" returning on "In 1" (no manual latency), as the card's
+/// Measure keeps it: 1,094 frames (22.8 ms), eight notes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Measured {
+    /// At this rate and buffer, steady, its term provenance matching the alignment in force.
+    Current,
+    /// At another buffer (128 frames against the rig's 256): stale.
+    Stale,
+    /// At this rate and buffer, its term provenance the other one (another converter alignment).
+    OtherAlignment,
+}
+
 /// What a pass sets up besides the armed "Take" on "In 1".
 #[derive(Clone, Copy, Default)]
 struct Setup {
     /// The instrument on "Synth" is an External Instrument returning on "In 1" with this manual
-    /// latency (None: "Synth" holds no External Instrument, so "In 1" is no return).
+    /// latency (None: "Synth" holds no External Instrument, so "In 1" is no return, unless one of
+    /// the next two is set).
     manual_ms: Option<f32>,
+    /// An External Instrument with no manual latency and this measurement stored.
+    measured: Option<Measured>,
+    /// An External Instrument with no manual latency and no measurement (no latency known).
+    unmeasured: bool,
     /// Also arm an ordinary mono audio track "Other" on "In 2" (the onset is on both channels).
     other: bool,
     /// Record while already playing (a punch in on the fly) instead of from stop.
@@ -90,6 +107,8 @@ struct Landing {
     onset: i64,
     other: Option<i64>,
     status: String,
+    /// The recording outcomes said as notices: (class id, track, reason).
+    notices: Vec<(String, String, String)>,
 }
 
 fn onset_of(t: &T, folder: &std::path::Path, track: TrackId, tag: &str) -> i64 {
@@ -108,7 +127,13 @@ fn onset_of(t: &T, folder: &std::path::Path, track: TrackId, tag: &str) -> i64 {
             }
         }
     }
-    found.unwrap_or_else(|| panic!("the onset is in a clip: {tag}"))
+    found.unwrap_or_else(|| {
+        panic!(
+            "the onset is in a clip: {tag}: status {:?}, clips {}",
+            t.app.status.last_text(),
+            s.track(track).unwrap().playlists.iter().map(|p| p.clips.len()).sum::<usize>()
+        )
+    })
 }
 
 /// One pass on `clock`: the return's onset captured at device frame `onset_frame`.
@@ -131,6 +156,10 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
                 "instrument.external",
                 json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1", "manual_ms": ms}),
             )
+            .unwrap();
+    } else if setup.measured.is_some() || setup.unmeasured {
+        t.app
+            .run("instrument.external", json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1"}))
             .unwrap();
     }
     let take = new_track(&mut t, "audio", "Take", Some("stereo"));
@@ -192,6 +221,32 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
     } else {
         run(&mut t, IDLE, &mut compensation);
     }
+    // A measurement stored for the open input just before the press, under the alignment then in
+    // force, as the card keeps one; the take reads it at its preparation.
+    if let Some(kind) = setup.measured {
+        let alignment = t.app.player.as_ref().unwrap().input_alignment();
+        let running_rate = t.app.player.as_ref().map(transit_playback::Player::running_device_rate);
+        let current = transit_model::hint_alignment(alignment, 48_000, running_rate) == transit_model::Alignment::Valid;
+        // The key's buffer is the one the open device reports (0 when it does not say one).
+        let running = t.app.engine.io_map().buffer.unwrap_or(0);
+        assert_ne!(running, 128, "the stale figure's buffer differs from the rig's");
+        let m = transit_model::ExternalLatency {
+            port_id: String::new(),
+            port_name: "Synth Out".into(),
+            ret: "In 1".into(),
+            rate: 48_000,
+            buffer: if kind == Measured::Stale { 128 } else { running },
+            frames: u32::try_from(C).unwrap(),
+            spread_frames: 10,
+            notes: 8,
+            measured_at: 1,
+            input_device: String::new(),
+            input_ports: Vec::new(),
+            device_rate: 48_000,
+            normalized_frames: (current != (kind == Measured::OtherAlignment)).then_some(u32::try_from(C).unwrap()),
+        };
+        assert!(t.app.engine.store_external_latency(m), "the measurement is stored for the open input");
+    }
     t.app.run("transport.record", json!({})).unwrap();
     run(&mut t, 40, &mut compensation);
     t.app.run("transport.stop", json!({})).unwrap();
@@ -199,7 +254,21 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
     let folder = dir.join("Autosave").join(transit_engine::io::sanitize_name(&t.app.engine.session().name));
     let onset = onset_of(&t, &folder, take, tag);
     let other = other.map(|o| onset_of(&t, &folder, o, tag));
-    Landing { compensation, onset, other, status: t.app.status.last_text() }
+    let notices = t
+        .app
+        .engine
+        .notices()
+        .events()
+        .filter(|e| transit_engine::recording_notice::is_recording(e))
+        .map(|e| {
+            let subject = match &e.subject {
+                transit_engine::notice::Subject::Track { name, .. } => name.clone(),
+                other => format!("{other:?}"),
+            };
+            (e.class.id.0.to_string(), subject, e.reason.clone())
+        })
+        .collect();
+    Landing { compensation, onset, other, status: t.app.status.last_text(), notices }
 }
 
 fn onset_frame() -> u64 {
@@ -389,4 +458,39 @@ fn a_punch_in_on_the_fly_lands_on_the_note_and_a_manual_figure_is_said_estimated
     assert_eq!(his.onset, zero.onset, "the punched return lands on the note ({} off)", his.onset - zero.onset);
     assert!(his.status.contains("Timing estimated on Take: placed by Synth's latency set by hand"), "{}", his.status);
     assert!(!zero.status.contains("Timing estimated on Take"), "no claim without a shift: {}", zero.status);
+}
+
+/// The outcome fixtures (ADR 0073 amendment 2026-12-16, section 3), on the maintainer's setup with
+/// a MEASURED figure (Measure on the card, 22.8 ms): a current measurement places the take on the
+/// note and nothing is said; a stale one (measured at 128 frames, the rig runs 256) and one
+/// measured under the other converter alignment place it on the note and say why its timing is
+/// estimated, naming the track and the instrument; no latency known places it as today (`C` late
+/// here, `s` = 0) and says nothing. Controls: the current figure says nothing where the stale and
+/// the other-alignment ones do; the unmeasured pass sits exactly `C` after the measured ones.
+#[test]
+fn a_measured_return_lands_on_the_note_said_only_when_its_figure_is_not_current() {
+    let g = onset_frame();
+    let zero = pass("m-zero", Clock::Degraded, Setup { manual_ms: Some(0.0), ..Setup::default() }, g);
+    let at = g + C as u64;
+    let current = pass("m-current", Clock::Degraded, Setup { measured: Some(Measured::Current), ..Setup::default() }, at);
+    assert_eq!(i64::from(current.compensation), C, "the mix counts the measured C");
+    assert_eq!(current.onset, zero.onset, "a current measurement: on the note ({} off)", current.onset - zero.onset);
+    assert!(!current.status.contains("Timing estimated"), "nothing said of a current measurement: {}", current.status);
+    assert_eq!(current.notices, Vec::new(), "no recording notice");
+    let stale = pass("m-stale", Clock::Degraded, Setup { measured: Some(Measured::Stale), ..Setup::default() }, at);
+    assert_eq!(stale.onset, zero.onset, "a stale measurement places the take by it");
+    assert!(stale.status.contains("Timing estimated on Take: placed by Synth's latency measured at 48 kHz / 128"), "{}", stale.status);
+    assert_eq!(stale.notices, Vec::new(), "the estimate is the report's sentence, no notice of its own");
+    let other = pass("m-other", Clock::Degraded, Setup { measured: Some(Measured::OtherAlignment), ..Setup::default() }, at);
+    assert_eq!(other.onset, zero.onset, "measured under another alignment: placed by it");
+    assert!(
+        other.status.contains("Timing estimated on Take: placed by Synth's latency measured under another converter alignment"),
+        "{}",
+        other.status
+    );
+    let none = pass("m-none", Clock::Degraded, Setup { unmeasured: true, ..Setup::default() }, at);
+    assert_eq!(none.compensation, 0, "no latency known: the mix counts none");
+    assert_eq!(none.onset, zero.onset + C, "no latency known: today's placement, the capture position");
+    assert!(!none.status.contains("Timing estimated") && !none.status.contains("latency"), "nothing claimed: {}", none.status);
+    assert_eq!(none.notices, Vec::new(), "no recording notice");
 }
