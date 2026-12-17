@@ -11,7 +11,9 @@
 //!
 //! The tempo transit tracks ([`Clock::tracked_ns`]) is the same period playback uses, read as it
 //! changes: no separate display line, rounding or hysteresis (the maintainer, 2026-12-16: "just
-//! update the tempo display with our current tracking"); it may move in its last digits.
+//! update the tempo display with our current tracking"); it may move in its last digits. What the
+//! surfaces show is [`Clock::shown_ns`]: the same clock over the last second, refreshed four times
+//! a second (the maintainer at the rig: "should probably be some smoothing on it"; display only).
 //!
 //! In a rig build the follower publishes the same state to the audio callback's slot too
 //! (`audio::follow::FollowSnapshot::of`): the display and playback read one publication.
@@ -32,6 +34,9 @@ pub struct Clock {
     /// The tracked period: the estimate, else this opening's last estimate (never the provisional
     /// period): `period_ns` once the unit has measured, and what the tempo field shows.
     pub tracked_ns: Option<f64>,
+    /// The shown period (`follow::shown`): the last second's Clocks, refreshed at most four times a
+    /// second; the unit's estimate while the window is short. Display only.
+    pub shown_ns: Option<f64>,
     /// Running Clocks counted since the master position's origin (known omissions included), while
     /// the master runs: the phase, with [`Clock::newest_ns`].
     pub ticks: Option<u64>,
@@ -92,9 +97,16 @@ impl FollowState {
     pub fn tracked_bpm(&self) -> Option<f64> {
         self.clock.tracked_ns.map(bpm_of_period)
     }
+
+    /// The shown tempo in beats per minute (the tempo field, EXT's Tempo row, `midi.sync`'s
+    /// `clock.bpm`): the shown period, else the tracked one.
+    #[must_use]
+    pub fn shown_bpm(&self) -> Option<f64> {
+        self.clock.shown_ns.or(self.clock.tracked_ns).map(bpm_of_period)
+    }
 }
 
-const WORDS: usize = 13;
+const WORDS: usize = 14;
 /// Reads a control thread tries before it gives up for this frame.
 const TRIES: usize = 16;
 const PRESENT: u64 = 1 << 63;
@@ -123,7 +135,8 @@ fn encode(s: &FollowState) -> [u64; WORDS] {
         | u64::from(c.estimated) << 9
         | u64::from(c.tracked_ns.is_some()) << 10
         | u64::from(c.ticks.is_some()) << 11
-        | u64::from(m.continue_seq.is_some()) << 12;
+        | u64::from(m.continue_seq.is_some()) << 12
+        | u64::from(c.shown_ns.is_some()) << 13;
     [
         flags,
         s.generation,
@@ -138,6 +151,7 @@ fn encode(s: &FollowState) -> [u64; WORDS] {
         c.received,
         c.gaps,
         m.continue_seq.unwrap_or(0),
+        c.shown_ns.unwrap_or(0.0).to_bits(),
     ]
 }
 
@@ -161,6 +175,7 @@ fn decode(w: [u64; WORDS]) -> Option<FollowState> {
             period_ns: bit(8).then(|| f64::from_bits(w[8])),
             estimated: bit(9),
             tracked_ns: bit(10).then(|| f64::from_bits(w[9])),
+            shown_ns: bit(13).then(|| f64::from_bits(w[13])),
             ticks: bit(11).then_some(w[5]),
             newest_ns: bit(7).then_some(w[7]),
             received: w[10],
@@ -242,6 +257,7 @@ mod tests {
             period_ns: Some(TICK_120),
             estimated: true,
             tracked_ns: Some(TICK_120),
+            shown_ns: Some(TICK_120 * 1.001),
             ticks: Some(5),
             newest_ns: Some(123_456_789),
             received: 500,

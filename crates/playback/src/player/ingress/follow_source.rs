@@ -27,6 +27,7 @@ use crate::player::audio::follow::{FollowSlot, FollowSnapshot};
 use crate::player::follow::publish::MasterPosition;
 use crate::player::follow::publish::{FollowState, Readout};
 use crate::player::follow::received::{Input, Observed, Received};
+use crate::player::follow::shown::ShownTempo;
 use std::sync::Arc;
 use transit_midi_io::{ClockPulse, SYNC_CAPACITY, TRANSPORT_CAPACITY, TransportEnvelope};
 
@@ -44,7 +45,8 @@ pub struct FollowConfig {
 /// One message of the source, in `seq` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
-    Clock(u64),
+    /// A Clock's sync-lane ordinal and arrival stamp.
+    Clock(u64, u64),
     Instruction(Input),
 }
 
@@ -63,6 +65,8 @@ pub(crate) struct FollowSource {
     /// The same for a Continue.
     continue_seq: Option<u64>,
     state: FollowState,
+    /// The shown tempo's window (display only).
+    shown: ShownTempo,
     readout: Arc<Readout>,
     /// Rig builds: the audio callback's slot (the process's [`crate::player::audio::follow::rig_slot`]).
     #[cfg(feature = "clock-follow-rig")]
@@ -83,6 +87,7 @@ impl FollowSource {
             start_seq: None,
             continue_seq: None,
             state: FollowState::opened(config.generation, config.input),
+            shown: ShownTempo::default(),
             readout,
             #[cfg(feature = "clock-follow-rig")]
             slot: crate::player::audio::follow::rig_slot(),
@@ -126,7 +131,7 @@ impl FollowSource {
             self.state.clock.gaps = self.state.clock.gaps.saturating_add(1);
         }
         self.ordinal = pulse.ordinal;
-        self.keep(pulse.seq, Item::Clock(pulse.host_ns));
+        self.keep(pulse.seq, Item::Clock(pulse.ordinal, pulse.host_ns));
     }
 
     /// One transport copy of the source (the transport lane's): Start, Continue, Stop and Song
@@ -165,7 +170,7 @@ impl FollowSource {
     fn step(&mut self, seq: u64, item: Item) {
         let anchor = self.received.anchor();
         match item {
-            Item::Clock(stamp) => {
+            Item::Clock(ordinal, stamp) => {
                 let _ = self.received.apply(Input::Clock { stamp_ns: stamp, receipt_ns: stamp });
                 let clock = &mut self.state.clock;
                 clock.received = clock.received.saturating_add(1);
@@ -173,6 +178,7 @@ impl FollowSource {
                 if let Some(estimate) = self.received.estimate() {
                     clock.tracked_ns = Some(estimate);
                 }
+                clock.shown_ns = self.shown.clock(ordinal, stamp, self.received.estimate());
                 // A new origin was taken at this Clock: it counts from the Start or the Continue
                 // waiting for it, or from neither (a running Song Position).
                 if self.received.anchor().is_some() && self.received.anchor() != anchor {
