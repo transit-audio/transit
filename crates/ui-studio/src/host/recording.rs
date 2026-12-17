@@ -126,6 +126,10 @@ impl StudioApp {
                 return Err((RecordPrep::Cannot, text));
             }
         };
+        // The tracks this pass records, as armed: automation writing beside a take that may be
+        // shifted is refused on them until the pass ends, whatever the R buttons do meanwhile; the
+        // recording itself proceeds (the maintainer's ruling 1 of 2026-12-14).
+        self.begin_shifted_pass(resumed);
         self.lost_shown = 0;
         self.engine.transport.recording = self.player.is_none();
         Ok(takes)

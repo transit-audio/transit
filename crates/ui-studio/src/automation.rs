@@ -31,6 +31,7 @@ pub use lane::{Lane, device_info};
 pub use lane_height::{LANE_H, LANE_MAX, LANE_MIN};
 
 mod pass;
+mod shifted;
 use pass::thin_after_pass;
 pub(crate) use pass::{note_pass_edit, passing, write_pass};
 
@@ -371,6 +372,18 @@ pub struct AutoState {
     pass_mark: u64,
     /// What the last thinning removed, for `ui.inspect`.
     pub thinned: usize,
+    /// The tracks the recording pass records, taken when it was prepared (what `arm_recorder`
+    /// armed): the refusal beside a take that may be shifted follows these, not the live R buttons.
+    pub(crate) shift_pass: Vec<TrackId>,
+    /// The tracks of that pass already told that automation writing is unavailable on them (the
+    /// notice is said once per track and pass, [`StudioApp::shift_notice`]).
+    shift_said: Vec<TrackId>,
+    /// Tests: every notice said for the first time, in order.
+    #[cfg(test)]
+    pub(crate) shift_notices: Vec<String>,
+    /// Tests: the double of the shifted-take seam, per track ([`StudioApp::shifted_take`]).
+    #[cfg(test)]
+    shift_double: HashMap<TrackId, transit_engine::shifted_writing::ShiftedTake>,
 }
 
 impl StudioApp {

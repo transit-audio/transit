@@ -202,7 +202,7 @@ pub(super) fn track_header(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     if resp.drag_started() {
-        app.arrange.gesture = Some(Gesture::Volume { track: t.id, start_db: db });
+        begin_header_volume(app, t.id, db);
     }
     if resp.dragged()
         && let Some(Gesture::Volume { track, start_db }) = app.arrange.gesture.clone()
@@ -646,3 +646,14 @@ fn meter_pos(lin: f32) -> f32 {
 #[cfg(test)]
 #[path = "group_bar_tests.rs"]
 mod group_bar_tests;
+
+/// A drag of a track header's volume readout begins at `db`: the gesture is taken, unless writing
+/// it beside a take that may be shifted is refused (ADR 0073 Part 4 as amended for v0.8.0), before
+/// anything changes. Returns whether it began.
+pub(crate) fn begin_header_volume(app: &mut StudioApp, track: TrackId, db: f32) -> bool {
+    if app.refuse_shifted_write(track, None) {
+        return false;
+    }
+    app.arrange.gesture = Some(Gesture::Volume { track, start_db: db });
+    true
+}

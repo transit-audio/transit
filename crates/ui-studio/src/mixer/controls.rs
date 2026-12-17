@@ -157,17 +157,8 @@ pub(super) fn control(app: &mut StudioApp, ui: &Ui, resp: &egui::Response, t: Ta
     }
     if drag {
         if resp.drag_started() {
-            // A write pass (slice 7) holds one undo step for the pass and the drags in it.
-            if !crate::automation::passing(app) {
-                app.engine.end_merge();
-            }
-            app.mixer.wheel = None;
-            let raw = app.shown_value(t).map_or(0.0, |v| match t {
-                Target::Pan(_) | Target::SendPan(..) => v,
-                Target::Fader(_) => fader_k(v),
-                Target::Send(..) => db_to_k(v),
-            });
-            app.mixer.gesture = Some(MixGesture { target: t, raw, height });
+            // Refused beside a take that may be shifted: no gesture, so the drag moves nothing.
+            begin_drag(app, t, height);
         }
         if resp.dragged()
             && let Some(mut g) = app.mixer.gesture.filter(|g| g.target == t)
@@ -235,4 +226,26 @@ pub(super) fn control(app: &mut StudioApp, ui: &Ui, resp: &egui::Response, t: Ta
             app.wheel_nudge(t, notches, shift, resp.rect, now);
         }
     }
+}
+
+/// A drag of the mixer control `t` begins (`height`: the fader's height in points): the gesture is
+/// taken, unless writing it beside a take that may be shifted is refused (ADR 0073 Part 4 as amended
+/// for v0.8.0), before anything changes. Returns whether it began.
+pub(crate) fn begin_drag(app: &mut StudioApp, t: Target, height: f32) -> bool {
+    let (track, _) = crate::automation::Lane::of_target(t);
+    if app.refuse_shifted_write(track, None) {
+        return false;
+    }
+    // A write pass (slice 7) holds one undo step for the pass and the drags in it.
+    if !crate::automation::passing(app) {
+        app.engine.end_merge();
+    }
+    app.mixer.wheel = None;
+    let raw = app.shown_value(t).map_or(0.0, |v| match t {
+        Target::Pan(_) | Target::SendPan(..) => v,
+        Target::Fader(_) => fader_k(v),
+        Target::Send(..) => db_to_k(v),
+    });
+    app.mixer.gesture = Some(MixGesture { target: t, raw, height });
+    true
 }

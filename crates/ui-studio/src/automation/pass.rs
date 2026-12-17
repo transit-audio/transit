@@ -10,6 +10,17 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
     let playing = app.is_playing();
     app.auto.touches.retain(|x| x.fresh || (x.hold == Hold::Pointer && held) || matches!(x.hold, Hold::Until(u) if now <= u));
+    // Beside a take that may be shifted every run on the track ends and its held controls are let
+    // go at every host step, before the write cadence below and before the mix is told what is
+    // held, so a refusal that begins and ends between two write steps leaves no run across it (ADR
+    // 0073 amendment 2026-12-14, section 3.2; the pass's preparation does the same at the press).
+    if app.record_engaged() {
+        for t in app.auto.shift_pass.clone() {
+            if app.shift_refuses(t) {
+                app.break_shifted_runs(t);
+            }
+        }
+    }
     sync_touched(app, held, now);
     let any = app.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
     let may = playing && any;
@@ -110,6 +121,12 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     for (id, lane) in writes {
         let Some(t) = s.track(id) else { continue };
         if !lane.valid(t) {
+            continue;
+        }
+        // Beside a take that may be shifted nothing is written on the track for the rest of the
+        // pass (ADR 0073 Part 4 as amended for v0.8.0; ruling 1 of 2026-12-14).
+        if app.shift_refuses(id) {
+            app.end_shifted_run(id, &lane);
             continue;
         }
         let key = (id, lane.id());

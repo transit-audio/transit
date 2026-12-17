@@ -101,6 +101,14 @@ impl StudioApp {
     /// Set a control (dB, or balance for a knob) as part of a merged gesture: `key` is the
     /// gesture's merge key, by default the control's own drag key.
     pub fn set_value_merged(&mut self, t: Target, v: f32, key: Option<&str>) -> Result<Value, String> {
+        // A drag step of a held control on a writing track beside a take that may be shifted is
+        // refused before it changes anything (ADR 0073 Part 4 as amended for v0.8.0); a value
+        // that is no touch (a wheel notch, a typed value, a reset, a MIDI Learn move) is not
+        // written in Touch or Latch, so it moves the control as it does today (review task line 5).
+        let (track, _) = crate::automation::Lane::of_target(t);
+        if self.mixer.gesture.is_some_and(|g| g.target == t) && self.refuse_shifted_write(track, None) {
+            return Err(self.status.last_text());
+        }
         let r = self.set_value_keyed(t, v, key);
         // The touched control's own commands belong to a running pass.
         crate::automation::note_pass_edit(self);
