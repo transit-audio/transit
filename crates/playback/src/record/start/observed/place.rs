@@ -25,7 +25,7 @@
 //! here: a constant buffer length cannot reveal a silently skipped or duplicated driver block;
 //! without independent evidence (position counters, busy skips, reset notifications, which the
 //! backends declare as breaks where they observe them) physical continuity is unverifiable.
-use super::decide::{Decision, Refusal};
+use super::decide::{Decision, Refusal, frame_of};
 use super::history::History;
 
 /// What an estimated placement rests on.
@@ -114,6 +114,20 @@ impl Start {
     /// The observed decision, once it committed.
     pub(crate) fn observed(&self) -> Option<Decision> {
         self.observed
+    }
+
+    /// The press of a punch in on the fly, at host time `p_ns`, on the latch's own line (the
+    /// coordinator's ruling of 2026-12-17, option A: one timing source per take): the observed level
+    /// the latch was placed from, by the latch's own expression ([`frame_of`]:
+    /// `round_half_away((P - λ)·R)`, as `F` is of `T`), at the nominal rate R (the decision measures
+    /// no rate of its own). None before an observed Exact or Estimated decision, and for a press
+    /// before the input's first frame. Exact speaks for the latch only: no evidence around the press
+    /// is checked.
+    pub(crate) fn press_frame(&self, history: &History, p_ns: u64) -> Option<u64> {
+        match self.observed? {
+            Decision::Exact { level2, .. } | Decision::Estimated { level2, .. } => frame_of(history.scale(), p_ns, level2),
+            Decision::Pending(_) | Decision::Refused(_) => None,
+        }
     }
 
     /// Decide after a drain at host time `now` (none: no host time, so the deadline has passed).

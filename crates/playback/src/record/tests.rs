@@ -1060,6 +1060,7 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
     assert_eq!(recorder(&shared).lost_ms(), 2, "128 frames lost in all, not 192");
 }
 
+mod press_line;
 mod press_mapping;
 mod press_writer;
 mod start_fallback;

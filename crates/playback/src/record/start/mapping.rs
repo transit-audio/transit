@@ -49,9 +49,9 @@ pub(crate) struct Mapping {
 }
 
 /// Where the press of a punch in on the fly lies on the input (ADR 0073 rule 3.13), placed with its
-/// latch: by the input clock (the map that placed the latch, or the last validated one it fell back
-/// to), or, where the latch fell back to its duplex ordinal, at the press's own committed fallback
-/// frame, which names the input history generation it was read from.
+/// latch: on the latch's own observed line (an Exact or Estimated observed start), or, where the
+/// latch fell back to its duplex ordinal, at the press's own committed fallback frame, which names
+/// the input history generation it was read from. An Unplaced start publishes no press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PressFrame {
     Clock(u64),
@@ -104,12 +104,18 @@ impl Mapping {
             let ordinal = frame.zip(start.duplex_origin()).map(|(frame, origin)| Ordinal { frame, origin });
             Start::new(point.host_ns, ordinal, now)
         });
-        match placing.step(history, now) {
+        let placement = placing.step(history, now);
+        // The press of a punch in on the fly (ADR 0073 rule 3.13) on the latch's own line: the same
+        // observed level and the same rounding as the latch (one timing source per take). Published
+        // before the state that publishes the latch.
+        let on_line = start.press().and_then(|p| placing.press_frame(history, p.host_ns)).map(PressFrame::Clock);
+        match placement {
             Placement::Pending => return false,
             Placement::Exact(frame) => {
                 // Logged where it is decided, as the other outcomes are: a take whose track is gone
                 // by Stop has no summary to carry it.
                 log::info!("recording start Exact from the audio input's own timing (agreed within 2 ms)");
+                self.set_press(on_line);
                 self.shared.frame.store(frame, Ordering::Relaxed);
                 self.shared.state.store(READY, Ordering::Release);
             }
@@ -122,6 +128,7 @@ impl Mapping {
             }
             Placement::Estimated { frame, basis: Basis::Observed } => {
                 log::info!("recording start Estimated from the audio input's own timing (steady, but not within 2 ms for Exact)");
+                self.set_press(on_line);
                 self.place_approximately(frame);
             }
             Placement::Refused(refusal) => self.refuse(refusal),

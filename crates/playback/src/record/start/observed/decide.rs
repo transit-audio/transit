@@ -146,12 +146,17 @@ pub(crate) enum Decision {
         quality: Quality,
         n: usize,
         settled: Option<u64>,
+        /// The doubled scaled capture level `F` was placed from ([`frame_of`]'s `med2`): the
+        /// latch's line, on which the press of a punch is placed too.
+        level2: i128,
     },
     /// Placed on the observed level with its timing basis, labeled estimated.
     Estimated {
         frame: u64,
         quality: Quality,
         why: Short,
+        /// As [`Decision::Exact`]'s.
+        level2: i128,
     },
     Pending(Wait),
     Refused(Refusal),
@@ -626,7 +631,7 @@ impl History {
         }
         // The basis holds: Estimated, or Exact where every Exact condition holds.
         let quality = support.used[..support.n].iter().filter_map(|&s| self.entry(s)).map(|e| e.quality).fold(Quality::Measured, lowest);
-        let estimated = |why| Decision::Estimated { frame, quality, why };
+        let estimated = |why| Decision::Estimated { frame, quality, why, level2: med2 };
         if quality == Quality::Arrival {
             return estimated(Short::Arrival);
         }
@@ -634,7 +639,7 @@ impl History {
         trace!("  quality {quality:?}; Exact span (the second before F^ = {f_hat}): {:?}, cut {cut}", self.exact_span(f_hat, first, scope));
         let Some(span_first) = self.exact_span(f_hat, first, scope).filter(|_| !cut) else { return estimated(Short::Span) };
         match (self.within_level_limit(span_first, newest, med2), self.callbacks_agree(span_first, newest, cb_med2)) {
-            (Some(true), Some(true)) => Decision::Exact { frame, quality, n, settled },
+            (Some(true), Some(true)) => Decision::Exact { frame, quality, n, settled, level2: med2 },
             (Some(true), _) => estimated(Short::Callback),
             _ => estimated(Short::Range),
         }
