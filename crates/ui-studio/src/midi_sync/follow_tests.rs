@@ -6,7 +6,9 @@
 //! from it and agreeing; the source generation; `midi.sync_follow` and `midi.sync_input` with
 //! Transport; the suspended output; the real-time render's refusal. Runtime facts are injected.
 use super::follow::*;
-use super::tests::{app, port, status, with, world};
+#[cfg(not(feature = "clock-follow-rig"))]
+use super::tests::app;
+use super::tests::{port, status, with, world};
 use super::*;
 use transit_playback::player::MidiGuardSource;
 
@@ -43,6 +45,8 @@ fn on(name: &str) -> Value {
 }
 
 /// Item 3, rule 2's table and every surface reading it, one state at a time.
+// A default-build fact (its unavailable state is Transport and Clock's); a rig build follows it.
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn every_state_gives_its_route_caption_line_look_pane_and_reply() {
     struct Case {
@@ -327,6 +331,8 @@ fn the_source_generation_moves_at_each_change_of_the_effective_source_and_at_rec
 /// with a new choice, kept on a re-choice, removed with Off; follow toggles, takes a value, refuses
 /// in item 4's order with the preferences and the file unchanged; each success hands the source
 /// over at once (the reply's state).
+// A default-build fact (Transport and Clock refused); a rig build offers it (app_follow_rig_tests).
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn the_input_choice_and_follow_commands_set_following_and_their_replies_show_it() {
     let mut app = with(json!({}), inputs(&["Drum", "Keys"], Some(MidiGuardView::default())));
@@ -387,6 +393,9 @@ fn an_output_of_the_source_device_is_suspended_while_the_source_is_effective() {
 
 /// Item 6: a real-time render is refused while there is an effective source (missing, pending or
 /// following), and admitted with an inert stored value (ambiguous, unavailable, off).
+// A default-build fact (a stored Transport and Clock is inert); in a rig build it is an effective
+// source, so the render is refused, as for any effective source.
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn a_realtime_render_is_refused_only_while_there_is_an_effective_source() {
     for (stored, refused) in [

@@ -34,6 +34,8 @@ fn playing(app: &mut StudioApp) {
     assert!(!app.host_capabilities().exclusive_ok);
 }
 
+// A default-build fact (Transport and Clock refused); a rig build offers it (app_follow_rig_tests).
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn setter_refusals_come_in_their_order_and_change_nothing() {
     let mut app = with(json!({"inputs": [{"port": p("In"), "mode": "transport"}]}), world(&["Out"], status(vec![], vec![])));
@@ -149,6 +151,8 @@ fn a_successful_change_answers_the_state_with_every_field() {
 /// `mode: "off"` is accepted in every installment and clears a stored request (and the following
 /// stored for it); restored unavailable inputs answer `unavailable` or `ambiguous` with their
 /// route, and every input is listed.
+// A default-build fact (a stored Transport and Clock is unavailable); a rig build follows it.
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn mode_off_clears_a_stored_request_and_inputs_report_their_state() {
     let stored = json!({"inputs": [{"port": p("In"), "mode": "transport_and_clock"}], "following": "transport_and_clock"});
@@ -264,6 +268,8 @@ fn resync_is_requested_only_when_every_check_passes_and_reports_each_admission_o
 /// Unreachable behavior: a restored file setting every unavailable value (input modes, following,
 /// input delays) follows nothing, and every command setting one refuses (`mode: "off"` excepted);
 /// its restored Clock and Idle clock act from slice 2 (a Clock-only output is served).
+// A default-build fact (a restored Transport and Clock is unavailable); a rig build follows it.
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     let stored = json!({
