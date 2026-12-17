@@ -211,11 +211,14 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
         }
     }
     app.auto.skipped.remove(&key);
-    if from.is_none() {
+    // A Write-mode bridge (a segment's Start after its End): the run begins at the End's point, so
+    // the command clears the gap between them and the curve there is the line between the two.
+    let bridged = if from.is_none() { app.auto.stamps.take_bridge(&key, pos) } else { None };
+    if from.is_none() && bridged.is_none() {
         // A run begins: the curve before it stays as it was.
         ok &= guard(app, id, lane, pos.saturating_sub(1));
     }
-    for (cmd, p) in lane.set_cmds(t, pos, v, from) {
+    for (cmd, p) in lane.set_cmds(t, pos, v, from.or(bridged)) {
         ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
     }
     if !ok {

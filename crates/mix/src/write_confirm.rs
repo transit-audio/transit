@@ -896,7 +896,8 @@ impl StampWriter {
             }
             match ev.report(kind, q, lane) {
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
-                Some(x) => self.stage(x, Rec::Cut { slot: ev.slot, seq: ev.seq, start, i, lane }),
+                // A segment's boundary at a timing discontinuity: marked so (Write mode bridges it).
+                Some(x) => self.stage(WriteStamp { segment: true, ..x }, Rec::Cut { slot: ev.slot, seq: ev.seq, start, i, lane }),
                 None => {
                     self.lost();
                     return;

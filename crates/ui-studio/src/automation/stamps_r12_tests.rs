@@ -167,12 +167,12 @@ fn the_existing_curve_across_a_locate_is_left_as_it_was_in_every_mode() {
 }
 
 /// The existing curve across a path latency change, per mode: an old point (-10 dB at 400) inside
-/// the unproven stretch. Between the heard End before the stretch and the heard Start after it the
-/// existing curve is left exactly as it was (the guards beside the End and the Start hold the old
-/// curve's own value there).
+/// the unproven stretch. In Latch and Touch, between the heard End before the stretch and the heard
+/// Start after it, the existing curve is left exactly as it was (the guards beside the End and the
+/// Start hold the old curve's own value there). Write mode is the bridge's fixture, below.
 #[test]
-fn the_existing_curve_across_a_latency_change_is_left_as_it_was_in_every_mode() {
-    for mode in ["write", "latch", "touch"] {
+fn the_existing_curve_across_a_latency_change_is_left_as_it_was_in_latch_and_touch() {
+    for mode in ["latch", "touch"] {
         let (t, m, before) = pass(mode, "latency", 400);
         let tr = m.trace();
         let end = tr.iter().find(|x| x.0 == StampKind::End && !x.5).map(|x| x.2);
@@ -186,6 +186,52 @@ fn the_existing_curve_across_a_latency_change_is_left_as_it_was_in_every_mode() 
         assert!(end < 400 && 400 < start, "{mode}: the old point lies in the gap ({end}, {start})");
         assert!(now.points.iter().any(|p| p.at == 400 && p.value == -10.0), "{mode}: the old point at 400 kept: {pts:?}");
     }
+}
+
+/// Write-mode bridging (the maintainer's ruling of 2026-12-17: "linear bridging in Write mode only
+/// ... interpolation between confirmed values, not invented confirmation"): the same pass as above
+/// in Write mode, old points at -10 dB at 400 and -12 dB at 450 inside the unproven stretch. After
+/// the pass no point lies strictly inside the gap between the heard segment End and the heard
+/// segment Start (the old points and the guards are gone), and the value at every sample of the
+/// gap is the straight line between the two boundary points, which are the values written there
+/// from confirmation (the End's and the Start's). Nothing inside the gap is reported heard: the
+/// gap's reports arrive unheard, and the stretch is counted once.
+/// Negative control: the bridge off (`take_bridge` returning none): the old point at 400 is kept.
+#[test]
+fn a_write_pass_bridges_a_latency_gap_with_the_line_between_its_confirmed_values() {
+    let mut t = T::new();
+    let mut m = Real::with_mode(&mut t, 0, false, "write", &[(400, -10.0), (450, -12.0)]);
+    m.other.store(32, Ordering::Relaxed);
+    let unsettled0 = m.unsettled_count();
+    for j in 0..20i64 {
+        if j == 5 {
+            m.other.store(300, Ordering::Relaxed);
+        }
+        step(&mut m, &mut t, 64, 64 * j, -1.0 - (j % 7) as f32);
+    }
+    m.stop(&mut t);
+    let tr = m.trace();
+    let end = tr.iter().find(|x| x.0 == StampKind::End && !x.5).map(|x| x.2);
+    let start = tr.iter().find(|x| x.0 == StampKind::Start && !x.5 && end.is_some_and(|e| x.2 > e)).map(|x| x.2);
+    let (Some(end), Some(start)) = (end, start) else { panic!("a heard End and a later heard Start: {tr:?}") };
+    let now = lane_now(&t, &m);
+    let pts = shown(&now);
+    assert!(end < 400 && 450 < start, "the old points lie in the gap ({end}, {start})");
+    let inside: Vec<_> = pts.iter().filter(|p| p.0 > end && p.0 < start).collect();
+    assert!(inside.is_empty(), "no point inside the gap ({end}, {start}): {inside:?}; points {pts:?}");
+    let ve = now.points.iter().find(|p| p.at == end).map(|p| p.value).unwrap_or_else(|| panic!("the End's point at {end}: {pts:?}"));
+    let vs = now.points.iter().find(|p| p.at == start).map(|p| p.value).unwrap_or_else(|| panic!("the Start's point at {start}: {pts:?}"));
+    let off: Vec<(i64, f32, f32)> = (end + 1..start)
+        .map(|at| {
+            let line = ve + (vs - ve) * (at - end) as f32 / (start - end) as f32;
+            (at, line, now.value_at(at, OLD))
+        })
+        .filter(|x| (x.1 - x.2).abs() > 1e-4)
+        .collect();
+    assert!(off.is_empty(), "the gap is the line from {ve} at {end} to {vs} at {start}: first off {:?}", off.first());
+    let heard_inside: Vec<_> = tr.iter().filter(|x| !x.5 && x.2 > end && x.2 < start).collect();
+    assert!(heard_inside.is_empty(), "nothing inside the gap reported heard: {heard_inside:?}");
+    assert_eq!(m.unsettled_count() - unsettled0, 1, "the gap announced once");
 }
 
 /// One pass is one undo step, with or without a discontinuity, in every mode: one Undo gives back

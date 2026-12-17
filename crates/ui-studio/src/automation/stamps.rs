@@ -214,6 +214,12 @@ pub(crate) struct Stamps {
     groups: HashMap<Key, Group>,
     /// Per lane: the points its current run wrote (b.5 item 4).
     points: HashMap<Key, Written>,
+    /// Write-mode bridging (the maintainer's ruling of 2026-12-17): per lane, the play and position
+    /// of the point its last segment End wrote (a timing discontinuity's, [`WriteStamp::segment`]),
+    /// until the lane's next Start; and, per lane, that position once the Start reopening the
+    /// segment in Write mode bridges the gap (taken by the Start's point, [`Stamps::take_bridge`]).
+    bridge_end: HashMap<Key, (u64, Samples)>,
+    bridge: HashMap<Key, Samples>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
     /// ring's dropped count is `seam_dropped`.
     #[cfg(test)]
@@ -258,6 +264,12 @@ pub(crate) struct Stamps {
 }
 
 impl Stamps {
+    /// Write-mode bridging: the position of the segment End a run's first point at `pos` is bridged
+    /// from (taken once), if its Start bridges a gap below `pos`.
+    pub(super) fn take_bridge(&mut self, key: &Key, pos: Samples) -> Option<Samples> {
+        self.bridge.remove(key).filter(|e| *e < pos)
+    }
+
     /// Whether the lane `key` is written from reports (its runs follow the reports, not the
     /// transport).
     pub(super) fn stamped(&self, key: &Key) -> bool {
@@ -406,6 +418,8 @@ pub(super) fn end(app: &mut StudioApp) {
     st.maps.clear();
     st.runs.clear();
     st.points.clear();
+    st.bridge_end.clear();
+    st.bridge.clear();
     st.waiting = None;
     st.start = None;
     st.floor = 0;
@@ -694,15 +708,36 @@ fn report(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
     }
     match x.kind {
         StampKind::End => {
-            if app.auto.last.contains_key(&key) || pending_point(app, &key) {
+            let ends = app.auto.last.contains_key(&key) || pending_point(app, &key);
+            if ends {
                 // The run (and its hold) ends where the stage last read before the jump or the stop.
                 put(app, &key, &lane, &x, at, v + glide, true);
+            }
+            // A segment End's point is where a Write-mode bridge would start (no other End is).
+            if ends && x.segment {
+                app.auto.stamps.bridge_end.insert(key.clone(), (x.app.play, at));
+            } else {
+                app.auto.stamps.bridge_end.remove(&key);
             }
             close(app, &key);
         }
         StampKind::Start => {
             // After a jump, or at the lane's first read of audio played since Play: a run begins.
             forget_run(app, &key);
+            // Write mode only (the maintainer's ruling of 2026-12-17): a segment Start after a
+            // segment End of the same play bridges the gap between them: its point is written
+            // with the End's point as the run's previous one, so everything between them is
+            // replaced by the straight line between the two confirmed values, and no guard
+            // restores the old curve there. Touch and Latch keep the existing curve in the gap.
+            let end = app.auto.stamps.bridge_end.remove(&key);
+            if x.segment
+                && let Some((play, e)) = end
+                && play == x.app.play
+                && e < at
+                && t.mixer.automation_mode == transit_model::AutomationMode::Write
+            {
+                app.auto.stamps.bridge.insert(key.clone(), e);
+            }
             put(app, &key, &lane, &x, at, v + glide, true);
         }
         StampKind::GlideEnd => {

@@ -198,6 +198,12 @@ pub struct WriteStamp {
     /// it and a Start after it, at real reads, bound the unheard stretch, which keeps its previous
     /// automation. False for every report a Player confirmed and for a report made without one.
     pub unheard: bool,
+    /// An End closing, or a Start opening, a write segment at a timing discontinuity of a live path
+    /// (an unproven stretch's cut, the segment rule): the applications between it and its pair were
+    /// rendered on a path whose presentation could not be established, not discarded by a Locate
+    /// or a Stop. The interface bridges such a gap in Write mode (a straight line between the two
+    /// confirmed values, the maintainer's ruling of 2026-12-17); nothing inside it is confirmed.
+    pub segment: bool,
     /// The Main output render ordinal `q` that carries the application's effect (`k` plus the
     /// delay after the stage on its applicable path): the converter's consumption is judged there
     /// ([`confirm`]). Equal to `ordinal` for a report made without a block.
@@ -283,6 +289,7 @@ impl WriteStamp {
             origin_db: 0.0,
             run: 0,
             unheard: false,
+            segment: false,
             output: OutputOrd::new(ordinal.get()),
             group_end: true,
             app: AppId { play: 0, r: ordinal.get(), stage: Stage::of(lane), lane, ev: EvRef::NONE },

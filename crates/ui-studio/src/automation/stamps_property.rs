@@ -257,8 +257,39 @@ pub(super) fn judge(m: &Real, t: &T, s: &Scenario, truth: &[App], lane: StampLan
     // guards hold the old value; the pass's points never do), or a lone point of the pass.
     let pts: Vec<(i64, f32)> =
         t.app.engine.session().track(m.w).and_then(|x| x.lane(&p)).map(|l| l.points.iter().map(|q| (q.at, q.value)).collect()).unwrap_or_default();
-    let spans: Vec<(i64, i64)> =
-        pts.iter().enumerate().filter(|(_, q)| q.1 != old).map(|(j, q)| (q.0, pts.get(j + 1).filter(|n| n.1 != old).map_or(q.0, |n| n.0))).collect();
+    // Write-mode bridges (the maintainer's ruling of 2026-12-17): between a heard segment End and
+    // the heard segment Start after it, the curve is the line between their two points. A bridge
+    // is not written from confirmation: its gap's applications are judged as not written (the (H)
+    // account is unchanged), and its curve must be that line (no point inside it).
+    let write = t.app.engine.session().track(m.w).is_some_and(|x| x.mixer.automation_mode == transit_model::AutomationMode::Write);
+    let mut bridges: Vec<(i64, i64)> = Vec::new();
+    let mut end = None;
+    for x in m.got.iter().filter(|x| write && x.track == m.w && x.lane == lane && x.segment && !x.unheard) {
+        let at = usize::try_from(x.app.r).ok().filter(|&r| r < len).and_then(|r| m.position(t, truth[r].k));
+        match x.kind {
+            StampKind::End => end = at,
+            StampKind::Start => {
+                if let (Some(e), Some(s)) = (end.take(), at)
+                    && e < s
+                {
+                    bridges.push((e, s));
+                }
+            }
+            _ => {}
+        }
+    }
+    let spans: Vec<(i64, i64)> = pts
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| q.1 != old)
+        .map(|(j, q)| (q.0, pts.get(j + 1).filter(|n| n.1 != old).map_or(q.0, |n| n.0)))
+        .map(|(a, b)| if bridges.contains(&(a, b)) { (a, a) } else { (a, b) })
+        .collect();
+    for &(e, s) in &bridges {
+        if pts.iter().any(|q| q.0 > e && q.0 < s) {
+            found.damaged.push(e);
+        }
+    }
     for r in 0..len {
         let k = truth[r].k;
         let Some(b) = m.block_of(r as i64) else { continue };
@@ -270,6 +301,10 @@ pub(super) fn judge(m: &Real, t: &T, s: &Scenario, truth: &[App], lane: StampLan
         let Some(at) = pos[r] else { continue };
         if spans.iter().any(|&(x, y)| x <= at && at <= y) {
             written[r] = true;
+            continue;
+        }
+        if bridges.iter().any(|&(e, s)| e < at && at < s) {
+            // Inside a Write bridge: the line between its points (no point inside, checked above).
             continue;
         }
         let c = m.value(t, &p, at);
