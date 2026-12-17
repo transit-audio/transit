@@ -508,3 +508,12 @@ url = "https://github.com/transit-audio/transit/compare/7d8d3cdf533acde9c821bcb7
 bullets = [
   "Locked clips (#819): a move, copy, paste, import, bounce, new MIDI clip or recording that would land on a time-locked or edit-locked clip is now refused whole instead of cutting it. Nothing changes and the status line names the track, and the arrangement hatches the drop before you release. The edit lock protects a clip's content, position and playback behavior, not its name, color or rating. Cut, Copy and Delete of selected clips keep locked clips and say so. The user guide has a Locked clips section.",
 ]
+
+[[entries]]
+id = "landing-241488b0"
+kind = "landing"
+date = 2026-12-16T22:16:48Z
+url = "https://github.com/transit-audio/transit/compare/23a6e3678df926f78293b4f8aa568a592ab10a17...241488b0561fc5af15129b1a606d727d9085e7e2"
+bullets = [
+  "Latency compensation (#837): under heavy CPU load, a track whose plug-ins add latency could be left out of the mix's compensation for the first blocks of playback or right after its plug-ins changed, so other parts, monitored returns and recorded takes included, were heard and placed early by that track's latency and then jumped back. A track's plug-in latency now always counts, from the first block.",
+]
