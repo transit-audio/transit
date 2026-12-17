@@ -14,16 +14,16 @@ use crate::player::ingress::follow_source::{FollowConfig, FollowSource};
 use transit_midi_io::{ClockPulse, TransportEnvelope};
 use transit_model::Session;
 
-const RATE: f64 = 48_000.0;
-const BLOCK: usize = 256;
-const BASE: u64 = 1_000_000_000;
+pub(super) const RATE: f64 = 48_000.0;
+pub(super) const BLOCK: usize = 256;
+pub(super) const BASE: u64 = 1_000_000_000;
 /// A callback runs this long before its first frame is presented.
 const LATENCY: u64 = 5_000_000;
 const P120: f64 = 60e9 / (24.0 * 120.0);
-const P180: f64 = 60e9 / (24.0 * 180.0);
+pub(super) const P180: f64 = 60e9 / (24.0 * 180.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ev {
+pub(super) enum Ev {
     Clock,
     Start,
     Stop,
@@ -69,14 +69,14 @@ fn script_at(a: (f64, u64), b: (f64, u64), jitter_ns: u64, stop: bool) -> (Vec<(
     (out, running)
 }
 
-struct Run {
-    audio: Audio,
+pub(super) struct Run {
+    pub(super) audio: Audio,
     control: Control<Command, ActionResult>,
     /// The ingress worker's follower: it publishes to the readout (the display's) and the slot.
     source: FollowSource,
     readout: Arc<Readout>,
     slot: Arc<FollowSlot>,
-    left: Vec<f32>,
+    pub(super) left: Vec<f32>,
     seq: u64,
     /// The sync lane's Clock ordinal.
     ordinal: u64,
@@ -86,7 +86,7 @@ struct Run {
 }
 
 /// Host time presenting output frame `f`.
-fn presented(f: u64) -> u64 {
+pub(super) fn presented(f: u64) -> u64 {
     BASE + (f as f64 * 1e9 / RATE) as u64
 }
 
@@ -98,6 +98,11 @@ impl Run {
     fn new(clock: Presentation) -> Self {
         let mut s = Session::default();
         s.edit.click = true;
+        Self::with_session(clock, s)
+    }
+
+    /// [`Run::new`] playing `s` (its own click setting).
+    pub(super) fn with_session(clock: Presentation, s: Session) -> Self {
         let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(s));
         control.service(&mut make);
         let slot = Arc::new(FollowSlot::default());
@@ -133,13 +138,13 @@ impl Run {
     }
 
     /// The output frame the next callback starts with.
-    fn next_frame(&self) -> u64 {
+    pub(super) fn next_frame(&self) -> u64 {
         self.audio.transport.timeline.next_output()
     }
 
     /// Feeds what arrived before the next callback runs, then runs it (`measure`: under the
     /// allocation counter).
-    fn block(&mut self, script: &[(u64, Ev)], measure: bool) {
+    pub(super) fn block(&mut self, script: &[(u64, Ev)], measure: bool) {
         let now = presented(self.next_frame()).saturating_sub(LATENCY);
         while let Some(&(at, ev)) = script.get(self.next).filter(|(at, _)| *at <= now) {
             self.push(ev, at);

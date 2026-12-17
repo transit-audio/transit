@@ -792,6 +792,8 @@ pub(crate) fn next_loop_revision() -> u64 {
 }
 
 #[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_audio_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_tests;
 #[cfg(test)]
 mod tests;
