@@ -33,6 +33,8 @@ pub(super) struct Rig {
     steps: u32,
     /// The settings folder's parent (kept for the rig's life).
     _dir: transit_test_support::TestDir,
+    /// When some: every block's left channel, appended by [`Self::step`].
+    pub(super) out: Option<Vec<f32>>,
 }
 
 impl Drop for Rig {
@@ -54,22 +56,29 @@ impl Rig {
     /// The app on the device-free Player with MIDI on `fake` (its ports already added) and its
     /// settings folder in a fresh test folder.
     pub(super) fn new(fake: Fake, name: &str) -> Self {
+        Self::with_engine(fake, name, transit_engine::Engine::default())
+    }
+
+    /// [`Self::new`] on `engine` (its session as the Player opens it).
+    pub(super) fn with_engine(fake: Fake, name: &str, engine: transit_engine::Engine) -> Self {
         let dir = transit_test_support::TestDir::new(name);
         std::fs::create_dir_all(dir.join("Autosave")).unwrap();
-        let engine = transit_engine::Engine::default();
         let mut player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
         let clock = player.enable_midi_stepped_for_test(fake.io(), T0);
         transit_playback::Player::present_device_free_by_frame(Some(T0));
         let mut app = StudioApp::new(engine, Some(player), Services::default());
         app.autosave_dir = Some(dir.join("Autosave"));
-        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir }
+        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir, out: None }
     }
 
     /// One audio block, then one host step, then the output thread's clock at the next frame's
     /// presentation time and one whole pass of it.
     pub(super) fn step(&mut self) {
         if let Some(player) = &self.app.player {
-            player.step_device_free();
+            let block = player.step_device_free_output(BLOCK as usize);
+            if let Some(out) = &mut self.out {
+                out.extend(block.iter().step_by(2));
+            }
         }
         self.frames += BLOCK;
         self.steps += 1;

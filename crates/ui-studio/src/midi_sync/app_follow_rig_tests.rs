@@ -653,3 +653,128 @@ fn a_master_start_with_no_clock_shows_waiting_for_clock_until_its_clock_or_a_sto
     assert!(seen.iter().filter(|s| (15..30).contains(&s.0)).all(|s| s.2 == WAITING), "the second Start: {seen:?}");
     assert!(seen.iter().filter(|s| s.0 > 34).all(|s| !s.1 && s.2 != WAITING), "the Stop ends the wait: {seen:?}");
 }
+
+/// RIG FINDING 2 (2026-12-17, the maintainer on the e70b2fa6 rig build): the master's Stop while
+/// the followed position is inside an audio clip left a buzz (a short piece of the clip repeating)
+/// that went on until a Stop landed where no clip was, and no local Stop or Panic ended it. Through
+/// the real host frame loop beside the real callback: a one-bar audio clip (a 997 Hz tone, 2 s at
+/// 48 kHz) at bars 1, 3 and 5 of the 120 BPM session, followed at 120; the master's Stop half way
+/// into bar 1. From 0.1 s after the Stop the output is silent for every block after it (several
+/// hundred).
+fn follow_with_clips(name: &str) -> (Rig, PortKey) {
+    let mut engine = transit_engine::Engine::default();
+    engine.execute("track.new", &json!({})).unwrap();
+    let track = engine.session().tracks.last().unwrap().id;
+    {
+        let s = engine.session_mut();
+        s.edit.click = false;
+        let len = 96_000usize;
+        let x: Vec<f32> = (0..len).map(|i| 0.1 * (std::f32::consts::TAU * 997.0 * i as f32 / 48_000.0).sin()).collect();
+        let demo = transit_engine::demo::demo_session();
+        let any = demo.pool.ids().next().unwrap();
+        let mut buffer = demo.pool.get(any).unwrap().buffer.clone();
+        buffer.sample_rate = 48_000;
+        buffer.channels = vec![x.clone(), x];
+        s.pool.insert(transit_model::SourceId(77_301), std::sync::Arc::new(transit_model::SourceAudio::new(buffer)));
+        for bar in [0i64, 2, 4] {
+            let id = s.new_clip_id();
+            let clip = transit_model::Clip::audio(id, "loop", transit_model::SourceId(77_301), 0, bar * 96_000, 96_000);
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+    }
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let mut r = Rig::with_engine(fake, name, engine);
+    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    (r, drum)
+}
+
+/// The output after `from` (frames): the frames whose sample is not zero.
+fn sounding(out: &[f32], from: usize) -> Vec<usize> {
+    (from..out.len()).filter(|&f| out[f] != 0.0).collect()
+}
+
+#[test]
+fn a_masters_stop_inside_an_audio_clip_leaves_silence_for_hundreds_of_blocks() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum) = follow_with_clips("rig-follow-stop-buzz");
+    r.out = Some(Vec::new());
+    // (Clock, output frames so far, playing) before each Clock.
+    let mut seen: Vec<(u64, usize, bool)> = Vec::new();
+    frame_loop(&mut r, &drum, 700, 120.0, &mut |n, r| {
+        seen.push((n, r.out.as_ref().unwrap().len(), r.app.is_playing()));
+        match n {
+            24 => vec![(drum.clone(), -1_000_000, START)],
+            72 => vec![(drum.clone(), -1_000_000, STOP)],
+            _ => Vec::new(),
+        }
+    });
+    let out = r.out.take().unwrap();
+    let played = sounding(&out, 0);
+    let max = out.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+    let playing = seen.iter().filter(|s| s.2).count();
+    let clips = r.app.engine.session().tracks.iter().map(|t| t.clips().len()).sum::<usize>();
+    assert!(
+        !played.is_empty(),
+        "the clip never sounded while following (playing at {playing} Clocks, {} frames, max {max}, {clips} clips)",
+        out.len()
+    );
+    let stop = seen.iter().find(|s| s.0 == 74).unwrap().1;
+    let quiet = stop + 4_800;
+    let loud = sounding(&out, quiet);
+    assert!(out.len() > quiet + 300 * 512, "too few blocks after the Stop: {}", (out.len() - quiet) / 512);
+    assert!(
+        loud.is_empty(),
+        "{} frames sound after the master's Stop (of {} checked), the first at +{} frames: {:?}",
+        loud.len(),
+        out.len() - quiet,
+        loud[0] - stop,
+        loud.iter().take(6).map(|&f| out[f]).collect::<Vec<_>>()
+    );
+}
+
+/// RIG FINDING 2, part (b): while following, transit's own Stop and Panic (All MIDI Notes Off)
+/// silence its output at once, whatever the master does: with the master running inside a clip, a
+/// local Stop leaves silence for hundreds of blocks while the master runs on; Panic then changes
+/// nothing; after a join and the master's Stop inside a clip, a local Stop and Panic leave silence.
+#[test]
+fn a_local_stop_and_panic_while_following_always_silence_transit() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum) = follow_with_clips("rig-follow-local-stop-silence");
+    r.out = Some(Vec::new());
+    let mut seen: Vec<(u64, usize, bool)> = Vec::new();
+    frame_loop(&mut r, &drum, 900, 120.0, &mut |n, r| {
+        seen.push((n, r.out.as_ref().unwrap().len(), r.app.is_playing()));
+        let local = |r: &mut Rig, id: &str| {
+            r.run(id, json!({})).unwrap();
+            Vec::new()
+        };
+        match n {
+            24 => vec![(drum.clone(), -1_000_000, START)],
+            72 => local(r, "transport.stop"),
+            140 => local(r, "event.all_notes_off"),
+            220 => local(r, "transport.play"),
+            264 => vec![(drum.clone(), -1_000_000, STOP)],
+            280 => local(r, "transport.stop"),
+            290 => local(r, "event.all_notes_off"),
+            _ => Vec::new(),
+        }
+    });
+    let out = r.out.take().unwrap();
+    let at = |n: u64| seen.iter().find(|s| s.0 == n).unwrap().1;
+    let quiet = |from: u64, to: u64, what: &str| {
+        let loud = sounding(&out[..at(to)], at(from) + 4_800);
+        assert!(loud.is_empty(), "{what}: {} frames sound, the first {} frames after it", loud.len(), loud.first().map_or(0, |f| f - at(from)));
+    };
+    assert!(!sounding(&out[..at(70)], at(24)).is_empty(), "the clip never sounded while following");
+    assert!(seen.iter().any(|s| (225..260).contains(&s.0) && s.2), "the local Play did not join");
+    quiet(74, 218, "after a local Stop with the master running (and Panic)");
+    quiet(266, 440, "after a join, the master's Stop inside a clip, a local Stop and Panic");
+}
