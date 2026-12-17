@@ -90,9 +90,7 @@ impl StudioApp {
     pub(crate) fn follow_wait_frame(&mut self) {
         let Some(wait) = self.midi_sync.follow.wait else { return };
         let changed = !self.master_owns_transport(self.followed_source().is_some());
-        let next = if changed {
-            None
-        } else if self.player.as_ref().is_some_and(transit_playback::Player::is_playing) {
+        let next = if changed || self.player.as_ref().is_some_and(transit_playback::Player::is_playing) {
             None
         } else if wait == Wait::Join && !self.master_known_running() {
             Some(Wait::External)
