@@ -71,7 +71,7 @@ fn script_at(a: (f64, u64), b: (f64, u64), jitter_ns: u64, stop: bool) -> (Vec<(
 
 pub(super) struct Run {
     pub(super) audio: Audio,
-    control: Control<Command, ActionResult>,
+    pub(super) control: Control<Command, ActionResult>,
     /// The ingress worker's follower: it publishes to the readout (the display's) and the slot.
     source: FollowSource,
     readout: Arc<Readout>,
