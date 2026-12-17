@@ -575,12 +575,12 @@ fn a_cancelled_press_replay_never_reaches_the_next_pass_or_marks_it_lost() {
     let (reached, wait_reached) = std::sync::mpsc::sync_channel(1);
     let (resume, wait_resume) = std::sync::mpsc::sync_channel::<()>(1);
     let mut armed = true;
-    *rig.audio.transport.record_start.lost_hook.lock().unwrap() = Some(Box::new(move || {
+    rig.audio.transport.record_start.set_lost_hook(Some(Box::new(move || {
         if std::mem::take(&mut armed) {
             reached.send(()).unwrap();
             wait_resume.recv().unwrap();
         }
-    }));
+    })));
     let Rig { audio, capture, .. } = &mut rig;
     let b = std::thread::scope(|s| {
         let callback = s.spawn(|| fill(audio, &mut [0.0; 512]));
@@ -592,7 +592,7 @@ fn a_cancelled_press_replay_never_reaches_the_next_pass_or_marks_it_lost() {
         callback.join().unwrap();
         b
     });
-    *rig.audio.transport.record_start.lost_hook.lock().unwrap() = None;
+    rig.audio.transport.record_start.set_lost_hook(None);
     rig.render(256);
     rig.capture.poll();
     let early = rig.capture.events().iter().filter(|e| e.frame < press_b_frame).count();

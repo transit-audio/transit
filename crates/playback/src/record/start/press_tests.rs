@@ -29,14 +29,14 @@ fn a_loss_mark_belongs_to_its_ticket_and_never_reads_as_the_next_ones() {
     let a = control.prepare_pressed(PRESS).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     let mut main = Some(control);
-    *publisher.lost_hook.lock().unwrap() = Some(Box::new(move || {
+    publisher.set_lost_hook(Some(Box::new(move || {
         if let Some(mut control) = main.take() {
             tx.send((control.prepare_pressed(PRESS).unwrap(), control)).unwrap();
         }
-    }));
+    })));
     publisher.mark_press_lost(a.ticket());
     let (b, _control) = rx.try_recv().expect("Main prepared B between the check and the store");
-    *publisher.lost_hook.lock().unwrap() = None;
+    publisher.set_lost_hook(None);
     assert!(!b.press_lost(), "A's stale mark is not B's loss");
     assert!(!a.press_lost(), "A is superseded");
     publisher.mark_press_lost(b.ticket());

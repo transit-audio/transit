@@ -235,10 +235,21 @@ pub struct Control {
 pub struct Publisher {
     shared: Arc<Shared>,
     /// Tests: runs in [`Publisher::mark_press_lost`] between its ticket check and its store
-    /// (review delta3 item 4: Main acting in that gap).
+    /// (review delta3 item 4: Main acting in that gap); set with [`Publisher::set_lost_hook`].
+    /// Its lock is made on first use, on every platform, as std makes a `Mutex` on macOS (a boxed
+    /// pthread mutex): a lock taken on the callback path then shows in every measured test, not
+    /// only on macOS.
     #[cfg(test)]
-    pub(crate) lost_hook: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
+    lost_hook: std::sync::OnceLock<Box<std::sync::Mutex<Option<LostHook>>>>,
+    /// Tests: whether a hook is set. The callback reads only this unless one is, so a test build's
+    /// callback takes no lock a production build does not.
+    #[cfg(test)]
+    lost_hooked: AtomicBool,
 }
+
+/// Tests: what [`Publisher::lost_hook`] runs.
+#[cfg(test)]
+pub(crate) type LostHook = Box<dyn FnMut() + Send>;
 
 /// Writer/control observer for one take. Cloning is control work only.
 #[derive(Clone)]
@@ -277,7 +288,9 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         Publisher {
             shared,
             #[cfg(test)]
-            lost_hook: std::sync::Mutex::new(None),
+            lost_hook: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            lost_hooked: AtomicBool::new(false),
         },
     )
 }
@@ -479,13 +492,29 @@ impl Publisher {
         n
     }
 
+    /// Tests: the hook's lock, made on first use.
+    #[cfg(test)]
+    fn lost_hook(&self) -> &std::sync::Mutex<Option<LostHook>> {
+        self.lost_hook.get_or_init(|| Box::new(std::sync::Mutex::new(None)))
+    }
+
+    /// Tests: sets (or, with `None`, clears) the hook [`Publisher::mark_press_lost`] runs between
+    /// its ticket check and its store. Main side, outside any callback.
+    #[cfg(test)]
+    pub(crate) fn set_lost_hook(&self, hook: Option<LostHook>) {
+        let hooked = hook.is_some();
+        *self.lost_hook().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+        self.lost_hooked.store(hooked, Ordering::Release);
+    }
+
     /// Audio thread: the MIDI events of `ticket`'s press may not all have been kept (the take is
     /// approximate). Also once `ticket` latched: a press first seen after its latch is replayed
     /// then ([`Reader::press_lost`] reads it for the same ticket, whatever its stage).
     pub fn mark_press_lost(&self, ticket: Ticket) {
         if ticket.engine == self.shared.engine && self.shared.state.load(Ordering::Acquire) & !FLAGS == ticket.sequence {
             #[cfg(test)]
-            if let Ok(mut hook) = self.lost_hook.lock()
+            if self.lost_hooked.load(Ordering::Acquire)
+                && let Ok(mut hook) = self.lost_hook().lock()
                 && let Some(hook) = hook.as_mut()
             {
                 hook();
