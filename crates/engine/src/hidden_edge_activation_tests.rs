@@ -47,7 +47,7 @@ fn engine_with(start: Samples, seq: Sequence, looping: Option<ClipLoop>) -> (Eng
     let id = s.new_clip_id();
     let mut c = Clip::midi(id, "m", start, 2 * BAR, seq);
     c.looping = looping;
-    crate::edit::place_clip(s, t, c);
+    assert!(crate::edit::place_clip(s, t, c));
     (e, t, id)
 }
 

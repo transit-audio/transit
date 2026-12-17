@@ -34,7 +34,7 @@ fn session(rate: u32) -> (Engine, Vec<u64>) {
         let buf = AudioBuffer { sample_rate: rate, channels: vec![ch.clone(), ch] };
         let src = transit_engine::io::add_source(&mut s, name, buf, None, FileFormat::Wav);
         let id = s.new_clip_id();
-        transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, name, src, 0, 0, 2 * i64::from(rate)));
+        assert!(transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, name, src, 0, 0, 2 * i64::from(rate))));
         clips.push(id.0);
     }
     (Engine::new(s), clips)

@@ -190,7 +190,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     crate::edit::make_room(s, t, at, len).map_err(|why| bad("clip.place_source", why))?;
                 }
                 let id = s.new_clip_id();
-                crate::edit::place_clip(s, t, transit_model::Clip::audio(id, name, src, 0, at, len));
+                crate::edit::try_place_clip(s, t, transit_model::Clip::audio(id, name, src, 0, at, len))?;
                 Ok(json!({"clip": id, "track": t}))
             }
         ),
@@ -266,7 +266,7 @@ fn elastic(e: &mut Engine, p: &Value) -> Result<Value> {
         nc.looping = None;
         nc.length = out_len;
         nc.stretch = 1.0;
-        super::more_util::replace_clip(s, t, *id, nc);
+        super::more_util::replace_clip(s, t, *id, nc)?;
         rendered += 1;
     }
     Ok(json!({"ratio": ratio, "rendered": rendered}))
@@ -370,7 +370,7 @@ fn loop_clips(e: &mut Engine, p: &Value) -> Result<Value> {
             copies.push((c.start + c.length * k, nc));
         }
         for (at, nc) in copies {
-            let _ = crate::edit::paste(s, tid, at, &[nc], c.length, false);
+            crate::edit::paste(s, tid, at, &[nc], c.length, false).map_err(|why| cmd::paste_refused("clip.loop", why))?;
             made += 1;
         }
     }
@@ -413,13 +413,13 @@ fn loop_to(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut target = if was_looped && to <= cycle_end { cycle_end } else { to };
     if overwrite && target > base.end() {
         // Make room first: the neighbors under the new span are trimmed or removed, but the
-        // loop never runs into an edit-locked clip.
+        // loop never runs into a locked clip, time- or edit-locked (#819).
         if let Some(lock) = s
             .track(track)
             .map(|t| t.clips())
             .unwrap_or_default()
             .iter()
-            .filter(|c| c.edit_locked && c.id != clip && c.end() > base.end())
+            .filter(|c| crate::edit::locked(c) && c.id != clip && c.end() > base.end())
             .map(|c| c.start.max(base.end()))
             .min()
         {
@@ -463,7 +463,7 @@ fn repeat_copies(s: &mut transit_model::Session, track: TrackId, mut base: trans
             }
             nc.trim_end_to(tail);
         }
-        let _ = crate::edit::paste(s, track, from + len * k, &[nc], len, false);
+        crate::edit::paste(s, track, from + len * k, &[nc], len, false).map_err(|why| cmd::paste_refused("clip.loop_to", why))?;
         made += 1;
     }
     Ok(json!({"repeats": made, "tail": tail}))
@@ -573,7 +573,7 @@ fn quantize_to_grid(e: &mut Engine, p: &Value) -> Result<Value> {
         ids.iter().filter_map(|id| s.find_clip(*id).map(|(_, c)| (*id, crate::edit::grid_delta(s, c, 0, false)))).collect();
     let s = e.session_mut();
     for (id, d) in &moves {
-        crate::edit::move_clips(s, &[*id], *d, &[]);
+        crate::edit::try_move_clips(s, &[*id], *d, &[])?;
     }
     Ok(json!({"clips": moves.len()}))
 }
@@ -612,7 +612,7 @@ mod tests {
         let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
         let src = crate::io::add_source(&mut s, "Tone", buf, None, transit_audio_io::FileFormat::Wav);
         let cid = s.new_clip_id();
-        crate::edit::place_clip(&mut s, t, Clip::audio(cid, "Clip", src, 0, 0, clip_len));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::audio(cid, "Clip", src, 0, 0, clip_len)));
         let mut e = crate::Engine::new(s);
         e.execute("track.elastic", &json!({"track": t.0, "algorithm": "polyphonic"})).unwrap();
         (e, t, cid)

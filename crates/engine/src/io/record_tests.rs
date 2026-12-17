@@ -9,7 +9,7 @@ fn a_failed_playlist_duplicate_keeps_the_file_and_old_clips_issue_10() {
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let source = add_source(e.session_mut(), "Original", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 480]] }, None, FileFormat::Wav);
     let clip = e.session_mut().new_clip_id();
-    crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480));
+    assert!(crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480)));
     let tr = e.session_mut().track_mut(t).unwrap();
     tr.freeze = Some(transit_model::Frozen { source, start: 0, length: 480, hash: tr.freeze_hash(), revision: 1, latency: 0 });
     let before = e.session_arc();
@@ -25,6 +25,57 @@ fn a_failed_playlist_duplicate_keeps_the_file_and_old_clips_issue_10() {
     assert!(e.undo());
     assert_eq!(e.session(), before.as_ref());
     std::fs::remove_file(path).unwrap();
+}
+
+/// A take that would land on a locked clip is not placed (#819): the clip stays whole, the take
+/// is kept as an unplaced take, and the reason names the lock.
+#[test]
+fn a_take_over_a_locked_clip_is_kept_unplaced_and_the_reason_names_the_lock() {
+    for edit_lock in [false, true] {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let source = add_source(e.session_mut(), "Old", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 480]] }, None, FileFormat::Wav);
+        let clip = e.session_mut().new_clip_id();
+        let mut l = Clip::audio(clip, "Locked", source, 0, 0, 480);
+        (l.edit_locked, l.time_locked) = (edit_lock, !edit_lock);
+        e.session_mut().track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips.push(l.clone());
+        let path = transit_test_support::TestDir::file(&format!("locked-take-{edit_lock}"), "wav");
+        write_take(&path, 480);
+        assert!(add_recording_take(&mut e, &Recording::new(0), vec![(t, path.to_path_buf())], true).is_empty());
+        assert_eq!(e.session().track(t).unwrap().clips(), &[l][..], "the locked clip is as it was");
+        assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
+        assert!(e.messages.last().is_some_and(|m| m.contains("Gtr has a locked clip where this pass recorded")), "{:?}", e.messages.last());
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+/// B3 (#819): a cycle pass that latched inside the loop places its later laps over the whole loop.
+/// A locked clip in the loop before the latch is under every lap after the first: making those laps
+/// play is a comp edit over it, which settle refuses, so the whole pass is rolled back and the take
+/// is kept unplaced; the playlists, the clip and the playing playlist stay as they were.
+#[test]
+fn a_cycle_pass_latched_inside_the_loop_checks_every_laps_range() {
+    for edit_lock in [false, true] {
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let source = add_source(e.session_mut(), "Old", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 1_000]] }, None, FileFormat::Wav);
+        let clip = e.session_mut().new_clip_id();
+        let mut l = Clip::audio(clip, "Locked", source, 0, 0, 1_000);
+        (l.edit_locked, l.time_locked) = (edit_lock, !edit_lock);
+        e.session_mut().track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips.push(l);
+        let before = e.session().track(t).unwrap().clone();
+        let path = transit_test_support::TestDir::file(&format!("locked-cycle-{edit_lock}"), "wav");
+        // Loop [0, 4800), latched at 2400: lap 0 is [2400, 4800), lap 1 the whole loop.
+        write_take(&path, 7_200);
+        let plan = Recording { cycle: Some(Range::new(0, 4_800)), ..Recording::new(2_400) };
+        let journal = e.journal.len();
+        assert!(add_recording_take(&mut e, &plan, vec![(t, path.to_path_buf())], true).is_empty());
+        assert_eq!(e.session().track(t).unwrap(), &before, "the track is as it was");
+        assert_eq!(e.journal.len(), journal, "no playlist copy was journaled");
+        assert_eq!(e.session().unplaced_takes.len(), 1, "the take is kept");
+        assert!(e.messages.last().is_some_and(|m| m.contains("Gtr has a locked clip where this pass recorded")), "{:?}", e.messages.last());
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 /// Removes the directory on drop, so a failed assertion leaks nothing.
@@ -448,8 +499,8 @@ fn cycle_recording_keeps_the_rest_of_the_track_playing_and_the_clip_under_the_lo
     let s = e.session_mut();
     let source = add_source(s, "Old", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 4_000]] }, None, FileFormat::Wav);
     let (under, later) = (s.new_clip_id(), s.new_clip_id());
-    crate::edit::place_clip(s, gtr, Clip::audio(under, "Under", source, 0, 900, 600));
-    crate::edit::place_clip(s, gtr, Clip::audio(later, "Later", source, 0, 3_000, 500));
+    assert!(crate::edit::place_clip(s, gtr, Clip::audio(under, "Under", source, 0, 900, 600)));
+    assert!(crate::edit::place_clip(s, gtr, Clip::audio(later, "Later", source, 0, 3_000, 500)));
     let undo = e.undo_history().len();
     let plan = Recording {
         start: 1_000,

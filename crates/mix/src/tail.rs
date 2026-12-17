@@ -142,6 +142,7 @@ impl PlanTables {
         pool: Option<&strip_pool::StripPool>,
     ) {
         let ramp = touch::configured_return_samples(rate, s.touch_return_ms);
+        let phase1 = self.phase1;
         for (i, st) in self.strips.iter_mut().enumerate() {
             if pool.is_some_and(|p| p.preparation_blocked(i)) || st.panic.is_some() {
                 continue;
@@ -153,6 +154,14 @@ impl PlanTables {
                 guarded(st, |st| {
                     let material = st.cont.material(pos);
                     strip::service_idle_states(s, t, st, material);
+                    // A phase-1 strip's latency is its chain's before it renders (#837): a render
+                    // that misses the block (unstarted, late, busy) leaves the delay walk this
+                    // figure (the one a worker it is sent to keeps in the table), never 0 or a
+                    // replaced chain's. A render that completes notes the same figure again. The
+                    // auxes note theirs in the walk itself (`fold_latency`).
+                    if i < phase1 {
+                        strip::note_chain_latency(s, t, st, pos, duplex, aligned);
+                    }
                 });
             }
         }

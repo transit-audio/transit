@@ -69,7 +69,7 @@ pub(super) fn session(cause: Cause) -> (Engine, TrackId, TrackId) {
     if cause == Cause::Exhausted {
         old.take = Some(u32::MAX);
     }
-    crate::edit::place_clip(s, a, old);
+    assert!(crate::edit::place_clip(s, a, old));
     if cause == Cause::Frozen {
         let frozen = transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
         s.track_mut(a).unwrap().freeze = Some(frozen);

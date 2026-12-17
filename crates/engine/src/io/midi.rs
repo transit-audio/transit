@@ -46,7 +46,7 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
             return Err(crate::cmd::bad("file.import_midi", format!("MIDI track {}: longer than 24 hours", i + 1)));
         }
         let cid = s.new_clip_id();
-        crate::edit::place_clip(s, id, Clip::midi(cid, name, at, len.max(1), tr.sequence.clone()));
+        crate::edit::try_place_clip(s, id, Clip::midi(cid, name, at, len.max(1), tr.sequence.clone()))?;
         out.push(id);
     }
     Ok(out)

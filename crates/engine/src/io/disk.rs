@@ -190,7 +190,8 @@ pub(crate) fn place_unplaced(s: &mut Session, links: &Path) -> (Vec<String>, boo
         let src = add_disk_source(s, &stem, audio, &path.to_string_lossy());
         let len = i64::try_from(info.frames).unwrap_or(i64::MAX);
         let cid = s.new_clip_id();
-        crate::edit::place_clip(s, tid, Clip::audio(cid, &stem, src, 0, 0, len));
+        let placed = crate::edit::place_clip(s, tid, Clip::audio(cid, &stem, src, 0, 0, len));
+        debug_assert!(placed, "a new track holds no locked clip");
         let track = s.track(tid).map_or_else(String::new, |t| t.name.clone());
         said.push(format!(
             "the take {} is placed now, played from disk, at the start of a new track {track}: move it where it was recorded",
@@ -244,7 +245,7 @@ mod tests {
             FileFormat::Wav,
         );
         let kept_clip = e.session_mut().new_clip_id();
-        crate::edit::place_clip(e.session_mut(), vox, Clip::audio(kept_clip, "Kept", kept, 0, 1_000, 4_800));
+        assert!(crate::edit::place_clip(e.session_mut(), vox, Clip::audio(kept_clip, "Kept", kept, 0, 1_000, 4_800)));
         e.session_mut().unplaced_takes = vec![
             format!("{} (6.21 h of mono at 48 kHz)", path.display()).into(),
             transit_model::UnplacedTake::from(format!("{} (6.21 h of mono at 48 kHz)", gone.display())),
@@ -341,7 +342,7 @@ mod tests {
                 crate::io::add_source(s, "Tone_01", buf, None, FileFormat::Wav)
             };
             let id = s.new_clip_id();
-            crate::edit::place_clip(s, t, Clip::audio(id, "Tone", src, 0, 0, 24_000));
+            assert!(crate::edit::place_clip(s, t, Clip::audio(id, "Tone", src, 0, 0, 24_000)));
             (e, t, id)
         };
         let (m, t, id) = make(false);

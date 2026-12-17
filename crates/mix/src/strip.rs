@@ -735,6 +735,45 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, du
     strip.latency = latency.min(MAX_LATENCY);
 }
 
+/// A phase-1 strip's figures as its chain reports them now, counted as `process_strip_inserts`
+/// counts them after a render, without rendering (#837): its latency and its taken outputs'
+/// arrival (`head`). The block's preparation notes them for every home strip, so a strip whose
+/// render misses the block (taken back unrendered, or held by a worker it was sent to with these
+/// figures) keeps its own chain's latency in the delay walk: never 0 before its first render and
+/// never a replaced chain's after an adoption. Each running slot first gets its block-start
+/// parameter values at `pos` (as `KeyBank::align` and the aux pass do; processing sends the
+/// breakpoints inside the block), so a value that moves the reported latency (a lookahead held by
+/// its lane from the block's start) counts as the render of this block counts it, never the
+/// value the instance held before. No plug-in runs; allocation-free; per running slot one
+/// block-start parameter pass (a set only on a change) and one `latency` read.
+pub(crate) fn note_chain_latency(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, duplex: bool, aligned: bool) {
+    let midi = midi_latency(strip);
+    let mut latency = head_latency(t, strip, duplex, aligned);
+    strip.head = latency.saturating_add(midi).min(MAX_LATENCY);
+    for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        // As `process_strip`: a hardware insert that runs adds its round trip.
+        if let Some(l) = hardware::slot_latency(ins, &strip.hw, i, duplex, aligned) {
+            latency = latency.saturating_add(l);
+            continue;
+        }
+        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        // As `process_strip`: a skipped or failed insert's latency does not count.
+        if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            continue;
+        }
+        // Block-start values only: processing sends the breakpoints inside the block.
+        apply_params(Some(s), slot, ins, t, &strip.touch, i, pos, 0);
+        // The delay `KeyBank::align` gave the signal before a keyed insert (0 without one).
+        if ins.key.is_some()
+            && let Some(k) = strip.key_in.iter().find(|k| usize::from(k.slot) == i)
+        {
+            latency = latency.saturating_add(k.want.min(k.line.cap()));
+        }
+        latency = latency.saturating_add(slot.plugin.latency());
+    }
+    strip.latency = latency.saturating_add(midi).min(MAX_LATENCY);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

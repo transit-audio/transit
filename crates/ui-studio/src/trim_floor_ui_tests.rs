@@ -40,7 +40,7 @@ fn studio(mut s: Session, clips: Vec<(Samples, Samples, Sequence, Option<ClipLoo
         let id = s.new_clip_id();
         let mut c = Clip::midi(id, "m", start, length, seq);
         c.looping = looping;
-        transit_engine::edit::place_clip(&mut s, t, c);
+        assert!(transit_engine::edit::place_clip(&mut s, t, c));
         ids.push(id);
     }
     (StudioApp::new(transit_engine::Engine::new(s), None, Services::default()), ids[0])
@@ -138,7 +138,7 @@ fn neighbor(app: &mut StudioApp, of: ClipId, start: Samples, length: Samples) {
     let s = app.engine.session_mut();
     let t = s.find_clip(of).unwrap().0;
     let n = s.new_clip_id();
-    transit_engine::edit::place_clip(s, t, Clip::midi(n, "n", start, length, Sequence::default()));
+    assert!(transit_engine::edit::place_clip(s, t, Clip::midi(n, "n", start, length, Sequence::default())));
 }
 
 /// Drag `id`'s start edge to the window's left edge: (the preview's start while held, the start
@@ -220,7 +220,7 @@ fn an_audio_clips_start_trim_drag_reaches_its_file_start_before_bar_1() {
     });
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, "take", transit_model::SourceId(7), 24_000, 0, BAR));
+    assert!(transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, "take", transit_model::SourceId(7), 24_000, 0, BAR)));
     let mut app = StudioApp::new(transit_engine::Engine::new(s), None, Services::default());
     assert_eq!(crate::arrange::trim_floor(app.engine.session(), id, true), -24_000);
     let (preview, committed) = drag_start_far_left(&mut app, id, Modifiers::SHIFT);

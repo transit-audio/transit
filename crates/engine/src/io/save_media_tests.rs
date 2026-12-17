@@ -129,7 +129,7 @@ fn a_save_after_recovery_keeps_long_take_and_missing_paths_in_the_session_folder
     record_long(&mut e, t, &dir.path("Song/Audio Files/Vox_01.wav"));
     let gone = add_source(e.session_mut(), "Gone", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 480]] }, None, FileFormat::Wav);
     let id = e.session_mut().new_clip_id();
-    crate::edit::place_clip(e.session_mut(), t, Clip::audio(id, "Gone", gone, 96_000, 0, 480));
+    assert!(crate::edit::place_clip(e.session_mut(), t, Clip::audio(id, "Gone", gone, 96_000, 0, 480)));
     save_session(&mut e, &song).unwrap();
     assert_eq!(source_path(&e, "Gone"), "Audio Files/Gone.wav");
     drop(e);

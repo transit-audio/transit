@@ -289,6 +289,11 @@ pub struct Layout {
     pub drop: Option<R4>,
     /// The clips a move/copy drag in progress would land, as painted (#218).
     pub drag_ghosts: Vec<drag_ghosts::DragGhost>,
+    /// Why the move or copy drag in progress would be refused on release (#819), its ghosts
+    /// hatched: the engine's notice, which the status line shows if the drop is made anyway.
+    pub drag_refused: Option<String>,
+    /// The hatch over the locked clip that blocks that drop, as drawn.
+    pub drag_blocker: Option<crate::widgets::hatch::HatchLayout>,
     /// The open mark on the clip the audio editor shows (ADR 0067 decision 8), as drawn.
     pub open_mark: Option<R4>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
@@ -1028,8 +1033,8 @@ fn next_clip_start(s: &Session, clip: ClipId) -> Option<Samples> {
     s.track(track)?.clips().iter().filter(|o| o.id != clip && o.start > c.start).map(|o| o.start).min()
 }
 
-/// Where an overwriting loop drag stops: the drop point, or the start of the edit-locked clip the
-/// commit will not run into (the same rule as `clip.loop_to`).
+/// Where an overwriting loop drag stops: the drop point, or the start of the locked clip (time- or
+/// edit-locked) the commit will not run into (the same rule as `clip.loop_to`, #819).
 fn overwrite_stop(s: &Session, l: &LoopDrag) -> Samples {
     let Some((track, _)) = s.find_clip(l.clip) else { return l.to };
     let lock = s
@@ -1037,14 +1042,14 @@ fn overwrite_stop(s: &Session, l: &LoopDrag) -> Samples {
         .map(|t| t.clips())
         .unwrap_or_default()
         .iter()
-        .filter(|o| o.edit_locked && o.id != l.clip && o.end() > l.from)
+        .filter(|o| transit_engine::edit::locked(o) && o.id != l.clip && o.end() > l.from)
         .map(|o| o.start.max(l.from))
         .min();
     lock.map_or(l.to, |x| l.to.min(x))
 }
 
-/// The spans of other clips on the track that an overwriting loop drag would cut into. An
-/// edit-locked clip stops the drag, so it and anything past it is not shaded.
+/// The spans of other clips on the track that an overwriting loop drag would cut into. A locked
+/// clip stops the drag, so it and anything past it is not shaded.
 fn overwritten(s: &Session, l: &LoopDrag) -> Vec<(Samples, Samples)> {
     if !l.overwrite || l.independent || l.to <= l.from {
         return Vec::new();
@@ -1054,7 +1059,7 @@ fn overwritten(s: &Session, l: &LoopDrag) -> Vec<(Samples, Samples)> {
     let to = overwrite_stop(s, l);
     t.clips()
         .iter()
-        .filter(|o| o.id != l.clip && !o.edit_locked)
+        .filter(|o| o.id != l.clip && !transit_engine::edit::locked(o))
         .filter(|o| o.start < to && o.end() > l.from)
         .map(|o| (o.start.max(l.from), o.end().min(to)))
         .collect()

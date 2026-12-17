@@ -177,4 +177,4 @@ Or pick one by name: `hardware_lists_focusrite_and_tascam`, `hardware_open_close
 `hardware_control_panel_opens_and_returns`. Design notes:
 [contributing/knowledge/asio-backend.md](contributing/knowledge/asio-backend.md).
 
-ASIO is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
+ASIO is a registered trademark of Steinberg Media Technologies GmbH.

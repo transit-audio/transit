@@ -329,7 +329,7 @@ pub fn place_prepared(e: &mut Engine, prepared: PreparedAudio, target: Option<Tr
         None => s.add_track(TrackKind::Audio, ChannelFormat::for_channels(channels), Some(if stem.is_empty() { "Audio" } else { &stem })),
     };
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
+    crate::edit::try_place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames))?;
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
 }
 
@@ -472,6 +472,10 @@ pub fn transients_in(s: &Session, cmd: &str, t: TrackId, r: Range, sens: f32) ->
 /// Strip Silence: keep only the non-silent ranges of clips inside `r`.
 pub fn strip_silence(s: &mut Session, t: TrackId, r: Range, thr: f32, min_len: Samples, pre: Samples, post: Samples) -> Result<usize> {
     let r = bounded_to_track(s, t, r);
+    // A range edit, refused over a locked clip before anything renders (#819).
+    if let Some(refused) = crate::locks::range_refusal(s, &[t], r, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let keep = non_silent(s, t, r, SilenceOptions { threshold: thr, min_len, pre, post })?;
     let mut cut_points = vec![r.start];
     for (a, b) in &keep {
@@ -564,6 +568,9 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
         return Err(crate::cmd::bad(cmd, format!("selection is too long to consolidate on `{}` (at most {secs:.0} s)", tr.name)));
     }
     let r = Range::new(start, start + len);
+    if let Some(why) = crate::edit::locked_destination(s, [(t, r)]) {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, cmd, Some(&[t]), r)?;
     let _offline = offline();
     let audio = transit_mix::render_clips(s, t, r);
@@ -577,13 +584,20 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
     crate::edit::clear_range(s, t, r, false);
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()));
+    crate::edit::try_place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()))?;
     Ok(true)
 }
 
 /// The most frames of `channels`-channel audio one offline render holds.
 pub fn render_limit(channels: usize) -> usize {
     transit_mix::MAX_RENDER_SAMPLES / channels.max(1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Offline renders (track prints, generated audio, process in place) started on this thread: tests check that a
+    /// refusal comes before any render (#819).
+    pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Refuses `len` frames of `name` past `max`, where a render would cut the audio short.
@@ -738,6 +752,12 @@ pub fn bounce_track_range(
     }
     // The track renders through a main mix of at least two channels.
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
+    // A locked clip on the destination refuses the print before anything renders (#819).
+    if let Some(d) = destination
+        && let Some(why) = crate::edit::locked_destination(s, [(d, Range::new(range.start.max(0), range.end))])
+    {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
     let Print { audio, issues: reported, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
@@ -772,7 +792,7 @@ pub fn bounce_track_range(
     let (offset, at) = if range.start < 0 { (range.start.saturating_neg(), 0) } else { (0, range.start) };
     // The same overwrite operation as edit.paste in Slip mode: retain the material outside
     // the printed range. A bounce stays on the timeline regardless of the current edit mode.
-    crate::edit::place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)));
+    crate::edit::try_place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)))?;
     if let Some(old) = s.track_mut(t) {
         match source {
             BounceSource::Leave => {}
@@ -1012,7 +1032,7 @@ mod strip_tests {
         let src = add_source(s, "tone", tone, None, FileFormat::Wav);
         for at in starts {
             let id = s.new_clip_id();
-            crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length));
+            assert!(crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length)));
         }
         (e, t)
     }

@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The one Rust toolchain every job here installs. A change to it is a deliberate change of its own
+  # (docs/contributing/evidence/hardware-and-ci.md).
+  RUST_TOOLCHAIN: "1.99.1"
+
 jobs:
   advisories:
     name: deny (advisories)
@@ -26,4 +31,4 @@ jobs:
           command: check
           arguments: --locked
           command-arguments: advisories
-          rust-version: stable
+          rust-version: ${{ env.RUST_TOOLCHAIN }}

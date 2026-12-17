@@ -491,7 +491,7 @@ fn notes(e: &mut Engine, t: TrackId, n: i64) {
     }
     let s = e.session_mut();
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 8, seq));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 8, seq)));
 }
 
 /// The level of each of `n` notes, 500 frames in (24,000 frames a quarter at 120 BPM).
@@ -684,7 +684,7 @@ fn zone_edit_without_the_new_keys_is_unchanged() {
     }
     let s = e.session_mut();
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 4, seq));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 4, seq)));
     let d = digest(&e, t, 96_000);
     println!("OLD_CALLERS_DIGEST={d:#018x}");
     assert_eq!(d, OLD_CALLERS_GOLDEN, "an old caller's patch and render are bit-identical to the base's");

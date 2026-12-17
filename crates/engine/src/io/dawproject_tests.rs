@@ -631,7 +631,7 @@ fn overlapping_clips_resolve_as_place_clip_does() {
         let (alone, _) = read(&track(&clip(k)));
         let mut c = only_clip(&alone).clone();
         c.id = want.new_clip_id();
-        crate::edit::place_clip(&mut want, tid, c);
+        assert!(crate::edit::place_clip(&mut want, tid, c));
     }
     let got = layout(&s);
     let names: Vec<&str> = got.iter().map(|c| c.2.as_str()).collect();

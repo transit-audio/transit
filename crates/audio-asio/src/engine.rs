@@ -17,7 +17,7 @@
 //!
 //! Frame times: a render block's first frame is presented `getLatencies` output frames after the
 //! buffer switch, a capture block's first frame was captured `getLatencies` input frames before it
-//! (the SDK's latencies count from the buffer switch and include the buffer). A calibration is the
+//! (ASIO latencies count from the buffer switch and include the buffer). A calibration is the
 //! whole loop, measured by a click in sample positions (the output frame at position `p` comes
 //! back at input position `p + round trip`; known issue K31: the driver's figures are close by
 //! position but unverified per driver and phase, and the measured loop replaces them). Under one,

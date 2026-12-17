@@ -42,7 +42,7 @@ fn session_with(start: Samples, length: Samples, seq: Sequence, looping: Option<
     let id = s.new_clip_id();
     let mut c = Clip::midi(id, "m", start, length, seq);
     c.looping = looping;
-    crate::edit::place_clip(&mut s, t, c);
+    assert!(crate::edit::place_clip(&mut s, t, c));
     (s, t, id)
 }
 

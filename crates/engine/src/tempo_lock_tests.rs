@@ -35,7 +35,7 @@ fn engine() -> (Engine, ClipId, Samples) {
     let mut seq = Sequence::default();
     seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: Q });
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 4 * bar, 2 * bar, seq));
+    assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 4 * bar, 2 * bar, seq)));
     s.edit.loop_range = Range::new(4 * bar, 8 * bar);
     let mut e = Engine::new(s);
     e.execute("markers.add", &json!({"name": "A", "at": 0})).unwrap();
@@ -245,7 +245,7 @@ fn minimum_loop() -> (Engine, ClipId) {
     let id = s.new_clip_id();
     let mut c = Clip::midi(id, "tiny", 0, 1000, Sequence::default());
     c.looping = Some(transit_model::ClipLoop { start: 0, end: 64 });
-    crate::edit::place_clip(&mut s, t, c);
+    assert!(crate::edit::place_clip(&mut s, t, c));
     (Engine::new(s), id)
 }
 

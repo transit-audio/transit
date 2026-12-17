@@ -6,7 +6,7 @@ title: Export formats: Opus is the only lossy export (no MP3 or AAC), Ogg Opus p
 - **Status:** accepted 2026-11-08 (#238; the maintainer's format decision of 2026-10-30)
 - **Date:** 2026-11-08
 - **Implementation:** #238, branch `io/238-opus-export`: `crates/opus` (`transit-opus`, libopus 1.6.1 vendored and built with `cc`), the Ogg Opus writer and reader in `transit-audio-io`, the Bounce dialog's Opus row and bitrate row, and `format: "opus"` with `bitrate` on the bounce commands.
-- **Amends:** [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md): its section "Amendment 2026-11-08 (ADR 0048, accepted)" adds `transit-opus` to the unsafe allowlist with its FFI in `src/ffi.rs` only, and restates the allowlist in full (decision 4). On acceptance, ADR 0013's README row gains "amended by ADR 0048".
+- **Amends:** [ADR 0013](0013-unsafe-only-in-transit-rt.md): its section "Amendment 2026-11-08 (ADR 0048, accepted)" adds `transit-opus` to the unsafe allowlist with its FFI in `src/ffi.rs` only, and restates the allowlist in full (decision 4). On acceptance, ADR 0013's README row gains "amended by ADR 0048".
 - **Reopen when:** a user needs surround Opus (channel mapping family 1, K112); a platform transit ships on cannot compile the vendored C with its own compiler; libopus's license changes; a lossy format other than Opus is asked for by more than one user with a reason Opus cannot meet (AAC for a delivery spec is the likely one); an MP3 encoder of LAME's quality appears under a license compatible with MIT/Apache (that removes the license reason and leaves the quality one for the maintainer to weigh); or the reference encoder's quality is overtaken by a maintained pure-Rust encoder that the tests below can hold to the same figures.
 
 ## Context
@@ -155,7 +155,7 @@ spec converts the WAV or FLAC bounce with another tool.
 
 ## Related
 
-- [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md): the unsafe discipline this crate follows, and
+- [ADR 0013](0013-unsafe-only-in-transit-rt.md): the unsafe discipline this crate follows, and
   the amendment that lists it.
 - [ADR 0033](0033-built-in-instruments-mutable-instruments-port.md): the vendoring and notice
   pattern (`VENDOR.md`, `LICENSE-THIRD-PARTY`, ATTRIBUTION.md, About) this crate follows.

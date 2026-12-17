@@ -140,7 +140,7 @@ Native ASIO (`transit-audio-asio`, default feature `native-asio`) shipped in v0.
 
 - [ADR 0009](0009-refutation-review-before-every-push.md): each slice gets a refutation review.
 - [ADR 0012](0012-midi-device-layer.md) and the [clock annex](0017-clock-contract-annex.md): the clock coordinates and gates this ADR meets with a real device clock.
-- [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md): amended in this ADR's acceptance commit to name `transit-audio-wasapi`; its rules apply in full.
+- [ADR 0013](0013-unsafe-only-in-transit-rt.md): amended in this ADR's acceptance commit to name `transit-audio-wasapi`; its rules apply in full.
 - [ADR 0014](0014-transit-gets-its-own-repository.md): crate names above are the current `soundcraft-*` names.
 - [ADR 0015](0015-io-routing-abstraction.md): the `IoMap`, `MAX_DEVICE_CHANNELS` and the hardware insert this backend widens; its slice (c) precedes this work.
 - Code: `soundcraft` `crates/playback/src/{lib.rs,record.rs,device_clock.rs,scheduling.rs,devices.rs,player/device.rs,player/audio.rs,plan_bridge.rs}`, `crates/model/src/io_map.rs`, `crates/rt/src/windows.rs`, `xtask/src/main.rs`, `Cargo.toml:93-95`.

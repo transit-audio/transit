@@ -30,6 +30,8 @@ pub mod debug_log;
 pub mod device_editor;
 pub mod device_window;
 pub mod devices;
+pub(crate) mod devices_outputs;
+pub(crate) mod devices_outputs_model;
 pub mod devices_row;
 pub mod diagnostics;
 pub mod drops;
@@ -976,15 +978,19 @@ mod arrange_edit_tests;
 #[cfg(test)]
 mod arrange_ghost_tests;
 #[cfg(test)]
+mod arrange_locked_drop_tests;
+#[cfg(test)]
 mod arrange_loop_tests;
 #[cfg(test)]
 mod arrange_marquee_tests;
 #[cfg(test)]
 mod devices_chain_tests;
 #[cfg(test)]
-mod devices_outputs_chip_tests;
+mod devices_outputs_button_tests;
 #[cfg(test)]
 mod devices_outputs_live_tests;
+#[cfg(test)]
+mod devices_outputs_model_tests;
 #[cfg(test)]
 mod devices_row_clip_tests;
 #[cfg(test)]

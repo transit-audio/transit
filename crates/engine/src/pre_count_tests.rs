@@ -47,7 +47,7 @@ fn midi_session(clips: &[(Samples, Samples)]) -> (Session, TrackId, Vec<ClipId>)
         let id = s.new_clip_id();
         let mut seq = Sequence::default();
         seq.notes.push(note(60, 0, Q));
-        crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", start, length, seq));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", start, length, seq)));
         ids.push(id);
     }
     (s, t, ids)
@@ -57,7 +57,7 @@ fn midi_session(clips: &[(Samples, Samples)]) -> (Session, TrackId, Vec<ClipId>)
 fn add_audio(s: &mut Session, start: Samples, length: Samples) -> (TrackId, ClipId) {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(id, "a", SourceId(7), 0, start, length));
+    assert!(crate::edit::place_clip(s, t, Clip::audio(id, "a", SourceId(7), 0, start, length)));
     (t, id)
 }
 
@@ -253,7 +253,7 @@ fn zone_clip_with_a_meter_change() -> (Engine, TrackId, ClipId) {
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let start = s.tempo.tick_to_samples(-3840, s.sample_rate);
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", start, 3 * BAR, Sequence::default()));
+    assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", start, 3 * BAR, Sequence::default())));
     (Engine::new(s), t, id)
 }
 
@@ -343,7 +343,7 @@ fn a_split_at_bar_1_of_a_clip_spanning_it_sounds_what_the_unsplit_clip_sounded()
             seq.notes.push(note(60 + k as u8, tick, 300));
         }
         let (start, end) = (s.tempo.tick_to_samples(-3840, sr), s.tempo.tick_to_samples(3840, sr));
-        crate::edit::place_clip(&mut s, t, Clip::midi(ClipId(1), "m", start, end - start, seq));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::midi(ClipId(1), "m", start, end - start, seq)));
         let mut e = Engine::new(s);
         let (from, frames) = (start - 100, (end - start + 200) as usize);
         let before = transit_mix::clip_note_ons(e.session(), t, from, frames);

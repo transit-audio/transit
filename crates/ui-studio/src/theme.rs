@@ -108,6 +108,8 @@ pub struct Tokens {
     /// The default button's fill on hover and while pressed (`chrome.defaultButton`).
     pub default_button_hover: Color32,
     pub default_button_pressed: Color32,
+    /// The hover fill of a button on a raised surface (`chrome.button.onRaised.hover`): a color of its own.
+    pub on_raised_button_hover: Color32,
     /// `bg.window`.
     pub bg: Color32,
     /// `surface.panel`.
@@ -192,6 +194,7 @@ macro_rules! token_set {
             switch_on_knob: SWITCH_ON_KNOB,
             default_button_hover: DEFAULT_BUTTON_HOVER,
             default_button_pressed: DEFAULT_BUTTON_PRESSED,
+            on_raised_button_hover: ON_RAISED_BUTTON_HOVER,
             bg: BG_WINDOW,
             panel: SURFACE_PANEL,
             panel_raised: SURFACE_RAISED,

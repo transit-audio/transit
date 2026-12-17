@@ -1230,6 +1230,8 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
+mod latency_away_tests;
+#[cfg(test)]
 pub(crate) use tests::SWITCH;
 
 #[cfg(test)]
