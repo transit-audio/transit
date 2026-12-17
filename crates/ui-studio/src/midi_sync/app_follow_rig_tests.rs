@@ -4,18 +4,32 @@
 //! Stop. ESCAPED DEFECT (rig run 3, 2026-12-16; class: two authorities over one transport): the
 //! host path also admitted the source's Start and Stop, and its Stop, delivered a UI frame or more
 //! late, stopped a later start the callback had made from the received unit. In every other build
-//! Transport and Clock cannot be chosen, and this test checks nothing (it says so); run it with
-//! `cargo test -p transit-ui-studio --features transit-model/clock-follow-rig app_follow_rig`.
-use super::app_follow_tests::{START, STOP, offered};
+//! Transport and Clock cannot be chosen, and these tests check nothing (they say so); run them with
+//! `cargo test -p transit-ui-studio --features clock-follow-rig app_follow_rig -- --test-threads=1`
+//! (the callback's follow slot is process-wide; each rig is made after clearing it).
+use super::app_follow_tests::{CONTINUE, START, STOP, offered};
 use super::app_sync_tests::{Rig, port_json_of};
 use crate::host::lifecycle::SourceMessage;
 use serde_json::json;
+use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
+
+/// A rig build with the callback following (`clock-follow-rig` on this crate, which turns it on in
+/// playback and model); otherwise says so. Clears the process-wide follow slot an earlier test's
+/// follower may have left a running anchor in.
+fn rig_build() -> bool {
+    if !transit_model::midi_sync::RIG_BUILD || !cfg!(feature = "clock-follow-rig") {
+        eprintln!("not a rig build with the following callback: nothing to check");
+        return false;
+    }
+    #[cfg(feature = "clock-follow-rig")]
+    transit_playback::Player::clear_rig_follow_slot_for_test();
+    true
+}
 
 #[test]
 fn under_transport_and_clock_the_host_path_admits_none_of_the_sources_transport() {
-    if !transit_model::midi_sync::RIG_BUILD {
-        eprintln!("not a rig build: Transport and Clock is refused; nothing to check");
+    if !rig_build() {
         return;
     }
     let fake = Fake::default();
@@ -42,8 +56,7 @@ fn under_transport_and_clock_the_host_path_admits_none_of_the_sources_transport(
 /// followed Start: playback goes on, the host shows playing, and transit's own Stop still stops.
 #[test]
 fn a_followed_start_keeps_playing_through_the_host_frame_loop_and_a_local_stop_stops() {
-    if !transit_model::midi_sync::RIG_BUILD {
-        eprintln!("not a rig build: Transport and Clock is refused; nothing to check");
+    if !rig_build() {
         return;
     }
     const CLOCK: u8 = 0xf8;
@@ -85,4 +98,190 @@ fn a_followed_start_keeps_playing_through_the_host_frame_loop_and_a_local_stop_s
     // Transit's own Stop still stops.
     r.run("transport.stop", json!({})).unwrap();
     r.until("stopped by the local Stop", |r| !r.app.is_playing());
+}
+
+/// One scripted message: on which input, how many ns after the Clock it precedes (negative:
+/// before it), and the byte.
+type Scripted = (PortKey, i64, u8);
+
+/// The rig's topology (run 6): the followed master `Drum`, and the followers `Keys` and `Brute`,
+/// which receive the master's transport over DIN and are also connected over USB, so their echoes
+/// arrive on their own inputs. Transport buttons at their default (on) for every input. With
+/// `follow` false no sync source is chosen (the buttons path as without following).
+fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortKey) {
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let keys = fake.add_input("Keys");
+    let brute = fake.add_input("Brute");
+    let mut r = Rig::new(fake, name);
+    r.until("the inputs are enumerated", |r| r.app.sync_world().inputs.len() >= 3);
+    if follow {
+        r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+        r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+        r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    }
+    r.until("every input is open", |r| r.app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.open_inputs == 3));
+    (r, drum, keys, brute)
+}
+
+/// The host frame loop beside the callback for `steps` steps, the master's Clock at `bpm` on
+/// `drum` from the first step (none when `bpm` is 0); `script(n, rig)` gives the messages due
+/// around Clock number `n` (0-based; with no Clock, `n` counts steps) and may act on the rig. The
+/// trace: (Clocks sent, transit playing) after every step.
+fn frame_loop(r: &mut Rig, drum: &PortKey, steps: usize, bpm: f64, script: &mut dyn FnMut(u64, &mut Rig) -> Vec<Scripted>) -> Vec<(u64, bool)> {
+    const CLOCK: u8 = 0xf8;
+    let period = if bpm > 0.0 { 60e9 / (24.0 * bpm) } else { f64::INFINITY };
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut trace = Vec::with_capacity(steps);
+    let deliver = |r: &Rig, (port, offset, byte): &Scripted, at: f64| {
+        assert!(r.fake.input_port(port).unwrap().deliver_at(0, (at as i64 + offset).max(0) as u64, &[*byte]), "{port:?} is not open");
+    };
+    for step in 0..steps {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        if period.is_infinite() {
+            for m in script(step as u64, r) {
+                deliver(r, &m, now);
+            }
+        }
+        while next <= now {
+            let mut due = script(clocks, r);
+            due.sort_by_key(|(_, offset, _)| *offset);
+            for m in due.iter().filter(|m| m.1 < 0) {
+                deliver(r, m, next);
+            }
+            assert!(r.fake.input_port(drum).unwrap().deliver_at(0, next as u64, &[CLOCK]));
+            for m in due.iter().filter(|m| m.1 >= 0) {
+                deliver(r, m, next);
+            }
+            clocks += 1;
+            next += period;
+        }
+        r.step();
+        std::thread::yield_now();
+        trace.push((if period.is_infinite() { step as u64 } else { clocks }, r.app.is_playing()));
+    }
+    trace
+}
+
+/// The steps of `trace` whose Clock count is in `from..to`, all playing (or all stopped).
+fn all(trace: &[(u64, bool)], from: u64, to: u64, playing: bool) -> Result<(), String> {
+    let window: Vec<_> = trace.iter().filter(|(n, _)| (from..to).contains(n)).collect();
+    if window.is_empty() {
+        return Err(format!("no step in {from}..{to}"));
+    }
+    match window.iter().find(|(_, p)| *p != playing) {
+        Some((n, _)) => {
+            // The transitions, so a failure says whether transit played and then stopped.
+            let edges: Vec<_> = trace.windows(2).filter(|w| w[0].1 != w[1].1).map(|w| (w[1].0, w[1].1)).collect();
+            Err(format!("Clock {n}: playing {} in {from}..{to}, expected {playing}; transitions (Clock, playing): {edges:?}", !playing))
+        }
+        None => Ok(()),
+    }
+}
+
+/// ESCAPED DEFECT (rig run 6, 2026-12-16; class: the frame-loop test had one MIDI input and no
+/// other transport traffic): at the master's Start the followers connected over USB echo it on
+/// their own inputs (3 ms and 230 ms later here). While a source is followed under Transport and
+/// Clock the master owns transport: no input's transport message reaches the host lifecycle, so
+/// transit plays through.
+#[test]
+fn a_followers_echoed_start_never_stops_a_followed_start() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, brute) = rig_with_followers("rig-follow-echo-start", true);
+    // At 120 BPM a Clock is 20.83 ms: the Start just before Clock 24, the first echo 3 ms after
+    // it, the second 230 ms after it (11 Clocks and 1 ms).
+    let trace = frame_loop(&mut r, &drum, 900, 120.0, &mut |n, _| match n {
+        24 => vec![(drum.clone(), -1_000_000, START), (keys.clone(), 2_000_000, START)],
+        35 => vec![(brute.clone(), 0, START)],
+        _ => Vec::new(),
+    });
+    all(&trace, 30, u64::MAX, true).unwrap();
+    assert_eq!(r.app.lifecycle.phase, crate::host::lifecycle::TransportPhase::Playing, "the host does not show playing");
+}
+
+/// The followers echo the master's Stop and Continue too, interleaved with the master's own:
+/// transit stops at the master's Stop only, stays stopped through the echoes, and resumes at the
+/// master's Continue only.
+#[test]
+fn echoed_stop_and_continue_follow_only_the_masters_own() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, brute) = rig_with_followers("rig-follow-echo-stop-continue", true);
+    let trace = frame_loop(&mut r, &drum, 900, 120.0, &mut |n, _| match n {
+        24 => vec![(drum.clone(), -1_000_000, START), (keys.clone(), 2_000_000, START)],
+        35 => vec![(brute.clone(), 0, START)],
+        // An echoed Stop while the master runs: nothing.
+        80 => vec![(keys.clone(), 5_000_000, STOP)],
+        // The master's Stop, echoed 3 ms and 230 ms later.
+        120 => vec![(drum.clone(), -1_000_000, STOP), (keys.clone(), 2_000_000, STOP)],
+        131 => vec![(brute.clone(), 0, STOP)],
+        // An echoed Continue while the master is stopped: nothing.
+        150 => vec![(keys.clone(), 0, CONTINUE)],
+        // The master's Continue, echoed.
+        200 => vec![(drum.clone(), -1_000_000, CONTINUE), (keys.clone(), 2_000_000, CONTINUE)],
+        211 => vec![(brute.clone(), 0, CONTINUE)],
+        _ => Vec::new(),
+    });
+    all(&trace, 30, 121, true).unwrap();
+    all(&trace, 124, 201, false).unwrap();
+    // The resume is allowed up to 12 Clocks (half a beat): in this loop the real ingress worker
+    // thread publishes the Continue's origin a variable number of Clocks late (1 to 6 seen).
+    all(&trace, 212, u64::MAX, true).unwrap();
+}
+
+/// An unrelated input's Stop while transit follows and plays changes nothing; transit's own Stop
+/// still stops.
+#[test]
+fn an_unrelated_inputs_stop_never_stops_following_and_a_local_stop_does() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, _) = rig_with_followers("rig-follow-unrelated-stop", true);
+    let trace = frame_loop(&mut r, &drum, 600, 120.0, &mut |n, _| match n {
+        24 => vec![(drum.clone(), -1_000_000, START)],
+        100 => vec![(keys.clone(), 0, STOP)],
+        150 => vec![(keys.clone(), 0, 0xfa), (keys.clone(), 1_000_000, STOP)],
+        _ => Vec::new(),
+    });
+    all(&trace, 30, u64::MAX, true).unwrap();
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped by the local Stop", |r| !r.app.is_playing());
+    let trace = frame_loop(&mut r, &drum, 100, 120.0, &mut |_, _| Vec::new());
+    assert!(trace.iter().all(|(_, p)| !p), "followed playback started again by itself after the local Stop");
+}
+
+/// ESCAPED DEFECT (rig run 6, 2026-12-16): the host's Stop came from the MIDI transport loss row
+/// (V5: the button lane overflowed, "MIDI transport lost"), which submits a Stop in every phase.
+/// While the master owns transport the button lane drives nothing, so its loss stops nothing:
+/// the offers are cancelled and followed playback goes on.
+#[test]
+fn a_midi_transport_loss_never_stops_followed_playback() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, _, _) = rig_with_followers("rig-follow-transport-loss", true);
+    let trace = frame_loop(&mut r, &drum, 500, 120.0, &mut |n, r| {
+        if n == 100 {
+            // More offers than the lane holds in one frame: the loss path.
+            let raw = transit_midi_io::TransportEnvelope { bytes: [0xfa, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], len: 1, host_arrival_ns: 0, seq: 0 };
+            let event = transit_playback::ButtonEvent { device: "Keys".into(), generation: 999, raw };
+            r.app.test_midi_buttons.extend(std::iter::repeat_n(event, transit_playback::TRANSPORT_CAPACITY + 1));
+        }
+        if n == 24 { vec![(drum.clone(), -1_000_000, START)] } else { Vec::new() }
+    });
+    all(&trace, 30, u64::MAX, true).unwrap();
+}
+
+/// With following off a second input's Start and Stop act as transport buttons, as before.
+#[test]
+fn without_following_another_inputs_start_and_stop_are_buttons() {
+    let (mut r, drum, keys, _) = rig_with_followers("rig-follow-off-buttons", false);
+    // The session is empty, so a Play ends at once: what is pinned is that the Start was taken
+    // as the Play button.
+    frame_loop(&mut r, &drum, 40, 0.0, &mut |step, _| if step == 20 { vec![(keys.clone(), 0, START)] } else { Vec::new() });
+    assert!(r.app.status.to_string().contains("Transport from Keys: Play"), "the Start was not a button: {}", r.app.status);
 }
