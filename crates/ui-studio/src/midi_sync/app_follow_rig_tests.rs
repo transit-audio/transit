@@ -447,3 +447,60 @@ fn a_followed_master_moves_only_the_following_players_transport() {
     }
     assert!(other.is_playing() && other.position() > at, "the other Player's own Play did not play (position {:?})", other.position());
 }
+
+/// Automation WRITING while following (clock follow slice 3, owed from slice 2): proven, not
+/// refused. The write pass writes at the published playhead, which while following is the saved
+/// map's sample of transit's musical position (Round 4), so a Write pass with the master at 180
+/// against the saved 120 lays its points at the musical place the master reached, not at the
+/// elapsed time: after the master's Start, every point lies at the sample of the beat the master's
+/// Clocks had counted when it was written (within a write step and the render lead), one and a half
+/// times as far as the elapsed samples.
+#[test]
+fn a_write_pass_while_following_writes_at_the_followed_musical_place() {
+    if !rig_build() {
+        return;
+    }
+    const BPM: f64 = 180.0;
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let mut r = Rig::new(fake, "rig-follow-write");
+    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+    r.app.engine.execute("track.new", &json!({})).unwrap();
+    let track = r.app.engine.session().tracks.last().unwrap().id;
+    r.app.engine.execute("mix.automation_mode", &json!({"tracks": [track.0], "mode": "write"})).unwrap();
+    r.app.ui.thin_after_write = false;
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    // The master's Start before its Clock 24 (beat one is that Clock); 1,200 blocks of following.
+    // The fader moves with the master's count: at Clock n it is at -40 + n / 100 dB, so a point's
+    // value tells the Clock it was written at.
+    let trace = frame_loop(&mut r, &drum, 1_200, BPM, &mut |n, r| {
+        r.app.set_value_merged(crate::fine::Target::Fader(track), -40.0 + n as f32 / 100.0, None).unwrap();
+        if n == 24 { vec![(drum.clone(), -1_000_000, START)] } else { vec![] }
+    });
+    assert!(trace.last().unwrap().1, "the followed start did not play");
+    let clocks = trace.last().unwrap().0;
+    let shown = r.app.engine.transport.position;
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped", |r| !r.app.is_playing());
+    r.steps(3);
+    let lane = r.app.engine.session().track(track).unwrap().lane(&transit_model::AutoParam::Volume).cloned().expect("nothing was written");
+    let (first, last) = (lane.points.first().unwrap().at, lane.points.last().unwrap().at);
+    // The master's position at the last step, in saved samples: a Clock is 1,000 samples at 120.
+    let musical = (clocks - 24) as i64 * 1_000;
+    // The same time at one session sample per frame (where a write by elapsed time would land).
+    let elapsed = ((clocks - 24) as f64 * 60.0 / (24.0 * BPM) * 48_000.0) as i64;
+    eprintln!("written {first} to {last}; the master at {musical} (elapsed {elapsed}); the playhead showed {shown}; {} points", lane.points.len());
+    assert!(lane.points.len() > 20, "the pass wrote {} points", lane.points.len());
+    assert!(first < 4_800, "the pass did not start at the followed start (bar 1): {first}");
+    // Within 0.1 s of saved time (the write step, the render lead and a frame) of the master.
+    assert!((last - musical).abs() < 4_800 && (shown - musical).abs() < 4_800, "written to {last}, the master at {musical}");
+    assert!(last as f64 > 1.3 * elapsed as f64, "written by elapsed time ({last} against {elapsed}), not by the musical place");
+    // Every point after the first beat: at the master's position of the Clock its value names.
+    for p in lane.points.iter().filter(|p| p.at > 24_000) {
+        let n = ((p.value + 40.0) * 100.0).round() as i64;
+        let at = (n - 24) * 1_000;
+        assert!((p.at - at).abs() < 4_800, "a point written at Clock {n} lies at {}, the master was at {at}", p.at);
+    }
+}
