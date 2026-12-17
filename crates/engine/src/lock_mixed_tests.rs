@@ -276,3 +276,23 @@ fn a_mixed_edit_allocates_the_ids_of_the_free_edit_alone_and_touches_nothing_out
     assert!(r.e.clipboard == held, "the clipboard changed");
     assert_eq!(r.e.imports.all(), staged, "the staged imports changed");
 }
+
+/// #848: a free clip A before an edit-locked clip B on one track. A Separate over a range that
+/// starts inside A and ends inside B splits A into two pieces, and B is kept whole: the kept clip
+/// goes back where its start places it, after both pieces of A, not between them.
+#[test]
+fn a_kept_edit_locked_clip_stays_in_time_order_after_a_free_clip_is_split_ahead_of_it() {
+    let mut s = Session::default();
+    let src = clicks(&mut s);
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Bass"));
+    let (a, b) = (s.new_clip_id(), s.new_clip_id());
+    let mut cs = vec![Clip::audio(a, "A", src, 0, 0, LEN / 2), Clip::audio(b, "B", src, LEN / 2, LEN / 2, LEN / 2)];
+    cs[1].edit_locked = true;
+    s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips = cs;
+    let mut e = Engine::new(s);
+    e.execute("edit.select", &json!({"tracks": [t.0], "start": 48_000, "end": 48_000})).unwrap();
+    let v = e.execute("edit.separate", &json!({"tracks": [t.0], "start": 24_000, "end": 60_000})).unwrap();
+    assert_eq!(v["kept_locked"], json!(true));
+    let starts: Vec<i64> = clips(&e, t).iter().map(|c| c.start).collect();
+    assert_eq!(starts, vec![0, 24_000, LEN / 2], "the clips are out of time order: {starts:?}");
+}
