@@ -86,7 +86,8 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     // Plug-ins get the song's transport at the render position; the track's material (its clips,
     // automation and clip events) is read where a samples-timebase track's continuation puts it
     // (ADR 0066 section 2: the render position plus its offset, 0 but after a tempo re-anchor).
-    let transport = transport_at(block.s, block.pos, !block.live.monitor_only, block.live.recording);
+    // While following, at the block's followed tempo (`transport_of`).
+    let transport = crate::automation::transport_of(block.s, block.pos, block.frames, block.live);
     let block = &StripRender { pos: strip.cont.material(block.pos), ..*block };
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);

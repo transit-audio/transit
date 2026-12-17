@@ -104,6 +104,8 @@ mod follow_clips_tests;
 #[cfg(test)]
 mod follow_midi_tests;
 #[cfg(test)]
+mod follow_plugin_tests;
+#[cfg(test)]
 mod frozen_state_tests;
 mod gate;
 #[cfg(test)]
@@ -213,7 +215,9 @@ mod touch;
 #[cfg(test)]
 mod touch_tests;
 
-use automation::{apply_params, transport_at};
+use automation::apply_params;
+#[cfg(test)]
+use automation::transport_at;
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which
 /// builds with the dev-dependency on this crate that turns `testing` on); not an API.

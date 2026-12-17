@@ -237,6 +237,26 @@ fn send_points(
     }
 }
 
+/// The transport plug-ins are told for the block of `frames` at `pos`: [`transport_at`], and while
+/// transit follows an external clock and plays (ADR 0043, clock follow slice 2) the block's own
+/// followed tempo: the quarters its musical span (`follow_span`) covers over its frames, the rate
+/// the callback plays the block at. Not the displayed (smoothed) tempo: with the block's rate,
+/// [`Transport::advanced`] over the block reaches the next block's position exactly, so a plug-in's
+/// beat position never jumps between blocks and agrees with the position it is given; the
+/// smoothed value differs from it by the follower's correction, which would make the two disagree.
+pub(crate) fn transport_of(s: &Session, pos: Samples, frames: usize, live: &LiveInput<'_>) -> Transport {
+    let mut t = transport_at(s, pos, !live.monitor_only, live.recording);
+    if let Some(span) = live.follow_span.filter(|_| !live.monitor_only && frames > 0) {
+        let sr = s.sample_rate;
+        let end = s.tempo.render_ticks(pos.saturating_add(span), sr) / TICKS_PER_QUARTER as f64;
+        let tempo = (end - t.quarters) / frames as f64 * sr.as_f64() * 60.0;
+        if tempo.is_finite() && tempo > 0.0 {
+            t.tempo = tempo;
+        }
+    }
+    t
+}
+
 pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
     let sr = s.sample_rate;
     let ticks = Some(s.tempo.render_ticks(pos, sr)).filter(|t| t.is_finite()).unwrap_or(0.0);

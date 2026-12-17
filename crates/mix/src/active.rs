@@ -725,7 +725,7 @@ impl MixEngine {
             .render();
         }
         // Master faders process the main mix, in track order.
-        let transport = transport_at(s, pos, !self.monitor_only, self.recording);
+        let transport = crate::automation::transport_of(s, pos, frames, &live_in);
         for st in others.iter_mut() {
             let Some(t) = track(st).filter(|t| t.kind == TrackKind::Master && !t.inactive) else { continue };
             mark(Phase::Masters, Some(u32::from(st.track)));
