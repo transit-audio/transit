@@ -33,6 +33,9 @@ pub enum Reason {
     /// The take holds only material placed before the record start (rule 3.3's notice, its words
     /// with the track, the length and the position).
     LeadOnly(String),
+    /// Crash recovery recovered no MIDI of a pass started from stop whose journal could not be
+    /// read (the coordinator's R1): the notice on each armed MIDI track.
+    MidiUnrecovered,
 }
 
 const fn class(id: &'static str, headline: &'static str, rank: u8) -> Class {
@@ -49,8 +52,10 @@ pub const ESTIMATED: Class = class("recording.estimated", "Recording timing esti
 pub const UNVERIFIED: Class = class("recording.unverified", "Recording start not verified", 3);
 pub const ENDED_EARLY: Class = class("recording.ended-early", "Recording ended before the punch point", 1);
 pub const LEAD_ONLY: Class = class("recording.lead-only", "Recording holds only what was played before the start", 3);
+pub const MIDI_UNRECOVERED: Class = class("recording.midi-not-recovered", "No MIDI was recovered", 1);
 /// Every recording class.
-pub const CLASSES: [Class; 9] = [LOST, MIDI_PRESS_LOST, SHORTENED, SHORTENED_ESTIMATED, ENDED_EARLY, UNPLACED, ESTIMATED, UNVERIFIED, LEAD_ONLY];
+pub const CLASSES: [Class; 10] =
+    [LOST, MIDI_PRESS_LOST, MIDI_UNRECOVERED, SHORTENED, SHORTENED_ESTIMATED, ENDED_EARLY, UNPLACED, ESTIMATED, UNVERIFIED, LEAD_ONLY];
 
 impl Reason {
     /// Its class.
@@ -65,6 +70,7 @@ impl Reason {
             Reason::MidiPressLost => MIDI_PRESS_LOST,
             Reason::RecoveredLead(_) => ENDED_EARLY,
             Reason::LeadOnly(_) => LEAD_ONLY,
+            Reason::MidiUnrecovered => MIDI_UNRECOVERED,
         }
     }
 
@@ -80,6 +86,7 @@ impl Reason {
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::RecoveredLead(text) | Reason::LeadOnly(text) => text.clone(),
+            Reason::MidiUnrecovered => crate::autosave::MIDI_NOT_RECOVERED.to_string(),
         }
     }
 

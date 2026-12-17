@@ -628,9 +628,22 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let before = e.session_arc();
     let said = e.message_pushes();
     let noticed = e.notices().mark();
+    // A pass started from stop that expected MIDI, no journal found by its identity, and a journal
+    // whose header cannot be read in its folders (the coordinator's R1, 2026-12-16): its audio is
+    // placed (it stands alone on the timeline; a punch is refused whole above, part 7.8), and the
+    // MIDI loss is said next to the journal's own line.
+    let midi_unread = pass.is_none() && midi_unread(left, &plan) && orphans.journals.iter().any(|j| !j.readable);
     // Placed as Stop places it: material under the take stays as the previous take (#25).
     let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
     crate::orphan_takes::keep(e, orphans, pass_id);
+    if midi_unread && placed.refused.is_none() {
+        // Once for the pass; a notice on each armed MIDI track the plan names. A plan naming none
+        // (an older build's) leaves the tracks unknown: said without a name, never guessed.
+        e.warn(MIDI_NOT_RECOVERED.to_string());
+        let said: Vec<_> =
+            plan.midi_tracks.iter().map(|&t| crate::recording_notice::Said::new(t, crate::recording_notice::Reason::MidiUnrecovered)).collect();
+        e.say_recording_outcomes(pass_id, &said);
+    }
     // A journal cut off by the crash: its complete records were placed, and it is said (O.5.2).
     if let (Some(n), None) = (pass.as_ref().and_then(|p| p.cut_off), &placed.refused) {
         e.warn(crate::midi_journal::cut_off_note(n));
@@ -727,6 +740,12 @@ pub(crate) fn origin_of(dir: &Path) -> Option<String> {
 /// errors").
 pub const PUNCH_MIDI_NOT_RECOVERED: &str = "No MIDI was recovered from this Record press. If you played anything, it may have been lost.";
 
+/// What recovery says, once, of a pass started from stop that expected MIDI when no journal names
+/// it and a MIDI journal whose header cannot be read lies in its folder (the coordinator's R1,
+/// 2026-12-16): its audio is placed, and its MIDI loss is said, claiming neither that anything was
+/// played nor which journal was its. Also each armed MIDI track's notice when the plan names them.
+pub const MIDI_NOT_RECOVERED: &str = "No MIDI was recovered from this recording. If you played anything, it may have been lost.";
+
 /// Why a mixed punch with no journal found is kept but not placed (ADR 0073 part 7.8: its audio
 /// is never placed without its MIDI), in the refused-pass sentence ([`crate::takes::pass::refused_note`]).
 pub const PUNCH_MIDI_REFUSED: &str = "no MIDI was recovered from its Record press. If you played anything, it may have been lost";
@@ -739,6 +758,13 @@ fn midi_unrecovered(left: &Leftover, plan: &Recording) -> bool {
     plan.punch_in && plan.midi_expected && plan.midi_journal.is_none() && left.midi_journal.is_none() && !left.midi_placed
 }
 
+/// Is the pass of `left` (its plan `plan`) one started from stop whose prepared plan expects MIDI,
+/// names no journal and was not placed by Stop? Then, with no journal found for it and an
+/// unreadable one in its folders, its MIDI was not recovered ([`MIDI_NOT_RECOVERED`]).
+fn midi_unread(left: &Leftover, plan: &Recording) -> bool {
+    !plan.punch_in && plan.midi_expected && plan.midi_journal.is_none() && left.midi_journal.is_none() && !left.midi_placed
+}
+
 /// The reasons a recording found at recovery and listed for discovery only is listed with
 /// (ADR 0073 amendment 2026-12-13, 4.6; the judge's ruling A).
 pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISCOVERED_TAKE, UNREADABLE_JOURNAL as DISCOVERED_UNREADABLE_JOURNAL};
@@ -748,6 +774,7 @@ pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISC
 /// gives ([`crate::take_placement::PRESS_ORIGIN_NOTES`]) reach it through the lap notes, as at Stop.
 pub fn reported_at_recovery(m: &str) -> bool {
     m == PUNCH_MIDI_NOT_RECOVERED
+        || m == MIDI_NOT_RECOVERED
         || crate::take_placement::is_recovered_lead_note(m)
         || m.starts_with(crate::take_origin::UNPLACED_LEAD)
         || (m.starts_with(crate::orphan_takes::FOUND_JOURNAL_LEAD) && m.ends_with(crate::orphan_takes::FOUND_JOURNAL_END))

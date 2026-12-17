@@ -6,7 +6,7 @@ use super::*;
 use crate::notice::{grouped, report, summary, summary_line};
 use serde_json::json;
 
-fn reasons() -> [Reason; 9] {
+fn reasons() -> [Reason; 10] {
     [
         Reason::Estimated,
         Reason::Shortened,
@@ -17,6 +17,7 @@ fn reasons() -> [Reason; 9] {
         Reason::MidiPressLost,
         Reason::RecoveredLead(crate::take_placement::recovered_lead_note(0.25, false)),
         Reason::LeadOnly(crate::take_placement::lead_only_note("Bass", 0.5, "1.1.1")),
+        Reason::MidiUnrecovered,
     ]
 }
 
@@ -43,6 +44,7 @@ fn each_reason_says_the_records_words_and_has_its_own_class() {
     }
     assert_eq!(Reason::of_note(o::PRESS_LOST), None, "not a take's note");
     assert_eq!(Reason::MidiPressLost.text(), crate::take_placement::PRESS_LOST_NOTE);
+    assert_eq!(Reason::MidiUnrecovered.text(), crate::autosave::MIDI_NOT_RECOVERED);
     let path = PathBuf::from("Audio Files/Vox_01.wav");
     assert_eq!(Reason::Unplaced(path.clone()).text(), o::unplaced_text(&path));
     let ids: Vec<&str> = reasons().iter().map(|r| r.class().id.0).collect();
