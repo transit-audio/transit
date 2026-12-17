@@ -355,3 +355,31 @@ fn a_duplex_start_exactly_one_block_before_the_first_frame_after_arm_is_moved_th
     assert_eq!(reader.fallback().map(|f| f.approximate), Some(true));
     std::fs::remove_file(path).unwrap();
 }
+
+/// #846 task line (a clock worker starved for several seconds): the start is applied just after
+/// arm, but its mapping publishes only after the writer has drained more input than the bounded
+/// pre-start history holds, so the history has evicted the take's first frames by then. Scaled:
+/// a 64-frame history, 16-frame blocks, five blocks drained while the mapping is pending (16
+/// frames evicted), the start 4 frames after the first frame after arm. The take should hold every
+/// frame from its start, or say what it lost; today the evicted frames are gone and nothing says so.
+#[test]
+#[ignore = "#846 open task: a clock worker starved for seconds lets the bounded history evict the take's first frames, silently"]
+fn a_start_published_after_the_history_evicted_its_first_frames_keeps_them_or_says_so() {
+    let mut history = start::History::new(1, 64).with_early_cap(1000);
+    history.set_block(16);
+    let input: Vec<f32> = (0..96).map(|f| f as f32).collect();
+    for k in 0..5 {
+        history.push(100 + k * 16, &input[k as usize * 16..(k as usize + 1) * 16], |_| panic!("pending take wrote audio")).unwrap();
+    }
+    history.set_start(104);
+    let mut got = Vec::new();
+    let result = history.push(180, &input[80..96], |data| got.extend_from_slice(data));
+    let kept = match result {
+        Ok(()) => got,
+        Err(_) => {
+            history.keep_unplaced(&input[80..96], |data| got.extend_from_slice(data));
+            got
+        }
+    };
+    assert_eq!(kept, input[4..], "every frame from the start");
+}
