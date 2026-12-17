@@ -22,10 +22,11 @@ pub struct Unplaced {
     /// Each take whose captured audio is kept, unplaced, and the file that holds it. A take that
     /// captured no frames has no file and is not listed.
     pub kept: Vec<(TrackId, PathBuf)>,
-    /// Each take whose captured audio could not be written in full, and why (the disk failed). A
-    /// take whose file was begun is also in `kept`: its file holds what was written before the
-    /// failure.
+    /// Each take none of whose captured audio could be kept, and why (the disk failed).
     pub lost: Vec<(TrackId, String)>,
+    /// Each kept file (in `kept`) whose last part could not be written (the disk failed after it
+    /// began): it holds what was written before the failure. Said once, as kept but incomplete.
+    pub incomplete: Vec<PathBuf>,
     /// Refused while Stop finalized the take, not while recording.
     pub at_stop: bool,
 }
@@ -83,11 +84,17 @@ impl Refused {
                     file.write_header();
                     if file.frames == 0 {
                         let _ = std::fs::remove_file(&file.path);
+                        if let Some(error) = file.error {
+                            unplaced.lost.push((take.id, error));
+                        }
                     } else {
+                        // One file, one statement: kept, and incomplete when a later write failed
+                        // (the failure, with its path, goes to the log only).
+                        if let Some(error) = &file.error {
+                            log::warn!("recording: {error}; the kept file holds what was written before it");
+                            unplaced.incomplete.push(file.path.clone());
+                        }
                         unplaced.kept.push((take.id, file.path.clone()));
-                    }
-                    if let Some(error) = file.error {
-                        unplaced.lost.push((take.id, error));
                     }
                 }
             }
@@ -100,4 +107,45 @@ impl Refused {
         );
         unplaced
     }
+}
+
+/// Tests: the refused start's kept file of a mono take at `take` on `track` (the take's own file is
+/// created and removed, as the writer leaves an empty one) receives `before` frames, then the disk
+/// fails: every later write of that file fails through the take writer's own error path (a file
+/// double in place of the open file), so the result is what the writer itself returns for a kept
+/// file whose last part could not be written. The kept file stays on disk for the caller.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+#[allow(clippy::expect_used)] // A test fixture: a broken precondition fails the test that called it.
+pub fn partially_kept_for_test(take: &std::path::Path, track: TrackId, reason: &'static str, before: usize) -> Unplaced {
+    /// A disk that takes no more bytes.
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "there is not enough space on the disk"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl std::io::Seek for Full {
+        fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+            Ok(0)
+        }
+    }
+    let _ = std::fs::remove_file(take);
+    let _ = std::fs::remove_file(transit_model::refused_start_file(take));
+    let takes = vec![TakeWriter::create_origin(track, vec![0], take.to_path_buf(), 48_000, None).expect("the take file")];
+    let mut refused = Refused::new(reason, true, 1);
+    refused.write(&takes, &vec![0.25; before], 1);
+    if let Some(Slot::Open(file)) = refused.slots.first_mut() {
+        // Header rewrites go to the real file first, so it covers what reached it.
+        file.write_header();
+        file.file = Box::new(Full);
+    }
+    refused.write(&takes, &[0.5; 64], 1);
+    let unplaced = refused.finish(&takes);
+    drop(takes);
+    let _ = std::fs::remove_file(take);
+    unplaced
 }

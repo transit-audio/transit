@@ -1206,6 +1206,9 @@ mod tests;
 pub(crate) use tests::{KeptForTest, keep_for_test};
 mod unplaced;
 pub use unplaced::Unplaced;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use unplaced::partially_kept_for_test;
 
 mod monitor;
 pub use monitor::{ALIGNED_BACKLOG_BLOCKS_PAIRED, ALIGNED_BACKLOG_BLOCKS_UNPAIRED, Coordinates, InputRing, MonitorTelemetry};
