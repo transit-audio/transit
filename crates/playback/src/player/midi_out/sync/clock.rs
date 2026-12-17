@@ -96,6 +96,7 @@ use std::sync::Arc;
 use transit_time::{Samples, TempoMap};
 
 mod bridge;
+mod records;
 mod starts;
 
 use bridge::Bridge;
@@ -185,6 +186,12 @@ pub(super) struct Run {
     /// record was observed: the constant lateness grows at its first tick to what puts that tick at
     /// least half a period after the previous one and not before the present.
     grow: bool,
+    /// The next lap's carried run, predicted from the run before it (its loop range) before the
+    /// wrap's record arrives, so a negative Delay is honored at the wrap (ADR 0043 amendment
+    /// 2026-12-09, items 3 and 9; #804); unconfirmed until that record matches it
+    /// ([`Sender::clock_confirms`]). A record that contradicts it removes it
+    /// ([`PortClock::unpredict`]).
+    predicted: bool,
     /// A tick of it was sent.
     started: bool,
     /// Its transport start (Start or Continue) is not sent yet: none of its ticks goes before it.
@@ -225,6 +232,7 @@ impl Run {
             renumbered: false,
             carried: false,
             grow: false,
+            predicted: false,
             started: false,
             awaits: false,
             catch_up: false,
@@ -462,6 +470,10 @@ impl Runs {
         self.len.checked_sub(1).and_then(|i| self.get(i))
     }
 
+    fn get_mut(&mut self, i: usize) -> Option<&mut Run> {
+        if i < self.len { self.slots[(self.head + i) % RUNS].as_mut() } else { None }
+    }
+
     /// The newest run a record continues from: the newest that is not only a canceled run's bridge
     /// ([`Run::bridge_only`]), else the newest.
     fn latest(&self) -> Option<&Run> {
@@ -589,6 +601,10 @@ pub(super) struct PortClock {
     /// arrives (it often arrives after the lap's last tick went). The constant lateness of the last
     /// run, for the run that continues it ([`Sender::clock_carry`]).
     ran_out: Option<u64>,
+    /// A removed prediction had sent this many Clocks of the next lap, all after the old lap's last
+    /// crossing (its exact instant, as [`Self::last_cross`] keeps one, without lateness): they
+    /// stand, so the first that many crossings after that instant are skipped ([`Self::skip_ahead`]).
+    ahead: Option<(u32, i128)>,
 }
 
 impl PortClock {
@@ -597,6 +613,7 @@ impl PortClock {
     pub(super) fn cancel(&mut self) {
         self.runs.clear();
         self.ran_out = None;
+        self.ahead = None;
         self.idle = None;
         self.idle_until = None;
         self.last_cross = None;
@@ -760,6 +777,67 @@ impl PortClock {
     fn live(&self) -> bool {
         self.ran_out.is_some() || self.runs.iter().any(|r| !r.awaits && r.cap.is_none())
     }
+
+    /// The old lap's run stays at the front while the prediction behind it is unconfirmed: a record
+    /// that contradicts the prediction continues the clock from it, as on main (#804: a run dropped
+    /// too early left such a record nothing to continue).
+    fn keeps_front(&self) -> bool {
+        self.runs.get(1).is_some_and(|r| r.predicted)
+    }
+
+    /// The run the next running crossing belongs to: the front one, or the prediction behind the
+    /// old lap's exhausted run it keeps ([`Self::keeps_front`]).
+    fn sending_mut(&mut self) -> Option<&mut Run> {
+        let at = usize::from(self.keeps_front() && self.runs.front().is_some_and(Run::exhausted));
+        self.runs.get_mut(at)
+    }
+
+    /// A record other than the wrap it predicts reaches the port while the prediction is
+    /// unconfirmed: it is removed before the record takes main's path. The Clocks it already sent
+    /// stand: when the record continues the clock (`continues`: not a Stop or a fresh Start, after
+    /// which the next Start resets the device), the first that many crossings after the old lap's
+    /// last one are skipped ([`Self::skip_ahead`]), so the device's pulse count is main's. A Stop
+    /// or a Start clears any skip still pending, prediction or not: the next Start resets the
+    /// device, so no skip outlives it (review of the contained fix, B1). The last running crossing
+    /// the idle grid is seeded from at a Stop ([`Self::last_cross`]) goes back to the old lap's last
+    /// one, with its constant lateness, as main has it: a predicted crossing beyond the wrap moved
+    /// the grid every port shares, and another port's idle Clocks skipped (review B2).
+    fn unpredict(&mut self, continues: bool) {
+        if !continues {
+            self.ahead = None;
+        }
+        if !self.runs.back().is_some_and(|r| r.predicted) {
+            return;
+        }
+        let Some(predicted) = self.runs.pop_back() else { return };
+        let sent = predicted.prog(0).map_or(0, |prog| predicted.k - prog.first_crossing_on_or_after(prog.origin()));
+        let last = self.runs.back().and_then(|old| {
+            let prog = old.prog(0)?;
+            prog.instant_fx(prog.crossing(prog.first_crossing_at_or_after(old.end) - 1)).map(|at| (at, old.offset))
+        });
+        if let Some((at, offset)) = last.filter(|_| sent > 0) {
+            self.last_cross = Some(at + i128::from(offset) * FX);
+        }
+        self.ahead = match (u32::try_from(sent), last) {
+            (Ok(j @ 1..), Some((last, _))) if continues => Some((j, last)),
+            _ => None,
+        };
+    }
+
+    /// The crossings after the old lap's last one that a removed prediction already sent
+    /// ([`Self::ahead`]) are skipped from the run the next running crossing belongs to, once its
+    /// next crossing lies after that instant.
+    fn skip_ahead(&mut self) {
+        let Some((mut j, last)) = self.ahead else { return };
+        if let Some(run) = self.sending_mut().filter(|r| r.bridge.left() <= 0 && !r.awaits) {
+            let after = |run: &Run| run.prog(0).and_then(|prog| prog.instant_fx(prog.crossing(run.k))).is_some_and(|at| at > last + 1_000 * FX);
+            while j > 0 && !run.exhausted_at(run.k) && after(run) {
+                run.k += 1;
+                j -= 1;
+            }
+        }
+        self.ahead = (j > 0).then_some((j, last));
+    }
 }
 
 impl Tick {
@@ -909,7 +987,7 @@ impl Sender {
             // wrap follows) continues it as any continuing record does, from the crossing it
             // reached. Dropping it left such a record nothing to continue, and the running clock
             // stopped for good with no fault (#804).
-            if playing && p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) {
+            if playing && p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) || p.clock.keeps_front() {
                 break;
             }
             p.clock.promote();
@@ -920,6 +998,10 @@ impl Sender {
             // port instead (review round 2, must-fix 2).
             return self.fault_port(i);
         }
+        // The next lap's run, predicted ahead of its wrap's record (#804).
+        self.clock_predict(i, now_ns);
+        let Some(p) = self.ports.get_mut(i) else { return };
+        p.clock.skip_ahead();
         if p.clock.runs.is_empty() {
             p.clock.idle_until = None;
         }
@@ -1248,219 +1330,28 @@ impl Sender {
             }
             p.clock.last_cross = Some((i128::from(tick.deadline) - i128::from(delay)) * FX + i128::from(offset) * FX);
             p.clock.idle = None;
-            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) {
+            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) && !p.clock.keeps_front() {
                 p.clock.promote();
             }
         } else {
-            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) {
+            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) && !p.clock.keeps_front() {
                 p.clock.promote();
             }
-            if let Some(run) = p.clock.runs.front_mut() {
+            if let Some(run) = p.clock.sending_mut() {
                 let lateness = i128::from(offset) * FX;
-                p.clock.last_cross = run.prog(0).and_then(|prog| prog.instant_fx(prog.crossing(run.k))).map(|at| at + lateness);
+                let last_cross = run.prog(0).and_then(|prog| prog.instant_fx(prog.crossing(run.k))).map(|at| at + lateness);
                 run.k += 1;
                 run.started = true;
                 run.offset = offset;
                 // Caught up: this tick went less than half a period late, so the next is on its
                 // deadline again.
                 run.catch_up = tick.catch_up && late_by >= tick.period / 2.0;
+                p.clock.last_cross = last_cross;
             }
             p.clock.idle = None;
             p.clock.start_gap = None;
         }
         self.prepare_clock(i, now_ns);
         false
-    }
-
-    /// A record arrives for port `i` (with the map of its plan): every run ends at the record's output
-    /// frame, its deadlines capped at the boundary of a record that stops or jumps (where that
-    /// record's Stop is due), whether or not it has sent a tick: a start, locate, wrap or stop never
-    /// cancels clocks of a played span, whose crossings before the record's frame (and any bridge
-    /// they carry) are sent first, their transport byte waiting behind them (ADR 0066 section 6;
-    /// [`Sender::owed_tick`]). Only a run whose start messages are still unsent is canceled whole
-    /// (every record but a span cancels an unsent start: review item 7). Runs of earlier records
-    /// behind the current one keep their crossings up to this record (review round 2: two records
-    /// closer together than the record lead each keep theirs). `carry`: a wrap or playing locate
-    /// that continues this port's clock ([`Self::clock_carry`]): it ends the runs at its frame like
-    /// a Basis does, never superseding them whole.
-    pub(super) fn clock_record(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, carry: bool) {
-        let Some(p) = self.ports.get_mut(i) else { return };
-        if !p.config.clock {
-            return;
-        }
-        let delay = p.config.delay_ns();
-        let jump = !carry && matches!(event.kind, AppliedKind::Start | AppliedKind::Locate | AppliedKind::Wrap);
-        let cap = (jump || !event.playing)
-            .then(|| Progression::new(event, map, delay).filter(|_| event.settled).and_then(|prog| prog.boundary()))
-            .flatten();
-        if jump || !event.playing {
-            p.clock.ran_out = None;
-        }
-        // A run whose transport start is unsent is canceled: every run when the current one awaits
-        // (the runs behind it continue it), else the runs queued last that await. Their crossings
-        // were never to be counted before that start; a bridge one carries is of the span before
-        // it and stays, owed before anything of this record ([`Run::into_bridge`]).
-        let len = p.clock.runs.len;
-        let unsent = p.clock.runs.front().is_some_and(|r| r.awaits);
-        let cut = if unsent { 0 } else { len - (0..len).rev().take_while(|&i| p.clock.runs.get(i).is_some_and(|r| r.awaits)).count() };
-        if unsent {
-            p.clock.idle_until = None;
-        }
-        p.clock.runs.retain_map(|index, run| if index < cut { Some(run) } else { run.into_bridge() });
-        // Every other run ends at the record's frame, whether or not it has sent a tick: a jump
-        // never cancels clocks of a played span (ADR 0066 section 6).
-        p.clock.runs.for_each(|run| {
-            if let Some(at) = run.prog(delay).map(|prog| prog.position_at_frame(event.output_frame)) {
-                run.end = run.end.min(at);
-            }
-            if let Some(cap) = cap {
-                run.cap = Some(run.cap.map_or(cap, |c| c.min(cap)));
-            }
-        });
-    }
-
-    /// Every run of port `i` ends at output frame `frame` (crossings at or after the position each
-    /// run's progression presents there belong to a later record), nothing canceled: the run a
-    /// replanned start just began, before the Tempo run that continues it (ADR 0066 section 6).
-    pub(super) fn clock_end_at(&mut self, i: usize, frame: u64) {
-        let Some(p) = self.ports.get_mut(i) else { return };
-        p.clock.runs.for_each(|run| {
-            if let Some(at) = run.prog(0).map(|prog| prog.position_at_frame(frame)) {
-                run.end = run.end.min(at);
-            }
-        });
-    }
-
-    /// A running span for port `i`: the runs of its progression are timed from it (it ends no run and
-    /// plans nothing).
-    pub(super) fn clock_span(&mut self, i: usize, span: &AppliedEvent) {
-        if let Some(p) = self.ports.get_mut(i) {
-            p.clock.runs.for_each(|run| run.respan(span));
-        }
-    }
-
-    /// ADR 0066 section 6, a run settled in place: a settled Basis record that republishes the
-    /// newest run's own progression (its plan, compensation, epoch, rates, speed and loop, with a
-    /// presentation mapping, in the same lap: [`Run::republished_by`]) while port `i` holds no start
-    /// or recovery work is taken as a running span of that run, not as a new run. It changes no
-    /// deadline: the run was timed from its record's progression, which this one repeats, now
-    /// measured (the settling record that follows every adoption, ADR 0043 installment 1d). Work
-    /// held from an unsettled record (`Plan::Unsettled`, an unsent start or recovery) is never
-    /// settled here: its port's plan sends the record down the replan path. Whether it settled.
-    pub(super) fn clock_settles(&mut self, i: usize, event: &AppliedEvent) -> bool {
-        let Some(p) = self.ports.get_mut(i) else { return false };
-        let holds = matches!(
-            p.plan,
-            Plan::Queued | Plan::Waiting { .. } | Plan::WaitingForBar | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. }
-        );
-        let settles = event.kind == AppliedKind::Basis
-            && event.settled
-            && event.playing
-            && p.config.clock
-            && !holds
-            && p.clock.runs.back().is_some_and(|run| !run.awaits && run.cap.is_none() && run.end > f64::NEG_INFINITY && run.republished_by(event));
-        if settles {
-            p.clock.runs.for_each(|run| run.respan(event));
-        }
-        settles
-    }
-
-    /// A start sequence was scheduled at `boundary` for crossing `k` of `event`: the run that follows
-    /// it (behind the runs still sending, else at once). `awaits`: a transport port's run, whose ticks
-    /// wait for its Start or Continue to go out and catch up if they go late (an initial start, a
-    /// restart or a recovery alike, within [`CATCH_UP`]). `initial`: a fresh start with the receiver
-    /// stopped; only such a start, with no running clock and no Stop owed, lets idle ticks go on
-    /// before the boundary.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn clock_begin(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64, boundary: i64, awaits: bool, initial: bool) {
-        let stop_owed = self.queued_stop(i).is_some();
-        let now = self.readout;
-        let Some(p) = self.ports.get_mut(i) else { return };
-        if !p.config.clock {
-            return;
-        }
-        let mut run = Run::new(*event, Arc::clone(map), k, false);
-        run.awaits = awaits;
-        run.catch_up = awaits;
-        p.clock.hold = false;
-        let from_stopped = initial && !stop_owed && !p.running && !p.clock.running() && p.clock.last_cross.is_none();
-        let delay = p.config.delay_ns();
-        p.clock.queue(run, delay, now, &mut p.counts);
-        p.clock.idle_until = from_stopped.then(|| u64::try_from(boundary).unwrap_or(0));
-    }
-
-    /// A Basis, speed or loop record while port `i`'s clock runs: the clock continues under the
-    /// record's anchor by the next-tick rule (ADR 0043 section 5: "ordinary tempo edits use the
-    /// next-tick rule"; review round 2, must-fix 4): the first crossing of the runs so far at or after
-    /// the record's position keeps its session position, so its deadline, and the record's tempo map
-    /// applies from it, numbered on from there ([`Shift`]): a tempo edit before the playhead never
-    /// faults and never leaves a gap; one after it changes nothing before the edit. The spacing bound
-    /// still applies to every deadline. A record with no presentation mapping continues through the
-    /// mapping of the run before it, approximately; with none to borrow the port faults (never a run
-    /// that cannot time a tick: review round 2, must-fix 2).
-    pub(super) fn clock_continue(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
-        let Some(p) = self.ports.get(i) else { return };
-        if !p.config.clock {
-            return;
-        }
-        let Some(latest) = p.clock.runs.latest() else { return };
-        if latest.reports_wrap(event, map, p.config) {
-            return self.clock_wrapped(i, event, map, now_ns);
-        }
-        let (anchor, approximate) = match event.host_ns {
-            Some(_) => (*event, false),
-            None => match latest.lend(event) {
-                Some(lent) => (lent, true),
-                None => return self.fault_port(i),
-            },
-        };
-        let Some(prog) = Progression::new(&anchor, map, 0) else { return };
-        let (origin, rate) = (prog.origin(), prog.rate());
-        let Some(before) = latest.prog(0) else { return };
-        let k = before.first_crossing_at_or_after(origin);
-        let shift = Shift::keeping(map, rate, k, before.crossing(k));
-        let mut run = Run::new(anchor, Arc::clone(map), k, true);
-        run.shift = shift;
-        run.approximate = approximate;
-        run.read_ns = now_ns;
-        if let Some(p) = self.ports.get_mut(i) {
-            let delay = p.config.delay_ns();
-            p.clock.queue(run, delay, now_ns, &mut p.counts);
-        }
-    }
-
-    /// A Tempo record while port `i`'s clock runs (ADR 0066 section 6): the musical position is
-    /// continuous at the record's frame, so the clock numbers straight on. The Tempo run's first
-    /// crossing is the first crossing the run before had not reached at the record's frame (under
-    /// that run's own progression), never re-derived from the record's rounded position; crossing
-    /// `k` is then model tick `40 k` of the record's map, with no shift. Crossings the runs before
-    /// already sent (ahead, under a negative Delay) stay sent and counted, and the clamp times the
-    /// ones after them ([`Self::clamped`]). A record with no presentation mapping continues through
-    /// the mapping of the run before it, approximately; with none to borrow the port faults.
-    pub(super) fn clock_tempo(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
-        let Some(p) = self.ports.get(i) else { return };
-        if !p.config.clock {
-            return;
-        }
-        let Some(latest) = p.clock.runs.latest() else { return };
-        if latest.reports_wrap(event, map, p.config) {
-            return self.clock_wrapped(i, event, map, now_ns);
-        }
-        let (anchor, approximate) = match event.host_ns {
-            Some(_) => (*event, false),
-            None => match latest.lend(event) {
-                Some(lent) => (lent, true),
-                None => return self.fault_port(i),
-            },
-        };
-        let Some(before) = latest.prog(0) else { return };
-        let k = before.first_crossing_at_or_after(before.position_at_frame(event.output_frame));
-        let mut run = Run::new(anchor, Arc::clone(map), k, true);
-        run.approximate = approximate;
-        run.read_ns = now_ns;
-        if let Some(p) = self.ports.get_mut(i) {
-            let delay = p.config.delay_ns();
-            p.clock.queue(run, delay, now_ns, &mut p.counts);
-        }
     }
 }

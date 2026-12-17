@@ -31,6 +31,13 @@ impl Sender {
             // plans nothing; the clock is timed from it.
             return self.clock_span(i, event);
         }
+        // ADR 0043 amendment 2026-12-09, items 3 and 9 (#804): the wrap predicted ahead of its
+        // record is confirmed in place; any other record removes the prediction first and takes
+        // the path below unchanged.
+        if self.clock_confirms(i, event) {
+            return;
+        }
+        self.clock_unpredict(i, event);
         // The settling Basis record that follows an adoption, repeating the newest run's own
         // progression while nothing is held: that run is settled in place, as by a span (ADR 0066
         // section 6), so one tempo step makes one run, not two.

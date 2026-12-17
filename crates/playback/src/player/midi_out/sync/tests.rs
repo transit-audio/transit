@@ -411,6 +411,7 @@ mod clock_kept;
 mod clock_late;
 mod clock_limits;
 mod clock_owed;
+mod clock_predict;
 mod clock_recovery;
 mod clock_refit;
 mod clock_restart;

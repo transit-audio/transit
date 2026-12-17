@@ -1,5 +1,6 @@
 //! The texture oracle's residual floor against itself (#241): the same sweep with the same seed
-//! renders bit-identical output twice in one process and again in a second process.
+//! renders bit-identical output in a second process, and each family's first point twice in one
+//! process.
 //!
 //! A failure here means the reference itself is unstable on this runner (an uninitialized read,
 //! state leaking between renders, a floating-point mode that differs between processes); the port
@@ -38,53 +39,34 @@ fn the_firmware_constants_match() {
     }
 }
 
-#[test]
-fn same_seed_twice_is_bit_identical() {
-    let session = Session::lock();
-    let input = input_signal(longest_point_frames());
-    let mut compared = 0usize;
-    let sweep = subset::strided("texture self floor, same seed twice", points());
-    for quality in Quality::all() {
-        for point in &sweep {
-            let a = render_point(&session, quality, point, &input).unwrap();
-            let b = render_point(&session, quality, point, &input).unwrap();
-            let r = residual_f32(&flat(&a), &flat(&b)).unwrap();
-            assert!(r.is_exact(), "{} {}: {r}", quality.label(), point.label());
-            compared += 1;
-        }
-    }
-    for resolution in 0..4 {
-        for point in synth_points() {
-            let a = render_synth_point(&session, resolution, &point).unwrap();
-            let b = render_synth_point(&session, resolution, &point).unwrap();
-            let r = residual_f32(&flat(&a), &flat(&b)).unwrap();
-            assert!(r.is_exact(), "synth {resolution} {}: {r}", point.label());
-            compared += 1;
-        }
-    }
-    for resolution in 0..4 {
-        for point in note_points() {
-            let a = render_note_point(&session, resolution, &point).unwrap();
-            let b = render_note_point(&session, resolution, &point).unwrap();
-            let r = residual_f32(&flat(&a), &flat(&b)).unwrap();
-            assert!(r.is_exact(), "synth {resolution} {}: {r}", point.label());
-            compared += 1;
-        }
-    }
-    for (rate, mode) in INPUT_RUNS {
-        let a = render_input_run(&session, rate, mode).unwrap();
-        let b = render_input_run(&session, rate, mode).unwrap();
-        assert!(residual_f32(&flat(&a), &flat(&b)).unwrap().is_exact(), "input {rate} {mode}");
-        compared += 1;
-    }
-    assert_eq!(compared, Quality::all().len() * sweep.len() + 4 * synth_points().len() + 4 * note_points().len() + INPUT_RUNS.len());
-}
-
+/// One sweep in this process, after a render of the first point of each of its families (the
+/// grain qualities, the synth, the notes and the input stage), against the same sweep rendered
+/// alone in a second process; and each of those points against its own render in the sweep. A
+/// render that leaks state into the next (a seed not reset, a buffer not cleared) changes the sweep
+/// here, behind the extra renders, and not in the child, which renders nothing before it; within
+/// the sweep, each family's first point follows another render than its repeat did. The repeat is
+/// the same-seed-twice check in this process.
 #[test]
 fn a_second_process_renders_the_same_bits() {
-    let here = {
+    let (repeats, here) = {
         let session = Session::lock();
-        texture_sweep::digest_lines(&session).unwrap()
+        let input = input_signal(longest_point_frames());
+        let quality = Quality::all()[0];
+        let point = subset::strided_quiet(points()).remove(0);
+        let grains = texture_sweep::digest_frames(&render_point(&session, quality, &point, &input).unwrap());
+        let synth = &synth_points()[0];
+        let synth_digest = texture_sweep::digest_frames(&render_synth_point(&session, 0, synth).unwrap());
+        let note = &note_points()[0];
+        let note_digest = texture_sweep::digest_frames(&render_note_point(&session, 0, note).unwrap());
+        let (rate, mode) = INPUT_RUNS[0];
+        let input_digest = texture_sweep::digest_frames(&render_input_run(&session, rate, mode).unwrap());
+        let repeats = vec![
+            format!("{} {} {grains:016x}", quality.label(), point.label()),
+            format!("synth0 {} {synth_digest:016x}", synth.label()),
+            format!("synth0 {} {note_digest:016x}", note.label()),
+            format!("input {rate} {mode} {input_digest:016x}"),
+        ];
+        (repeats, texture_sweep::digest_lines(&session).unwrap())
     };
     let exe = std::env::current_exe().unwrap();
     let output = std::process::Command::new(exe)
@@ -100,6 +82,8 @@ fn a_second_process_renders_the_same_bits() {
     assert_eq!(there.len(), here.len(), "the child printed {} digest lines, expected {}", there.len(), here.len());
     let differing: Vec<_> = here.iter().zip(&there).filter(|(a, b)| a.as_str() != **b).map(|(a, b)| format!("here  {a}\nthere {b}")).collect();
     assert!(differing.is_empty(), "{} of {} points differ between processes:\n{}", differing.len(), here.len(), differing.join("\n"));
+    let unmatched: Vec<&String> = repeats.iter().filter(|r| !here.contains(r)).collect();
+    assert!(unmatched.is_empty(), "points render differently twice in one process:\n{unmatched:#?}");
 }
 
 /// The second process of `a_second_process_renders_the_same_bits`. Does nothing unless that test

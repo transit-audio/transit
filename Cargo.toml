@@ -127,6 +127,58 @@ type_complexity = "allow"
 [profile.dev.package."*"]
 opt-level = 2
 
+# DSP-heavy workspace crates: optimized in the dev and test profiles too (their tests are the long ones; opt-level 2 measured as fast as 3 and quicker to rebuild).
+[profile.dev.package.transit-math]
+opt-level = 2
+
+[profile.dev.package.transit-resample]
+opt-level = 2
+
+[profile.dev.package.transit-dsp]
+opt-level = 2
+
+[profile.dev.package.transit-macro-osc]
+opt-level = 2
+
+[profile.dev.package.transit-resonator]
+opt-level = 2
+
+[profile.dev.package.transit-modal-voice]
+opt-level = 2
+
+[profile.dev.package.transit-granular]
+opt-level = 2
+
+[profile.dev.package.transit-texture]
+opt-level = 2
+
+[profile.dev.package.transit-modulator]
+opt-level = 2
+
+[profile.dev.package.transit-random-sequencer]
+opt-level = 2
+
+[profile.dev.package.transit-multiband-dynamics]
+opt-level = 2
+
+[profile.dev.package.transit-parametric-eq]
+opt-level = 2
+
+[profile.dev.package.transit-sampler-core]
+opt-level = 2
+
+[profile.dev.package.transit-instrument-core]
+opt-level = 2
+
+[profile.dev.package.transit-state-record]
+opt-level = 2
+
+[profile.dev.package.transit-mix]
+opt-level = 2
+
+[profile.dev.package.transit-playback]
+opt-level = 2
+
 [profile.dev]
 # Line tables only: panic and backtrace frames keep file and line, variable-level debuginfo is dropped (#282).
 debug = "line-tables-only"
