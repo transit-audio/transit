@@ -53,6 +53,8 @@ mod midi_capture_order_tests;
 mod natural_end_retained_tests;
 #[cfg(test)]
 mod pause_tests;
+/// Each take's placement reference and shift (ADR 0073 step S2).
+pub(crate) mod placement;
 #[cfg(test)]
 mod play_exact_retained_tests;
 pub mod player_port;

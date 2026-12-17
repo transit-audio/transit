@@ -334,7 +334,7 @@ impl StudioApp {
                     } else {
                         self.press_pass.take_pending().map(|p| transit_playback::record::start::Press { fallback: None, ..p })
                     };
-                    player.prepare_midi_recording_pressed(midi, latch, press)?;
+                    player.prepare_midi_recording_pressed(midi.clone(), latch, press)?;
                     // The ticket the pass latches by: its journal's header names it (part 7).
                     self.midi_ticket = player.midi_recording_reader().map(|r| r.ticket().sequence());
                     self.midi_journal = Some(transit_engine::midi_journal::Writer::new(self.midi_journal_path()));
@@ -343,6 +343,8 @@ impl StudioApp {
                 None => {}
             }
         }
+        // Each armed track's placement reference (ADR 0073 rule 3.1, step S2).
+        self.resolve_pass_references(&mut takes, &midi);
         Ok(takes)
     }
 
@@ -687,6 +689,7 @@ impl StudioApp {
         let audio = finished.is_some();
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {
+            self.latch_heard_shifts(&mut plan, true);
             self.plan_press_lead(&mut plan);
         }
         // The mark travels with the pass: Stop and any later recovery keep it not placed (#846).

@@ -1,0 +1,191 @@
+//! ADR 0073 step S2: each armed take's placement reference, resolved when the pass is prepared,
+//! and its shift, latched from the heard delay `D_L` the audio thread publishes with the start.
+//!
+//! **References** (rule 3.1, rule 2.3). A track set to `heard` or `monitored` (`Mixer.placement`)
+//! takes that reference. On `Auto`: an audio track monitoring its input through transit (Input
+//! Monitoring, or armed with Monitor Armed Tracks on) whose own path holds a running reported
+//! latency is MONITORED; any other audio track recording a device input is HEARD; an instrument
+//! track is MONITORED; a MIDI track with an external destination is HEARD. An audio track whose
+//! input is the return of an External Instrument or a hardware insert is SENT by route, whatever
+//! its setting: its shift is not resolved here (the External Instrument's is on its own line; the
+//! hardware insert's is not built), so it keeps today's placement. A MIDI track with no external
+//! destination is left unresolved: the record's `Auto` says HEARD, while its notes are monitored
+//! through a hosted instrument the track routes to (a question for the record, see the step's
+//! notes), so it keeps today's placement.
+//!
+//! **The own path** is the track's own strip: its instrument, MIDI effect chain and running
+//! inserts as the active plan counts them, and its hardware inserts. A bus or the master chain on
+//! its way to Main is not counted.
+//!
+//! **Shifts.** MONITORED: 0 (rule 2.2). HEARD: `D_L`, the compensation entry containing the
+//! latch's output frame ([`transit_playback::record::start::HeardDelay`]), from the latch on; a
+//! crash before it is written recovers with 0 and says so (rule 3.12).
+//!
+//! **THE SWITCH.** [`APPLY_PLACEMENT_SHIFTS`] is off: the references and `D_L` are resolved and
+//! logged (S2: observation, not applied) and every take keeps today's placement, every MIDI shift
+//! 0, every press walk 0. The landing that turns it on is the one that carries the compensated
+//! click in the same push (ADR 0073 section 6): a take played to today's early click would land
+//! `D_L` early without it. Tests turn it on per fixture through [`PassPlacement::test_apply`].
+
+use super::*;
+use transit_engine::take_placement::{Reference, ResolvedPlacement};
+use transit_playback::record::start::HeardDelay;
+
+/// Whether the resolved shifts are applied to placement. Off until the activation landing (see the
+/// module docs); read only through [`StudioApp::placement_shifts_applied`].
+pub(crate) const APPLY_PLACEMENT_SHIFTS: bool = false;
+
+/// The pass's heard delay, and the test seam.
+#[derive(Debug, Default)]
+pub(crate) struct PassPlacement {
+    /// `D_L`, once the start published it.
+    heard: Option<HeardDelay>,
+    /// Tests: the switch on for this app (the test seam).
+    #[cfg(test)]
+    pub(crate) test_apply: bool,
+}
+
+impl StudioApp {
+    /// THE SWITCH ([`APPLY_PLACEMENT_SHIFTS`]), or a test's seam.
+    pub(crate) fn placement_shifts_applied(&self) -> bool {
+        #[cfg(test)]
+        if self.placement.test_apply {
+            return true;
+        }
+        APPLY_PLACEMENT_SHIFTS
+    }
+
+    /// The reference a take of track `t` is placed by (see the module docs); `None` when this step
+    /// leaves it at today's placement.
+    pub(crate) fn reference_of(&self, t: &transit_model::Track) -> Option<Reference> {
+        use transit_model::{Placement, TrackKind};
+        match t.kind {
+            TrackKind::Audio => {
+                // A device input: a named path, or the default (`None`: the device's first channels).
+                match &t.mixer.input {
+                    transit_model::Route::Hardware(input) if self.is_return_path(input) => return Some(Reference::Sent),
+                    transit_model::Route::Hardware(_) | transit_model::Route::None => {}
+                    _ => return None,
+                }
+                match t.mixer.placement {
+                    Placement::Heard => Some(Reference::Heard),
+                    Placement::Monitored => Some(Reference::Monitored),
+                    Placement::Auto => {
+                        let monitored = t.mixer.input_monitor || (t.mixer.record_arm && self.ui.monitor_armed);
+                        let own = self.player.as_ref().map_or(0, |p| p.own_latency(t));
+                        Some(if monitored && own > 0 { Reference::Monitored } else { Reference::Heard })
+                    }
+                }
+            }
+            TrackKind::Instrument | TrackKind::Midi => match t.mixer.placement {
+                Placement::Heard => Some(Reference::Heard),
+                Placement::Monitored => Some(Reference::Monitored),
+                Placement::Auto if t.kind == TrackKind::Instrument => Some(Reference::Monitored),
+                Placement::Auto if t.midi_output.is_external() => Some(Reference::Heard),
+                Placement::Auto => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether `input` is the return path of an External Instrument or a hardware insert in the
+    /// session, by path name (rule 2.3).
+    fn is_return_path(&self, input: &str) -> bool {
+        let s = self.engine.session();
+        s.tracks.iter().any(|t| {
+            t.external_instrument().is_some_and(|e| e.ret == input)
+                || t.mixer.inserts.iter().flatten().any(|i| i.hardware.as_ref().is_some_and(|h| h.ret == input))
+        })
+    }
+
+    /// At preparation: every armed track's reference, logged; with the switch on, each audio take's
+    /// placement carries it, a HEARD take's shift still to latch (rule 3.12).
+    pub(super) fn resolve_pass_references(&mut self, takes: &mut [transit_engine::io::Take], midi: &[TrackId]) {
+        let s = self.engine.session_arc();
+        let tracks: Vec<(TrackId, Option<Reference>)> =
+            takes.iter().map(|t| t.track).chain(midi.iter().copied()).map(|id| (id, s.track(id).and_then(|t| self.reference_of(t)))).collect();
+        for (id, r) in &tracks {
+            let name = s.track(*id).map_or("", |t| t.name.as_str());
+            log::info!("recording: {name} records {} (ADR 0073 rule 3.1)", r.map_or("as today", reference_name));
+        }
+        let applied = self.placement_shifts_applied();
+        if applied {
+            for take in takes.iter_mut() {
+                take.placement = Some(match tracks.iter().find(|(id, _)| *id == take.track).and_then(|(_, r)| *r) {
+                    Some(Reference::Heard) => ResolvedPlacement { reference: Some(Reference::Heard), shift: None },
+                    Some(Reference::Monitored) => ResolvedPlacement { reference: Some(Reference::Monitored), shift: Some(0) },
+                    _ => ResolvedPlacement::ZERO,
+                });
+            }
+        }
+        self.placement.heard = None;
+    }
+
+    /// `D_L` of the pass under way, once the start published it.
+    fn pass_heard_delay(&mut self) -> Option<HeardDelay> {
+        if self.placement.heard.is_none() {
+            let d = self.admission.pass_reader.as_ref().and_then(transit_playback::record::start::Reader::heard_delay)?;
+            log::info!(
+                "recording: heard delay at the latch {} samples{} (ADR 0073 definition 1.3)",
+                d.latency,
+                if d.approximate {
+                    if d.unknown { ", approximate, unknown bound".to_string() } else { format!(", approximate within {}", d.bound) }
+                } else {
+                    String::new()
+                }
+            );
+            self.placement.heard = Some(d);
+        }
+        self.placement.heard
+    }
+
+    /// With the switch on: each HEARD take of `plan` gets its shift `D_L` once the start published
+    /// it, or 0 when `finished` and it never was. True when anything changed.
+    pub(super) fn latch_heard_shifts(&mut self, plan: &mut transit_engine::io::Recording, finished: bool) -> bool {
+        let d = self.pass_heard_delay();
+        if !self.placement_shifts_applied() || (d.is_none() && !finished) {
+            return false;
+        }
+        let shift = d.map_or(0, |d| Samples::try_from(d.latency).unwrap_or(0));
+        let mut changed = false;
+        for take in plan.takes.iter_mut().filter(|t| t.placement == Some(ResolvedPlacement { reference: Some(Reference::Heard), shift: None })) {
+            if d.is_none() {
+                log::warn!("recording: the heard delay was never published; the take is placed as captured");
+            }
+            take.placement = Some(ResolvedPlacement { reference: Some(Reference::Heard), shift: Some(shift) });
+            changed = true;
+        }
+        changed
+    }
+
+    /// Every frame while recording: the latched shifts into the plan, then an autosave.
+    pub(crate) fn follow_heard_shifts(&mut self) {
+        let Some(mut plan) = self.take_plan.take() else { return };
+        let changed = self.latch_heard_shifts(&mut plan, false);
+        self.take_plan = Some(plan);
+        if changed && let Some(root) = self.autosave_dir.clone() {
+            self.queue_autosave(root);
+        }
+    }
+
+    /// The take's latched shift in `plan`, in output-device frames, for the walk of its press lead.
+    pub(super) fn take_shift_frames(&self, plan: &transit_engine::io::Recording, track: TrackId) -> u64 {
+        let shift = plan.takes.iter().find(|t| t.track == track).and_then(|t| t.placement).and_then(|p| p.shift).unwrap_or(0);
+        let device = self.recorder.as_ref().map_or(0, |r| u64::from(r.sample_rate));
+        let session = u64::from(self.engine.session().sample_rate.hz());
+        let shift = u64::try_from(shift.max(0)).unwrap_or(0);
+        if device == 0 || session == 0 || device == session { shift } else { (shift * device + session / 2) / session }
+    }
+}
+
+fn reference_name(r: Reference) -> &'static str {
+    match r {
+        Reference::Heard => "as heard",
+        Reference::Monitored => "as monitored",
+        Reference::Sent => "as sent (placed as today on this line)",
+    }
+}
+
+#[cfg(test)]
+#[path = "placement_tests.rs"]
+mod tests;

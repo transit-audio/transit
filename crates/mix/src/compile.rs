@@ -417,6 +417,17 @@ impl PlanCompiler {
         self.active.desc.as_ref().map(|d| d.bypass.clone()).unwrap_or_default()
     }
 
+    /// The latency on `track`'s own strip in the active plan (ADR 0073 rule 3.1's own path, step
+    /// S2): its MIDI effect chain, instrument and running inserts as reported now (Low Latency's
+    /// bypassed slots left out), and its hardware inserts. A bus or the master chain on its way to
+    /// Main is not counted.
+    #[must_use]
+    pub fn own_latency(&self, track: &Track) -> usize {
+        let bypass = self.low_latency_bypasses();
+        let hardware = if self.live_input { crate::hardware::latency_of(track, &self.io, self.target.sample_rate) } else { 0 };
+        self.active.track_latency(track, &bypass, false).saturating_add(hardware)
+    }
+
     /// A compiler for an engine made with [`MixEngine::realtime`]`(target)`.
     #[must_use]
     pub fn new(target: RenderTarget, limits: PlanLimits) -> Self {
