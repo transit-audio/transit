@@ -524,11 +524,14 @@ fn pass_control(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
         })
 }
 
-/// #847: the document `now` with the running pass's own changes taken out, `before` the document
-/// the pass began from: every written track's automation lanes and its pass controls (volume,
-/// mute, solo, record arm) as they were before the pass. An unrelated edit made during the pass
-/// (a rename, another track's edit) stays.
-fn pass_revert(app: &StudioApp) -> impl FnOnce(&Session, &Session) -> Session + use<> {
+/// #847: the document `now` (after an unrelated command) with the running pass's own changes taken
+/// out; `prior` the document just before that command, `before` the pass's base (the document the
+/// pass began from, with every earlier unrelated command already in it). Every written track's
+/// automation lanes go back to `before`. Each of its pass controls (volume, mute, solo, record arm)
+/// goes back only where the pass set it (`prior` differs from `before`) and the command left it as
+/// the pass set it: a command for another track is unrelated in whole, side effects on a written
+/// track included (an exclusive Solo clearing the written track's Solo stays with that command).
+fn pass_revert(app: &StudioApp) -> impl FnOnce(&Session, &Session, &Session) -> Session + use<> {
     let ids: Vec<TrackId> = app
         .engine
         .session()
@@ -540,15 +543,24 @@ fn pass_revert(app: &StudioApp) -> impl FnOnce(&Session, &Session) -> Session + 
         .map(|t| t.id)
         .chain(app.auto.passed.iter().copied())
         .collect();
-    move |now, before| {
+    move |now, prior, before| {
         let mut s = now.clone();
         for id in &ids {
-            if let (Some(t), Some(b)) = (s.track_mut(*id), before.track(*id)) {
+            if let (Some(t), Some(p), Some(b)) = (s.track_mut(*id), prior.track(*id), before.track(*id)) {
                 t.automation = b.automation.clone();
-                t.mixer.volume_db = b.mixer.volume_db;
-                t.mixer.mute = b.mixer.mute;
-                t.mixer.solo = b.mixer.solo;
-                t.mixer.record_arm = b.mixer.record_arm;
+                let (n, p, b) = (&mut t.mixer, &p.mixer, &b.mixer);
+                if p.volume_db.to_bits() != b.volume_db.to_bits() && n.volume_db.to_bits() == p.volume_db.to_bits() {
+                    n.volume_db = b.volume_db;
+                }
+                if p.mute != b.mute && n.mute == p.mute {
+                    n.mute = b.mute;
+                }
+                if p.solo != b.solo && n.solo == p.solo {
+                    n.solo = b.solo;
+                }
+                if p.record_arm != b.record_arm && n.record_arm == p.record_arm {
+                    n.record_arm = b.record_arm;
+                }
             }
         }
         s

@@ -200,7 +200,6 @@ fn undo_during_a_pass_ends_its_step_and_leaves_the_step_before_it() {
 /// Negative control: the re-base restoring every pass field of a written track: one Undo leaves A
 /// and B both soloed.
 #[test]
-#[ignore = "B6: one Undo leaves A and B both soloed (the re-base restores A's Solo)"]
 fn an_exclusive_solo_of_another_track_during_a_pass_is_its_own_step_in_whole() {
     for mode in ["write", "latch", "touch"] {
         let b = std::cell::Cell::new(TrackId(0));
