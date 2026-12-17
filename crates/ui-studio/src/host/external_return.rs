@@ -38,6 +38,10 @@ pub(crate) struct ExternalReturn {
     pub(crate) latency: Samples,
     /// Why the figure leaves the take's timing estimated (section 3); None when it allows Exact.
     pub(crate) estimated: Option<String>,
+    /// Placed without the instrument's latency: `T` never became known (an input on another
+    /// device than the output, no duplex read position), so the take keeps today's placement and
+    /// the musician is told on the take.
+    pub(crate) unshifted: bool,
 }
 
 /// A measured figure's spread above which the card itself called it unsteady (ADR 0020, 1.0 ms).
@@ -73,7 +77,7 @@ impl StudioApp {
                 }
                 _ => None,
             };
-            out.push(ExternalReturn { track, instrument, latency, estimated });
+            out.push(ExternalReturn { track, instrument, latency, estimated, unshifted: false });
         }
         out
     }
@@ -118,8 +122,9 @@ impl StudioApp {
     }
 
     /// Writes each External Instrument return's latched shift into `plan` once the latch is placed,
-    /// or 0 when `finished` and `T` never became known. True when anything changed.
-    pub(super) fn latch_external_returns(&self, plan: &mut transit_engine::io::Recording, finished: bool) -> bool {
+    /// or 0 when `finished` and `T` never became known (the return is then marked to be told).
+    /// True when anything changed.
+    pub(super) fn latch_external_returns(&mut self, plan: &mut transit_engine::io::Recording, finished: bool) -> bool {
         if self.external_return.is_empty() {
             return false;
         }
@@ -129,13 +134,14 @@ impl StudioApp {
         }
         let mut changed = false;
         for take in plan.takes.iter_mut() {
-            let Some(ret) = self.external_return.iter().find(|r| r.track == take.track) else { continue };
+            let Some(ret) = self.external_return.iter_mut().find(|r| r.track == take.track) else { continue };
             if take.placement.is_some_and(|p| p.shift.is_some()) {
                 continue;
             }
             let shift = t.map_or(0, |t| transit_engine::take_placement::external_return_shift(ret.latency, t));
             if t.is_none() {
                 log::warn!("recording: the return of {} is placed as captured: the input's round trip is not known", ret.instrument);
+                ret.unshifted = true;
             }
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
             changed = true;
@@ -164,8 +170,18 @@ impl StudioApp {
 
     /// The pass report's note for each External Instrument return of `plan` placed by its figure
     /// (a shift above 0) whose timing that figure leaves estimated (section 3), naming the track,
-    /// the instrument and why. A return placed as today (`C` not above `T`) makes no claim.
-    pub(super) fn external_return_notes(&self, plan: &transit_engine::io::Recording) -> Vec<String> {
+    /// the instrument and why. A return placed as today (`C` not above `T`) makes no claim. A
+    /// return placed without its instrument's latency because `T` never became known is said as a
+    /// notice on its track (it leads the pass's report with the other recording outcomes).
+    pub(super) fn external_return_notes(&mut self, plan: &transit_engine::io::Recording) -> Vec<String> {
+        use transit_engine::recording_notice::{Reason, Said};
+        let unshifted: Vec<Said> = self
+            .external_return
+            .iter()
+            .filter(|r| r.unshifted && plan.takes.iter().any(|t| t.track == r.track))
+            .map(|r| Said::new(r.track, Reason::LatencyNotApplied(separate_device_note(&r.instrument))))
+            .collect();
+        self.engine.say_recording_outcomes(plan.pass_id, &unshifted);
         let s = self.engine.session();
         let shifted = |track: TrackId| plan.takes.iter().any(|t| t.track == track && t.placement.and_then(|p| p.shift).is_some_and(|s| s > 0));
         self.external_return
@@ -180,7 +196,19 @@ impl StudioApp {
     }
 }
 
+/// What a return placed without its instrument's latency says when the input and output are
+/// different devices (no duplex read position, so no round trip `T` to place it by).
+pub(crate) fn separate_device_note(instrument: &str) -> String {
+    format!(
+        "Placed without {instrument}'s latency because the input and output are different devices, so this take may sit late by up to that latency. Its file is kept."
+    )
+}
+
 fn khz(rate: u32) -> String {
     let k = f64::from(rate) / 1000.0;
     if (k - k.round()).abs() < 1e-9 { format!("{k:.0}") } else { format!("{k}") }
 }
+
+#[cfg(test)]
+#[path = "external_return_tests.rs"]
+mod tests;
