@@ -531,6 +531,10 @@ impl Native {
 
     pub(crate) fn take_buttons(&mut self) -> (bool, Vec<ButtonEvent>) {
         let (mut lost, events) = self.worker.take_transport();
+        if lost {
+            // A loss stops the transport (V5), so the log names which lane overflowed.
+            log::warn!("MIDI transport: the worker's transport ring overflowed");
+        }
         if self.before_boundary() {
             // Offered while no runtime was open (#760): the boundary's cutoffs refuse the rest.
             return (false, Vec::new());
@@ -538,6 +542,9 @@ impl Native {
         for input in &self.inputs {
             if let Some((_, boundary)) = &input.attached {
                 let input_lost = boundary.take_transport_loss();
+                if input_lost {
+                    log::warn!("MIDI transport: the transport lane of input {} overflowed", input.key.name);
+                }
                 lost |= input_lost && self.buttons.enabled(&input.key);
             }
         }
