@@ -34,7 +34,7 @@ pub struct Unplaced {
 enum Slot {
     /// No frame captured for this take yet: no file.
     Waiting,
-    Open(TakeWriter),
+    Open(Box<TakeWriter>),
     /// The file could not be created.
     Failed(String),
 }
@@ -61,7 +61,7 @@ impl Refused {
             if matches!(slot, Slot::Waiting) {
                 let path = transit_model::refused_start_file(&take.path);
                 *slot = match TakeWriter::create_origin(take.id, take.inputs.clone(), path, take.rate, None) {
-                    Ok(file) => Slot::Open(file),
+                    Ok(file) => Slot::Open(Box::new(file)),
                     Err(error) => Slot::Failed(error),
                 };
             }
