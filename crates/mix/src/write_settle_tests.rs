@@ -430,7 +430,7 @@ fn a_discarded_application_is_final_at_once_and_its_storage_moving_is_counted_on
         p.rig.eng.release_write_stamps();
         p.rx.drain(&mut p.got);
         let x = p.got.iter().find(|x| x.track == p.a && x.kind == Applied && x.ordinal.get() == 1_024).copied();
-        assert_eq!(x.map(|x| (x.unheard, x.unsettled)), Some((true, false)), "moves {moves}: final at once, unheard");
+        assert_eq!(x.map(|x| x.unheard), Some(true), "moves {moves}: final at once, unheard");
         p.blocks(2);
         if moves {
             p.other.store(960, std::sync::atomic::Ordering::Relaxed);
@@ -499,13 +499,9 @@ fn a_discarded_gaps_storage_moving_is_counted_once_and_its_cut_start_is_unflagge
         p.blocks(6);
         let counted = p.rx.unsettled();
         p.stop();
-        let starts: Vec<(i64, bool, bool)> = p
-            .got
-            .iter()
-            .filter(|x| x.track == p.a && x.kind == Start && x.output.get() == 1_536)
-            .map(|x| (x.ordinal.get(), x.unheard, x.unsettled))
-            .collect();
-        assert_eq!(starts.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), vec![(false, false)], "moves {moves}: {starts:?}");
+        let starts: Vec<(i64, bool)> =
+            p.got.iter().filter(|x| x.track == p.a && x.kind == Start && x.output.get() == 1_536).map(|x| (x.ordinal.get(), x.unheard)).collect();
+        assert_eq!(starts.iter().map(|x| x.1).collect::<Vec<_>>(), vec![false], "moves {moves}: {starts:?}");
         assert_eq!(counted, if moves { 2 } else { 0 }, "moves {moves}: the omissions counted");
     }
 }

@@ -198,11 +198,6 @@ pub struct WriteStamp {
     /// it and a Start after it, at real reads, bound the unheard stretch, which keeps its previous
     /// automation. False for every report a Player confirmed and for a report made without one.
     pub unheard: bool,
-    /// Of an unheard report: its occurrence was discarded, but its track's storage moved while the
-    /// application was still resident in it (or the held store reached its bound first), so it may
-    /// have been heard through another occurrence: an announced omission (counted `unsettled`,
-    /// #614 step 4.7), not a proven discard. The interface treats it as unheard.
-    pub unsettled: bool,
     /// The Main output render ordinal `q` that carries the application's effect (`k` plus the
     /// delay after the stage on its applicable path): the converter's consumption is judged there
     /// ([`confirm`]). Equal to `ordinal` for a report made without a block.
@@ -288,7 +283,6 @@ impl WriteStamp {
             origin_db: 0.0,
             run: 0,
             unheard: false,
-            unsettled: false,
             output: OutputOrd::new(ordinal.get()),
             group_end: true,
             app: AppId { play: 0, r: ordinal.get(), stage: Stage::of(lane), lane, ev: EvRef::NONE },

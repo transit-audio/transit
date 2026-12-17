@@ -281,22 +281,13 @@ pub(super) fn judge(m: &Real, t: &T, s: &Scenario, truth: &[App], lane: StampLan
         }
     }
     let mut out = Outcome::default();
-    // The writer's unproven stretches: reports it published unheard though presented, and (step
-    // 4.7) reports it decided `unsettled` (a discarded occurrence while its storage moved); a
-    // discard's cut Start decided `unsettled` flags the gap just before it (no report carries it).
+    // The writer's unproven stretches: reports it published unheard though presented (replayed
+    // discarded audio is announced by the writer's one count, the adapter's `counted` below).
     let flagged: Vec<i64> = m
         .got
         .iter()
         .filter(|x| x.track == m.w && x.lane == lane)
-        .filter_map(|x| {
-            if x.unheard && (s.presented(x.output.get()) || x.unsettled) {
-                Some(x.app.r)
-            } else if !x.unheard && x.unsettled && x.kind == StampKind::Start {
-                Some(x.app.r - 1)
-            } else {
-                None
-            }
-        })
+        .filter_map(|x| if x.unheard && s.presented(x.output.get()) { Some(x.app.r) } else { None })
         .collect();
     let mut r = 0;
     while r < len {
