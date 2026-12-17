@@ -86,6 +86,8 @@ impl StudioApp {
         self.midi_sync.follow.clock = read.or(kept);
         #[cfg(feature = "clock-follow-rig")]
         self.prime_followed_disk();
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_wait_frame();
     }
 
     /// Clock follow (rig builds, slice 3; owed from slice 2): while following and stopped, long

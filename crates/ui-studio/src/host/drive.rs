@@ -257,6 +257,16 @@ impl StudioApp {
         {
             return Some(text);
         }
+        // Clock follow (rig builds, slice 4): a local Play pending while the master owns transport.
+        #[cfg(feature = "clock-follow-rig")]
+        if self.lifecycle.phase == TransportPhase::Stopped
+            && let Some(wait) = self.follow_wait()
+        {
+            return Some(match wait {
+                crate::midi_sync::follow_wait::Wait::Join => "Play pending",
+                crate::midi_sync::follow_wait::Wait::External => crate::midi_sync::follow_wait::WAITING,
+            });
+        }
         lc::state_text(&self.lifecycle.phase, self.lifecycle.requests.tracked().release)
     }
 

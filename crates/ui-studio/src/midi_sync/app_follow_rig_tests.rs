@@ -504,3 +504,65 @@ fn a_write_pass_while_following_writes_at_the_followed_musical_place() {
         assert!((p.at - at).abs() < 4_800, "a point written at Clock {n} lies at {}, the master was at {at}", p.at);
     }
 }
+
+/// Clock follow slice 4 (ADR 0043 items 5.1, 5.8, 5.9 and 10.3; rig builds), through the real host
+/// frame loop beside the real callback, the master at 180 against a 120 session (a Clock is 1,000
+/// saved samples): transit's own Stop stops it while the master runs on and it stays stopped; a
+/// local Play then JOINS: it plays at once at the master's position (where it would be had it
+/// started with the master's Start), not at the cursor. With the master stopped a local Play
+/// WAITS: nothing plays, Play shows its pending look, the status line says "Waiting for external
+/// start" with the Note for a master sending clock that transit has not seen start; the master's
+/// Start starts transit from the top. A second press of Play/Stop cancels the wait. Across all of
+/// it the host submits no Play to the Player (the local Stop is its one Stop).
+#[test]
+fn a_local_play_joins_a_running_master_and_waits_visibly_for_a_stopped_one() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, _, _) = rig_with_followers("rig-follow-join", true);
+    let _ = crate::host::submissions::take();
+    // (Clock, playing, playhead, Play pending, state text, status line) before each Clock.
+    let mut seen: Vec<(u64, bool, i64, bool, Option<&'static str>, String)> = Vec::new();
+    let trace = frame_loop(&mut r, &drum, 2_600, 180.0, &mut |n, r| {
+        seen.push((n, r.app.is_playing(), r.app.engine.transport.position, r.app.play_pending(), r.app.status.state(), r.app.status.to_string()));
+        let local = |r: &mut Rig, id: &str| {
+            r.run(id, json!({})).unwrap();
+            Vec::new()
+        };
+        match n {
+            24 | 400 => vec![(drum.clone(), -1_000_000, START)],
+            300 | 500 => vec![(drum.clone(), -1_000_000, STOP)],
+            100 => local(r, "transport.stop"),
+            150 | 340 => local(r, "transport.play"),
+            540 | 560 => local(r, "transport.toggle"),
+            _ => Vec::new(),
+        }
+    });
+    assert!(trace.last().unwrap().0 > 620, "the loop reached Clock {}", trace.last().unwrap().0);
+    let at = |n: u64| seen.iter().find(|s| s.0 == n).unwrap_or_else(|| panic!("no Clock {n}")).clone();
+    let span = |from: u64, to: u64, what: &str, ok: &dyn Fn(&(u64, bool, i64, bool, Option<&'static str>, String)) -> bool| {
+        let bad: Vec<_> = seen.iter().filter(|s| (from..to).contains(&s.0) && !ok(s)).map(|s| (s.0, s.1, s.3, s.4)).collect();
+        assert!(
+            bad.is_empty(),
+            "{what} in Clocks {from}..{to}: (Clock, playing, pending, state) {:?}; transitions {:?}",
+            &bad[..bad.len().min(6)],
+            edges(&trace)
+        );
+    };
+    span(30, 100, "the master's Start plays", &|s| s.1);
+    span(105, 150, "transit's own Stop stops it while the master runs on", &|s| !s.1);
+    span(155, 300, "a local Play joins the running master", &|s| s.1);
+    // The master's position at Clock n is n - 25 ticks from its first Clock (24, after the Start).
+    let joined = at(200).2;
+    assert!((joined - 175_000).abs() < 3_000, "joined at {joined}, the master at 175,000 (the stopped cursor was near {})", at(100).2);
+    span(305, 340, "the master's Stop stops", &|s| !s.1);
+    let wait = |s: &(u64, bool, i64, bool, Option<&'static str>, String)| !s.1 && s.3 && s.4 == Some("Waiting for external start");
+    span(345, 400, "a Play with the master stopped waits, visibly", &wait);
+    assert!(at(342).5.contains("has not seen it start"), "no Note for a master sending clock: {:?}", at(342).5);
+    span(405, 500, "the master's Start starts transit", &|s| s.1);
+    assert!(at(410).2 < 12_000, "the master's Start did not start from the top: {}", at(410).2);
+    span(505, 540, "stopped", &|s| !s.1);
+    span(545, 560, "the first press waits", &wait);
+    span(565, 600, "the second press cancels the wait", &|s| !s.1 && !s.3 && s.4 != Some("Waiting for external start"));
+    assert_eq!(crate::host::submissions::take(), (0, 1), "the host submitted (Play, Stop) to the Player: only the local Stop is the host's");
+}

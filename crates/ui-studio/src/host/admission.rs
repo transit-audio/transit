@@ -493,6 +493,12 @@ impl StudioApp {
                 self.apply_sim_request(r, &mut reqs);
                 continue;
             }
+            // Clock follow (rig builds, slice 4): while the followed master owns transport a local
+            // Play joins it or waits for its Start; the Player is not commanded.
+            #[cfg(feature = "clock-follow-rig")]
+            if self.follow_local_request(&r) {
+                continue;
+            }
             match r {
                 TransportRequest::ResetSession => self.reset_session(),
                 TransportRequest::Record => {

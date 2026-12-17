@@ -58,6 +58,10 @@ pub(crate) struct Tracker {
     /// primed for while following and stopped (Start target, retained position, BPM x 10).
     #[cfg(feature = "clock-follow-rig")]
     pub(crate) primed: Option<(i64, i64, i64)>,
+    /// Clock follow (rig builds, slice 4): a local Play pending while the master owns transport
+    /// (a join, or Waiting for external start; `super::follow_wait`).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) wait: Option<super::follow_wait::Wait>,
 }
 
 /// An input mode's name in texts (`<mode>`).
