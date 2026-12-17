@@ -174,3 +174,11 @@ fn replay(ops: &[(usize, i64, i64, usize)]) {
 fn regression_fades_delete_keeps_playlist_sorted() {
     replay(&[(4, 697_744, 886_155, 2), (10, 1_772_309, 0, 2), (11, 0, 0, 2)]);
 }
+
+/// #848: Edit Lock on Kick's second clip, then a Separate whose start splits the first clip one
+/// sample in and whose end would split the edit-locked clip. The separate kept the edit-locked
+/// clip and put it back at its old index, ahead of the first clip's new right piece.
+#[test]
+fn regression_separate_keeping_an_edit_locked_clip_keeps_playlist_sorted() {
+    replay(&[(49, 1_329_231, 1_329_231, 0), (7, 443_078, 1_329_232, 0)]);
+}
