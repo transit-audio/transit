@@ -1019,7 +1019,9 @@ A hardware insert or External Instrument measurement remembers the input it came
 is used only while that input is open; through another input, or one a figure from an older build
 cannot name, the card says **Measure again** and the insert counts no latency, as an unmeasured
 one does. A result waiting for **Keep** is dropped when the device, its input or the rate changes. Paths and measurements are saved on this
-machine in ui.json, never in the session.
+machine in ui.json, never in the session. So **Keep** is not an undo step, and Undo does not bring back a
+measurement that Keep replaced; on an External Instrument's card the manual latency, MIDI Out and
+Return are edits of the session, and each is one undo step.
 
 A measurement also remembers the rate the audio device ran at and how transit timed its input. On a
 device whose input and output run together (native ASIO, JACK) at 1x, transit lines the input up with
