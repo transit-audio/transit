@@ -282,10 +282,30 @@ fn a_shifted_take_keeps_its_last_note_and_release_on_completion_and_recovery() {
     }
 }
 
+/// Round 3's L2 at the External Instrument return's shift: the recovered pass end counts the audio
+/// term as captured (the file from the latch, `len − L_p`), as it counts the journal, never placed
+/// (`len − L_p − s`): a MIDI track recorded beside the return in a loop would otherwise get its
+/// laps through an end `s` short of Stop's, and a note held at a crash just after a wrap would be
+/// carried one lap less. 4,800 at a shift of 2,400 as at none; Stop's own end is unchanged
+/// (`audio_end`, the lead-by-track test above). Red before: 2,400.
+#[test]
+fn the_recovered_pass_end_counts_a_shifted_take_as_captured() {
+    for shift in [None, Some(2_400)] {
+        let s = scene(&format!("audio-end-{}", shift.unwrap_or(0)), shift);
+        let mut p = plan(&s, shift);
+        p.midi_journal = None;
+        if let Some(t) = p.takes[0].placement.as_mut() {
+            t.reference = Some(crate::take_placement::Reference::Sent);
+        }
+        assert_eq!(crate::io::pass_end(&s.e, &p), Some(4_800), "shift {shift:?}");
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+}
+
 /// The pass end recovery finds (R1 finding 1, case (c)) counts each journaled MIDI event where it
 /// was captured, `offset + 1` unshifted, as Stop's `played` term does, so no event of the journal
-/// lies at or past it: 12,001 at a shift of 2,400 as at none; the audio term (2,400 from the take's
-/// origin) is smaller. Negative control: the term less the shift gives 9,601.
+/// lies at or past it: 12,001 at a shift of 2,400 as at none; the audio term (4,800, the file as
+/// captured, L2) is smaller. Negative control: the term less the shift gives 9,601.
 #[test]
 fn the_recovered_pass_end_counts_the_journal_as_captured() {
     for shift in [None, Some(2_400)] {

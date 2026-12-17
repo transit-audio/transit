@@ -124,9 +124,10 @@ pub struct Recording {
     /// since the latch with every MIDI term AS CAPTURED, unshifted (an event's `offset + 1`, the
     /// clock of `RecEvent::offset` and of Stop), so whether an event belongs to the pass is a
     /// capture fact decided on its unshifted offset (`midi_take::build_takes`, #808), and a MIDI
-    /// track's laps run through its placed end `end - s` as its held notes end at `stop - s`. The
+    /// track's laps run through its placed end `end - s` as its held notes end at `stop - s`. Stop's
     /// audio term counts from the take's origin (`max(0, takes_end - audio_lead)`, rule 3.3), never
-    /// more than the take's capture extent, and the audio is cut at `end + audio_lead`. The shift is
+    /// more than the take's capture extent; recovery's counts the file as captured, from the latch
+    /// (round 3's L2: its shift not removed); the audio is cut at `end + audio_lead`. The shift is
     /// applied in one place, the MIDI builder; at shift 0 every term is as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Samples>,
@@ -214,7 +215,20 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
     if plan.end.is_some() {
         return plan.end;
     }
-    let audio = audio_end(e, plan, plan.takes.iter().map(|t| (t.track, t.path.as_path())));
+    // The audio term AS CAPTURED, as the journal's (round 3's L2): each file from the latch, its
+    // press lead not counted, its shift not removed. Placed, a shifted take's term would end the pass
+    // `s` short of Stop's and cut the MIDI tracks' laps short. At shift 0 it is `audio_end`.
+    let audio = plan
+        .takes
+        .iter()
+        .filter_map(|t| {
+            takes_end(e, std::iter::once(t.path.as_path())).map(|n| {
+                let lead = lead_of(plan, t.track);
+                let shift = plan.takes.iter().find(|x| x.track == t.track).map_or(0, |x| x.shift().samples);
+                crate::take_placement::take_end(n, lead.saturating_sub(shift).max(0))
+            })
+        })
+        .max();
     let midi = plan
         .midi_journal
         .as_deref()
