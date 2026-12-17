@@ -98,7 +98,7 @@ impl Player {
         let issued = issued.ok_or_else(|| PlayerError::Faulted.to_string())?;
         let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
         let streams: Vec<u64> = self.snapshot_routes(tracks).iter().map(|route| route.stream).collect();
-        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass(&streams);
+        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass_after(&streams, issued);
         self.midi_capture_begun.set(Some(issued));
         Ok(())
     }

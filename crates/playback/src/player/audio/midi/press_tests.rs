@@ -547,9 +547,9 @@ fn a_pass_prepared_before_the_previous_receipt_snapshots_the_controllers_held_at
 /// `mark_press_lost`, has checked A's ticket but not yet stored; Main then cancels A (its take
 /// file failed), begins B's MIDI capture on the same track and publishes B's pressed ticket.
 /// Correct: B's capture holds nothing from before B's press, and B does not say MIDI may be
-/// missing (none of B's was lost).
+/// missing (none of B's was lost). Main begins B's capture as `Player::begin_midi_capture` does,
+/// after the last ticket issued (A's).
 #[test]
-#[ignore = "review delta3 items 4 and 5: A's stale replay lands in B's cleared capture as press lead and B inherits A's loss mark: 1024 events before B's press, press_lost true"]
 fn a_cancelled_press_replay_never_reaches_the_next_pass_or_marks_it_lost() {
     let mut rig = Rig::new(48_000);
     let (mut start, publisher) = start::pair(EngineEpoch(1));
@@ -586,7 +586,7 @@ fn a_cancelled_press_replay_never_reaches_the_next_pass_or_marks_it_lost() {
         let callback = s.spawn(|| fill(audio, &mut [0.0; 512]));
         wait_reached.recv_timeout(std::time::Duration::from_secs(20)).expect("A's replay reached its loss mark");
         start.cancel();
-        capture.begin_pass(&[1]);
+        capture.begin_pass_after(&[1], start.issued());
         let b = start.prepare_pressed(start::Press { host_ns: press_b, fallback: None }).unwrap();
         resume.send(()).unwrap();
         callback.join().unwrap();

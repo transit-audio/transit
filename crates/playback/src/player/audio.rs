@@ -779,7 +779,7 @@ impl Audio {
     /// and the retirement of the press's overrides all follow from that one read. A press Main
     /// publishes after this read (with or without its Record, which may latch before the next
     /// look) is handled whole at the next look, which always precedes the next MIDI service.
-    fn follow_press(&mut self) -> Option<u64> {
+    fn follow_press(&mut self) -> (Option<u64>, u64) {
         look(
             &self.transport,
             &mut self.press_midi,
@@ -790,7 +790,7 @@ impl Audio {
     }
 
     fn service_midi(&mut self, budget: &mut action_lane::Budget) {
-        let press = self.follow_press();
+        let (press, owner) = self.follow_press();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
@@ -853,7 +853,8 @@ impl Audio {
                 lead: packet.lookahead,
                 unmapped: mapped.is_none(),
                 press: pressed,
-                ticket: 0,
+                // The ticket whose pass captures it (T2 (c)); a replay names its own press's.
+                ticket: owner,
             };
             if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing) || pressed)
@@ -876,7 +877,8 @@ impl Audio {
 }
 
 /// One press look ([`Audio::follow_press`]), as a function of the parts it reads, so the action
-/// lane can also run it right after a transition (T1'): the capture's state and the press window.
+/// lane can also run it right after a transition (T1'): the capture's state, the press window and
+/// the sequence of the ticket the capture runs for (0: none).
 ///
 /// One look, one view: the press is read once here (the pending ticket's, else, once latched, the
 /// recording pass's own), and the replay, the window, the capture start with its snapshot and the
@@ -886,7 +888,7 @@ fn look(
     press_midi: &mut press::PressMidi,
     capture: &mut Option<crate::midi_capture::Sink>,
     #[cfg(test)] press_hook: &mut Option<Box<dyn FnMut(PressHookAt) + Send>>,
-) -> Option<u64> {
+) -> (Option<u64>, u64) {
     // The capture runs during a record count-in and while recording plays; when it starts, the
     // live controller table goes into it once (ADR 0069 section 4.3, S1).
     let capturing = transport.count_in.is_some() || (transport.recording && transport.playing);
@@ -912,7 +914,7 @@ fn look(
         capture.follow_capture_at((capturing || window.is_some()).then_some(owner), Some(press_midi.at_press()));
     }
     press_midi.retire();
-    window
+    (window, owner)
 }
 
 /// Tests: increasing loop revisions for the SetLoop commands tests send (ADR 0066 section 4).

@@ -162,6 +162,9 @@ pub struct Capture {
     dropped_seen: u64,
     /// Events the take list refused (it holds [`CAPACITY`]).
     overflow: u64,
+    /// The last ticket issued before this pass's capture was begun ([`Capture::begin_pass_after`]):
+    /// an event of a ticket at or below it belongs to an earlier pass and is never taken (T2 (c)).
+    floor: u64,
     #[cfg(feature = "test-hooks")]
     injected: Vec<CapturedEvent>,
 }
@@ -198,6 +201,7 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
             held_lost_seen: 0,
             dropped_seen: 0,
             overflow: 0,
+            floor: 0,
             #[cfg(feature = "test-hooks")]
             injected: Vec::new(),
         },
@@ -302,6 +306,11 @@ impl Capture {
         // An empty table the audio thread swapped out for a carried one is dropped here.
         while self.spent_rx.pop().is_ok() {}
         while let Ok(event) = self.queue.pop() {
+            // T2 (c), the pass owns its press state: an event an earlier pass's ticket captured (a
+            // stale replay that reached the queue after this pass began) is never this pass's.
+            if event.ticket != 0 && event.ticket <= self.floor {
+                continue;
+            }
             if self.events.len() < CAPACITY {
                 self.events.push(event);
             } else {
@@ -378,6 +387,13 @@ impl Capture {
     /// snapshot and the drop counts. Leftovers still in the queues from before the pass are
     /// discarded; the next capture start writes the snapshot of those streams (once).
     pub fn begin_pass(&mut self, streams: &[u64]) {
+        self.begin_pass_after(streams, 0);
+    }
+
+    /// [`Capture::begin_pass`] for a pass whose tickets are all issued after ticket `issued`: an
+    /// event captured for a ticket at or below it is never taken into this pass (T2 (c)).
+    pub fn begin_pass_after(&mut self, streams: &[u64], issued: u64) {
+        self.floor = issued;
         self.counters.snapshot_armed.store(false, Ordering::Release);
         while self.queue.pop().is_ok() {}
         while self.marks_rx.pop().is_ok() {}

@@ -197,7 +197,7 @@ impl PressMidi {
                                 publisher.mark_press_lost(ticket);
                             }
                             if r.replay && r.arrival >= press && exact && (r.write.is_some() || !crate::live_controllers::held(&r.event.message)) {
-                                capture.push(crate::midi_capture::CapturedEvent { press: true, ..r.event });
+                                capture.push(crate::midi_capture::CapturedEvent { press: true, ticket: ticket.sequence(), ..r.event });
                                 #[cfg(test)]
                                 {
                                     self.work.replayed += 1;
