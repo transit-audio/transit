@@ -419,6 +419,36 @@ fn writes_heard(s: &Scenario, apps: &[App], unsettled: &[i64]) -> Outcome {
     o
 }
 
+/// The coordinator's ruling on a skipped writing strip (2026-12-16, the review of #614 r8 (c)'s
+/// open question): a strip that did not process a block applied nothing there and nothing was heard
+/// from it; a step that became due then is reported at its next processed block. The writer node
+/// is skipped over `[64, 128)` (blocks of 64, everything presented): its skipped applications are
+/// neither written nor counted as omissions (a proven discard, no `unsettled`), the run ends at the
+/// last processed application (End 63) and resumes at the next (Start 128). Writing them is
+/// rejected. (The oracle also accepts an `unsettled` omission of them: a skip is movement on the
+/// writer's own route, design h.1. The ruling's outcome is the uncounted one.)
+/// Negative control: the oracle runs the writer through its skip: 64 to 127 heard.
+#[test]
+fn a_skipped_writing_strip_writes_and_counts_nothing_for_its_skipped_applications() {
+    let mut w = Node::new(None, 0, vec![Edge::out(To::Main, 0)]);
+    w.frozen = vec![(64, 128)];
+    let mut s = Scenario::new(vec![w], 300, 600);
+    s.blocks = Blocks::Every(64);
+    let apps = run(&s);
+    assert!(apps[64..128].iter().all(|a| !a.heard && !a.consequence()), "nothing applied, nothing heard");
+    assert!(apps[..64].iter().chain(&apps[128..]).all(|a| a.heard), "every processed application is heard");
+    let o = writes_heard(&s, &apps, &[]);
+    assert_eq!(o.cuts, vec![(false, 63), (true, 128)], "the run ends at 63 and resumes at 128");
+    assert_eq!(check(&s, &apps, &o), Vec::new());
+    // Writing them is rejected: nothing of them was heard.
+    let mut written = writes_heard(&s, &apps, &[]);
+    written.decided.iter_mut().for_each(|d| d.1 = None);
+    written.points = apps.iter().map(|a| (a.r, a.k)).collect();
+    written.cuts = Vec::new();
+    let v = check(&s, &apps, &written);
+    assert!(span(64, 128).iter().all(|r| v.contains(&Violation::WrittenUnheard(*r))), "{:?}", v.iter().take(4).collect::<Vec<_>>());
+}
+
 /// The ruling's first separating fixture (the judging round on the oracle's uncertainty scope,
 /// rule (c)): the writer reaches Main through its output at 64 (its post-fader line live, 2,048
 /// samples), and through a post-fader send, closed by its own factor over every application, into a
