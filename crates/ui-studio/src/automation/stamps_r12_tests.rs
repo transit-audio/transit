@@ -153,9 +153,11 @@ fn the_existing_curve_across_a_latency_change_is_left_as_it_was_in_every_mode() 
 }
 
 /// One pass is one undo step, with or without a discontinuity, in every mode: one Undo gives back
-/// the lane exactly as it was before the pass; one Redo the lane as written.
+/// the lane exactly as it was before the pass; one Redo the lane as written. (r12 found it failing in
+/// all nine cases; r13 traced that to the rig: its rides were plain `mix.volume` commands, each of
+/// which ends the engine's merge gesture; the application's fader uses the merged value path, which
+/// the rig now takes.)
 #[test]
-#[ignore = "fails at a3ade465 in all nine cases, with NO discontinuity too (write/none: one Undo leaves the pass's points through 1,152 and a guard at 1,153; only the last points, 1,216 to 1,280, are undone; Redo restores the pass): not caused by segments; the Player-free `one_undo_restores_the_lane_as_it_was_before_the_pass` passes, so the `Real` rig's direct delivery around the Stop may split the step: to be traced"]
 fn one_pass_is_one_undo_step_across_a_discontinuity() {
     let mut bad = Vec::new();
     for mode in ["write", "latch", "touch"] {
@@ -272,4 +274,46 @@ fn measure_heard_and_discarded() {
         stats(idle_extra.iter().map(|x| x.0).collect()),
         idle_extra.iter().map(|x| x.1).take(12).collect::<Vec<_>>()
     );
+}
+
+/// r13, the Undo finding traced to the product path: a Mute press during a pass (the mixer strip's
+/// M button, the arrange header's M, a MIDI-learned Mute: each sends `mix.mute` as a plain command,
+/// `app.run`) must not split the pass: one Undo gives back every lane of the track exactly as it
+/// was before the pass. A plain command that changes the document ends the engine's merge gesture
+/// (`Engine::execute_scoped`: `merge_key = None`), and `hold_merge` only re-keys `execute_merged`
+/// calls, so the pass's points after the press open a second undo step.
+#[test]
+#[ignore = "r13: FAILS at dbe83c17 in Write, Latch and Touch alike: the press at block 8 splits the pass; one Undo leaves Volume points 0 to 448 and the guard at 449 (written: 0 to 1,280); undo steps end [\"Set Volume\" (pass part 1), \"Mute\", \"Add Automation Breakpoint\" (part 2)]; the same merge rule and plain-command presses are on main 35c17380"]
+fn one_undo_removes_a_whole_pass_with_a_mute_press_in_it() {
+    let mut bad = Vec::new();
+    for mode in ["write", "latch", "touch"] {
+        let mut t = T::new();
+        let mut m = Real::with_mode(&mut t, 0, false, mode, &[(400, -10.0)]);
+        let before = t.app.engine.session().track(m.w).unwrap().automation.clone();
+        for j in 0..20i64 {
+            let vol = -1.0 - (j % 7) as f32;
+            m.ride(&mut t, vol, (j == 8).then_some(false));
+            m.render(&mut t, 64, 64 * j);
+            m.present(m.k);
+            m.deliver(&mut t);
+        }
+        m.stop(&mut t);
+        let written = t.app.engine.session().track(m.w).unwrap().automation.clone();
+        t.app.run("edit.undo", json!({})).unwrap();
+        t.still(1);
+        let undone = t.app.engine.session().track(m.w).unwrap().automation.clone();
+        if undone != before {
+            let vol = |a: &Vec<transit_model::AutomationLane>| {
+                a.iter().find(|l| l.param == AutoParam::Volume).map(|l| l.points.iter().map(|p| p.at).filter(|x| *x < 2_000).collect::<Vec<_>>())
+            };
+            bad.push(format!(
+                "{mode}: after one Undo Volume at {:?} (before the pass {:?}; written {:?}); undo labels {:?}",
+                vol(&undone),
+                vol(&before),
+                vol(&written),
+                t.app.engine.undo_history()
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

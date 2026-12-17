@@ -189,9 +189,13 @@ impl Real {
     }
 
     /// The interface's move before a block: W's Volume to `vol` dB and, when `mute` is given, its
-    /// Mute touched and set (a Write pass names a control while it is touched).
+    /// Mute touched and set (a Write pass names a control while it is touched). The Volume move
+    /// goes through the mixer's merged value path, as the fader's drag does in the application
+    /// (`set_value_merged`: it joins the running pass's undo step); a plain `mix.volume` command
+    /// would end the pass's undo gesture at every block (r13, the Undo finding). The Mute press is
+    /// the strip's M button's own command (`app.run`), as the application sends it.
     pub(super) fn ride(&mut self, t: &mut T, vol: f32, mute: Option<bool>) {
-        t.app.run("mix.volume", json!({"tracks": [self.w.0], "db": vol})).unwrap();
+        t.app.set_value_merged(crate::fine::Target::Fader(self.w), vol, None).unwrap();
         self.vol = vol;
         if self.touch_volume {
             t.app.auto.stamps.seam_touch.push((self.w, Lane::Volume));
