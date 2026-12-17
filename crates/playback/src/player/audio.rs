@@ -545,6 +545,8 @@ impl Audio {
     fn consumed(&mut self, frames: usize) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
         self.transport.consumed(frames, &self.shared)?;
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_playhead()?;
         if self.transport.playing
             && !self.transport.loop_engaged
             && let Some(end) = self.transport.end

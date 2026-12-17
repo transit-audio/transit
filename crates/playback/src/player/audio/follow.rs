@@ -366,6 +366,27 @@ pub(in crate::player) enum Arrangement {
     Playing { q: f64, base: f64 },
 }
 
+/// The published playhead while following plays: the current block's first frame as the frames
+/// rendered since the start before it (`offset`), its musical position `q` and its rate `v` (ticks
+/// per render frame); `from` is the timeline's sample at the start and `next` the frames rendered
+/// since the start through the block.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::player) struct Playhead {
+    from: Samples,
+    offset: i64,
+    q: f64,
+    v: f64,
+    next: i64,
+}
+
+/// The saved map's session sample of a musical position `q` (Clock ticks from the top).
+fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f64) -> f64 {
+    let x = q * SESSION_TICKS_PER_CLOCK;
+    let k = x.floor();
+    let a = tempo.tick_to_samples_f(k as i64, sr);
+    a + (x - k) * (tempo.tick_to_samples_f(k as i64 + 1, sr) - a)
+}
+
 /// The callback's follow state: the three domains as last adopted, kept apart, and transit's
 /// arrangement position.
 #[derive(Default)]
@@ -401,6 +422,8 @@ pub(in crate::player) struct Follow {
     /// Transit's arrangement position (Clock ticks from the top) where followed playback last
     /// stopped: a master Continue resumes there. Transit's own; never published to the slot.
     pub(in crate::player) retained: Option<f64>,
+    /// Where the musical playhead is while following plays (none: not playing by following).
+    playhead: Option<Playhead>,
 }
 
 /// What the callback does with this block.
@@ -568,6 +591,7 @@ impl Follow {
         self.rate(&s, q, base, Some(t), ns_per_frame);
         let from = sample_of(q).round() as Samples;
         self.arrangement = Arrangement::Playing { q, base };
+        self.playhead = Some(Playhead { from, offset: 0, q, v: self.v_seg, next: 0 });
         Step::Start(from)
     }
 
@@ -588,6 +612,9 @@ impl Follow {
         let end = q + self.v_seg * frames as f64;
         let span = (sample_of(end).round() - sample_of(q).round()) as i64;
         self.arrangement = Arrangement::Playing { q: end, base };
+        if let Some(p) = &mut self.playhead {
+            *p = Playhead { offset: p.next, q, v: self.v_seg, next: p.next.saturating_add(frames as i64), ..*p };
+        }
         Step::Play(span.max(0))
     }
 
@@ -604,6 +631,17 @@ impl Follow {
 }
 
 impl Follow {
+    /// The musical position to publish as the playhead at a consume whose unit-rate timeline
+    /// position is `position`: while following plays, that frame's position (the block's `q`
+    /// advanced at its rate); stopped after following played, the retained position (where transit
+    /// stopped); otherwise none (the timeline's own position stands).
+    pub(in crate::player) fn shown_q(&self, position: Samples) -> Option<f64> {
+        match self.arrangement {
+            Arrangement::Playing { .. } => self.playhead.map(|p| p.q + p.v * position.saturating_sub(p.from).saturating_sub(p.offset) as f64),
+            Arrangement::Idle => self.retained,
+        }
+    }
+
     /// The callback's diagnostics to the slot (relaxed stores).
     fn report(&self) {
         if let Some(slot) = &self.slot {
@@ -684,12 +722,7 @@ impl Audio {
         let (step, first) = {
             let session = self.plans.engine().session();
             let (tempo, sr) = (&session.tempo, session.sample_rate);
-            let sample_of = |q: f64| {
-                let x = q * SESSION_TICKS_PER_CLOCK;
-                let k = x.floor();
-                let a = tempo.tick_to_samples_f(k as i64, sr);
-                a + (x - k) * (tempo.tick_to_samples_f(k as i64 + 1, sr) - a)
-            };
+            let sample_of = |q: f64| sample_of(tempo, sr, q);
             let step = self.follow.step(playing, t, frames, ns_per_frame, sample_of);
             let first = matches!(step, Step::Start(_)).then(|| self.follow.first_span(frames, sample_of));
             (step, first)
@@ -708,6 +741,23 @@ impl Audio {
         };
         self.follow.report();
         Ok(span)
+    }
+
+    /// After a consume, while following: the playhead the UI reads is the saved map's sample of
+    /// transit's musical position (it moves at the followed rate and stays where following
+    /// stopped), not the unit-rate timeline's. A start leading in keeps its own position (#725).
+    pub(super) fn follow_playhead(&self) -> Result<(), timeline_map::MapError> {
+        if !self.follow.active() || self.transport.hold.is_some() {
+            return Ok(());
+        }
+        let position = self.transport.timeline.position()?.sample;
+        let Some(q) = self.follow.shown_q(position) else { return Ok(()) };
+        let session = self.plans.engine().session();
+        let sample = sample_of(&session.tempo, session.sample_rate, q.max(0.0));
+        if sample.is_finite() {
+            self.shared.publish_position(sample.round() as Samples, self.transport.map_fp);
+        }
+        Ok(())
     }
 
     /// A start by following: what an admitted Play does, from `from`, with no end and no loop

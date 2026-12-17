@@ -572,3 +572,76 @@ fn pause_and_resume(clock: Presentation) {
     assert!(base == 0.0 && q < 6.0, "{clock:?}: a Start plays from the top: q {q}");
     assert_eq!((run.audio.follow.starts, run.audio.follow.stops), (3, 2), "{clock:?}");
 }
+
+/// The playhead the UI reads while following (item 3 of the rig's second round): at a followed 180
+/// BPM against the session's 120 the published position advances at 1.5 times the session rate
+/// (the musical position, not the unit-rate timeline); after the master's Stop it stays where
+/// transit stopped; after the Continue it resumes from there; after a Start it is at the top.
+#[test]
+fn the_published_playhead_moves_at_the_followed_rate_stays_at_a_stop_and_resumes() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        published_playhead(clock);
+    }
+}
+
+fn published_playhead(clock: Presentation) {
+    let at = |s: f64| BASE + (s * 1e9) as u64;
+    let mut script = vec![(at(0.51), Ev::Start), (at(4.51), Ev::Stop), (at(6.01), Ev::Continue), (at(9.01), Ev::Stop), (at(10.01), Ev::Start)];
+    let mut t = BASE as f64;
+    while t < at(12.0) as f64 {
+        script.push((t as u64 + 300_000, Ev::Clock));
+        t += P180;
+    }
+    script.sort_by_key(|(at, _)| *at);
+    let mut run = Run::new(clock);
+    assert_eq!(run.audio.plans.engine().session().tempo.tempo_at_tick(0), 120.0, "the session's tempo");
+    let until = |run: &mut Run, script: &[(u64, Ev)], to: u64| {
+        while presented(run.next_frame()) < to {
+            run.block(script, false);
+        }
+        run.audio.shared.position.load(Ordering::Relaxed)
+    };
+    // Session samples per second of the followed 180 against the saved 120.
+    let rate = |a: i64, b: i64, seconds: f64| (b - a) as f64 / seconds / RATE;
+    let (a, b) = (until(&mut run, &script, at(2.0)), until(&mut run, &script, at(4.0)));
+    let playing = rate(a, b, 2.0);
+    eprintln!("{clock:?}: playhead rate while following 180 against 120: {playing:.4} x");
+    assert!((playing - 1.5).abs() < 0.01, "{clock:?}: the playhead moves at {playing} times the session rate, not 1.5");
+    let stopped = until(&mut run, &script, at(4.7));
+    assert!(!run.audio.transport.playing, "{clock:?}: the Stop stopped");
+    let kept = run.audio.follow.retained.unwrap();
+    assert_eq!(stopped, (kept * 1000.0).round() as i64, "{clock:?}: the playhead is where following stopped (q {kept} at 1000 samples a tick)");
+    assert_eq!(until(&mut run, &script, at(5.9)), stopped, "{clock:?}: the playhead stays while stopped");
+    // How late each start is: the first presented frame playing minus the first Clock after the
+    // instruction (the Continue's and the Start's paths compared on one deterministic loop).
+    let first_clock = |after: u64| script.iter().find(|(t, e)| *t > after && *e == Ev::Clock).map(|(t, _)| *t).unwrap();
+    let late = |run: &mut Run, script: &[(u64, Ev)], instruction: u64| {
+        while !run.audio.transport.playing {
+            run.block(script, false);
+        }
+        presented(run.next_frame()) as i64 - BLOCK as i64 * 1_000_000_000 / RATE as i64 - first_clock(instruction) as i64
+    };
+    let continue_late = late(&mut run, &script, at(6.01));
+    let resumed = until(&mut run, &script, at(6.2));
+    assert!(run.audio.transport.playing, "{clock:?}: the Continue resumed");
+    assert!((resumed - stopped).abs() < 24 * 1000, "{clock:?}: resumed at {resumed}, stopped at {stopped}: from there (within the beat grid)");
+    let (a, b) = (until(&mut run, &script, at(6.5)), until(&mut run, &script, at(8.5)));
+    let again = rate(a, b, 2.0);
+    assert!((again - 1.5).abs() < 0.01, "{clock:?}: after the Continue the playhead moves at {again} times");
+    until(&mut run, &script, at(10.0));
+    let start_late = late(&mut run, &script, at(10.01));
+    eprintln!("{clock:?}: first playing block presented after the first Clock: Continue {continue_late} ns, Start {start_late} ns");
+    assert!(
+        continue_late.abs() < 2 * BLOCK as i64 * 1_000_000_000 / RATE as i64,
+        "{clock:?}: the Continue played {continue_late} ns after its first Clock"
+    );
+    assert!(
+        (continue_late - start_late).abs() < BLOCK as i64 * 1_000_000_000 / RATE as i64,
+        "{clock:?}: the Continue's path is slower than the Start's"
+    );
+    let top = until(&mut run, &script, at(10.1));
+    assert!(
+        run.audio.transport.playing && (0..12 * 1000).contains(&top),
+        "{clock:?}: a Start plays from the top (90 ms in: about 6.5 ticks): playhead {top}"
+    );
+}
