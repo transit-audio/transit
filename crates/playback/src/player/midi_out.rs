@@ -53,6 +53,24 @@ pub enum Kind {
     /// The transport stopped: drop scheduled playback, then release everything on every
     /// destination (note-offs, sustain off, All Notes Off per used channel).
     Stop,
+    /// A controller chase message for `track` (ADR 0071 C2): restoration of the state in force at
+    /// a start, locate or wrap, scheduled as playback. An ordinary message whatever its value (a
+    /// pedal chased up never takes the release reserve). With `quiet` (a loop wrap) it is not sent
+    /// when the port was last sent that value ([`transit_mix::SentState::holds`]).
+    Restore { quiet: bool },
+    /// The chase's bank and program group of the channel in `bytes[0]`'s low nibble, sent whole
+    /// as its messages ([`transit_mix::BankProgram::messages`]); with `quiet`, decided against
+    /// what the port was last sent at the group's send time.
+    RestorePatch { quiet: bool, group: transit_mix::BankProgram },
+}
+
+impl Kind {
+    /// A message for a track (playback's own, or the chase's restoration of it), as opposed to a
+    /// release or Stop marker.
+    #[must_use]
+    pub fn for_track(self) -> bool {
+        matches!(self, Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. })
+    }
 }
 
 /// One entry of either ring. Copy and fixed size, so pushing never allocates.
@@ -81,7 +99,7 @@ impl OutEvent {
         self.bytes.get(..usize::from(self.len).min(3)).unwrap_or(&[])
     }
     fn protected(&self) -> bool {
-        self.kind != Kind::Message || transit_midi_io::is_release(self.message())
+        matches!(self.kind, Kind::Release | Kind::Stop) || (self.kind == Kind::Message && transit_midi_io::is_release(self.message()))
     }
 }
 
@@ -562,6 +580,10 @@ struct Port {
     used: u16,
     /// The session names a port of another backend (a session from another OS): never opened.
     foreign: bool,
+    /// What the device was last successfully sent, per channel and controller (ADR 0071 C2, quiet
+    /// wraps): recorded after each successful send in this thread's send order, whatever sent it,
+    /// and cleared when the device's state becomes unknown (Stop, the port lost or opened again).
+    sent: transit_mix::SentState,
 }
 
 /// A destination's held state, per origin: the open note-ons per channel and key (an off closes

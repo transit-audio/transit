@@ -179,7 +179,7 @@ impl Worker {
     /// cannot go out after it; then `track`'s scheduled playback is dropped and its notes end.
     fn release_track_now(&mut self, track: u64) {
         self.drain();
-        self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == track && p.event.kind == Kind::Message));
+        self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == track && p.event.kind.for_track()));
         if let Some(i) = self.tracks.iter().position(|t| t.destination.track.0 == track)
             && let Some(mut t) = self.take_track(i)
         {
@@ -189,7 +189,7 @@ impl Worker {
         }
     }
 
-    fn panic_now(&mut self) {
+    pub(super) fn panic_now(&mut self) {
         self.pending.retain(|p| p.origin == Origin::Echo);
         self.release_all(true);
         self.tracks.iter_mut().for_each(|t| t.last = 0);
@@ -228,7 +228,7 @@ impl Worker {
                 }
                 _ => {
                     self.release_track(&mut track, None, true);
-                    self.pending.retain(|p| p.event.track != track.destination.track.0 || p.event.kind != Kind::Message);
+                    self.pending.retain(|p| p.event.track != track.destination.track.0 || !p.event.kind.for_track());
                     track.last = 0;
                 }
             }
@@ -268,7 +268,7 @@ impl Worker {
         }
         // A port of another backend (a session from another OS) is kept and stays missing.
         let state = if foreign { DestinationState::Missing } else { DestinationState::Pending };
-        self.ports.push(Port { key, label: label(port), handle: None, state, used: 0, foreign });
+        self.ports.push(Port { key, label: label(port), handle: None, state, used: 0, foreign, sent: transit_mix::SentState::new() });
         self.ports.len() - 1
     }
 
@@ -297,6 +297,8 @@ impl Worker {
                     }
                     port.handle = Some(handle);
                     port.state = DestinationState::Connected;
+                    // What the device held before is unknown now (its reset above is not recorded).
+                    port.sent.clear();
                 }
                 Err(transit_midi_io::MidiIoError::PortNotFound(_)) => port.state = DestinationState::Missing,
                 Err(error) => port.state = DestinationState::Failed(error.to_string()),
@@ -305,7 +307,7 @@ impl Worker {
         }
     }
 
-    fn poll_ports(&mut self) {
+    pub(super) fn poll_ports(&mut self) {
         if self.watcher.is_none() {
             match self.io.watcher() {
                 Ok(watcher) => self.watcher = Some(watcher),
@@ -361,6 +363,8 @@ impl Worker {
         if let Some(p) = self.ports.get_mut(port) {
             p.handle = None;
             p.state = DestinationState::Missing;
+            // Nothing is known of a device that is gone, or of what it holds when it comes back.
+            p.sent.clear();
         }
         for track in self.tracks.iter_mut().filter(|t| t.port == port) {
             track.held = Held::default();
@@ -377,6 +381,9 @@ impl Worker {
                     self.pending.retain(|p| p.origin == Origin::Echo);
                     self.release_playback_and_reset();
                     self.tracks.iter_mut().for_each(|t| t.last = 0);
+                    // What was sent is known only since Stop (ADR 0071 C2): a wrap compares with what
+                    // went out after the next start.
+                    self.ports.iter_mut().for_each(|p| p.sent.clear());
                 }
                 Kind::Release => {
                     // One release per destination at the wrap instant plus that destination's
@@ -398,7 +405,7 @@ impl Worker {
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
-                Kind::Message => {
+                Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } => {
                     let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else { continue };
                     let at = if event.at_ns == 0 { now } else { event.at_ns };
                     // Per track, deadlines never go backwards (see `Track::last`); with equal
@@ -455,6 +462,8 @@ impl Worker {
                     }
                 }
                 Kind::Message => self.deliver(i, p.origin, p.event),
+                Kind::Restore { quiet } => self.restore(i, p.event, quiet),
+                Kind::RestorePatch { quiet, group } => self.restore_patch(i, p.event, quiet, group),
                 Kind::Stop => {}
             }
         }
@@ -531,6 +540,27 @@ impl Worker {
         }
     }
 
+    /// A chase message for track `i` (ADR 0071 C2), sent as playback; at a wrap (`quiet`) not sent
+    /// when the port was last sent that value, so a lap does not repeat a controller burst.
+    fn restore(&mut self, i: usize, event: OutEvent, quiet: bool) {
+        let Some(track) = self.tracks.get(i) else { return };
+        if quiet && self.ports.get(track.port).is_some_and(|p| p.sent.holds(event.message())) {
+            return;
+        }
+        self.deliver(i, Origin::Playback, OutEvent { kind: Kind::Message, ..event });
+    }
+
+    /// The chase's bank and program group for track `i`: its messages, decided once at the group's
+    /// send time (at a wrap against what the port was last sent), then sent as playback in order.
+    fn restore_patch(&mut self, i: usize, event: OutEvent, quiet: bool, group: transit_mix::BankProgram) {
+        let Some(track) = self.tracks.get(i) else { return };
+        let channel = event.bytes[0] & 0x0F;
+        let sent = quiet.then(|| self.ports.get(track.port).map(|p| p.sent.patch(channel))).flatten();
+        for (bytes, len) in group.messages(channel, sent.as_ref()).into_iter().flatten() {
+            self.deliver(i, Origin::Playback, OutEvent { kind: Kind::Message, bytes, len, ..event });
+        }
+    }
+
     /// Sends on `port`; false when the port is not open or the send failed (then it is lost).
     pub(super) fn send(&mut self, port: usize, message: &[u8]) -> bool {
         if transit_mix::on_audio_thread() {
@@ -548,6 +578,7 @@ impl Worker {
                 // make the exit and the panic send All Notes Off to a sync-only port.
                 if let Some(status) = message.first().filter(|s| (0x80..0xF0).contains(*s)) {
                     p.used |= 1 << (status & 0x0F);
+                    p.sent.record(message);
                 }
                 self.counters.sent.fetch_add(1, Ordering::Relaxed);
                 #[cfg(any(test, feature = "test-hooks"))]
