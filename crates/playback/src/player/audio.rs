@@ -307,12 +307,13 @@ pub(super) struct Audio {
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PressHookAt {
-    /// In `follow_press`, just after it read the pending press.
+    /// In a look (`look`), just after it read the pending press.
     AfterView,
     /// In an actions service, after its `follow_press` and before its lanes.
     BeforeLanes,
-    /// In the action lane's loop, just after a Record latched or a record-off ended a pass, before
-    /// the loop takes its next action (review delta3 items 1 and 2).
+    /// In the action lane's loop, just after a Record latched or a record-off ended a pass and the
+    /// look that follows it (T1'), before the loop takes its next action: where Main could first
+    /// see the receipt (review delta3 items 1 and 2).
     AfterRecordAction,
 }
 
@@ -707,6 +708,7 @@ impl Audio {
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
+        let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
                 && !sources.permits(note.source.port, note.source.generation)
@@ -724,7 +726,23 @@ impl Audio {
             // after the pending block (#725); none is left once an earlier command of this pass
             // asked for a restart.
             let ahead = if transport.discard_pending { 0 } else { read.ahead_after(pending, sample_rate * u64::from(transport.speed)) };
+            let before = (transport.pass, transport.recording, transport.count_in.is_some());
             let result = transport.command(event, live, ahead);
+            // T1', a look after every transition (ADR 0073 S5, review delta3 items 1 and 2): a
+            // command that changed the pass, recording or count-in state (a latch, a record-off, a
+            // count-in, a Stop) is followed by a press look here, before the loop takes another
+            // action and before this command's receipt can reach Main (the receipt is the value
+            // this closure returns). So two press transitions never happen without a look between
+            // them. No latency, no placement change: the look only reads the press and replays.
+            if (transport.pass, transport.recording, transport.count_in.is_some()) != before {
+                look(
+                    transport,
+                    press_midi,
+                    capture,
+                    #[cfg(test)]
+                    press_hook,
+                );
+            }
             #[cfg(test)]
             if matches!(result, ActionResult::RecordingStarted(_) | ActionResult::RecordingStopped { .. })
                 && let Some(hook) = press_hook.as_mut()
@@ -752,8 +770,9 @@ impl Audio {
         }
     }
 
-    /// The capture's state and the press window, before the lanes and again before a MIDI service
-    /// (idempotent: a ticket's ring is replayed once). Returns the press window.
+    /// The capture's state and the press window, before the lanes, after every transition the lanes
+    /// apply ([`look`], T1') and again before a MIDI service (idempotent: a ticket's ring is
+    /// replayed once). Returns the press window.
     ///
     /// One look, one view: the press is read once here (the pending ticket's, else, once latched,
     /// the recording pass's own), and the replay, the window, the capture start with its snapshot
@@ -761,27 +780,13 @@ impl Audio {
     /// publishes after this read (with or without its Record, which may latch before the next
     /// look) is handled whole at the next look, which always precedes the next MIDI service.
     fn follow_press(&mut self) -> Option<u64> {
-        // The capture runs during a record count-in and while recording plays; when it starts,
-        // the live controller table goes into it once (ADR 0069 section 4.3, S1).
-        let capturing = self.transport.count_in.is_some() || (self.transport.recording && self.transport.playing);
-        // A punch's press (ADR 0073 rule 3.13): while it is pending, and through its pass, events that
-        // arrive at or after it are captured as press lead; the capture starts at the press.
-        let transport = &self.transport;
-        let view = transport.record_start.pending_press().or(transport.pass.zip(transport.pass_press));
-        #[cfg(test)]
-        self.run_press_hook(PressHookAt::AfterView);
-        if let Some(capture) = &mut self.capture {
-            // A table carried across a device reopen is in place before any message is observed.
-            capture.take_seed();
-        }
-        // The replay runs before the capture start, so a snapshot copied here holds each slot as
-        // it stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
-        let window = self.press_midi.begin(view, &self.transport.record_start, self.transport.recording, self.capture.as_mut());
-        if let Some(capture) = &mut self.capture {
-            capture.follow_capture_at(capturing || window.is_some(), Some(self.press_midi.at_press()));
-        }
-        self.press_midi.retire();
-        window
+        look(
+            &self.transport,
+            &mut self.press_midi,
+            &mut self.capture,
+            #[cfg(test)]
+            &mut self.press_hook,
+        )
     }
 
     fn service_midi(&mut self, budget: &mut action_lane::Budget) {
@@ -867,6 +872,42 @@ impl Audio {
         });
         self.faulted |= report.faulted;
     }
+}
+
+/// One press look ([`Audio::follow_press`]), as a function of the parts it reads, so the action
+/// lane can also run it right after a transition (T1'): the capture's state and the press window.
+///
+/// One look, one view: the press is read once here (the pending ticket's, else, once latched, the
+/// recording pass's own), and the replay, the window, the capture start with its snapshot and the
+/// retirement of the press's overrides all follow from that one read.
+fn look(
+    transport: &Transport,
+    press_midi: &mut press::PressMidi,
+    capture: &mut Option<crate::midi_capture::Sink>,
+    #[cfg(test)] press_hook: &mut Option<Box<dyn FnMut(PressHookAt) + Send>>,
+) -> Option<u64> {
+    // The capture runs during a record count-in and while recording plays; when it starts, the
+    // live controller table goes into it once (ADR 0069 section 4.3, S1).
+    let capturing = transport.count_in.is_some() || (transport.recording && transport.playing);
+    // A punch's press (ADR 0073 rule 3.13): while it is pending, and through its pass, events that
+    // arrive at or after it are captured as press lead; the capture starts at the press.
+    let view = transport.record_start.pending_press().or(transport.pass.zip(transport.pass_press));
+    #[cfg(test)]
+    if let Some(hook) = press_hook {
+        hook(PressHookAt::AfterView);
+    }
+    if let Some(capture) = capture.as_mut() {
+        // A table carried across a device reopen is in place before any message is observed.
+        capture.take_seed();
+    }
+    // The replay runs before the capture start, so a snapshot copied here holds each slot as it
+    // stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
+    let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
+    if let Some(capture) = capture.as_mut() {
+        capture.follow_capture_at(capturing || window.is_some(), Some(press_midi.at_press()));
+    }
+    press_midi.retire();
+    window
 }
 
 /// Tests: increasing loop revisions for the SetLoop commands tests send (ADR 0066 section 4).

@@ -427,7 +427,6 @@ fn a_press_published_inside_a_callbacks_look_keeps_the_controllers_state_at_the_
 /// and punches out, and the loop applies the record-off too. Correct: the note played after the
 /// press is replayed into the pass as press lead, or the pass says MIDI may be missing.
 #[test]
-#[ignore = "review delta3 item 1: a pass latched and ended in one lane loop never gets a look; the note is neither replayed nor reported: captured [], press_lost false"]
 fn a_pass_latched_and_ended_in_one_lane_loop_still_replays_the_note_played_after_its_press() {
     let mut rig = Rig::new(48_000);
     let (mut start, publisher) = start::pair(EngineEpoch(1));
@@ -464,7 +463,6 @@ fn a_pass_latched_and_ended_in_one_lane_loop_still_replays_the_note_played_after
 /// playback continues. Correct: B's capture start copies the wheel at 10 into B's snapshot, as it
 /// does when B is published after the callback's next look (the control case, `interleaved` false).
 #[test]
-#[ignore = "review delta3 item 2: the capture never saw a stop between A and B, so B's snapshot is never copied: B snapshot [] vs [Control { cc: 1, value: 10 }] (the uninterleaved case passes)"]
 fn consecutive_punches_each_snapshot_the_controllers_held_at_their_start() {
     let mut results = Vec::new();
     for interleaved in [false, true] {
