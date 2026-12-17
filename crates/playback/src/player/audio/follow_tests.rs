@@ -75,7 +75,7 @@ pub(super) struct Run {
     /// The ingress worker's follower: it publishes to the readout (the display's) and the slot.
     source: FollowSource,
     readout: Arc<Readout>,
-    slot: Arc<FollowSlot>,
+    pub(super) slot: Arc<FollowSlot>,
     pub(super) left: Vec<f32>,
     seq: u64,
     /// The sync lane's Clock ordinal.

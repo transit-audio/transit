@@ -800,6 +800,8 @@ mod follow_audio_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_cycle_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_join_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_rate_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_tests;

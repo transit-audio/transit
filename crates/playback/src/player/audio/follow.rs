@@ -452,6 +452,16 @@ pub(in crate::player) struct Follow {
     /// arrangement wrapped at this block's boundary, the cycle start's sample it continues at.
     pub(in crate::player) frames: usize,
     pub(in crate::player) wrap_to: Option<Samples>,
+    /// A local Play reached this block boundary (slice 4): join the running master if there is
+    /// one; dropped otherwise.
+    pub(in crate::player) join: bool,
+    /// The host's join requests counted so far (none until the first boundary: a request made
+    /// before following began is never taken as a Play).
+    pub(in crate::player) joins_seen: Option<u64>,
+    /// The running anchor's target as resolved when the callback first saw it (ADR 0043 item 5.8:
+    /// "the target the message resolved to when it was received"): the anchor, the start position
+    /// (Clock ticks from the top) and the position the cycle's engagement is judged from.
+    anchor_target: Option<((u64, u64), f64, f64)>,
 }
 
 /// The device's host nanoseconds per output frame as measured at the callback's entries (rig
@@ -563,8 +573,9 @@ impl Follow {
                 }
                 if self.primed != Some(s.generation) {
                     // Following begins, or a new source (generation) replaced the one followed: a
-                    // master already running is not joined (slice 4); its anchor counts as consumed
-                    // until a new Start. Nothing of the previous source's anchors carries over.
+                    // master already running is never joined by itself; its anchor counts as
+                    // consumed, so only a local Play joins it (slice 4) until a new Start. Nothing
+                    // of the previous source's anchors carries over.
                     self.primed = Some(s.generation);
                     self.consumed = (s.transport == MasterTransport::Running).then_some(Self::key(&s)).flatten();
                 }
@@ -637,37 +648,33 @@ impl Follow {
             }
             return self.advance(q, base, frames, &sample_of);
         }
-        // A Start plays from the session's top, or with Cycle on from the effective cycle's start
-        // when that is at or after bar 1 (ADR 0043 section 2's followed Start); a Continue resumes
-        // transit's retained position (its own arrangement position where following last stopped;
-        // the top when none). The cycle is engaged when that position is before its end.
-        let mut engage_from = self.retained.unwrap_or(0.0);
-        let base = if s.master.start_seq.is_some() {
-            let top = self.cycle.map_or(0.0, |c| c.qa.max(0.0));
-            engage_from = top;
-            Some(top)
-        } else if s.master.continue_seq.is_some() {
-            // On the master's beat grid: the master resumes at its own retained tick (the
-            // Continue's origin); transit resumes at the position nearest its retained one whose
-            // beat phase is the master's, so the clicks stay on the master's beats.
-            let retained = self.retained.unwrap_or(0.0);
-            let origin = s.master.origin.map_or(retained, |o| o as f64);
-            let beat = 24.0;
-            Some((origin + beat * ((retained - origin) / beat).round()).max(0.0))
-        } else {
-            None
+        // The running anchor's target, resolved once when first seen (a Start: the effective
+        // cycle start; a Continue: transit's retained position on the master's beat grid).
+        let key = Self::key(&s);
+        let target = match (key, self.anchor_target) {
+            (Some(k), Some((seen, base, from))) if seen == k => Some((base, from)),
+            (Some(k), _) => {
+                let target = self.target_of(&s);
+                self.anchor_target = target.map(|(base, from)| (k, base, from));
+                target
+            }
+            (None, _) => None,
         };
-        let startable = s.transport == MasterTransport::Running && base.is_some() && Self::key(&s).is_some() && Self::key(&s) != self.consumed;
+        // A new anchor starts by itself (the master's Start or Continue); one already consumed (seen
+        // running when following began, or stopped by transit's own Stop) only by a local Play,
+        // which joins it (ADR 0043 item 5.8). A Play with no running master is dropped here.
+        let join = std::mem::take(&mut self.join);
+        let startable = s.transport == MasterTransport::Running && target.is_some() && key.is_some() && (key != self.consumed || join);
         if !startable {
             self.why = Why::Waiting;
             return Step::Idle;
         }
+        let (base, engage_from) = target.unwrap_or((0.0, 0.0));
         // Held until the block has a presentation time.
         let Some(t) = t else {
             self.why = Why::NoPresentation;
             return Step::Idle;
         };
-        let base = base.unwrap_or(0.0);
         let Some(q) = s.target(t).map(|since| base + since.max(0.0)) else {
             self.why = Why::NoTarget;
             return Step::Idle;
@@ -693,6 +700,28 @@ impl Follow {
         self.arrangement = Arrangement::Playing { q, base };
         self.playhead = Some(Playhead { from, offset: 0, q: p, v: self.v_seg, next: 0, prev: None });
         Step::Start(from)
+    }
+
+    /// A running anchor's target: the start position (Clock ticks from the top) and the position
+    /// the cycle's engagement is judged from. A Start plays from the session's top, or with Cycle
+    /// on from the effective cycle's start when that is at or after bar 1 (ADR 0043 section 2's
+    /// followed Start); a Continue resumes transit's retained position (its own arrangement
+    /// position where following last stopped; the top when none) on the master's beat grid: the
+    /// master resumes at its own retained tick (the Continue's origin); transit at the position
+    /// nearest its retained one whose beat phase is the master's, so the clicks stay on the
+    /// master's beats. The cycle is engaged when that position is before its end.
+    fn target_of(&self, s: &FollowSnapshot) -> Option<(f64, f64)> {
+        if s.master.start_seq.is_some() {
+            let top = self.cycle.map_or(0.0, |c| c.qa.max(0.0));
+            Some((top, top))
+        } else if s.master.continue_seq.is_some() {
+            let retained = self.retained.unwrap_or(0.0);
+            let origin = s.master.origin.map_or(retained, |o| o as f64);
+            let beat = 24.0;
+            Some(((origin + beat * ((retained - origin) / beat).round()).max(0.0), retained))
+        } else {
+            None
+        }
     }
 
     /// The segment's rate at an adoption: `v + clamp(e/W, -1% v, +1% v)` in ticks per render frame,
@@ -895,6 +924,9 @@ impl Audio {
         let ns_per_frame = ns_per_output * f64::from(self.device_rate.max(1)) / f64::from(self.sample_rate.max(1));
         let playing = self.transport.playing;
         let cycle = self.shared.follow_cycle.read();
+        let joins = self.shared.follow_cycle.joins();
+        self.follow.join = self.follow.joins_seen.is_some_and(|seen| seen != joins);
+        self.follow.joins_seen = Some(joins);
         let (step, first) = {
             let session = self.plans.engine().session();
             let (tempo, sr) = (&session.tempo, session.sample_rate);

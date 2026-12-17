@@ -423,6 +423,14 @@ impl Player {
     pub fn set_follow_cycle(&self, cycle: Option<transit_time::Range>) {
         self.shared.follow_cycle.set(cycle);
     }
+    /// Clock follow (rig builds, slice 4): a local Play while following a running master. The
+    /// callback joins it on its grid at the first block boundary after the request (ADR 0043
+    /// follow amendment 5.8); with no running master the request is dropped there (the host shows
+    /// the wait). One atomic increment.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn request_follow_join(&self) {
+        self.shared.follow_cycle.request_join();
+    }
     /// The click's level in dB, on top of Setup > Click/Countoff. Reaches the audio thread with
     /// one atomic store; no session change, no undo.
     pub fn set_metronome_db(&self, db: f32) {

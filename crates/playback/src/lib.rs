@@ -140,6 +140,9 @@ struct FollowCycle {
     present: AtomicU64,
     start: AtomicI64,
     end: AtomicI64,
+    /// The host's local Play requests while following (slice 4, ADR 0043 follow amendment 5.8):
+    /// counted; the callback joins a running master at the first boundary after a new one.
+    joins: AtomicU64,
 }
 
 #[cfg(feature = "clock-follow-rig")]
@@ -165,6 +168,16 @@ impl FollowCycle {
         std::sync::atomic::fence(Ordering::Acquire);
         (before.is_multiple_of(2) && self.seq.load(Ordering::Relaxed) == before)
             .then(|| (present & 1 == 1 && start < end).then_some(transit_time::Range { start, end }))
+    }
+
+    /// Control: a local Play while following (the join's request).
+    fn request_join(&self) {
+        self.joins.fetch_add(1, Ordering::Release);
+    }
+
+    /// The callback: the local Play requests made so far.
+    fn joins(&self) -> u64 {
+        self.joins.load(Ordering::Acquire)
     }
 }
 
