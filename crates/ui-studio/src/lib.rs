@@ -884,6 +884,8 @@ mod crash_enum_passes_tests;
 #[cfg(test)]
 mod crash_enum_rates_tests;
 #[cfg(test)]
+mod crash_enum_return_tests;
+#[cfg(test)]
 mod crash_enum_saved_tests;
 #[cfg(test)]
 mod crash_enum_stop_tests;
