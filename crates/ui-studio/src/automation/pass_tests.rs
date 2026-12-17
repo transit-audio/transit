@@ -267,11 +267,17 @@ fn leaving_write_through_the_ui_mid_pass_is_still_one_undo_step() {
     assert_eq!(t.undo_len(), before + 1, "pass, mode change and thinning are one step: {:?}", t.app.engine.undo_history());
 }
 
+/// #847 (restated from "the thin as its own labeled step", which the narrow undo scope gives up):
+/// an unrelated edit made during a pass (a rename) is its own undo step placed below the pass, and
+/// the pass stays one step with its thinning folded in ("Write Automation"): one Undo removes the
+/// whole pass (the rename stays), the next Undo takes the rename.
 #[test]
-fn an_unrelated_edit_before_stop_leaves_the_thin_as_its_own_labeled_step() {
+fn an_unrelated_edit_during_a_pass_is_its_own_step_below_the_thinned_pass() {
     let mut t = T::new();
     let a = write_mode(&mut t);
     let before = t.undo_len();
+    let points0 = t.points(a, &AutoParam::Volume).len();
+    let name0 = t.app.engine.session().track(a).unwrap().name.clone();
     t.key("Space");
     ramp(&mut t, a, 120);
     let dense = t.points(a, &AutoParam::Volume).len();
@@ -279,11 +285,14 @@ fn an_unrelated_edit_before_stop_leaves_the_thin_as_its_own_labeled_step() {
     t.key("Space");
     t.frames(3);
     let h = t.app.engine.undo_history();
-    assert_eq!(h.len(), before + 3, "pass, rename, thin: {h:?}");
-    assert!(h.last().unwrap().contains("Thin"), "the thin step is labeled: {h:?}");
-    assert!(t.app.status.contains("own step"), "{}", t.app.status);
+    assert_eq!(h.len(), before + 2, "rename, then the pass with its thinning: {h:?}");
+    assert_eq!(h[h.len() - 2..], ["Rename Track".to_string(), "Write Automation".to_string()], "{h:?}");
+    assert!(t.points(a, &AutoParam::Volume).len() < dense / 3, "thinned");
     t.app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(t.points(a, &AutoParam::Volume).len(), dense, "undoing the thin restores the dense pass");
+    assert_eq!(t.points(a, &AutoParam::Volume).len(), points0, "one Undo removes the whole pass");
+    assert_eq!(t.app.engine.session().track(a).unwrap().name, "Lead", "the rename stays");
+    t.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(t.app.engine.session().track(a).unwrap().name, name0, "the next Undo takes the rename");
 }
 
 #[test]

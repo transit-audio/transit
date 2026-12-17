@@ -358,46 +358,133 @@ fn measure_heard_and_discarded() {
     );
 }
 
-/// r13, the Undo finding traced to the product path: a Mute press during a pass (the mixer strip's
-/// M button, the arrange header's M, a MIDI-learned Mute: each sends `mix.mute` as a plain command,
-/// `app.run`) must not split the pass: one Undo gives back every lane of the track exactly as it
-/// was before the pass. A plain command that changes the document ends the engine's merge gesture
-/// (`Engine::execute_scoped`: `merge_key = None`), and `hold_merge` only re-keys `execute_merged`
-/// calls, so the pass's points after the press open a second undo step.
+/// #847 (r13's Undo finding on the product path; the narrow scope the maintainer approved on
+/// 2026-12-17): a press of one of the pass's own controls during a pass (the strip's or header's M,
+/// S or R button and the fader's reset double-click, each a plain `app.run`; a MIDI-learned Mute,
+/// which runs the same command from its press) joins the pass's undo step: one Undo gives back
+/// every lane of the written track AND its pressed controls exactly as at the pass's start (the
+/// first ride, before the pass, set the fader to -1 dB), in Write, Latch and Touch. Record arm is
+/// not an undoable state in the engine (no Undo changes it), so its case checks only that the
+/// press does not split the pass. Red before the fix for the Mute press (one Undo left Volume points 0 to 448 and the
+/// guard at 449; undo steps ended "Set Volume", "Mute", "Add Automation Breakpoint").
+/// Negative control: `pass_control` returning false: every press splits the pass again.
 #[test]
-#[ignore = "r13: FAILS at dbe83c17 in Write, Latch and Touch alike: the press at block 8 splits the pass; one Undo leaves Volume points 0 to 448 and the guard at 449 (written: 0 to 1,280); undo steps end [\"Set Volume\" (pass part 1), \"Mute\", \"Add Automation Breakpoint\" (part 2)]; the same merge rule and plain-command presses are on main 35c17380"]
-fn one_undo_removes_a_whole_pass_with_a_mute_press_in_it() {
+fn one_undo_removes_a_whole_pass_with_its_own_controls_pressed_in_it() {
     let mut bad = Vec::new();
+    for press in ["mute", "solo", "arm", "reset", "learned mute"] {
+        for mode in ["write", "latch", "touch"] {
+            let mut t = T::new();
+            let mut m = Real::with_mode(&mut t, 0, false, mode, &[(400, -10.0)]);
+            if press == "learned mute" {
+                t.app
+                    .run(
+                        "midi.map",
+                        json!({"source": {"port": "KeyStep", "channel": 1, "kind": "note", "number": 36}, "target": format!("track:{}:mute", m.w.0)}),
+                    )
+                    .unwrap();
+                t.still(2);
+            }
+            let wid = m.w;
+            let track = |t: &T| t.app.engine.session().track(wid).cloned().unwrap();
+            let before = track(&t);
+            let mut start = None;
+            for j in 0..20i64 {
+                let vol = -1.0 - (j % 7) as f32;
+                m.ride(&mut t, vol, None);
+                if j == 0 {
+                    start = Some(track(&t));
+                }
+                if j == 8 {
+                    let w = json!([m.w.0]);
+                    match press {
+                        "mute" => t.app.run("mix.mute", json!({"tracks": w, "value": true})).map(|_| ()),
+                        "solo" => t.app.run("mix.solo", json!({"tracks": w, "value": true})).map(|_| ()),
+                        "arm" => t.app.run("mix.record_arm", json!({"tracks": w, "value": true})).map(|_| ()),
+                        "reset" => t.app.run("mix.volume", json!({"tracks": w, "db": 0.0})).map(|_| ()),
+                        _ => {
+                            t.app.midi_learn_apply((0, vec![transit_playback::MapMsg::Press { epoch: 0, index: 0, set: None }]), 1.0);
+                            Ok(())
+                        }
+                    }
+                    .unwrap();
+                    t.still(1);
+                }
+                m.render(&mut t, 64, 64 * j);
+                m.present(m.k);
+                m.deliver(&mut t);
+            }
+            m.stop(&mut t);
+            let after = track(&t);
+            t.app.run("edit.undo", json!({})).unwrap();
+            t.still(1);
+            let undone = track(&t);
+            let state = |x: &transit_model::Track| (x.mixer.mute, x.mixer.solo, x.mixer.volume_db.to_bits());
+            let start = start.unwrap();
+            if undone.automation != before.automation || state(&undone) != state(&start) {
+                bad.push(format!(
+                    "{press}/{mode}: after one Undo mixer {:?} (at the start {:?}, after the pass {:?}), automation restored {}; undo labels {:?}",
+                    state(&undone),
+                    state(&start),
+                    state(&after),
+                    undone.automation == before.automation,
+                    t.app.engine.undo_history()
+                ));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{}",
+        bad.join(
+            "
+"
+        )
+    );
+}
+
+/// #847, the narrow scope: an unrelated document edit made during a pass (renaming another track)
+/// is its own undo step and does not split the pass. The history is ordered so that Undo takes the
+/// whole pass first (the rename stays), and the next Undo takes the rename (the document as before
+/// the pass). A snapshot history cannot keep the rename above the pass without splitting it, so the
+/// rename's step is placed below the pass's ([`transit_engine::Engine::execute_beside_merge`]).
+/// Negative control: the rename run as a plain command (the path before the fix): one Undo leaves
+/// the pass's first part.
+#[test]
+fn an_unrelated_edit_during_a_pass_is_its_own_step_and_the_pass_stays_one() {
     for mode in ["write", "latch", "touch"] {
         let mut t = T::new();
         let mut m = Real::with_mode(&mut t, 0, false, mode, &[(400, -10.0)]);
-        let before = t.app.engine.session().track(m.w).unwrap().automation.clone();
+        let other = t.app.engine.session().tracks.iter().map(|x| x.id).find(|id| *id != m.w).unwrap();
+        let name = |t: &T| t.app.engine.session().track(other).unwrap().name.clone();
+        let wid = m.w;
+        let lanes = |t: &T| t.app.engine.session().track(wid).unwrap().automation.clone();
+        let (name0, before) = (name(&t), lanes(&t));
         for j in 0..20i64 {
-            let vol = -1.0 - (j % 7) as f32;
-            m.ride(&mut t, vol, (j == 8).then_some(false));
+            m.ride(&mut t, -1.0 - (j % 7) as f32, None);
+            if j == 8 {
+                t.app.run("track.rename", json!({"track": other.0, "name": "Renamed during the pass"})).unwrap();
+                t.still(1);
+            }
             m.render(&mut t, 64, 64 * j);
             m.present(m.k);
             m.deliver(&mut t);
         }
         m.stop(&mut t);
-        let written = t.app.engine.session().track(m.w).unwrap().automation.clone();
+        let written = lanes(&t);
+        assert_ne!(written, before, "{mode}: the pass wrote");
         t.app.run("edit.undo", json!({})).unwrap();
         t.still(1);
-        let undone = t.app.engine.session().track(m.w).unwrap().automation.clone();
-        if undone != before {
-            let vol = |a: &Vec<transit_model::AutomationLane>| {
-                a.iter().find(|l| l.param == AutoParam::Volume).map(|l| l.points.iter().map(|p| p.at).filter(|x| *x < 2_000).collect::<Vec<_>>())
-            };
-            bad.push(format!(
-                "{mode}: after one Undo Volume at {:?} (before the pass {:?}; written {:?}); undo labels {:?}",
-                vol(&undone),
-                vol(&before),
-                vol(&written),
-                t.app.engine.undo_history()
-            ));
-        }
+        assert_eq!(lanes(&t), before, "{mode}: one Undo removes the whole pass; labels {:?}", t.app.engine.undo_history());
+        assert_eq!(name(&t), "Renamed during the pass", "{mode}: the rename stays after the pass's Undo");
+        t.app.run("edit.undo", json!({})).unwrap();
+        t.still(1);
+        assert_eq!(name(&t), name0, "{mode}: the next Undo takes the rename");
+        assert_eq!(lanes(&t), before, "{mode}: and the lanes stay as before the pass");
+        t.app.run("edit.redo", json!({})).unwrap();
+        t.app.run("edit.redo", json!({})).unwrap();
+        t.still(1);
+        assert_eq!((name(&t), lanes(&t)), ("Renamed during the pass".to_string(), written), "{mode}: Redo twice restores both");
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// The r13 measurement (claude-b073-a1c3.md section Z, run by hand: `--ignored --nocapture`;

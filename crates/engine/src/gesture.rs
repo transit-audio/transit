@@ -81,6 +81,36 @@ impl Engine {
         }
     }
 
+    /// Run a plain document command (`run`) while a held gesture is open (an automation pass,
+    /// [`Engine::hold_merge`]), as its own undo step that does not end the gesture. A snapshot
+    /// history cannot keep the step on top of the gesture's without splitting it, so the step is
+    /// placed BELOW it: the command's step restores the document from before the gesture, and the
+    /// gesture's step restores the document now with the gesture's own changes taken out
+    /// (`revert(now, before the gesture)`). Undo then takes the whole gesture first, then the
+    /// command. With no gesture step open (nothing merged yet, or no hold) this is `run` alone.
+    /// Returns the command's result and whether its step was placed below the gesture's.
+    pub fn execute_beside_merge(
+        &mut self,
+        run: impl FnOnce(&mut Engine) -> Result<Value>,
+        revert: impl FnOnce(&transit_model::Session, &transit_model::Session) -> transit_model::Session,
+    ) -> Result<(Value, bool)> {
+        let open = self.merge_key.clone().filter(|k| self.merge_hold.as_ref() == Some(k));
+        let pushes = self.undo_pushes;
+        let r = run(self)?;
+        let Some(key) = open else { return Ok((r, false)) };
+        let mut placed = false;
+        if self.undo_pushes == pushes + 1 && self.undo.len() >= 2 {
+            let (Some(own), Some(gesture)) = (self.undo.pop(), self.undo.pop()) else { return Ok((r, false)) };
+            let gesture_before = Arc::new(revert(&self.doc, &gesture.doc));
+            self.undo.push(crate::HistoryEntry { doc: gesture.doc, ..own });
+            self.undo.push(crate::HistoryEntry { doc: gesture_before, ..gesture });
+            placed = true;
+        }
+        // The gesture goes on: its next step merges into its own entry, still the newest.
+        self.merge_key = Some(key);
+        Ok((r, placed))
+    }
+
     /// End a gesture started with `execute_merged`.
     pub fn end_merge(&mut self) {
         self.merge_key = None;

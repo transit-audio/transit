@@ -504,6 +504,78 @@ pub(crate) fn note_pass_edit(app: &mut StudioApp) {
     }
 }
 
+/// #847, the pass's own controls: a Mute, Solo, Record Arm or Volume command (a strip or header
+/// button, the fader's reset double-click, a MIDI-learned press) whose tracks are all being written
+/// (in Write, Touch, Latch or Touch-Latch) is part of the pass: it joins the pass's undo step.
+fn pass_control(app: &StudioApp, id: &str, params: &serde_json::Value) -> bool {
+    if !matches!(id, "mix.mute" | "mix.solo" | "mix.record_arm" | "mix.volume") {
+        return false;
+    }
+    let Some(ids) = params.get("tracks").and_then(serde_json::Value::as_array) else { return false };
+    let s = app.engine.session();
+    !ids.is_empty()
+        && ids.iter().all(|v| {
+            v.as_u64().and_then(|n| s.track(TrackId(n as _))).is_some_and(|t| {
+                matches!(t.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+            })
+        })
+}
+
+/// #847: the document `now` with the running pass's own changes taken out, `before` the document
+/// the pass began from: every written track's automation lanes and its pass controls (volume,
+/// mute, solo, record arm) as they were before the pass. An unrelated edit made during the pass
+/// (a rename, another track's edit) stays.
+fn pass_revert(app: &StudioApp) -> impl FnOnce(&Session, &Session) -> Session + use<> {
+    let ids: Vec<TrackId> = app
+        .engine
+        .session()
+        .tracks
+        .iter()
+        .filter(|t| {
+            matches!(t.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+        })
+        .map(|t| t.id)
+        .chain(app.auto.passed.iter().copied())
+        .collect();
+    move |now, before| {
+        let mut s = now.clone();
+        for id in &ids {
+            if let (Some(t), Some(b)) = (s.track_mut(*id), before.track(*id)) {
+                t.automation = b.automation.clone();
+                t.mixer.volume_db = b.mixer.volume_db;
+                t.mixer.mute = b.mixer.mute;
+                t.mixer.solo = b.mixer.solo;
+                t.mixer.record_arm = b.mixer.record_arm;
+            }
+        }
+        s
+    }
+}
+
+/// #847: a document command made while a write pass holds the undo merge. The pass's own
+/// controls join the pass's step (merged under its key); any other command is its own undo step,
+/// placed below the pass's ([`transit_engine::Engine::execute_beside_merge`]), so the pass stays one
+/// step: Undo takes the whole pass first, then that command. `exec` runs the command.
+pub(crate) fn run_in_pass(
+    app: &mut StudioApp,
+    id: &str,
+    params: &serde_json::Value,
+    exec: impl FnOnce(&mut transit_engine::Engine) -> transit_engine::Result<serde_json::Value>,
+) -> transit_engine::Result<serde_json::Value> {
+    if pass_control(app, id, params) {
+        let r = app.engine.execute_merged(id, params, PASS);
+        note_pass_edit(app);
+        return r;
+    }
+    let revert = pass_revert(app);
+    let (r, placed) = app.engine.execute_beside_merge(exec, revert)?;
+    if placed {
+        // The pass is still the newest step (its thinning folds into it at its end).
+        note_pass_edit(app);
+    }
+    Ok(r)
+}
+
 /// Whether a write pass holds the undo merge (the frame must not end it), a stopped pass waiting
 /// for the mix's last reports included (a gesture made during that wait joins the pass's step).
 pub(crate) fn passing(app: &StudioApp) -> bool {

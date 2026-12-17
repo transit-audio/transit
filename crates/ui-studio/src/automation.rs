@@ -34,7 +34,7 @@ pub(crate) mod grab;
 mod pass;
 pub(crate) mod stamps;
 use pass::thin_after_pass;
-pub(crate) use pass::{note_pass_edit, passing, write_pass};
+pub(crate) use pass::{note_pass_edit, passing, run_in_pass, write_pass};
 
 use crate::StudioApp;
 use crate::arrange::{Map, R4, RowGeo, r4};
