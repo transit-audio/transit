@@ -125,6 +125,19 @@ impl Player {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::ingress_scan_held_for_test)).unwrap_or(false)
     }
 
+    /// The passes the MIDI ingress worker has completed (`None`: no MIDI side), and a wake for its
+    /// next one: a caller test that delivers to a fake input and then steps the callback waits
+    /// until the count is two past the one it read after delivering, so the callback sees what the
+    /// worker published from that delivery (the worker is a real thread on its own schedule).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_ingress_passes_for_test(&self) -> Option<u64> {
+        let midi = self.midi.try_borrow().ok()?;
+        let native = midi.as_ref()?;
+        native.wake_ingress_for_test();
+        Some(native.ingress_passes_for_test())
+    }
+
     /// ADR 0066 section 5, step 3 (test seam): how many plans with another tempo map the callbacks
     /// of this process have adopted while a take, a count-in or a waiting start held the transport
     /// (the admission fence should have kept each back). Process-wide: compare before and after.

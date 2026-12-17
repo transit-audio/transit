@@ -125,6 +125,9 @@ struct Shared {
     /// Tests: the worker's pass stops before its transport scan ([`Worker::hold_scan`]).
     #[cfg(any(test, feature = "test-hooks"))]
     hold_scan: std::sync::atomic::AtomicU8,
+    /// Tests: the worker's completed passes ([`Worker::passes`]).
+    #[cfg(any(test, feature = "test-hooks"))]
+    passes: AtomicU64,
     /// The latest audio device handover Main started (#760): while it is above the last one the
     /// worker resumed, nothing is matched, learned or captured.
     suspend: AtomicU64,
@@ -442,6 +445,8 @@ impl Worker {
                 if pump.step() {
                     linger = LINGER;
                 }
+                #[cfg(any(test, feature = "test-hooks"))]
+                pump.shared.passes.fetch_add(1, Ordering::AcqRel);
                 if linger > 0 {
                     linger -= 1;
                     std::thread::sleep(LINGER_PERIOD);
@@ -644,6 +649,18 @@ impl Worker {
     #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn scan_held(&self) -> bool {
         self.shared.hold_scan.load(Ordering::Acquire) == pump::HOLD_HELD
+    }
+
+    /// Tests: the passes the worker has completed, and a wake for its next one. A pass counted
+    /// after the count read at `n` began after that read, so once the count reaches `n + 2` the
+    /// worker has scanned, followed and published everything the inputs held when `n` was read.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn passes(&self) -> u64 {
+        self.shared.passes.load(Ordering::Acquire)
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn wake(&self) {
+        self.thread.thread().unpark();
     }
 
     /// Arms or disarms MIDI Learn: while armed, the worker forwards the next CC or note-on once.

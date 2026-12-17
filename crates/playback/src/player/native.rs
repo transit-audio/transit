@@ -393,6 +393,15 @@ impl Native {
     pub(super) fn ingress_scan_held_for_test(&self) -> bool {
         self.worker.scan_held()
     }
+    /// Tests: the ingress worker's completed passes; a wake for its next one.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn ingress_passes_for_test(&self) -> u64 {
+        self.worker.passes()
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn wake_ingress_for_test(&self) {
+        self.worker.wake();
+    }
     /// Tests: the output worker is held at the top of its loop (`true`) until let go; whether it
     /// is held there now.
     #[cfg(feature = "test-hooks")]
