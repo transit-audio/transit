@@ -98,6 +98,8 @@ mod fader_tests;
 mod fingerprint;
 #[cfg(test)]
 mod fm_loop_wrap_tests;
+#[cfg(test)]
+mod follow_automation_tests;
 mod follow_clips;
 #[cfg(test)]
 mod follow_clips_tests;
@@ -123,6 +125,7 @@ mod key;
 #[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
+mod pace;
 #[cfg(test)]
 mod pan_tests;
 mod render_path;

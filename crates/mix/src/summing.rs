@@ -109,10 +109,12 @@ pub(crate) fn sum_into(
     gain: &mut StageGain<'_>,
     pos: Samples,
     frames: usize,
-    stopped: bool,
+    pace: impl Into<crate::pace::Pace>,
     chunk: &mut Chunk,
     hand: Hand<'_>,
 ) {
+    let pace: crate::pace::Pace = pace.into();
+    let stopped = pace.stopped();
     let Stage { src, src_fmt, dst, dst_fmt, law, surround, pans, rows } = stage;
     let (ns, nd) = (src.len().min(MAX_CHANNELS), dst.len().min(MAX_CHANNELS));
     let stereo = [pans[0].base(), pans[1].base()];
@@ -139,7 +141,7 @@ pub(crate) fn sum_into(
             term.run(law, p, 1, was_stopped, held, Some(row), crate::hand::RowRampRun::NONE).target_at(0)
         });
         let held = state.held(term.returning(), || law(term.base()));
-        *run = Some(term.run(law, pos, frames, stopped, held, Some(row), ramp));
+        *run = Some(term.run(law, pos, frames, pace, held, Some(row), ramp));
     }
     let mut moving = 0;
     for (r, run) in runs.iter().enumerate() {
@@ -182,7 +184,7 @@ pub(crate) fn sum_into(
         }
     }
     let li = frames.saturating_sub(1);
-    let last = if stopped { pos } else { pos.saturating_add(li as i64) };
+    let last = pace.at(pos, li);
     for (r, (state, run)) in states.iter_mut().zip(runs.iter_mut()).enumerate() {
         if let Some(run) = run {
             let term = if r < rows { pans[r] } else { PanTerm::fixed(stereo[r]) };

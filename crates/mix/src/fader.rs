@@ -520,13 +520,17 @@ impl<'a> Level<'a> {
         &mut self,
         pos: Samples,
         frames: usize,
-        stopped: bool,
+        pace: impl Into<crate::pace::Pace>,
         ramp: RampRun,
         level: &mut [f64],
         gate: &mut [f64],
         mut out: impl FnMut(Gain<'_>),
     ) -> (f64, bool) {
-        let at = |i: usize| if stopped { pos } else { pos.saturating_add(i as i64) };
+        // While following, each frame reads the lanes at its musical place, per sample (the
+        // stepping multiplies once per session sample, so it holds only at one sample a frame).
+        let pace = pace.into();
+        let stopped = pace.stopped() || !pace.unit();
+        let at = |i: usize| pace.at(pos, i);
         let li = frames.saturating_sub(1);
         let last = at(li);
         let mut cursors = [self.terms[0].seek(pos), self.terms[1].seek(pos), self.terms[2].seek(pos)];

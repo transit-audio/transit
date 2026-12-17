@@ -215,7 +215,7 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                 // instance and the rendered audio matches the plugin's defaults — e.g. a saved
                 // `level = -12 dB` sounds the same as `level = -6 dB`.
                 if let Some(ins) = &t.instrument {
-                    apply_params(Some(s), inst, ins, t, &strip.touch, INSTRUMENT_SLOT, pos, timed_span(transport, frames));
+                    apply_params(Some(s), inst, ins, t, &strip.touch, INSTRUMENT_SLOT, pos, timed_span(transport, frames, live));
                 }
                 inst.plugin.set_transport(transport);
                 // An instrument that reads its rack's macros as modulation sources (#243).
@@ -225,7 +225,7 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                 if let Some(e) = inst.events.as_deref_mut() {
                     // A hosted MIDI effect stage's transport (4.3), parameters and lanes (8.3),
                     // before the chain runs it (ADR 0064).
-                    hosted_stage_params(s, t, &mut strip.midi_fx, &strip.touch, transport, pos, frames);
+                    hosted_stage_params(s, t, &mut strip.midi_fx, &strip.touch, transport, pos, timed_span(transport, frames, live));
                     // The MIDI effects (#201) take the block's events from here to `flush`.
                     // A member of a rack runs the rack's MIDI effects ahead of its own (ADR 0036).
                     let rack = t.folder.and_then(|_| s.rack_of(t)).map(|(r, _)| r);
@@ -366,7 +366,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             c.iter_mut().take(frames).enumerate().for_each(|(i, x)| *x = crate::fader::apply(*x, run.at(i, trim) as f32));
         }
     }
-    let last = if live.monitor_only { pos } else { pos.saturating_add(frames.saturating_sub(1) as i64) };
+    let last = crate::pace::Pace::of(live.monitor_only, live.follow_span, frames).at(pos, frames.saturating_sub(1));
     strip.ramps.trim.rendered(snapshot, frames, last, trim, true, [crate::hand::TouchAt::Read; 2]);
     let mut gr = 0.0f32;
     // A latent instrument delays its track like an insert does (G8), and so does an External
@@ -409,7 +409,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         if let Some(delay) = &mut slot.note_delay {
             delay.follow_source(note_source, &mut *slot.plugin);
         }
-        apply_params(Some(block.s), slot, ins, t, &strip.touch, i, pos, timed_span(transport, frames));
+        apply_params(Some(block.s), slot, ins, t, &strip.touch, i, pos, timed_span(transport, frames, live));
         // An insert with a key detects on it when the plan made one for the slot (else on its own input).
         let key = ins.key.and_then(|_| keys.get(t.id, i));
         // A key that arrives late holds the strip's signal back to meet it (`KeyBank::align`).
@@ -492,8 +492,11 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let open = !(t.mixer.mute || soloed_out || vca.is_some_and(|v| v.mixer.mute));
     let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
     strip.gains.nc = crate::hand::control_samples(s.sample_rate.hz());
+    // While following, every lane at its musical place (`crate::pace`); the routing reads it too.
+    let pace = crate::pace::Pace::of(live.monitor_only, live.follow_span, frames);
+    strip.gains.pace = pace;
     let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
-    let gate = crate::gate::GateRun::new(hand, lane, n, pos, frames, live.monitor_only);
+    let gate = crate::gate::GateRun::new(hand, lane, n, pos, frames, pace);
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
     // change of its target glides over 20 ms before the gate (decision 7).
     let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
@@ -519,8 +522,9 @@ fn render_level(
     let li = frames.saturating_sub(1);
     let touch = level.touch_at(li);
     let Strip { buf, level: curve, gate, .. } = &mut *strip;
-    let (t, exact) = level.render(pos, frames, live.monitor_only, run, curve, gate, |g| apply(g, buf));
-    let last = if live.monitor_only { pos } else { pos.saturating_add(li as i64) };
+    let pace = crate::pace::Pace::of(live.monitor_only, live.follow_span, frames);
+    let (t, exact) = level.render(pos, frames, pace, run, curve, gate, |g| apply(g, buf));
+    let last = pace.at(pos, li);
     strip.ramps.fader.rendered(snapshot, frames, last, t, exact, touch);
     strip.touch.rendered(frames);
 }
@@ -555,7 +559,7 @@ pub(crate) fn process_master(
             if (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) && !slot.plugin.idle_applies_all_parameters() {
                 continue; // Its freeze-only idle hook preserves captured buffer contents.
             }
-            let span = if ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false) { 0 } else { timed_span(transport, frames) };
+            let span = if ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false) { 0.into() } else { timed_span(transport, frames, live) };
             apply_params(None, slot, ins, t, &strip.touch, i, pos, span);
             if ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false) {
                 continue;
@@ -594,7 +598,7 @@ fn hosted_stage_params(
     touch: &TouchRamps,
     transport: &Transport,
     pos: Samples,
-    frames: usize,
+    timed: crate::pace::Timed,
 ) {
     for (i, cell) in cells.iter_mut().enumerate() {
         let (Some(slot), Some(fx), Some(lane)) = (cell.as_mut(), t.midi_effects.get(i), AutoParam::midi_effect_slot(i)) else { continue };
@@ -602,7 +606,7 @@ fn hosted_stage_params(
             continue;
         }
         slot.plugin.set_transport(transport);
-        let span = if fx.bypass { 0 } else { timed_span(transport, frames) };
+        let span = if fx.bypass { 0.into() } else { timed };
         crate::automation::apply_slot_params(Some(s), slot, &fx.params, t, touch, lane, pos, span);
     }
 }
@@ -610,9 +614,10 @@ fn hosted_stage_params(
 /// The span whose automation breakpoints `apply_params` sends at their offsets: the block while
 /// the transport plays, none while it is stopped. Stopped, every block renders at the same
 /// position, so sending a breakpoint inside it would flip the parameter between the playhead's
-/// value and the breakpoint's every block (#117 review C1).
-fn timed_span(transport: &Transport, frames: usize) -> usize {
-    if transport.playing { frames } else { 0 }
+/// value and the breakpoint's every block (#117 review C1). While following, at the block's pace:
+/// each breakpoint at the frame where the block reaches it (`crate::pace`).
+fn timed_span(transport: &Transport, frames: usize, live: &LiveInput<'_>) -> crate::pace::Timed {
+    if transport.playing { crate::pace::Timed { frames, pace: crate::pace::Pace::of(live.monitor_only, live.follow_span, frames) } } else { 0.into() }
 }
 
 /// True when every sample of every channel in the block is exactly 0.0: no threshold, because

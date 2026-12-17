@@ -77,8 +77,11 @@ impl<'a> SendLevel<'a> {
 
     /// The level over the block of `frames` from `pos` (every sample at `pos` when `stopped`), smoothed
     /// by the hand ramp `ramp` (decision 7).
-    pub(crate) fn run(&self, pos: Samples, frames: usize, stopped: bool, ramp: RampRun) -> LevelRun<'a> {
-        let last = if stopped { pos } else { pos.saturating_add(Samples::try_from(frames.saturating_sub(1)).unwrap_or(Samples::MAX)) };
+    pub(crate) fn run(&self, pos: Samples, frames: usize, pace: impl Into<crate::pace::Pace>, ramp: RampRun) -> LevelRun<'a> {
+        let pace = pace.into();
+        // Following: per sample, each frame at its musical place (the stepping needs unit steps).
+        let stopped = !pace.unit();
+        let last = pace.at(pos, frames.saturating_sub(1));
         let mut cursor = self.term.seek(pos);
         let fixed =
             (ramp.ramp.idle() && self.term.constant(pos, last)).then(|| db_to_gain_f64_unrounded(self.term.value(&mut cursor, pos, 0), FADER_CAP_DB));
@@ -93,7 +96,7 @@ impl<'a> SendLevel<'a> {
             fixed,
             pos,
             i: 0,
-            stopped,
+            pace,
             exact,
             exact_until: self.term.returning_for().max(ramp.ramp.running_for()),
             ramp,
@@ -110,8 +113,8 @@ pub(crate) struct LevelRun<'a> {
     fixed: Option<f64>,
     pos: Samples,
     i: usize,
-    stopped: bool,
-    /// No stepping: stopped (or the per-sample test seam).
+    pace: crate::pace::Pace,
+    /// No stepping: stopped or following (or the per-sample test seam).
     exact: bool,
     /// The samples from the block's first during which a Touch return or a hand ramp runs.
     exact_until: usize,
@@ -167,7 +170,7 @@ impl LevelRun<'_> {
         }
         let i = self.i;
         self.i += 1;
-        let p = if self.stopped { self.pos } else { self.pos.saturating_add(i as i64) };
+        let p = self.pace.at(self.pos, i);
         let term = self.level.term;
         if !self.exact {
             if p >= self.chain.end {
@@ -199,7 +202,7 @@ impl LevelRun<'_> {
             return self.end;
         }
         let li = frames.saturating_sub(1);
-        let p = if self.stopped { self.pos } else { self.pos.saturating_add(li as i64) };
+        let p = self.pace.at(self.pos, li);
         let exact = self.exact || li < self.exact_until;
         (self.level.target_at(p, li, exact), exact)
     }

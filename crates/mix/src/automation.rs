@@ -22,7 +22,7 @@ pub(crate) fn apply_params(
     ramps: &TouchRamps,
     i: usize,
     pos: Samples,
-    frames: usize,
+    frames: impl Into<crate::pace::Timed>,
 ) {
     // Automation lanes address insert slots; the instrument (`INSTRUMENT_SLOT`) has its own lane
     // slot, so it never picks up slot A's lanes.
@@ -42,10 +42,14 @@ pub(crate) fn apply_slot_params(
     ramps: &TouchRamps,
     slot_u8: u8,
     pos: Samples,
-    frames: usize,
+    frames: impl Into<crate::pace::Timed>,
 ) {
+    // While following, the block covers its musical span: a breakpoint goes at the frame where the
+    // block reaches it (`crate::pace`).
+    let crate::pace::Timed { frames, pace } = frames.into();
+    let offset = |at: Samples| pace.offset_of(pos, at, frames).map(|k| u32::try_from(k).unwrap_or(u32::MAX));
     if slot_u8 == u8::MAX {
-        return apply_values(slot, params, pos, |_, v| v, |_| &[], params.len(), std::iter::empty(), |_| false);
+        return apply_values(slot, params, offset, |_, v| v, |_| &[], params.len(), std::iter::empty(), |_| false);
     }
     let automated = t.mixer.automation_mode.reads()
         && t.automation.iter().any(|l| matches!(&l.param, AutoParam::Plugin { slot, .. } if *slot == slot_u8) && !l.points.is_empty());
@@ -57,7 +61,7 @@ pub(crate) fn apply_slot_params(
             .filter(|l| !l.points.is_empty())
     };
     let timed = frames > 0 && slot.plugin.sample_accurate_params();
-    let end = pos.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
+    let end = if frames == 0 { pos } else { pace.at(pos, frames) };
     // The value at the block start, and where the lane's own breakpoints may start: past a hold
     // none, past a return ramp from its end.
     let read = |k: &str, val: f32| {
@@ -72,7 +76,7 @@ pub(crate) fn apply_slot_params(
     apply_values(
         slot,
         params,
-        pos,
+        offset,
         |k, val| rack(k).unwrap_or_else(|| read(k, val).map_or(val, |(v, _)| v)),
         |k| match lane(k) {
             _ if rack(k).is_some() => &[],
@@ -158,7 +162,7 @@ pub(crate) fn apply_idle_freeze(
 fn apply_values<'a, 'k>(
     slot: &mut PluginSlot,
     params: &BTreeMap<String, f32>,
-    pos: Samples,
+    offset: impl Fn(Samples) -> Option<u32>,
     value: impl Fn(&str, f32) -> f32,
     points: impl Fn(&str) -> &'a [transit_model::AutomationPoint],
     len: usize,
@@ -186,7 +190,7 @@ fn apply_values<'a, 'k>(
             *last = val;
             slot.woken = true;
         }
-        send_points(slot.plugin.as_mut(), &mut slot.parameter_pass, &mut slot.woken, k, last, points(k), pos);
+        send_points(slot.plugin.as_mut(), &mut slot.parameter_pass, &mut slot.woken, k, last, points(k), &offset);
     }
     // A lane is a choice, so the first-pass rule above does not hold these back.
     for (k, last) in extra.zip(rest.iter_mut()) {
@@ -210,11 +214,12 @@ fn apply_values<'a, 'k>(
             *last = val;
             slot.woken = true;
         }
-        send_points(slot.plugin.as_mut(), &mut slot.parameter_pass, &mut slot.woken, k, last, points(k), pos);
+        send_points(slot.plugin.as_mut(), &mut slot.parameter_pass, &mut slot.woken, k, last, points(k), &offset);
     }
 }
 
-/// Sends `k`'s breakpoints inside the block at `pos`, each at its offset. Allocation-free: the
+/// Sends `k`'s breakpoints inside the block, each at its `offset` (none: past the block's last
+/// frame while following, where the next block's start value carries it). Allocation-free: the
 /// lane's own points, each one call; the host queues are bounded (past them the last point wins
 /// and the host counts the miss).
 fn send_points(
@@ -224,10 +229,10 @@ fn send_points(
     k: &str,
     last: &mut f32,
     points: &[transit_model::AutomationPoint],
-    pos: Samples,
+    offset: &impl Fn(Samples) -> Option<u32>,
 ) {
     for p in points {
-        let offset = u32::try_from(p.at.saturating_sub(pos)).unwrap_or(u32::MAX);
+        let Some(offset) = offset(p.at) else { continue };
         if plugin.set_param_at(offset, k, p.value) {
             *last = p.value;
             *woken = true;
