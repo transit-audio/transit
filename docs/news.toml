@@ -559,3 +559,14 @@ bullets = [
   "A take that cannot be placed still tells you everything else it lost, not just why it was refused.",
   "A recovered session says when MIDI was not recovered: a take journal cut short, or a pass kept unplaced.",
 ]
+
+[[entries]]
+id = "landing-6c96b802"
+kind = "landing"
+date = 2026-12-17T20:22:33Z
+url = "https://github.com/transit-audio/transit/compare/db7426fa69df82347fc3a0ca2bafec87fce2f448...6c96b80279ce866c612ac7ee314f223dbede9c79"
+bullets = [
+  "Automation now writes what you heard (#614). Ride a fader in Write, Touch or Latch and the points land where the sound actually changed, even behind latency-heavy plug-ins.",
+  "A whole pass is one Undo (#847): press Mute, Solo or Arm, or reset the fader while you write, and one Undo still takes the whole pass back, while a rename or another track's edit stays its own step.",
+  "When a plug-in's latency changes mid-pass, Write bridges the few milliseconds it can't be sure of with a straight line between the values you heard on either side.",
+]
