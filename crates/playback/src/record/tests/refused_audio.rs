@@ -192,3 +192,18 @@ fn finish_hands_the_refusal_to_the_host_once() {
     assert_eq!(r.take_unplaced(), None, "finish replaces it with the writer's result: none here");
     let _ = pass.close();
 }
+
+/// The review of the recording-start merge, finding 3: a kept file that received the history and
+/// then failed a later write (the writer's own failure, through a file double) is ONE file: listed
+/// once as kept, never also as audio that could not be kept.
+#[test]
+fn a_kept_file_whose_last_part_could_not_be_written_is_listed_once_as_kept() {
+    let take = transit_test_support::TestDir::file("refused-partial", "wav");
+    let unplaced = crate::record::partially_kept_for_test(&take, TrackId(1), start::INPUT_SILENT, 32);
+    let kept = transit_model::refused_start_file(&take);
+    assert_eq!(unplaced.kept, vec![(TrackId(1), kept.clone())], "kept, once: {unplaced:?}");
+    assert!(unplaced.lost.is_empty(), "not also said as audio that could not be kept: {unplaced:?}");
+    assert_eq!(unplaced.incomplete, vec![kept.clone()], "known to be incomplete: {unplaced:?}");
+    assert_eq!(decode(&kept), vec![vec![0.25; 32]], "what reached the disk before it failed");
+    std::fs::remove_file(kept).unwrap();
+}

@@ -114,6 +114,26 @@ fn a_refusal_with_nothing_kept_says_what_happened() {
     assert!(app.engine.session().unplaced_takes.is_empty());
 }
 
+/// The review of the recording-start merge, finding 3: a refused start's kept file that received
+/// the history and then failed a later write, as the take writer itself returns it (its failure
+/// injected at the file): one statement for the one file, kept but incomplete, its path once,
+/// never also "could not be kept".
+#[test]
+fn a_partially_written_kept_file_is_said_once_as_kept_but_incomplete() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let take = transit_test_support::TestDir::file("host-refused-partial", "wav");
+    let unplaced = transit_playback::record::partially_kept_for_test(&take, vox, REASON, 32);
+    let kept = transit_model::refused_start_file(&take);
+    record(&mut app, (Vec::new(), None), Some(unplaced), None);
+    let s = app.status.to_string();
+    assert!(s.starts_with(&format!("Recording kept but not placed: {REASON}. ")), "the refusal first: {s}");
+    assert_eq!(s.matches(&kept.display().to_string()).count(), 1, "the path once: {s}");
+    assert!(s.contains("but incomplete: the last part could not be written"), "what is missing, said: {s}");
+    assert!(!s.contains("could not be kept"), "never also said as not kept: {s}");
+    let _ = std::fs::remove_file(kept);
+}
+
 /// One outcome, one report: an observed Unplaced start in a pass with other warnings prepared (MIDI
 /// events lost to a full capture queue, the audio's partial-write loss): the refusal first, each
 /// kept path once, every warning after the refusal. Control: the refusal said last (the report
