@@ -675,6 +675,34 @@ fn a_note_pushed_after_its_pass_was_drained_is_marked_interrupted() {
     );
 }
 
+/// Qualifying review 3 (a false notice with no stall): an audio pass started from stop waits for the
+/// output clock; the clock validates and the start latches inside `render_next` (`retry_waiting`), the
+/// callback's last step; between callbacks Main sees `Started`, stops and drains the pass, as an
+/// ordinary Stop does. The capture started in the callback that latched (the look after a render-time
+/// latch), so the next callback's first look is not a fresh start for a consumed ticket: no mark.
+#[test]
+fn a_start_that_waited_for_the_clock_and_is_stopped_at_once_is_never_marked_interrupted() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    let clock = (rig.audio.transport.clock_map.take(), rig.audio.transport.clock_now.take());
+    rig.capture.begin_pass(&[1]);
+    let reader = start.prepare().unwrap();
+    reader.mark_audio();
+    rig.control.send_action(Command::Record { ticket: reader.ticket(), from: Some(0), end: None, looped: None, count_in: None }, true).unwrap();
+    rig.render(256);
+    assert_eq!(reader.status(), start::Status::Waiting, "the start waits for the output clock");
+    (rig.audio.transport.clock_map, rig.audio.transport.clock_now) = clock;
+    rig.render(256);
+    assert!(matches!(reader.status(), start::Status::Started(_)) && rig.audio.transport.recording, "it latched in that callback");
+    rig.control.send_action(Command::Recording(false), true).unwrap();
+    rig.capture.consume(reader.ticket().sequence());
+    let _ = rig.capture.finish();
+    rig.render(256);
+    rig.render(256);
+    assert!(!reader.press_interrupted(), "an ordinary Stop right after a waiting start is not an interruption");
+}
+
 /// Option B, K2 (review delta4 section 3A, "a cancelled pass writes the next pass's controller
 /// snapshot"): the wheel held at 10, A's press at 100, the wheel moved to 90 at 150 (in the ring);
 /// A's look stalls just after reading A's ticket; Main cancels A, begins B's capture and publishes

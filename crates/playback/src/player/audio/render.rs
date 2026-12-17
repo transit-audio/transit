@@ -4,6 +4,7 @@ use super::*;
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
+        let before = (self.transport.pass, self.transport.recording, self.transport.count_in.is_some());
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
             let mut live = self.plans.processing();
@@ -30,6 +31,15 @@ impl Audio {
             self.transport.cause = None;
             self.converter_follows_starts();
             self.publish_count_in();
+        }
+        // T1' at the two render-time latches (a waiting start, a count-in's end; qualifying review
+        // 3): the look that follows every transition runs here too, before this callback ends and
+        // before Main can act on the `Started` either latch published, so the pass's capture starts
+        // in the callback that latched it (a later first look would find the ticket already consumed
+        // by an ordinary Stop and mark an interruption that never happened). It only reads the press
+        // and starts the capture: nothing it does moves a placement.
+        if (self.transport.pass, self.transport.recording, self.transport.count_in.is_some()) != before {
+            self.follow_press();
         }
         let gain = f32::from_bits(self.shared.metro.gain.load(Ordering::Relaxed));
         let gain = if gain.is_finite() { gain.clamp(0.0, 8.0) } else { 1.0 };
