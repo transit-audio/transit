@@ -103,6 +103,7 @@ impl StudioApp {
                 step: lc::Step { phase: before, effects: Vec::new(), result: Ok(Disposition::NoEffect) },
             },
         };
+        log_stop_cause(&event, before, &applied);
         self.after_transition(before, &applied);
         applied
     }
@@ -116,6 +117,7 @@ impl StudioApp {
             lc::StartTargets { effective_cycle: self.wanted_loop(), session_start: self.engine.session().start(), retained: self.retained() };
         let (o, now) = (self.observed(), self.host_now);
         let applied = lc::admit_source_on(&mut PlayerPort::new(self), action, targets, o, now);
+        log_stop_cause(&action, before, &applied);
         self.after_transition(before, &applied);
         applied
     }
@@ -125,6 +127,7 @@ impl StudioApp {
         let before = self.lifecycle.phase;
         let (o, now) = (self.observed(), self.host_now);
         let applied = lc::deliver_on(&mut PlayerPort::new(self), tagged, o, now)?;
+        log_stop_cause(&tagged, before, &applied);
         self.after_transition(before, &applied);
         Some(applied)
     }
@@ -565,5 +568,14 @@ impl StudioApp {
             TransportPhase::Recording { count_in, .. } | TransportPhase::RecordEnding { count_in, .. } => count_in,
             _ => None,
         }
+    }
+}
+
+/// Clock follow (rig builds): every host step that submits a Stop is logged with the event that
+/// caused it and the phase it was decided in (rig run 6, 2026-12-16: a release build's backtrace
+/// did not name the event reliably).
+fn log_stop_cause(event: &dyn std::fmt::Debug, before: TransportPhase, applied: &Applied<TransportRequest>) {
+    if transit_model::midi_sync::RIG_BUILD && applied.step.effects.iter().any(|e| matches!(e, Effect::SubmitStop | Effect::RetryOwedStop)) {
+        log::info!("clock follow (rig): host step for {event:?} in phase {before:?} submits a Stop (phase now {:?})", applied.step.phase);
     }
 }
