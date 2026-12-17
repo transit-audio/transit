@@ -35,7 +35,18 @@ pub(super) struct Rig {
     _dir: transit_test_support::TestDir,
     /// When some: every block's left channel, appended by [`Self::step`].
     pub(super) out: Option<Vec<f32>>,
+    /// Output frames the host's phase has been Stopped for, before the next block.
+    stopped_for: u64,
+    /// Consecutive blocks the callback played while the host's phase was Stopped.
+    unadopted: u32,
 }
+
+/// How long a stop may still sound (its own block and a decaying click blip) before the host's
+/// Stopped phase requires silence: 0.1 s.
+const STOP_SETTLE: u64 = 4_800;
+/// Blocks a followed start may play before the host adopts it as Playing (it observes the
+/// callback's published state at its next step).
+const ADOPT_BLOCKS: u32 = 2;
 
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -68,18 +79,47 @@ impl Rig {
         transit_playback::Player::present_device_free_by_frame(Some(T0));
         let mut app = StudioApp::new(engine, Some(player), Services::default());
         app.autosave_dir = Some(dir.join("Autosave"));
-        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir, out: None }
+        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir, out: None, stopped_for: 0, unadopted: 0 }
     }
 
     /// One audio block, then one host step, then the output thread's clock at the next frame's
     /// presentation time and one whole pass of it.
     pub(super) fn step(&mut self) {
+        // The host and the callback never disagree audibly for long, while the output is recorded
+        // (sessions of clips, no tails): (1) a host phase Stopped for longer than a stop's settle
+        // while the callback is stopped means every sample the callback hands the device is
+        // silent, whoever stopped the transport; (2) a callback the master started is adopted by
+        // the host (Playing) within ADOPT_BLOCKS blocks: until then the host shows Stopped while
+        // transit sounds (the observer's lag; the host submits nothing for a followed start).
+        let stopped = self.app.lifecycle.phase == crate::host::lifecycle::TransportPhase::Stopped;
         if let Some(player) = &self.app.player {
             let block = player.step_device_free_output(BLOCK as usize);
+            let callback_playing = player.is_playing();
             if let Some(out) = &mut self.out {
+                let settled = stopped && self.stopped_for >= STOP_SETTLE && !callback_playing;
+                let loud = block.iter().position(|x| *x != 0.0);
+                if settled && let Some(i) = loud {
+                    // The panic hook of the app may swallow the assertion's text: said here too.
+                    eprintln!(
+                        "STOPPED-BUT-SOUNDING: host Stopped {} frames, block at frame {}, sample {i} = {}",
+                        self.stopped_for, self.frames, block[i]
+                    );
+                }
+                assert!(
+                    !settled || loud.is_none(),
+                    "the host's phase is Stopped ({} frames) but the callback emits sound: sample {loud:?} of block at frame {}",
+                    self.stopped_for,
+                    self.frames
+                );
+                self.unadopted = if stopped && callback_playing { self.unadopted + 1 } else { 0 };
+                if self.unadopted > ADOPT_BLOCKS {
+                    eprintln!("UNADOPTED: the callback plays, the host shows Stopped for {} blocks (frame {})", self.unadopted, self.frames);
+                }
+                assert!(self.unadopted <= ADOPT_BLOCKS, "the callback plays but the host shows Stopped for {} blocks", self.unadopted);
                 out.extend(block.iter().step_by(2));
             }
         }
+        self.stopped_for = if stopped { self.stopped_for + BLOCK } else { 0 };
         self.frames += BLOCK;
         self.steps += 1;
         let now = crate::host::testing::FRAME * self.steps;
