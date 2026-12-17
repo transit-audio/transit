@@ -462,7 +462,19 @@ pub(in crate::player) struct Follow {
     /// "the target the message resolved to when it was received"): the anchor, the start position
     /// (Clock ticks from the top) and the position the cycle's engagement is judged from.
     anchor_target: Option<((u64, u64), f64, f64)>,
+    /// The bound (slice 5): the newest Clock stamp seen, the age reference (ns: how long after its
+    /// stamp a new Clock reaches a block's presentation, peak-held), this block's cap on the
+    /// unwrapped position, and the blocks it slowed or held (diagnostics and tests).
+    seen_stamp: Option<u64>,
+    age_ns: f64,
+    cap: Option<f64>,
+    pub(in crate::player) held: u64,
 }
+
+/// The bound's allowance past the next unreceived Clock: half a tick (the coordinator's ruling (A)).
+pub(in crate::player) const HOLD_TICKS: f64 = 0.5;
+/// The age reference decays toward newer ages by this share per Clock.
+const AGE_DECAY: f64 = 1.0 / 64.0;
 
 /// The device's host nanoseconds per output frame as measured at the callback's entries (rig
 /// finding, run 8, 2026-12-17: a device opened at 44.1 kHz delivered about 2.3 percent more frames
@@ -646,6 +658,7 @@ impl Follow {
             if std::mem::take(&mut self.fresh) {
                 self.rate(&s, q, base, t, ns_per_frame);
             }
+            self.cap = self.bound(&s, base, t, frames, ns_per_frame);
             return self.advance(q, base, frames, &sample_of);
         }
         // The running anchor's target, resolved once when first seen (a Start: the effective
@@ -737,6 +750,29 @@ impl Follow {
         self.v_seg = v + (e / w).clamp(-cap, cap);
     }
 
+    /// The bound (slice 5, the coordinator's ruling (A)): transit never runs past the master's next
+    /// unreceived Clock by more than [`HOLD_TICKS`]. Rendering runs ahead of presentation, so "past"
+    /// is judged where the callback would have seen that Clock had the master kept its period: a
+    /// new Clock reaches a block presenting `age` after its stamp (measured at the first block that
+    /// sees each Clock, peak-held), so the block's last position may reach the next unreceived
+    /// tick plus the allowance plus that age and the block's own length, in periods. At a steady
+    /// tempo it never binds; when the master slows, the click and MIDI hold there until its Clock
+    /// arrives. Off once the newest Clock is older than the unit's expiry (one beat): a silent
+    /// master is Freewheel's (slice 6), and playback runs on at the last rate as before.
+    fn bound(&mut self, s: &FollowSnapshot, base: f64, t: Option<u64>, frames: usize, ns_per_frame: f64) -> Option<f64> {
+        let (t, stamp, ticks) = (t?, s.clock.newest_ns?, s.clock.ticks?);
+        let period = s.clock.period_ns.filter(|p| p.is_finite() && *p > 0.0)?;
+        let age = t as f64 - stamp as f64;
+        if self.seen_stamp != Some(stamp) {
+            self.seen_stamp = Some(stamp);
+            self.age_ns = if age > self.age_ns { age } else { self.age_ns - (self.age_ns - age) * AGE_DECAY };
+        }
+        if age > crate::player::follow::received::EXPIRY_TICKS as f64 * period {
+            return None;
+        }
+        Some(base + ticks as f64 + HOLD_TICKS + (self.age_ns.max(0.0) + frames as f64 * ns_per_frame) / period)
+    }
+
     /// The arrangement position of unwrapped `q`, wrapping it into the cycle when the cycle is
     /// engaged and `q` has reached its end (the shift grows by whole cycle lengths).
     fn wrapped(&mut self, q: f64) -> f64 {
@@ -756,7 +792,17 @@ impl Follow {
     /// is cut after its last frame before the end, and covers the session samples to the end
     /// exactly, so no frame reads past it; the next block wraps. The unwrapped `q` runs on.
     fn advance(&mut self, q: f64, base: f64, frames: usize, sample_of: &impl Fn(f64) -> f64) -> Step {
-        let v = self.v_seg;
+        let mut v = self.v_seg;
+        // The bound: the block slows, or holds, so its last position stays within the cap.
+        if let Some(cap) = self.cap.take()
+            && frames > 0
+        {
+            let allowed = ((cap - q) / frames as f64).max(0.0);
+            if allowed < v {
+                v = allowed;
+                self.held += 1;
+            }
+        }
         let shift = self.shift;
         let p0 = self.wrapped(q);
         if self.shift != shift

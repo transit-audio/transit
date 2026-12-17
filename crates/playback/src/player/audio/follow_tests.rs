@@ -73,7 +73,7 @@ pub(super) struct Run {
     pub(super) audio: Audio,
     pub(super) control: Control<Command, ActionResult>,
     /// The ingress worker's follower: it publishes to the readout (the display's) and the slot.
-    source: FollowSource,
+    pub(super) source: FollowSource,
     readout: Arc<Readout>,
     pub(super) slot: Arc<FollowSlot>,
     pub(super) left: Vec<f32>,
@@ -685,13 +685,12 @@ fn a_start_at_thirty_and_at_three_hundred_bpm_stays_on_the_beat() {
     }
 }
 
-/// KNOWN DEFECT (Round 4, 2026-12-16; not ruled): an instant step between 30 and 300 BPM. Up, the
-/// rate lags the step while the unit's 12-interval window fills, transit falls about ten ticks
-/// behind (80 ms), and the correction, capped at 1% of the rate, recovers slowly (still 62 ms worst
-/// two to twenty seconds later). Down, transit runs ahead at the old rate and plays the next beat's
-/// click early (one beat clicks twice), then can slow by only 1%. The 120 to 180 step settles.
+/// An instant step between 30 and 300 BPM settles on the beat (the Round 4 defect, fixed in slice 5
+/// by the coordinator's ruling: the unit adopts the step within two Clock intervals (one, for a
+/// speed-up of more than half a period) instead of after its 12-interval window, and the bound
+/// keeps transit from running past Clocks the slowed master has not sent, so no beat clicks twice).
+/// The rig's device conditions and the measured lag, hold and recovery: `follow_step_tests`.
 #[test]
-#[ignore = "known defect: a 30 <-> 300 BPM step settles beyond 2 ms for many seconds (the correction's 1% cap)"]
 fn a_step_between_thirty_and_three_hundred_bpm_settles_on_the_beat() {
     let settled: Vec<_> =
         [((30.0, 16), (300.0, 120)), ((300.0, 120), (30.0, 16))].into_iter().map(|(a, b)| (a.0, b.0, envelope(Presentation::Map, a, b).1)).collect();
