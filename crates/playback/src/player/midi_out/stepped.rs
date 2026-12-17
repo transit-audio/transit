@@ -30,8 +30,13 @@ struct State {
     next: Option<u64>,
     /// Every successful send, in order: the stepped instant and the message.
     sent: Vec<(u64, Vec<u8>)>,
+    /// The label of the port each of `sent` went to, in the same order.
+    sent_ports: Vec<String>,
     /// The output thread, woken by a step or a request.
     thread: Option<Thread>,
+    /// Ports whose driver call returns only once the message has left on the wire: the port's
+    /// label and the nanoseconds a byte takes there ([`MidiClock::send_takes`]).
+    wire: Vec<(String, u64)>,
 }
 
 #[derive(Clone)]
@@ -101,6 +106,13 @@ impl MidiClock {
         self.state().sent.clone()
     }
 
+    /// What the output thread sent to the port labeled `port`, with the stepped instant each send
+    /// started at.
+    pub(in crate::player) fn sent_to(&self, port: &str) -> Vec<(u64, Vec<u8>)> {
+        let state = self.state();
+        state.sent.iter().zip(&state.sent_ports).filter(|(_, p)| *p == port).map(|(s, _)| s.clone()).collect()
+    }
+
     // The output thread's side.
 
     pub(super) fn attach(&self, thread: Thread) {
@@ -121,10 +133,24 @@ impl MidiClock {
         done.notify_all();
     }
 
-    pub(super) fn record(&self, message: &[u8]) {
+    /// From now on a send on the port labeled `port` returns only after its bytes have left, at
+    /// `ns_per_byte` each (a driver call that blocks for wire time: 320 000 on a DIN port): the
+    /// output thread's time moves on by that much inside the call. Zero: the call returns at once.
+    pub(in crate::player) fn send_takes(&self, port: &str, ns_per_byte: u64) {
+        let mut state = self.state();
+        state.wire.retain(|(p, _)| p != port);
+        state.wire.push((port.to_owned(), ns_per_byte));
+    }
+
+    /// A successful send of `message` on the port labeled `port`, at the instant its call started;
+    /// the call then takes the port's wire time ([`Self::send_takes`]).
+    pub(super) fn record(&self, port: &str, message: &[u8]) {
         let mut state = self.state();
         let now = state.now;
         state.sent.push((now, message.to_vec()));
+        state.sent_ports.push(port.to_owned());
+        let per_byte = state.wire.iter().find(|(p, _)| p == port).map_or(0, |w| w.1);
+        state.now = now.saturating_add(per_byte.saturating_mul(message.len() as u64));
     }
 
     /// Between passes: woken at once by a step or a request; otherwise the rings are polled every

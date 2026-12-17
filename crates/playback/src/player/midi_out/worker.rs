@@ -583,7 +583,7 @@ impl Worker {
                 self.counters.sent.fetch_add(1, Ordering::Relaxed);
                 #[cfg(any(test, feature = "test-hooks"))]
                 if let Some(clock) = &self.clock {
-                    clock.record(message);
+                    clock.record(&p.label, message);
                 }
                 if let Some(tap) = self.monitor.as_mut().filter(|tap| tap.enabled() && tap.admits(message)) {
                     let now = self.origin.now_ns().unwrap_or(0);

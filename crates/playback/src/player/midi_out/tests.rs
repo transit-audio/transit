@@ -726,3 +726,6 @@ fn the_monitor_lists_a_sent_clock_only_with_clock_pulses_shown() {
 
 #[path = "sent_tests.rs"]
 mod sent_tests;
+
+#[path = "chase_wire_tests.rs"]
+mod chase_wire_tests;
