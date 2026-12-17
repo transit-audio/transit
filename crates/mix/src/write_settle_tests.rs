@@ -441,6 +441,41 @@ fn a_discarded_application_resident_while_its_storage_moves_is_unsettled() {
     }
 }
 
+/// Step 4.7's wait is per track (#614 r11, the per-track holds): two writing tracks, `a` behind
+/// 300 samples of padding (its line is live) and `c`, whose own insert reports those 300 samples
+/// (its line into Main is idle). The third block is discarded by a Locate: `a`'s Applied 1,024
+/// (`q` 1,324) is resident in `a`'s line, so its unheard decision waits; `c`'s Applied 1,024 is
+/// resident nowhere and is final at once. The next block is presented: `c`'s Applied there is
+/// released with it although `a`'s decision is still waiting (it would wait behind it under a
+/// global head-of-line hold); `a`'s Applied 1,024 is released later, unheard, before anything of
+/// `a` after it.
+/// Negative control: a waiting entry stops the whole release (the global hold): `c`'s Applied at
+/// 1,536 is not released with its block.
+#[test]
+fn one_tracks_held_decision_does_not_delay_another_tracks_writes() {
+    let mut c = TrackId(0);
+    let mut p = Pass::new(300, |s, a| {
+        c = s.tracks.iter().map(|t| t.id).find(|t| *t != a).unwrap();
+        s.track_mut(c).unwrap().mixer.writing = vec![AutoParam::Volume];
+    });
+    p.blocks(2);
+    p.render();
+    p.rig.eng.discard_unpresented();
+    p.rig.eng.release_write_stamps();
+    p.rx.drain(&mut p.got);
+    p.block();
+    let a_waits = !p.of(p.a).iter().any(|x| x.0 == Applied && x.1 == 1_024);
+    assert!(a_waits, "precondition: a's discarded Applied 1,024 is still resident and waits: {:?}", p.of(p.a));
+    // `c` reads 300 samples ahead (its own latency): its block at 1,536 is source ordinal 1,236.
+    assert!(p.of(c).contains(&(Applied, 1_236, H)), "c's block at 1,536 is released with it: {:?}", p.of(c));
+    p.blocks(6);
+    p.stop();
+    let a = p.of(p.a);
+    let at = a.iter().position(|x| x.0 == Applied && x.1 == 1_024).unwrap_or_else(|| panic!("a's Applied 1,024 delivered: {a:?}"));
+    assert!(a[at].2, "unheard: {a:?}");
+    assert!(a[..at].iter().all(|x| x.1 < 1_024), "nothing of a after it is released before it: {a:?}");
+}
+
 /// Step 4.7 for a gap no report carries (the real-writer property's seed 98): the third block is
 /// rendered and only its first 412 samples presented before a Locate, so `[1,436, 1,536)` is
 /// discarded: applications in the middle of a block, carried only by the discard's cut pair (End

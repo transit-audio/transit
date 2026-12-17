@@ -61,6 +61,9 @@ pub const SEGMENTS: usize = 8;
 pub const DISCARDS: usize = 32;
 /// Unproven intervals kept at once (past them, every later report of the play is unproven).
 pub const UNSURE: usize = 64;
+/// Tracks whose release may wait on a resident negative decision (step 4.7) in one release while
+/// the other tracks' entries go on; past them the release stops as a whole (the global hold).
+pub const WAITING: usize = 16;
 
 /// The read segments of one block: where each starts (sample) and its first read position.
 #[derive(Clone, Copy, Debug, Default)]
@@ -781,15 +784,28 @@ impl StampWriter {
     }
 
     /// Audio thread, at the end of a callback whose fill succeeded: every decided held entry goes
-    /// to the ring in order; the first undecided one and everything after it wait.
+    /// to the ring in order; the first undecided one and everything after it wait. A resident
+    /// negative decision (step 4.7) waits for its own track only: that track's entries after it
+    /// wait with it, every other track's go on (per-track holds; past [`WAITING`] waiting tracks in
+    /// one release, or at a `Stopped` report, the release stops there as a whole).
     pub(crate) fn release(&mut self) {
         let mut n = 0;
         // Step 4.7 at the held store's bound: past three quarters full, a resident negative decision
         // is not waited for: it is decided `unsettled` (counted once per release), never dropped.
         let pressed = self.confirm.held.len().saturating_mul(4) >= self.confirm.held.capacity().saturating_mul(3);
         let mut forced = false;
+        // The tracks waiting in this release and the index of each one's first waiting entry.
+        let mut waiting = [(TrackId(0), 0usize); WAITING];
+        let mut nw = 0;
         while n < self.confirm.held.len() {
             let h = self.confirm.held[n];
+            if waiting[..nw].iter().any(|w| w.0 == h.x.track) {
+                n += 1;
+                continue;
+            }
+            if nw > 0 && h.mark == Mark::Report && h.x.kind == StampKind::Stopped {
+                break;
+            }
             // Poisoned (a discard the table could not hold): never presented, as a discard.
             let poisoned = h.void || self.confirm.poisoned(h.play, h.q);
             let gone = poisoned || self.confirm.discarded(h.play, h.q);
@@ -809,7 +825,13 @@ impl StampWriter {
                 && h.play == self.confirm.play
                 && h.decides().is_some_and(|q| self.confirm.rendered < q.saturating_add(self.buses.horizon(h.x.track)));
             if resident && !h.shaken && !pressed {
-                break;
+                if nw == WAITING {
+                    break;
+                }
+                waiting[nw] = (h.x.track, n);
+                nw += 1;
+                n += 1;
+                continue;
             }
             n += 1;
             if h.mark == Mark::CutStart && !poisoned {
@@ -843,7 +865,18 @@ impl StampWriter {
                 Mark::UnsureEnd | Mark::UnsureStart => {}
             }
         }
-        self.confirm.held.drain(..n);
+        if nw == 0 {
+            self.confirm.held.drain(..n);
+        } else {
+            // Released: every entry before `n` but the waiting tracks' from their first waiting
+            // entry on (in place, no allocation).
+            let mut i = 0;
+            self.confirm.held.retain(|e| {
+                let keep = i >= n || waiting[..nw].iter().any(|w| w.0 == e.x.track && i >= w.1);
+                i += 1;
+                keep
+            });
+        }
         if forced {
             self.confirm.count(Reason::Unsettled);
         }
