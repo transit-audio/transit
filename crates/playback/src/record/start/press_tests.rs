@@ -20,6 +20,31 @@ fn a_press_travels_with_its_ticket_and_no_other_ticket_has_it() {
     assert_eq!(publisher.pending_press(), None);
 }
 
+/// T2 (a), the pass owns its press state (review delta3 item 5): the audio thread checks A's ticket
+/// in `mark_press_lost`, Main supersedes A with B before the mark is stored, and the mark lands. It
+/// is A's: B never reads it as its own loss; B's own mark still reads, and A's never does again.
+#[test]
+fn a_loss_mark_belongs_to_its_ticket_and_never_reads_as_the_next_ones() {
+    let (mut control, publisher) = pair(EngineEpoch(1));
+    let a = control.prepare_pressed(PRESS).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut main = Some(control);
+    *publisher.lost_hook.lock().unwrap() = Some(Box::new(move || {
+        if let Some(mut control) = main.take() {
+            tx.send((control.prepare_pressed(PRESS).unwrap(), control)).unwrap();
+        }
+    }));
+    publisher.mark_press_lost(a.ticket());
+    let (b, _control) = rx.try_recv().expect("Main prepared B between the check and the store");
+    *publisher.lost_hook.lock().unwrap() = None;
+    assert!(!b.press_lost(), "A's stale mark is not B's loss");
+    assert!(!a.press_lost(), "A is superseded");
+    publisher.mark_press_lost(b.ticket());
+    assert!(b.press_lost(), "B's own mark reads");
+    publisher.mark_press_lost(a.ticket());
+    assert!(b.press_lost(), "a stale mark of A changes nothing of B's");
+}
+
 #[test]
 fn the_press_stays_with_a_started_pass_and_is_pending_only_before_its_latch() {
     let (mut control, mut publisher) = pair(EngineEpoch(1));

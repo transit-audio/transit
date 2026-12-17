@@ -175,8 +175,11 @@ struct Shared {
     lead_overflowed: AtomicBool,
     /// The output frame presented at the press's host time (`NO_FRAME`: no valid output map then).
     lead_press_output: AtomicU64,
-    /// The press's MIDI replay ring was full and may have lost an event of the press.
-    press_lost: AtomicBool,
+    /// The sequence of the ticket whose press's MIDI replay may have lost an event (0: none). T2 (a),
+    /// the pass owns its press state: a mark names its ticket, so a stale mark of an earlier ticket
+    /// never reads as a later one's (review delta3 items 4 and 5), and it only grows (`fetch_max`),
+    /// so a stale mark never erases a later ticket's.
+    press_lost: AtomicU64,
 }
 
 /// Segments the start state can publish for a press lead: a full press copy and a live history.
@@ -261,7 +264,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         lead_len: AtomicU64::new(0),
         lead_overflowed: AtomicBool::new(false),
         lead_press_output: AtomicU64::new(NO_FRAME),
-        press_lost: AtomicBool::new(false),
+        press_lost: AtomicU64::new(0),
     });
     (
         Control { shared: Arc::clone(&shared), next: 0 },
@@ -300,7 +303,6 @@ impl Control {
         self.shared.press_frame.store(fallback.map_or(NO_FRAME, |f| f.frame), Ordering::Relaxed);
         self.shared.lead_len.store(0, Ordering::Relaxed);
         self.shared.lead_overflowed.store(false, Ordering::Relaxed);
-        self.shared.press_lost.store(false, Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
@@ -482,7 +484,8 @@ impl Publisher {
             {
                 hook();
             }
-            self.shared.press_lost.store(true, Ordering::Release);
+            // A mark of `ticket` only: never read as a later ticket's (T2 (a)).
+            self.shared.press_lost.fetch_max(ticket.sequence, Ordering::AcqRel);
         }
     }
 
@@ -588,13 +591,15 @@ impl Reader {
     #[doc(hidden)]
     pub fn mark_press_lost_for_test(&self) {
         if self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence {
-            self.shared.press_lost.store(true, Ordering::Release);
+            self.shared.press_lost.fetch_max(self.ticket.sequence, Ordering::AcqRel);
         }
     }
 
-    /// The audio thread may have lost MIDI events of this ticket's press.
+    /// The audio thread may have lost MIDI events of this ticket's press: a mark of this ticket, never
+    /// another's (T2 (a)).
     pub fn press_lost(&self) -> bool {
-        self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence && self.shared.press_lost.load(Ordering::Acquire)
+        self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence
+            && self.shared.press_lost.load(Ordering::Acquire) == self.ticket.sequence
     }
 
     /// This ticket's press, when it was prepared with one; None once a later ticket superseded it.
