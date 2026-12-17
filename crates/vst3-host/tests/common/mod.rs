@@ -1,6 +1,8 @@
 //! Shared by the integration tests: builds the fixture plugin (a cdylib outside the workspace)
 //! and installs it as a `.vst3` bundle in a temp folder.
 
+pub mod transport;
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

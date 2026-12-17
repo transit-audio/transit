@@ -19,7 +19,7 @@ fn engine(zone: Option<Samples>) -> (Engine, TrackId) {
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     for at in zone.into_iter().chain([0]) {
         let id = s.new_clip_id();
-        crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", at, BAR, Sequence::default()));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", at, BAR, Sequence::default())));
     }
     (Engine::new(s), t)
 }

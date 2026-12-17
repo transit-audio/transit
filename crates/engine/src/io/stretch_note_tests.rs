@@ -47,7 +47,7 @@ fn a_clip_group_import_says_a_clips_clamped_stretch() {
     let id = s.new_clip_id();
     let mut c = Clip::audio(id, "Fast", src, 0, 0, 100);
     c.stretch = 1.0 / 40.0;
-    crate::edit::place_clip(s, t, c);
+    assert!(crate::edit::place_clip(s, t, c));
     assert_eq!(e.execute("file.export_clip_groups", &json!({"path": path, "clips": [id.0]})).unwrap()["clips"], 1);
     let mark = e.message_pushes();
     let r = e.execute("file.import_clip_groups", &json!({"path": path, "at": 48_000})).unwrap();

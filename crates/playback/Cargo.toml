@@ -65,6 +65,9 @@ transit-rt = { workspace = true, features = ["testing"] }
 transit-dsp = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
+# A test never scans the machine's plug-in folders (the hosts' test default, #365).
+transit-clap-host = { workspace = true, features = ["test-hooks"] }
+transit-vst3-host = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true

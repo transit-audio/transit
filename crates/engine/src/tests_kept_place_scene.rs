@@ -69,7 +69,7 @@ pub(super) fn session(cause: Cause) -> (Engine, TrackId, TrackId) {
     if cause == Cause::Exhausted {
         old.take = Some(u32::MAX);
     }
-    crate::edit::place_clip(s, a, old);
+    assert!(crate::edit::place_clip(s, a, old));
     if cause == Cause::Frozen {
         let frozen = transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
         s.track_mut(a).unwrap().freeze = Some(frozen);
@@ -112,8 +112,16 @@ pub(super) fn scene(dir: &Path, cause: Cause, timing: Timing) -> Scene {
     plan.midi_journal = Some(journal.clone());
     // The latch is the count-in's end: a record before it is played in the count-in.
     let latch = plan.count_in.unwrap();
-    let rec =
-        |at: i64, msg| Record { frame: u64::try_from(at + latch).unwrap(), track: m, channel: 0, approximate: false, msg, lead: 0, unmapped: false };
+    let rec = |at: i64, msg| Record {
+        frame: u64::try_from(at + latch).unwrap(),
+        track: m,
+        channel: 0,
+        approximate: false,
+        msg,
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
     let on = |pitch| Msg::NoteOn { pitch, velocity: 90 };
     let off = |pitch| Msg::NoteOff { pitch, velocity: 0 };
     let records = match timing {
@@ -128,8 +136,16 @@ pub(super) fn scene(dir: &Path, cause: Cause, timing: Timing) -> Scene {
 
 /// The scene's MIDI replaced by one note played at 100 samples and still held at Stop.
 pub(super) fn held(sc: &mut Scene) {
-    let on =
-        Record { frame: 100, track: sc.m, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 67, velocity: 90 }, lead: 0, unmapped: false };
+    let on = Record {
+        frame: 100,
+        track: sc.m,
+        channel: 0,
+        approximate: false,
+        msg: Msg::NoteOn { pitch: 67, velocity: 90 },
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
     write_journal_at(&sc.journal, &sc.plan, 0, vec![sc.m], &[on]);
     sc.events = crate::midi_journal::read(&sc.journal).unwrap().events();
 }

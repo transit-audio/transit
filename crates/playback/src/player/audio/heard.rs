@@ -113,6 +113,12 @@ impl AudioHeard {
     pub(super) fn ring(&self) -> &CompensationRing {
         &self.ring
     }
+
+    /// The plan a heard record at output frame `g` names, and whether it is approximate (tests).
+    #[cfg(test)]
+    pub(super) fn plan_at(&self, g: u64) -> Option<(u64, bool)> {
+        self.plans.plan_at(g)
+    }
 }
 
 impl Transport {

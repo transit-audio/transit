@@ -74,7 +74,7 @@ pub(crate) fn apply(app: &mut StudioApp, dev: Dev, v: &mut InstrumentView, state
             let alts: Vec<&Zone> = state.zones.iter().filter(|o| o.membership.is_some_and(|p| p.group == m.group && p.layer == layer)).collect();
             let Some(first) = alts.first() else { return };
             let next = alts.iter().filter_map(|o| o.membership.map(|p| p.alternative)).max().map_or(0, |a| a.saturating_add(1));
-            let Some(path) = app.services.pick_open.as_ref().and_then(|pick| pick("mix.sampler_zone_source", None)) else { return };
+            let Some(path) = app.os_pick_open("mix.sampler_zone_source", None) else { return };
             let playback = json!({"keys": z.keys, "velocities": first.velocities, "root": z.root, "membership": place(m.group, layer, next)});
             if send(app, dev, v, "mix.sampler_zone_source", json!({"zone": n, "path": path, "playback": playback})) {
                 v.selected = Some(n);

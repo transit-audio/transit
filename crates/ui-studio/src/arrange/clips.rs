@@ -8,6 +8,8 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
     let preview = drag_preview(app, ui, map, rows, tl, geo);
     // Every clip the drag carries (#218): the whole selection when the dragged clip is in it.
     let carried = preview.map(|(id, dest, a, b, _)| drag_ghosts::members(app, (id, dest, a, b))).unwrap_or_default();
+    // A drop that would land on a locked clip is refused whole (#819): every ghost is hatched.
+    let refused = preview.and_then(|(id, dest, a, _, copy)| drag_ghosts::refusal(app, id, dest, a, copy, &carried));
     let looping = loop_drag(app, ui, map);
     let fading = crate::fades::drag(app, ui, map);
     // The loop corner shows on the clip whose loop zone the pointer is over, and while it is being loop-dragged.
@@ -55,13 +57,15 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
                         crate::fades::Side::In => live.fade_in = f.fade,
                         crate::fades::Side::Out => live.fade_out = f.fade,
                     }
-                    draw_clip(&p, s, map, tl, t, &live, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    let lock = draw_clip(&p, s, map, tl, t, &live, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    record_lock(layout, c, lock);
                     if rh - 2.0 - CLIP_NAME_H - 4.0 > 4.0 {
                         crate::fades::overlay(&p, layout, &live, map, rect, hot_fade);
                     }
                 }
                 _ => {
-                    draw_clip(&p, s, map, tl, t, c, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    let lock = draw_clip(&p, s, map, tl, t, c, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    record_lock(layout, c, lock);
                     if rh - 2.0 - CLIP_NAME_H - 4.0 > 4.0 {
                         crate::fades::overlay(&p, layout, c, map, rect, hot_fade);
                     }
@@ -107,7 +111,7 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
     {
         let rh = row_height(track);
         let span = |a: Samples, b: Samples| Rect::from_min_max(pos2(map.x(a), y0 + 1.0), pos2(map.x(b).max(map.x(a) + 2.0), y0 + rh - 1.0));
-        // An overwrite stops at an edit-locked clip, and so do the ghosts.
+        // An overwrite stops at a locked clip, and so do the ghosts.
         let stop = if l.overwrite && !l.independent { overwrite_stop(s, l) } else { Samples::MAX };
         for (a, b) in l.ghosts().into_iter().filter(|(a, _)| *a < stop).map(|(a, b)| (a, b.min(stop))) {
             let mut g = base.clone();
@@ -164,10 +168,26 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
         let rh = row_height(t.id);
         let rect = Rect::from_min_max(pos2(map.x(g.start), y0 + 1.0), pos2(map.x(g.end).max(map.x(g.start) + 2.0), y0 + rh - 1.0));
         draw_clip(&p, s, map, tl, t, c, &app.takes_of(t).stacks, rect, true, 0.85, false);
-        layout.drag_ghosts.push(drag_ghosts::DragGhost { rect: r4(rect), ..g });
+        let hatch = refused.as_ref().and_then(|_| crate::widgets::hatch::paint(&p, rect));
+        layout.drag_ghosts.push(drag_ghosts::DragGhost { rect: r4(rect), hatch, ..g });
+    }
+    // The locked clip that blocks the drop is hatched too, so the refusal shows where it comes from.
+    if let Some(why) = &refused
+        && let Some(r) = layout.clips.iter().find(|c| c.id == why.clip.0).map(|c| c.rect)
+    {
+        layout.drag_blocker = crate::widgets::hatch::paint(&p, Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3])));
+    }
+    layout.drag_refused = refused.map(|why| why.to_string());
+}
+
+/// Records a locked clip's glyph as drawn (`lock`), with its hover text.
+fn record_lock(layout: &mut Layout, c: &Clip, lock: Option<Rect>) {
+    if let (Some(r), Some(tip)) = (lock, super::clip_locks::tip(c)) {
+        layout.clip_locks.push(super::LockGlyph { clip: c.id.0, rect: r4(r), tip });
     }
 }
 
+/// Draws clip `c` in `rect`. Returns where its lock glyph was drawn, if it was (#841).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip(
     p: &egui::Painter,
@@ -181,7 +201,7 @@ pub(super) fn draw_clip(
     selected: bool,
     alpha: f32,
     hot: bool,
-) {
+) -> Option<Rect> {
     let p = p.with_clip_rect(rect.intersect(tl));
     if t.inactive {
         // An inactive track's clips drop to ghost outlines (#326): `ink.ghost` with a faint fill of
@@ -195,14 +215,17 @@ pub(super) fn draw_clip(
             egui::StrokeKind::Inside,
         );
         let strip = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.min.y + CLIP_NAME_H).min(rect.max.y)));
-        p.with_clip_rect(strip.intersect(tl)).text(
-            pos2(rect.min.x.max(tl.min.x) + 4.0, strip.center().y),
+        let name_clip = strip.intersect(tl);
+        let ink = TOKENS.text_faint.gamma_multiply(alpha);
+        let (name_x, lock) = lock_glyph(&p, c, rect.min.x.max(tl.min.x) + 4.0, name_clip, strip, ink);
+        p.with_clip_rect(name_clip).text(
+            pos2(name_x, strip.center().y),
             Align2::LEFT_CENTER,
             crate::takes::labels::clip_label(c, stacks),
             FontId::proportional(11.0),
-            TOKENS.text_faint.gamma_multiply(alpha),
+            ink,
         );
-        return;
+        return lock;
     }
     let base = clip_base_color(c, t);
     let (body_col, strip_col, name_col) = theme::clip_colors(base, selected);
@@ -218,6 +241,7 @@ pub(super) fn draw_clip(
     if let Some((r, _)) = corner {
         name_clip.max.x = name_clip.max.x.min(r.min.x - 2.0);
     }
+    let (name_x, lock) = lock_glyph(&p, c, name_x, name_clip, strip, name_col);
     p.with_clip_rect(name_clip).text(
         pos2(name_x, strip.center().y),
         Align2::LEFT_CENTER,
@@ -262,6 +286,21 @@ pub(super) fn draw_clip(
     }
     let stroke = if selected { Stroke::new(2.0, TOKENS.selection_outline) } else { Stroke::new(1.0, theme::darken(base, 0.45)) };
     p.rect_stroke(rect, crate::theme::RADIUS, stroke, StrokeKind::Inside);
+    lock
+}
+
+/// A locked clip's glyph before its name (#841), in the name's `ink` and inside the name's room
+/// `name_clip`: returns where the name starts and the glyph's rect, or the name's own start and
+/// `None` for an unlocked clip or when the glyph yields to the name (`clip_locks::glyph_rect`).
+fn lock_glyph(p: &egui::Painter, c: &Clip, name_x: f32, name_clip: Rect, strip: Rect, ink: Color32) -> (f32, Option<Rect>) {
+    let lock = super::clip_locks::tip(c).and_then(|_| super::clip_locks::glyph_rect(name_x, name_clip.max.x, strip));
+    match lock {
+        Some(r) => {
+            super::clip_locks::paint(&p.with_clip_rect(name_clip), r, ink);
+            (super::clip_locks::name_after(r), Some(r))
+        }
+        None => (name_x, None),
+    }
 }
 
 /// A looped clip's cycles (ADR 0019): the first pass `0..loop.end`, then one segment per cycle,
@@ -704,6 +743,36 @@ mod loop_corner_tests {
         assert_eq!(overwritten(&s, &drag(1200)), vec![(1000, 1200)]);
         // A locked clip that abuts the clip stops the drag at once: nothing shaded.
         assert!(overwritten(&s, &LoopDrag { from: 1500, start: 1000, clip: ids[1], ..drag(2400) }).is_empty());
+    }
+
+    /// A time-locked clip stops the overwrite preview as an edit-locked one does (#819), as the
+    /// commit (`clip.loop_to`) stops at either.
+    #[test]
+    fn the_overwrite_preview_stops_at_a_time_locked_clip() {
+        use transit_model::{ChannelFormat, Clip, TrackKind};
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
+        let mut ids = Vec::new();
+        for (start, len, locked) in [(0, 1000, false), (1000, 500, false), (1500, 500, true), (2000, 500, false)] {
+            let id = s.new_clip_id();
+            let mut c = Clip::midi(id, "m", start, len, Default::default());
+            c.time_locked = locked;
+            s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(c);
+            ids.push(id);
+        }
+        let drag = LoopDrag {
+            clip: ids[0],
+            from: 1000,
+            to: 2400,
+            cycle: 1000,
+            first_end: 1000,
+            start: 0,
+            looped: false,
+            independent: false,
+            overwrite: true,
+        };
+        assert_eq!(overwritten(&s, &drag), vec![(1000, 1500)]);
+        assert_eq!(overwrite_stop(&s, &drag), 1500);
     }
 }
 

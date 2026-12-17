@@ -549,7 +549,7 @@ fn the_status_line_says_when_the_part_before_bar_1_stops_playing() {
         let buf = transit_audio_io::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 96_000]] };
         let src = transit_engine::io::add_source(s, "Keys", buf, None, transit_audio_io::FileFormat::Wav);
         let id = s.new_clip_id();
-        // No command places audio before bar 1 yet: the clip is put there directly.
+        // The clip is put there directly (a trim, a move or a take could put it there too).
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::audio(id, "Keys", src, 0, -48_000, 96_000));
         t.app.bounce_place = crate::bounce_in_place::State { source_track: Some(track), clips: vec![id], source, ..Default::default() };
         t.app.bounce_in_place().unwrap();
@@ -622,7 +622,7 @@ fn the_bounce_in_place_form_keeps_its_buttons_whole_with_the_longest_content() {
 }
 
 /// An audio clip of `len` samples starting at `start` (before bar 1 when negative) on `track`.
-/// No command places audio before bar 1 yet, so it is put on the playlist directly.
+/// It is put on the playlist directly, wherever `start` is.
 fn audio_clip_at(t: &mut T, track: TrackId, start: i64, len: i64) -> transit_model::ClipId {
     let s = t.app.engine.session_mut();
     let buf = transit_audio_io::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; len as usize]] };

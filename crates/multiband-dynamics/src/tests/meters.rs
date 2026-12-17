@@ -4,9 +4,9 @@
 //! off reports no gain change and a running output peak; the device's In and Out peaks per channel,
 //! mono in both wells and more channels folded even/odd.
 
-use super::{prepared, run, sine};
+use super::{over_the_top_bands, prepared, run, sine};
 use crate::curves::{boost_target_db, downward_db};
-use crate::{BAND_DEFAULTS, BandControl, Control, Meters, MultibandDynamics};
+use crate::{BandControl, Control, Meters, MultibandDynamics};
 
 const SR: f32 = 48_000.0;
 
@@ -25,7 +25,7 @@ fn db(x: f32) -> f32 {
 
 #[test]
 fn a_tone_in_one_band_shows_there_with_its_reduction_or_its_boost() {
-    let mid = BAND_DEFAULTS[1];
+    let mid = over_the_top_bands()[1];
     // Loud: -6 dBFS, 10 dB over the mid band's upper threshold.
     let mut p = prepared(SR, 1);
     let m = tone_meters(&mut p, 0.5);
@@ -58,8 +58,11 @@ fn a_tone_in_one_band_shows_there_with_its_reduction_or_its_boost() {
 
 #[test]
 fn depth_zero_reports_no_gain_change_and_a_band_off_none_with_its_level_running() {
+    // The processed path held: Depth 0 alone selects the dry path (#816), where the readings are 0 by
+    // construction; this keeps the processed branch's own zero readings at Depth 0 under test.
     let mut p = prepared(SR, 1);
     p.set(Control::Depth, 0.0);
+    p.hold_split(true);
     p.reset();
     let m = tone_meters(&mut p, 0.5);
     assert!(m.bands.iter().all(|b| b[Meters::BOOST] == 0.0 && b[Meters::REDUCTION] == 0.0), "{m:?}");

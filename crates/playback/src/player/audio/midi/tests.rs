@@ -547,3 +547,6 @@ fn live_notes_at_a_converted_rate_are_late_by_at_most_the_converters_reach() {
         }
     }
 }
+
+#[path = "press_tests.rs"]
+mod press_tests;

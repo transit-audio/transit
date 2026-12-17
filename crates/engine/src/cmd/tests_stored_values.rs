@@ -86,7 +86,7 @@ fn engine_with_clip() -> (Engine, u64) {
     let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] };
     let src = crate::io::add_source(&mut s, "tone", buf, None, transit_audio_io::FileFormat::Wav);
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, transit_model::Clip::audio(id, "tone", src, 0, 0, 4_800));
+    assert!(crate::edit::place_clip(&mut s, t, transit_model::Clip::audio(id, "tone", src, 0, 0, 4_800)));
     (Engine::new(s), id.0)
 }
 

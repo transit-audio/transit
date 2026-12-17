@@ -12,7 +12,17 @@ fn note(frame: u64, track: TrackId, key: u8, on: bool) -> transit_playback::midi
     } else {
         transit_mix::Message::NoteOff { key, velocity: 0, id: transit_mix::NoteId::NONE }
     };
-    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false, lead: 0, unmapped: false }
+    transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    }
 }
 
 /// A MIDI pass recording on the armed track, with one note captured after its latch.
@@ -137,7 +147,7 @@ fn the_journal_handoff_interrupted_at_each_step_recovers_the_take_once() {
         }
         if step == 3 {
             app.poll_journal();
-            assert!(!journal.exists() && app.placed_journal.is_none(), "the handoff completed");
+            assert!(!journal.exists() && app.held_journals.is_empty(), "the handoff completed");
             drop(app);
             continue;
         }

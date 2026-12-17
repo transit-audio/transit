@@ -14,6 +14,7 @@
 //! Audio is planar `f32`: `io[channel][frame]`.
 
 pub mod biquad;
+mod declared_outputs;
 pub mod editor_header;
 pub mod editor_scale;
 pub mod event;
@@ -41,6 +42,11 @@ mod smoother_tests;
 #[cfg(test)]
 mod pages_tests;
 
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod transport_tests;
+
+pub use declared_outputs::DeclaredOutputs;
 pub use editor_header::{EditorHeader, HeaderAction, JobPoll, LoadedValues, StateJob};
 pub use editor_scale::{EditorScale, ScaleMode, ScaleStep};
 pub use offline::FadeShape;
@@ -271,6 +277,34 @@ pub struct Transport {
     pub bar: i64,
 }
 
+impl Transport {
+    /// The transport `frames` samples (at `sample_rate`) into the block it describes, for a host that
+    /// cuts one block into several native calls: a playing transport advances at its tempo (constant
+    /// within a block, as the block's transport says), crossing bar lines of its meter; a stopped one
+    /// stays where it is.
+    pub fn advanced(&self, frames: usize, sample_rate: f64) -> Transport {
+        if !self.playing || frames == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+            return *self;
+        }
+        let n = frames as f64;
+        let quarters = self.quarters + n * self.tempo / 60.0 / sample_rate;
+        let bar_len = f64::from(self.numerator.max(1)) * 4.0 / f64::from(self.denominator.max(1));
+        let (mut bar_start, mut bar) = (self.bar_start, self.bar);
+        while quarters >= bar_start + bar_len {
+            bar_start += bar_len;
+            bar += 1;
+        }
+        Transport {
+            samples: self.samples.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
+            seconds: self.seconds + n / sample_rate,
+            quarters,
+            bar_start,
+            bar,
+            ..*self
+        }
+    }
+}
+
 /// What a plug-in needs after a `process` call, as CLAP reports it (`clap_process_status`); hosts
 /// of other formats derive it (VST3: from the tail). The mixer uses it to leave a plug-in
 /// unprocessed while its input is silent and it has said that is fine.
@@ -455,12 +489,13 @@ pub fn builtin_takes_key(id: &str) -> bool {
     id == plugins::dynamics::COMP_INFO.id || id == plugins::dynamics::GATE_INFO.id || id == plugins::modulator::MODULATOR_INFO.id
 }
 
-/// The factory preset built-in `id` loads on insert (ADR 0053 decision 9): its values are the
-/// parameter defaults, so a fresh insert is that preset with no preset load, and `mix.insert` without
-/// `params` names it in the insert's `preset`. `Some("Over the top")` for Multiband Dynamics, `None`
-/// for every other device.
+/// The factory preset a fresh insert of built-in `id` is (ADR 0053 decision 9's mechanism; #816): its
+/// values are the parameter defaults, so a fresh insert is that preset with no preset load, and
+/// `mix.insert` without `params` names it in the insert's `preset`. `Some("Neutral")` for Multiband
+/// Dynamics (a new instance applies no dynamics; "Over the top" is a separate factory preset, never
+/// applied on insert), `None` for every other device.
 pub fn builtin_default_preset(id: &str) -> Option<&'static str> {
-    (id == plugins::multiband::MULTIBAND_INFO.id).then_some("Over the top")
+    (id == plugins::multiband::MULTIBAND_INFO.id).then_some("Neutral")
 }
 
 /// A device-specific check of one parameter write (ADR 0053 decision 2.4, "checked when set"): `Err`
@@ -678,6 +713,13 @@ pub trait Plugin: Send {
     /// none.
     fn outputs(&self) -> Vec<OutputDesc> {
         Vec::new()
+    }
+    /// The live list behind [`Plugin::outputs`] when the format's list can change after creation (a
+    /// re-preparation, a layout change the plug-in asks for): the host side that shows the outputs
+    /// follows it instead of the list read once at creation. `None` (the default, every built-in):
+    /// the list read at creation stays true.
+    fn declared_outputs(&self) -> Option<std::sync::Arc<DeclaredOutputs>> {
+        None
     }
     /// [`Plugin::process`] that also writes the taken outputs (ADR 0068 decision 2.3): each tap's
     /// buffers receive the declared output `tap.index`, `frames` samples per channel, in the same

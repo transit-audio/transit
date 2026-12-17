@@ -258,6 +258,9 @@ impl Plugin for Hosted {
     fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
         self.inner.as_ref().map_or_else(Vec::new, |p| p.outputs())
     }
+    fn declared_outputs(&self) -> Option<std::sync::Arc<transit_dsp::DeclaredOutputs>> {
+        self.inner.as_ref().and_then(|p| p.declared_outputs())
+    }
     fn route_outputs(&mut self, outputs: transit_dsp::OutputSet) {
         if let Some(p) = &mut self.inner {
             p.route_outputs(outputs);

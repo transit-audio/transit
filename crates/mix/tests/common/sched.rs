@@ -875,7 +875,9 @@ pub(crate) fn seeds(corpus: bool) -> Vec<u64> {
     if let Some(one) = std::env::var("TRANSIT_SCHED_SEED").ok().and_then(|v| v.parse().ok()) {
         return vec![one];
     }
-    let n: u64 = std::env::var("TRANSIT_SCHED_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    // 8 by default; release qualification (`release.yml`) sets TRANSIT_SCHED_SEEDS=32. The named
+    // `regression_*` tests replay every shrunk failure whatever the count.
+    let n: u64 = std::env::var("TRANSIT_SCHED_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
     (0..if corpus { (n / 8).max(4) } else { n }).collect()
 }
 

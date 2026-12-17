@@ -26,7 +26,7 @@ use transit_model::{Insert, KeyFrom, KeySource, Tap};
 
 const FRAMES: usize = 128;
 /// A stall bound, not a latency claim: only turns a hang into a failure.
-const STALL: Duration = Duration::from_secs(60);
+pub(super) const STALL: Duration = Duration::from_secs(60);
 
 std::thread_local! {
     /// Set on the test's callback thread: a hold applies only on a render worker.
@@ -35,11 +35,11 @@ std::thread_local! {
 
 /// A gain stage with a latency that, armed, holds a render worker inside `process` until
 /// released.
-struct Hold {
-    inner: Box<dyn Plugin>,
-    latency: usize,
-    hold: Arc<AtomicBool>,
-    entered: Arc<AtomicBool>,
+pub(super) struct Hold {
+    pub(super) inner: Box<dyn Plugin>,
+    pub(super) latency: usize,
+    pub(super) hold: Arc<AtomicBool>,
+    pub(super) entered: Arc<AtomicBool>,
 }
 
 /// A pinned strip's plug-in that, armed, waits on the callback until the source's hold is entered
@@ -252,7 +252,7 @@ fn lines(rig: &PlanRig, ids: &[TrackId; 4]) -> ((bool, usize, usize), Vec<(bool,
 /// Runs `f` as the audio callback with the graph on, then puts the switches back as it found them
 /// (a drop guard, so a panicking `f` restores them too). It used to end with the graph off, which
 /// every later test in the process inherited (#788).
-fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+pub(super) fn as_callback<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
     let _restore = MixEngine::switch_guard();
     MixEngine::force_serial(false);
     MixEngine::force_graph(true);

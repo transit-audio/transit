@@ -8,6 +8,9 @@ publish = false
 
 [dev-dependencies]
 transit-test-support.workspace = true
+# A test never scans the machine's plug-in folders (the hosts' test default, #365).
+transit-clap-host = { workspace = true, features = ["test-hooks"] }
+transit-vst3-host = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true

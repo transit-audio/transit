@@ -106,6 +106,9 @@ pub struct Player {
     /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
     carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
+    /// The last record-start ticket issued when the next MIDI pass's capture was begun
+    /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
+    midi_capture_begun: Cell<Option<u64>>,
     state: Option<Anchor<Audio>>,
     #[cfg(feature = "test-hooks")]
     test_output: RefCell<Option<DeviceOutput>>,

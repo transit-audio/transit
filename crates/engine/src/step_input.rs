@@ -173,6 +173,11 @@ impl StepController {
         self.pedal
     }
 
+    /// The bound controls (notes, pads, controllers) currently down.
+    pub fn pressed(&self) -> &[StepBinding] {
+        &self.pressed
+    }
+
     pub fn cancel(&mut self) {
         *self = Self::default();
     }

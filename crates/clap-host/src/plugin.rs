@@ -187,6 +187,12 @@ pub(crate) struct Shared {
     key_input: AtomicBool,
     /// The last activation (at a preparation or a restart) was refused ([`Plugin::refused_activation`]).
     refused: Arc<AtomicBool>,
+    /// The extra outputs the last successful activation found ([`Plugin::outputs`], and the host
+    /// side that shows them through [`Plugin::declared_outputs`]). A refused activation leaves it as
+    /// it was, as the VST3 host does: the plug-in's layout did not go away, the instance only failed
+    /// to start, and a failed instrument's receivers stay connected and silent (ADR 0068 decision
+    /// 3). The next successful activation publishes what it found.
+    declared: Arc<transit_dsp::DeclaredOutputs>,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
     /// An offline render processes it (ADR 0018, amendment section E.3): the live servicing
@@ -414,6 +420,10 @@ impl Shared {
         self.host.restart.store(false, Ordering::Relaxed);
         core.inst.deactivate();
         let activated = core.activate(self.info);
+        // A refused activation keeps the outputs the last one found (see `declared`).
+        if activated.is_some() {
+            self.declared.set(core.extra_outputs.clone());
+        }
         self.publish_activation(core, activated.is_some());
         self.refused.store(activated.is_none(), Ordering::Release);
         self.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
@@ -537,6 +547,7 @@ impl ClapPlugin {
             latency: AtomicUsize::new(0),
             key_input: AtomicBool::new(key_input),
             refused: Arc::new(AtomicBool::new(false)),
+            declared: Arc::default(),
             main: std::thread::current().id(),
             offline: AtomicBool::new(false),
             host: Arc::clone(&host),
@@ -949,7 +960,9 @@ impl ClapPlugin {
             let events = self.queue.get(..k).unwrap_or(&[]);
             let read = shared.life_out.read_port();
             let notes = if shared.life_out.collecting() { Some(&mut self.note_out) } else { None };
-            let r = core.inst.process(n, self.steady, &mut core.inputs, &mut core.outputs, events, offset, self.transport.as_ref(), notes, read);
+            // Each native call is handed the transport at its own first frame (#820).
+            let transport = self.transport.map(|t| t.advanced(start, core.sample_rate));
+            let r = core.inst.process(n, self.steady, &mut core.inputs, &mut core.outputs, events, offset, transport.as_ref(), notes, read);
             if r == Err(crate::ffi::ProcessError::BeforeCall) {
                 self.skip_calls(frames - start);
                 // A reset that ran before this call is reported by the first call that processes.
@@ -1082,6 +1095,10 @@ impl Plugin for ClapPlugin {
         let ports = core.extra_outputs.iter().map(|o| o.index as usize + 1).max().unwrap_or(0);
         self.tap_gates.resize_with(ports, Gate::new);
         self.tap_gates.iter_mut().for_each(|g| g.set_rate(sr));
+        // A refused activation keeps the outputs the last one found (see `declared`).
+        if activated.is_some() {
+            shared.declared.set(core.extra_outputs.clone());
+        }
         shared.publish_activation(&core, activated.is_some());
         shared.refused.store(activated.is_none(), Ordering::Release);
         self.take_dialect();
@@ -1157,7 +1174,11 @@ impl Plugin for ClapPlugin {
     }
 
     fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
-        lock(&self.shared.core).extra_outputs.clone()
+        self.shared.declared.get()
+    }
+
+    fn declared_outputs(&self) -> Option<Arc<transit_dsp::DeclaredOutputs>> {
+        Some(Arc::clone(&self.shared.declared))
     }
 
     fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {

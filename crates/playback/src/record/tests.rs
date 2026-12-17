@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::File;
 
 #[test]
 fn low_latency_adoption_during_capture_preserves_samples_and_placement() {
@@ -107,7 +108,7 @@ fn mapping_failure_between_write_and_stop_check_reports_failure() {
         position: crate::timeline_map::Position { sample: 500, fraction: 0, denominator: 1 },
     };
     assert!(publisher.start(reader.ticket(), point));
-    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let gate = WriterStart { reader, history: start::History::new(1, 24), input_start, placed: false, next: None, lead: press::Lead::default() };
     FINALIZE_HOOK.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
             // No current map: the placement waits its bounded time (#587), then fails, as it saw
@@ -134,7 +135,14 @@ fn writer_delay_overflow_and_input_partitions_preserve_boundary() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader: reader.clone(),
+            history: start::History::new(1, 24),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let data: Vec<f32> = (0..12).map(|n| n as f32 / 20.0).collect();
         let mut offset = 0;
         for frames in parts {
@@ -208,7 +216,8 @@ fn applied_record_boundary_trims_real_wav_channels_across_input_order_and_partit
             let reader = control.prepare().unwrap();
             let ticket = reader.ticket();
             let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-            let mut gate = WriterStart { reader, history: start::History::new(2, 24), input_start, placed: false, next: None };
+            let mut gate =
+                WriterStart { reader, history: start::History::new(2, 24), input_start, placed: false, next: None, lead: press::Lead::default() };
             let point = start::Point {
                 host_ns: map.frame_to_host(key, 104, now).unwrap(),
                 output_frame: 900,
@@ -265,7 +274,14 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader: reader.clone(),
+            history: start::History::new(1, 24),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let point = start::Point {
             host_ns: map.frame_to_host(key, 104, now).unwrap(),
             output_frame: 900,
@@ -582,7 +598,7 @@ fn a_failed_write_is_trouble_while_still_recording() {
     let dir = transit_test_support::TestDir::new("failed-take");
     let _ = std::fs::remove_dir_all(&dir);
     let mut take = TakeWriter::create(TrackId(1), vec![0], dir.join("Vox_01.wav"), 48_000).unwrap();
-    take.file = File::open(&take.path).unwrap();
+    take.file = Box::new(File::open(&take.path).unwrap());
     let shared = Arc::new(Shared::new(CaptureRing::new(1 << 12)));
     shared.start_capture();
     let mut r = recorder(&shared);
@@ -719,7 +735,13 @@ fn a_refused_start_logs_both_clocks_and_latencies() {
     let mut r = Recorder::detached("pipewire");
     r.latency = Some(Duration::from_millis(43));
     let (_, map, _) = recording_map();
-    let output = crate::device_clock::ClockReport { map: Some(map), publication: Default::default(), fitting: Default::default() };
+    let output = crate::device_clock::ClockReport {
+        map: Some(map),
+        publication: Default::default(),
+        fitting: Default::default(),
+        settled: true,
+        settled_at_ns: 0,
+    };
     let line = r.start_figures(Some(output), Some(Duration::from_millis(85)));
     assert!(line.starts_with("recording start not applied; output clock: BackendEstimate, residual "), "{line}");
     assert!(line.contains(&format!("revision {}", map.revision)) && line.contains("offset "), "{line}");
@@ -831,7 +853,7 @@ fn a_write_failure_and_lost_input_are_both_reported() {
     let dir = transit_test_support::TestDir::new("lost-and-failed");
     let _ = std::fs::remove_dir_all(&dir);
     let mut take = TakeWriter::create(TrackId(1), vec![0], dir.join("Vox_01.wav"), 48_000).unwrap();
-    take.file = File::open(&take.path).unwrap();
+    take.file = Box::new(File::open(&take.path).unwrap());
     let shared = Arc::new(Shared::new(CaptureRing::new(8)));
     shared.start_capture();
     {
@@ -891,7 +913,14 @@ fn a_gated_take_locates_its_silence_from_the_applied_start() {
         let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(5));
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        let gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 2_000), input_start, placed: false, next: None };
+        let gate = WriterStart {
+            reader: reader.clone(),
+            history: start::History::new(1, 2_000),
+            input_start,
+            placed: false,
+            next: None,
+            lead: press::Lead::default(),
+        };
         let mut offset = 0;
         for frames in parts {
             let _lease = shared.begin_capture().unwrap();
@@ -973,7 +1002,10 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
     assert_eq!(recorder(&shared).lost_ms(), 2, "128 frames lost in all, not 192");
 }
 
+mod press_mapping;
+mod press_writer;
 mod start_fallback;
+mod take_origin_writer;
 
 /// ADR 0062 section 6: a Failed stage finishes the writer's start as Cancelled does, without
 /// waiting for an input mapping, and stops the capture; CountingIn and Waiting wait as Pending.
@@ -986,7 +1018,14 @@ fn failed_finishes_the_writer_start() {
     let reader = control.prepare().unwrap();
     let ticket = reader.ticket();
     let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let mut gate = WriterStart { reader: reader.clone(), history: start::History::new(1, 24), input_start, placed: false, next: None };
+    let mut gate = WriterStart {
+        reader: reader.clone(),
+        history: start::History::new(1, 24),
+        input_start,
+        placed: false,
+        next: None,
+        lead: press::Lead::default(),
+    };
     let mut takes: [TakeWriter; 0] = [];
     assert_eq!(gate.finished(), Ok(false), "a pending start waits");
     assert!(publisher.counting_in(ticket));

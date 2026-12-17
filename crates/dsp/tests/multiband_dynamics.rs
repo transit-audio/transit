@@ -42,6 +42,34 @@ fn run(p: &mut dyn Plugin, io: &mut [Vec<f32>], block: usize) {
     }
 }
 
+/// A factory preset file's parameter values by id, as the file lists them (before any default filling).
+fn preset_file(text: &str) -> BTreeMap<String, f32> {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(v["plugin"], "multiband_dynamics");
+    v["params"].as_object().unwrap().iter().map(|(k, x)| (k.clone(), x.as_f64().unwrap() as f32)).collect()
+}
+
+const OVER_THE_TOP: &str = include_str!("../../../assets/presets/multiband_dynamics/Over the top.json");
+const NEUTRAL: &str = include_str!("../../../assets/presets/multiband_dynamics/Neutral.json");
+
+/// The factory preset "Over the top" as shipped: its parameter values by id.
+fn over_the_top_values() -> BTreeMap<String, f32> {
+    preset_file(OVER_THE_TOP)
+}
+
+/// Selects "Over the top" deliberately (every parameter set, as a preset recall does), then resets. The
+/// tests that exercise the dynamics use it: since #816 a new instance is neutral (the maintainer,
+/// 2026-12-13: "A freshly inserted instance should produce no audible change until the musician adjusts
+/// a control or deliberately selects a preset.").
+fn over_the_top(p: &mut MultibandDynamics) {
+    let values = over_the_top_values();
+    assert_eq!(values.len(), MULTIBAND_PARAMS.len());
+    for (id, v) in &values {
+        assert!(p.set_param(id, *v), "{id}");
+    }
+    p.reset();
+}
+
 fn fingerprint(p: &dyn Plugin) -> Vec<u64> {
     #[derive(Default)]
     struct Words(Vec<u64>);
@@ -103,7 +131,8 @@ fn the_table_is_the_records_thirty_five_parameters_with_the_cores_ranges() {
     assert!((time.from_normalized(0.5) - 1.0).abs() < 1e-6, "Time is x1.00 at the center");
     // In the registry since the panel's first installment (ADR 0053 slice 3a), its default preset named.
     assert!(transit_dsp::create("multiband_dynamics").is_some());
-    assert_eq!(transit_dsp::builtin_default_preset("multiband_dynamics"), Some("Over the top"));
+    // A fresh insert names "Neutral" since #816 (it named "Over the top", then the defaults).
+    assert_eq!(transit_dsp::builtin_default_preset("multiband_dynamics"), Some("Neutral"));
     assert_eq!(transit_dsp::builtin_default_preset("compressor"), None, "no other device names one");
     assert_eq!(MultibandDynamics::new().latency(), 0);
 }
@@ -131,8 +160,10 @@ fn every_parameter_reaches_the_core_at_the_same_frame() {
     }
     assert!(a.iter().zip(&b).all(|(x, y)| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())));
     assert!(!dev.set_param("no_such_param", 1.0));
+    // NaN reads as the default: Depth's is 0 % since #816 (a new instance is neutral; it was 100 %).
     assert!(dev.set_param("depth", f32::NAN));
-    assert_eq!(dev.param("depth"), Some(100.0));
+    assert_eq!(dev.param("depth"), Some(Control::Depth.default_value()));
+    assert_eq!(Control::Depth.default_value(), 0.0);
     assert!(dev.set_param("xover_high", 1.0e9));
     assert_eq!(dev.param("xover_high"), Some(16_000.0));
 }
@@ -143,7 +174,7 @@ fn the_device_renders_the_same_at_every_block_size() {
     for block in [1usize, 7, 32, 64, 512, 4096] {
         let mut p = MultibandDynamics::new();
         p.prepare(48_000.0, block, 2);
-        p.reset();
+        over_the_top(&mut p);
         assert!(p.set_param("xover_low", 400.0) && p.set_param("xover_high", 6_000.0) && p.set_param("time", 4.0));
         let mut io = stereo(20_000);
         run(&mut p, &mut io, block);
@@ -183,6 +214,7 @@ fn saved_parameter_values_restore_the_same_device() {
 #[test]
 fn the_meter_hook_reports_the_cores_block_values() {
     let mut p = MultibandDynamics::new();
+    over_the_top(&mut p);
     let mut io = stereo(4_096);
     run(&mut p, &mut io, 1_024);
     let mut m = BandMeters::default();
@@ -261,4 +293,89 @@ fn the_printed_limit_is_always_accepted_when_typed_back() {
     // A whole limit prints without a decimal.
     let stored = BTreeMap::from([("xover_low".to_string(), 1_000.0f32)]);
     assert!(builtin_check_param(id, &stored, "xover_high", 1_500.0).unwrap_err().contains(" 2000 Hz"));
+}
+
+/// Both factory preset files list every one of the 35 parameters (before any default filling), and
+/// Neutral's values are the defaults (#816).
+#[test]
+fn both_factory_preset_files_are_complete_and_neutral_is_the_defaults() {
+    let ids: Vec<&str> = MULTIBAND_PARAMS.iter().map(|p| p.id).collect();
+    for (name, text) in [("Neutral", NEUTRAL), ("Over the top", OVER_THE_TOP)] {
+        let v = preset_file(text);
+        assert_eq!(v.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ids.iter().copied().collect(), "{name}");
+    }
+    let neutral = preset_file(NEUTRAL);
+    for p in &MULTIBAND_PARAMS {
+        assert_eq!(neutral[p.id], p.default, "{}", p.id);
+    }
+}
+
+fn bits(x: &[Vec<f32>]) -> Vec<u32> {
+    x.iter().flatten().map(|v| v.to_bits()).collect()
+}
+
+/// Through the `Plugin` interface (#816): a new instance passes its input bit for bit at zero latency;
+/// recalling Over the top on the running instance (every value set, no reset, as a live recall does)
+/// enters processing through the transition; recalling Neutral returns to the input bit for bit.
+#[test]
+fn a_new_instance_is_bit_transparent_and_a_live_recall_moves_through_the_transition() {
+    let mut p = MultibandDynamics::new();
+    let input = stereo(48_000);
+    let mut io = input.clone();
+    run(&mut p, &mut io, 256);
+    assert_eq!(bits(&io), bits(&input), "a new instance is the input");
+    assert_eq!(p.latency(), 0);
+    // Live recall of Over the top.
+    for (id, v) in &over_the_top_values() {
+        assert!(p.set_param(id, *v));
+    }
+    let mut io = stereo(4_096);
+    run(&mut p, &mut io[..], 64);
+    let w = p.core().processed_weight();
+    assert_eq!(w, 1.0, "processing after the transition");
+    let mut first = vec![input[0][..64].to_vec(), input[1][..64].to_vec()];
+    let mut q = MultibandDynamics::new();
+    run(&mut q, &mut first, 64);
+    for (id, v) in &over_the_top_values() {
+        q.set_param(id, *v);
+    }
+    let mut block = vec![vec![0.25f32; 64], vec![0.25f32; 64]];
+    q.process(&mut block, 64);
+    let w = q.core().processed_weight();
+    assert!(w > 0.0 && w < 1.0, "64 samples into the 144-sample transition: {w}");
+    assert_eq!(q.latency(), 0);
+    // Live recall of Neutral: Depth glides to 0 (its 20 ms smoothing snaps), then the 3 ms return.
+    for (id, v) in &preset_file(NEUTRAL) {
+        assert!(p.set_param(id, *v));
+    }
+    let input = stereo(24_000);
+    let mut io = input.clone();
+    run(&mut p, &mut io, 256);
+    assert_eq!(p.core().processed_weight(), 0.0);
+    let tail = 24_000 - 4_800;
+    assert!((0..2).all(|c| io[c][tail..].iter().zip(&input[c][tail..]).all(|(a, b)| a.to_bits() == b.to_bits())), "back to the input");
+}
+
+/// The panel's instruction (#816): shown for a new instance, gone once Depth is up or once raising Depth
+/// would do nothing (every ratio 1:1), and gone while a band Gain asks for the split.
+#[test]
+fn the_raise_depth_instruction_follows_the_controls() {
+    use transit_dsp::plugins::multiband::raise_depth_applies;
+    let fresh = MultibandDynamics::new();
+    let read = |p: &MultibandDynamics| raise_depth_applies(|id| p.param(id).unwrap_or(0.0));
+    assert!(read(&fresh));
+    let mut p = MultibandDynamics::new();
+    p.set_param("depth", 10.0);
+    assert!(!read(&p), "Depth up: processing is requested");
+    let mut p = MultibandDynamics::new();
+    for b in ["low", "mid", "high"] {
+        p.set_param(&format!("{b}_ratio_down"), 1.0);
+    }
+    assert!(!read(&p), "every ratio 1:1: raising Depth would do nothing");
+    let mut p = MultibandDynamics::new();
+    p.set_param("mid_gain", 3.0);
+    assert!(!read(&p), "a band Gain asks for the split");
+    let mut p = MultibandDynamics::new();
+    p.set_param("input", 6.0);
+    assert!(read(&p), "Input alone keeps the dry path");
 }

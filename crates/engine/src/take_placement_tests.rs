@@ -66,3 +66,14 @@ fn the_take_fields_round_trip_and_an_older_reader_ignores_them() {
     assert_eq!(base, BaseTake { track: TrackId(3), path: "a.wav".into(), channels: 2 });
     assert_eq!(placed.audio_lead(), 20, "the press lead with a zero shift");
 }
+
+/// Landing condition L2: rule 3.3's notice keeps the record's words exactly, and the host can tell
+/// it from every other message (part 5's recovery message included) to carry it to the status line.
+#[test]
+fn the_lead_only_notice_keeps_the_rules_words_and_is_recognized() {
+    let note = lead_only_note("Vox", 0.5, "1.1.1");
+    assert_eq!(note, "The take on Vox contains only 0.50 s of material placed before the record start. It was kept at 1.1.1.");
+    assert!(is_lead_only_note(&note));
+    assert!(!is_lead_only_note(&recovered_lead_note(0.5, true)));
+    assert!(!is_lead_only_note("The take on Vox was kept."));
+}

@@ -36,6 +36,8 @@ pub(crate) fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
         approximate: false,
         lead: 0,
         unmapped: false,
+        press: false,
+        ticket: 0,
     }
 }
 
@@ -63,6 +65,12 @@ fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Rec
         count_in: Some(count_in),
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     }
 }
 

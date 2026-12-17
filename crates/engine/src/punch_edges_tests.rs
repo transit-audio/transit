@@ -558,8 +558,26 @@ fn recovered_punch_places_the_same_controller_state() {
     let mut writer = Writer::new(path.to_path_buf());
     writer.snapshot(&header, &snapshot).unwrap();
     let records = [
-        Record { frame: 2_000, track: t, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 60, velocity: 90 }, lead: 0, unmapped: false },
-        Record { frame: 3_000, track: t, channel: 0, approximate: false, msg: Msg::NoteOff { pitch: 60, velocity: 0 }, lead: 0, unmapped: false },
+        Record {
+            frame: 2_000,
+            track: t,
+            channel: 0,
+            approximate: false,
+            msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+            lead: 0,
+            unmapped: false,
+            press: false,
+        },
+        Record {
+            frame: 3_000,
+            track: t,
+            channel: 0,
+            approximate: false,
+            msg: Msg::NoteOff { pitch: 60, velocity: 0 },
+            lead: 0,
+            unmapped: false,
+            press: false,
+        },
     ];
     writer.append(&header, &records, records.len()).unwrap();
     writer.flush().unwrap();

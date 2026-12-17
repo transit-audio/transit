@@ -7,6 +7,9 @@ use transit_time::MAX_POSITION;
 
 pub const SEGMENTS: usize = 64;
 
+/// The press lead through this history (ADR 0073 rule 3.13).
+pub mod press;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapError {
     Invalid,

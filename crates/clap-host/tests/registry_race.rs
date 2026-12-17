@@ -56,7 +56,7 @@ impl Test {
 impl Drop for Test {
     fn drop(&mut self) {
         host::set_scan_hook(None);
-        host::set_scan_extra_dirs_only(false);
+        host::set_scan_extra_dirs_only(true);
         host::set_scanner(None);
         host::set_cache_file(None);
         host::set_extra_dirs(Vec::new());
@@ -262,17 +262,26 @@ fn a_scan_whose_files_all_fail_reports_them_instead_of_none_found() {
 
 /// Runs one background scan to its end and returns what it published. The scan thread is idle
 /// before the request, so the request starts a scan: that is asserted at once (a request that
-/// did not start fails here, with the reason, instead of timing out later). `wait_for_scans`
-/// returns when the thread has ended, which is after publication; nothing here waits on a clock.
+/// did not start fails here, with the reason, instead of timing out later). The scan is held at
+/// its after-load hook until the test has looked: the request marks the scan running before it
+/// returns and only the scan thread's end clears the mark, so an unheld short scan can end before
+/// the test reads `scanning()` (#842). `wait_for_scans` returns when the thread has ended, which
+/// is after publication; nothing here waits on a clock.
 fn background_scan(clear_cache: bool) -> Vec<host::ClapDescriptor> {
     host::wait_for_scans();
     let ran = Arc::new(AtomicUsize::new(0));
     let count = ran.clone();
+    let (go_tx, go_rx) = channel::<()>();
+    let go_rx = Mutex::new(go_rx);
     host::set_scan_hook(Some(Arc::new(move || {
         count.fetch_add(1, Ordering::Relaxed);
+        // Ends when the test sends or drops its end (`resume` below always does, also on a panic).
+        let _ = go_rx.lock().unwrap().recv();
     })));
+    let resume = go_tx;
     host::rescan_in_background(clear_cache);
     assert!(host::scanning(), "the request started no scan although none was running");
+    drop(resume);
     host::wait_for_scans();
     host::set_scan_hook(None);
     assert_eq!(ran.load(Ordering::Relaxed), 1, "the scan loaded its files exactly once");

@@ -45,6 +45,9 @@ pub mod telemetry;
 pub mod timeline_map;
 
 #[cfg(test)]
+mod no_machine_scan_tests;
+
+#[cfg(test)]
 pub(crate) use backend::cpal::OutputCallback;
 pub use devices::{AudioConfig, Backend, LoopbackCalibration};
 pub use player::ButtonEvent;

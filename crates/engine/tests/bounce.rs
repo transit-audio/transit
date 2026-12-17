@@ -65,7 +65,7 @@ fn a_float_bounce_keeps_a_peak_above_full_scale_and_integer_bounces_clip_it() {
     let buf = transit_audio_io::AudioBuffer { sample_rate: rate, channels: vec![ch.clone(), ch] };
     let src = transit_engine::io::add_source(&mut s, "Hot", buf, None, FileFormat::Wav);
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, t, transit_model::Clip::audio(id, "Hot", src, 0, 0, 4_800));
+    assert!(transit_engine::edit::place_clip(&mut s, t, transit_model::Clip::audio(id, "Hot", src, 0, 0, 4_800)));
     let e = transit_engine::Engine::new(s);
     let r = Range::new(0, 4_800);
     let mix = transit_mix::render_range(e.session(), r, 1024);

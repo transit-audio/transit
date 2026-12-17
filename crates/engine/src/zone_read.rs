@@ -42,7 +42,7 @@ mod tests {
         let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
         if let Some(at) = zone {
             let id = s.new_clip_id();
-            crate::edit::place_clip(&mut s, t, Clip::midi(id, "zone", at, 1_000, Sequence::default()));
+            assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "zone", at, 1_000, Sequence::default())));
         }
         s
     }

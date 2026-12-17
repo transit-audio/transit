@@ -26,11 +26,42 @@ fn thirty_five_parameters_in_table_order_with_defaults_in_range() {
         assert_eq!(r.clamp(f32::INFINITY, d), r.max);
         assert_eq!(r.clamp(f32::NEG_INFINITY, d), r.min);
     }
-    // The decision 9 values.
+}
+
+/// A new instance is neutral, not the factory preset (#816; the maintainer, 2026-12-13: "Approve
+/// neutral defaults for Multiband Dynamics. A freshly inserted instance should produce no audible
+/// change until the musician adjusts a control or deliberately selects a preset. Keep Over the top as
+/// a named preset, but tune and qualify it before release."). The values are the neutral state of the
+/// #816 engineering recommendation (section 1.2): Depth 0 %, Downward and Upward 100 %, Time x1.00,
+/// every gain 0 dB, the crossovers 90 Hz and 2.5 kHz, the thresholds and times of decision 9, gentle
+/// ratios (2:1 down, 1:1 up) so the first move of Depth is a useful one, every band on, none soloed.
+/// This replaces the earlier pin of decision 9's 8:1 and 3:1 ratios and Depth 100 % as the defaults.
+#[test]
+fn a_new_instance_is_at_the_neutral_settings() {
+    let global =
+        [Control::Depth, Control::Time, Control::Downward, Control::Upward, Control::Input, Control::Output, Control::XoverLow, Control::XoverHigh];
+    assert_eq!(global.map(Control::default_value), [0.0, 1.0, 100.0, 100.0, 0.0, 0.0, 90.0, 2_500.0]);
     assert_eq!(BAND_DEFAULTS.map(|b| (b.down_threshold_db, b.up_threshold_db)), [(-20.0, -40.0), (-16.0, -34.0), (-24.0, -46.0)]);
     assert_eq!(BAND_DEFAULTS.map(|b| (b.attack_ms, b.release_ms)), [(35.0, 120.0), (15.0, 80.0), (5.0, 40.0)]);
-    assert!(BAND_DEFAULTS.iter().all(|b| b.down_ratio == 8.0 && b.up_ratio == 3.0));
-    assert_eq!((Control::XoverLow.default_value(), Control::XoverHigh.default_value()), (90.0, 2_500.0));
+    assert_eq!(BAND_DEFAULTS.map(|b| (b.down_ratio, b.up_ratio)), [(2.0, 1.0); BANDS]);
+    for b in 0..BANDS {
+        let v = |c| Control::Band(b, c).default_value();
+        assert_eq!((v(BandControl::Gain), v(BandControl::Solo), v(BandControl::On)), (0.0, 0.0, 1.0), "band {b}");
+    }
+    // Every default reaches the processor: a new one holds the same state as one set to them.
+    let mut set = crate::MultibandDynamics::new();
+    for c in Control::ALL {
+        set.set(c, c.default_value());
+    }
+    set.reset();
+    assert_eq!(fingerprint(&crate::MultibandDynamics::new()), fingerprint(&set));
+    // "Over the top" is apart from the defaults: it differs in Depth and in every band's ratios.
+    let differs: Vec<Control> = Control::ALL.iter().zip(super::OVER_THE_TOP).filter(|(c, v)| c.default_value() != *v).map(|(c, _)| *c).collect();
+    let mut want = alloc::vec![Control::Depth];
+    for b in 0..BANDS {
+        want.extend([Control::Band(b, BandControl::DownRatio), Control::Band(b, BandControl::UpRatio)]);
+    }
+    assert_eq!(differs, want);
 }
 
 #[test]

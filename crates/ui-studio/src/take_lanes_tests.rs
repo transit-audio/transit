@@ -90,6 +90,12 @@ impl T {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         };
         self.app.place_takes(&plan, vec![(t, path)], start + 48_000, 1);
         self.frames(3);
@@ -356,6 +362,8 @@ mod midi {
             approximate: false,
             lead: 0,
             unmapped: false,
+            press: false,
+            ticket: 0,
         }
     }
 
@@ -386,6 +394,12 @@ mod midi {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         });
         crate::host::testing::set_guard_recording(&mut t.app, true);
         t.app.start_play(4 * BEAT, None, None);

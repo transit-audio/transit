@@ -449,8 +449,9 @@ fn a_midi_effect_value_keeps_what_was_typed_and_takes_no_keys_once_out() {
     }
 }
 
-/// The value being typed into External Gain keeps its focus, text and cursor when the Latency
-/// field before it scrolls wholly out while Gain stays partly visible.
+/// The value being typed into External Gain keeps its focus, text and cursor when the card scrolls
+/// left under it, its label column out and Gain cut by the lane's edge (Latency, in the same
+/// column, is cut at the same edge in the accepted card).
 #[test]
 fn gain_keeps_its_edit_when_the_latency_field_before_it_scrolls_out() {
     for ppp in SCALES {
@@ -462,15 +463,10 @@ fn gain_keeps_its_edit_when_the_latency_field_before_it_scrolls_out() {
         let focus = p.ctx.memory(|m| m.focused());
         assert!(focus.is_some(), "Gain is being typed into at {ppp}");
         let c = ext_card(&p);
-        let x = p.scroll() + c.rect[0] - p.lane()[0] + 200.0;
+        let x = p.scroll() + c.rect[0] - p.lane()[0] + 110.0;
         at_scroll(&mut p, x, 2);
         let (lane, c) = (p.lane(), ext_card(&p));
-        assert!(
-            c.external_latency[2] < lane[0] && c.external_gain[2] > lane[0],
-            "Latency {:?} is out, Gain {:?} partly in {lane:?}",
-            c.external_latency,
-            c.external_gain
-        );
+        assert!(c.external_gain[0] < lane[0] && c.external_gain[2] > lane[0], "Gain {:?} partly in {lane:?}", c.external_gain);
         assert_eq!(p.ctx.memory(|m| m.focused()), focus, "Gain keeps the focus");
         typed(&mut p.app, "2");
         p.frames(2);
@@ -480,7 +476,9 @@ fn gain_keeps_its_edit_when_the_latency_field_before_it_scrolls_out() {
     }
 }
 
-/// A drag on External Gain carries on when the Latency field before it scrolls wholly out.
+/// A drag on External Gain carries on when the card scrolls left under it, its label column out and
+/// Gain cut by the lane's edge. (The accepted card puts Latency and Gain in one column of one width,
+/// so Latency can no longer leave the lane while Gain stays: both are cut at the same edge.)
 #[test]
 fn a_gain_drag_carries_on_when_the_latency_field_before_it_scrolls_out() {
     for ppp in SCALES {
@@ -491,9 +489,10 @@ fn a_gain_drag_carries_on_when_the_latency_field_before_it_scrolls_out() {
         let dragged = p.ctx.dragged_id();
         assert!(dragged.is_some(), "a drag on Gain at {ppp}");
         let c = ext_card(&p);
-        let x = p.scroll() + c.rect[0] - p.lane()[0] + 200.0;
+        let x = p.scroll() + c.rect[0] - p.lane()[0] + 110.0;
         at_scroll(&mut p, x, 2);
-        assert!(ext_card(&p).external_latency[2] < p.lane()[0], "Latency is out");
+        let c = ext_card(&p);
+        assert!(c.external_gain[0] < p.lane()[0] && c.external_gain[2] > p.lane()[0], "Gain is cut by the lane's edge");
         assert_eq!(p.ctx.dragged_id(), dragged, "the drag is the same widget's");
         for k in 1..=6 {
             p.app.synthetic.push(Event::PointerMoved(egui::pos2(from.0 + 10.0 + 5.0 * k as f32, from.1)));

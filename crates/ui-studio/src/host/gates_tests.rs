@@ -11,10 +11,18 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use transit_engine::Engine;
 
+#[path = "gates_audit_tests.rs"]
+mod audit_tests;
+#[path = "gates_journal_tests.rs"]
+mod journal_tests;
 #[path = "gates_low_latency_tests.rs"]
 mod low_latency_tests;
 #[path = "gates_pass_number_tests.rs"]
 mod pass_number_tests;
+#[path = "gates_press_interrupted_tests.rs"]
+mod press_interrupted_tests;
+#[path = "gates_press_midi_tests.rs"]
+mod press_midi_tests;
 #[path = "gates_punch_out_tests.rs"]
 mod punch_out_tests;
 #[path = "gates_punch_state_tests.rs"]

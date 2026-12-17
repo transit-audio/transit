@@ -45,6 +45,13 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     if ids.is_empty() {
         return Err(bad("audiosuite.process", "select audio clips first"));
     }
+    // An edit-locked clip is left out before anything renders: its lock alone decides (#819). What
+    // only the render can tell (a longer result landing on a locked neighbor) is checked when it
+    // is placed.
+    let (ids, kept) = crate::locks::partition(e.session(), &ids);
+    if ids.is_empty() {
+        return Err(crate::locks::edit_locked_refusal(&kept, "process"));
+    }
     let sr = e.session().sample_rate;
     let ratio = f64::from(get("ratio", 1.0).clamp(0.25, 4.0));
     let semitones = get("semitones", 0.0).clamp(-24.0, 24.0);
@@ -67,6 +74,8 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         crate::io::refuse_longer(e.session(), "audiosuite.process", &clip.name, "process", clip.length, most.min(crate::io::render_limit(channels)))?;
         let reads = crate::io::DiskReads::refuse(e.session(), "audiosuite.process", Some(&[track]), clip.range())?;
         let _offline = crate::io::offline();
+        #[cfg(test)]
+        crate::io::PRINTS.with(|n| n.set(n.get() + 1));
         let mut audio = transit_mix::render_clips(e.session(), track, clip.range());
         // Render without the clip's own fades: re-render a copy without fades so they stay editable.
         let mut tmp = e.session().clone();
@@ -133,10 +142,11 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) {
             pl.clips.retain(|c| c.id != id);
         }
-        crate::edit::place_clip(s, track, nc);
+        crate::edit::try_place_clip(s, track, nc)?;
         done += 1;
     }
-    Ok(json!({"processed": done, "process": name}))
+    let notice = (!kept.is_empty()).then(|| crate::locks::kept_notice(&kept, "process"));
+    Ok(crate::locks::with_notice(json!({"processed": done, "process": name}), notice))
 }
 
 /// Fill `r` on each selected audio track with a new clip from the generator `name`, over
@@ -148,6 +158,10 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
     for t in tracks.iter().filter_map(|t| e.session().track(*t)).filter(|t| t.kind == TrackKind::Audio) {
         crate::io::refuse_longer(e.session(), "audiosuite.process", &t.name, "generate on", r.len(), crate::io::render_limit(t.channels()))?;
     }
+    // A locked clip in the range refuses before anything is generated (#819).
+    if let Some(why) = crate::edit::locked_destination(e.session(), tracks.iter().map(|t| (*t, r))) {
+        return Err(why.into());
+    }
     let mut clips = Vec::new();
     for track in tracks {
         let Some(t) = e.session().track(track).filter(|t| t.kind == TrackKind::Audio) else { continue };
@@ -155,11 +169,13 @@ fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: 
         let frames = usize::try_from(r.len()).unwrap_or(0).min(crate::io::render_limit(channels));
         let clip_name = format!("{}-{}", t.name, short(name));
         let mut audio = vec![vec![0.0; frames]; channels];
+        #[cfg(test)]
+        crate::io::PRINTS.with(|n| n.set(n.get() + 1));
         apply(name, params, &mut audio, sr.as_f64() as f32)?;
         let s = e.session_mut();
         let src = crate::io::add_source(s, &clip_name, AudioBuffer { sample_rate: sr.hz(), channels: audio }, None, FileFormat::Wav);
         let id = s.new_clip_id();
-        crate::edit::place_clip(s, track, Clip::audio(id, &clip_name, src, 0, r.start, i64::try_from(frames).unwrap_or(0)));
+        crate::edit::try_place_clip(s, track, Clip::audio(id, &clip_name, src, 0, r.start, i64::try_from(frames).unwrap_or(0)))?;
         clips.push(id.0);
     }
     if clips.is_empty() {
@@ -200,7 +216,7 @@ mod tests {
         let mut c = Clip::audio(id, "tone", src, 0, 0, 64);
         c.gain_db = -6.0;
         c.gain_env = vec![(0, 0.0), (32, -12.0)];
-        crate::edit::place_clip(&mut s, t, c);
+        assert!(crate::edit::place_clip(&mut s, t, c));
         s.edit.selected_clips = vec![id];
         (crate::Engine::new(s), id)
     }

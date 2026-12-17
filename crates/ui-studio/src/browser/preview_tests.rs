@@ -174,13 +174,15 @@ fn the_footer_shows_the_selected_files_facts_and_reads_its_waveform_in_the_backg
     let mut t = kicks();
     t.click(mid(t.row_named("Kick 01.wav").rect.unwrap()));
     assert_eq!(t.app.browser.layout.preview.facts, "0.5 s · 48 kHz · mono");
-    let t0 = std::time::Instant::now();
-    // timing: stall-bound waits for the background overview reader, a ceiling far above jitter
-    while !t.app.browser.layout.preview.overview && t0.elapsed().as_secs() < 10 {
+    // Only the background overview reader's answer ends the wait (the shared stall bound is a
+    // deadlock guard).
+    stall::until("the background overview reader reads the waveform", || {
+        if t.app.browser.layout.preview.overview {
+            return true;
+        }
         t.frames(2);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(t.app.browser.layout.preview.overview, "the waveform was read");
+        false
+    });
     let o = t.app.browser.preview.overview(&PathBuf::from(t.path("Kicks/Kick 01.wav"))).unwrap().unwrap();
     assert!(o.bins.iter().any(|(lo, hi)| *lo < 0.0 && *hi > 0.0), "it holds the file's swing");
 }

@@ -298,7 +298,7 @@ fn the_old_kits_source_stays_while_a_clip_names_it_and_leaves_when_nothing_does(
     let audio = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let s = e.session_mut();
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, audio, Clip::audio(cid, "Kept", kept_id, 0, 0, 128));
+    assert!(crate::edit::place_clip(s, audio, Clip::audio(cid, "Kept", kept_id, 0, 0, 128)));
     s.edit.selected_sources = vec![kept_id, gone_id];
     // The replacement kit names neither.
     let other = Dir::new();

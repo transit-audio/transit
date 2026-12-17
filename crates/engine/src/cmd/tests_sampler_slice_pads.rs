@@ -552,7 +552,7 @@ fn notes(e: &mut Engine, t: TrackId, list: &[(u8, i64)]) {
     }
     let s = e.session_mut();
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 8, seq));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 8, seq)));
 }
 
 #[test]

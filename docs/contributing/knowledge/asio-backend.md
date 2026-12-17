@@ -3,7 +3,8 @@
 Code: `crates/audio-asio` (`transit-audio-asio`). Decision: the draft native-ASIO amendment to
 [ADR 0016](../../adr/0016-native-wasapi-backend.md) (not yet accepted); unsafe policy:
 [ADR 0013](../../adr/0013-unsafe-only-in-transit-rt.md) and [`unsafe.md`](unsafe.md). 64-bit Windows
-only; the crate is empty elsewhere. No ASIO SDK, C++, bindgen or LLVM in its build.
+only; the crate is empty elsewhere. No ASIO SDK, C++, bindgen or LLVM in its build. Provenance:
+[`asio-provenance.md`](asio-provenance.md).
 
 ## Building
 
@@ -22,7 +23,7 @@ uses it (no feature since ADR 0046) for Audio system ASIO; see [In the app](#in-
 One dedicated thread, `transit-asio-host`, owns the driver object and makes every `IASIO` call:
 
 - **Why.** Drivers register as `ThreadingModel=Apartment` in-process COM servers, so the object belongs
-  to the STA that created it, and the SDK expects every call on the thread that called `init`. Drivers
+  to the STA that created it, and every call is expected on the thread that called `init`. Drivers
   post messages to the `sysRef` window and open panels on the calling thread, so that thread needs a
   window and a message pump.
 - **Startup.** `CoInitializeEx(COINIT_APARTMENTTHREADED)`, then a hidden message-only window
@@ -46,12 +47,14 @@ One dedicated thread, `transit-asio-host`, owns the driver object and makes ever
 
 Hand-written `#[repr(C)]` structures and the 24-slot `IASIO` vtable (`IUnknown`'s three, then the 21
 ASIO methods of `iasiodrv.h`, `extern "C"` with `this` first: on x64 and ARM64 that is the C++
-`thiscall`). Layouts follow `asio.h` under `#pragma pack(push,4)` (Windows), so `ASIODriverInfo`,
+`thiscall`). Layouts correspond to the published `asio.h` declarations under `#pragma pack(push,4)` (Windows), so `ASIODriverInfo`,
 `ASIOBufferInfo`, `ASIOTimeCode`, `AsioTimeInfo` and `ASIOCallbacks` are `packed(4)`; `ASIOSampleRate` is
 a `double` (`asiosys.h`), `ASIOSamples`/`ASIOTimeStamp` are `{hi, lo}`. Compile-time `size_of` and
 `offset_of` assertions pin every field and vtable slot: `ASIODriverInfo` 172 (`sysRef` at 164),
 `ASIOChannelInfo` 52, `ASIOClockSource` 48, `ASIOBufferInfo` 24, `ASIOTimeCode` 84, `AsioTimeInfo` 48,
 `ASIOTime` 148, `ASIOCallbacks` 32, vtable 24 pointers (`init` slot 3, `outputReady` slot 23).
+During development the layouts were cross-checked against the layout tests of cpal's `asio-sys`
+bindings, which bindgen generates from Steinberg's headers ([provenance](asio-provenance.md)).
 
 Drivers are created with `CoCreateInstanceEx(CLSID, CLSCTX_INPROC_SERVER)` and one `MULTI_QI` whose IID
 is the CLSID (the ASIO convention). `Driver` wraps the raw pointer, is neither `Send` nor `Sync`, and
@@ -75,7 +78,7 @@ functions (`com::fake`), on the real host thread.
 - `AsioBackend::load(name)` keeps a driver loaded and initialized with no buffers: `channels`,
   `latencies`, `buffer_size`, `sample_rate`, `can_sample_rate`, `set_sample_rate`, `control_panel`,
   `refresh`, and `close` (or drop).
-- Errors: `ASE_NotPresent` is `DeviceNotAvailable`; other `ASIOError`s are `Other` with the SDK text and
+- Errors: `ASE_NotPresent` is `DeviceNotAvailable`; other `ASIOError`s are `Other` with the error's text and
   code; `init` false is `DeviceNotAvailable` with the driver's `getErrorMessage`; `CoCreateInstance`
   failures are `Other` with the HRESULT and the DLL path.
 - 32-bit sample types: the `ASIOSTInt32LSB16/18/20/24` data sits at the **least** significant end of the
@@ -114,7 +117,7 @@ Code: `src/session.rs` (host thread), `src/callback.rs` (driver thread, `unsafe`
   and a drop wait (up to 2 s, then a warning) until no buffer switch is inside that direction's
   callback: the switch marks a direction in flight before it reads whether the direction runs, the
   control side changes the state before it reads the mark, both `SeqCst`, so one of them sees the
-  other. The last stream's `stop` is the driver's `stop`, which the SDK makes synchronous.
+  other. The last stream's `stop` is the driver's `stop`, which is synchronous.
 - **Stop from inside a callback** (slice d2). `stop` called inside a driver callback (a render or
   capture callback stopping its own stream, an error callback) or on the host thread cannot wait
   for the host, and the driver's `stop` must not run inside its own buffer switch. The direction
@@ -153,7 +156,7 @@ process makes that sufficient; a second install fails). The callbacks:
   and the user callbacks;
 - call only `outputReady` (after the outputs are filled, when the driver answered `ASE_OK` to it after
   `createBuffers`) and `getSamplePosition` (the `bufferSwitch` path) on the driver object, the two
-  calls the SDK makes from inside the buffer switch;
+  driver calls a host makes from inside the buffer switch;
 - run the user callbacks under `catch_unwind`: a panic is reported once as `StreamError::Other`, the
   callback is not called again and its outputs play silence.
 
@@ -164,7 +167,7 @@ The callback thread joins MMCSS "Pro Audio" at its first buffer switch after eac
 
 `asioMessage`: `kAsioSelectorSupported` (1 for the selectors below), `kAsioEngineVersion` 2,
 `kAsioSupportsTimeInfo` 1 (so drivers call `bufferSwitchTimeInfo`), `kAsioSupportsTimeCode` 0,
-`kAsioBufferSizeChange` 0 (the SDK: "not yet supported ... use kAsioResetRequest instead"),
+`kAsioBufferSizeChange` 0 (a driver that changes its buffer size is expected to send `kAsioResetRequest`),
 `kAsioResetRequest` (counted in `resets`; each open stream gets `StreamError::ResetRequested` once, and
 the app reopens the device, [Reset handling](#reset-handling-slice-d1)),
 `kAsioResyncRequest` (counted in `resets`; the stamps re-anchor at the next callback),
@@ -187,7 +190,7 @@ request. An error that arrives on a driver thread is delivered to the owner's er
   `(QPC, Instant)` pair the stream captured at its own `start()` (`origin_pair`/`relative_ns`, as in
   `transit-audio-wasapi`).
 - **Frame time:** render presents its first frame `getLatencies` output frames after the buffer switch;
-  capture captured its first frame `getLatencies` input frames before it (the SDK's latencies count from
+  capture captured its first frame `getLatencies` input frames before it (ASIO latencies count from
   the buffer switch and include the buffer). Under a calibration the capture frame time is the callback
   plus the output figure minus the measured loop, and the input figure is not used: see
   [Loopback calibration](#loopback-calibration-20-k31).

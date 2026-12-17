@@ -27,7 +27,7 @@ const MATCH_NS: i64 = 1_000_000;
 /// progression), each record's own tempo map places the crossings (model tick `40 k`), and a
 /// crossing within half a sample before a segment's end belongs to the next segment (the sender's
 /// half-sample rule at a loop end).
-fn expected_crossings(trace: &Trace, until: u64) -> Vec<u64> {
+pub(super) fn expected_crossings(trace: &Trace, until: u64) -> Vec<u64> {
     let rate = transit_time::SampleRate::new(48_000).unwrap();
     let first = trace.records.iter().position(|r| r.3 == AppliedKind::Start).expect("a Start record");
     let records = &trace.records[first..];

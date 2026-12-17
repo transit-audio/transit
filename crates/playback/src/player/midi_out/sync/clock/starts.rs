@@ -136,6 +136,60 @@ impl Sender {
         }
     }
 
+    /// ADR 0043 amendment 2026-12-09, items 3 and 9 ("a wrap is as predictable as a local start";
+    /// #804): while Pattern port `i`'s device runs and its latest run has sent the last crossing of
+    /// its lap (it ends at its loop end, nothing ending it), the next lap's carried run is queued
+    /// ahead of the wrap's record, as [`Self::clock_carry`] builds it from that record (a port with a negative Delay only): anchored on
+    /// a Wrap at the loop start presented at the frame presenting the loop end (through the run's
+    /// own mapping), unconfirmed ([`Run::predicted`]) until that record matches it
+    /// ([`Self::clock_confirms`]). A negative Delay beyond the record lead is then honored at the
+    /// wrap. Only one prediction is queued at a time.
+    pub(in super::super) fn clock_predict(&mut self, i: usize, now_ns: u64) {
+        #[cfg(test)]
+        if self.no_prediction {
+            return;
+        }
+        let playing = self.playing();
+        let stop = self.queued_stop(i).is_some();
+        let Some(p) = self.ports.get_mut(i) else { return };
+        let pattern = p.config.clock && p.config.transport && !p.config.song_position;
+        // A Delay of zero or more never puts a Clock before the wrap's presentation, which its record
+        // reaches first: main's path is enough there.
+        let ahead = p.config.delay_ns() < 0;
+        if !(playing && pattern && ahead && p.running && !stop && p.bar_start.is_none() && !matches!(p.plan, Plan::Fault { .. })) {
+            return;
+        }
+        let Some(latest) = p.clock.runs.back().filter(|r| !r.predicted && !r.awaits && r.exhausted() && r.waits_for_wrap()) else { return };
+        let (Some(range), Some(prog)) = (latest.anchor.looped, latest.prog(0)) else { return };
+        let frame = prog.frame_exact(range.end as f64).round().max(0.0) as u64;
+        let Some(host) = prog.presented_at(frame) else { return };
+        let a = latest.anchor;
+        let mut position = a.position;
+        position.sample = range.start;
+        position.fraction = 0;
+        let anchor = AppliedEvent {
+            kind: AppliedKind::Wrap,
+            action: None,
+            epoch: a.epoch.wrapping_add(1),
+            position,
+            output_frame: frame,
+            host_ns: Some(host),
+            ..a
+        };
+        let (map, approximate, lateness, delay) = (Arc::clone(&latest.map), latest.approximate, p.clock.lateness(), p.config.delay_ns());
+        let Some(prog) = Progression::new(&anchor, &map, delay) else { return };
+        let k = prog.first_crossing_on_or_after(prog.origin());
+        let grow = prog.deadline_f(prog.crossing(k)).is_some_and(|d| i128::from(d) + i128::from(lateness) < i128::from(now_ns));
+        let mut run = Run::new(anchor, map, k, false);
+        run.carried = true;
+        run.predicted = true;
+        run.grow = grow;
+        run.offset = lateness;
+        run.approximate = approximate;
+        run.read_ns = now_ns;
+        p.clock.queue(run, delay, now_ns, &mut p.counts);
+    }
+
     /// A continuing record that reports a wrap in its own block ([`Run::wrapped_into`]: Cycle
     /// turned off at the wrap, a tempo adopted in the wrap's block): the port's clock goes on as a
     /// Wrap record would have it (#804): a Pattern port's continues ([`Self::clock_carry`]); a

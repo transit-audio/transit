@@ -18,6 +18,20 @@ fn on(offset: Samples, pitch: u8) -> RecEvent {
 fn off(offset: Samples, pitch: u8) -> RecEvent {
     ev(offset, Msg::NoteOff { pitch, velocity: 0 })
 }
+/// [`build_takes`] with no session and each track's shift, as [`build_laps`] returns it.
+fn build_shifted(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    events: &[RecEvent],
+    cut: &Cut,
+    wrap: Option<Range>,
+    end: Samples,
+    shifts: Shifts<'_>,
+    press: &[crate::take_placement::LeadPiece],
+) -> (Vec<Built>, i64) {
+    let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None, shifts, press);
+    (built.into_iter().map(|(b, _)| b).collect(), merged)
+}
 fn tempo() -> (TempoMap, SampleRate) {
     let s = transit_model::Session::default();
     (s.tempo.clone(), s.sample_rate)
@@ -28,7 +42,7 @@ fn cut(start: Samples, stop: Samples, count_in: Samples) -> Cut {
 fn build_with(events: &[RecEvent], cut: &Cut, wrap: Option<Range>, shift: Samples) -> Vec<Built> {
     let (tempo, sr) = tempo();
     let shifts = [TrackShift { track: T, shift }];
-    build_shifted(&tempo, sr, events, cut, wrap, events_end(events, cut.stop), Shifts(&shifts)).0
+    build_shifted(&tempo, sr, events, cut, wrap, events_end(events, cut.stop), Shifts(&shifts), &[]).0
 }
 fn notes(b: &Built) -> Vec<(u8, i64, i64)> {
     b.sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect()
@@ -129,8 +143,8 @@ fn a_written_zero_shift_builds_as_the_base() {
     for ((events, c, wrap), want) in passes.into_iter().zip(base) {
         let end = events_end(&events, c.stop);
         let written = [TrackShift { track: T, shift: 0 }];
-        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts(&written)).0), want, "written zero {c:?}");
-        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default()).0), want, "no shifts {c:?}");
+        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts(&written), &[]).0), want, "written zero {c:?}");
+        assert_eq!(seen(build_shifted(&tempo, sr, &events, &c, wrap, end, Shifts::default(), &[]).0), want, "no shifts {c:?}");
     }
 }
 
@@ -174,4 +188,53 @@ fn a_midi_pass_wholly_in_its_lead_is_placed_by_stop_and_said() {
     let where_ = e.session().format_position(94_000, e.session().edit.main_counter);
     let said: Vec<&String> = e.messages_since(mark).iter().filter(|m| m.contains("of material placed before the record start")).collect();
     assert_eq!(said, [&format!("The take on Keys contains only 0.01 s of material placed before the record start. It was kept at {where_}.")]);
+}
+
+/// The review's case (a) of the pass end (R1 finding 1): the end counts as captured, so an event
+/// captured at the end (here 5,000) is not the pass's even though its shifted position (2,600) lies
+/// inside it: membership is a capture fact. The note before it is placed at 600 since the latch.
+/// Negative control: the filter after `shifted` (on placed offsets) admits pitch 62.
+#[test]
+fn boundary_a_an_event_captured_at_the_end_is_left_out_though_placed_inside_it() {
+    let (tempo, sr) = tempo();
+    let events = [on(3_000, 60), off(4_000, 60), on(5_000, 62), off(5_500, 62)];
+    let shifts = [TrackShift { track: T, shift: 2_400 }];
+    let built = build_shifted(&tempo, sr, &events, &cut(96_000, 5_000, 0), None, 5_000, Shifts(&shifts), &[]).0;
+    assert_eq!(built.len(), 1);
+    assert_eq!(notes(&built[0]), vec![(60, 24, 40)], "600 to 1,600 since the latch; nothing of pitch 62");
+}
+
+/// The laps of a cycle pass end where the track's Stop is placed (R1 finding 1, the laps): over the
+/// loop 48,000 to 96,000, latched at its start, a shift of 2,400 places Stop (97,000 captured) at
+/// 94,600, before the wrap, so the pass has two laps and the note still held at Stop (on at 60,000,
+/// placed 57,600) is not carried into a third. Each lap's extent is asserted: both lie over the
+/// loop. At no shift the same pass ran past the wrap and has three laps. Negative control: laps cut
+/// through the end as captured (no `- s`) give a third lap holding pitch 62.
+#[test]
+fn a_shifted_cycle_pass_has_its_laps_through_its_placed_end() {
+    let w = Range::new(48_000, 96_000);
+    let events = [on(3_000, 60), off(5_000, 60), on(60_000, 62)];
+    let c = cut(48_000, 97_000, 0);
+    let laps = |built: &[Built]| built.iter().map(|b| (b.pass, b.range)).collect::<Vec<_>>();
+    let shifted = build_with(&events, &c, Some(w), 2_400);
+    assert_eq!(laps(&shifted), vec![(0, w), (1, w)], "two laps over the loop");
+    // 600 to 2,600 since the latch; pitch 62 from 57,600 (tick 384) to the lap's end (96,000).
+    assert_eq!(notes(&shifted[0]), vec![(60, 24, 80)]);
+    assert_eq!(notes(&shifted[1]), vec![(62, 384, 1_536)]);
+    let today = build_with(&events, &c, Some(w), 0);
+    assert_eq!(laps(&today), vec![(0, w), (1, w), (2, w)], "no shift: Stop past the wrap");
+}
+
+/// The lead-only line (ADR 0073 rule 3.3, N7) at the pass end (R2 T2): it is decided on the events
+/// the pass keeps, those before its end as captured, as `build_takes` decides. A late event at the
+/// end, past the shift, no longer hides the line (a: two notes' worth at -2,000, 500 long), and an
+/// event past the end inside the shift no longer widens it (b: 1,000 long, not 2,000). Negative
+/// control: `lead_only` without the filter says nothing for (a) and 2,000 for (b).
+#[test]
+fn the_lead_only_line_counts_only_the_events_before_the_pass_end() {
+    let (c, shifts) = (cut(96_000, 5_000, 0), |shift| [TrackShift { track: T, shift }]);
+    let late = [on(400, 60), off(900, 60), on(5_000, 62)];
+    assert_eq!(lead_only(&late, &c, Shifts(&shifts(2_400)), 5_000), vec![(T, -2_000, 500)], "(a) the line is said");
+    let inside = [on(1_000, 60), off(2_000, 60), on(3_000, 62)];
+    assert_eq!(lead_only(&inside, &c, Shifts(&shifts(5_000)), 2_500), vec![(T, -4_000, 1_000)], "(b) its span");
 }

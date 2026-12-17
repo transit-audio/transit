@@ -10,6 +10,7 @@ the ADRs. A new topic gets a new file and a row here.
 | [`clocks.md`](clocks.md) | Device timing, timestamps, MIDI timing, latency. |
 | [`wasapi-modes.md`](wasapi-modes.md) | The native WASAPI backend's shared and exclusive opens. |
 | [`asio-backend.md`](asio-backend.md) | The native ASIO backend: host thread, bindings, driver listing, streaming, stamps, the open-order rule. |
+| [`asio-provenance.md`](asio-provenance.md) | What the ASIO crate contains, how its interface declarations were checked, its unsafe containment, and what we do not claim. |
 | [`jack-backend.md`](jack-backend.md) | The native JACK backend (Linux): runtime-loaded libjack, port groups, the client lifecycle, the watcher. |
 | [`plan-renderer.md`](plan-renderer.md) | `crates/mix`: compile, render, PDC, sinks. |
 | [`hosted-block.md`](hosted-block.md) | What hosted plug-ins are told about block size, the render cap, the preparation log lines. |

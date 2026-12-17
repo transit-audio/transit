@@ -413,6 +413,12 @@ fn a_tempo_change_moves_ticks_material_with_the_bars_and_leaves_samples_audio_in
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     };
     t.app.place_takes(&plan, vec![(audio, wav)], 192_000, 1);
     t.app.run("automation.write_range", json!({"track": inst.0, "param": "volume", "start": 96_000, "end": 192_000, "value": -6.0})).unwrap();

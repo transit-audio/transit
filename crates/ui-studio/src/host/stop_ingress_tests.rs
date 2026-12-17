@@ -11,7 +11,8 @@
 //! MIDI thread has put the events in the audio thread's lane (its `admitted` count), then runs
 //! exactly the blocks it names, so which callback dispatches an event is chosen by the test, never
 //! by the MIDI thread's timing: the frames, the take and the placed clips are reproducible, and
-//! are pinned to what the base captured and placed with the same seam.
+//! are pinned to what the base captured and placed with the same seam, except the placement of a
+//! note captured as the pass's last event, which the base dropped (audit A2-F4; see (b)).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -200,28 +201,41 @@ const POSITION: i64 = 5632;
 /// (a) Notes offered before the Stop's submission and still in the lane are revoked at dispatch by
 /// the cutoff, even when the block that dispatches them runs before the Stop is applied: in that
 /// block the note played after the submission is captured (so recording was still on) and neither
-/// message of the earlier note reaches the capture decision. The same on the base.
+/// message of the earlier note reaches the capture decision. The capture is the same on the base;
+/// the placement is (b)'s, where the base dropped the note-on of 64 (audit A2-F4).
 #[test]
 fn midi_offered_before_the_stop_and_not_yet_dispatched_is_revoked() {
     let pass = stop_around(true, true);
     assert_eq!((pass.decided, pass.captured), (1, 1), "only the note-on of 64 reached the capture decision, and it was captured");
     assert_eq!(pass.take, [BEFORE[0], BEFORE[1], LATE], "note 62, offered before the Stop, is not in the take");
     assert_eq!(pass.position, POSITION);
-    assert_eq!(pass.clips, vec![(0, 5760, vec![(60, 26, 102)])], "the placed clip, as the base places it");
+    assert_eq!(
+        pass.clips,
+        vec![(0, 5775, vec![(60, 26, 102), (64, 230, 1)])],
+        "the placed clip holds the captured note-on of 64 (ADR 0026 lap-limit amendment, item 3) and runs through its next tick, so it plays (ruling N-1)"
+    );
 }
 
 /// (b) A note offered after the Stop's submission and dispatched while the Stop is still unapplied
 /// (the Stop reached the lane after that block's actions service) is captured and is in the take
-/// the finalization reads. The placement then cuts it: it starts after the end the host computed
-/// for the pass (the position it had published), while the pass end still reaches its frame, so
-/// the clip is longer than in (c). The same on the base.
+/// the finalization reads, and the placement places it: the pass's end is the furthest of the Stop
+/// position, the take files and the last captured MIDI event (ADR 0026 lap-limit amendment, item
+/// 3), so a captured event past the position the host finalized from is the pass's. Its note-off
+/// was never played, so it is held to where the recording ended, one sample past its frame (one
+/// tick), and the clip runs through that tick's end, 5,775, so the note plays (ruling N-1 (a)):
+/// longer than in (c). The capture is the same on the base; the base placed the clip
+/// to 5,760 without the note, dropping it as the last captured event (audit A2-F4, #808).
 #[test]
 fn midi_offered_after_the_stop_and_dispatched_before_it_applies_is_in_the_take() {
     let pass = stop_around(false, true);
     assert_eq!((pass.decided, pass.captured), (1, 1), "the note-on of 64 was captured");
     assert_eq!(pass.take, [BEFORE[0], BEFORE[1], LATE], "note 64 is in the take");
     assert_eq!(pass.position, POSITION);
-    assert_eq!(pass.clips, vec![(0, 5760, vec![(60, 26, 102)])], "the placed clip, as the base places it");
+    assert_eq!(
+        pass.clips,
+        vec![(0, 5775, vec![(60, 26, 102), (64, 230, 1)])],
+        "the placed clip holds the captured note-on of 64 (ADR 0026 lap-limit amendment, item 3) and runs through its next tick, so it plays (ruling N-1)"
+    );
 }
 
 /// (c) A note offered after the Stop's submission and dispatched by the block that applies the Stop

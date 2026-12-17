@@ -62,6 +62,21 @@ pub struct Header {
     /// activation every shift is 0. Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shifts: Vec<crate::take_placement::TrackShift>,
+    /// A punch's press lead (ADR 0073 rule 3.13): its pieces and the lead's length they were made
+    /// for, written with the header before anything is placed (rule 3.12), so recovery places the
+    /// press lead as Stop does. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<crate::take_placement::PassPress>,
+    /// The pass's identity (ADR 0039 amendment 2026-12-08, O.4.1), so recovery can tell this
+    /// pass's journal from another's (ADR 0073 amendment 2026-12-13, part 7). `None` in a journal
+    /// written before it existed. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_id: Option<transit_model::PassId>,
+    /// The transport identity of the latch the journal's offsets count from: the record start's
+    /// ticket and the latch's output-device frame, as a take file's origin carries them (part 7).
+    /// `None` in a journal written before it existed. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latch_id: Option<crate::take_placement::LatchId>,
 }
 
 /// The device and session side of a [`Header`].
@@ -90,7 +105,15 @@ impl Header {
             count_in: plan.count_in,
             punch_in: plan.punch_in,
             shifts: Vec::new(),
+            press: plan.press.clone(),
+            pass_id: plan.pass_id,
+            latch_id: None,
         }
+    }
+
+    /// The header with the transport identity of its latch (part 7).
+    pub fn with_latch(self, latch_id: crate::take_placement::LatchId) -> Header {
+        Header { latch_id: Some(latch_id), ..self }
     }
 
     /// The header with each armed track's latched shift (ADR 0073 rule 3.12).
@@ -116,6 +139,10 @@ pub struct Record {
     /// The event's own arrival had no device clock mapping: its frame is the fallback stamp.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmapped: bool,
+    /// It arrived at or after the pass's press (ADR 0073 rule 3.13): press lead, kept before the
+    /// latch when the header carries the press. Absent (false) in a journal written before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub press: bool,
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -456,6 +483,9 @@ impl Journal {
         self.records
             .iter()
             .filter(|r| h.tracks.contains(&r.track))
+            // With a press (ADR 0073 rule 3.13), what came before the latch is kept only when the
+            // capture flagged it as pressed: membership by arrival, never by a negative offset.
+            .filter(|r| h.press.is_none() || r.press || r.frame >= h.output_frame)
             .filter_map(|r| {
                 let frames = i128::from(r.frame) - i128::from(h.output_frame);
                 let samples = (frames * i128::from(h.session_rate) + rate / 2).div_euclid(rate);
@@ -555,8 +585,15 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         cycle: h.loop_range,
         end: None,
         count_in: h.count_in,
-        pass_id: None,
+        // The pass and the latch the journal names (ADR 0073 amendment 2026-12-13, part 7).
+        pass_id: h.pass_id,
         punch_in: h.punch_in,
+        press: h.press.clone(),
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        latch_id: h.latch_id,
+        unplaced: None,
     };
     let held = journal.snapshot.clone();
     Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone() })
@@ -630,12 +667,18 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         };
         let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         Header::new(latch, &plan, None, tracks)
     }
     fn rec(frame: u64, msg: Msg) -> Record {
-        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false }
+        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false }
     }
     /// ADR 0073 amendment A1 (S1-λ): a record keeps its event's lookahead and whether its own
     /// arrival was unmapped; a record without either writes exactly the line it wrote before (so a
@@ -869,13 +912,21 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         };
         let latch = Latch { output_frame: 10_000, position: 96_000, device_rate: 48_000, session_rate: 48_000 };
         let header = Header::new(latch, &plan, loop_range, vec![t]);
         // Lap length 48,000: a note from 10,000 to 60,000 after the latch crosses one wrap, and a
         // controller lands in the second lap.
-        let records: Vec<Record> =
-            msgs.iter().map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false }).collect();
+        let records: Vec<Record> = msgs
+            .iter()
+            .map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false })
+            .collect();
         let mut w = Writer::new(path.clone());
         w.append(&header, &records, records.len()).unwrap();
         w.flush().unwrap();

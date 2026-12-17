@@ -502,6 +502,10 @@ pub struct Sender {
     /// The latest worker readout the sender was handed (a record observed, a dispatch, a Resync):
     /// when a run dropped at the run limit was dropped, for its bridge (ADR 0066 section 6).
     readout: u64,
+    /// Tests only: no next lap is predicted ahead of its wrap's record (main's path, #804), the
+    /// reference a fixture compares the same history with.
+    #[cfg(test)]
+    pub(crate) no_prediction: bool,
 }
 
 impl Sender {
@@ -526,6 +530,8 @@ impl Sender {
             fence: Arc::new(AtomicU64::new(0)),
             grid: grid::Grid::default(),
             readout: 0,
+            #[cfg(test)]
+            no_prediction: false,
         }
     }
 

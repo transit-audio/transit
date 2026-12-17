@@ -16,7 +16,14 @@ pub(crate) const WAIT_NS: u64 = 1_000_000_000;
 struct Shared {
     state: AtomicU8,
     frame: AtomicU64,
+    /// The press's input frame (`NO_PRESS`: none), and the history generation of a fallback frame
+    /// (`CLOCK`: placed by the input clock). Stored before the state that publishes them.
+    press: AtomicU64,
+    press_generation: AtomicU64,
 }
+
+const NO_PRESS: u64 = u64::MAX;
+const CLOCK: u64 = u64::MAX;
 
 pub(crate) struct Mapping {
     start: Reader,
@@ -32,13 +39,28 @@ pub(crate) struct Mapping {
     invalidations: Option<u64>,
 }
 
+/// Where the press of a punch in on the fly lies on the input (ADR 0073 rule 3.13), placed with its
+/// latch: by the input clock (the map that placed the latch, or the last validated one it fell back
+/// to), or, where the latch fell back to its duplex ordinal, at the press's own committed fallback
+/// frame, which names the input history generation it was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressFrame {
+    Clock(u64),
+    Fallback(super::PressFallback),
+}
+
 pub(crate) struct InputStart {
     shared: Arc<Shared>,
     finished: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) fn pair(start: Reader, input: ClockKey) -> (Mapping, InputStart) {
-    let shared = Arc::new(Shared { state: AtomicU8::new(PENDING), frame: AtomicU64::new(0) });
+    let shared = Arc::new(Shared {
+        state: AtomicU8::new(PENDING),
+        frame: AtomicU64::new(0),
+        press: AtomicU64::new(NO_PRESS),
+        press_generation: AtomicU64::new(CLOCK),
+    });
     (Mapping { start, input, shared: Arc::clone(&shared), last: None, deadline: None, invalidations: None }, InputStart { shared, finished: None })
 }
 
@@ -85,6 +107,10 @@ impl Mapping {
         let mapped =
             (point.host_ns != 0).then(|| map.zip(now)).flatten().and_then(|(map, now)| map.host_to_frame(self.input, point.host_ns, now).ok());
         if let Some(frame) = mapped {
+            // The press by the same map (rule 3.13): its host time through the map that placed the
+            // latch; a press the map cannot place is none (the take starts at its latch).
+            let press = self.start.press().and_then(|p| map.zip(now).and_then(|(map, now)| map.host_to_frame(self.input, p.host_ns, now).ok()));
+            self.set_press(press.map(PressFrame::Clock));
             self.shared.frame.store(frame, Ordering::Relaxed);
             self.shared.state.store(READY, Ordering::Release);
             return true;
@@ -100,6 +126,10 @@ impl Mapping {
             }
             if let Some(frame) = self.projected(point.host_ns) {
                 log::warn!("recording input placed by the last validated input clock map (no current map placed the start); the take is approximate");
+                // The press by the same last map; never by the press's committed fallback, which
+                // stands only beside a duplex ordinal (the #810 review, item 8).
+                let press = self.start.press().and_then(|p| self.projected(p.host_ns));
+                self.set_press(press.map(PressFrame::Clock));
                 self.place_approximately(frame);
                 return true;
             }
@@ -107,11 +137,23 @@ impl Mapping {
         match ordinal {
             Some(frame) => {
                 log::warn!("recording input placed by input frame ordinal (no validated device clock); the take is approximate");
+                // The press by its own committed fallback, as the latch by its own ordinal.
+                self.set_press(self.start.press().and_then(|p| p.fallback).map(PressFrame::Fallback));
                 self.place_approximately(frame);
             }
             None => self.shared.state.store(FAILED, Ordering::Release),
         }
         true
+    }
+
+    fn set_press(&self, press: Option<PressFrame>) {
+        let (frame, generation) = match press {
+            None => (NO_PRESS, CLOCK),
+            Some(PressFrame::Clock(frame)) => (frame, CLOCK),
+            Some(PressFrame::Fallback(f)) => (f.frame, f.generation),
+        };
+        self.shared.press.store(frame, Ordering::Relaxed);
+        self.shared.press_generation.store(generation, Ordering::Relaxed);
     }
 
     fn place_approximately(&self, frame: u64) {
@@ -146,6 +188,20 @@ impl InputStart {
         self.finished = Some(finished);
         self
     }
+    /// The press's input frame, once the start is placed ([`InputStart::frame`] is `Some`); None
+    /// for a start without a press, or one its latch's path could not place.
+    pub(crate) fn press(&self) -> Option<PressFrame> {
+        if !matches!(self.shared.state.load(Ordering::Acquire), READY | READY_APPROXIMATE) {
+            return None;
+        }
+        let frame = self.shared.press.load(Ordering::Relaxed);
+        let generation = self.shared.press_generation.load(Ordering::Relaxed);
+        (frame != NO_PRESS).then_some(match generation {
+            CLOCK => PressFrame::Clock(frame),
+            generation => PressFrame::Fallback(super::PressFallback { generation, frame }),
+        })
+    }
+
     pub(crate) fn frame(&self) -> Result<Option<u64>, &'static str> {
         let mut state = self.shared.state.load(Ordering::Acquire);
         if state == PENDING && self.finished.as_ref().is_some_and(|finished| finished.load(Ordering::Acquire)) {

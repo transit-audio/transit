@@ -144,7 +144,7 @@ fn a_tempo_wheel_that_would_squeeze_a_loop_while_recording_says_the_recording_te
     let id = s.new_clip_id();
     let mut clip = transit_model::Clip::midi(id, "tiny", 0, 1000, transit_midi::Sequence::default());
     clip.looping = Some(transit_model::ClipLoop { start: 0, end: 64 });
-    transit_engine::edit::place_clip(s, t, clip);
+    assert!(transit_engine::edit::place_clip(s, t, clip));
     app.run("transport.record", json!({})).unwrap();
     until(&mut app, 400, in_recording);
     app.status.clear();
@@ -170,7 +170,17 @@ fn note(frame: u64, track: TrackId, on: bool) -> transit_playback::midi_capture:
     } else {
         transit_mix::Message::NoteOff { key: 60, velocity: 0, id: transit_mix::NoteId::NONE }
     };
-    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false, lead: 0, unmapped: false }
+    transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    }
 }
 
 /// The window after Stop: the Stop places the take inside its own transition, before the command

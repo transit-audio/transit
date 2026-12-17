@@ -5,6 +5,9 @@
 //! coefficient near 1 cannot hold a long time constant to within one sample). Every one forwards to the portable
 //! math seam on every build, `std` or not (ADR 0055, 2.6), so desktop and bare metal run the same code.
 //!
+//! The dry/processed transition's table (#816, ADR 0053 M1) is computed in `prepare` only, with the
+//! f64 `cos`; nothing in the render, the setters or `reset` calls it.
+//!
 //! The per-sample gain conversion takes the seam's exact path (ADR 0055, 2.9: `exp2` in f64, rounded
 //! once), the choice ADR 0055 proposes for this device unless it is over its CPU budget.
 
@@ -35,6 +38,12 @@ pub(crate) fn exp(x: f32) -> f32 {
 #[inline]
 pub(crate) fn exp_f64(x: f64) -> f64 {
     transit_math::f64::exp(x)
+}
+
+/// Cosine in radians, in f64: the transition table only (`prepare`).
+#[inline]
+pub(crate) fn cos_f64(x: f64) -> f64 {
+    transit_math::f64::cos(x)
 }
 
 /// Tangent in radians.

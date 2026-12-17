@@ -1,5 +1,7 @@
 //! The processor (ADR 0053 decisions 3 to 8, 10): Input gain → split → per band detector, gain change
-//! and band Gain → solo mute → sum → Output gain, all on the processor's own sample clock.
+//! and band Gain → solo mute → sum → Output gain, all on the processor's own sample clock. While the
+//! effective controls ask for no band processing the output is the dry path (#816, M1), and a change
+//! of path runs the 3 ms transition of [`crate::transition`].
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -8,6 +10,7 @@ use crate::curves::{boost_target_db, downward_db};
 use crate::math::{self, LOG2_TO_DB};
 use crate::smooth::{Ramp, Smoother, ramp_step, time_coef};
 use crate::split::{Coefs, Split};
+use crate::transition::Transition;
 use crate::{BANDS, BandControl, Control, FALL_MS, sane_rate, used_crossovers};
 
 /// Coefficients are recomputed every this many samples of the sample clock (the Filter's `CONTROL`).
@@ -115,9 +118,11 @@ pub(crate) fn time_coef_f64(ms: f32, sr: f32) -> f64 {
 impl Band {
     /// One sample of the band's detector, curves and ballistics for the linked detector input `d`
     /// (finite, ≥ 0). Returns the band's linear gain (the gain change times the band Gain) and its
-    /// solo mute, and folds the band's meter values into `meter`.
+    /// solo mute, folds the band's input and output peaks into `meter` and writes the applied boost
+    /// and reduction in dB into `dir` (the processor folds those only while the processed path is
+    /// heard: at the dry endpoint both read exactly 0, #816).
     #[inline]
-    pub(crate) fn tick(&mut self, d: f32, depth: f32, down: f32, up: f32, meter: &mut [f32; 4]) -> (f32, f32) {
+    pub(crate) fn tick(&mut self, d: f32, depth: f32, down: f32, up: f32, meter: &mut [f32; 4], dir: &mut [f32; 2]) -> (f32, f32) {
         let td = self.down_thr.next();
         let tu = self.up_thr.next();
         let rd = self.down_ratio.next();
@@ -139,8 +144,7 @@ impl Band {
         // The gain change in f64 from the f64 states, rounded once to f32 (decision 7).
         let change = (f64::from(k) * (f64::from(up) * self.b - f64::from(down) * self.r)) as f32;
         let gain = math::db_to_gain(change) * (1.0 + on * (gs - 1.0));
-        meter[Meters::BOOST] = meter[Meters::BOOST].max(k * up * b);
-        meter[Meters::REDUCTION] = meter[Meters::REDUCTION].max(k * down * r);
+        *dir = [k * up * b, k * down * r];
         meter[Meters::BAND_IN] = meter[Meters::BAND_IN].max(d);
         meter[Meters::BAND_OUT] = meter[Meters::BAND_OUT].max(d * gain);
         (gain, mute)
@@ -182,6 +186,10 @@ pub struct MultibandDynamics {
     /// One sample's bands per channel (sized in `prepare`).
     pub(crate) scratch: Vec<[f32; BANDS]>,
     pub(crate) meters: Meters,
+    /// The dry/processed transition (#816, M1).
+    pub(crate) path: Transition,
+    /// Test seam: the processed path requested whatever the controls (the active unity split).
+    pub(crate) hold_split: bool,
 }
 
 impl Default for MultibandDynamics {
@@ -215,6 +223,8 @@ impl MultibandDynamics {
             split: Vec::new(),
             scratch: Vec::new(),
             meters: Meters::default(),
+            path: Transition::default(),
+            hold_split: false,
         };
         for c in Control::ALL {
             p.set(c, c.default_value());
@@ -222,6 +232,8 @@ impl MultibandDynamics {
         p.set_times();
         p.snap();
         p.control_tick();
+        let processed = p.wants_split();
+        p.path.settle(processed);
         p
     }
 
@@ -234,13 +246,15 @@ impl MultibandDynamics {
         self.scratch = vec![[0.0; BANDS]; channels];
         self.set_times();
         self.retarget_crossovers();
+        self.path.prepare(self.sr);
         self.prepared = true;
         self.reset();
     }
 
     /// Clears the split, the detectors, the reduction and boost states and the meters, snaps every
     /// smoother and ramp to its target, sets the sample clock to 0 and recomputes the coefficients
-    /// (decision 8).
+    /// (decision 8); the path is the one the snapped controls select, with no transition pending
+    /// (#816, M1).
     pub fn reset(&mut self) {
         self.split.iter_mut().for_each(|s| *s = Split::default());
         for b in &mut self.bands {
@@ -252,6 +266,8 @@ impl MultibandDynamics {
         self.snap();
         self.clock = 0;
         self.control_tick();
+        let processed = self.wants_split();
+        self.path.settle(processed);
     }
 
     /// The prepared sample rate.
@@ -374,13 +390,33 @@ impl MultibandDynamics {
                 self.scratch[c] = bands;
             }
             let mut g = [0.0f32; BANDS];
-            for (((gb, band), peak), meter) in g.iter_mut().zip(&mut self.bands).zip(d).zip(&mut meters.bands) {
-                let (gain, mute) = band.tick(peak, depth, down, up, meter);
+            let mut directions = [[0.0f32; 2]; BANDS];
+            for ((((gb, band), peak), meter), dir) in g.iter_mut().zip(&mut self.bands).zip(d).zip(&mut meters.bands).zip(&mut directions) {
+                let (gain, mute) = band.tick(peak, depth, down, up, meter, dir);
                 *gb = gain * mute;
             }
+            // The path for this sample, from the controls after this sample's smoothing (M1).
+            let processed = self.wants_split();
+            let w = self.path.next(processed, self.clock);
+            if w != 0.0 {
+                // The processed branch is heard: its applied boost and reduction are read.
+                for (meter, dir) in meters.bands.iter_mut().zip(directions) {
+                    meter[Meters::BOOST] = meter[Meters::BOOST].max(dir[0]);
+                    meter[Meters::REDUCTION] = meter[Meters::REDUCTION].max(dir[1]);
+                }
+            }
+            let unity = gin == 1.0 && gout == 1.0;
             for (c, ch) in io[..nch].iter_mut().enumerate() {
-                let [lo, mi, hi] = self.scratch[c];
-                let y = (lo * g[0] + mi * g[1] + hi * g[2]) * gout;
+                let x = ch.as_mut()[n];
+                let x = if x.is_finite() { x.clamp(-INPUT_LIMIT, INPUT_LIMIT) } else { 0.0 };
+                let dry = if unity { x } else { (x * gin) * gout };
+                let y = if w == 0.0 {
+                    dry
+                } else {
+                    let [lo, mi, hi] = self.scratch[c];
+                    let s = (lo * g[0] + mi * g[1] + hi * g[2]) * gout;
+                    if w == 1.0 { s } else { (1.0 - w) * dry + w * s }
+                };
                 ch.as_mut()[n] = y;
                 let well = &mut meters.io[1][c & 1];
                 *well = well.max(y.abs());
@@ -392,6 +428,46 @@ impl MultibandDynamics {
             }
         }
         self.meters = meters;
+    }
+
+    /// Whether the effective (smoothed) controls ask for the processed path (#816, M1): a solo mute
+    /// that is not exactly 1, or a band that is on (its On ramp above 0) and either has a smoothed
+    /// Gain other than exactly 1 or a dynamic gain change that is not disabled. A direction is disabled
+    /// by its amount at exactly 0 or the band's ratio at exactly 1:1; Depth at exactly 0 disables both.
+    /// Thresholds, times, crossovers, Input, Output, the detector and the gain states never enter.
+    /// Constant work, no allocation (once per sample, all channels together).
+    pub(crate) fn wants_split(&self) -> bool {
+        if self.hold_split {
+            return true;
+        }
+        let (depth, down, up) = (self.depth.cur, self.downward.cur, self.upward.cur);
+        self.bands.iter().any(|b| {
+            let on = b.on_ramp.cur != 0.0;
+            let dynamics = depth != 0.0 && ((down != 0.0 && b.down_ratio.cur != 1.0) || (up != 0.0 && b.up_ratio.cur != 1.0));
+            b.mute.cur != 1.0 || (on && (b.gain.cur != 1.0 || dynamics))
+        })
+    }
+
+    /// Test seam (feature `testing`): holds the processed path requested whatever the controls (the
+    /// active unity split at Depth 0, for the flat-sum comparison and the transition's tests). Taking
+    /// it off returns to following the controls, through the transition.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_split(&mut self, on: bool) {
+        self.hold_split = on;
+    }
+
+    /// Test seam: a transition of `k` samples instead of 3 ms (`k = 1` switches abruptly), for the
+    /// click tests' negative control. Allocates.
+    #[cfg(test)]
+    pub(crate) fn set_transition_samples(&mut self, k: usize) {
+        self.path.build(k);
+    }
+
+    /// The transition's current weight of the processed path (0 dry, 1 processed), for the tests.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn processed_weight(&self) -> f32 {
+        self.path.weight()
     }
 
     /// Recomputes the split coefficients from the smoothed crossovers and the bands' effective attack

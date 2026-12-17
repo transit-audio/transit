@@ -24,18 +24,24 @@ pub mod inspect;
 pub mod io;
 pub mod kept;
 pub mod kept_pass;
+pub mod locks;
 pub mod midi_journal;
 pub mod midi_take;
 mod midi_undo;
+pub mod notice;
+pub(crate) mod orphan_takes;
 pub mod path_latency;
 mod plugin_hosts;
 pub mod presets;
+pub(crate) mod press_lead;
 mod punch_edges;
+pub mod recording_notice;
 pub mod retime;
 pub mod score;
 pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
+pub(crate) mod take_origin;
 pub mod take_placement;
 pub mod takes;
 pub mod tempo_lock;
@@ -77,6 +83,14 @@ pub enum EngineError {
     /// A refusal whose text is the whole message, for the status line (ADR 0028 decision 19).
     #[error("{0}")]
     Refused(String),
+}
+
+/// A placement over a locked clip (#819) is refused with the notice naming the track as the whole
+/// message, as the status line shows the other refusals.
+impl From<edit::LockedDestination> for EngineError {
+    fn from(why: edit::LockedDestination) -> Self {
+        EngineError::Refused(why.to_string())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -219,7 +233,12 @@ pub struct Engine {
     /// Undo steps pushed since creation; unlike the history length it still counts at `history_limit`.
     undo_pushes: u64,
     pub history_limit: usize,
+    /// Commands write it with [`Engine::set_clipboard`], so a refused command leaves it as it was.
     pub clipboard: Clipboard,
+    /// The clipboard as it was before the command running now replaced it ([`Engine::set_clipboard`]).
+    clipboard_before: Option<Clipboard>,
+    /// How many commands are running, one inside another ([`Engine::execute_unspared`]).
+    exec_depth: u32,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
     /// The capabilities a host attached (ADR 0062 section 8); `None`: computed from `transport`.
@@ -262,6 +281,10 @@ pub struct Engine {
     /// Take files placed with a last lap too short to be a take (#634), counted since creation:
     /// exact however many messages the 100-entry list has dropped since.
     short_laps: u64,
+    /// What the engine said to the musician as notices (`notice`; recording outcomes first).
+    notices: notice::NoticeLog,
+    /// Ordinals given to recording passes without an identity, for their notices' occurrence.
+    local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
     /// Kept out of the document so selecting never marks the session modified.
     pub last_selection: Option<(transit_time::Range, Vec<TrackId>)>,
@@ -345,8 +368,12 @@ impl Engine {
             undo_pushes: 0,
             message_pushes: 0,
             short_laps: 0,
+            notices: notice::NoticeLog::default(),
+            local_passes: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
+            clipboard_before: None,
+            exec_depth: 0,
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
             capabilities: None,
@@ -949,7 +976,20 @@ impl Engine {
         self.execute_scoped(id, params, Some(mode))
     }
 
+    /// [`Engine::execute_unspared`], with the edit-locked clips of a selection left out of a
+    /// command that changes clips one by one, or the locked clips of one that moves them, and the
+    /// result's `notice` saying so (#819).
     fn execute_scoped(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
+        let Some((params, notice)) = locks::spare_locked(self, id, params)? else { return self.execute_unspared(id, params, mode) };
+        let mut v = self.execute_unspared(id, &params, mode)?;
+        if let Some(o) = v.as_object_mut() {
+            o.insert("notice".into(), notice.into());
+            o.insert("kept_locked".into(), true.into());
+        }
+        Ok(v)
+    }
+
+    fn execute_unspared(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         self.check_enabled(spec, params)?;
         if spec.view {
@@ -961,6 +1001,8 @@ impl Engine {
         let dirty = self.dirty;
         self.state_marks.clear();
         self.profile_marks.clear();
+        let outer_clipboard = self.clipboard_before.take();
+        self.exec_depth += 1;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let scoped = mode.filter(|m| *m != before.edit.edit_mode).map(|m| {
                 Arc::make_mut(&mut self.doc).edit.edit_mode = m;
@@ -984,6 +1026,8 @@ impl Engine {
                 Ok(value)
             })
         });
+        self.exec_depth -= 1;
+        self.settle_clipboard(outer_clipboard, matches!(result, Ok(Ok(_))));
         let result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1028,11 +1072,44 @@ impl Engine {
         }
     }
 
+    /// Put `cb` on the clipboard from inside a command. If the command is refused or fails, the
+    /// clipboard goes back to what it was: a refused command changes nothing (#819).
+    pub(crate) fn set_clipboard(&mut self, cb: Clipboard) {
+        let old = std::mem::replace(&mut self.clipboard, cb);
+        if self.exec_depth > 0 && self.clipboard_before.is_none() {
+            self.clipboard_before = Some(old);
+        }
+    }
+
+    /// After a command ends: when it failed, the clipboard it replaced comes back; when it
+    /// succeeded inside another command, the clipboard to restore stays the outer one's
+    /// (`outer`, the oldest), so a refusal of the outer command still restores it.
+    fn settle_clipboard(&mut self, outer: Option<Clipboard>, ok: bool) {
+        let replaced = self.clipboard_before.take();
+        if !ok && let Some(old) = replaced {
+            self.clipboard = old;
+            self.clipboard_before = outer;
+        } else if self.exec_depth > 0 {
+            self.clipboard_before = outer.or(replaced);
+        }
+    }
+
+    /// The checks every edit gets after it runs ([`Engine::validate_edit`]), run now by a command
+    /// about to do what a refusal afterwards could not undo (take a staged import, push its own
+    /// undo step), so that the refusal comes first (#819).
+    pub(crate) fn validate_now(&self, id: &str, before: &Arc<Session>) -> Result<()> {
+        self.validate_edit(id, before, &Arc::clone(&self.saved))
+    }
+
     fn validate_edit(&self, id: &str, before: &Arc<Session>, saved: &Arc<Session>) -> Result<()> {
         // Opening a document replaces the saved snapshot too; existing route problems are
         // reported on open. Ordinary edits may introduce neither loops nor insert conflicts.
         if Arc::ptr_eq(before, &self.doc) || !Arc::ptr_eq(saved, &self.saved) {
             return Ok(());
+        }
+        // The edit lock (#819): no command changes or removes an edit-locked clip.
+        if let Some(refused) = locks::edit_lock_violation(id, before, &self.doc, self.retime_base.as_deref()) {
+            return Err(refused);
         }
         // ADR 0066 rule 1.10: the map is held while a take is engaged or a real-time render runs.
         if let Some(refused) = self.tempo_change_refused(before, &self.doc) {
@@ -1177,13 +1254,33 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod anchor_tests;
 #[cfg(test)]
+mod audio_zone_tests;
+#[cfg(test)]
 mod hidden_edge_activation_tests;
 #[cfg(test)]
 mod hidden_edge_tests;
 #[cfg(test)]
+mod lock_invariant_tests;
+#[cfg(test)]
+mod lock_mixed_tests;
+#[cfg(test)]
+mod lock_render_tests;
+#[cfg(test)]
+mod lock_rulings_tests;
+#[cfg(test)]
+mod lock_spared_order_tests;
+#[cfg(test)]
+mod lock_sweep_tests;
+#[cfg(test)]
+mod lock_table_tests;
+#[cfg(test)]
+mod locked_destination_tests;
+#[cfg(test)]
 mod loop_edit_tests;
 #[cfg(test)]
 mod pre_count_tests;
+#[cfg(test)]
+mod refused_effects_tests;
 #[cfg(test)]
 mod tempo_playhead_tests;
 #[cfg(test)]

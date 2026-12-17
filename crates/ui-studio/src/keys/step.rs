@@ -34,6 +34,12 @@ pub struct StepState {
     pub(super) learning: Option<StepControl>,
     learned_down: Option<StepBinding>,
     keyboard_down: bool,
+    /// A dialog held the app at this frame's step poll (#817): played controls and notes reach
+    /// nothing behind it.
+    dialog: bool,
+    /// Bindings that were down when the holds were let go: their next "down" value is the same
+    /// gesture still going (a streaming controller), not a fresh press, until an up arrives.
+    wait_up: Vec<StepBinding>,
 }
 
 impl StepState {
@@ -41,6 +47,9 @@ impl StepState {
         self.input.cancel();
         self.learning = Some(action);
         self.learned_down = None;
+        // Whatever a dialog's let-go was waiting for is forgotten: a control still held from
+        // before it can be learned by its first press.
+        self.wait_up.clear();
     }
 
     /// Something the display must animate every frame: a pending chord or rest (the hold ramp)
@@ -118,8 +127,15 @@ impl StudioApp {
 
     /// Notes played on the armed MIDI inputs since the last frame. One drain feeds both the
     /// piano roll's held keys and Step entry (each event reaches each exactly once).
-    pub(crate) fn step_poll(&mut self) {
-        if !self.step_active() {
+    ///
+    /// While a dialog holds the app (`modal`, #817) every held step control counts as let go
+    /// before anything is advanced: the keyboard hold is cancelled here, ahead of the tick, so no
+    /// repeat that came due since the dialog appeared is written behind it.
+    pub(crate) fn step_poll(&mut self, modal: bool) {
+        self.keys.step.dialog = modal;
+        if modal {
+            self.step_let_go();
+        } else if !self.step_active() {
             self.keys.step.input.cancel();
         }
         let inputs: Vec<_> = self.engine.session().tracks.iter().map(|t| t.midi_input.clone()).collect();
@@ -131,13 +147,67 @@ impl StudioApp {
         // Holds and taps are timed from when the worker saw each event, not from this drain: with
         // the transport stopped the UI may not look for a while (#139).
         let base = *self.keys.step.clock.get_or_insert_with(std::time::Instant::now);
-        let messages = self.player.as_ref().map(|p| p.take_played_midi_stamped()).unwrap_or_default();
+        #[allow(unused_mut)]
+        let mut messages = self.player.as_ref().map(|p| p.take_played_midi_stamped()).unwrap_or_default();
+        #[cfg(test)]
+        messages.extend(std::mem::take(&mut self.keys.step_test_played).into_iter().map(|(m, ms)| (m, base + std::time::Duration::from_millis(ms))));
         for (message, at) in messages {
+            // Played while an OS dialog blocked the UI thread (#817): shown, never entered.
+            if self.keys.os_dialog_until.is_some_and(|until| at <= until) {
+                self.live_display_only(message);
+                continue;
+            }
             let at_ms = at.saturating_duration_since(base).as_millis().min(u128::from(u64::MAX)) as u64;
             self.live_played_midi_at(message, at_ms);
         }
         let now = self.step_now_ms();
         self.step_tick_at(now);
+    }
+
+    /// Every held step control counts as let go: the keyboard hold, the controller (a pending
+    /// chord or rest, the pedal) and a MIDI Learn release still to come. A fresh press is needed
+    /// afterwards.
+    pub(crate) fn step_let_go(&mut self) {
+        self.step_keyboard_cancel();
+        for held in self.keys.step.input.pressed() {
+            if !self.keys.step.wait_up.contains(held) {
+                self.keys.step.wait_up.push(*held);
+            }
+        }
+        self.keys.step.input.cancel();
+        self.keys.step.learned_down = None;
+    }
+
+    /// Now on the step clock as an instant (the pin in tests), to compare with a played event's stamp.
+    pub(crate) fn step_stamp(&mut self) -> std::time::Instant {
+        let base = *self.keys.step.clock.get_or_insert_with(std::time::Instant::now);
+        #[cfg(test)]
+        if let Some(ms) = self.keys.step_pin {
+            return base + std::time::Duration::from_millis(ms);
+        }
+        std::time::Instant::now().max(base)
+    }
+
+    /// A played message that only the held-keys display may see.
+    fn live_display_only(&mut self, message: PlayedMidi) {
+        match message {
+            PlayedMidi::Note(n) => {
+                if let Some(v) = self.keys.live.get_mut(usize::from(n.pitch)) {
+                    *v = if n.on { n.velocity.min(127) } else { 0 };
+                }
+                let (binding, down) = (StepBinding::Note(n.pitch), n.on && n.velocity > 0);
+                if !self.step_wait_up(binding, down) && down {
+                    self.step_wait_for_up(binding);
+                }
+            }
+            PlayedMidi::Control { cc, value } => {
+                let (binding, down) = (StepBinding::Cc(cc), value >= 64);
+                if !self.step_wait_up(binding, down) && down {
+                    self.step_wait_for_up(binding);
+                }
+            }
+            PlayedMidi::Reset => self.live_clear(),
+        }
     }
 
     #[cfg(test)]
@@ -187,6 +257,10 @@ impl StudioApp {
     }
 
     fn step_now_ms(&mut self) -> u64 {
+        #[cfg(test)]
+        if let Some(ms) = self.keys.step_pin {
+            return ms;
+        }
         self.keys.step.clock.get_or_insert_with(std::time::Instant::now).elapsed().as_millis().min(u128::from(u64::MAX)) as u64
     }
 
@@ -195,15 +269,42 @@ impl StudioApp {
         self.step_message_at(StepBinding::Note(n.pitch), if n.on { n.velocity } else { 0 }, now_ms);
     }
 
-    pub(crate) fn step_message_at(&mut self, binding: StepBinding, value: u8, now_ms: u64) {
-        if !self.step_active() {
-            self.keys.step.input.cancel();
-            return;
+    /// A bound control pressed while a dialog holds the app is not a fresh press after it: it
+    /// waits for its up like one that was down when the dialog came up.
+    fn step_wait_for_up(&mut self, binding: StepBinding) {
+        let b = self.ui.keys.step_bindings;
+        if [b.tie_rest, b.rest, b.back, b.tie].contains(&Some(binding)) && !self.keys.step.wait_up.contains(&binding) {
+            self.keys.step.wait_up.push(binding);
         }
+    }
+
+    /// Whether `binding` is waiting for an up after a let-go; an up clears the wait. Called for
+    /// every message, behind a dialog too: an up that lands there must not leave the control
+    /// swallowing its next press.
+    fn step_wait_up(&mut self, binding: StepBinding, down: bool) -> bool {
+        let Some(at) = self.keys.step.wait_up.iter().position(|b| *b == binding) else { return false };
+        if !down {
+            self.keys.step.wait_up.swap_remove(at);
+        }
+        true
+    }
+
+    pub(crate) fn step_message_at(&mut self, binding: StepBinding, value: u8, now_ms: u64) {
         let down = match binding {
             StepBinding::Note(_) => value > 0,
             StepBinding::Cc(_) => value >= 64,
         };
+        let waiting = self.step_wait_up(binding, down);
+        if !self.step_active() || self.keys.step.dialog {
+            self.keys.step.input.cancel();
+            if self.keys.step.dialog && down {
+                self.step_wait_for_up(binding);
+            }
+            return;
+        }
+        if waiting {
+            return;
+        }
         if self.keys.step.learned_down == Some(binding) {
             if !down {
                 self.keys.step.learned_down = None;
@@ -223,6 +324,7 @@ impl StudioApp {
 
     pub(crate) fn step_tick_at(&mut self, now_ms: u64) {
         if self.step_active()
+            && !self.keys.step.dialog
             && let Some(action) = self.keys.step.input.poll(now_ms, self.ui.keys.step_hold)
         {
             self.step_action(action);

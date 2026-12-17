@@ -15,9 +15,15 @@ Before you open one, read the contributor docs and run the gates:
 - What counts as evidence, and the gate commands: [`docs/contributing/evidence/README.md`](docs/contributing/evidence/README.md).
 - Known issues: [`docs/known-issues/README.md`](docs/known-issues/README.md). Build notes: [`docs/building.md`](docs/building.md).
 
+## Gate commands
+
+The full list, as CI runs it. CI pins Rust 1.99.1; run the gates on the same version (`rustc --version`).
+See [the toolchain rule](docs/contributing/evidence/hardware-and-ci.md#rust-toolchain).
+
+
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings   # lib targets only: the `testing` feature stays off (#215)
 cargo test --locked --workspace --no-fail-fast
 cargo test -p transit-rt --release
@@ -25,6 +31,7 @@ cargo xtask layers
 cargo xtask assets
 cargo xtask timing
 cargo xtask file-size
+cargo xtask temp-dirs   # rejects a direct system temp directory call in tests
 cargo xtask help        # the in-app help catalog matches docs/help (`cargo xtask help --write` refreshes the generated sections)
 cargo xtask indexes --validate   # the known-issue and escape entry files are well formed (ADR 0050)
 cargo xtask indexes --check      # the generated tables match the entry files; a pull request that only adds an entry file skips this (main regenerates)
@@ -37,7 +44,11 @@ cargo xtask rt-targets   # only when crates/rt or crates/mix changed
 ```
 
 The native-backend features need no SDK. The Linux job of `.github/workflows/ci.yml` is the Linux
-compile proof. Details and the reasons are in [`gates.md`](docs/contributing/evidence/gates.md).
+compile proof. It needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and
+runs the plug-in editor window tests under Xvfb (`xvfb-run`). CI runs a strided subset of the oracle
+nulls; a release run sets `TRANSIT_FULL_ORACLE=1` for the full ones. The job lists are in
+[`hardware-and-ci.md`](docs/contributing/evidence/hardware-and-ci.md#ci); details and the reasons are
+in [`gates.md`](docs/contributing/evidence/gates.md).
 A pull request from outside merges only on green CI.
 
 Tests take scratch folders from `transit_test_support::TestDir` (removed when the test ends); `cargo xtask temp-dirs` rejects a direct system temp directory call. `transit-*` folders left in the system temp directory by older runs are safe to delete.

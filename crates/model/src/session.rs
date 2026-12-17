@@ -481,7 +481,8 @@ impl Session {
     }
 
     /// Features a file can list under `needs` (see [`Session::to_json`]) that this build understands.
-    pub const KNOWN_NEEDS: [&'static str; 12] = [
+    pub const KNOWN_NEEDS: [&'static str; 13] = [
+        "audio_pre_count",
         "clip_anchor",
         "clip_loop",
         "clip_scale_mode",
@@ -500,6 +501,11 @@ impl Session {
     /// silently drop or misplay it. Empty for a session that uses none.
     pub fn needs(&self) -> Vec<&'static str> {
         let mut needs = Vec::new();
+        // ADR 0052 decision 18.9: an audio clip before bar 1, on any playlist; an older build that
+        // knows the zone only for MIDI lifts it to bar 1 when it is moved, offset unchanged.
+        if self.all_clips().any(|c| c.is_audio() && c.start < 0) {
+            needs.push("audio_pre_count");
+        }
         // ADR 0056 decision 5.7: a clip re-anchored by a split or start trim at a rate other than 1
         // (#554); an older build reads its offset at the clip's start, the wrong part of the file.
         if self.all_clips().any(|c| c.anchor() != 0) {

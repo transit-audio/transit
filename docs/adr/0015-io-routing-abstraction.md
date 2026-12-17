@@ -125,7 +125,7 @@ Gate: a fake-duplex loopback with a known delay measures it to the frame and PDC
 
 - [ADR 0009](0009-refutation-review-before-every-push.md): each slice gets a refutation review before integration.
 - [ADR 0012](0012-midi-device-layer.md): the clock and device-generation contract these paths ride on; gates G8 and G9 extend to the new edge kinds.
-- [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md): no new `unsafe`.
+- [ADR 0013](0013-unsafe-only-in-transit-rt.md): no new `unsafe`.
 - [ADR 0014](0014-transit-gets-its-own-repository.md): the crate names above are the current `soundcraft-*` names.
 - Code: `soundcraft` `crates/playback/src/lib.rs`, `crates/mix/src/lib.rs`, `crates/model/src/{mixer,route_graph,session}.rs`, `crates/ui-studio/src/audio_devices.rs`, `apps/transit/src/config.rs`.
 

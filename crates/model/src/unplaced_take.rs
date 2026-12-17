@@ -16,6 +16,11 @@ impl PassId {
         PassId(bits)
     }
 
+    /// Its 128 bits (a take file's origin descriptor carries them, ADR 0073).
+    pub const fn bits(self) -> u128 {
+        self.0
+    }
+
     /// The identity written as `text`: exactly 32 lowercase hexadecimal digits, nothing else.
     pub fn from_text(text: &str) -> Option<PassId> {
         let lower = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);

@@ -64,6 +64,7 @@ fn note_journal(path: &Path, track: TrackId) {
         msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 },
         lead: 0,
         unmapped: false,
+        press: false,
     };
     let off = Record { frame: 4_900, msg: crate::midi_take::Msg::NoteOff { pitch: 60, velocity: 0 }, ..on };
     w.append(&Header::new(latch, &Recording::new(48_000), None, vec![track]), &[on, off], 2).unwrap();

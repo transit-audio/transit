@@ -202,6 +202,12 @@ impl StudioApp {
                 {
                     self.status.set(notice.to_string());
                 }
+                // Edit-locked clips a command kept out of a selection, from any command (#819).
+                if v.get("kept_locked").is_some()
+                    && let Some(notice) = v["notice"].as_str()
+                {
+                    self.status.set(notice.to_string());
+                }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
                 }
@@ -392,7 +398,14 @@ impl StudioApp {
             ctx.request_repaint();
         }
         self.step_host_clock();
-        self.step_poll();
+        // A window that lost focus never sees the computer keyboard's key-ups: that hold is let
+        // go before this frame's poll advances it (#817). MIDI keeps its ups whatever has the
+        // focus (a plug-in editor in front, a score on another monitor), so MIDI step entry
+        // is left alone.
+        if ctx.input(|i| i.viewport().focused == Some(false)) {
+            self.step_keyboard_cancel();
+        }
+        self.step_poll(crate::modal::up(ctx));
         editor_group::drive(self, ctx);
         // The Scale setting reaches an editor before its open (issue #153).
         self.send_headers_before_open();

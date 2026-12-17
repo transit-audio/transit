@@ -1,6 +1,6 @@
 <!-- transit-index
 status: Open (#442)
-follow-up: Audio played during the count-in is kept in the take like MIDI pickups once audio clips can start before bar 1; the decision record is accepted ([ADR 0052](../../adr/0052-pre-count-zone.md) decision 18) and the work is not built yet.
+follow-up: Audio clips and takes can now sit before bar 1; prints that start in the zone and audio played during the count-in follow under the accepted decision record ([ADR 0052](../../adr/0052-pre-count-zone.md) decision 18, slices 9 and 10).
 -->
 
-Audio clips still start at bar 1 (#442). An audio take that starts in the pre-count zone keeps that audio in its file, before the clip's start, and the status line says so; it is not placed before bar 1 as a MIDI take is. Bounce in Place of a take with count-in pickups therefore prints from bar 1.
+Prints still start at bar 1, and audio played during the count-in is not kept yet (#442). Bounce in Place of a take with count-in pickups prints from bar 1, with the zone's part hidden in the printed file before the clip's start; Commit and a whole-track bounce leave the zone out.

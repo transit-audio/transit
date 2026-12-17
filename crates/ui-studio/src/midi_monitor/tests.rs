@@ -358,7 +358,7 @@ fn prefs_are_saved_with_the_ui_state_and_old_files_still_load() {
     assert!(!Prefs::default().open, "the window starts closed");
 }
 
-fn frame(ctx: &egui::Context, app: &mut StudioApp, t: f64) {
+pub(super) fn frame(ctx: &egui::Context, app: &mut StudioApp, t: f64) {
     let mut raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0))),
         time: Some(t),
@@ -586,12 +586,12 @@ fn port_lines_read_as_errors_warnings_or_plain() {
     assert_eq!(port_severity(&port(PortState::Open), "KeyStep (in) · open · 30 msg/s"), None);
 }
 
-fn click(app: &mut StudioApp, at: (f32, f32)) {
+pub(super) fn click(app: &mut StudioApp, at: (f32, f32)) {
     let (req, _rx) = crate::ControlRequest::new("ui.click", json!({"x": at.0, "y": at.1}));
     let _ = crate::control::handle_for_test(app, &egui::Context::default(), &req);
 }
 
-fn centre(r: [f32; 4]) -> (f32, f32) {
+pub(super) fn centre(r: [f32; 4]) -> (f32, f32) {
     ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
 }
 
