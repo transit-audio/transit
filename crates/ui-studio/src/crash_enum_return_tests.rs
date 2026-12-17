@@ -35,9 +35,11 @@ pub(crate) const SHIFT: i64 = 240;
 
 const ESTIMATED: &str = transit_engine::take_placement::PRESS_ESTIMATED_NOTE;
 
-/// What a crash-recovered take whose shift was not written says (rule 3.12).
+/// What a crash-recovered return take whose shift was not written says (rule 3.12 in the terms of
+/// the amendment of 2026-12-16), and that the plug-in-delay sentence is never said of it.
 fn missing_said(said: &[String]) -> usize {
-    said.iter().filter(|m| m.as_str() == transit_engine::take_placement::MISSING_SHIFT_NOTE).count()
+    assert!(!said.iter().any(|m| m.as_str() == transit_engine::take_placement::MISSING_SHIFT_NOTE), "not the plug-in-delay sentence: {said:?}");
+    said.iter().filter(|m| m.as_str() == transit_engine::take_placement::RETURN_RECOVERED_NOTE).count()
 }
 
 /// The plans the host can have on disk for a return take at a crash.

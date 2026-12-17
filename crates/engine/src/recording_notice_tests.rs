@@ -6,7 +6,7 @@ use super::*;
 use crate::notice::{grouped, report, summary, summary_line};
 use serde_json::json;
 
-fn reasons() -> [Reason; 11] {
+fn reasons() -> [Reason; 12] {
     [
         Reason::Estimated,
         Reason::Shortened,
@@ -19,6 +19,7 @@ fn reasons() -> [Reason; 11] {
         Reason::RecoveredLead(crate::take_placement::recovered_lead_note(0.25, false)),
         Reason::LeadOnly(crate::take_placement::lead_only_note("Bass", 0.5, "1.1.1")),
         Reason::MidiUnrecovered,
+        Reason::LatencyNotApplied(crate::take_placement::RETURN_RECOVERED_NOTE.to_string()),
     ]
 }
 

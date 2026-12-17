@@ -12,4 +12,4 @@ track Take Audio active playlist 0
 track Synth Instrument active playlist 0
 track Keys Midi active playlist 0
 unplaced 0
-said ["This take's timing was recovered without its plug-in delay."]
+said []

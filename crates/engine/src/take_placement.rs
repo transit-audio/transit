@@ -142,6 +142,12 @@ pub const PRESS_ORIGIN_NOTES: [&str; 5] = [
 /// What a crash-recovered take says when its shift was not written (rule 3.12).
 pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";
 
+/// What a crash-recovered External Instrument return says when its shift was not written (rule
+/// 3.12 in the terms of the amendment of 2026-12-16): a notice on its track, in place of
+/// [`MISSING_SHIFT_NOTE`].
+pub const RETURN_RECOVERED_NOTE: &str =
+    "Recovered without the External Instrument's latency applied, so this take sits late by about that latency. Its file is kept.";
+
 /// The shift a take is placed with: none for a plan written before S1 (`None`, as today), the
 /// latched one, or 0 and missing. A negative or absent shift is never applied.
 pub fn shift_of(placement: Option<&ResolvedPlacement>) -> Shift {

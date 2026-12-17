@@ -39,6 +39,10 @@ pub enum Reason {
     /// Crash recovery recovered no MIDI of a pass started from stop whose journal could not be
     /// read (the coordinator's R1): the notice on each armed MIDI track.
     MidiUnrecovered,
+    /// An External Instrument's return placed without the instrument's latency (ADR 0073
+    /// amendment 2026-12-16): recovered before its shift was written, or recorded through an input
+    /// on another device than the output. Its words, with why.
+    LatencyNotApplied(String),
 }
 
 const fn class(id: &'static str, headline: &'static str, rank: u8) -> Class {
@@ -57,8 +61,9 @@ pub const UNVERIFIED: Class = class("recording.unverified", "Recording start not
 pub const ENDED_EARLY: Class = class("recording.ended-early", "Recording ended before the punch point", 1);
 pub const LEAD_ONLY: Class = class("recording.lead-only", "Recording holds only what was played before the start", 3);
 pub const MIDI_UNRECOVERED: Class = class("recording.midi-not-recovered", "No MIDI was recovered", 1);
+pub const LATENCY_NOT_APPLIED: Class = class("recording.latency-not-applied", "Recording placed without the instrument's latency", 3);
 /// Every recording class.
-pub const CLASSES: [Class; 11] = [
+pub const CLASSES: [Class; 12] = [
     LOST,
     MIDI_PRESS_LOST,
     MIDI_PRESS_INTERRUPTED,
@@ -70,6 +75,7 @@ pub const CLASSES: [Class; 11] = [
     ESTIMATED,
     UNVERIFIED,
     LEAD_ONLY,
+    LATENCY_NOT_APPLIED,
 ];
 
 impl Reason {
@@ -87,6 +93,7 @@ impl Reason {
             Reason::RecoveredLead(_) => ENDED_EARLY,
             Reason::LeadOnly(_) => LEAD_ONLY,
             Reason::MidiUnrecovered => MIDI_UNRECOVERED,
+            Reason::LatencyNotApplied(_) => LATENCY_NOT_APPLIED,
         }
     }
 
@@ -102,7 +109,7 @@ impl Reason {
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
-            Reason::RecoveredLead(text) | Reason::LeadOnly(text) => text.clone(),
+            Reason::RecoveredLead(text) | Reason::LeadOnly(text) | Reason::LatencyNotApplied(text) => text.clone(),
             Reason::MidiUnrecovered => crate::autosave::MIDI_NOT_RECOVERED.to_string(),
         }
     }
