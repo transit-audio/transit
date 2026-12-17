@@ -1,14 +1,17 @@
 //! THE BACKWARD-TIMESTAMP ROBUSTNESS FIXTURES (the maintainer's ruling of 2026-12-16). They are
 //! NOT part of the realistic placement qualification population (the census's widened generator
-//! admits only streams a running device can produce); they exist because a driver may REPORT
-//! backward timestamps even though a physical clock cannot run backward. "We do not require
+//! admits only streams the code's own backends can deliver, `Case::stream_valid`); they exist
+//! because a driver may REPORT malformed timestamps even though a physical clock cannot run
+//! backward. "We do not require
 //! reconstruction or accurate placement from malformed timing evidence. We require predictable
 //! behavior, honest classification and preservation of captured audio." Each fixture is built
 //! directly (no generator) and asserts those three, and nothing about accuracy:
 //! (a) PREDICTABLE: the same stream gives the same outcome class at every worker cadence the
 //!     cadence matrix uses, and the same outcome again when run twice (pinned per cadence);
-//! (b) HONEST CLASSIFICATION: the outcome is never Exact, and the take's log line states its class
-//!     and basis;
+//! (b) HONEST CLASSIFICATION: the outcome is never Exact for these three MALFORMED streams, and
+//!     the take's log line states its class and basis. (A small backward step within the
+//!     admission tolerance, `MAX_ESTIMATE_BACKSTEP_NS`, is not malformed: it is ordinary evidence
+//!     and may be Exact, as `a_backend_backstep_within_the_tolerance_may_place_exact` pins.)
 //! (c) PRESERVATION: every captured frame of the take is in a kept file: from the placed start
 //!     (Estimated) or every frame captured after arm (Unplaced), asserted on the frames.
 //! The product has no check, threshold or recovery path for these streams.
@@ -327,8 +330,8 @@ fn the_smallest_20_ms_witness_decision_traced() {
 }
 
 /// b076h item 1, the POSSIBLE variant: every 20.1 ms generation-start case of the widened generator
-/// that is a device-producible stream through the start's decision and the stamps' return
-/// ([`Case::stream_valid`]), recorded, with its outcome and error printed. Measures; asserts only
+/// that is a stream the code's backends can deliver through the start's decision and the stamps'
+/// return ([`Case::stream_valid`]), recorded, with its outcome and error printed. Measures; asserts only
 /// that the subset is not empty.
 #[test]
 fn the_monotonic_20_ms_generation_start_streams_measured() {
@@ -408,6 +411,17 @@ fn decide_on(rate: u32, blocks: &[(u32, i64, i64, i64)], t_ms: u64) -> Decision 
 #[test]
 fn three_agreeing_observations_after_an_opening_place_exact() {
     let decision = decide_on(48_000, &[(5_760, 1_120, 0, -120), (5_760, 1_240, 120, 0), (5_760, 1_360, 240, 120)], 1_010);
+    assert!(matches!(decision, Decision::Exact { frame: 480, n: 3, .. }), "{decision:?}");
+}
+
+/// The review of 6832b15c..856eaf16, item 4: the three observations above with BOTH backend stamps
+/// of block two stepping back 1 ms, within the admission tolerance for backend estimates
+/// (`MAX_ESTIMATE_BACKSTEP_NS`, 2 ms): (1120, 0, -120), (1240, -1, -121), (1360, 240, 120) ms.
+/// This is the design working as stated: the paired capture phases still agree; Exact is relative
+/// to the device's timing evidence. The start at 1010 ms is Exact at frame 480.
+#[test]
+fn a_backend_backstep_within_the_tolerance_may_place_exact() {
+    let decision = decide_on(48_000, &[(5_760, 1_120, 0, -120), (5_760, 1_240, -1, -121), (5_760, 1_360, 240, 120)], 1_010);
     assert!(matches!(decision, Decision::Exact { frame: 480, n: 3, .. }), "{decision:?}");
 }
 
