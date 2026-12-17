@@ -113,11 +113,11 @@ fn a_start_less_than_one_block_before_the_first_frame_after_arm_starts_the_take_
 /// A start further than one block before the retained history is still refused: the input did
 /// not keep those frames, and moving the take further would misplace it by more than a block.
 #[test]
-fn a_start_a_block_or_more_before_the_retained_history_is_still_refused() {
+fn a_start_more_than_a_block_before_the_retained_history_is_still_refused() {
     let mut history = start::History::new(1, 64).with_early_cap(1000);
     history.set_block(16);
     history.push(100, &[0.0; 16], |_| panic!("pending take wrote audio")).unwrap();
-    history.set_start(84);
+    history.set_start(83);
     assert_eq!(history.push(116, &[0.0; 16], |_| panic!("refused take wrote audio")), Err(start::OUTSIDE_HISTORY));
     assert!(!history.moved());
 }
@@ -126,7 +126,7 @@ fn a_start_a_block_or_more_before_the_retained_history_is_still_refused() {
 /// input once delivered; within the cap the start still moves.
 #[test]
 fn the_move_tolerance_is_capped() {
-    for (start, moved) in [(90, false), (95, true)] {
+    for (start, moved) in [(90, false), (91, false), (92, true), (95, true)] {
         let mut history = start::History::new(1, 64).with_early_cap(8);
         history.set_block(16);
         history.push(100, &[0.0; 16], |_| panic!("pending take wrote audio")).unwrap();
