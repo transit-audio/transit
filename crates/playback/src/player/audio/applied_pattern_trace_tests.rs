@@ -371,13 +371,14 @@ fn pattern_wrap_off_a_crossing_receiver_sees_n_clocks_and_one_interval_of_delta(
 }
 
 /// Delay -40 ms with a record lead of 10 ms (the Delay reaches 30 ms beyond it), a four-bar cycle,
-/// three laps: the start catches up within its bound; at the first wrap the lap's first crossing is
-/// already past when its record is observed, so the run's constant lateness grows to 30 ms once
-/// (one longer interval, counted as a late run); every Clock after it goes exactly that late,
-/// spaced one period (no compressed Clock at any wrap); no transport byte at any wrap, and the
-/// receivers count on. Clock off: the same transport bytes.
+/// three laps: the start catches up within its bound; each lap's first crossing is predicted from
+/// the running record's loop range before its wrap's record arrives (ADR 0043 amendment 2026-12-09,
+/// items 3 and 9; #804), so every wrap's bar-line Clock goes at the wrap's presentation plus the
+/// Delay, every Clock after the start's catch-up goes at its deadline one period after the one
+/// before (no constant lateness, no long interval, no compressed Clock at any wrap); no transport
+/// byte at any wrap, and the receivers count on. Clock off: the same transport bytes.
 #[test]
-fn pattern_wrap_with_negative_delay_beyond_the_lead_keeps_one_constant_lateness_and_sends_no_compressed_tick() {
+fn pattern_wrap_with_negative_delay_beyond_the_lead_honors_the_delay_with_no_lateness_and_no_compressed_tick() {
     let cycle = Range { start: BAR_34, end: BAR_34 + 4 * BAR };
     let script = [(0, Action::Play { from: BAR_34, looped: Some(cycle) })];
     let trace = run(pattern(true, -40.0), &script, 12 * BAR as u64 + 48_000);
@@ -386,13 +387,14 @@ fn pattern_wrap_with_negative_delay_beyond_the_lead_keeps_one_constant_lateness_
     let running = clocks_from(&trace, start.at);
     let wraps = records(&trace, AppliedKind::Wrap);
     assert_eq!(wraps.len(), 3);
-    let after: Vec<Sent> = running.iter().filter(|c| c.at >= wraps[0].0 - LATENCY).copied().collect();
-    assert!(after.iter().all(|c| c.at - c.deadline == 30_000_000), "one constant lateness of 30 ms after the first wrap");
+    for (n, wrap) in wraps.iter().enumerate() {
+        let bar_line = running[384 * (n + 1)];
+        assert!(near(bar_line.at, wrap.0 - 40_000_000) || bar_line.at.abs_diff(wrap.0 - 40_000_000) <= 21_000, "wrap {}: {bar_line:?}", n + 1);
+    }
+    assert!(running[8..].iter().all(|c| c.at == c.deadline), "every Clock after the start's catch-up at its deadline");
     let gaps = intervals(&running[8..]);
-    assert!(gaps.iter().all(|&gap| gap as f64 >= PULSE - 2.0), "no compressed Clock after the start's catch-up");
-    let long: Vec<u64> = gaps.iter().copied().filter(|&gap| gap as f64 > PULSE + 2.0).collect();
-    assert_eq!(long, [(PULSE + 30e6).round() as u64], "one longer interval, at the first wrap");
-    assert_eq!((trace.counts.late_runs, trace.counts.late_run_ns), (1, 30_000_000), "counted as a constant lateness");
+    assert!(gaps.iter().all(|&gap| (gap as f64 - PULSE).abs() <= 2.0), "one period between every two Clocks, through every wrap");
+    assert_eq!((trace.counts.late_runs, trace.counts.late_run_ns), (0, 0), "no constant lateness");
     assert_eq!(trace.counts.faults, 0);
     for pattern_model in [false, true] {
         let (played, _) = receive(&trace.sent, pattern_model);

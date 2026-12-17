@@ -125,9 +125,10 @@ jobs:
       # warning that exists only with it off would otherwise reach the release build alone (#215).
       - run: cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings
       # The native JACK backend (ADR 0021): its libjack calls build only with the feature. Its tests use
-      # a fake server; no JACK server runs here.
+      # a fake server; no JACK server runs here. playback's System Audio simulations (`system_audio::`)
+      # compile the same without the feature: they run once, in the workspace Test step below.
       - run: cargo clippy --locked --workspace --all-targets --features transit/native-jack,audio-bench/native-jack -- -D warnings
-      - run: cargo test --locked -p transit-audio-jack -p transit-playback -p audio-bench --features transit-audio-jack/libjack,transit-playback/native-jack,audio-bench/native-jack
+      - run: cargo test --locked -p transit-audio-jack -p transit-playback -p audio-bench --features transit-audio-jack/libjack,transit-playback/native-jack,audio-bench/native-jack -- --skip "system_audio::"
       # The egui_kittest tests render with wgpu; the runner has no GPU, so use Mesa's CPU Vulkan
       # driver (lavapipe). Both variables are set because Vulkan loaders honor either name.
       - name: Test

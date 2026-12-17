@@ -13,7 +13,8 @@
 //!    an automation lane's base value, and the panels show it), and no output sample is
 //!    non-finite.
 //!
-//! Configurations: 44.1, 48 and 96 kHz crossed with one and two channels, maximum block 256.
+//! Configurations: 44.1 kHz stereo by default; with `TRANSIT_RELEASE_SWEEPS` set (release
+//! qualification), 44.1, 48 and 96 kHz crossed with one and two channels; maximum block 256.
 //! The boundaries are section 13's checklist: each applicable one is a witness with its own
 //! history and continuation obligation (frames from one duration calculator fed the spans the
 //! entry's inventory declares), asserts that it reached its boundary and completed its
@@ -73,6 +74,18 @@ use transit_state_record::{Config, Reader, Writer};
 const RATES: [f32; 3] = [44_100.0, 48_000.0, 96_000.0];
 const CHANNELS: [usize; 2] = [1, 2];
 const MAX_BLOCK: usize = 256;
+
+/// The configurations every witness runs in. By default one: 44.1 kHz (spans in seconds land on
+/// fractional frame counts there) and two channels (every per-channel field is recorded). With
+/// `TRANSIT_RELEASE_SWEEPS` set (release qualification, `release.yml`), the full cross of [`RATES`]
+/// and [`CHANNELS`]. The fixture's negative controls fail at the default configuration.
+fn configurations() -> Vec<(f32, usize)> {
+    if std::env::var_os("TRANSIT_RELEASE_SWEEPS").is_some() {
+        RATES.iter().flat_map(|&rate| CHANNELS.iter().map(move |&ch| (rate, ch))).collect()
+    } else {
+        vec![(44_100.0, 2)]
+    }
+}
 
 /// A sink that keeps every word: the lossless record.
 #[derive(Default)]
@@ -456,10 +469,8 @@ fn harness<P: Plugin + ?Sized>(e: &Entry<P>) -> Result<Vec<String>, String> {
     for w in &e.witnesses {
         let mut report = Report::default();
         let t = std::time::Instant::now();
-        for rate in RATES {
-            for ch in CHANNELS {
-                case(e, w, rate, ch, &mut report)?;
-            }
+        for (rate, ch) in configurations() {
+            case(e, w, rate, ch, &mut report)?;
         }
         // The elapsed time is reported, never asserted on.
         lines.push(format!(
