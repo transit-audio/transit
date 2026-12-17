@@ -115,6 +115,8 @@ struct Shared {
     fault: AtomicU8,
     /// The first failure writing a take, until it's reported.
     failed: Mutex<Option<String>>,
+    /// Why the takes of this pass hold their audio but cannot be placed (#846), until the next arm.
+    unplaced: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -131,6 +133,7 @@ impl Shared {
             block_frames: AtomicU64::new(0),
             fault,
             failed,
+            unplaced: Mutex::new(None),
         }
     }
 
@@ -618,6 +621,14 @@ impl Recorder {
         self.record_start.as_ref().and_then(start::Reader::fallback).is_some_and(|f| f.approximate)
     }
 
+    /// Why this pass's takes hold their audio but cannot be placed (#846): the start lies before
+    /// the audio the input captured, further than the writer may move it. Their files keep every
+    /// frame captured after arm; the caller keeps the pass, not placed, with this reason. Read after
+    /// [`Self::finish`]; None for a take placed at its start.
+    pub fn unplaced(&self) -> Option<String> {
+        self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The applied origin survives Stop until the caller has collected the take.
     pub fn applied_start(&self) -> Option<start::Point> {
         match self.record_start.as_ref()?.status() {
@@ -636,6 +647,7 @@ impl Recorder {
         let ring = &self.shared.ring;
         ring.tail.store(ring.head.load(Ordering::Acquire), Ordering::Release);
         *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
         self.shared.start_capture();
@@ -801,7 +813,20 @@ impl WriterStart {
             }
             return Err("recording input arrived without a device position".into());
         }
-        self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)))?;
+        match self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels))) {
+            // The start lies before the audio by more than the writer may move it (#846): it cannot
+            // be placed on it, so the takes keep every captured frame, not placed, with the reason.
+            // Captured audio is never discarded because its placement failed.
+            Err(start::OUTSIDE_HISTORY) => {
+                self.history.keep_unplaced(block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)));
+                // Writer thread, once per take.
+                for take in takes.iter() {
+                    log::warn!("recording: {} kept, not placed: {}", take.path.display(), start::OUTSIDE_HISTORY);
+                }
+                *shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = Some(start::OUTSIDE_HISTORY.to_string());
+            }
+            other => other?,
+        }
         if self.history.moved() {
             self.reader.mark_approximate();
         }

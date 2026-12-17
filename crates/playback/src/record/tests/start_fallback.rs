@@ -313,6 +313,7 @@ fn a_start_before_the_first_frame_after_arm_beyond_the_move_cap_keeps_the_take_n
         assert_eq!(error, None, "duplex {duplex}: never a failed take: the captured audio is kept");
         assert_eq!(takes, vec![(TrackId(1), path.to_path_buf())], "duplex {duplex}: the take's file is kept");
         assert_eq!(decode(&path)[0], frames(armed_at * LARGE..(armed_at + 3) * LARGE), "duplex {duplex}: every frame captured after arm");
+        assert_eq!(recorder.unplaced().as_deref(), Some(start::OUTSIDE_HISTORY), "duplex {duplex}: kept, not placed, with the reason");
         std::fs::remove_file(path).unwrap();
         recorder.finish();
     }

@@ -533,6 +533,19 @@ impl History {
         self.first = self.next.and_then(|next| next.checked_sub((self.data.len() / self.channels) as u64));
         Ok(())
     }
+
+    /// After [`History::push`] refused `data` with [`OUTSIDE_HISTORY`] (#846): the start cannot be
+    /// placed on the audio, so the take keeps all of it, not placed. Every retained frame, then
+    /// `data`, is written, and every later contiguous frame belongs to the take.
+    pub(super) fn keep_unplaced(&mut self, data: &[f32], mut write: impl FnMut(&[f32])) {
+        if !self.data.is_empty() {
+            write(self.data.make_contiguous());
+            self.data.clear();
+        }
+        write(data);
+        self.start = self.next;
+        self.first = self.next;
+    }
 }
 
 #[cfg(test)]
