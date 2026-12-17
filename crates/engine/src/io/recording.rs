@@ -1066,7 +1066,8 @@ fn prepare_audio(
         // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
         let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
         // The line follows the piece placed: decided on the frames the pass keeps (review N-B2).
-        let lead_only = match file_frames.filter(|_| recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f)) {
+        let shift = member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid)).map_or(0, |t| t.shift().samples);
+        let lead_only = match file_frames.filter(|_| recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f, shift, rate)) {
             Some(at) => LeadOnly::Recovered { at },
             None if frames <= lead => LeadOnly::Notice,
             None => LeadOnly::No,

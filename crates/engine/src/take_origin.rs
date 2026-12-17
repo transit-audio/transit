@@ -139,9 +139,22 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
 /// 2026-12-13): the take file at `path` verifies a press lead of `L > 0` frames and holds
 /// `file_frames` = `F` frames, `0 < F <= L`. `Some(true)` when it ends at the latch (`F = L`),
 /// `Some(false)` before it; `None` otherwise (rule 3.3's notice applies as before).
-pub(crate) fn verified_lead_end(path: &Path, file_frames: u64) -> Option<bool> {
+///
+/// A take placed with a shift `s` (session samples at `session_rate`) has its punch point at the
+/// frame placed at the latch, `s` after its lead: a file ending inside the shift's stretch also
+/// ended before the punch point (`Q(F) < Q(L) + s`), and at it when `Q(F) = Q(L) + s`. At `s` = 0
+/// this is the rule above.
+pub(crate) fn verified_lead_end(path: &Path, file_frames: u64, shift: Samples, session_rate: u32) -> Option<bool> {
     let Origin::Verified(o) = origin_of(path) else { return None };
-    (o.lead_frames > 0 && file_frames > 0 && file_frames <= o.lead_frames).then_some(file_frames == o.lead_frames)
+    if o.lead_frames == 0 || file_frames == 0 {
+        return None;
+    }
+    let shift = shift.max(0);
+    if shift == 0 {
+        return (file_frames <= o.lead_frames).then_some(file_frames == o.lead_frames);
+    }
+    let (f, punch) = (q(file_frames, o.file_rate, session_rate), q(o.lead_frames, o.file_rate, session_rate).saturating_add(shift));
+    (f <= punch).then_some(f == punch)
 }
 
 /// How far into a take file its origin is read: its header, `tlpl` included, is far shorter.
