@@ -104,7 +104,8 @@ const _: () = assert!(crate::live_controllers::AtPress::CAPACITY >= RECENT);
 
 /// The audio thread's MIDI side of a punch's press (ADR 0073 rule 3.13): the window of arrival
 /// times whose events are press lead, and a ring of the last [`RECENT`] live events no capture
-/// took, replayed into the capture when a press is first seen pending, for those that arrived at
+/// took, replayed into the capture when a press is first seen (pending, or latched before any look
+/// saw it pending), for those that arrived at
 /// or after it. G8 as amended 2026-12-16 (N7(b)): a controller change after the press is replayed
 /// as a timed event like any other, and the capture's live controller snapshot, copied at the same
 /// capture start, holds each slot's state AT the press: the ring keeps every controller write's
@@ -160,11 +161,19 @@ impl PressMidi {
     }
 
     /// Before a MIDI service: the press time whose later arrivals are press lead, `None` without a
-    /// pressed pass. A press first seen pending replays the ring into `capture`, and says when the
-    /// ring lost an event that may be the press's: it evicted an entry that arrived at or after the
-    /// press (whatever the arrival order; a full ring alone, or its oldest entry, proves nothing).
-    pub(super) fn begin(&mut self, publisher: &start::Publisher, recording: bool, capture: Option<&mut crate::midi_capture::Sink>) -> Option<u64> {
-        match publisher.pending_press() {
+    /// pressed pass. `view` is the look's one read of the press (the pending ticket's, else the
+    /// recording pass's own once latched): a press first seen in it, pending or already latched,
+    /// replays the ring into `capture`, and says when the ring lost an event that may be the
+    /// press's: it evicted an entry that arrived at or after the press (whatever the arrival order;
+    /// a full ring alone, or its oldest entry, proves nothing).
+    pub(super) fn begin(
+        &mut self,
+        view: Option<(start::Ticket, u64)>,
+        publisher: &start::Publisher,
+        recording: bool,
+        capture: Option<&mut crate::midi_capture::Sink>,
+    ) -> Option<u64> {
+        match view {
             Some((ticket, press)) => {
                 self.window = Some(press);
                 if self.replayed != Some(ticket) {
@@ -204,15 +213,6 @@ impl PressMidi {
             None => {}
         }
         self.window
-    }
-
-    /// The window [`PressMidi::begin`] will return, without replaying: whether the capture runs.
-    pub(super) fn window_peek(&self, publisher: &start::Publisher, recording: bool) -> Option<u64> {
-        match publisher.pending_press() {
-            Some((_, press)) => Some(press),
-            None if !recording => None,
-            None => self.window,
-        }
     }
 
     /// Tests: an admitted live event no capture took, kept for a press that may yet be seen.

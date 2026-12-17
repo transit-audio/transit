@@ -5,7 +5,7 @@
 //! first saw it; a controller value is held once: the snapshot holds each slot's state at the
 //! press, and every change after it is a timed event (G8 as amended 2026-12-16, N7(b)).
 use super::*;
-use crate::player::audio::press;
+use crate::player::audio::{PressHookAt, press};
 
 /// The host time the rig's clock gives output frame `frame`.
 fn host(rig: &Rig, frame: u64) -> u64 {
@@ -285,4 +285,121 @@ fn a_press_with_no_controller_activity_after_it_snapshots_the_live_table_as_befo
     assert_eq!(snapshot, vec![(wheel, 2), (pedal, 3)], "the live table: values and write order as before");
     let (_, events) = held_of(&mut rig);
     assert!(events.is_empty(), "values from before the press are entries only: {events:?}");
+}
+
+/// One callback rendered on another thread while this thread plays Main: when the callback reaches
+/// `at` it waits there, once, while `main` runs here (Main publishing between two of the
+/// callback's steps).
+fn render_with_main_at<T>(rig: &mut Rig, at: PressHookAt, main: impl FnOnce(&mut Control<Command, ActionResult>) -> T) -> T {
+    let (reached, wait_reached) = std::sync::mpsc::sync_channel(1);
+    let (resume, wait_resume) = std::sync::mpsc::sync_channel(1);
+    let mut armed = true;
+    let hook = move || {
+        if std::mem::take(&mut armed) {
+            reached.send(()).unwrap();
+            wait_resume.recv().unwrap();
+        }
+    };
+    rig.audio.press_hook = Some((at, Box::new(hook)));
+    let Rig { audio, control, .. } = rig;
+    let out = std::thread::scope(|s| {
+        let callback = s.spawn(|| fill(audio, &mut [0.0; 512]));
+        wait_reached.recv().expect("the callback reached the hook");
+        let out = main(control);
+        resume.send(()).unwrap();
+        callback.join().unwrap();
+        out
+    });
+    rig.audio.press_hook = None;
+    out
+}
+
+/// A pressed punch's ticket published from `start` with its press at output frame `press`; with
+/// `control`, its Record queued after it.
+fn publish_press(start: &mut start::Control, host_ns: u64, control: Option<&mut Control<Command, ActionResult>>) -> start::Reader {
+    let reader = start.prepare_pressed(start::Press { host_ns, fallback: None }).unwrap();
+    if let Some(control) = control {
+        let record = Command::Record { ticket: reader.ticket(), from: None, end: None, looped: None, count_in: None };
+        control.send_action(record, true).unwrap();
+    }
+    reader
+}
+
+/// Review delta2 section 3 ("a timed event can miss replay entirely"): while playing, a note played
+/// after the controller's press is serviced into the ring; in the next callback Main publishes the
+/// press and queues its Record after the callback's first look at the press and before its lanes,
+/// so that callback latches a press it never saw pending. The note is still replayed once as press
+/// lead. Base: it reached neither the capture nor any loss report.
+#[test]
+fn a_press_published_with_its_record_after_the_callbacks_view_still_replays_the_note_played_after_it() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    let press_at = rig.audio.transport.timeline.next_output() + 100;
+    rig.send(press_at + 50, 0, false);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    let host_ns = host(&rig, press_at);
+    let reader = render_with_main_at(&mut rig, PressHookAt::BeforeLanes, |control| publish_press(&mut start, host_ns, Some(control)));
+    assert!(matches!(reader.status(), start::Status::Started(_)), "latched in that callback: {:?}", reader.status());
+    rig.render(256);
+    rig.capture.poll();
+    let got: Vec<(u64, bool)> = rig.capture.events().iter().map(|e| (e.frame, e.press)).collect();
+    assert_eq!(got, vec![(press_at + 50, true)], "the note played after the press, replayed once as press lead");
+    assert!(!reader.press_lost(), "nothing was lost");
+}
+
+/// Review delta2 section 3 ("exhaustion is not always reported"): the same late press, with the ring
+/// overrun by events that arrived after the press before it was published: the press says MIDI may be
+/// missing. Base: the latch bypassed both loss checks.
+#[test]
+fn a_press_published_with_its_record_after_the_callbacks_view_reports_a_ring_overrun_after_it() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    let press_at = rig.audio.transport.timeline.next_output() + 100;
+    let mut sequence = 0;
+    for _ in 0..press::RECENT.div_ceil(action_lane::CALLBACK_NOTES) + 2 {
+        let base = rig.audio.transport.timeline.next_output() + 300;
+        for k in 0..action_lane::CALLBACK_NOTES as u64 {
+            rig.send(base + k, sequence, false);
+            sequence += 1;
+        }
+        rig.render(256);
+        while rig.lane.reclaim().is_some() {}
+    }
+    assert!(sequence as usize > press::RECENT, "the ring evicted events that arrived after the press");
+    rig.capture.begin_pass(&[1]);
+    let host_ns = host(&rig, press_at);
+    let reader = render_with_main_at(&mut rig, PressHookAt::BeforeLanes, |control| publish_press(&mut start, host_ns, Some(control)));
+    assert!(matches!(reader.status(), start::Status::Started(_)), "latched in that callback: {:?}", reader.status());
+    assert!(reader.press_lost(), "the overrun is reported");
+}
+
+/// Review delta2 section 3 ("the snapshot can contain a later value"): the wheel held at 10, the
+/// press at 100, the wheel moved to 90 at 150 and serviced into the ring; Main publishes the press
+/// inside a callback just after it first looked for one. The snapshot holds the wheel at the press
+/// (10) once, and 90 is a timed event once. Base: the replay ran in that look and its overrides were
+/// retired before any capture start, so the next one snapshotted the live 90 and 10 was lost.
+#[test]
+fn a_press_published_inside_a_callbacks_look_keeps_the_controllers_state_at_the_press() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    controller(&mut rig, 40, 0, 1, 10);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    controller(&mut rig, 150, 1, 1, 90);
+    rig.render(256);
+    let host_ns = host(&rig, 100);
+    let _reader = render_with_main_at(&mut rig, PressHookAt::AfterView, |_| publish_press(&mut start, host_ns, None));
+    rig.render(256);
+    let (entries, events) = held_of(&mut rig);
+    let wheel = |value| Message::Control { cc: 1, value };
+    assert_eq!(entries, vec![wheel(10)], "the wheel at the press, once");
+    assert_eq!(events, vec![(150, true, wheel(90))], "the later value once, timed");
 }

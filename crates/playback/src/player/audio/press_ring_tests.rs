@@ -37,9 +37,9 @@ fn replay(arrivals: &[u64]) -> (Vec<u64>, bool) {
     let reader = control.prepare_pressed(start::Press { host_ns: PRESS, fallback: None }).unwrap();
     let (mut capture, mut sink) = crate::midi_capture::pair(4 * RECENT);
     capture.begin_pass(&[1]);
-    assert_eq!(ring.begin(&publisher, false, Some(&mut sink)), Some(PRESS), "the press window opens");
+    assert_eq!(ring.begin(publisher.pending_press(), &publisher, false, Some(&mut sink)), Some(PRESS), "the press window opens");
     let again = ring.work;
-    ring.begin(&publisher, false, Some(&mut sink));
+    ring.begin(publisher.pending_press(), &publisher, false, Some(&mut sink));
     assert_eq!((ring.work.scanned, ring.work.replayed), (again.scanned, again.replayed), "never replayed twice for one ticket");
     capture.poll();
     assert!(capture.events().iter().all(|e| e.press), "every replayed event is press lead");
@@ -92,17 +92,17 @@ fn a_second_press_never_reuses_the_first_presss_replay_or_loss() {
     let (mut capture, mut sink) = crate::midi_capture::pair(4 * RECENT);
     capture.begin_pass(&[1]);
     let first = control.prepare_pressed(start::Press { host_ns: PRESS, fallback: None }).unwrap();
-    ring.begin(&publisher, false, Some(&mut sink));
+    ring.begin(publisher.pending_press(), &publisher, false, Some(&mut sink));
     assert!(first.press_lost(), "the first press lost an eligible entry");
     // The first punch is cancelled; nothing captures; three events are serviced; a second press.
     control.cancel();
-    ring.begin(&publisher, false, None);
+    ring.begin(publisher.pending_press(), &publisher, false, None);
     for k in 0..3 {
         ring.remember(PRESS + 100, event(10_000 + k));
     }
     let second = control.prepare_pressed(start::Press { host_ns: PRESS + 50, fallback: None }).unwrap();
     capture.begin_pass(&[1]);
-    ring.begin(&publisher, false, Some(&mut sink));
+    ring.begin(publisher.pending_press(), &publisher, false, Some(&mut sink));
     capture.poll();
     let frames: Vec<u64> = capture.events().iter().map(|e| e.frame).collect();
     assert_eq!(frames, vec![10_000, 10_001, 10_002], "the second press replays its own entries, none of the first's");
@@ -158,7 +158,7 @@ mod at_press {
         fn press(mut self) -> (Vec<Message>, Vec<(u64, Message)>, bool) {
             let (mut control, publisher) = start::pair(EngineEpoch(1));
             let reader = control.prepare_pressed(start::Press { host_ns: PRESS, fallback: None }).unwrap();
-            self.ring.begin(&publisher, false, Some(&mut self.sink));
+            self.ring.begin(publisher.pending_press(), &publisher, false, Some(&mut self.sink));
             self.sink.follow_capture_at(true, Some(self.ring.at_press()));
             self.ring.retire();
             self.capture.poll();

@@ -461,9 +461,10 @@ impl Publisher {
     }
 
     /// Audio thread: the MIDI events of `ticket`'s press may not all have been kept (the take is
-    /// approximate).
+    /// approximate). Also once `ticket` latched: a press first seen after its latch is replayed
+    /// then ([`Reader::press_lost`] reads it for the same ticket, whatever its stage).
     pub fn mark_press_lost(&self, ticket: Ticket) {
-        if self.live(ticket).is_some() {
+        if ticket.engine == self.shared.engine && self.shared.state.load(Ordering::Acquire) & !FLAGS == ticket.sequence {
             self.shared.press_lost.store(true, Ordering::Release);
         }
     }

@@ -149,6 +149,10 @@ struct Transport {
     /// The record-start ticket of the pass recording now, set with `recording` by its latch and
     /// cleared by whatever clears `recording` (a record-off reports it, ADR 0069 section 1.5).
     pass: Option<start::Ticket>,
+    /// The press of `pass`'s ticket, read at its latch (ADR 0073 rule 3.13): once latched, the
+    /// ticket is no longer pending, and this is how the press path still sees a press published
+    /// after its last look ([`Audio::follow_press`]). Read only with `pass`.
+    pass_press: Option<u64>,
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
@@ -250,6 +254,10 @@ pub(super) struct Audio {
     /// represent restarts the converter, [`Transport::re_anchor`]).
     #[cfg(test)]
     restarts: u64,
+    /// Tests: a closure the callback runs at a point of its press path ([`PressHookAt`]), standing
+    /// in for Main publishing between two of the callback's steps (kept, never dropped in it).
+    #[cfg(test)]
+    pub(super) press_hook: Option<(PressHookAt, Box<dyn FnMut() + Send>)>,
     /// The External Instrument Measure (control arms it; this thread sends its notes through
     /// the MIDI output ring and records the return).
     ext_probe: Option<Arc<crate::external_probe::ExtProbe>>,
@@ -292,6 +300,16 @@ pub(super) struct Audio {
     panic_payload: RetainedPanic,
     clock_reader: Option<device_clock::service::SnapshotReader>,
     clock_origin: device_clock::HostOrigin,
+}
+
+/// Tests: where [`Audio::press_hook`] runs.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PressHookAt {
+    /// In `follow_press`, just after it read the pending press.
+    AfterView,
+    /// In an actions service, after its `follow_press` and before its lanes.
+    BeforeLanes,
 }
 
 /// Payload ownership follows Audio back to Main. This separate field wrapper
@@ -389,6 +407,8 @@ impl Audio {
                 probe_aligned: false,
                 #[cfg(test)]
                 restarts: 0,
+                #[cfg(test)]
+                press_hook: None,
                 ext_probe: None,
                 render_tap: None,
                 preview: None,
@@ -421,6 +441,7 @@ impl Audio {
                     playing: false,
                     recording: false,
                     pass: None,
+                    pass_press: None,
                     end: None,
                     looped: None,
                     loop_engaged: false,
@@ -656,6 +677,8 @@ impl Audio {
             // whose Record latches in the first callback that sees its press still replays the
             // ring and opens its window.
             self.follow_press();
+            #[cfg(test)]
+            self.run_press_hook(PressHookAt::BeforeLanes);
             self.service_lanes(budget);
         }
         self.service_midi(budget);
@@ -708,24 +731,43 @@ impl Audio {
         self.shared.metro.count_in_left.store(left, Ordering::Relaxed);
     }
 
+    /// Tests: run the press hook installed for `at` (the closure decides whether it acts again).
+    #[cfg(test)]
+    fn run_press_hook(&mut self, at: PressHookAt) {
+        if let Some((point, hook)) = &mut self.press_hook
+            && *point == at
+        {
+            hook();
+        }
+    }
+
     /// The capture's state and the press window, before the lanes and again before a MIDI service
     /// (idempotent: a ticket's ring is replayed once). Returns the press window.
+    ///
+    /// One look, one view: the press is read once here (the pending ticket's, else, once latched,
+    /// the recording pass's own), and the replay, the window, the capture start with its snapshot
+    /// and the retirement of the press's overrides all follow from that one read. A press Main
+    /// publishes after this read (with or without its Record, which may latch before the next
+    /// look) is handled whole at the next look, which always precedes the next MIDI service.
     fn follow_press(&mut self) -> Option<u64> {
         // The capture runs during a record count-in and while recording plays; when it starts,
         // the live controller table goes into it once (ADR 0069 section 4.3, S1).
         let capturing = self.transport.count_in.is_some() || (self.transport.recording && self.transport.playing);
         // A punch's press (ADR 0073 rule 3.13): while it is pending, and through its pass, events that
         // arrive at or after it are captured as press lead; the capture starts at the press.
-        let press = self.press_midi.window_peek(&self.transport.record_start, self.transport.recording);
+        let transport = &self.transport;
+        let view = transport.record_start.pending_press().or(transport.pass.zip(transport.pass_press));
+        #[cfg(test)]
+        self.run_press_hook(PressHookAt::AfterView);
         if let Some(capture) = &mut self.capture {
             // A table carried across a device reopen is in place before any message is observed.
             capture.take_seed();
         }
         // The replay runs before the capture start, so a snapshot copied here holds each slot as
         // it stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
-        let window = self.press_midi.begin(&self.transport.record_start, self.transport.recording, self.capture.as_mut());
+        let window = self.press_midi.begin(view, &self.transport.record_start, self.transport.recording, self.capture.as_mut());
         if let Some(capture) = &mut self.capture {
-            capture.follow_capture_at(capturing || press.is_some(), Some(self.press_midi.at_press()));
+            capture.follow_capture_at(capturing || window.is_some(), Some(self.press_midi.at_press()));
         }
         self.press_midi.retire();
         window
