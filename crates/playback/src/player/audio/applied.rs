@@ -532,6 +532,10 @@ mod loop_trace_tests;
 mod tests_804;
 
 #[cfg(test)]
+#[path = "applied_804_wrap_tests.rs"]
+mod tests_804_wrap;
+
+#[cfg(test)]
 #[path = "applied_pattern_trace_tests.rs"]
 mod pattern_trace_tests;
 

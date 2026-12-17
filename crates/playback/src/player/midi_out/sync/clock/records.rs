@@ -3,8 +3,47 @@
 //! retiming the runs in place, and a continuing record (Basis, speed, loop or Tempo) continuing them.
 
 use super::*;
+use crate::player::midi_out::sync::timing::position_f;
+
+/// How far, in output frames, a Wrap record's frame may lie from the predicted one and still
+/// confirm the prediction: the callback presents the loop start on a whole frame, the prediction
+/// rounds the loop end's exact frame.
+const CONFIRM_FRAMES: u64 = 1;
 
 impl Sender {
+    /// ADR 0043 amendment 2026-12-09, items 3 and 9 (#804): a settled, playing Wrap record with a
+    /// presentation mapping confirms port `i`'s prediction ([`Run::predicted`]) when it is the wrap
+    /// predicted: the same loop, rates, speed, plan and compensation, at the loop start, its output
+    /// frame within [`CONFIRM_FRAMES`] of the predicted one. The record becomes the run's anchor (its
+    /// unsent crossings are timed from it; sent ones stay sent) and nothing else happens, as main
+    /// does for a Pattern wrap while the device runs. Whether it confirmed.
+    pub(in super::super) fn clock_confirms(&mut self, i: usize, event: &AppliedEvent) -> bool {
+        let Some(p) = self.ports.get_mut(i) else { return false };
+        let last = p.clock.runs.len.saturating_sub(1);
+        let Some(run) = p.clock.runs.get_mut(last).filter(|r| r.predicted) else { return false };
+        let a = &run.anchor;
+        let wrap = event.kind == AppliedKind::Wrap && event.settled && event.playing && event.host_ns.is_some();
+        let same = (event.looped, event.sample_rate, event.device_rate, event.speed, event.plan, event.compensation)
+            == (a.looped, a.sample_rate, a.device_rate, a.speed, a.plan, a.compensation);
+        let at_start = event.looped.is_some_and(|r| position_f(event) == r.start as f64);
+        if !(wrap && same && at_start && event.output_frame.abs_diff(a.output_frame) <= CONFIRM_FRAMES) {
+            return false;
+        }
+        run.anchor = *event;
+        run.predicted = false;
+        run.approximate = false;
+        true
+    }
+
+    /// Any other record (not a span) while port `i`'s prediction is unconfirmed: the prediction is
+    /// removed first, the record then takes main's path unchanged, and the Clocks it sent stand
+    /// ([`PortClock::unpredict`]).
+    pub(in super::super) fn clock_unpredict(&mut self, i: usize, event: &AppliedEvent) {
+        if let Some(p) = self.ports.get_mut(i) {
+            p.clock.unpredict(event.playing && event.kind != AppliedKind::Start);
+        }
+    }
+
     /// A record arrives for port `i` (with the map of its plan): every run ends at the record's output
     /// frame, its deadlines capped at the boundary of a record that stops or jumps (where that
     /// record's Stop is due), whether or not it has sent a tick: a start, locate, wrap or stop never

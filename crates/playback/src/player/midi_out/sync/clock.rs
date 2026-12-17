@@ -186,6 +186,12 @@ pub(super) struct Run {
     /// record was observed: the constant lateness grows at its first tick to what puts that tick at
     /// least half a period after the previous one and not before the present.
     grow: bool,
+    /// The next lap's carried run, predicted from the run before it (its loop range) before the
+    /// wrap's record arrives, so a negative Delay is honored at the wrap (ADR 0043 amendment
+    /// 2026-12-09, items 3 and 9; #804); unconfirmed until that record matches it
+    /// ([`Sender::clock_confirms`]). A record that contradicts it removes it
+    /// ([`PortClock::unpredict`]).
+    predicted: bool,
     /// A tick of it was sent.
     started: bool,
     /// Its transport start (Start or Continue) is not sent yet: none of its ticks goes before it.
@@ -226,6 +232,7 @@ impl Run {
             renumbered: false,
             carried: false,
             grow: false,
+            predicted: false,
             started: false,
             awaits: false,
             catch_up: false,
@@ -463,6 +470,10 @@ impl Runs {
         self.len.checked_sub(1).and_then(|i| self.get(i))
     }
 
+    fn get_mut(&mut self, i: usize) -> Option<&mut Run> {
+        if i < self.len { self.slots[(self.head + i) % RUNS].as_mut() } else { None }
+    }
+
     /// The newest run a record continues from: the newest that is not only a canceled run's bridge
     /// ([`Run::bridge_only`]), else the newest.
     fn latest(&self) -> Option<&Run> {
@@ -590,6 +601,10 @@ pub(super) struct PortClock {
     /// arrives (it often arrives after the lap's last tick went). The constant lateness of the last
     /// run, for the run that continues it ([`Sender::clock_carry`]).
     ran_out: Option<u64>,
+    /// A removed prediction had sent this many Clocks of the next lap, all after the old lap's last
+    /// crossing (its exact instant, as [`Self::last_cross`] keeps one, without lateness): they
+    /// stand, so the first that many crossings after that instant are skipped ([`Self::skip_ahead`]).
+    ahead: Option<(u32, i128)>,
 }
 
 impl PortClock {
@@ -598,6 +613,7 @@ impl PortClock {
     pub(super) fn cancel(&mut self) {
         self.runs.clear();
         self.ran_out = None;
+        self.ahead = None;
         self.idle = None;
         self.idle_until = None;
         self.last_cross = None;
@@ -761,6 +777,56 @@ impl PortClock {
     fn live(&self) -> bool {
         self.ran_out.is_some() || self.runs.iter().any(|r| !r.awaits && r.cap.is_none())
     }
+
+    /// The old lap's run stays at the front while the prediction behind it is unconfirmed: a record
+    /// that contradicts the prediction continues the clock from it, as on main (#804: a run dropped
+    /// too early left such a record nothing to continue).
+    fn keeps_front(&self) -> bool {
+        self.runs.get(1).is_some_and(|r| r.predicted)
+    }
+
+    /// The run the next running crossing belongs to: the front one, or the prediction behind the
+    /// old lap's exhausted run it keeps ([`Self::keeps_front`]).
+    fn sending_mut(&mut self) -> Option<&mut Run> {
+        let at = usize::from(self.keeps_front() && self.runs.front().is_some_and(Run::exhausted));
+        self.runs.get_mut(at)
+    }
+
+    /// A record other than the wrap it predicts reaches the port while the prediction is
+    /// unconfirmed: it is removed before the record takes main's path. The Clocks it already sent
+    /// stand: when the record continues the clock (`continues`: not a Stop or a fresh Start, after
+    /// which the next Start resets the device), the first that many crossings after the old lap's
+    /// last one are skipped ([`Self::skip_ahead`]), so the device's pulse count is main's.
+    fn unpredict(&mut self, continues: bool) {
+        if !self.runs.back().is_some_and(|r| r.predicted) {
+            return;
+        }
+        let Some(predicted) = self.runs.pop_back() else { return };
+        let sent = predicted.prog(0).map_or(0, |prog| predicted.k - prog.first_crossing_on_or_after(prog.origin()));
+        let last = self.runs.back().and_then(|old| {
+            let prog = old.prog(0)?;
+            prog.instant_fx(prog.crossing(prog.first_crossing_at_or_after(old.end) - 1))
+        });
+        self.ahead = match (u32::try_from(sent), last) {
+            (Ok(j @ 1..), Some(last)) if continues => Some((j, last)),
+            _ => None,
+        };
+    }
+
+    /// The crossings after the old lap's last one that a removed prediction already sent
+    /// ([`Self::ahead`]) are skipped from the run the next running crossing belongs to, once its
+    /// next crossing lies after that instant.
+    fn skip_ahead(&mut self) {
+        let Some((mut j, last)) = self.ahead else { return };
+        if let Some(run) = self.sending_mut().filter(|r| r.bridge.left() <= 0 && !r.awaits) {
+            let after = |run: &Run| run.prog(0).and_then(|prog| prog.instant_fx(prog.crossing(run.k))).is_some_and(|at| at > last + 1_000 * FX);
+            while j > 0 && !run.exhausted_at(run.k) && after(run) {
+                run.k += 1;
+                j -= 1;
+            }
+        }
+        self.ahead = (j > 0).then_some((j, last));
+    }
 }
 
 impl Tick {
@@ -910,7 +976,7 @@ impl Sender {
             // wrap follows) continues it as any continuing record does, from the crossing it
             // reached. Dropping it left such a record nothing to continue, and the running clock
             // stopped for good with no fault (#804).
-            if playing && p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) {
+            if playing && p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) || p.clock.keeps_front() {
                 break;
             }
             p.clock.promote();
@@ -921,6 +987,10 @@ impl Sender {
             // port instead (review round 2, must-fix 2).
             return self.fault_port(i);
         }
+        // The next lap's run, predicted ahead of its wrap's record (#804).
+        self.clock_predict(i, now_ns);
+        let Some(p) = self.ports.get_mut(i) else { return };
+        p.clock.skip_ahead();
         if p.clock.runs.is_empty() {
             p.clock.idle_until = None;
         }
@@ -1249,22 +1319,23 @@ impl Sender {
             }
             p.clock.last_cross = Some((i128::from(tick.deadline) - i128::from(delay)) * FX + i128::from(offset) * FX);
             p.clock.idle = None;
-            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) {
+            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) && !p.clock.keeps_front() {
                 p.clock.promote();
             }
         } else {
-            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) {
+            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) && !p.clock.keeps_front() {
                 p.clock.promote();
             }
-            if let Some(run) = p.clock.runs.front_mut() {
+            if let Some(run) = p.clock.sending_mut() {
                 let lateness = i128::from(offset) * FX;
-                p.clock.last_cross = run.prog(0).and_then(|prog| prog.instant_fx(prog.crossing(run.k))).map(|at| at + lateness);
+                let last_cross = run.prog(0).and_then(|prog| prog.instant_fx(prog.crossing(run.k))).map(|at| at + lateness);
                 run.k += 1;
                 run.started = true;
                 run.offset = offset;
                 // Caught up: this tick went less than half a period late, so the next is on its
                 // deadline again.
                 run.catch_up = tick.catch_up && late_by >= tick.period / 2.0;
+                p.clock.last_cross = last_cross;
             }
             p.clock.idle = None;
             p.clock.start_gap = None;
