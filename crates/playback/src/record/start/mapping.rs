@@ -85,6 +85,9 @@ impl Mapping {
         match placing.step(history, now) {
             Placement::Pending => return false,
             Placement::Exact(frame) => {
+                // Logged where it is decided, as the other outcomes are: a take whose track is gone
+                // by Stop has no summary to carry it.
+                log::info!("recording start Exact from the audio input's own timing (agreed within 2 ms)");
                 self.shared.frame.store(frame, Ordering::Relaxed);
                 self.shared.state.store(READY, Ordering::Release);
             }
