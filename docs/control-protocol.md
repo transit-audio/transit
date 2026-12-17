@@ -71,7 +71,7 @@ stops at the first refused transport command unless `keep_going` is set.
 | `session.inspect` | `{detail?: "summary"|"full"}` | The document: tracks, clips (with times), inserts (+params when full), sends, routing, automation, markers, groups, busses, sources (`loaded` true when decoded audio is in the pool), selection, zoom (`samples_per_px`, `scroll`), transport, undo label, and the extent: `start_samples` (the session start, negative when clips sit before bar 1 in the pre-count zone), `end_samples` (the content end) and `length_samples` (the session length, `end_samples - start_samples`). |
 | `ui.inspect` | `{}` | UI state (`window`, panels, dialogs), window size, playing/position, audio device, and `edit_layout` (timeline rect and every track row's rect, for clicking). `editors_open` lists the open plug-in editors as `[track, slot]`; `editor_windows` (issue #173) has `follow`, `main` (`active`, `inactive` or `minimized` as last seen), `posted` (the grouping requests sent to the plug-in host threads, newest last: `follow`, `no_follow`, `park`, `unpark`, `front`) and `editors`, one `{track, slot, state}` per wanted editor with `state` one of `opening`, `not_responding`, `shown`, `parked`, `minimized`, `hidden`, `open` (no window state known), `closed` or `builtin`. `keys` is the piano roll as last drawn: each of `keys.notes[]` has `index` (its position in what the roll draws, across every open clip) and `source_index` (its index in its own clip's sequence, the one `midi.notes` lists and the `midi.*` note commands address; the two differ when the clip's left edge hides notes or several clips are open), and `keys.hidden_notes` counts the notes of the clip being edited that its left edge hides (stored before its start, not drawn, silent). |
 | `ui.window` | `{minimized?, focus?}` | Minimizes (`minimized: true`) or restores the main window, or asks for it to be focused (`focus: true`; Windows may only flash the taskbar button when transit is not in front), so the editor grouping's transitions can be driven from outside (issue #173). |
-| `ui.set` | any `UiState` fields | e.g. `{"window": "Mix", "narrow_mix": true}`. |
+| `ui.set` | any `UiState` fields | e.g. `{"ui_zoom": 1.5}` or `{"appearance": "dark"}`. |
 | `help.check_updates` | none | Help > Check for Updates…: checks GitHub for a newer release now and reports in `status` (`ui.inspect` also shows `update_notice`). Refused when `TRANSIT_NO_UPDATE_CHECK` is set. |
 | `help.debug_logging` | `on?` (boolean) | Help > Debug Logging: raises transit's own log messages to debug for the rest of the session (`on: false` puts them back; without `on` the setting flips). `status` names the log file; the result has `debug_logging` and `log_file`. Not saved. |
 | `window.close_editors` | (none) | Window > Close All Editors (326-M): closes every plug-in editor window, built-in and hosted. Answers `{closed: n}`. |
@@ -89,8 +89,6 @@ stops at the first refused transport command unless `keep_going` is set.
 | `midi.sync_input` | `{port, mode?: "off"\|"transport"\|"transport_and_clock", delay_ms?}` | An input port's sync request (matched like outputs; unmatched: `No MIDI input "<name>" is connected or saved.`). `transport` chooses the port as the one sync source (every other input turns Off, the port's duplicate entries are repaired) and switches following on for it when the choice changes the source; choosing the same port and mode again keeps following as it was; `off` clears the request and its following. `transport_and_clock` is refused with `Transport and Clock is not available in this build.`, `delay_ms` with `Input delay is not available in this build.`, then a change needs the transport stopped with nothing pending (the reasons as for `midi.sync_output`). Saved like `midi.sync_output`. Answers the state. |
 | `midi.sync_follow` | `{value?}` (bool; toggles when omitted) | Switches following of the chosen sync source on or off (the transport bar's EXT runs it). Refused, in order: bad parameters; `No sync source is chosen. Choose one in Audio Devices > MIDI.`; `More than one input is set to follow sync. Choose one in Audio Devices > MIDI.`; `Transport and Clock is not available in this build.`; not stopped with nothing pending (the reasons as for `midi.sync_output`). Saved like `midi.sync_output`. Answers the state. |
 | `midi.sync_resync` | `{port}` | Requests a Resync of an output's sync fault, also while playing. Refused, in order: bad parameters; port not matched; `Rendering in real time: cancel the render first`; `Transport is off for <port>: there is nothing to resync.`; `<port> is not connected. Resync after it returns.`; `Sending to <port> is suspended: this device is the sync source.`; `<port> is not sending: sync can be set for at most 16 MIDI outputs.`; `Resync could not be requested: MIDI output is not running.`; `Resync is not ready yet: waiting for MIDI output status.`; `<port> could not be opened: there is nothing to resync yet.`; `Resync is not ready yet: transit is preparing this output.`; `There is no sync fault on <port>.`; then the Player's own refusals (`Resync could not be requested: <port> is not sending yet. Try again.`, `Resync could not be requested. Try again.`). Success means the request was left for the MIDI output worker, not that it recovered: answers the state with `resync: "requested"`; the outcome shows later in the port's `last_resync` (`recovered`, `uncertain`, `stale` or `inactive`). |
-| `ui.menu.list` | `{}` | Every catalog menu path and the command that implements it (or null). |
-| `ui.menu.invoke` | `{path}` or `{id}` | Like clicking the menu item: may open its dialog (e.g. `"Track > New..."`). |
 | `ui.click` | `{x, y, button?, count?, cmd?, shift?, alt?, ctrl?}` | Synthetic click (window points). |
 | `ui.drag` | `{x, y, to_x, to_y, steps?}` | Synthetic drag with the primary button. |
 | `ui.scroll` | `{x, y, dx?, dy?, unit?: "point"\|"line", steps?, cmd?, shift?, alt?, ctrl?}` | A two-finger trackpad swipe over `(x, y)`: `dx`/`dy` points spread over `steps` frames (default 8). Positive values move the content right/down (natural scrolling). `unit: "line"` sends mouse-wheel notches instead. With `cmd` it zooms; with `shift` it scrolls sideways. |
@@ -303,32 +301,13 @@ P=$(transit --demo --control 0 | sed -n 's/TRANSIT_CONTROL_PORT=//p')   # or rea
 transit-cli app --port $P mix.solo '{"track":"Bass"}'
 transit-cli app --port $P transport.play
 transit-cli app --port $P ui.screenshot '{"path":"/tmp/shot.png"}'
-transit-cli app --port $P ui.menu.invoke '{"path":"Track > New..."}'
+transit-cli app --port $P track.new '{}'
 ```
 
 There is no offscreen mode: screenshots come from a running app through `ui.screenshot`.
 
-Appearance defaults to Dark. `ui.theme {"mode":"system"}` follows the appearance supplied by
+Appearance defaults to Dark. `ui.set {"appearance":"system"}` (or View > Appearance > System) follows the appearance supplied by
 the native or web integration at launch and on later frames, while the saved choice stays System.
 When the integration cannot report an appearance, System uses Dark. Manual Light and Dark stay
 fixed when the OS appearance changes. An offscreen render without `--system-theme` supplies no
 OS appearance and therefore resolves System to Dark.
-
-## Panel docking
-
-Tracks and Groups, Clips, MIDI Editor, Memory Locations, and Undo History use movable panels. Commands target the active Edit or Mix view; floating panels stay inside the current viewport. Edit and Mix retain separate arrangements; Clips and MIDI Editor belong to Edit. Transport, plug-in, and specialist utility windows retain their existing hosts. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
-
-Panel IDs: `tracks`, `clips`, `midi`, `memory`, `history`. The protected center is `canvas`.
-
-`ui.dock` accepts `operation` and `panel`. Operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|left|right|top|bottom`). Center groups with the target; side zones split beside it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
-
-Invoke these UI commands through `engine.execute`, for example `{"command":"ui.dock","params":{"operation":"float","panel":"tracks","rect":[100,100,320,440]}}`.
-
-Advanced `ui.dock` operations use the same validated transaction as pointer gestures:
-`moveFloating` updates `rect`, `resizeSplit` accepts a boolean child `path` and
-`size` (`{"Ratio":0.5}`, `{"FixedFirst":280}`, or `{"FixedSecond":280}`),
-`setStackOpen` takes `open`, and `resizeStack` takes a point `height` or null.
-A center `move` can include `before` (panel ID or null to append) for tab order.
-The equivalent `{"action": ...}` form accepts a serialized shared docking action;
-this is also the form emitted by the renderer. Protected-canvas and app-specific panel
-rules apply equally to both forms.
