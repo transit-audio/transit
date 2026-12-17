@@ -547,3 +547,15 @@ url = "https://github.com/transit-audio/transit/compare/814d38d6fe6a1626c1326e10
 bullets = [
   "A hardware sequencer following transit with a negative Delay no longer drifts late after the first loop (#804).",
 ]
+
+[[entries]]
+id = "landing-c91c0287"
+kind = "landing"
+date = 2026-12-17T16:44:44Z
+url = "https://github.com/transit-audio/transit/compare/cc0c5e1a1881ad28e50c4ed9809cfe074ed118ad...c91c0287bb37f2b123839404354fe27e2b8b8c9f"
+bullets = [
+  "Recording tells you what it lost (#801). When a take misses something, the notice names the tracks and says what: MIDI the input queue dropped, notes played before the count-in, controller positions it could not keep.",
+  "MIDI you play right as you press Record is kept with the take, pedal and controller positions included. When it cannot be kept, the take says so on the tracks it affects.",
+  "A take that cannot be placed still tells you everything else it lost, not just why it was refused.",
+  "A recovered session says when MIDI was not recovered: a take journal cut short, or a pass kept unplaced.",
+]
