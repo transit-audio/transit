@@ -156,10 +156,11 @@ pub(super) struct Evidence {
     /// sample (a jump or mapping break at the next block's start, a lane no longer named, the
     /// Stop's cached Ends): set when that End is held ([`Confirm::ended`]).
     pub(super) ended: u8,
-    /// The sample plus one of the last cut End (`[0]`) and cut Start (`[1]`) made from it (0:
-    /// none): a cut is made once per application, whichever cause asked for it first (review of
-    /// steps 4.2 and 4.2b, CR5) ([`Confirm::cut_made`]).
-    pub(super) cut: [usize; 2],
+    /// Per lane (by its place in `lanes`, review r11 item 4): the sample plus one of the last cut
+    /// End (`[0]`) and cut Start (`[1]`) made from it (0: none): a cut is made once per application
+    /// and lane, whichever cause asked for it first (review of steps 4.2 and 4.2b, CR5)
+    /// ([`Confirm::cut_made`]).
+    pub(super) cut: [[usize; 2]; 3],
 }
 
 impl Evidence {
@@ -172,6 +173,11 @@ impl Evidence {
     fn covers(&self, q: i64) -> bool {
         let q0 = self.q0();
         q >= q0 && q < q0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
+    }
+
+    /// The cut record of `lane`'s side `start` (0: none, or `lane` not one of its lanes).
+    fn made(&self, lane: StampLane, start: bool) -> usize {
+        self.lanes.iter().position(|l| *l == Some(lane)).map_or(0, |p| self.cut[p][usize::from(start)])
     }
 
     /// Whether its reads cover source ordinal `k`.
@@ -290,6 +296,7 @@ enum Rec {
         seq: u64,
         start: bool,
         i: usize,
+        lane: StampLane,
     },
 }
 
@@ -408,8 +415,8 @@ impl Confirm {
 
     /// Whether a cut of side `start` at sample `i` of the kept block `seq` was made in this release
     /// already (its group not yet taken by the ring: CR5 is recorded on acceptance).
-    fn staged_cut(&self, seq: u64, start: bool, i: usize) -> bool {
-        self.out.iter().any(|s| matches!(s.rec, Rec::Cut { seq: q, start: st, i: j, .. } if q == seq && st == start && j == i))
+    fn staged_cut(&self, seq: u64, start: bool, i: usize, lane: StampLane) -> bool {
+        self.out.iter().any(|s| matches!(s.rec, Rec::Cut { seq: q, start: st, i: j, lane: l, .. } if q == seq && st == start && j == i && l == lane))
     }
 
     /// Holds `x` in order of play and output ordinal (after any held entry at the same place), and
@@ -584,9 +591,11 @@ impl Confirm {
 
     /// A cut of side `start` was published from sample `i` of the kept block `(slot, seq)` (CR5).
     /// O(1).
-    fn cut_made(&mut self, slot: u32, seq: u64, start: bool, i: usize) {
-        if let Some(e) = self.evidence.get_mut(usize::try_from(slot).unwrap_or(usize::MAX)).filter(|e| e.seq == seq) {
-            e.cut[usize::from(start)] = i.saturating_add(1);
+    fn cut_made(&mut self, slot: u32, seq: u64, start: bool, i: usize, lane: StampLane) {
+        if let Some(e) = self.evidence.get_mut(usize::try_from(slot).unwrap_or(usize::MAX)).filter(|e| e.seq == seq)
+            && let Some(p) = e.lanes.iter().position(|l| *l == Some(lane))
+        {
+            e.cut[p][usize::from(start)] = i.saturating_add(1);
         }
     }
 
@@ -967,20 +976,20 @@ impl StampWriter {
             return;
         };
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-        // Another cause's cut of this side was made at this application already (CR5), in an
-        // earlier release or in this one.
         let start = kind == StampKind::Start;
-        if ev.cut[usize::from(start)] == i.saturating_add(1) || self.confirm.staged_cut(ev.seq, start, i) {
-            return;
-        }
         for lane in ev.lanes.into_iter().flatten() {
+            // Another cause's cut of this side was made at this application already for this lane
+            // (CR5; per lane, review r11 item 4), in an earlier release or in this one.
+            if ev.made(lane, start) == i.saturating_add(1) || self.confirm.staged_cut(ev.seq, start, i, lane) {
+                continue;
+            }
             // The writer's own boundary for this lane's application wins, whichever arrived first.
             if self.confirm.natural(&h, kind, Some((&ev, i)), Some(lane)) {
                 continue;
             }
             match ev.report(kind, q, lane) {
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
-                Some(x) => self.stage(x, Rec::Cut { slot: ev.slot, seq: ev.seq, start, i }),
+                Some(x) => self.stage(x, Rec::Cut { slot: ev.slot, seq: ev.seq, start, i, lane }),
                 None => {
                     self.lost();
                     return;
@@ -1058,7 +1067,7 @@ impl StampWriter {
                     match y.rec {
                         Rec::None => {}
                         Rec::Ended => self.confirm.ended(&y.x),
-                        Rec::Cut { slot, seq, start, i } => self.confirm.cut_made(slot, seq, start, i),
+                        Rec::Cut { slot, seq, start, i, lane } => self.confirm.cut_made(slot, seq, start, i, lane),
                     }
                 }
             }
@@ -1085,14 +1094,15 @@ impl StampWriter {
             return;
         };
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-        // Another cause's cut of this side was made at this application already (an unproven
-        // stretch's, an earlier discard's from the same frontier): one per application (CR5), in an
-        // earlier release or in this one.
         let start = kind == StampKind::Start;
-        if ev.cut[usize::from(start)] == i.saturating_add(1) || self.confirm.staged_cut(ev.seq, start, i) {
-            return;
-        }
         for lane in ev.lanes.into_iter().flatten() {
+            // Another cause's cut of this side was made at this application already for this lane
+            // (an unproven stretch's, an earlier discard's from the same frontier): one per
+            // application and lane (CR5; per lane, review r11 item 4), in an earlier release or
+            // this one.
+            if ev.made(lane, start) == i.saturating_add(1) || self.confirm.staged_cut(ev.seq, start, i, lane) {
+                continue;
+            }
             // The writer's own boundary for this lane's application wins (one lane's never stands
             // for another's: CR3).
             if self.confirm.natural(&h, kind, Some((&ev, i)), Some(lane)) {
@@ -1105,7 +1115,7 @@ impl StampWriter {
                 Some(x) => {
                     // Step 4.7: a Start whose gap's storage moved while it was resident announces
                     // the gap before it as unproven.
-                    let rec = Rec::Cut { slot: ev.slot, seq: ev.seq, start, i };
+                    let rec = Rec::Cut { slot: ev.slot, seq: ev.seq, start, i, lane };
                     self.stage(WriteStamp { unsettled: h.mark == Mark::CutStart && h.shaken, ..x }, rec);
                 }
                 None => {

@@ -97,7 +97,6 @@ fn r11_3_a_later_stretch_never_ends_a_run_behind_an_application_released() {
 /// broken). The ring is drained and the play stops at the same frontier: Mute's End at 31 is
 /// published heard by then (the Stop's cut is not suppressed by Volume's record).
 #[test]
-#[ignore = "r11 item 4 CONFIRMED at a3ade465: dropped 1; after the Locate only (End, Volume, 31, heard); at the Stop Mute gets only (End, 63, unheard): no heard Mute End at 31"]
 fn r11_4_a_dropped_lanes_cut_is_made_again_at_the_stop() {
     let mut r = Rig::new(64, 0, |s, a| s.track_mut(a).unwrap().mixer.writing = vec![AutoParam::Volume, AutoParam::Mute]);
     r.step();

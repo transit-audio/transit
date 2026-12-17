@@ -109,6 +109,6 @@ fn a_cut_is_recorded_only_when_its_group_is_accepted() {
         let mut got = Vec::new();
         rx.drain(&mut got);
         let ev = EvRef { slot: 0, generation: 1 };
-        assert_eq!(w.confirm.kept(ev).map(|e| e.cut[0]), Some(if room { 32 } else { 0 }), "room {room}");
+        assert_eq!(w.confirm.kept(ev).map(|e| e.cut[0][0]), Some(if room { 32 } else { 0 }), "room {room}");
     }
 }

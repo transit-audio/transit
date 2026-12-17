@@ -994,7 +994,7 @@ impl StampWriter {
             app_play: self.play,
             slot: 0,
             ended: 0,
-            cut: [0; 2],
+            cut: [[0; 2]; 3],
         };
         self.confirm.note(ev);
     }
