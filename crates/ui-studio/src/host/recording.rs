@@ -607,28 +607,14 @@ impl StudioApp {
         let pass_id = self.pass_id.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
-        let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
-        // Tests substitute only the device's finished files; placement and stop ordering stay real.
-        #[cfg(test)]
-        let finished = finished.or_else(|| self.finished_test_takes.take());
-        #[cfg(test)]
-        if finished.is_some() && self.test_approximate_at_finish {
-            self.test_approximate_start = true;
-        }
-        // Read after `finish`: the take writer's finalization can still place the start and mark it
-        // approximate (a placement that waited for the input clock, or a moved start, #587).
-        let approximate = self.pass_approximate();
+        // The MIDI pass is collected and its journal flushed before the audio take writer is
+        // joined (N7(a)): a writer blocked in a disk write never holds back the MIDI played since
+        // the last live journal update, and the drain survives a failing audio finalization. The
+        // final journal update reads only what the plan holds before `finish` (its start is the
+        // MIDI latch; the audio's press decision and lead never enter the header).
         let midi = self.player.as_ref().and_then(Player::finish_midi_recording);
         #[cfg(test)]
         let midi = midi.or_else(|| self.finished_test_midi.take());
-        let journal = self.midi_journal.take();
-        if finished.is_none() && midi.is_none() {
-            if let Some(journal) = journal {
-                journal.discard();
-            }
-            return;
-        }
-        let audio = finished.is_some();
         let mut plan = plan.unwrap_or_else(|| transit_engine::io::Recording {
             start: self.record_start,
             pass: None,
@@ -648,6 +634,40 @@ impl StudioApp {
             midi_expected: false,
             midi_tracks: Vec::new(),
         });
+        let mut journal = self.midi_journal.take();
+        if let Some(midi) = &midi {
+            // Whatever the last frame hadn't journaled reaches the file before the pass is placed:
+            // a crash while placing still leaves the whole pass.
+            self.midi_journal = journal.take();
+            self.journal_midi(midi, &plan, true);
+            journal = self.midi_journal.take();
+            // The last append may be the one that wrote the header (O.5.3).
+            if let Some(j) = journal.as_ref().filter(|j| plan.midi_journal.is_none() && (j.started() || j.failed())) {
+                plan.midi_journal = Some(j.path().to_path_buf());
+            }
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.test_at_writer_join.take() {
+            hook(self);
+        }
+        let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
+        // Tests substitute only the device's finished files; placement and stop ordering stay real.
+        #[cfg(test)]
+        let finished = finished.or_else(|| self.finished_test_takes.take());
+        #[cfg(test)]
+        if finished.is_some() && self.test_approximate_at_finish {
+            self.test_approximate_start = true;
+        }
+        // Read after `finish`: the take writer's finalization can still place the start and mark it
+        // approximate (a placement that waited for the input clock, or a moved start, #587).
+        let approximate = self.pass_approximate();
+        if finished.is_none() && midi.is_none() {
+            if let Some(journal) = journal {
+                journal.discard();
+            }
+            return;
+        }
+        let audio = finished.is_some();
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {
             self.plan_press_lead(&mut plan);
@@ -681,18 +701,6 @@ impl StudioApp {
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
         let mut report = String::new();
-        let mut journal = journal;
-        if let Some(midi) = &midi {
-            // Whatever the last frame hadn't journaled reaches the file before the pass is placed:
-            // a crash while placing still leaves the whole pass.
-            self.midi_journal = journal.take();
-            self.journal_midi(midi, &plan, true);
-            journal = self.midi_journal.take();
-            // The last append may be the one that wrote the header (O.5.3).
-            if let Some(j) = journal.as_ref().filter(|j| plan.midi_journal.is_none() && (j.started() || j.failed())) {
-                plan.midi_journal = Some(j.path().to_path_buf());
-            }
-        }
         let mut events: Vec<_> = midi
             .as_ref()
             .map(|m| {

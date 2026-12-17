@@ -264,6 +264,10 @@ pub struct StudioApp {
     /// `finish_pass`), whichever command or event ended the pass.
     #[cfg(test)]
     test_before_finish: Option<Box<dyn FnOnce(&mut StudioApp)>>,
+    /// Runs once in `place_pass` just before the audio take writer is joined (`Recorder::finish`):
+    /// what is on disk by then, a writer that blocks in its disk write cannot hold back.
+    #[cfg(test)]
+    test_at_writer_join: Option<Box<dyn FnOnce(&StudioApp)>>,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
@@ -512,6 +516,8 @@ impl StudioApp {
             test_fault_before_record_off: false,
             #[cfg(test)]
             test_before_finish: None,
+            #[cfg(test)]
+            test_at_writer_join: None,
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]
