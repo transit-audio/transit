@@ -875,30 +875,48 @@ impl StudioApp {
                 || self.midi_transport.sim_resume.is_some();
             self.midi_transport.record_pass_pushes = (one_step && resuming).then(|| self.engine.undo_pushes());
         }
-        // Every take's start outcome is recorded (the log, which Diagnostics shows); an estimated
-        // start is said in the summary once per opened input, an unplaced one every time.
+        // Every take's start outcome is recorded (the log, which Diagnostics shows) and said
+        // through the recording notices (the recording-start merge ruling of 2026-12-17, one
+        // outcome, one report): an estimated start once per opened input on each track, an
+        // unplaced one every time, each kept file once, by its path.
+        use transit_engine::recording_notice::{Reason, Said};
+        let mut outcomes: Vec<Said> = Vec::new();
         if audio && approximate {
             self.telemetry.approximate_takes += 1;
             let tracks = self.clip_track_names(&pass.audio);
             self.record_start_outcome(format!("Estimated on {} from the audio device's timing", tracks.join(", ")));
             let opening = self.input_opening();
-            if opening.is_none() || self.estimated_note_said != opening {
-                self.estimated_note_said = opening;
-                report = append_note(&report, ". ", &estimated_start_note(&tracks));
+            if opening.is_none() || self.estimated_said.0 != opening {
+                self.estimated_said = (opening, Vec::new());
+            }
+            for track in self.clip_tracks(&pass.audio) {
+                if opening.is_none() || !self.estimated_said.1.contains(&track) {
+                    self.estimated_said.1.push(track);
+                    outcomes.push(Said::new(track, Reason::StartEstimated));
+                }
             }
         } else if audio && refused.is_none() && !pass.audio.is_empty() {
             let tracks = self.clip_track_names(&pass.audio);
             self.record_start_outcome(format!("Exact on {}", tracks.join(", ")));
         }
-        self.show_pickups(&placed, plan.start);
-        self.report_lap_notes(&mut report, said);
         if let Some(unplaced) = &refused {
-            // Listed (never placed, never retried), then said once, last: no report after it
-            // rewrites it, the MIDI pass's included.
+            // Listed (never placed, never retried), and each kept file said once, by its path.
             let kept: Vec<std::path::PathBuf> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
             transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
             self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
-            report = append_note(&report, ". ", &refused_start_note(unplaced));
+            outcomes.extend(unplaced.kept.iter().map(|(track, path)| Said::new(*track, Reason::Unplaced(path.clone())).of_file(path)));
+        }
+        self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
+        self.show_pickups(&placed, plan.start);
+        self.report_lap_notes(&mut report, said);
+        if let Some(unplaced) = &refused {
+            // The landed refused-pass shape: the refusal FIRST, then what the lap notes put before
+            // the report (each kept path, once) and the report itself with every warning prepared
+            // for the pass (the MIDI report's, the audio's problem); placed after the lap notes,
+            // which prepend.
+            let midi_placed = matches!(&pass.midi, transit_engine::io::MidiOutcome::Placed(ids) if !ids.is_empty());
+            let refusal = refused_start_note(unplaced, midi_placed);
+            report = if report.is_empty() { refusal } else { format!("{refusal} {report}") };
         }
         if !report.is_empty() {
             self.status.set(report.as_str());
@@ -1098,6 +1116,18 @@ impl StudioApp {
             return self.test_input_opening;
         }
         self.recorder.as_ref().map(transit_playback::record::Recorder::opening)
+    }
+
+    /// The tracks holding `clips`, each once, in order.
+    fn clip_tracks(&self, clips: &[transit_model::ClipId]) -> Vec<TrackId> {
+        let s = self.engine.session_arc();
+        let mut tracks: Vec<TrackId> = Vec::new();
+        for (t, _) in clips.iter().filter_map(|id| s.find_clip(*id)) {
+            if !tracks.contains(&t) {
+                tracks.push(t);
+            }
+        }
+        tracks
     }
 
     /// The names of the tracks holding `clips`, each once, in order.
@@ -1351,41 +1381,25 @@ impl StudioApp {
     }
 }
 
-/// What the pass's report says, once at Stop, of an audio take whose start was ESTIMATED (placed on
-/// the audio device's observed timing, or, where that timing gave no basis, on an eligible duplex
-/// device's input position), naming its tracks: a routine note, not a warning. An exact start says
-/// nothing; a start that could not be placed has its own note ([`refused_start_note`]).
-pub(crate) fn estimated_start_note(tracks: &[String]) -> String {
-    if tracks.is_empty() {
-        "Recording start estimated from the audio device's timing".into()
-    } else {
-        format!("Recording start on {} estimated from the audio device's timing", tracks.join(", "))
-    }
-}
-
-/// What the pass's report says of a refused recording start (the placement design's option (b)):
-/// that recording stopped and why, in the refusal's own words; that the captured audio was kept
-/// as an unplaced take, by name (its path is in the session's unplaced takes: Diagnostics and the
-/// session-open notes), and was not placed; what could not be kept; and to press Record again.
-/// Never "nothing was recorded": a MIDI pass alongside it is placed and reported before it.
-pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced) -> String {
-    let names: Vec<String> =
-        u.kept.iter().map(|(_, p)| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).collect();
-    let mut note = if u.at_stop {
-        format!("Recording stopped. Its start could not be placed: {}.", u.reason)
-    } else {
-        format!("Recording stopped: {}.", u.reason)
+/// What the pass's report says FIRST of a refused recording start (the placement design's option
+/// (b)), in the landed refused-pass shape (the recording-start merge ruling of 2026-12-17, one
+/// outcome, one report): that the recording was kept but not placed, in the refusal's own words;
+/// with MIDI of the same pass placed, that it is the AUDIO that was not placed; nothing captured,
+/// or what could not be kept. Each kept file's path follows once, as its recording notice, and
+/// every warning prepared for the pass after that.
+pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced, midi_placed: bool) -> String {
+    let mut note = match (u.kept.is_empty(), midi_placed) {
+        (false, false) => format!("{}.", transit_engine::takes::pass::refused_note(&u.reason)),
+        (false, true) => format!("Audio kept but not placed: {}. The MIDI was placed.", u.reason),
+        (true, false) => format!("Recording not placed: {}.", u.reason),
+        (true, true) => format!("Audio not placed: {}. The MIDI was placed.", u.reason),
     };
-    match names.len() {
-        0 if u.lost.is_empty() => note.push_str(" No audio had been captured for the take."),
-        0 => {}
-        1 => note.push_str(&format!(" The captured audio was kept as the unplaced take {}; it was not placed.", names[0])),
-        _ => note.push_str(&format!(" The captured audio was kept as the unplaced takes {}; they were not placed.", names.join(", "))),
+    if u.kept.is_empty() && u.lost.is_empty() {
+        note.push_str(" No audio had been captured for the take.");
     }
     for (_, why) in &u.lost {
         note.push_str(&format!(" Captured audio could not be kept: {why}."));
     }
-    note.push_str(" Press Record again.");
     note
 }
 

@@ -1,6 +1,8 @@
 //! A refused recording start through the host (option (b), the maintainer's ruling of 2026-12-15):
-//! the kept audio is listed unplaced and the pass's report says once, last, what is true now. The
-//! recorder's side is exercised in `transit-playback`; here its finished result stands in for it.
+//! the kept audio is listed unplaced, and the pass's report says it in the landed refused-pass shape
+//! (the recording-start merge ruling of 2026-12-17, one outcome, one report): the refusal first,
+//! each kept file's path once (its recording notice), every warning prepared for the pass after.
+//! The recorder's side is exercised in `transit-playback`; here its finished result stands in.
 
 use crate::{Services, StudioApp};
 use serde_json::json;
@@ -51,10 +53,10 @@ fn record(app: &mut StudioApp, takes: transit_playback::record::Takes, unplaced:
 }
 
 /// A mixed pass whose audio start was refused: the MIDI is placed and reported, the audio is kept
-/// and listed, never placed, and the refusal is said once, after the MIDI report (which would
-/// otherwise rewrite it), with the reason's own words and the kept take's name.
+/// and listed, never placed. The refusal is said once, FIRST, saying that it is the AUDIO that was
+/// not placed, then the kept file's path once (its notice), then the MIDI report.
 #[test]
-fn a_refused_audio_start_beside_a_placed_midi_pass_is_said_once_after_the_midi_report() {
+fn a_refused_audio_start_beside_a_placed_midi_pass_says_the_audio_was_not_placed_first() {
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
     let vox = track(&mut app, "audio", "Vox");
     let keys = track(&mut app, "midi", "Keys");
@@ -64,11 +66,13 @@ fn a_refused_audio_start_beside_a_placed_midi_pass_is_said_once_after_the_midi_r
     assert_eq!(
         app.status,
         format!(
-            "Recorded 1 MIDI clip (1 note) on Keys. Recording stopped: {REASON}. The captured audio was kept as the unplaced take \
-             Vox_01 unplaced.wav; it was not placed. Press Record again."
+            "Audio kept but not placed: {REASON}. The MIDI was placed. A recording could not be placed automatically. Its file was kept at \
+             {}. Track: Vox. Recorded 1 MIDI clip (1 note) on Keys",
+            kept.display()
         )
     );
-    assert_eq!(app.status.matches("Recording stopped").count(), 1, "said once");
+    assert_eq!(app.status.matches("not placed:").count(), 1, "said once");
+    assert_eq!(app.status.matches(&kept.display().to_string()).count(), 1, "the path once");
     assert!(!app.status.contains("nothing was recorded") && !app.status.contains("kept up to there") && !app.status.contains("disk"));
     let s = app.engine.session();
     assert_eq!(s.track(keys).unwrap().clips().len(), 1, "the MIDI of the pass is placed");
@@ -88,7 +92,8 @@ fn an_unplaced_start_is_said_every_time_on_one_opened_input() {
         let kept = transit_test_support::TestDir::file(&format!("host-refused-every-{n}"), "wav").with_file_name(format!("Vox_0{n} unplaced.wav"));
         let unplaced = Unplaced { reason: REASON.into(), kept: vec![(vox, kept)], ..Unplaced::default() };
         record(&mut app, (Vec::new(), None), Some(unplaced), None);
-        assert!(app.status.contains(&format!("Vox_0{n} unplaced.wav; it was not placed")), "take {n}: {}", app.status);
+        assert!(app.status.starts_with(&format!("Recording kept but not placed: {REASON}.")), "take {n}: {}", app.status);
+        assert!(app.status.contains(&format!("Vox_0{n} unplaced.wav. Track: Vox")), "take {n}: {}", app.status);
     }
     assert_eq!(app.start_outcomes, [format!("Unplaced: {REASON}"), format!("Unplaced: {REASON}")]);
 }
@@ -101,29 +106,52 @@ fn a_refusal_with_nothing_kept_says_what_happened() {
     let vox = track(&mut app, "audio", "Vox");
     let empty = Unplaced { reason: REASON.into(), at_stop: true, ..Unplaced::default() };
     record(&mut app, (Vec::new(), None), Some(empty), None);
-    assert_eq!(
-        app.status,
-        format!("Recording stopped. Its start could not be placed: {REASON}. No audio had been captured for the take. Press Record again.")
-    );
+    assert_eq!(app.status, format!("Recording not placed: {REASON}. No audio had been captured for the take."));
     assert!(app.engine.session().unplaced_takes.is_empty(), "no file, no entry");
     let lost = Unplaced { reason: REASON.into(), lost: vec![(vox, "Vox_02 unplaced.wav: the disk is full".into())], ..Unplaced::default() };
     record(&mut app, (Vec::new(), None), Some(lost), None);
-    assert_eq!(
-        app.status,
-        format!("Recording stopped: {REASON}. Captured audio could not be kept: Vox_02 unplaced.wav: the disk is full. Press Record again.")
-    );
+    assert_eq!(app.status, format!("Recording not placed: {REASON}. Captured audio could not be kept: Vox_02 unplaced.wav: the disk is full."));
     assert!(app.engine.session().unplaced_takes.is_empty());
 }
 
+/// One outcome, one report: an observed Unplaced start in a pass with other warnings prepared (MIDI
+/// events lost to a full capture queue, the audio's partial-write loss): the refusal first, each
+/// kept path once, every warning after the refusal. Control: the refusal said last (the report
+/// before the ruling) fails the first assertion.
+#[test]
+fn an_unplaced_start_with_warnings_says_the_refusal_first_each_path_once_and_every_warning_after() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let vox = track(&mut app, "audio", "Vox");
+    let bass = track(&mut app, "audio", "Bass");
+    let keys = track(&mut app, "midi", "Keys");
+    let dir = transit_test_support::TestDir::file("host-refused-warnings", "wav");
+    let (v, b) = (dir.with_file_name("Vox_03 unplaced.wav"), dir.with_file_name("Bass_03 unplaced.wav"));
+    let unplaced = Unplaced { reason: REASON.into(), kept: vec![(vox, v.clone()), (bass, b.clone())], ..Unplaced::default() };
+    let mut m = midi(keys);
+    m.dropped = 2;
+    record(&mut app, (Vec::new(), Some("Vox_03 unplaced.wav: 12 ms of input lost".into())), Some(unplaced), Some(m));
+    let s = app.status.to_string();
+    assert!(s.starts_with(&format!("Audio kept but not placed: {REASON}. The MIDI was placed. ")), "the refusal first: {s}");
+    for path in [&v, &b] {
+        assert_eq!(s.matches(&path.display().to_string()).count(), 1, "each kept path once: {s}");
+    }
+    let at = |what: &str| s.find(what).unwrap_or_else(|| panic!("{what:?} said: {s}"));
+    let refusal = at("Audio kept but not placed");
+    assert!(at("2 events lost") > refusal, "{s}");
+    assert!(at("(Vox_03 unplaced.wav: 12 ms of input lost)") > refusal, "{s}");
+    assert_eq!(s.matches("12 ms of input lost").count(), 1, "the loss once: {s}");
+}
+
 /// The audio's problem (a take file that failed to write, input lost) is no longer rewritten by the
-/// MIDI report of the same pass: it follows it.
+/// MIDI report of the same pass: it stays in the audio sentence, before the MIDI report (main's
+/// mixed-pass report, which appends the MIDI sentence).
 #[test]
 fn an_audio_problem_survives_the_midi_report_of_its_pass() {
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
     let _vox = track(&mut app, "audio", "Vox");
     let keys = track(&mut app, "midi", "Keys");
     record(&mut app, (Vec::new(), Some("Vox_01.wav: the disk is full".into())), None, Some(midi(keys)));
-    assert_eq!(app.status, "Recorded 1 MIDI clip (1 note) on Keys (Vox_01.wav: the disk is full)");
+    assert_eq!(app.status, "No audio clips placed (Vox_01.wav: the disk is full). Recorded 1 MIDI clip (1 note) on Keys");
 }
 
 /// Design commit 14: once a started audio pass's placement has been pending for 300 ms the status

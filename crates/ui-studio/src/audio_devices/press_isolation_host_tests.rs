@@ -108,14 +108,14 @@ fn a_failing_plan_write_in_a_mixed_punch_loses_neither_its_audio_lead_nor_its_mi
 }
 
 /// The audio outcome said once: its clip named once beside the MIDI clip (a mixed pass's report
-/// names both: N7), on this degraded rig its approximate alignment, once, and no dropped lead. The
-/// estimate, at most once: on this rig the MIDI press has no output clock to map it, so its mapping
+/// names both: N7), on this degraded rig its estimated start (the recording notice), once, and no
+/// dropped lead. The MIDI press's estimate, at most once: on this rig the MIDI press has no output clock to map it, so its mapping
 /// is truly missing.
 fn audio_said_once_and_kept(p: &Placed) {
     assert_eq!(p.report.matches("Recorded 1 clip").count(), 1, "the audio clip named once beside the MIDI clip: {}", p.report);
-    assert_eq!(p.report.matches("approximate alignment").count(), 1, "the audio outcome said once: {}", p.report);
+    assert_eq!(p.report.matches("Recording start estimated from the audio device's timing").count(), 1, "the audio outcome said once: {}", p.report);
     assert!(!p.report.contains("not kept"), "nothing of the audio lead was dropped: {}", p.report);
-    assert!(p.report.matches("estimated").count() <= 1, "an estimate at most once: {}", p.report);
+    assert!(p.report.matches("Its timing was estimated").count() <= 1, "the MIDI press's estimate at most once: {}", p.report);
     assert_eq!(p.take, 1, "the audio take is placed: {}", p.report);
 }
 

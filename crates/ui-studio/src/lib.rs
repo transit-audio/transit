@@ -313,9 +313,10 @@ pub struct StudioApp {
     /// The journals of finished passes, oldest first, each until a durable save holds its clips
     /// (K13; the invariant is on `hold_journal`).
     pub(crate) held_journals: Vec<host::PlacedJournal>,
-    /// The input opening ([`transit_playback::record::Recorder::opening`]) on which an estimated
-    /// start was last said in a take's summary: said once per opened input, recorded every time.
-    estimated_note_said: Option<u64>,
+    /// The input opening ([`transit_playback::record::Recorder::opening`]) and the tracks on which
+    /// an estimated start was said on it: said once per opened input on each track, recorded every
+    /// time.
+    estimated_said: (Option<u64>, Vec<TrackId>),
     /// Since when the started audio pass's input placement has been pending, and whether the
     /// pending notice is shown (design commit 14: said after 300 ms, gone when decided).
     placement_pending_since: Option<(std::time::Instant, bool)>,
@@ -564,7 +565,7 @@ impl StudioApp {
             midi_journal: None,
             midi_ticket: None,
             held_journals: Vec::new(),
-            estimated_note_said: None,
+            estimated_said: (None, Vec::new()),
             placement_pending_since: None,
             #[cfg(test)]
             test_input_opening: None,
