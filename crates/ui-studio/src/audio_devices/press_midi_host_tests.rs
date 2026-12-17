@@ -593,5 +593,5 @@ fn an_exact_punch_places_midi_played_before_its_latch_and_the_audio_lead_from_th
     assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
     // At its place: 200 samples before the latch, on the 25-sample tick grid (120 BPM, 48 kHz).
     let at = latch.position.sample - 200 - midi[0].start;
-    assert_eq!(i64::from(sequence.notes[0].start), (at + 12) / 25, "the note lands 200 samples before the latch");
+    assert_eq!(sequence.notes[0].start, (at + 12) / 25, "the note lands 200 samples before the latch");
 }
