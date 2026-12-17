@@ -751,7 +751,9 @@ impl MixEngine {
             }
         }
         if ticking {
-            click::render(s, pos, frames, follow_span, main, self.metronome_gain);
+            click::render(s, pos, frames, follow_span, main, self.metronome_gain, &mut self.click_ring);
+        } else {
+            self.click_ring = click::Ring::default();
         }
         if let Some(c) = self.count_in {
             click::render_count_in(s, c, frames, main, self.metronome_gain);

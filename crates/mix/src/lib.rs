@@ -1094,6 +1094,8 @@ pub struct MixEngine {
     pub metronome: bool,
     /// Linear trim on the click level (the transport's metronome control). Not part of the session.
     pub metronome_gain: f32,
+    /// While following: the click blip still ringing, continued in output frames (`click::Ring`).
+    click_ring: click::Ring,
     /// A record count-in in progress: the click sounds while the transport is parked (see
     /// [`CountInClick`]), whatever Options > Click says.
     pub count_in: Option<CountInClick>,
@@ -1158,6 +1160,7 @@ impl MixEngine {
             no_suspend: false,
             metronome: false,
             metronome_gain: 1.0,
+            click_ring: click::Ring::default(),
             count_in: None,
             serial: false,
             marker: None,

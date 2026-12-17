@@ -32,10 +32,33 @@ pub fn render_count_in(s: &Session, c: CountInClick, frames: usize, main: &mut [
     }
 }
 
+/// While following: the blip still ringing, carried in output frames from block to block. A blip's
+/// tail is never derived again from the musical position, whose rate can change tenfold between
+/// two blocks (a 30 to 300 BPM step, a hold of the follow bound): re-derived, the tail jumped back
+/// into its loud start and the beat sounded twice (clock follow slice 5).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ring {
+    /// Frames of the ringing blip already played (none: nothing rings).
+    played: Option<i64>,
+    hz: f64,
+    amp: f32,
+    /// A blip started since the last reset (the first block after a start may still enter a blip
+    /// that began just before it; later blocks only start new ones).
+    started: bool,
+}
+
 /// The click of the block of `frames` at `pos`. `span` (clock follow, rig builds): the block covers
 /// that many session samples instead of `frames`, and each beat sounds at its musical place in it,
-/// the blip itself at unit speed.
-pub fn render(s: &Session, pos: Samples, frames: usize, span: Option<i64>, main: &mut [Vec<f32>], trim: f32) {
+/// the blip itself at unit speed, its tail continued in output frames by `ring`.
+pub fn render(s: &Session, pos: Samples, frames: usize, span: Option<i64>, main: &mut [Vec<f32>], trim: f32, ring: &mut Ring) {
+    if span.is_none() {
+        *ring = Ring::default();
+    } else if let Some(played) = ring.played {
+        let len = (LEN_S * s.sample_rate.as_f64()) as i64;
+        blip(main, -played, frames, ring.hz, ring.amp, s.sample_rate.as_f64());
+        let played = played.saturating_add(frames as i64);
+        ring.played = (played < len).then_some(played);
+    }
     let sr = s.sample_rate;
     let rate = sr.as_f64();
     let len = (LEN_S * rate) as i64;
@@ -55,11 +78,17 @@ pub fn render(s: &Session, pos: Samples, frames: usize, span: Option<i64>, main:
         if at >= end {
             break;
         }
-        if at.saturating_add(reach) > pos {
+        // While following, a blip that began before this block rings on from `ring` (only the first
+        // block after a start enters one).
+        if at.saturating_add(reach) > pos && (span.is_none() || at >= pos || !ring.started) {
             let (hz, vel) = if s.tempo.bar_beat_at_tick(tick).beat == 1 { accent } else { normal };
             let amp = gain * (vel.clamp(1.0, 127.0) / 127.0);
             let rel = warp.map_or(at - pos, |w| ((at - pos) as f64 / w).floor() as i64);
             blip(main, rel, frames, hz, amp as f32, rate);
+            if span.is_some() {
+                let played = frames as i64 - rel;
+                *ring = Ring { played: (played < len).then_some(played), hz, amp: amp as f32, started: true };
+            }
         }
         tick = tick.saturating_add(s.tempo.meter_at_tick(tick).ticks_per_beat());
     }
