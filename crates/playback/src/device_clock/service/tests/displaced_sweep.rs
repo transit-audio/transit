@@ -107,30 +107,36 @@ struct Event {
     host: bool,
     /// The event's size.
     ns: u64,
+    /// It steps the paired capture phase (a dropout, or a capture, host or common displacement); a
+    /// backend-only or dispatch displacement moves the callback phase alone: a disturbance that
+    /// can make a start refuse, never a reason an Exact start is off its line (b076j).
+    phase: bool,
 }
 
 /// The generator's events: every displacement's onset (unless it starts with the stream) and
 /// return, and every dropout.
 fn events(case: &Case) -> Vec<Event> {
-    let event = |block: u64, returns: bool, host: bool, ns: u64| Event {
+    let event = |block: u64, returns: bool, host: bool, ns: u64, phase: bool| Event {
         block,
         at: case.true_ns(case.first_frame(block)),
         delivered: case.stamp(block).0,
         returns,
         host,
         ns,
+        phase,
     };
     let mut all = Vec::new();
     for shift in &case.shifts {
         match shift.kind {
-            Kind::Gap => all.push(event(shift.from, false, false, shift.ns.unsigned_abs())),
+            Kind::Gap => all.push(event(shift.from, false, false, shift.ns.unsigned_abs(), true)),
             _ => {
                 let host = matches!(shift.kind, Kind::Host | Kind::Common);
+                let phase = matches!(shift.kind, Kind::Capture | Kind::Host | Kind::Common);
                 if shift.from > 0 {
-                    all.push(event(shift.from, false, host, shift.ns.unsigned_abs()));
+                    all.push(event(shift.from, false, host, shift.ns.unsigned_abs(), phase));
                 }
                 if let Some(end) = shift.from.checked_add(shift.len).filter(|_| shift.len != u64::MAX) {
-                    all.push(event(end, true, host, shift.ns.unsigned_abs()));
+                    all.push(event(end, true, host, shift.ns.unsigned_abs(), phase));
                 }
             }
         }
@@ -176,9 +182,11 @@ fn edge_reach(case: &Case, block: u64, resolved_at: Option<u64>, e: &Event) -> b
 }
 
 /// The frame the stamps' line gives at the start: the truth moved by the paired capture phase's
-/// displacement of the block that holds it.
+/// displacement of the block that holds it (`host + capture - callback`: a backend-only or a
+/// dispatch displacement moves both of its terms, or neither, and leaves it).
 fn stamps_frame(case: &Case, truth: u64, block: u64) -> u64 {
-    let moved: i64 = case.shifts.iter().filter(|s| s.kind != Kind::Gap && block >= s.from && block - s.from < s.len).map(|s| s.ns).sum();
+    let phase = |kind: Kind| matches!(kind, Kind::Capture | Kind::Host | Kind::Common);
+    let moved: i64 = case.shifts.iter().filter(|s| phase(s.kind) && block >= s.from && block - s.from < s.len).map(|s| s.ns).sum();
     let frames = (i128::from(moved) * i128::from(case.rate) * 2 + i128::from(1_000_000_000i64) * i128::from(moved.signum())) / 2_000_000_000;
     u64::try_from(i128::from(truth) - frames).unwrap()
 }
@@ -231,6 +239,9 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
     let gray = |e: &Event| e.block <= block && (SETTLE_NS..SETTLE_NS + final_end_blocks(case) * longest).contains(&t.saturating_sub(e.at));
     let in_reach: Vec<&Event> = events.iter().filter(|e| after(e)).collect();
     let disturbed = !in_reach.is_empty() || events.iter().any(|e| unsettled(e) || gray(e) || edge_reach(case, block, resolved_at, e));
+    // An Exact start is judged against the paired capture phase's events only.
+    let phase_events: Vec<Event> = events.iter().copied().filter(|e| e.phase).collect();
+    let in_reach_phase: Vec<&Event> = phase_events.iter().filter(|e| after(e)).collect();
     let on_stamps = |got: u64| got.abs_diff(stamps_frame(case, truth, block)) <= 1;
     // Further from the truth than 2 ms at the input rate plus a frame of rounding.
     let misplaced = |got: u64| got.abs_diff(truth) > case.limit();
@@ -244,18 +255,18 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
         Outcome::Refused(_) if events.is_empty() => Err("O2 clean refused"),
         Outcome::Refused(_) if !disturbed => Err("O5 refusal with nothing within reach or unsettled"),
         Outcome::Refused(_) => Ok("refused"),
-        Outcome::Exact(got) if events.is_empty() => {
+        Outcome::Exact(got) if phase_events.is_empty() => {
             if got.abs_diff(truth) <= 1 {
                 Ok("clean")
             } else {
                 Err("O2 clean misplaced")
             }
         }
-        Outcome::Exact(got) if !in_reach.is_empty() => {
+        Outcome::Exact(got) if !in_reach_phase.is_empty() => {
             // E1: every event within reach is a return delivered after the decision committed, and
             // the onset before it has settled.
-            let late = in_reach.iter().all(|e| e.returns && resolved_at.is_some_and(|at| e.delivered > at));
-            if !late || events.iter().any(|e| unsettled(e) || gray(e)) {
+            let late = in_reach_phase.iter().all(|e| e.returns && resolved_at.is_some_and(|at| e.delivered > at));
+            if !late || phase_events.iter().any(|e| unsettled(e) || gray(e)) {
                 Err(if misplaced(got) { "O3 exact across an event within reach, misplaced" } else { "O3 exact across an event within reach" })
             } else if on_stamps(got) {
                 Ok("E1")
@@ -263,17 +274,17 @@ fn judge_outcome(case: &Case, outcome: Outcome, truth: Option<u64>, resolved_at:
                 Err("E1 off the stamps' line")
             }
         }
-        Outcome::Exact(got) if events.iter().any(unsettled) => {
+        Outcome::Exact(got) if phase_events.iter().any(unsettled) => {
             Err(if misplaced(got) { "O3 exact within the settling second, misplaced" } else { "O3 exact within the settling second" })
         }
-        Outcome::Exact(got) if events.iter().any(gray) => {
+        Outcome::Exact(got) if phase_events.iter().any(gray) => {
             if on_stamps(got) {
                 Ok("settling edge")
             } else {
                 Err("settling edge off the stamps' line")
             }
         }
-        Outcome::Exact(got) if events.iter().any(|e| e.block <= block) => {
+        Outcome::Exact(got) if phase_events.iter().any(|e| e.block <= block) => {
             if on_stamps(got) {
                 Ok("E5")
             } else {
