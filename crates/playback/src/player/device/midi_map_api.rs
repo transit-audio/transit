@@ -80,6 +80,16 @@ impl Player {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::followed_clock))
     }
 
+    /// Tests of a rig build: the process-wide follow slot cleared, so a test's callback never
+    /// adopts what an earlier test's follower published there (source generations and anchors
+    /// restart at 1 in every app, so a stale running anchor would read as already consumed).
+    #[cfg(all(feature = "clock-follow-rig", feature = "test-hooks"))]
+    pub fn clear_rig_follow_slot_for_test() {
+        if let Some(slot) = crate::player::audio::follow::rig_slot() {
+            slot.clear();
+        }
+    }
+
     /// An explicit Resync of a sync output (ADR 0043 section 5) for the fault identity (`worker`,
     /// `count`) read from the worker's published record, and its admission outcome (ADR 0043
     /// amendment 2026-12-07 (2), item 4, check 10): admitted means left in the worker's mailbox,
