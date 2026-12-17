@@ -23,6 +23,7 @@ fn event(frame: u64) -> CapturedEvent {
         lead: 0,
         unmapped: false,
         press: false,
+        ticket: 0,
     }
 }
 

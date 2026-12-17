@@ -13,7 +13,17 @@ fn event(frame: u64, track: TrackId, key: u8, on: bool, press: bool) -> transit_
     } else {
         transit_mix::Message::NoteOff { key, velocity: 0, id: transit_mix::NoteId::NONE }
     };
-    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false, lead: 0, unmapped: false, press }
+    transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press,
+        ticket: 0,
+    }
 }
 
 /// The armed MIDI-only host, playing.

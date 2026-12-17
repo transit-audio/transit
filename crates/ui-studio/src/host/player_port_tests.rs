@@ -180,6 +180,7 @@ fn on(frame: u64, track: TrackId, key: u8) -> transit_playback::midi_capture::Ca
         lead: 0,
         unmapped: false,
         press: false,
+        ticket: 0,
     }
 }
 

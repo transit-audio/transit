@@ -1299,6 +1299,7 @@ fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::midi_take::
                 lead: 0,
                 unmapped: false,
                 press: false,
+                ticket: 0,
             };
             let kept = rec_event(0, &as_captured)?;
             Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: kept.msg, order: h.order })

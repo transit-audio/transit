@@ -43,6 +43,10 @@ pub struct CapturedEvent {
     /// It arrived at or after the press of a punch in on the fly (ADR 0073 rule 3.13): press lead,
     /// kept and placed even before the latch.
     pub press: bool,
+    /// The sequence of the record-start ticket whose pass captured it (0: none, a pass without a
+    /// ticket). T2 (c), the pass owns its press state: an event of an earlier pass is never taken
+    /// into a later pass's capture.
+    pub ticket: u64,
 }
 
 /// The event as it was before the lookahead and the mapping quality were recorded: the two fields
@@ -476,6 +480,7 @@ mod tests {
             lead: 0,
             unmapped: false,
             press: false,
+            ticket: 0,
         }
     }
     fn off(frame: u64) -> CapturedEvent {

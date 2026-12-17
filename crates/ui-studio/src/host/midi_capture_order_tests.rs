@@ -28,6 +28,7 @@ fn note(track: TrackId, frame: u64) -> CapturedEvent {
         lead: 0,
         unmapped: false,
         press: true,
+        ticket: 0,
     }
 }
 

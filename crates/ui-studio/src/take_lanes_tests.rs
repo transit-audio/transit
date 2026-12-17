@@ -362,6 +362,7 @@ mod midi {
             lead: 0,
             unmapped: false,
             press: false,
+            ticket: 0,
         }
     }
 

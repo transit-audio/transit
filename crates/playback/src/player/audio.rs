@@ -853,6 +853,7 @@ impl Audio {
                 lead: packet.lookahead,
                 unmapped: mapped.is_none(),
                 press: pressed,
+                ticket: 0,
             };
             if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing) || pressed)

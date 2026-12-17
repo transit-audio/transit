@@ -350,6 +350,7 @@ impl Rig {
                 lead: 0,
                 unmapped: false,
                 press: false,
+                ticket: 0,
             };
             self.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
         }
@@ -523,6 +524,7 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
                     lead: 0,
                     unmapped: false,
                     press: false,
+                    ticket: 0,
                 };
                 r.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
             }

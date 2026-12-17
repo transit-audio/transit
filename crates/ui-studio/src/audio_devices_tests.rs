@@ -1159,6 +1159,7 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         lead: 0,
         unmapped: false,
         press: false,
+        ticket: 0,
     };
     let events = vec![
         note(1_000, transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE }),

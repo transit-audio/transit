@@ -50,6 +50,7 @@ fn mixed_punch(tag: &str) -> (Rig, i64) {
         lead: 0,
         unmapped: false,
         press,
+        ticket: 0,
     };
     let player = r.t.app.player.as_ref().unwrap();
     player.inject_midi_capture(event(latch.output_frame - 100, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));

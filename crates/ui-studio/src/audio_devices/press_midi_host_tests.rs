@@ -90,6 +90,7 @@ fn keys_event(r: &Rig, frame: u64, message: transit_mix::Message, press: bool) -
         lead: 0,
         unmapped: false,
         press,
+        ticket: 0,
     }
 }
 
