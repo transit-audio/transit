@@ -64,6 +64,19 @@ fn pass_refused_by(refuse: Refuse, autosave: Option<PathBuf>, journal: &Path) ->
 
 /// [`pass_refused_by`] of a pass whose capture lost `dropped` events to a full queue or take list.
 fn pass_refused_dropping(refuse: Refuse, autosave: Option<PathBuf>, journal: &Path, dropped: u64) -> StudioApp {
+    pass_refused_with(refuse, autosave, journal, dropped, Vec::new(), None)
+}
+
+/// [`pass_refused_dropping`] whose capture also holds `early` (events before the latch, which has
+/// no count-in: played before the count-in started) and whose audio input reported `problem`.
+fn pass_refused_with(
+    refuse: Refuse,
+    autosave: Option<PathBuf>,
+    journal: &Path,
+    dropped: u64,
+    early: Vec<CapturedEvent>,
+    problem: Option<&str>,
+) -> StudioApp {
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
     app.autosave_dir = autosave;
     let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
@@ -88,8 +101,12 @@ fn pass_refused_dropping(refuse: Refuse, autosave: Option<PathBuf>, journal: &Pa
     }
     let start = Point { host_ns: 0, output_frame: LATCH, position: Position { sample: 0, fraction: 0, denominator: 1 } };
     let frame = LATCH + u64::try_from(BEAT).unwrap();
-    app.finished_test_midi =
-        Some(MidiTake { tracks: vec![t], start: Some(start), events: vec![on(frame, t, 60)], dropped, device_rate: 48_000, snapshot: Vec::new() });
+    let mut events: Vec<CapturedEvent> = early.into_iter().map(|e| CapturedEvent { track: t, ..e }).collect();
+    events.push(on(frame, t, 60));
+    app.finished_test_midi = Some(MidiTake { tracks: vec![t], start: Some(start), events, dropped, device_rate: 48_000, snapshot: Vec::new() });
+    if let Some(problem) = problem {
+        app.finished_test_takes = Some((Vec::new(), Some(problem.to_string())));
+    }
     app.update_midi_live();
     app.midi_journal.as_mut().unwrap().flush().unwrap();
     app.stop_play();
@@ -142,6 +159,40 @@ fn a_refused_pass_still_says_the_midi_events_its_capture_lost() {
     let lost = status.find("3 MIDI events were lost: the capture queue was full.");
     let not_stored = status.find("It could not be stored for crash recovery");
     assert!(lost.is_some() && lost < not_stored, "the loss after the refusal, before the retention: {status}");
+    app.close_autosave();
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R2, review delta4 section 5A: a refused pass whose audio input reported a loss still says it,
+/// after the refusal. Base: the refusal replaced the report and only the log kept the warning.
+#[test]
+fn a_refused_pass_still_says_its_audio_inputs_loss() {
+    let dir = folder("refused-input-loss");
+    let journal = midi_journal::journal_path(&dir.join("Audio Files"), "Song");
+    let problem = "2 input blocks were lost to the audio device";
+    let mut app = pass_refused_with(Refuse::Numbers, None, &journal, 0, Vec::new(), Some(problem));
+    let status = app.status.to_string();
+    let refused = status.find(REFUSED);
+    let lost = status.find(problem);
+    assert!(refused.is_some() && lost > refused, "the refusal, then the input's loss: {status}");
+    app.close_autosave();
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R2, review delta4 section 5B: a refused pass whose capture holds a note played before the
+/// count-in started still says it was not recorded, after the refusal. Base: replaced.
+#[test]
+fn a_refused_pass_still_says_the_notes_played_before_its_count_in() {
+    let dir = folder("refused-early");
+    let journal = midi_journal::journal_path(&dir.join("Audio Files"), "Song");
+    let early = on(LATCH - 2_000, TrackId(0), 62);
+    let mut app = pass_refused_with(Refuse::Numbers, None, &journal, 0, vec![early], None);
+    let status = app.status.to_string();
+    let refused = status.find(REFUSED);
+    let note = status.find("1 note played before recording began was not recorded");
+    assert!(refused.is_some() && note > refused, "the refusal, then the early note: {status}");
     app.close_autosave();
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);

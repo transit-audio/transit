@@ -770,12 +770,15 @@ impl StudioApp {
         // The audio sentence names its clips (not a loop pass's bare take count, which the MIDI
         // sentence says again with its tracks).
         let mut audio_named = false;
+        // What this pass has lost or left out, kept for a refusal's report (R2).
+        let mut warnings: Vec<String> = Vec::new();
         if audio {
             audio_named = self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
             placed.extend(pass.audio.iter().copied());
             if let Some(p) = problem {
                 log::warn!("recording: {p}");
                 report = format!("{report} ({p})");
+                warnings.push(format!("({p})"));
             }
         }
         if let Some(midi) = &midi {
@@ -818,12 +821,12 @@ impl StudioApp {
                 }
                 j => j,
             };
-            report = format!("{}.", transit_engine::takes::pass::refused_note(why));
-            // A refusal never swallows a loss already said of the pass (the refused-pass rule;
-            // review delta2 6.2): events its capture dropped are lost whatever becomes of the pass.
-            if let Some(midi) = midi.as_ref().filter(|m| m.dropped > 0) {
-                report = format!("{report} {}: the capture queue was full.", events_lost(midi.dropped, true));
+            // A refusal adds to the report and never replaces it (R2; review delta2 6.2, delta4
+            // section 5 A and B): every warning already prepared for the pass follows the refusal.
+            if let Some(midi) = &midi {
+                warnings.extend(self.midi_warnings(&plan, midi, &events));
             }
+            report = refused_report(why, &warnings);
             if let Err(not_stored) = self.retain_refused(journal, &plan) {
                 log::warn!("recording: {not_stored}");
                 report = format!("{report} {not_stored}");
@@ -1064,6 +1067,30 @@ impl StudioApp {
         }
     }
 
+    /// The warnings a MIDI pass's report carries whatever becomes of the pass (R2): the events its
+    /// capture dropped, the notes played before its count-in, controller values not kept.
+    fn midi_warnings(
+        &self,
+        plan: &transit_engine::io::Recording,
+        midi: &transit_playback::MidiTake,
+        events: &[transit_engine::midi_take::RecEvent],
+    ) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if midi.dropped > 0 {
+            warnings.push(format!("{}: the capture queue was full.", events_lost(midi.dropped, true)));
+        }
+        let early = transit_engine::midi_take::played_before_count_in(plan, events);
+        if early > 0 {
+            warnings.push(format!("{}.", before_count_in_note(early)));
+        }
+        let lost = self.player.as_ref().map_or(0, transit_playback::Player::midi_held_lost);
+        if lost > 0 {
+            let n = usize::try_from(lost).unwrap_or(usize::MAX);
+            warnings.push(format!("{} held when the take started not kept: the controller snapshot queue was full.", counted(n, "controller value")));
+        }
+        warnings
+    }
+
     /// The report, selection and take lanes after a MIDI pass placed `ids` (none: nothing played).
     fn report_midi_take(&mut self, report: &mut String, midi: &transit_playback::MidiTake, ids: &[transit_model::ClipId], takes: usize) {
         if ids.is_empty() {
@@ -1258,6 +1285,16 @@ pub(crate) fn events_lost(n: u64, leading: bool) -> String {
 
 /// What the status line adds when `n` notes were played before the count-in started (before the
 /// latch without a count-in): they are not in the take.
+/// The report of a refused pass (R2: a refusal adds to the report and never replaces it): the
+/// refusal, then every warning already prepared for the pass, in order.
+fn refused_report(why: &str, warnings: &[String]) -> String {
+    let mut report = format!("{}.", transit_engine::takes::pass::refused_note(why));
+    for warning in warnings {
+        report = format!("{report} {warning}");
+    }
+    report
+}
+
 pub(crate) fn before_count_in_note(n: usize) -> String {
     if n == 1 {
         "1 note played before recording began was not recorded".into()
