@@ -267,6 +267,9 @@ pub struct StudioApp {
     /// Synthetic recorder output for tests that must not open an input device.
     #[cfg(test)]
     finished_test_takes: Option<transit_playback::record::Takes>,
+    /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
+    #[cfg(test)]
+    finished_test_unplaced: Option<String>,
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
@@ -503,6 +506,8 @@ impl StudioApp {
             recorder: None,
             #[cfg(test)]
             finished_test_takes: None,
+            #[cfg(test)]
+            finished_test_unplaced: None,
             #[cfg(test)]
             finished_test_midi: None,
             #[cfg(test)]

@@ -713,3 +713,28 @@ fn a_pass_whose_only_take_is_short_reports_one_take() {
     assert_eq!(ids.len(), 1);
     assert_eq!(app.status.to_string(), "Recorded 1 take");
 }
+
+/// #846: a pass whose audio start the take writer could not place on the captured audio (it lies
+/// before that audio by more than the writer may move it) is kept whole, not placed, with the
+/// reason: the take file, which holds every captured frame, is listed and kept, never placed at a
+/// start it does not belong to; the MIDI is not placed alone.
+#[test]
+fn a_take_whose_start_precedes_its_audio_is_kept_not_placed() {
+    let root = folder("start-precedes-audio");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    app.finished_test_unplaced = Some(transit_playback::record::start::OUTSIDE_HISTORY.to_string());
+    app.stop_play();
+    let said = format!("Recording kept but not placed: {}", transit_playback::record::start::OUTSIDE_HISTORY);
+    assert!(app.status.contains(&said), "{}", app.status);
+    let s = app.engine.session();
+    assert_eq!((clips_on(s, a), clips_on(s, m)), (0, 0), "nothing placed");
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let listed: Vec<String> = s.unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains(&name)).count(), 1, "{listed:?}");
+    assert!(file.is_file() && journal.is_file(), "nothing is discarded");
+}

@@ -548,6 +548,19 @@ impl StudioApp {
         // Read after `finish`: the take writer's finalization can still place the start and mark it
         // approximate (a placement that waited for the input clock, or a moved start, #587).
         let approximate = self.pass_approximate();
+        // A start the take writer could not place on the captured audio (#846): the take files hold
+        // every captured frame and the pass is kept whole, not placed, with the reason.
+        let unplaced = finished.is_some().then(|| self.recorder.as_ref().and_then(transit_playback::record::Recorder::unplaced)).flatten();
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.take());
+        // A start before the retained input (#429): both clocks' figures, so a tester's log tells
+        // which clock disagrees (the applied start survives `finish`).
+        if let Some(why) = unplaced.as_deref().filter(|why| why.contains(transit_playback::record::start::OUTSIDE_HISTORY))
+            && let Some(r) = self.recorder.as_mut()
+        {
+            let output = self.player.as_ref().map(|p| (p.clock_report(), p.output_latency));
+            log::warn!("recording: {why}: {}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
+        }
         let midi = self.player.as_ref().and_then(Player::finish_midi_recording);
         #[cfg(test)]
         let midi = midi.or_else(|| self.finished_test_midi.take());
@@ -636,7 +649,10 @@ impl StudioApp {
             wrap: self.take_cycle,
             held: &held,
         });
-        let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
+        let pass = match unplaced {
+            Some(why) => transit_engine::io::keep_pass(&mut self.engine, &plan, takes, why, plan.midi_journal.as_deref()),
+            None => transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass),
+        };
         let mut placed = Vec::new();
         if audio {
             self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
