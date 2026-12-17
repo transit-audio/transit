@@ -667,12 +667,16 @@ impl Audio {
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
         // Clock follow (rig builds): while a source is followed its master owns the transport
-        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops.
+        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is
+        // the follow step's (read from the host's wanted cycle at every block, slice 3), so a
+        // SetLoop does not engage the timeline's own loop either.
         #[cfg(feature = "clock-follow-rig")]
         let following = self.follow.active();
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
             #[cfg(feature = "clock-follow-rig")]
-            if following && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_), .. }) {
+            if following
+                && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
+            {
                 return ActionResult::Applied;
             }
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
@@ -793,6 +797,8 @@ pub(crate) fn next_loop_revision() -> u64 {
 
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_audio_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_cycle_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_rate_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]

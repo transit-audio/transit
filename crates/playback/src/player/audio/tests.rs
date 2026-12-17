@@ -30,6 +30,8 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
     let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
@@ -197,6 +199,8 @@ fn owner_fixture() -> (crate::player::RuntimeControl<Command, ActionResult>, Aud
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let (mut owner, ports) = crate::player::RuntimeControl::new(Arc::new(session), None, target, PlanLimits::default()).unwrap();
     owner.service();
@@ -342,6 +346,8 @@ fn invalid_audio_initialization_returns_every_endpoint_for_main_thread_retiremen
             monitor: Default::default(),
             #[cfg(feature = "test-hooks")]
             skip_actions: AtomicBool::new(false),
+            #[cfg(feature = "clock-follow-rig")]
+            follow_cycle: Default::default(),
         });
         let (mut owner, ports) = crate::player::RuntimeControl::new(session, None, target, PlanLimits::default()).unwrap();
         owner.service();
@@ -1062,6 +1068,8 @@ fn play_on_device(session: Session, channels: usize, io: Option<transit_model::I
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: channels as u16, in_channels: 0 };
     let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
@@ -1129,6 +1137,8 @@ fn a_path_table_edit_on_an_open_stream_moves_main_through_the_published_plan() {
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let channels = 10;
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: channels as u16, in_channels: 0 };

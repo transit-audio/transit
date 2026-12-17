@@ -195,6 +195,8 @@ impl Player {
             monitor: Default::default(),
             #[cfg(feature = "test-hooks")]
             skip_actions: AtomicBool::new(false),
+            #[cfg(feature = "clock-follow-rig")]
+            follow_cycle: Default::default(),
         })
     }
 

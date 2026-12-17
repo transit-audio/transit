@@ -416,6 +416,13 @@ impl Player {
     pub fn speed(&self) -> f32 {
         self.shared.speed.load(Ordering::Relaxed) as f32 / 1000.0
     }
+    /// Clock follow (rig builds, slice 3): the cycle Play would loop now (`wanted_loop`), handed
+    /// over every frame; while following, the callback starts at its start and loops it (ADR 0043
+    /// follow amendment 5.6). Plain atomic stores, only on a change.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_follow_cycle(&self, cycle: Option<transit_time::Range>) {
+        self.shared.follow_cycle.set(cycle);
+    }
     /// The click's level in dB, on top of Setup > Click/Countoff. Reaches the audio thread with
     /// one atomic store; no session change, no undo.
     pub fn set_metronome_db(&self, db: f32) {

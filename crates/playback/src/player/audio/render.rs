@@ -33,8 +33,15 @@ impl Audio {
         }
         let gain = f32::from_bits(self.shared.metro.gain.load(Ordering::Relaxed));
         let gain = if gain.is_finite() { gain.clamp(0.0, 8.0) } else { 1.0 };
+        // Clock follow (rig builds): while a source is followed the cycle is the follow step's
+        // (`follow_boundary`, on musical addresses); the timeline's own loop is never engaged.
+        #[cfg(feature = "clock-follow-rig")]
+        let local = !self.follow.active();
+        #[cfg(not(feature = "clock-follow-rig"))]
+        let local = true;
         let state = &mut self.transport;
-        if state.playing
+        if local
+            && state.playing
             && state.loop_engaged
             && let Some(range) = state.looped
             && state.render_position >= range.end
@@ -52,7 +59,8 @@ impl Audio {
         // Never longer than the hosted plug-ins were prepared for (`player::hosted_block`): the
         // cuts below only shorten the block.
         let mut frames = quantum.clamp(1, self.plans.render_cap());
-        if state.playing
+        if local
+            && state.playing
             && state.loop_engaged
             && let Some(range) = state.looped
         {
@@ -74,7 +82,13 @@ impl Audio {
         // Clock follow (rig builds): a start or stop by the followed source at this boundary, and
         // the session samples the block covers while following plays.
         #[cfg(feature = "clock-follow-rig")]
-        let follow_span = self.follow_boundary(frames)?;
+        let follow_span = match self.follow_boundary(frames)? {
+            Some((span, cut)) => {
+                frames = cut;
+                Some(span)
+            }
+            None => None,
+        };
         let state = &mut self.transport;
         let counting = state.count_in;
         if let Some(c) = counting {

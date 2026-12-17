@@ -63,7 +63,13 @@ impl StudioApp {
             (bpm > 0.0).then(|| (60e9 / (24.0 * bpm)).round() as u64)
         });
         let generation = self.midi_sync.follow.generation;
+        // The cycle Play would loop: while following, the callback starts at its start and loops it
+        // on the master's clock (slice 3; L1: a change reaches it at once).
+        #[cfg(feature = "clock-follow-rig")]
+        let cycle = self.wanted_loop();
         let read: Option<FollowState> = self.player.as_ref().and_then(|player| {
+            #[cfg(feature = "clock-follow-rig")]
+            player.set_follow_cycle(cycle);
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
         });

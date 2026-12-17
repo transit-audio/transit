@@ -122,6 +122,50 @@ struct Shared {
     /// just after it.
     #[cfg(feature = "test-hooks")]
     skip_actions: AtomicBool,
+    /// Clock follow (rig builds): the cycle Play would loop now, kept current by the host every
+    /// frame; the callback loops it while following (ADR 0043 follow amendment 5.6).
+    #[cfg(feature = "clock-follow-rig")]
+    follow_cycle: FollowCycle,
+}
+
+/// The host's wanted cycle for the callback while following (clock follow slice 3): a sequence
+/// lock written by control only, read by the callback without waiting (a read that overlaps a
+/// write returns nothing and the callback keeps the last cycle it read).
+#[cfg(feature = "clock-follow-rig")]
+#[derive(Default)]
+struct FollowCycle {
+    /// Odd while control writes.
+    seq: AtomicU64,
+    /// Bit 0: a cycle is wanted.
+    present: AtomicU64,
+    start: AtomicI64,
+    end: AtomicI64,
+}
+
+#[cfg(feature = "clock-follow-rig")]
+impl FollowCycle {
+    /// Control: the wanted cycle (none: Cycle off or an empty range). Stores only a change.
+    fn set(&self, cycle: Option<transit_time::Range>) {
+        if self.read() == Some(cycle) {
+            return;
+        }
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.present.store(u64::from(cycle.is_some()), Ordering::Relaxed);
+        self.start.store(cycle.map_or(0, |c| c.start), Ordering::Relaxed);
+        self.end.store(cycle.map_or(0, |c| c.end), Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The wanted cycle; `None` when the read overlapped a write.
+    fn read(&self) -> Option<Option<transit_time::Range>> {
+        let before = self.seq.load(Ordering::Acquire);
+        let (present, start, end) = (self.present.load(Ordering::Relaxed), self.start.load(Ordering::Relaxed), self.end.load(Ordering::Relaxed));
+        std::sync::atomic::fence(Ordering::Acquire);
+        (before.is_multiple_of(2) && self.seq.load(Ordering::Relaxed) == before)
+            .then(|| (present & 1 == 1 && start < end).then_some(transit_time::Range { start, end }))
+    }
 }
 
 impl Shared {

@@ -363,6 +363,31 @@ pub(in crate::player) struct Playhead {
     q: f64,
     v: f64,
     next: i64,
+    /// The block before (its `offset`, `q` and `v`): the frames the render lead has not yet
+    /// presented are still the previous block's (across a wrap, its position is not the next one's
+    /// extrapolated back).
+    prev: Option<(i64, f64, f64)>,
+}
+
+/// The cycle while following (slice 3): the wanted cycle's session samples `[start, end)` and their
+/// musical addresses in Clock ticks from the top (`qa`, `qb`: the saved map's, ADR 0043 section 4:
+/// cycle boundaries are musical addresses).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::player) struct Cycle {
+    pub(in crate::player) start: Samples,
+    pub(in crate::player) end: Samples,
+    pub(in crate::player) qa: f64,
+    pub(in crate::player) qb: f64,
+}
+
+impl Cycle {
+    /// The cycle `range` with its addresses under the saved map (`None`: no cycle or an empty one).
+    pub(in crate::player) fn of(range: Option<transit_time::Range>, tempo: &transit_time::TempoMap, sr: transit_time::SampleRate) -> Option<Self> {
+        let r = range.filter(|r| r.start < r.end)?;
+        let tick = |x: Samples| tempo.samples_to_ticks_f(x, sr) / SESSION_TICKS_PER_CLOCK;
+        let (qa, qb) = (tick(r.start), tick(r.end));
+        (qa.is_finite() && qb.is_finite() && qa < qb).then_some(Self { start: r.start, end: r.end, qa, qb })
+    }
 }
 
 /// The saved map's session sample of a musical position `q` (Clock ticks from the top).
@@ -412,6 +437,21 @@ pub(in crate::player) struct Follow {
     playhead: Option<Playhead>,
     /// The device's measured host time per output frame (rig run 8): the base rate's clock.
     pub(in crate::player) device: DeviceRate,
+    /// The cycle while following (slice 3) as last read, and the range it was read from.
+    pub(in crate::player) cycle: Option<Cycle>,
+    cycle_range: Option<transit_time::Range>,
+    /// The cycle is engaged: the arrangement wraps at its end (a start or Continue before its end,
+    /// or a cycle set while the playhead was before its end; ADR 0043 section 2, L1).
+    pub(in crate::player) engaged: bool,
+    /// Clock ticks the wraps took off the unwrapped count: transit's arrangement position is
+    /// `p = q - shift`; `q` (and the phase controller) never wraps (ADR 0043 item 4.4 d).
+    pub(in crate::player) shift: f64,
+    /// The session sample the next block starts at (the render position while following plays).
+    next_sample: Samples,
+    /// This block's frames (fewer than asked when the cycle end falls inside it) and, when the
+    /// arrangement wrapped at this block's boundary, the cycle start's sample it continues at.
+    pub(in crate::player) frames: usize,
+    pub(in crate::player) wrap_to: Option<Samples>,
 }
 
 /// The device's host nanoseconds per output frame as measured at the callback's entries (rig
@@ -578,7 +618,7 @@ impl Follow {
                 // transport while following): stay stopped until a new Start. Counted with the
                 // stops, so every end of followed playback is.
                 self.arrangement = Arrangement::Idle;
-                self.retained = Some(q);
+                self.retained = Some(q - self.shift);
                 self.stops += 1;
                 self.why = Why::Waiting;
                 return Step::Idle;
@@ -588,7 +628,7 @@ impl Follow {
                 // Stop finds nothing playing and rewinds nothing.
                 // Transit's arrangement position is retained for the master's Continue.
                 self.arrangement = Arrangement::Idle;
-                self.retained = Some(q);
+                self.retained = Some(q - self.shift);
                 self.stops += 1;
                 return Step::Stop;
             }
@@ -597,10 +637,15 @@ impl Follow {
             }
             return self.advance(q, base, frames, &sample_of);
         }
-        // A Start plays from the session's top; a Continue resumes transit's retained position (its
-        // own arrangement position where following last stopped; the top when none).
+        // A Start plays from the session's top, or with Cycle on from the effective cycle's start
+        // when that is at or after bar 1 (ADR 0043 section 2's followed Start); a Continue resumes
+        // transit's retained position (its own arrangement position where following last stopped;
+        // the top when none). The cycle is engaged when that position is before its end.
+        let mut engage_from = self.retained.unwrap_or(0.0);
         let base = if s.master.start_seq.is_some() {
-            Some(0.0)
+            let top = self.cycle.map_or(0.0, |c| c.qa.max(0.0));
+            engage_from = top;
+            Some(top)
         } else if s.master.continue_seq.is_some() {
             // On the master's beat grid: the master resumes at its own retained tick (the
             // Continue's origin); transit resumes at the position nearest its retained one whose
@@ -637,9 +682,16 @@ impl Follow {
         self.fresh = false;
         self.starts += 1;
         self.rate(&s, q, base, Some(t), ns_per_frame);
-        let from = sample_of(q).round() as Samples;
+        // On phase the start renders past its target; with the cycle engaged that position wraps
+        // into the cycle, counted from the target (ADR 0043 follow amendment 5.2).
+        self.shift = 0.0;
+        self.wrap_to = None;
+        self.engaged = self.cycle.is_some_and(|c| engage_from < c.qb);
+        let p = self.wrapped(q);
+        let from = sample_of(p).round() as Samples;
+        self.next_sample = from;
         self.arrangement = Arrangement::Playing { q, base };
-        self.playhead = Some(Playhead { from, offset: 0, q, v: self.v_seg, next: 0 });
+        self.playhead = Some(Playhead { from, offset: 0, q: p, v: self.v_seg, next: 0, prev: None });
         Step::Start(from)
     }
 
@@ -656,14 +708,72 @@ impl Follow {
         self.v_seg = v + (e / w).clamp(-cap, cap);
     }
 
+    /// The arrangement position of unwrapped `q`, wrapping it into the cycle when the cycle is
+    /// engaged and `q` has reached its end (the shift grows by whole cycle lengths).
+    fn wrapped(&mut self, q: f64) -> f64 {
+        let p = q - self.shift;
+        match self.cycle.filter(|c| self.engaged && p >= c.qb) {
+            Some(c) => {
+                let wrapped = c.qa + (p - c.qa).rem_euclid(c.qb - c.qa);
+                self.shift += p - wrapped;
+                wrapped
+            }
+            None => p,
+        }
+    }
+
+    /// One block of `frames` from unwrapped `q`. With the cycle engaged: a block that starts at or
+    /// past the cycle end first wraps to the cycle start (`wrap_to`); a block that reaches the end
+    /// is cut after its last frame before the end, and covers the session samples to the end
+    /// exactly, so no frame reads past it; the next block wraps. The unwrapped `q` runs on.
     fn advance(&mut self, q: f64, base: f64, frames: usize, sample_of: &impl Fn(f64) -> f64) -> Step {
-        let end = q + self.v_seg * frames as f64;
-        let span = (sample_of(end).round() - sample_of(q).round()) as i64;
+        let v = self.v_seg;
+        let shift = self.shift;
+        let p0 = self.wrapped(q);
+        if self.shift != shift
+            && let Some(c) = self.cycle
+        {
+            self.wrap_to = Some(c.start);
+            self.next_sample = c.start;
+        }
+        let mut n = frames;
+        let mut end = q + v * frames as f64;
+        let mut until = sample_of(end - self.shift).round() as Samples;
+        if let Some(c) = self.cycle.filter(|c| self.engaged && v > 0.0 && (end - self.shift >= c.qb || until >= c.end)) {
+            // The frames before the end: those whose position is below it.
+            n = (((c.qb - p0) / v).ceil().max(1.0) as usize).min(frames);
+            // The block reaches the end (an end it falls short of by rounding is taken as reached:
+            // the next block wraps rather than reading the end's sample).
+            end = (q + v * n as f64).max(c.qb + self.shift);
+            until = c.end;
+        }
+        let span = until - self.next_sample;
+        self.next_sample = until;
+        self.frames = n;
         self.arrangement = Arrangement::Playing { q: end, base };
         if let Some(p) = &mut self.playhead {
-            *p = Playhead { offset: p.next, q, v: self.v_seg, next: p.next.saturating_add(frames as i64), ..*p };
+            *p = Playhead { prev: Some((p.offset, p.q, p.v)), offset: p.next, q: p0, v, next: p.next.saturating_add(n as i64), ..*p };
         }
         Step::Play(span.max(0))
+    }
+
+    /// The cycle Play would loop now (the host's, read at each block boundary). While following
+    /// plays, a change engages the new cycle when the playhead is before its end (or at it, already
+    /// engaged), and never moves the playhead (L1).
+    pub(in crate::player) fn set_cycle(&mut self, range: Option<transit_time::Range>, tempo: &transit_time::TempoMap, sr: transit_time::SampleRate) {
+        if range == self.cycle_range {
+            return;
+        }
+        self.cycle_range = range;
+        let cycle = Cycle::of(range, tempo, sr);
+        self.engaged = match (self.arrangement, cycle) {
+            (Arrangement::Playing { q, .. }, Some(c)) => {
+                let p = q - self.shift;
+                p < c.qb || (p == c.qb && self.engaged)
+            }
+            _ => false,
+        };
+        self.cycle = cycle;
     }
 
     /// The span of the block after a start (the start's own block).
@@ -685,7 +795,11 @@ impl Follow {
     /// stopped); otherwise none (the timeline's own position stands).
     pub(in crate::player) fn shown_q(&self, position: Samples) -> Option<f64> {
         match self.arrangement {
-            Arrangement::Playing { .. } => self.playhead.map(|p| p.q + p.v * position.saturating_sub(p.from).saturating_sub(p.offset) as f64),
+            Arrangement::Playing { .. } => self.playhead.map(|p| {
+                let rendered = position.saturating_sub(p.from);
+                let (offset, q, v) = p.prev.filter(|_| rendered < p.offset).unwrap_or((p.offset, p.q, p.v));
+                q + v * rendered.saturating_sub(offset) as f64
+            }),
             Arrangement::Idle => self.retained,
         }
     }
@@ -694,7 +808,7 @@ impl Follow {
     fn report(&self) {
         if let Some(slot) = &self.slot {
             let q = match self.arrangement {
-                Arrangement::Playing { q, .. } => q,
+                Arrangement::Playing { q, .. } => q - self.shift,
                 // Stopped: the retained position (where a Continue resumes).
                 Arrangement::Idle => self.retained.unwrap_or(0.0),
             };
@@ -759,10 +873,11 @@ impl Audio {
     }
 
     /// The follow step at a block boundary of `frames` (the render path, before the mix): starts or
-    /// stops the transport as the followed source says, and returns the session samples the block
-    /// covers while following plays (`None`: its frames). Bounded: one slot read and a few tempo
-    /// map lookups; no allocation.
-    pub(super) fn follow_boundary(&mut self, frames: usize) -> Result<Option<i64>, timeline_map::MapError> {
+    /// stops the transport as the followed source says, wraps it at the cycle's end, and returns
+    /// the session samples the block covers while following plays with the block's frames (fewer
+    /// than `frames` when the cycle end falls inside it; `None`: not following). Bounded: one slot
+    /// read, one cycle read and a few tempo map lookups; no allocation.
+    pub(super) fn follow_boundary(&mut self, frames: usize) -> Result<Option<(i64, usize)>, timeline_map::MapError> {
         if self.transport.count_in.is_some() || self.transport.waiting.is_some() {
             return Ok(None);
         }
@@ -779,9 +894,15 @@ impl Audio {
         };
         let ns_per_frame = ns_per_output * f64::from(self.device_rate.max(1)) / f64::from(self.sample_rate.max(1));
         let playing = self.transport.playing;
+        let cycle = self.shared.follow_cycle.read();
         let (step, first) = {
             let session = self.plans.engine().session();
             let (tempo, sr) = (&session.tempo, session.sample_rate);
+            if let Some(cycle) = cycle {
+                self.follow.set_cycle(cycle, tempo, sr);
+            }
+            self.follow.frames = frames;
+            self.follow.wrap_to = None;
             let sample_of = |q: f64| sample_of(tempo, sr, q);
             let step = self.follow.step(playing, t, frames, ns_per_frame, sample_of);
             let first = matches!(step, Step::Start(_)).then(|| self.follow.first_span(frames, sample_of));
@@ -789,7 +910,12 @@ impl Audio {
         };
         let span = match step {
             Step::Off | Step::Idle => None,
-            Step::Play(span) => Some(span),
+            Step::Play(span) => {
+                if let Some(to) = self.follow.wrap_to {
+                    self.follow_wrap(to)?;
+                }
+                Some(span)
+            }
             Step::Stop => {
                 self.follow_stop()?;
                 None
@@ -800,7 +926,24 @@ impl Audio {
             }
         };
         self.follow.report();
-        Ok(span)
+        Ok(span.map(|span| (span, self.follow.frames)))
+    }
+
+    /// The arrangement wraps to the cycle start at this block boundary while following plays: what
+    /// a local loop's wrap does (a new transport epoch, the render position at the cycle start, a
+    /// Wrap record); the timeline itself runs on unlooped (the published playhead is the musical
+    /// one), and the mix sees the jump as a local wrap's (its seek branch: clips released and
+    /// re-entered, notes chased, continuations cleared).
+    fn follow_wrap(&mut self, to: Samples) -> Result<(), timeline_map::MapError> {
+        let mut live = self.plans.processing();
+        let state = &mut self.transport;
+        state.change(None, state.playing, None)?;
+        live.set_transport_epoch(transit_mix::TransportEpoch(state.epoch));
+        state.render_position = to;
+        state.remainder = 0.0;
+        let next = state.timeline.next_output();
+        state.publish(applied::AppliedKind::Wrap, None, None, next);
+        Ok(())
     }
 
     /// After a consume, while following: the playhead the UI reads is the saved map's sample of
