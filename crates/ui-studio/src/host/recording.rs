@@ -795,6 +795,11 @@ impl StudioApp {
                 j => j,
             };
             report = format!("{}.", transit_engine::takes::pass::refused_note(why));
+            // A refusal never swallows a loss already said of the pass (the refused-pass rule;
+            // review delta2 6.2): events its capture dropped are lost whatever becomes of the pass.
+            if let Some(midi) = midi.as_ref().filter(|m| m.dropped > 0) {
+                report = format!("{report} {}: the capture queue was full.", events_lost(midi.dropped, true));
+            }
             if let Err(not_stored) = self.retain_refused(journal, &plan) {
                 log::warn!("recording: {not_stored}");
                 report = format!("{report} {not_stored}");

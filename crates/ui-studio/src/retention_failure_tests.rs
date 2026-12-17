@@ -59,6 +59,11 @@ fn refused_pass(autosave: Option<PathBuf>, journal: &Path) -> StudioApp {
 /// An app with `autosave` as its autosave folder and an armed MIDI track, a pass on it journaled
 /// to `journal` and stopped, refused by `refuse`.
 fn pass_refused_by(refuse: Refuse, autosave: Option<PathBuf>, journal: &Path) -> StudioApp {
+    pass_refused_dropping(refuse, autosave, journal, 0)
+}
+
+/// [`pass_refused_by`] of a pass whose capture lost `dropped` events to a full queue or take list.
+fn pass_refused_dropping(refuse: Refuse, autosave: Option<PathBuf>, journal: &Path, dropped: u64) -> StudioApp {
     let mut app = StudioApp::new(Engine::default(), None, Services::default());
     app.autosave_dir = autosave;
     let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
@@ -84,7 +89,7 @@ fn pass_refused_by(refuse: Refuse, autosave: Option<PathBuf>, journal: &Path) ->
     let start = Point { host_ns: 0, output_frame: LATCH, position: Position { sample: 0, fraction: 0, denominator: 1 } };
     let frame = LATCH + u64::try_from(BEAT).unwrap();
     app.finished_test_midi =
-        Some(MidiTake { tracks: vec![t], start: Some(start), events: vec![on(frame, t, 60)], dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
+        Some(MidiTake { tracks: vec![t], start: Some(start), events: vec![on(frame, t, 60)], dropped, device_rate: 48_000, snapshot: Vec::new() });
     app.update_midi_live();
     app.midi_journal.as_mut().unwrap().flush().unwrap();
     app.stop_play();
@@ -121,6 +126,25 @@ fn says_refused_and_not_stored(app: &StudioApp, refused: &str, journal: &Path, w
     assert!(!status.contains("Autosave failed"), "{status}");
     let read = midi_journal::read(journal).unwrap();
     assert_eq!(read.records.len(), 1, "the journal is kept whole");
+}
+
+/// Review delta2 6.2, under the refused-pass rule (a refusal never swallows a loss already said of
+/// the pass): a pass whose capture lost events to a full take list and that is then refused says
+/// the refusal, then the lost events, then that it was not stored. Base: the refusal text replaced
+/// the lost-events sentence.
+#[test]
+fn a_refused_pass_still_says_the_midi_events_its_capture_lost() {
+    let dir = folder("refused-dropped");
+    let journal = midi_journal::journal_path(&dir.join("Audio Files"), "Song");
+    let mut app = pass_refused_dropping(Refuse::Numbers, None, &journal, 3);
+    says_not_stored(&app, &journal, "there is no autosave folder");
+    let status = app.status.to_string();
+    let lost = status.find("3 MIDI events were lost: the capture queue was full.");
+    let not_stored = status.find("It could not be stored for crash recovery");
+    assert!(lost.is_some() && lost < not_stored, "the loss after the refusal, before the retention: {status}");
+    app.close_autosave();
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
