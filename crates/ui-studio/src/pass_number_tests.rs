@@ -772,6 +772,57 @@ fn a_take_whose_start_precedes_its_audio_is_kept_not_placed() {
     assert!(file.is_file() && journal.is_file(), "nothing is discarded");
 }
 
+/// The merge of #846 into the recording-placement line: a pass kept not placed for its start is
+/// said as every other refused pass is (the refused-pass rule): the refusal sentence with its full
+/// reason leads the status once, a loss its capture already had (dropped MIDI events) is still
+/// said after it, the engine logs the refusal once, every take of the pass (the audio file and
+/// the MIDI journal) is listed with the whole reason, and no recording notice claims a placement.
+#[test]
+fn a_pass_kept_not_placed_for_its_start_is_said_as_a_refused_pass() {
+    let root = folder("start-precedes-audio-said");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    app.finished_test_midi.as_mut().unwrap().dropped = 2;
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    let (messages, notices) = (app.engine.message_pushes(), app.engine.notices().mark());
+    app.stop_play();
+    let status = app.status.to_string();
+    let refused = format!("Recording kept but not placed: {why}.");
+    assert!(status.starts_with(&refused), "the refusal leads the status: {status}");
+    assert_eq!(status.matches(why).count(), 1, "the reason said once: {status}");
+    let lost = status.find("2 MIDI events were lost: the capture queue was full.");
+    assert!(lost.is_some_and(|at| at >= refused.len()), "the capture's loss still said, after the refusal: {status}");
+    let said = app.engine.messages_since(messages);
+    assert_eq!(said.iter().filter(|m| **m == refused).count(), 1, "the engine logs the refusal once: {said:?}");
+    let s = app.engine.session();
+    assert_eq!((clips_on(s, a), clips_on(s, m)), (0, 0), "nothing placed");
+    for name in [file.file_name().unwrap().to_string_lossy().into_owned(), journal.file_name().unwrap().to_string_lossy().into_owned()] {
+        let listed: Vec<&str> = s
+            .unplaced_takes
+            .iter()
+            .filter_map(|u| match u {
+                transit_model::UnplacedTake::File { path, reason, .. } if path.ends_with(&name) => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(listed, [why], "{name} listed once with the whole reason: {:?}", s.unplaced_takes);
+    }
+    let recording: Vec<String> = app
+        .engine
+        .notices()
+        .since(notices)
+        .filter(|e| transit_engine::recording_notice::is_recording(e))
+        .map(|e| e.class.headline.to_string())
+        .collect();
+    assert!(recording.is_empty(), "no notice speaks of a placement: {recording:?}");
+    assert!(file.is_file() && journal.is_file(), "nothing is discarded");
+}
+
 /// #846 review item 3: an audio-only pass kept not placed because its start precedes its audio
 /// stays not placed through a restart and Recover: the retained offer's recovery lists the take
 /// again with the reason, creates no clip and keeps the file and the offer. Nothing in the recovered
