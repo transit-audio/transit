@@ -388,6 +388,9 @@ pub(super) struct Run {
     pub truth: Option<u64>,
     /// The ordinal the latch carried.
     pub ordinal: Option<u64>,
+    /// Where the stream was run to before the latch, and the latch's host time (None: a run a
+    /// test drove by hand, which the cadence matrix does not repeat).
+    pub latched: Option<(u64, u64)>,
     pub stream: Stream,
 }
 
@@ -406,7 +409,7 @@ pub(super) fn record_latched(case: &Case, latch_at: u64, t: u64) -> Run {
     stream.latch(&mut take, t, ordinal);
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
     stream.settle_shadow(RESOLVE_NS);
-    Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }
+    Run { outcome, resolved_at, truth: case.truth(t), ordinal, latched: Some((latch_at, t)), stream }
 }
 
 /// As [`record`], with the start latched at host time `t` (reached by the stream first).

@@ -10,8 +10,8 @@
 //! The rows main gets wrong are listed in [`EXPECTED_RED`]: each such test asserts that main still
 //! fails the row's requirement (so a listed row cannot turn green unnoticed), and the switch makes
 //! every listed row assert its requirement instead. Nothing is ignored.
-use super::displaced::Case;
-use super::displaced_stream::{Outcome, Run, TICK};
+use super::displaced::{Cadence, Case};
+use super::displaced_stream::{Outcome, Run, TICK, record_latched};
 use Reason::*;
 
 /// On: a recording start is placed from observed input timing (the clock worker's history, the
@@ -185,6 +185,49 @@ pub(super) fn row_at(name: &'static str, run: &Run, truth: Option<u64>, required
         assert!(verdict.is_err(), "{name} is listed EXPECTED_RED but meets its requirement on this tree ({:?}): take it off the list", run.outcome);
     }
     super::contract_observed::check(name, run, required, at);
+    cadence_matrix(name, run, required);
+}
+
+/// THE CADENCE MATRIX (design section h, "Diversity"): a row recorded through `record_latched` on a
+/// case not driven by explicit worker steps is recorded again with the worker at every callback,
+/// every 5 ms, every third callback and every 50 ms with lane overflow. At each cadence the row's
+/// requirement holds, or the start departs to a refusal or an Estimated start (the admission order:
+/// what the commit step's drain holds; overflow holes); an Exact that departs from the row lies
+/// within one frame of the truth, and every start decides. Each departure is printed.
+/// The admission order's placements under an exclusion (design section h): a row refused where its
+/// later observation shares the commit step's drain is placed by the stamps (E1) at a cadence whose
+/// commit drain ends before it ("Late return at 14": the 13-drained-alone row's frame).
+const ADMISSION_ORDER: &[(&str, u64)] = &[("Late return at 14, drained with 14", 42_048)];
+
+fn cadence_matrix(name: &str, run: &Run, required: Required) {
+    let Some((latch_at, t)) = run.latched else { return };
+    if matches!(run.stream.case.cadence, Cadence::Steps(_)) {
+        return;
+    }
+    for cadence in [Cadence::EveryCallback, Cadence::Every5Ms, Cadence::EveryThird, Cadence::Every50MsOverflow] {
+        if cadence == run.stream.case.cadence {
+            continue;
+        }
+        let mut case = run.stream.case.clone();
+        case.cadence = cadence.clone();
+        let again = record_latched(&case, latch_at, t);
+        if meets(required, again.outcome).is_ok() {
+            continue;
+        }
+        println!("cadence matrix \"{name}\" at {cadence:?}: {:?} where the row requires {required:?} (truth {:?})", again.outcome, again.truth);
+        match again.outcome {
+            Outcome::Exact(got) => {
+                let admitted = ADMISSION_ORDER.contains(&(name, got));
+                assert!(
+                    admitted || again.truth.is_some_and(|truth| got.abs_diff(truth) <= 1),
+                    "{name} at {cadence:?}: a different Exact {got}, truth {:?}",
+                    again.truth
+                )
+            }
+            Outcome::Pending => panic!("{name} at {cadence:?}: never decided"),
+            Outcome::Approximate(_) | Outcome::Refused(_) => {}
+        }
+    }
 }
 
 /// THE PUBLISHED CROSS-CHECK: what the take's reader published (the pump's own mapping, through

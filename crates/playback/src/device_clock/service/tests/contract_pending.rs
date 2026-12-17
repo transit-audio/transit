@@ -19,7 +19,7 @@ fn latched(mut stream: Stream, mut take: Take, case: &Case, t: u64) -> Run {
 fn finish(mut stream: Stream, take: &Take, case: &Case, t: u64, ordinal: Option<u64>) -> Run {
     let (outcome, resolved_at) = stream.resolve(take, RESOLVE_NS);
     stream.settle_shadow(RESOLVE_NS);
-    Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }
+    Run { outcome, resolved_at, truth: case.truth(t), ordinal, latched: None, stream }
 }
 
 /// "Store overflow": 65 unsettled intervals forced into the generation (a test build); the store is

@@ -57,7 +57,7 @@ fn run(step_after_latch: bool, arm_at_latch: bool) -> (Run, u64) {
     stream.latch(&mut take, t, ordinal);
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
     stream.settle_shadow(RESOLVE_NS);
-    (Run { outcome, resolved_at, truth: case.truth(t), ordinal, stream }, stall_end)
+    (Run { outcome, resolved_at, truth: case.truth(t), ordinal, latched: None, stream }, stall_end)
 }
 
 /// The precondition that makes the pin matter: fed the same observations without a pin, the

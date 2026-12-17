@@ -26,7 +26,7 @@ fn reopened_generation() {
     stream.shadow.latched = Some(case.at());
     let (outcome, resolved_at) = stream.resolve(&take, RESOLVE_NS);
     stream.settle_shadow(RESOLVE_NS);
-    let run = Run { outcome, resolved_at, truth: case.truth(case.at()), ordinal: None, stream };
+    let run = Run { outcome, resolved_at, truth: case.truth(case.at()), ordinal: None, latched: None, stream };
     row("Reopened generation", &run, Some(960), exact(960, 1));
 }
 
