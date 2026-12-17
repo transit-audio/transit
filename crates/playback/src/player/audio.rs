@@ -892,6 +892,10 @@ fn look(
     // A punch's press (ADR 0073 rule 3.13): while it is pending, and through its pass, events that
     // arrive at or after it are captured as press lead; the capture starts at the press.
     let view = transport.record_start.pending_press().or(transport.pass.zip(transport.pass_press));
+    // The ticket whose pass the capture runs for (T2 (b)): a pressed ticket from its press, else the
+    // recording pass's, else the count-in's; 0 for a pass without one.
+    let owner = view.map(|(ticket, _)| ticket).or(transport.pass).or(transport.count_in.as_ref().map(|c| c.ticket));
+    let owner = owner.map_or(0, start::Ticket::sequence);
     #[cfg(test)]
     if let Some(hook) = press_hook {
         hook(PressHookAt::AfterView);
@@ -904,7 +908,7 @@ fn look(
     // stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
     let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
     if let Some(capture) = capture.as_mut() {
-        capture.follow_capture_at(capturing || window.is_some(), Some(press_midi.at_press()));
+        capture.follow_capture_at((capturing || window.is_some()).then_some(owner), Some(press_midi.at_press()));
     }
     press_midi.retire();
     window

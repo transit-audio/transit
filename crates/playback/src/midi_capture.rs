@@ -129,8 +129,11 @@ pub struct Sink {
     /// of the new runtime; the empty table it replaces goes back for the control side to drop.
     seed: rtrb::Consumer<Box<LiveControllers>>,
     spent: rtrb::Producer<Box<LiveControllers>>,
-    /// The capture was running at the last [`Sink::follow_capture`].
-    capturing: bool,
+    /// The capture the last look ran for: `Some(owner)`, the sequence of the ticket whose pass
+    /// captured (0: a pass without a ticket), or `None` when it did not run. T2 (b), the pass owns
+    /// its press state: a capture start is per ticket, so a pass's snapshot never depends on what
+    /// the previous pass left set (review delta3 item 2: B prepared before A's receipt).
+    capturing: Option<u64>,
 }
 
 /// The control side's consumer and take list.
@@ -194,7 +197,7 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
             #[cfg(feature = "test-hooks")]
             injected: Vec::new(),
         },
-        Sink { queue: producer, marks, counters, table: LiveControllers::default(), snapshot, seed, spent, capturing: false },
+        Sink { queue: producer, marks, counters, table: LiveControllers::default(), snapshot, seed, spent, capturing: None },
     )
 }
 
@@ -255,13 +258,16 @@ impl Sink {
     /// tracks take go into the snapshot queue, before any event of the pass; the queue holds the
     /// whole table. Bounded by what is in use, allocation free.
     pub fn follow_capture(&mut self, capturing: bool) {
-        self.follow_capture_at(capturing, None);
+        self.follow_capture_at(capturing.then_some(0), None);
     }
 
-    /// [`Sink::follow_capture`], a snapshot it copies reading the slots a press changed as they
-    /// stood at the press (`at_press`, G8 as amended 2026-12-16). The live table is not touched.
-    pub(crate) fn follow_capture_at(&mut self, capturing: bool, at_press: Option<&crate::live_controllers::AtPress>) {
-        if capturing && !self.capturing && self.counters.snapshot_armed.swap(false, Ordering::AcqRel) {
+    /// [`Sink::follow_capture`] for the pass of ticket `owner` (`Some`: the capture runs; 0: a pass
+    /// without a ticket), a snapshot it copies reading the slots a press changed as they stood at
+    /// the press (`at_press`, G8 as amended 2026-12-16). The live table is not touched. A capture
+    /// start is the first look that captures for a ticket the last look did not (T2 (b)): a new
+    /// ticket starts its own capture even when the previous pass's capture never stopped.
+    pub(crate) fn follow_capture_at(&mut self, owner: Option<u64>, at_press: Option<&crate::live_controllers::AtPress>) {
+        if owner.is_some() && owner != self.capturing && self.counters.snapshot_armed.swap(false, Ordering::AcqRel) {
             let mut wanted = [0u64; crate::live_controllers::STREAMS];
             let n = self.counters.wanted_len.load(Ordering::Acquire).min(wanted.len());
             for (w, slot) in wanted.iter_mut().zip(&self.counters.wanted).take(n) {
@@ -275,7 +281,7 @@ impl Sink {
                 }
             });
         }
-        self.capturing = capturing;
+        self.capturing = owner;
     }
 
     /// Tests: the audio thread has decided one live event's capture (after any push), so a test

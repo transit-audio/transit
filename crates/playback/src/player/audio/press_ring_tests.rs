@@ -159,7 +159,7 @@ mod at_press {
             let (mut control, publisher) = start::pair(EngineEpoch(1));
             let reader = control.prepare_pressed(start::Press { host_ns: PRESS, fallback: None }).unwrap();
             self.ring.begin(publisher.pending_press(), &publisher, false, Some(&mut self.sink));
-            self.sink.follow_capture_at(true, Some(self.ring.at_press()));
+            self.sink.follow_capture_at(Some(reader.ticket().sequence()), Some(self.ring.at_press()));
             self.ring.retire();
             self.capture.poll();
             let entries = self.capture.snapshot().iter().map(|e| e.message).collect();

@@ -505,6 +505,42 @@ fn consecutive_punches_each_snapshot_the_controllers_held_at_their_start() {
     assert_eq!(results, vec![(false, wheel.clone()), (true, wheel)], "B's snapshot holds the wheel at B's start, interleaved or not");
 }
 
+/// T2 (b), the variant of review delta3 item 2 that T1' alone does not cover: Main prepares pass B
+/// (its capture begun, its pressed ticket published) BEFORE pass A's record-off reaches the callback,
+/// so before A's receipt, while A records with the mod wheel held at 10. Every look from then on
+/// captures (A recording, then B's press window) with no stop between A and B. Correct: B's capture
+/// start still copies the wheel at 10 into B's snapshot: the snapshot starts per ticket, not on a
+/// flag the previous pass left set.
+#[test]
+fn a_pass_prepared_before_the_previous_receipt_snapshots_the_controllers_held_at_its_start() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    let at = rig.audio.transport.timeline.next_output() + 20;
+    controller(&mut rig, at, 0, 1, 10);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    let a = start.prepare().unwrap();
+    rig.control.send_action(Command::Record { ticket: a.ticket(), from: None, end: None, looped: None, count_in: None }, true).unwrap();
+    rig.render(256);
+    assert!(matches!(a.status(), start::Status::Started(_)) && rig.audio.transport.recording, "A records");
+    rig.capture.poll();
+    let wheel = Message::Control { cc: 1, value: 10 };
+    assert_eq!(rig.capture.snapshot().iter().map(|e| e.message).collect::<Vec<_>>(), vec![wheel], "A's snapshot holds the wheel");
+    // Main prepares B first; A's record-off reaches the callback after it.
+    rig.capture.begin_pass(&[1]);
+    let press_b = host(&rig, rig.audio.transport.timeline.next_output() + 300);
+    let _b = start.prepare_pressed(start::Press { host_ns: press_b, fallback: None }).unwrap();
+    rig.control.send_action(Command::Recording(false), true).unwrap();
+    rig.render(256);
+    assert!(!rig.audio.transport.recording, "A ended");
+    rig.render(256);
+    rig.capture.poll();
+    assert_eq!(rig.capture.snapshot().iter().map(|e| e.message).collect::<Vec<_>>(), vec![wheel], "B's snapshot holds the wheel at B's start");
+}
+
 /// Review delta3 items 4 and 5 ("a stale loss mark and a note replayed into the next pass"): A's
 /// press is pending with the ring overrun by events after it (an eligible eviction) and its kept
 /// events all predating B; the callback's first look at A begins its replay and, in
