@@ -245,6 +245,7 @@ impl StudioApp {
             // Its armed MIDI tracks (the journal header's tracks): recovery names them when the
             // journal cannot be read (the coordinator's R1, 2026-12-16).
             midi_tracks: if self.midi_journal.is_some() { self.midi_armed() } else { Vec::new() },
+            unplaced: None,
         });
     }
 
@@ -633,6 +634,7 @@ impl StudioApp {
             press_format: false,
             midi_expected: false,
             midi_tracks: Vec::new(),
+            unplaced: None,
         });
         let mut journal = self.midi_journal.take();
         if let Some(midi) = &midi {
@@ -661,6 +663,19 @@ impl StudioApp {
         // Read after `finish`: the take writer's finalization can still place the start and mark it
         // approximate (a placement that waited for the input clock, or a moved start, #587).
         let approximate = self.pass_approximate();
+        // A start the take writer could not place on the captured audio (#846): the take files hold
+        // every captured frame and the pass is kept whole, not placed, with the reason.
+        let unplaced = finished.is_some().then(|| self.recorder.as_ref().and_then(transit_playback::record::Recorder::unplaced)).flatten();
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.take());
+        // A start before the retained input (#429): both clocks' figures, so a tester's log tells
+        // which clock disagrees (the applied start survives `finish`).
+        if let Some(why) = unplaced.as_deref().filter(|why| why.contains(transit_playback::record::start::OUTSIDE_HISTORY))
+            && let Some(r) = self.recorder.as_mut()
+        {
+            let output = self.player.as_ref().map(|p| (p.clock_report(), p.output_latency));
+            log::warn!("recording: {why}: {}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
+        }
         if finished.is_none() && midi.is_none() {
             if let Some(journal) = journal {
                 journal.discard();
@@ -672,6 +687,8 @@ impl StudioApp {
         if audio {
             self.plan_press_lead(&mut plan);
         }
+        // The mark travels with the pass: Stop and any later recovery keep it not placed (#846).
+        plan.unplaced = unplaced;
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
             .is_some()

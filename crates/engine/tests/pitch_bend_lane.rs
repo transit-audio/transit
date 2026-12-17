@@ -155,6 +155,7 @@ fn a_recorded_bend_survives_edit_undo_disk_roundtrip_and_playback() {
         press_format: false,
         midi_expected: false,
         midi_tracks: Vec::new(),
+        unplaced: None,
     };
     let clip = midi_take::place_midi_recording(&mut e, &plan, &events, 48000)[0];
     let original = points(&e, clip);

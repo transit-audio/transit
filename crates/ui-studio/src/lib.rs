@@ -39,6 +39,8 @@ pub mod edit_tools;
 mod editor_group;
 mod editor_scale;
 mod editors;
+mod external_card;
+mod external_card_model;
 mod external_instrument;
 mod external_measure;
 pub mod fades;
@@ -278,6 +280,9 @@ pub struct StudioApp {
     /// them when the writer wrote its lead.
     #[cfg(test)]
     pub(crate) test_press_lead: Option<transit_playback::record::press::PressLead>,
+    /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
+    #[cfg(test)]
+    finished_test_unplaced: Option<String>,
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
@@ -524,6 +529,8 @@ impl StudioApp {
             finished_test_takes: None,
             #[cfg(test)]
             test_press_lead: None,
+            #[cfg(test)]
+            finished_test_unplaced: None,
             #[cfg(test)]
             finished_test_midi: None,
             #[cfg(test)]
@@ -878,6 +885,8 @@ mod crash_enum_saved_tests;
 mod crash_enum_stop_tests;
 #[cfg(test)]
 mod dialog_chrome_tests;
+#[cfg(test)]
+mod external_card_tests;
 #[cfg(test)]
 mod external_measure_tests;
 #[cfg(test)]

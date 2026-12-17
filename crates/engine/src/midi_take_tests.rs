@@ -216,6 +216,7 @@ fn plan(start: Samples, pass: Option<Samples>) -> Recording {
         press_format: false,
         midi_expected: false,
         midi_tracks: Vec::new(),
+        unplaced: None,
     }
 }
 fn two_notes(t: TrackId) -> Vec<RecEvent> {

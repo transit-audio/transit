@@ -703,7 +703,9 @@ pub(super) struct History {
     /// The first frame captured after arm; unlike `first`, eviction never advances it.
     arm_first: Option<u64>,
     /// The input's longest block, in frames (#587): a start that maps before the first frame
-    /// captured after arm by less than this, and less than `max_early`, starts the take there.
+    /// captured after arm by at most this, and at most `max_early`, starts the take there. At most,
+    /// not less than: a duplex start placed by the preceding input ordinal lies up to one whole
+    /// block early by design ([`Publisher::duplex_input_frame`], #846).
     early: u64,
     /// The cap on that tolerance (100 ms in a recorder; 0, no move, until set).
     max_early: u64,
@@ -786,7 +788,7 @@ impl History {
             let oldest = self.first.unwrap_or(first);
             // Only before the first frame captured after arm, never before frames the bounded
             // history evicted (a late writer): moving the start there would drop captured audio.
-            if start < oldest && self.arm_first == Some(oldest) && oldest - start < self.early.min(self.max_early) {
+            if start < oldest && self.arm_first == Some(oldest) && oldest - start <= self.early.min(self.max_early) {
                 // Writer thread, once per take (#587): the input captured those frames before arm,
                 // so the history never received them; the take starts at the first frame after arm,
                 // approximately.
@@ -822,6 +824,19 @@ impl History {
         self.data.extend(data.get(data.len().saturating_sub(keep)..).unwrap_or_default());
         self.first = self.next.and_then(|next| next.checked_sub((self.data.len() / self.channels) as u64));
         Ok(())
+    }
+
+    /// After [`History::push`] refused `data` with [`OUTSIDE_HISTORY`] (#846): the start cannot be
+    /// placed on the audio, so the take keeps all of it, not placed. Every retained frame, then
+    /// `data`, is written, and every later contiguous frame belongs to the take.
+    pub(super) fn keep_unplaced(&mut self, data: &[f32], mut write: impl FnMut(&[f32])) {
+        if !self.data.is_empty() {
+            write(self.data.make_contiguous());
+            self.data.clear();
+        }
+        write(data);
+        self.start = self.next;
+        self.first = self.next;
     }
 }
 

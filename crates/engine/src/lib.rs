@@ -1268,6 +1268,8 @@ mod lock_render_tests;
 #[cfg(test)]
 mod lock_rulings_tests;
 #[cfg(test)]
+mod lock_spared_order_tests;
+#[cfg(test)]
 mod lock_sweep_tests;
 #[cfg(test)]
 mod lock_table_tests;

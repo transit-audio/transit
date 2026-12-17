@@ -197,6 +197,26 @@ pub struct Midi {
     /// and Active Sensing excluded); `Some(None)`: nothing heard yet; `None`: not tracked
     /// (`transit --report`).
     pub last_heard: Option<Option<(String, Option<u8>)>>,
+    /// The output device clock as MIDI out and Measure read it ([`clock_line`]); `None` without a
+    /// Player.
+    pub clock: Option<String>,
+}
+
+/// The output device clock's line: settled (what Measure gates on), whether a map is valid now,
+/// and the fitter's counts, so a report tells a clock whose single fits come and go (rejected
+/// fits, no invalidations) from one that restarts.
+pub fn clock_line(report: Option<transit_playback::device_clock::ClockReport>) -> String {
+    let Some(r) = report else { return "Output clock: not maintained".into() };
+    let map = r.map.map_or_else(|| "no map now".to_owned(), |m| format!("map now {:?}, residual {:.0} us", m.quality, m.residual_ns / 1e3));
+    let f = r.fitting;
+    format!(
+        "Output clock: {} \u{b7} {map} \u{b7} fits rejected {}, invalid stamps {}, discontinuities {}, publications dropped {}",
+        if r.settled { "settled" } else { "not settled" },
+        f.rejected_fits,
+        f.invalid,
+        f.discontinuities,
+        r.publication.dropped
+    )
 }
 
 impl Midi {
@@ -216,6 +236,9 @@ impl Midi {
         }
         if let Some(note) = &self.note {
             out.push(format!("Note: {note}"));
+        }
+        if let Some(clock) = &self.clock {
+            out.push(clock.clone());
         }
         let session = self.session_mappings.map_or("no session".to_owned(), |n| format!("{n} session"));
         let in_force = self.in_force.map_or(String::new(), |n| format!(" ({n} in force)"));
@@ -529,6 +552,7 @@ impl crate::StudioApp {
                     let (activity, port) = player.midi_activity();
                     let port = if port.is_empty() { "an input that is closed now".to_owned() } else { port };
                     midi.last_heard = Some((activity.count > 0).then(|| (port, midi_channel(activity.bytes[0]))));
+                    midi.clock = Some(clock_line(player.clock_report()));
                 }
                 Err(e) => midi.note = Some(format!("MIDI status unavailable: {e}")),
             },
@@ -738,6 +762,7 @@ mod tests {
                 profile_mappings: 5,
                 in_force: Some(6),
                 last_heard: Some(Some(("Keystation 49".into(), Some(10)))),
+                clock: Some(clock_line(None)),
             },
             open_asio_driver: None,
             strips: Vec::new(),
@@ -916,6 +941,21 @@ mod tests {
         assert!(text.contains("  Output: Dummy \u{b7} 0 ch"), "{text}");
     }
 
+    /// The output clock's line tells a clock whose single fits come and go (fits rejected, no
+    /// invalidation, still settled) from one that restarts.
+    #[test]
+    fn the_clock_line_says_settled_the_map_and_the_fitter_counts() {
+        use transit_playback::device_clock::{ClockReport, FitCounts};
+        let fitting = FitCounts { rejected_fits: 1532, ..FitCounts::default() };
+        let report = ClockReport { map: None, publication: Default::default(), fitting, settled: true, settled_at_ns: 1 };
+        assert_eq!(
+            clock_line(Some(report)),
+            "Output clock: settled \u{b7} no map now \u{b7} fits rejected 1532, invalid stamps 0, discontinuities 0, publications dropped 0"
+        );
+        let report = ClockReport { settled: false, fitting: FitCounts { invalid: 1, ..FitCounts::default() }, ..report };
+        assert!(clock_line(Some(report)).starts_with("Output clock: not settled \u{b7} no map now \u{b7} fits rejected 0, invalid stamps 1"));
+    }
+
     #[test]
     fn the_midi_section_lists_ports_open_state_mappings_and_the_last_source() {
         let text = fake().render(&Redaction::default());
@@ -923,6 +963,7 @@ mod tests {
         assert_eq!(
             midi,
             "== MIDI ==\nInput: Keystation 49 \u{b7} open\nInput: loopMIDI Port \u{b7} not open\nOutput: Model 12 \u{b7} open\n\
+             Output clock: not maintained\n\
              MIDI Learn mappings: 2 session, 5 controller profile (6 in force)\nLast heard: Keystation 49, channel 10\n\n"
         );
         let report_mode = Midi {
