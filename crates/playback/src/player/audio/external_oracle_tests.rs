@@ -68,11 +68,15 @@ struct State {
     program: Option<u8>,
     /// The bank latch when the program was selected.
     selecting: [Option<u8>; 2],
+    /// Per controller number, then bend and pressure: the value was heard after the last program
+    /// change (the program-change ruling treats every value sent before it as unknown, so a wrap
+    /// sending it again changes something transit can know of).
+    fresh: [bool; 130],
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { cc: [None; 128], bend: None, pressure: None, program: None, selecting: [None; 2] }
+        Self { cc: [None; 128], bend: None, pressure: None, program: None, selecting: [None; 2], fresh: [false; 130] }
     }
 }
 
@@ -99,6 +103,13 @@ impl State {
 
     /// The device state after `message` (channel 1 only; anything else is not followed).
     fn hear(&mut self, message: &[u8]) {
+        match *message {
+            [0xC0, ..] => self.fresh = [false; 130],
+            [0xB0, cc, _] => self.fresh[usize::from(cc & 0x7F)] = true,
+            [0xE0, ..] => self.fresh[128] = true,
+            [0xD0, ..] => self.fresh[129] = true,
+            _ => {}
+        }
         match *message {
             [0xB0, cc, v] => self.apply(CtrlKind::Cc(cc), i32::from(v)),
             [0xC0, p, ..] => self.apply(CtrlKind::Program, i32::from(p)),
@@ -144,9 +155,9 @@ impl State {
     /// state, for a program reload).
     fn changeless(&self, message: &[u8], required: &Self) -> bool {
         match *message {
-            [0xB0, cc, v] if restored(usize::from(cc)) && cc != 0 && cc != 32 => self.cc[usize::from(cc)] == Some(v),
-            [0xE0, lsb, msb] => self.bend == Some(u16::from(lsb) | (u16::from(msb) << 7)),
-            [0xD0, p, ..] => self.pressure == Some(p),
+            [0xB0, cc, v] if restored(usize::from(cc)) && cc != 0 && cc != 32 => self.fresh[usize::from(cc)] && self.cc[usize::from(cc)] == Some(v),
+            [0xE0, lsb, msb] => self.fresh[128] && self.bend == Some(u16::from(lsb) | (u16::from(msb) << 7)),
+            [0xD0, p, ..] => self.fresh[129] && self.pressure == Some(p),
             // A reload of the patch already sounding with the right latch.
             [0xC0, ..] => {
                 self.program == required.program
@@ -347,6 +358,7 @@ fn play(f: &Fixture, block: usize) -> (Vec<(u64, Vec<u8>)>, Vec<u64>) {
         assert!(!f.notes.iter().any(|&(t, _)| t < from && from < t + 100), "move {k} starts inside a note");
         if matches!(m, Move::Wrap) {
             assert_eq!(at, Some(f.end * TICK), "a wrap is made at the loop's end");
+            p.external.mark_wrap(f.end * TICK);
         }
         let (mut pos, end) = (from * TICK, to * TICK);
         while pos < end {
@@ -402,16 +414,6 @@ fn every_block_size_passes(f: &Fixture) {
         if let Err(e) = check(f, &log, &wraps) {
             panic!("block {block}: {e}\nfixture {f:?}\nlog {log:x?}");
         }
-    }
-}
-
-/// Main before the chase: at every block size the oracle finds an attack on the wrong state, and
-/// the error names `missing`.
-fn every_block_size_misses(f: &Fixture, missing: &str) {
-    for block in BLOCKS {
-        let (log, wraps) = play(f, block);
-        let e = check(f, &log, &wraps).expect_err("no chase: an attack hears the wrong state");
-        assert!(e.contains("wrong state") && e.contains(missing), "block {block}: {e}");
     }
 }
 
@@ -550,58 +552,29 @@ fn a_program_on_a_notes_own_tick_precedes_it() {
     every_block_size_passes(&program_on_the_notes_tick());
 }
 
-// Main before the chase: what each situation misses.
+// The situations main's external path got wrong before the chase: each attack now hears the
+// required state at every block size.
 
 #[test]
-fn main_without_the_chase_misses_a_filter_written_before_play() {
-    every_block_size_misses(&filter_before_play(), "CC 74");
-}
-
-#[test]
-fn main_without_the_chase_misses_a_sustain_pedal_down_before_play() {
-    every_block_size_misses(&sustain_before_play(), "CC 64");
-}
-
-#[test]
-fn main_without_the_chase_misses_a_patch_selected_before_play() {
-    every_block_size_misses(&patch_before_play(), "program");
-}
-
-#[test]
-fn main_without_the_chase_misses_a_bend_in_force_before_play() {
-    every_block_size_misses(&bend_before_play(), "bend");
-}
-
-#[test]
-fn main_without_the_chase_misses_everything_at_a_locate_while_playing() {
-    let f = locate_into_everything();
-    for block in BLOCKS {
-        let (log, wraps) = play(&f, block);
-        let e = check(&f, &log, &wraps).expect_err("no chase at the locate");
-        for kind in ["CC 74", "CC 64", "program", "bend", "pressure"] {
-            assert!(e.contains(kind), "block {block}: {kind} missing from {e}");
-        }
+fn play_from_stop_restores_a_filter_a_pedal_a_patch_and_a_bend_written_before_it() {
+    for f in [filter_before_play(), sustain_before_play(), patch_before_play(), bend_before_play()] {
+        every_block_size_passes(&f);
     }
 }
 
 #[test]
-fn main_without_the_chase_plays_lap_two_dry_after_the_wraps_release() {
-    let f = sustain_across_the_loop_point();
-    for block in BLOCKS {
-        let (log, wraps) = play(&f, block);
-        let e = check(&f, &log, &wraps).expect_err("the wrap's release lifts the pedal");
-        assert!(e.contains("CC 64") && e.contains("tick 1920"), "block {block}: lap 1 sustains, lap 2 is dry: {e}");
-    }
+fn a_locate_while_playing_restores_everything_written_before_it() {
+    every_block_size_passes(&locate_into_everything());
 }
 
 #[test]
-fn main_without_the_chase_starts_lap_two_at_the_sweeps_end() {
-    let f = filter_swept_inside_the_loop();
-    for block in BLOCKS {
-        let (log, wraps) = play(&f, block);
-        let e = check(&f, &log, &wraps).expect_err("nothing at the wrap");
-        assert!(e.contains("CC 74") && e.contains("tick 1920"), "block {block}: {e}");
-    }
+fn a_pedal_held_across_the_loop_point_stays_down_from_lap_two() {
+    every_block_size_passes(&sustain_across_the_loop_point());
+}
+
+#[test]
+fn a_filter_swept_inside_the_loop_restarts_at_the_loop_start_value_every_lap() {
+    every_block_size_passes(&filter_swept_inside_the_loop());
 }
 
 // Transport fixtures: host time runs on with the frames rendered while the song position jumps.
@@ -663,8 +636,188 @@ fn stop_then_play_earlier() -> Fixture {
 }
 
 #[test]
-fn main_without_the_chase_misses_the_loop_start_after_locates_wraps_and_stops() {
+fn locates_wraps_and_stops_restore_the_loop_start_and_no_wrap_repeats_what_the_device_has() {
     for f in [backward_locate_then_wraps(), forward_locates_then_wraps(), stop_then_play_earlier()] {
-        every_block_size_misses(&f, "CC 1");
+        every_block_size_passes(&f);
+    }
+}
+
+// The three defects of an audio-side memory of what was sent (#791, pinned as KNOWN DEFECTs on the
+// earlier branch): with the memory in the output thread, recorded in send order, each passes.
+
+/// Round two's F1 on bank select `cc`: before a loop, bank 1 selects program 5 and bank 3 is
+/// latched. Inside it, relative to its start, track A writes bank 2 at tick 6 and bank 3 at 14,
+/// track B program 5 at 10, track C bank 1 at 2 (all in one block from 512 frames). Continuous play
+/// leaves bank 2's program 5 sounding with bank 3 latched, so every wrap must select bank 1's
+/// program 5 again before the attack on the loop's first sample.
+fn shared_bank_fixture(cc: u8) -> Fixture {
+    let (start, _) = LOOP;
+    let bank = CtrlKind::Cc(cc);
+    let writes = vec![
+        w(0, 0, bank, 1),
+        w(0, 1, CtrlKind::Program, 5),
+        w(0, 2, bank, 3),
+        w(0, start + 6, bank, 2),
+        w(0, start + 14, bank, 3),
+        w(1, start + 10, CtrlKind::Program, 5),
+        w(2, start + 2, bank, 1),
+    ];
+    Fixture::new(3, writes, vec![(start, 60)], laps(3))
+}
+
+#[test]
+fn a_shared_channels_bank_is_the_one_that_selected_the_program_in_send_order() {
+    for cc in [0, 32] {
+        every_block_size_passes(&shared_bank_fixture(cc));
+    }
+}
+
+const F2_START: i64 = 1920;
+
+/// Round two's F2: one track, a constant 3 ms output offset, the loop start needing modulation 20.
+/// In the first lap playback sends 20 with 22 ms of delay compensation; the compensation then drops
+/// to 0 and 90 goes 5 ms later. The worker clamps 90 behind 20 and the device ends at 90.
+fn compensation_drop_fixture() -> Fixture {
+    let (start, end) = (F2_START, F2_START + 3840);
+    let wm = |tick: i64, value: i32| w(0, tick, CtrlKind::Cc(1), value);
+    Fixture {
+        start,
+        end,
+        offset_ms: 3.0,
+        timing: compensation_drop,
+        ..Fixture::new(
+            1,
+            vec![wm(0, 20), wm(start + 100, 20), wm(start + 300, 90)],
+            vec![(start, 60)],
+            vec![Move::Play(start, end), Move::Wrap, Move::Wrap],
+        )
+    }
+}
+
+/// 22 ms of delay compensation until 200 ticks into the first lap, none after.
+fn compensation_drop(k: usize, tick: i64) -> Timing {
+    Timing { delay_ns: if k == 0 && tick < F2_START + 200 { 22_000_000 } else { 0 }, host_known: true }
+}
+
+#[test]
+fn a_drop_in_delay_compensation_leaves_the_wrap_deciding_on_what_the_device_ended_with() {
+    every_block_size_passes(&compensation_drop_fixture());
+}
+
+/// The zero-stamp case: host time known for the first lap and the first wrap, then unknown from
+/// 200 ticks into the second lap on; playback's 90 then goes with stamp 0, sent at once.
+fn unknown_host_fixture() -> Fixture {
+    let (start, _) = LOOP;
+    let wm = |tick: i64, value: i32| w(0, tick, CtrlKind::Cc(1), value);
+    Fixture { timing: host_lost, ..Fixture::new(1, vec![wm(0, 20), wm(start + 300, 90)], vec![(start, 60)], laps(3)) }
+}
+
+/// Host time known until 200 ticks into the second lap (move 1), unknown after.
+fn host_lost(k: usize, tick: i64) -> Timing {
+    Timing { delay_ns: 0, host_known: k == 0 || (k == 1 && tick < LOOP.0 + 200) }
+}
+
+#[test]
+fn a_host_time_lost_during_play_leaves_the_wrap_deciding_on_what_was_sent() {
+    every_block_size_passes(&unknown_host_fixture());
+}
+
+/// A pedal pressed and then eased below 64 by its clip before a locate: the device must end at the
+/// eased value (the half-pedal case; on an external port the last write is what the device holds).
+#[test]
+fn a_pedal_eased_below_64_after_its_press_is_restored_at_its_eased_value() {
+    let (start, end) = LOOP;
+    let f = Fixture::new(
+        1,
+        vec![w(0, 100, CtrlKind::Cc(64), 127), w(0, 200, CtrlKind::Cc(64), 40)],
+        vec![(start, 60)],
+        vec![Move::Play(0, 50), Move::Play(start, end), Move::Wrap],
+    );
+    every_block_size_passes(&f);
+}
+
+/// A small deterministic generator (no randomness at run time beyond the seed).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n.max(1)
+    }
+}
+
+/// A schedule from `seed`: one to three tracks on one channel; modulation, filter, sustain, bend,
+/// bank selects and programs on any track; small value ranges so unchanged and changed wraps both
+/// occur; nothing written on a note's own tick.
+fn generated(seed: u64) -> Fixture {
+    let mut r = Lcg(seed.wrapping_add(0x9E37_79B9));
+    let (start, end) = LOOP;
+    let notes = vec![(start, 60), (start + 240, 62), (start + 600, 64)];
+    let tracks = 1 + r.next(3) as usize;
+    let mut writes = vec![w(0, 10, CtrlKind::Cc(0), r.next(2) as i32), w(0, 20, CtrlKind::Program, r.next(3) as i32)];
+    for _ in 0..(2 + r.next(12)) {
+        let track = r.next(tracks as u64) as usize;
+        let (kind, value) = match r.next(7) {
+            0 => (CtrlKind::Cc(1), r.next(3) as i32),
+            1 => (CtrlKind::Cc(74), r.next(3) as i32),
+            2 => (CtrlKind::Cc(64), [0, 127][r.next(2) as usize]),
+            3 => (CtrlKind::PitchBend, [-8192, 0, 4000][r.next(3) as usize]),
+            4 => (CtrlKind::Cc(0), r.next(2) as i32),
+            5 => (CtrlKind::Cc(32), r.next(2) as i32),
+            _ => (CtrlKind::Program, r.next(3) as i32),
+        };
+        let mut tick = r.next(end as u64) as i64;
+        if notes.iter().any(|&(t, _)| t == tick) {
+            tick += 1;
+        }
+        writes.push(w(track, tick, kind, value));
+    }
+    Fixture::new(tracks, writes, notes, laps(3))
+}
+
+#[test]
+fn every_generated_attack_hears_the_required_state_and_no_wrap_sends_what_changes_nothing() {
+    for seed in 0..24 {
+        let f = generated(seed);
+        for block in BLOCKS {
+            let (log, wraps) = play(&f, block);
+            assert_eq!(wraps.len(), 2);
+            if let Err(e) = check(&f, &log, &wraps) {
+                panic!("seed {seed}, block {block}: {e}\nfixture {f:?}\nlog {log:x?}");
+            }
+        }
+    }
+}
+
+/// A track silenced by its muted group (#818) sends no chase state at a start, a locate or a wrap,
+/// release-valued controllers included; unmuted, the same session chases everything.
+#[test]
+fn a_track_muted_by_its_group_sends_no_chase_state() {
+    let mut f = locate_into_everything();
+    f.writes.push(w(0, 1500, CtrlKind::Cc(64), 0));
+    f.moves.push(Move::Wrap);
+    f.end = 2400;
+    let state = |log: &[(u64, Vec<u8>)]| log.iter().filter(|(_, m)| matches!(m[0] & 0xF0, 0xB0 | 0xC0 | 0xD0 | 0xE0)).count();
+    for muted in [false, true] {
+        let (mut s, ids) = f.session();
+        let group = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, None);
+        s.track_mut(group).unwrap().mixer.mute = muted;
+        s.track_mut(transit_model::TrackId(ids[0])).unwrap().folder = Some(group);
+        let (wire, out) = Wire::new("A", &[(ids[0], MidiOutChannel::Channel(0), 0)]);
+        let mut p = Player { f: &f, s, wire, external: External::new(out), rendered: 0 };
+        for (k, m) in [(0, (0, 240)), (1, (1920, 2400))] {
+            let (mut pos, end) = (m.0 * TICK, m.1 * TICK);
+            while pos < end {
+                p.block(k, pos, 512, true);
+                pos += 512;
+            }
+        }
+        p.wire.pass(u64::MAX);
+        let sent = state(&p.wire.log());
+        if muted {
+            assert_eq!(sent, 0, "{:x?}", p.wire.log());
+        } else {
+            assert!(sent >= 6, "the same track unmuted chases: {:x?}", p.wire.log());
+        }
     }
 }

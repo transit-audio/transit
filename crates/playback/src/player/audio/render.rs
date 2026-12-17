@@ -54,6 +54,10 @@ impl Audio {
             // consumed position/iteration when issuing the new event identity.
             state.change(None, state.playing, state.looped)?;
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(state.epoch));
+            // A loop wrap, not a locate: the external chase there is quiet (ADR 0071 C2).
+            if let Some(external) = &mut self.external {
+                external.mark_wrap(range.end);
+            }
             state.render_position = range.start;
             state.remainder = 0.0;
             let next = state.timeline.next_output();
