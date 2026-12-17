@@ -174,7 +174,6 @@ impl PressMidi {
         publisher: &start::Publisher,
     ) {
         let (Some(owner), Some(capture)) = (owner, capture) else { return };
-        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         let (consumed, begun_after) = capture.press_checks();
         if fresh && consumed >= owner.sequence() {
             publisher.mark_press_interrupted(owner);
@@ -199,7 +198,6 @@ impl PressMidi {
         publisher: &start::Publisher,
     ) {
         let (Some(owner), Some(capture)) = (owner, capture) else { return };
-        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         let (consumed, begun_after) = capture.press_checks();
         if pushed && consumed >= owner.sequence() {
             publisher.mark_press_interrupted(owner);

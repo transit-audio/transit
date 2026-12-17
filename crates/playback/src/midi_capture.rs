@@ -306,9 +306,13 @@ impl Sink {
         self.capturing
     }
 
-    /// Option B's keyed checks (K1, K2), after the caller's SeqCst fence: the highest ticket whose pass
-    /// Main consumed, and the floor of the latest capture Main began. Two loads, allocation free.
+    /// Option B's keyed checks (K1, K2), after the step's pushes and snapshot: the highest ticket whose
+    /// pass Main consumed, and the floor of the latest capture Main began. One SeqCst fence, then two
+    /// loads, allocation free. The fence pairs with the one in [`Capture::consume`] and in
+    /// [`Capture::begin_pass_after`] (a store, a fence, then a load on each side): either Main's drain
+    /// sees what this side pushed, or this side sees Main's store.
     pub(crate) fn press_checks(&self) -> (u64, u64) {
+        std::sync::atomic::fence(Ordering::SeqCst);
         (self.counters.consumed.load(Ordering::SeqCst), self.counters.begun_after.load(Ordering::SeqCst))
     }
 
@@ -417,8 +421,15 @@ impl Capture {
         // K2 (option B): published before anything of the earlier pass is discarded or the snapshot
         // re-armed, so a step of the audio thread still acting for a ticket at or below `issued`
         // finds it after its own fence (or its pushes are drained here, before the new pass).
-        self.counters.begun_after.fetch_max(issued, Ordering::SeqCst);
-        std::sync::atomic::fence(Ordering::SeqCst);
+        // The test-only mutation `--cfg transit_history_mutation="begun_fence"` weakens this as
+        // `consume_fence` weakens [`Capture::consume`] (never in a product build).
+        #[cfg(not(transit_history_mutation = "begun_fence"))]
+        {
+            self.counters.begun_after.fetch_max(issued, Ordering::SeqCst);
+            std::sync::atomic::fence(Ordering::SeqCst);
+        }
+        #[cfg(transit_history_mutation = "begun_fence")]
+        self.counters.begun_after.store(self.counters.begun_after.load(Ordering::Relaxed).max(issued), Ordering::Release);
         self.counters.snapshot_armed.store(false, Ordering::Release);
         while self.queue.pop().is_ok() {}
         while self.marks_rx.pop().is_ok() {}
@@ -460,8 +471,18 @@ impl Capture {
     /// with a SeqCst fence: either the drain sees what the audio thread pushed for `ticket`, or the
     /// audio thread's check after its push (its own fence, then [`Sink::press_checks`]) sees this.
     pub fn consume(&mut self, ticket: u64) {
-        self.counters.consumed.fetch_max(ticket, Ordering::SeqCst);
-        std::sync::atomic::fence(Ordering::SeqCst);
+        // The test-only mutation `--cfg transit_history_mutation="consume_fence"` (never in a product
+        // build) weakens this to a release store with no fence: the drain's loads may then pass the
+        // store, on x86 as well, and the stress test in this module's tests sees a push neither side
+        // saw. (A locked read-modify-write is itself a full barrier on x86, so the fence alone would
+        // not bite there.)
+        #[cfg(not(transit_history_mutation = "consume_fence"))]
+        {
+            self.counters.consumed.fetch_max(ticket, Ordering::SeqCst);
+            std::sync::atomic::fence(Ordering::SeqCst);
+        }
+        #[cfg(transit_history_mutation = "consume_fence")]
+        self.counters.consumed.store(self.counters.consumed.load(Ordering::Relaxed).max(ticket), Ordering::Release);
     }
 
     /// Take the list and the drop count, ending the pass (the overrun marks stay readable through
@@ -511,6 +532,10 @@ impl Capture {
         self.injected.push(event);
     }
 }
+
+#[cfg(test)]
+#[path = "midi_capture_fence_tests.rs"]
+mod fence_tests;
 
 #[cfg(test)]
 mod tests {
