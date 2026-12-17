@@ -1,27 +1,30 @@
 //! THE QUALIFICATION MEASUREMENT of the three outcomes (design note b076e, section f; the
 //! maintainer's ruling of 2026-12-16: "Measure and report the magnitude and frequency of estimated
 //! placement errors") over the REALISTIC PLACEMENT QUALIFICATION population: every generated start
-//! (the original 15,123 and the widened 9,481, which admits only streams a running device can
-//! produce: `Case::stream_valid`), judged by the S-D oracle, counted by outcome, with the error of
+//! (the original 15,123 and the widened 16,796, which admits only streams the code's own backends
+//! can deliver: `Case::stream_valid`, redefined from their conventions in b076j), judged by the S-D oracle, counted by outcome, with the error of
 //! every Estimated start against the generator's truth. It PRINTS the tables and PINS the counts;
-//! an Exact the oracle rejects fails it. Backward-timestamp streams are not counted here: they are
-//! the robustness fixtures of `displaced_witness.rs`.
+//! an Exact the oracle rejects fails it. Malformed backward-timestamp streams (a host stamp
+//! stepping back, one backend stamp stepping back beyond the tolerance alone) are not counted here:
+//! they are the robustness fixtures of `displaced_witness.rs`.
 use super::displaced_sweep::{Tally, generated};
 use super::displaced_widened::{FAMILIES, widened};
 
-/// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED with the
-/// generator correction (b076i; as b076h-scratch item2-census.log). Before it the widened
-/// population also held streams no device produces (host stamps stepping backward, backend capture
-/// times stepping backward, blocks ending after their callback): 275 / 668 / 3,557 at 256 frames,
-/// 314 / 690 / 3,707 at 1,024 and 396 / 746 / 3,718 at 4,096, every Estimated start beyond 5 ms
-/// among them.
+/// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED on the
+/// conventions-based population (b076j: small backsteps, restarts, all-zero invalid stamps and the
+/// START convention admitted). b076i's idealized filter gave 150 / 423 / 1,689 (256 frames),
+/// 222 / 498 / 2,593 (1,024) and 333 / 557 / 3,016 (4,096); before any filter the widened
+/// population also held streams no backend delivers (host stamps stepping backward, backend capture
+/// times stepping back beyond the tolerance alone, blocks ending after a callback that is not their
+/// stamp): 275 / 668 / 3,557, 314 / 690 / 3,707 and 396 / 746 / 3,718, every Estimated start beyond
+/// 5 ms among them.
 const PINNED: [(&str, u64, [usize; 3]); 6] = [
     ("original", 256, [18, 223, 4_637]),
-    ("widened", 256, [150, 423, 1_689]),
+    ("widened", 256, [382, 770, 3_172]),
     ("original", 1_024, [18, 252, 4_764]),
-    ("widened", 1_024, [222, 498, 2_593]),
+    ("widened", 1_024, [473, 831, 4_544]),
     ("original", 4_096, [19, 120, 5_072]),
-    ("widened", 4_096, [333, 557, 3_016]),
+    ("widened", 4_096, [627, 892, 5_105]),
 ];
 
 /// The oracle's passing classes of an Exact and an Unplaced start ("estimated" is its own).

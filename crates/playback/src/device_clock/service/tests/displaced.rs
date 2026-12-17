@@ -140,6 +140,29 @@ pub(super) struct Case {
     pub base_frame: u64,
     /// Subtracted from both backend stamps (a backend clock with its own origin).
     pub backend_offset: i64,
+    /// How the backend stamps a block's capture: [`Convention::End`] by default.
+    pub convention: Convention,
+    /// Invalid stamps carry all-zero times, as `Stamp::INVALID` (a native WASAPI timestamp error, a
+    /// clock that could not be read); otherwise they keep the rig's times.
+    pub zero_invalid: bool,
+}
+
+/// A backend's stamping convention for a captured block (the code's own backends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Convention {
+    /// The capture stamp is the true first frame's capture time, at or before the callback by at
+    /// least the block's duration: native ASIO, native WASAPI, cpal (CoreAudio, ALSA).
+    End,
+    /// The capture stamp IS the backend callback stamp (one reading: the cycle start), so the
+    /// block's later frames end after it: native JACK, and PipeWire through its JACK interface
+    /// (`audio-jack/src/engine.rs`, "the frame times are the callback time"). The paired capture
+    /// time `host + capture - callback` is then the host stamp itself: the evidence lags the true
+    /// line by the block and the wake-up ([`Case::lag`]), a constant offset no placement can see
+    /// (the maintainer's accepted limitation: "Exact is relative to the available device timing
+    /// evidence"), so the oracle judges a `Start` stream on that evidence line. A late dispatch does
+    /// not move the reading (JACK reads the cycle start, not the arrival). Fixed blocks only (a JACK
+    /// period is fixed).
+    Start,
 }
 
 impl Case {
@@ -163,6 +186,17 @@ impl Case {
             line_scale: None,
             base_frame: 0,
             backend_offset: 0,
+            convention: Convention::End,
+            zero_invalid: false,
+        }
+    }
+    /// How far the device's timing evidence lags the true line: none under [`Convention::End`];
+    /// the block and the wake-up under [`Convention::Start`]. The oracle's line (`truth`,
+    /// `true_ns`, `middle`) is the evidence line.
+    pub(super) fn lag(&self) -> u64 {
+        match self.convention {
+            Convention::End => 0,
+            Convention::Start => self.line(self.period) + WAKE,
         }
     }
     /// The start's host time.
@@ -213,13 +247,15 @@ impl Case {
         self.gaps().filter(|s| self.first_frame(s.from) <= frame).map(|s| s.ns.unsigned_abs()).sum()
     }
     /// When frame `frame` (relative to the stream's first) was truly captured, on the host clock.
+    /// On the evidence line ([`Case::lag`]).
     pub(super) fn true_ns(&self, frame: u64) -> u64 {
-        self.opened + self.line(frame) + self.lost_before(frame)
+        self.opened + self.line(frame) + self.lost_before(frame) + self.lag()
     }
     /// The oracle: the device frame truly captured at host time `host` (nearest), from the true
     /// line alone. `None` before the stream began, inside a dropout, or after the stream's last
     /// block (no frame was captured then).
     pub(super) fn truth(&self, host: u64) -> Option<u64> {
+        let host = host.checked_sub(self.lag())?;
         if host < self.opened {
             return None;
         }
@@ -295,33 +331,71 @@ impl Case {
         let (capture, backend, host, delivery) = self.displacement(callback);
         let due = u64::try_from(i128::from(woke) + i128::from(delivery)).expect("the rig's delivery time is positive");
         let invalid = self.invalid.is_some_and(|invalid| invalid(callback)) || self.unusable.contains(&callback);
-        let stamp = Stamp {
+        let (backend_callback_ns, backend_frame_ns) = match self.convention {
+            Convention::End => (self.backend_ns(due, backend), self.backend_ns(self.true_ns(first), capture)),
+            // One reading for both, moved apart only by a capture-only displacement (which no
+            // `Start` backend produces: the stream then fails the convention).
+            Convention::Start => {
+                let reading = self.backend_ns(self.true_ns(first), backend);
+                (reading, reading.saturating_add(capture - backend))
+            }
+        };
+        let mut stamp = Stamp {
             host_callback_ns: u64::try_from(i128::from(due) + i128::from(host)).expect("the rig's host stamp is positive"),
-            backend_callback_ns: self.backend_ns(due, backend),
-            backend_frame_ns: self.backend_ns(self.true_ns(first), capture),
+            backend_callback_ns,
+            backend_frame_ns,
             quality: if invalid || self.declares(callback) { Quality::Invalid } else { Quality::BackendEstimate },
             offset_uncertainty_ns: None,
             discontinuity: self.declares(callback),
         };
+        if self.zero_invalid && stamp.quality == Quality::Invalid {
+            (stamp.host_callback_ns, stamp.backend_callback_ns, stamp.backend_frame_ns) = (0, 0, 0);
+        }
         (due, stamp)
     }
-    /// Whether the first `callbacks` callbacks are a stream a running device can produce (the
-    /// generator correction the maintainer approved on 2026-12-16 for the REALISTIC PLACEMENT
-    /// QUALIFICATION population): every frame of each block, not only its first, captured no later
-    /// than the backend callback that delivered it; host stamps strictly increasing (a monotonic
-    /// clock read in each callback); both backend stamps never decreasing. Streams a driver may
-    /// report against these are robustness fixtures, not qualification (`displaced_witness.rs`).
+    /// Whether the first `callbacks` callbacks are a stream the code's own backends can deliver: the
+    /// REALISTIC PLACEMENT QUALIFICATION population (the maintainer's ruling of 2026-12-16, the
+    /// conditions redefined from the backends' documented conventions in b076j). Each condition
+    /// ADMITS a real behavior and EXCLUDES only what no convention produces; an invalid stamp claims
+    /// nothing (`Stamp::INVALID`), so only valid stamps are compared, with the last valid one:
+    ///
+    /// | Condition | Admits | Excludes | Source |
+    /// |---|---|---|---|
+    /// | Host stamps strictly increase | transit's own monotonic read in each callback; native backends hold it at least 1 ns past the previous | an equal or earlier host stamp (no backend delivers one: the native `Held` adds 1 ns; cpal reads `Instant` per callback, ns or 100 ns resolution, while a block lasts at least 20 us) | `audio-asio/src/engine.rs` `Held::hold`, `audio-jack/src/engine.rs` `Held`, `audio-wasapi/src/render_loop.rs` `Held`, `playback/src/backend/cpal.rs` `Stamper` |
+    /// | Each backend stamp steps back by at most `MAX_ESTIMATE_BACKSTEP_NS` (2 ms) | a driver's small backward tick reaching the stamps unclamped (cpal: CoreAudio, ALSA; the recorded Focusrite ASIO trace's 155,424 ns, which native ASIO itself holds flat) | one backend stamp stepping back beyond it while the other does not | `device_clock.rs` `MAX_ESTIMATE_BACKSTEP_NS`; `device_clock/tests/focusrite_asio_trace.csv` 60-61 |
+    /// | ...or both backend stamps step back beyond it together (a RESTART), host time continuing | ALSA's trigger timestamp restarting after xrun recovery (cpal, nothing declared) | - | `service/tests/contract_dropouts.rs` `alsa_restart`; kernel timestamping design |
+    /// | One block convention throughout: END (capture stamp plus the block's duration at or before the callback) or START (capture stamp equal to the callback stamp) | END: native ASIO, native WASAPI, cpal; START: native JACK and PipeWire through it, whose blocks end up to one block after the stamp | a capture stamp that is neither (a block ending after its callback whose stamp is not the callback's reading), or a stream mixing the two | `audio-jack/src/engine.rs` (frame = callback), `audio-asio/src/engine.rs` and `audio-wasapi/src/capture_loop.rs` (frame at or before the callback) |
+    /// | Invalid stamps skipped | WASAPI's all-zero `Stamp::INVALID` after a valid packet on a timestamp error ([`Case::zero_invalid`]) | - | `audio-wasapi/src/capture_loop.rs` `CaptureStamper::stamp`, `audio-backend/src/time.rs` |
+    ///
+    /// Streams a driver may report against these are robustness fixtures, not qualification
+    /// (`displaced_witness.rs`).
     pub(super) fn stream_valid(&self, callbacks: u64) -> bool {
+        let tolerance = crate::device_clock::MAX_ESTIMATE_BACKSTEP_NS;
         let mut previous: Option<Stamp> = None;
+        let mut convention: Option<Convention> = None;
         (0..callbacks).all(|k| {
             let (_, s) = self.stamp(k);
+            if s.quality == Quality::Invalid {
+                return true;
+            }
             let duration = i64::try_from(u128::from(self.frames(k)) * NS / u128::from(self.rate)).unwrap_or(i64::MAX);
-            let ok = s.backend_frame_ns.saturating_add(duration) <= s.backend_callback_ns
-                && previous.is_none_or(|p| {
-                    s.host_callback_ns > p.host_callback_ns
-                        && s.backend_callback_ns >= p.backend_callback_ns
-                        && s.backend_frame_ns >= p.backend_frame_ns
-                });
+            let this = if s.backend_frame_ns == s.backend_callback_ns {
+                Convention::Start
+            } else if s.backend_frame_ns.saturating_add(duration) <= s.backend_callback_ns {
+                Convention::End
+            } else {
+                return false;
+            };
+            if *convention.get_or_insert(this) != this {
+                return false;
+            }
+            let ok = previous.is_none_or(|p| {
+                let callback_back = i128::from(p.backend_callback_ns) - i128::from(s.backend_callback_ns);
+                let frame_back = i128::from(p.backend_frame_ns) - i128::from(s.backend_frame_ns);
+                let small = callback_back <= tolerance && frame_back <= tolerance;
+                let restart = callback_back > tolerance && frame_back > tolerance;
+                s.host_callback_ns > p.host_callback_ns && (small || restart)
+            });
             previous = Some(s);
             ok
         })
