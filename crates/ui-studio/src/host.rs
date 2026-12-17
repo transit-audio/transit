@@ -163,7 +163,8 @@ impl StudioApp {
         self.admission.active = outer;
     }
 
-    /// The latched start moves the planned take (and its autosave plan) to where it latched.
+    /// The latched start moves the planned take (and its autosave plan) to where it latched; a
+    /// pass the recorder keeps not placed marks the plan so (#846).
     pub(crate) fn follow_latch(&mut self) {
         if let Some(point) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start)
             && self.take_plan.as_ref().is_some_and(|plan| !plan.takes.is_empty() && plan.start != point.position.sample)
@@ -172,6 +173,19 @@ impl StudioApp {
             if let Some(plan) = &mut self.take_plan {
                 plan.start = self.record_start;
             }
+            if let Some(root) = self.autosave_dir.clone() {
+                self.queue_autosave(root);
+            }
+        }
+        // The recorder keeps this pass's audio not placed (#846): the mark reaches the autosaved
+        // plan at once, so a crash recovery never places the take at the start it refused.
+        let unplaced = self.recorder.as_ref().filter(|r| r.has_pending_take()).and_then(transit_playback::record::Recorder::unplaced);
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.clone());
+        if let Some(why) = unplaced
+            && let Some(plan) = self.take_plan.as_mut().filter(|plan| !plan.takes.is_empty() && plan.unplaced.is_none())
+        {
+            plan.unplaced = Some(why);
             if let Some(root) = self.autosave_dir.clone() {
                 self.queue_autosave(root);
             }

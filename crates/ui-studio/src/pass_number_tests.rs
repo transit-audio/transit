@@ -804,3 +804,36 @@ fn a_kept_take_is_on_offer_when_the_app_crashes_right_after_stop() {
     assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
     assert!(file.is_file());
 }
+
+/// #846: a crash while recording a pass the recorder already keeps not placed. The take file holds
+/// the captured audio, so the plan autosaved during the pass carries the mark the moment the
+/// recorder reports it, and recovery keeps the take listed, not placed at the start it refused.
+#[test]
+fn a_crash_while_recording_a_pass_kept_not_placed_recovers_it_not_placed() {
+    let root = folder("unplaced-mid-pass-crash");
+    let (mut app, a) = app_with(&root, "audio");
+    app.record_start = 0;
+    let file = takes_of(&app, &root).join("A_01.wav");
+    let takes = vec![transit_engine::io::Take { track: a, path: file.clone(), channels: 1 }];
+    app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), takes, ..transit_engine::io::Recording::new(0) });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(7 * BEAT, None, None);
+    write_take(&file, usize::try_from(8 * BEAT).unwrap());
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    app.follow_latch();
+    // The next autosave of the pass under way (any frame's).
+    assert!(app.write_autosave());
+    // The crash, mid-pass: what was autosaved stays on disk and the folder's lock goes with the
+    // process; nothing of the pass is finished or placed.
+    drop(app.autosaver.take());
+    std::mem::forget(app);
+    let named =
+        |l: &transit_engine::autosave::Leftover| std::fs::read_to_string(l.dir.join("recording.json")).is_ok_and(|plan| plan.contains("A_01.wav"));
+    let left = transit_engine::autosave::leftovers(&root.join("Autosave")).into_iter().find(named).expect("the pass is on offer");
+    let next = recover_in_new_app(&root, &left);
+    assert_eq!(clips_on(next.engine.session(), a), 0, "not placed at the start the recorder refused");
+    let listed: Vec<String> = next.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
+    assert!(file.is_file());
+}
