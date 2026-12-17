@@ -1,0 +1,158 @@
+//! ADR 0073 step S2 with the placement switch on (the test seam; it is off in every product build):
+//! the simplest HEARD take. An armed audio track not monitored through transit records while a
+//! 20 ms plug-in (two 10 ms lookahead compressors, 960 samples at 48 kHz) sits on another track, so
+//! Main presents every beat 960 samples later than a session without it. A hit played on the beat
+//! heard is captured 960 frames later than the same hit in the session without the plug-in, and
+//! must land where that one lands, exactly (`a_heard_take_played_to_the_presented_beat_lands_on_it`,
+//! the record's Tests section).
+//!
+//! The rig is the placement harness's scripted native ASIO driver (48 kHz, 256-frame blocks, a
+//! device round trip of zero), as `external_return_placement_tests` drives it.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use std::path::PathBuf;
+use transit_audio_backend as ab;
+use transit_model::TrackId;
+
+/// Blocks before the Record press, and from the press to the block whose input carries the hit in
+/// the session without the plug-in.
+const IDLE: u32 = 10;
+const BEFORE_ONSET: u32 = 12;
+
+/// The plug-in's delay: two compressors with 10 ms of lookahead at 48 kHz.
+const A: u64 = 960;
+
+fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
+    let mut p = json!({"kind": kind, "name": name});
+    if let Some(f) = format {
+        p["format"] = json!(f);
+    }
+    TrackId(t.app.run("track.new", p).unwrap()["tracks"][0].as_u64().unwrap())
+}
+
+fn latent_inserts(t: &mut T, track: TrackId) {
+    let s = t.app.engine.session_mut();
+    s.edit.delay_compensation = true;
+    let m = &mut s.track_mut(track).unwrap().mixer;
+    for slot in m.inserts.iter_mut().take(2) {
+        let mut ins = transit_model::Insert::new("compressor");
+        ins.params.insert("lookahead".into(), 10.0);
+        ins.params.insert("threshold".into(), 0.0);
+        *slot = Some(ins);
+    }
+}
+
+/// How a pass is set up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Setup {
+    /// No plug-in anywhere: the beat heard is the beat rendered.
+    Dry,
+    /// The plug-in on "Bed"; "Take" not monitored (Monitor Armed Tracks off): HEARD.
+    Heard,
+    /// The plug-in on "Take" itself, monitored through it (Monitor Armed Tracks on): MONITORED.
+    Monitored,
+}
+
+/// What one pass left: Main's compensation while it recorded, and where the take's hit sits on the
+/// timeline (the clip's start plus the hit's file frame less the clip's source offset).
+struct Landing {
+    compensation: u32,
+    onset: i64,
+}
+
+/// One pass of `setup` with the switch `apply`; the hit captured at device frame `onset_frame`.
+fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
+    let driver = scarlett_driver();
+    let again = driver.clone();
+    let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
+    t.app.placement.test_apply = apply;
+    let dir = transit_test_support::TestDir::new(&format!("heard-placement-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    t.app.autosave_dir = Some(dir.join("Autosave"));
+    let bed = new_track(&mut t, "audio", "Bed", None);
+    let take = new_track(&mut t, "audio", "Take", Some("stereo"));
+    match setup {
+        Setup::Dry => {
+            t.app.run("options.monitor_armed", json!({"value": false})).unwrap();
+        }
+        Setup::Heard => {
+            latent_inserts(&mut t, bed);
+            t.app.run("options.monitor_armed", json!({"value": false})).unwrap();
+        }
+        Setup::Monitored => {
+            latent_inserts(&mut t, take);
+            t.app.run("options.monitor_armed", json!({"value": true})).unwrap();
+        }
+    }
+    t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
+    let mut block = 0u32;
+    let mut compensation = 0;
+    let mut run = |t: &mut T, n: u32, compensation: &mut u32| {
+        for _ in 0..n {
+            let first = u64::from(block) * 256;
+            let mut data = [0.0f32; 512];
+            if (first..first + 256).contains(&onset_frame) {
+                let i = usize::try_from(onset_frame - first).unwrap();
+                data[2 * i] = 0.5;
+                data[2 * i + 1] = 0.5;
+            }
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+                    assert!(driver.pump_capture(256, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
+                    let mut out = [0.0f32; 512];
+                    driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+                })
+                .join()
+                .unwrap();
+            });
+            block += 1;
+            t.frames(1);
+            *compensation = (*compensation).max(t.app.engine.path_latency.engine);
+        }
+    };
+    run(&mut t, IDLE, &mut compensation);
+    t.app.run("transport.record", json!({})).unwrap();
+    run(&mut t, 40, &mut compensation);
+    t.app.run("transport.stop", json!({})).unwrap();
+    run(&mut t, 15, &mut compensation);
+    let folder = dir.join("Autosave").join(transit_engine::io::sanitize_name(&t.app.engine.session().name));
+    let s = t.app.engine.session();
+    let clips: Vec<_> = s.track(take).unwrap().playlists.iter().flat_map(|p| p.clips.iter()).collect();
+    assert_eq!(clips.len(), 1, "one take on Take: {tag}");
+    let c = clips[0];
+    let transit_model::ClipContent::Audio { source, offset, .. } = &c.content else { panic!("an audio take: {tag}") };
+    let path = PathBuf::from(&s.source(*source).unwrap().path);
+    let path = if path.is_absolute() { path } else { folder.join(path) };
+    let (_, buffer) = transit_audio_io::decode(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+    let at = buffer.channels[0].iter().position(|x| x.abs() > 0.25).unwrap_or_else(|| panic!("the hit is in the take: {tag}"));
+    Landing { compensation, onset: c.start + i64::try_from(at).unwrap() - offset }
+}
+
+/// The hit played on the beat heard, monitoring off, a 20 ms plug-in on another track: it lands
+/// where the same hit lands in the session without the plug-in, exactly. Control (the switch off,
+/// the shift forced to zero, main's placement): 960 samples late.
+#[test]
+fn a_heard_take_played_to_the_presented_beat_lands_on_it() {
+    let g = u64::from(IDLE + BEFORE_ONSET) * 256 + 100;
+    let dry = pass("dry", Setup::Dry, true, g);
+    let heard = pass("heard", Setup::Heard, true, g + A);
+    let control = pass("heard-off", Setup::Heard, false, g + A);
+    assert_eq!(dry.compensation, 0, "no plug-in, no compensation");
+    assert_eq!(u64::from(heard.compensation), A, "the plug-in sets A = 960");
+    assert_eq!(heard.onset, dry.onset, "on the beat heard ({} late)", heard.onset - dry.onset);
+    assert_eq!(control.onset - dry.onset, 960, "control: the shift forced to zero lands it A late");
+}
+
+/// MONITORED (the armed track monitored through its own latent plug-in): shift 0, so the take lands
+/// exactly where it does with the switch off (today's placement, where the monitored sound sat).
+/// Control: the HEARD take of the test above moves by 960 with the switch; this one does not move.
+#[test]
+fn a_monitored_take_is_placed_as_today() {
+    let g = u64::from(IDLE + BEFORE_ONSET) * 256 + 100;
+    let on = pass("monitored-on", Setup::Monitored, true, g + A);
+    let off = pass("monitored-off", Setup::Monitored, false, g + A);
+    assert_eq!(u64::from(on.compensation), A);
+    assert_eq!(on.onset, off.onset, "MONITORED keeps today's placement");
+}

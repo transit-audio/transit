@@ -8,6 +8,8 @@ mod calibration_tests;
 mod external_return_placement_tests;
 #[path = "audio_devices/follow_rows_tests.rs"]
 mod follow_rows_tests;
+#[path = "audio_devices/heard_placement_tests.rs"]
+mod heard_placement_tests;
 #[path = "audio_devices/jack_rebuild_tests.rs"]
 mod jack_rebuild_tests;
 #[path = "audio_devices/layout_gate_tests.rs"]
