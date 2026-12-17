@@ -154,3 +154,31 @@ fn an_open_in_flight_at_the_handover_gives_learn_nothing_from_the_gap() {
     assert!(matches!(got[0], crate::player::MapMsg::Candidate { number: 75, .. }), "{got:?}");
     new.finish();
 }
+
+/// Clock follow (rig builds): the carried MIDI side's followers publish to the replacement
+/// runtime's callback slot, never to the replaced one's (each Player has its own), and the
+/// followed source is handed to the worker again so its follower publishes there.
+#[cfg(feature = "clock-follow-rig")]
+#[test]
+fn a_carried_midi_side_follows_into_the_replacements_slot() {
+    use crate::player::audio::follow::FollowSlot;
+    let fake = Fake::default();
+    let key = fake.add_input("Keys");
+    let mut session = Session::default();
+    track(&mut session, MidiInput::default());
+    let mut old = Fixture::new(session.clone(), fake.io());
+    old.ready(1, 1);
+    let replaced = Arc::new(FollowSlot::default());
+    old.native.bind_follow_slot(Some(Arc::clone(&replaced)));
+    let carried = old.hand_over();
+    let replacement = Arc::new(FollowSlot::default());
+    let new = Fixture::on(session, fake.io(), ingress::IDLE, EngineEpoch(EPOCH.0 + 1), |mut fresh| {
+        fresh.bind_follow_slot(Some(Arc::clone(&replacement)));
+        Native::adopt(fresh, carried)
+    });
+    assert_eq!(fake.input_opens(&key), 1, "the MIDI side was not carried");
+    let slot = new.native.worker.follow_slot().expect("the carried worker has no follow slot");
+    assert!(Arc::ptr_eq(slot, &replacement), "the carried worker publishes to the replaced runtime's slot");
+    assert!(new.native.follow_sent.is_none(), "the followed source is not handed to the worker again");
+    new.finish();
+}

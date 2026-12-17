@@ -354,6 +354,15 @@ impl Native {
         self.out.sync_bind(lane, book);
     }
 
+    /// Clock follow (rig builds): the followed source publishes to `slot`, this runtime's callback
+    /// slot (one per Player: no other Player's callback reads it). A follower already handed to
+    /// the worker is handed over again, so it publishes there too.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn bind_follow_slot(&mut self, slot: Option<Arc<crate::player::audio::follow::FollowSlot>>) {
+        self.worker.set_follow_slot(slot);
+        self.follow_sent = None;
+    }
+
     /// The sync outputs and their switches (none absent: [`Self::configure_sync_absent`]).
     #[cfg(test)]
     pub(super) fn configure_sync(&mut self, outputs: Vec<midi_out::sync_host::SyncOutput>) {
@@ -682,8 +691,8 @@ impl Native {
         self.settle_sync_guard();
         // Clock follow (rig builds): the rig's log line.
         #[cfg(feature = "clock-follow-rig")]
-        if let Some(slot) = crate::player::audio::follow::rig_slot() {
-            self.follow_log.service(self.follow_sent.map(|c| (c.input, c.generation)), &slot);
+        if let Some(slot) = self.worker.follow_slot() {
+            self.follow_log.service(self.follow_sent.map(|c| (c.input, c.generation)), slot);
         }
         // No route of this runtime before the worker has taken all of it (#760).
         if !self.bind() {

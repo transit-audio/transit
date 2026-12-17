@@ -338,6 +338,14 @@ impl Player {
         match owner.midi_lane() {
             Ok((control, endpoint)) => match super::native::Native::new(control, player.origin) {
                 Ok(mut native) => {
+                    // Clock follow (rig builds): this Player's callback slot, shared with its own
+                    // ingress worker only.
+                    #[cfg(feature = "clock-follow-rig")]
+                    {
+                        let slot = Arc::new(crate::player::audio::follow::FollowSlot::default());
+                        audio.set_follow(Some(Arc::clone(&slot)));
+                        native.bind_follow_slot(Some(slot));
+                    }
                     audio.set_midi(endpoint);
                     if let Some(out) = native.take_playback() {
                         audio.set_midi_out(out);

@@ -68,7 +68,7 @@ pub(crate) struct FollowSource {
     /// The shown tempo's window (display only).
     shown: ShownTempo,
     readout: Arc<Readout>,
-    /// Rig builds: the audio callback's slot (the process's [`crate::player::audio::follow::rig_slot`]).
+    /// Rig builds: this Player's callback slot (none: the follower feeds the display only).
     #[cfg(feature = "clock-follow-rig")]
     slot: Option<Arc<FollowSlot>>,
     /// Something was applied since the last publication.
@@ -90,13 +90,13 @@ impl FollowSource {
             shown: ShownTempo::default(),
             readout,
             #[cfg(feature = "clock-follow-rig")]
-            slot: crate::player::audio::follow::rig_slot(),
+            slot: None,
             dirty: true,
         }
     }
 
-    /// Tests: publishes to `slot` instead of the process's slot.
-    #[cfg(all(test, feature = "clock-follow-rig"))]
+    /// Publishes to `slot` too: the callback slot of the Player whose worker runs this follower.
+    #[cfg(feature = "clock-follow-rig")]
     #[must_use]
     pub(in crate::player) fn with_slot(mut self, slot: Option<Arc<FollowSlot>>) -> Self {
         self.slot = slot;

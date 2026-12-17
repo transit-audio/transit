@@ -389,6 +389,10 @@ pub struct Worker {
     maps: RefCell<rtrb::Consumer<MapEvent>>,
     /// The followed source's state as the worker publishes it (clock follow slice 1).
     follow: Arc<Readout>,
+    /// Rig builds: the callback slot of this worker's Player; every follower handed over publishes
+    /// to it (none: followers feed the display only).
+    #[cfg(feature = "clock-follow-rig")]
+    follow_slot: Option<Arc<crate::player::audio::follow::FollowSlot>>,
 }
 impl Worker {
     pub fn start(lane: action_lane::Control<Packet, ActionResult>) -> std::io::Result<Self> {
@@ -470,14 +474,34 @@ impl Worker {
             tap: RefCell::new(tap_receive),
             maps: RefCell::new(map_receive),
             follow,
+            #[cfg(feature = "clock-follow-rig")]
+            follow_slot: None,
         })
+    }
+
+    /// Rig builds: the callback slot the followers handed over from now on publish to (this
+    /// worker's Player's, never another's). A follower already handed over keeps its own.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn set_follow_slot(&mut self, slot: Option<Arc<crate::player::audio::follow::FollowSlot>>) {
+        self.follow_slot = slot;
+    }
+
+    /// Rig builds: the callback slot followers publish to.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn follow_slot(&self) -> Option<&Arc<crate::player::audio::follow::FollowSlot>> {
+        self.follow_slot.as_ref()
     }
 
     /// Hands the followed source to the worker (clock follow slice 1): a new follower of a newly
     /// opened source for `config`, or none. The follower is made here, so the worker allocates
     /// nothing. `Err`: the worker's queue was full; control hands it over again.
     pub(super) fn set_follow(&self, config: Option<FollowConfig>) -> Result<(), &'static str> {
-        let source = config.map(|config| Box::new(FollowSource::new(config, Arc::clone(&self.follow))));
+        let source = config.map(|config| {
+            let source = FollowSource::new(config, Arc::clone(&self.follow));
+            #[cfg(feature = "clock-follow-rig")]
+            let source = source.with_slot(self.follow_slot.clone());
+            Box::new(source)
+        });
         self.attach.try_send(Update::Follow(source)).map_err(|_| "clock follow queue unavailable")
     }
 

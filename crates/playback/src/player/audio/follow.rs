@@ -254,20 +254,6 @@ pub struct Rendered {
     pub since_pulse_ns: i64,
 }
 
-/// The slot a rig build's ingress follower and callback share (`None` in tests: each test makes its own).
-#[must_use]
-pub fn rig_slot() -> Option<Arc<FollowSlot>> {
-    #[cfg(test)]
-    {
-        None
-    }
-    #[cfg(not(test))]
-    {
-        static SLOT: std::sync::OnceLock<Arc<FollowSlot>> = std::sync::OnceLock::new();
-        Some(Arc::clone(SLOT.get_or_init(|| Arc::new(FollowSlot::default()))))
-    }
-}
-
 impl FollowSlot {
     fn write(&self, words: [u64; WORDS]) {
         let seq = self.seq.load(Ordering::Relaxed);
@@ -667,8 +653,8 @@ impl Follow {
 }
 
 impl Audio {
-    /// Tests: the slot the callback follows (a rig build's callback follows [`rig_slot`]).
-    #[cfg(test)]
+    /// The slot this callback follows: its own Player's, shared with that Player's ingress worker
+    /// only (the runtime makes it at open, before the callback starts). `None`: it follows nothing.
     pub(in crate::player) fn set_follow(&mut self, slot: Option<Arc<FollowSlot>>) {
         self.follow = Follow::with_slot(slot);
     }

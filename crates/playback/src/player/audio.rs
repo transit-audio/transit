@@ -405,7 +405,7 @@ impl Audio {
                 clock_reader: None,
                 clock_origin: device_clock::HostOrigin::default(),
                 #[cfg(feature = "clock-follow-rig")]
-                follow: follow::Follow::with_slot(follow::rig_slot()),
+                follow: follow::Follow::default(),
                 transport: Transport {
                     timeline,
                     history: timeline_map::History::default(),

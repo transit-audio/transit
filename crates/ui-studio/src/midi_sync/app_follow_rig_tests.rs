@@ -5,8 +5,8 @@
 //! host path also admitted the source's Start and Stop, and its Stop, delivered a UI frame or more
 //! late, stopped a later start the callback had made from the received unit. In every other build
 //! Transport and Clock cannot be chosen, and these tests check nothing (they say so); run them with
-//! `cargo test -p transit-ui-studio --features clock-follow-rig app_follow_rig -- --test-threads=1`
-//! (the callback's follow slot is process-wide; each rig is made after clearing it).
+//! `cargo test -p transit-ui-studio --features clock-follow-rig app_follow_rig` (each Player has
+//! its own follow slot, so they run beside every other test of the crate).
 use super::app_follow_tests::{CONTINUE, START, STOP, offered};
 use super::app_sync_tests::{Rig, port_json_of};
 use crate::host::lifecycle::SourceMessage;
@@ -15,15 +15,12 @@ use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 
 /// A rig build with the callback following (`clock-follow-rig` on this crate, which turns it on in
-/// playback and model); otherwise says so. Clears the process-wide follow slot an earlier test's
-/// follower may have left a running anchor in.
+/// playback and model); otherwise says so.
 fn rig_build() -> bool {
     if !transit_model::midi_sync::RIG_BUILD || !cfg!(feature = "clock-follow-rig") {
         eprintln!("not a rig build with the following callback: nothing to check");
         return false;
     }
-    #[cfg(feature = "clock-follow-rig")]
-    transit_playback::Player::clear_rig_follow_slot_for_test();
     true
 }
 
@@ -397,4 +394,56 @@ fn the_followers_rig_bursts_at_start_and_at_their_stop_keys_change_nothing() {
     assert_eq!(edges(&trace), [(25, true)], "transit did not start at the master's Start (before Clock 24) and play on");
     assert_eq!(r.app.lifecycle.phase, crate::host::lifecycle::TransportPhase::Playing, "the host does not show playing");
     assert_eq!(crate::host::submissions::take(), (0, 0), "the host submitted (Play, Stop) to the Player");
+}
+
+/// The followed clock belongs to the Player that follows it. Two Players in one process (a test
+/// binary's threads, or an app with a second engine): one follows the master's Start and Clocks;
+/// the other, following nothing, keeps its own transport and position untouched, and its own Play
+/// still plays. ESCAPED DEFECT (round 5, 2026-12-17; class: process-wide state for one Player's
+/// followed clock): the callback's follow slot was one per process, so a following Player's
+/// running anchor reached every other Player's callback, which then started with the master.
+#[test]
+fn a_followed_master_moves_only_the_following_players_transport() {
+    if !rig_build() {
+        return;
+    }
+    const CLOCK: u8 = 0xf8;
+    let period = 60e9 / (24.0 * 120.0);
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let mut r = Rig::new(fake, "rig-follow-two-players");
+    let other_engine = transit_engine::Engine::default();
+    let other = transit_playback::Player::prepare_device_free(other_engine.session_arc()).unwrap();
+    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    let at = other.position();
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut followed = 0;
+    for step in 0..400 {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        while next <= now {
+            if clocks == 24 {
+                assert!(r.fake.input_port(&drum).unwrap().deliver_at(0, next as u64 - 1_000_000, &[START]));
+            }
+            assert!(r.fake.input_port(&drum).unwrap().deliver_at(0, next as u64, &[CLOCK]));
+            clocks += 1;
+            next += period;
+        }
+        r.settle_ingress();
+        r.step();
+        other.step_device_free();
+        followed += usize::from(r.app.is_playing());
+        assert!(!other.is_playing(), "step {step} (Clock {clocks}): the other Player plays with the master it does not follow");
+        assert_eq!(other.position(), at, "step {step} (Clock {clocks}): the other Player's position moved");
+    }
+    assert!(followed > 300, "the following Player did not play with its master: {followed} playing steps");
+    // The other Player's own Play is its own, while the first still follows.
+    other.play(at, None, None).unwrap();
+    for _ in 0..8 {
+        other.step_device_free();
+    }
+    assert!(other.is_playing() && other.position() > at, "the other Player's own Play did not play (position {:?})", other.position());
 }
