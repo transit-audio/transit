@@ -30,6 +30,8 @@ pub mod debug_log;
 pub mod device_editor;
 pub mod device_window;
 pub mod devices;
+pub(crate) mod devices_outputs;
+pub(crate) mod devices_outputs_model;
 pub mod devices_row;
 pub mod diagnostics;
 pub mod drops;
@@ -37,6 +39,8 @@ pub mod edit_tools;
 mod editor_group;
 mod editor_scale;
 mod editors;
+mod external_card;
+mod external_card_model;
 mod external_instrument;
 mod external_measure;
 pub mod fades;
@@ -79,6 +83,7 @@ pub mod modal;
 pub mod modal_voice_panel;
 pub mod modulator_panel;
 pub mod multiband_panel;
+mod os_dialog;
 pub mod panel;
 pub mod panel_matrix;
 pub mod plugin_header;
@@ -89,6 +94,9 @@ pub mod presets;
 pub mod rack_panel;
 pub mod random_sequencer_panel;
 pub mod recent;
+pub mod redaction;
+#[cfg(test)]
+mod redaction_tests;
 pub mod render_measurement;
 pub mod resonator_panel;
 pub mod sampler_panel;
@@ -258,11 +266,23 @@ pub struct StudioApp {
     /// `finish_pass`), whichever command or event ended the pass.
     #[cfg(test)]
     test_before_finish: Option<Box<dyn FnOnce(&mut StudioApp)>>,
+    /// Runs once in `place_pass` just before the audio take writer is joined (`Recorder::finish`):
+    /// what is on disk by then, a writer that blocks in its disk write cannot hold back.
+    #[cfg(test)]
+    test_at_writer_join: Option<Box<dyn FnOnce(&StudioApp)>>,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
     #[cfg(test)]
     finished_test_takes: Option<transit_playback::record::Takes>,
+    /// The writer's press lead beside `finished_test_takes` (no recorder in that seam): what
+    /// `Recorder::press_lead` would have said, so the plan's pieces are kept as production keeps
+    /// them when the writer wrote its lead.
+    #[cfg(test)]
+    pub(crate) test_press_lead: Option<transit_playback::record::press::PressLead>,
+    /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
+    #[cfg(test)]
+    finished_test_unplaced: Option<String>,
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
@@ -271,6 +291,8 @@ pub struct StudioApp {
     #[cfg(test)]
     checkpoints: Vec<(std::sync::Arc<transit_model::Session>, Option<transit_engine::io::Recording>)>,
     record_start: Samples,
+    /// The press of a punch in on the fly and its lead (ADR 0073 rule 3.13).
+    press_pass: host::press::PressPass,
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
     record_clock: Option<host::RecordClock>,
@@ -282,8 +304,12 @@ pub struct StudioApp {
     midi_live_tick: u32,
     /// The MIDI take journal of the pass under way (crash recovery, K11).
     pub(crate) midi_journal: Option<transit_engine::midi_journal::Writer>,
-    /// The journal of a finished pass, until the autosave holds its clips (K13).
-    pub(crate) placed_journal: Option<host::PlacedJournal>,
+    /// The record start's ticket the MIDI pass under way latches by: with the latch's output frame,
+    /// the transport identity its journal's header names (ADR 0073 amendment 2026-12-13, part 7).
+    pub(crate) midi_ticket: Option<u64>,
+    /// The journals of finished passes, oldest first, each until a durable save holds its clips
+    /// (K13; the invariant is on `hold_journal`).
+    pub(crate) held_journals: Vec<host::PlacedJournal>,
     /// Makes the next Stop see an approximate start, standing in for the recorder's latch.
     #[cfg(test)]
     test_approximate_start: bool,
@@ -495,21 +521,29 @@ impl StudioApp {
             test_fault_before_record_off: false,
             #[cfg(test)]
             test_before_finish: None,
+            #[cfg(test)]
+            test_at_writer_join: None,
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]
             finished_test_takes: None,
             #[cfg(test)]
+            test_press_lead: None,
+            #[cfg(test)]
+            finished_test_unplaced: None,
+            #[cfg(test)]
             finished_test_midi: None,
             #[cfg(test)]
             checkpoints: Vec::new(),
             record_start: 0,
+            press_pass: Default::default(),
             record_clock: None,
             take_cycle: None,
             midi_live: None,
             midi_live_tick: 0,
             midi_journal: None,
-            placed_journal: None,
+            midi_ticket: None,
+            held_journals: Vec::new(),
             #[cfg(test)]
             test_approximate_start: false,
             #[cfg(test)]
@@ -834,7 +868,25 @@ mod context_menu_reclick_tests;
 #[cfg(test)]
 mod context_menu_tests;
 #[cfg(test)]
+mod crash_enum_audio_tests;
+#[cfg(test)]
+mod crash_enum_journal_lines_tests;
+#[cfg(test)]
+mod crash_enum_journal_tests;
+#[cfg(test)]
+mod crash_enum_laps_tests;
+#[cfg(test)]
+mod crash_enum_passes_tests;
+#[cfg(test)]
+mod crash_enum_rates_tests;
+#[cfg(test)]
+mod crash_enum_saved_tests;
+#[cfg(test)]
+mod crash_enum_stop_tests;
+#[cfg(test)]
 mod dialog_chrome_tests;
+#[cfg(test)]
+mod external_card_tests;
 #[cfg(test)]
 mod external_measure_tests;
 #[cfg(test)]
@@ -908,6 +960,8 @@ mod pass_number_tests;
 #[cfg(test)]
 mod pre_count_ui_tests;
 #[cfg(test)]
+mod press_reasons_report_tests;
+#[cfg(test)]
 mod rack_panel_tests;
 #[cfg(test)]
 mod recent_tests;
@@ -952,13 +1006,19 @@ mod arrange_edit_tests;
 #[cfg(test)]
 mod arrange_ghost_tests;
 #[cfg(test)]
+mod arrange_locked_drop_tests;
+#[cfg(test)]
 mod arrange_loop_tests;
 #[cfg(test)]
 mod arrange_marquee_tests;
 #[cfg(test)]
 mod devices_chain_tests;
 #[cfg(test)]
-mod devices_outputs_chip_tests;
+mod devices_outputs_button_tests;
+#[cfg(test)]
+mod devices_outputs_live_tests;
+#[cfg(test)]
+mod devices_outputs_model_tests;
 #[cfg(test)]
 mod devices_row_clip_tests;
 #[cfg(test)]

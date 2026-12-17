@@ -9,6 +9,9 @@ use crate::{EdgeKind, Frozen, Insert, RouteNode, SourceId};
 
 pub(crate) const PLUGIN: &str = "clap:org.soundcraft.test.multi-out";
 
+/// The display name the host reported for [`PLUGIN`] when a route was made.
+pub(crate) const PLUGIN_NAME: &str = "Multi Out";
+
 /// An instrument track holding the multi-output plug-in.
 pub(crate) fn source(s: &mut Session, name: &str) -> TrackId {
     let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(name));
@@ -25,7 +28,14 @@ pub(crate) fn receiver(s: &mut Session, from: TrackId, index: u32, name: &str) -
     let id = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some(name));
     let t = s.track_mut(id).unwrap();
     t.mixer.input = Route::None;
-    t.audio_from = Some(AudioFrom { track: from, slot: SourceSlot::Instrument, plugin: PLUGIN.into(), output: key(index, name, 2), parked: false });
+    t.audio_from = Some(AudioFrom {
+        track: from,
+        slot: SourceSlot::Instrument,
+        plugin: PLUGIN.into(),
+        plugin_name: PLUGIN_NAME.into(),
+        output: key(index, name, 2),
+        parked: false,
+    });
     id
 }
 
@@ -119,7 +129,7 @@ fn states_follow_the_source() {
     s.track_mut(drums).unwrap().instrument = Some(Insert::new("clap:other"));
     assert_eq!(s.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::Replaced));
     assert_eq!(s.audio_route_label(i).unwrap(), NO_INPUT);
-    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums no longer holds org.soundcraft.test.multi-out");
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums no longer holds Multi Out; put it back or pick another input");
     // The same plug-in again reconnects by its key.
     s.track_mut(drums).unwrap().instrument = Some(Insert::new(PLUGIN));
     assert_eq!(s.audio_route_state(i), AudioRouteState::Connected { source: k });
@@ -319,7 +329,7 @@ fn a_vst3_output_is_keyed_by_index_and_a_clap_route_does_not_resolve_to_a_vst3_i
     let snare = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Drums Snare"));
     let key = OutputKey { index: 1, id: None, name: "Snare".into(), channels: 1 };
     s.track_mut(snare).unwrap().audio_from =
-        Some(AudioFrom { track: drums, slot: SourceSlot::Instrument, plugin: VST3.into(), output: key, parked: false });
+        Some(AudioFrom { track: drums, slot: SourceSlot::Instrument, plugin: VST3.into(), plugin_name: String::new(), output: key, parked: false });
     let text = s.to_json().unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let output = &v["tracks"][1]["audio_from"]["output"];
@@ -334,4 +344,76 @@ fn a_vst3_output_is_keyed_by_index_and_a_clap_route_does_not_resolve_to_a_vst3_i
     let i = clap.track_index(snare).unwrap();
     assert_eq!(clap.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::Replaced));
     assert!(clap.routed_outputs(at).is_empty(), "a CLAP route activates nothing on the VST3 instrument");
+}
+
+/// #838: a replaced instrument is named by the display name its route saved (the name its card
+/// showed), with the next step, in the tip and in the load note; never by its identifier.
+#[test]
+fn a_replaced_instrument_is_named_by_the_display_name_its_route_saved() {
+    const VST3: &str = "vst3:4E545356614262346174746572792034";
+    let mut s = Session::default();
+    let inst = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Inst 1"));
+    s.track_mut(inst).unwrap().instrument = Some(Insert::new(VST3));
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Inst 1 Snare"));
+    s.track_mut(aux).unwrap().audio_from = Some(AudioFrom {
+        track: inst,
+        slot: SourceSlot::Instrument,
+        plugin: VST3.into(),
+        plugin_name: "Drum Machine".into(),
+        output: OutputKey { index: 1, id: None, name: "Snare".into(), channels: 2 },
+        parked: false,
+    });
+    s.track_mut(inst).unwrap().instrument = Some(Insert::new("vst3:0123456789ABCDEF0123456789ABCDEF"));
+    let i = s.track_index(aux).unwrap();
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Inst 1 no longer holds Drum Machine; put it back or pick another input");
+    // The saved name survives a save and load, and the load note says the same.
+    let back = Session::from_json(&s.to_json().unwrap()).unwrap();
+    assert_eq!(back.track(aux).unwrap().audio_from.as_ref().unwrap().plugin_name, "Drum Machine");
+    let notes = audio_route_load_notes(&back);
+    assert_eq!(notes, vec!["Inst 1 Snare has no input: Inst 1 no longer holds Drum Machine; put it back or pick another input.".to_string()]);
+    assert!(!notes[0].contains("4E5453"), "never the identifier: {notes:?}");
+}
+
+/// #838, no migration: a route saved before routes kept the name (no `plugin_name` in the file)
+/// says it in words; a route without a name writes none.
+#[test]
+fn a_route_saved_without_a_name_says_it_in_words() {
+    const VST3: &str = "vst3:4E545356614262346174746572792034";
+    let mut s = Session::default();
+    let inst = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Inst 1"));
+    s.track_mut(inst).unwrap().instrument = Some(Insert::new(VST3));
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Inst 1 Snare"));
+    s.track_mut(aux).unwrap().audio_from = Some(AudioFrom {
+        track: inst,
+        slot: SourceSlot::Instrument,
+        plugin: VST3.into(),
+        plugin_name: String::new(),
+        output: OutputKey { index: 1, id: None, name: "Snare".into(), channels: 2 },
+        parked: false,
+    });
+    let text = s.to_json().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(v["tracks"][1]["audio_from"].get("plugin_name").is_none(), "no name, none written: {}", v["tracks"][1]["audio_from"]);
+    let mut back = Session::from_json(&text).unwrap();
+    back.track_mut(inst).unwrap().instrument = None;
+    let i = back.track_index(aux).unwrap();
+    let tip = back.audio_route_tip(i).unwrap();
+    assert_eq!(tip, "Inst 1 no longer holds the instrument this output came from; pick another input");
+    assert!(!tip.contains("4E5453"), "{tip}");
+}
+
+/// #838: a CLAP route is never named by its id (the old wording printed what followed "clap:").
+#[test]
+fn a_clap_route_is_never_named_by_its_id() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 2, "Snare");
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().plugin_name = String::new();
+    s.track_mut(drums).unwrap().instrument = Some(Insert::new("clap:other"));
+    let i = s.track_index(snare).unwrap();
+    let tip = s.audio_route_tip(i).unwrap();
+    assert_eq!(tip, "Drums no longer holds the instrument this output came from; pick another input");
+    assert!(!tip.contains("org.soundcraft"), "{tip}");
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().plugin_name = PLUGIN_NAME.into();
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums no longer holds Multi Out; put it back or pick another input");
 }

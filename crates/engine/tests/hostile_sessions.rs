@@ -63,8 +63,14 @@ fn positions_at_the_ends_of_the_range_do_not_overflow_commands() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// Random cases per run: 32 by default, 96 with `TRANSIT_RELEASE_SWEEPS` set (release
+/// qualification). The shrunk cases in `hostile_sessions.proptest-regressions` run first either way.
+fn cases() -> u32 {
+    if std::env::var_os("TRANSIT_RELEASE_SWEEPS").is_some() { 96 } else { 32 }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 96, .. ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(), .. ProptestConfig::default() })]
     #[test]
     fn mutated_sessions_never_panic(picks in proptest::collection::vec((any::<u32>(), prop_oneof![
         Just(-1.0e18f64), Just(-1.0), Just(0.0), Just(1.0e18), Just(4.0e9), Just(-0.5), Just(1.0e-300), Just(123_456_789.0)

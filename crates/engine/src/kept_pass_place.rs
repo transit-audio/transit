@@ -124,6 +124,8 @@ struct Outside {
     messages: Vec<String>,
     message_pushes: u64,
     short_laps: u64,
+    notices: crate::notice::NoticeLog,
+    local_passes: u64,
     journal_len: usize,
     tempo_gesture: Option<crate::TempoGesture>,
 }
@@ -136,6 +138,8 @@ impl Outside {
             messages: e.messages.clone(),
             message_pushes: e.message_pushes,
             short_laps: e.short_laps,
+            notices: e.notices.clone(),
+            local_passes: e.local_passes,
             journal_len: e.journal.len(),
             tempo_gesture: e.tempo_gesture.take(),
         }
@@ -144,6 +148,7 @@ impl Outside {
     /// Put back after the checkpoint's roll-back: the refused attempt said, logged and ended nothing.
     fn put_back(self, e: &mut Engine) {
         (e.messages, e.message_pushes, e.short_laps) = (self.messages, self.message_pushes, self.short_laps);
+        (e.notices, e.local_passes) = (self.notices, self.local_passes);
         e.journal.truncate(self.journal_len);
         e.tempo_gesture = self.tempo_gesture;
     }

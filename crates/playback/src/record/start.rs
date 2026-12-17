@@ -13,7 +13,22 @@ use transit_mix::EngineEpoch;
 
 pub(crate) mod mapping;
 #[cfg(test)]
+mod press_tests;
+#[cfg(test)]
 mod stage_tests;
+
+// Tests: the reads of `Reader::press` on this thread whose first state check passed and whose
+// recheck failed (a later ticket's preparation fell between them: the race window its fence guards).
+#[cfg(test)]
+thread_local! {
+    static RECHECK_MISSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: [`RECHECK_MISSES`] on this thread so far.
+#[cfg(test)]
+fn recheck_misses() -> u64 {
+    RECHECK_MISSES.with(std::cell::Cell::get)
+}
 
 const FLAGS: u64 = 7;
 const CANCELLED: u64 = 0;
@@ -87,6 +102,26 @@ pub struct Point {
     pub position: Position,
 }
 
+/// The press of a punch in on the fly (ADR 0073 definition 1.6, rule 3.13): the host time at which
+/// the interface admitted Record while playing (or a mapped controller's arrival time), and the
+/// degraded fallback taken then. It travels with its ticket from Main's preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    /// Host time H of the press, in nanoseconds.
+    pub host_ns: u64,
+    /// The input's newest committed frame when the press was admitted, with its history's
+    /// generation (`InputHistory::committed`'s end less one): where the press falls back to when
+    /// the latch falls back to its duplex ordinal (rule 3.13). None when nothing was committed.
+    pub fallback: Option<PressFallback>,
+}
+
+/// See [`Press::fallback`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PressFallback {
+    pub generation: u64,
+    pub frame: u64,
+}
+
 /// The stage of one ticket's record start (ADR 0062 section 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -125,6 +160,46 @@ struct Shared {
     fallback_frame: AtomicU64,
     /// The take is placed by the degraded policy rather than a validated clock map.
     approximate: AtomicBool,
+    /// The ticket's press (ADR 0073 rule 3.13): its host time (`NO_FRAME`: none) and its degraded
+    /// fallback (`NO_FRAME`: none). Written by Main before the ticket's Pending state is published,
+    /// read after it and validated by reading the state again.
+    press_ns: AtomicU64,
+    press_generation: AtomicU64,
+    press_frame: AtomicU64,
+    /// The transport history a press lead is placed through (ADR 0073 rule 3.13): the audio
+    /// thread's press copy and its live history at the latch, [`LEAD_WORDS`] words a segment, written
+    /// before the latch's Started is published. `lead_len` segments; `lead_overflowed` when the copy
+    /// filled before the latch.
+    lead_slots: Box<[AtomicU64]>,
+    lead_len: AtomicU64,
+    lead_overflowed: AtomicBool,
+    /// The output frame presented at the press's host time (`NO_FRAME`: no valid output map then).
+    lead_press_output: AtomicU64,
+    /// The sequence of the ticket whose press's MIDI replay may have lost an event (0: none). T2 (a),
+    /// the pass owns its press state: a mark names its ticket, so a stale mark of an earlier ticket
+    /// never reads as a later one's (review delta3 items 4 and 5), and it only grows (`fetch_max`),
+    /// so a stale mark never erases a later ticket's.
+    press_lost: AtomicU64,
+    /// The sequence of the ticket whose press MIDI or controller state an interrupted audio thread
+    /// may have lost or misattributed (0: none). Option B (ADR 0073 gate 2, the stall at the Record
+    /// press): the keyed checks K1 and K2 set it; told apart from `press_lost` (more arrived than the
+    /// ring could hold) so each cause says its own sentence. Keyed and grown as `press_lost` is.
+    press_interrupted: AtomicU64,
+}
+
+/// Segments the start state can publish for a press lead: a full press copy and a live history.
+pub const LEAD_SEGMENTS: usize = crate::timeline_map::press::COPY + crate::timeline_map::SEGMENTS;
+const LEAD_WORDS: usize = 8;
+
+/// The transport history published with a punch's latch, for placing its press lead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadHistory {
+    pub segments: Vec<crate::timeline_map::press::LeadSegment>,
+    /// The press copy filled before the latch: its newest stretch is only in the live history.
+    pub overflowed: bool,
+    /// The output frame that presented the press, by the output clock at the latch; `None` without
+    /// a valid output map (the MIDI side then places its press lead linearly, marked).
+    pub press_output: Option<u64>,
 }
 
 const NO_FRAME: u64 = u64::MAX;
@@ -159,7 +234,22 @@ pub struct Control {
 /// Sole mutable publisher, kept in the Main-anchored Audio owner.
 pub struct Publisher {
     shared: Arc<Shared>,
+    /// Tests: runs in [`Publisher::mark_press_lost`] between its ticket check and its store
+    /// (review delta3 item 4: Main acting in that gap); set with [`Publisher::set_lost_hook`].
+    /// Its lock is made on first use, on every platform, as std makes a `Mutex` on macOS (a boxed
+    /// pthread mutex): a lock taken on the callback path then shows in every measured test, not
+    /// only on macOS.
+    #[cfg(test)]
+    lost_hook: std::sync::OnceLock<Box<std::sync::Mutex<Option<LostHook>>>>,
+    /// Tests: whether a hook is set. The callback reads only this unless one is, so a test build's
+    /// callback takes no lock a production build does not.
+    #[cfg(test)]
+    lost_hooked: AtomicBool,
 }
+
+/// Tests: what [`Publisher::lost_hook`] runs.
+#[cfg(test)]
+pub(crate) type LostHook = Box<dyn FnMut() + Send>;
 
 /// Writer/control observer for one take. Cloning is control work only.
 #[derive(Clone)]
@@ -183,20 +273,65 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         input_block: AtomicU64::new(0),
         fallback_frame: AtomicU64::new(NO_FRAME),
         approximate: AtomicBool::new(false),
+        press_ns: AtomicU64::new(NO_FRAME),
+        press_generation: AtomicU64::new(0),
+        press_frame: AtomicU64::new(NO_FRAME),
+        lead_slots: (0..LEAD_SEGMENTS * LEAD_WORDS).map(|_| AtomicU64::new(0)).collect(),
+        lead_len: AtomicU64::new(0),
+        lead_overflowed: AtomicBool::new(false),
+        lead_press_output: AtomicU64::new(NO_FRAME),
+        press_lost: AtomicU64::new(0),
+        press_interrupted: AtomicU64::new(0),
     });
-    (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
+    (
+        Control { shared: Arc::clone(&shared), next: 0 },
+        Publisher {
+            shared,
+            #[cfg(test)]
+            lost_hook: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            lost_hooked: AtomicBool::new(false),
+        },
+    )
 }
 
 impl Control {
     /// Supersede the previous ticket. Returns None instead of reusing an identity.
     pub fn prepare(&mut self) -> Option<Reader> {
+        self.prepare_with(None)
+    }
+
+    /// [`Control::prepare`] for a punch in on the fly: the ticket carries its press (ADR 0073 rule
+    /// 3.13).
+    pub fn prepare_pressed(&mut self, press: Press) -> Option<Reader> {
+        self.prepare_with(Some(press))
+    }
+
+    fn prepare_with(&mut self, press: Option<Press>) -> Option<Reader> {
         let next = self.next.checked_add(FLAGS + 1)?;
         self.next = next;
+        let fallback = press.and_then(|p| p.fallback);
+        // A seqlock writer (review N4, found by its stress test): the ticket in place stops being
+        // pending before any field is rewritten, so a reader that read its state and then the new
+        // ticket's press fails its recheck instead of pairing them. The new sequence in the
+        // cancelled stage is no ticket anyone holds yet.
+        self.shared.state.store(next | CANCELLED, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.shared.press_ns.store(press.map_or(NO_FRAME, |p| p.host_ns), Ordering::Relaxed);
+        self.shared.press_generation.store(fallback.map_or(0, |f| f.generation), Ordering::Relaxed);
+        self.shared.press_frame.store(fallback.map_or(NO_FRAME, |f| f.frame), Ordering::Relaxed);
+        self.shared.lead_len.store(0, Ordering::Relaxed);
+        self.shared.lead_overflowed.store(false, Ordering::Relaxed);
         self.shared.audio.store(false, Ordering::Relaxed);
         self.shared.fallback_frame.store(NO_FRAME, Ordering::Relaxed);
         self.shared.approximate.store(false, Ordering::Relaxed);
         self.shared.state.store(next | PENDING, Ordering::Release);
         Some(Reader { shared: Arc::clone(&self.shared), ticket: Ticket { engine: self.shared.engine, sequence: next } })
+    }
+
+    /// The sequence of the last ticket issued (0 before any): a ticket prepared later has a greater one.
+    pub fn issued(&self) -> u64 {
+        self.next
     }
 
     /// The handle a duplex device's input callback publishes its position through.
@@ -300,6 +435,104 @@ impl Publisher {
         self.publish(current, ticket, STARTED)
     }
 
+    /// The press of the ticket Main prepared, while its start is not yet latched (Pending,
+    /// CountingIn or Waiting), with that ticket; None without one. Three atomic loads, no
+    /// allocation: the audio thread reads it once per callback.
+    pub fn pending_press(&self) -> Option<(Ticket, u64)> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        rank(before & FLAGS)?;
+        let host_ns = self.shared.press_ns.load(Ordering::Relaxed);
+        // The press load is ordered before the state recheck (review N4): without it a weakly
+        // ordered CPU can pair this ticket's state with the next ticket's press. The test-only
+        // mutation `--cfg transit_history_mutation="press_fence"` removes it (never in a product
+        // build); only an arm64 run of `a_pending_press_is_never_paired_with_another_tickets_press`
+        // can catch that.
+        #[cfg(not(transit_history_mutation = "press_fence"))]
+        std::sync::atomic::fence(Ordering::Acquire);
+        (host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) == before)
+            .then_some((Ticket { engine: self.shared.engine, sequence: before & !FLAGS }, host_ns))
+    }
+
+    /// Audio thread, just before `ticket`'s latch is published: the transport history its press
+    /// lead is placed through, the press copy's segments then the live history's (at most
+    /// [`LEAD_SEGMENTS`]). Bounded atomic stores; no allocation. Nothing for another ticket. Returns
+    /// how many segments it stored (section 7's bounded-work probe).
+    pub fn stage_press_lead(
+        &mut self,
+        ticket: Ticket,
+        copy: &crate::timeline_map::press::PressCopy,
+        live: &crate::timeline_map::History,
+        press_output: Option<u64>,
+    ) -> usize {
+        if self.live(ticket).is_none() {
+            return 0;
+        }
+        let mut n = 0usize;
+        for segment in copy.segments().chain(live.kept()) {
+            let Some(words) = self.shared.lead_slots.get(n * LEAD_WORDS..(n + 1) * LEAD_WORDS) else { break };
+            let s = crate::timeline_map::press::LeadSegment::from(segment);
+            let values = [
+                s.first_output,
+                s.end_output,
+                s.session.sample as u64,
+                s.session.fraction,
+                s.session.denominator,
+                s.rate_num,
+                s.rate_den,
+                u64::from(s.playing),
+            ];
+            for (word, value) in words.iter().zip(values) {
+                word.store(value, Ordering::Relaxed);
+            }
+            n += 1;
+        }
+        self.shared.lead_len.store(n as u64, Ordering::Relaxed);
+        self.shared.lead_overflowed.store(copy.overflowed(), Ordering::Relaxed);
+        self.shared.lead_press_output.store(press_output.unwrap_or(NO_FRAME), Ordering::Relaxed);
+        n
+    }
+
+    /// Tests: the hook's lock, made on first use.
+    #[cfg(test)]
+    fn lost_hook(&self) -> &std::sync::Mutex<Option<LostHook>> {
+        self.lost_hook.get_or_init(|| Box::new(std::sync::Mutex::new(None)))
+    }
+
+    /// Tests: sets (or, with `None`, clears) the hook [`Publisher::mark_press_lost`] runs between
+    /// its ticket check and its store. Main side, outside any callback.
+    #[cfg(test)]
+    pub(crate) fn set_lost_hook(&self, hook: Option<LostHook>) {
+        let hooked = hook.is_some();
+        *self.lost_hook().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+        self.lost_hooked.store(hooked, Ordering::Release);
+    }
+
+    /// Audio thread: the MIDI events of `ticket`'s press may not all have been kept (the take is
+    /// approximate). Also once `ticket` latched: a press first seen after its latch is replayed
+    /// then ([`Reader::press_lost`] reads it for the same ticket, whatever its stage).
+    pub fn mark_press_lost(&self, ticket: Ticket) {
+        if ticket.engine == self.shared.engine && self.shared.state.load(Ordering::Acquire) & !FLAGS == ticket.sequence {
+            #[cfg(test)]
+            if self.lost_hooked.load(Ordering::Acquire)
+                && let Ok(mut hook) = self.lost_hook().lock()
+                && let Some(hook) = hook.as_mut()
+            {
+                hook();
+            }
+            // A mark of `ticket` only: never read as a later ticket's (T2 (a)).
+            self.shared.press_lost.fetch_max(ticket.sequence, Ordering::AcqRel);
+        }
+    }
+
+    /// Audio thread, option B (the keyed checks K1 and K2): `ticket`'s press MIDI or controller state
+    /// may have been lost or given to another pass while this thread was interrupted. One load and
+    /// one atomic max; nothing for a superseded ticket.
+    pub fn mark_press_interrupted(&self, ticket: Ticket) {
+        if ticket.engine == self.shared.engine && self.shared.state.load(Ordering::Acquire) & !FLAGS == ticket.sequence {
+            self.shared.press_interrupted.fetch_max(ticket.sequence, Ordering::AcqRel);
+        }
+    }
+
     /// Does this pass record audio input (so the take needs the input aligned to the output)?
     pub fn audio_pass(&self) -> bool {
         self.shared.audio.load(Ordering::Relaxed)
@@ -352,9 +585,106 @@ fn cancel_with(shared: &Shared, ticket: Ticket, mut between: impl FnMut(usize)) 
     false
 }
 
+impl Ticket {
+    /// The ticket's sequence: unique per prepared recording within this runtime, so the identity
+    /// of the latch it reaches (a take's descriptor names it, ADR 0073 amendment part 2.2).
+    pub fn sequence(self) -> u64 {
+        self.sequence
+    }
+}
+
 impl Reader {
     pub fn ticket(&self) -> Ticket {
         self.ticket
+    }
+    /// The transport history published with this ticket's latch for its press lead; None before
+    /// the latch, for a ticket without a press, or once superseded. Main (it allocates).
+    pub fn press_history(&self) -> Option<LeadHistory> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        if before != self.ticket.sequence | STARTED || self.shared.press_ns.load(Ordering::Relaxed) == NO_FRAME {
+            return None;
+        }
+        let n = usize::try_from(self.shared.lead_len.load(Ordering::Relaxed)).unwrap_or(0).min(LEAD_SEGMENTS);
+        let word = |i: usize| self.shared.lead_slots.get(i).map_or(0, |w| w.load(Ordering::Relaxed));
+        let segments = (0..n)
+            .map(|k| {
+                let at = k * LEAD_WORDS;
+                crate::timeline_map::press::LeadSegment {
+                    first_output: word(at),
+                    end_output: word(at + 1),
+                    session: Position { sample: word(at + 2) as i64, fraction: word(at + 3), denominator: word(at + 4) },
+                    rate_num: word(at + 5),
+                    rate_den: word(at + 6),
+                    playing: word(at + 7) != 0,
+                }
+            })
+            .collect();
+        let overflowed = self.shared.lead_overflowed.load(Ordering::Relaxed);
+        let press_output = Some(self.shared.lead_press_output.load(Ordering::Relaxed)).filter(|f| *f != NO_FRAME);
+        (self.shared.state.load(Ordering::Acquire) == before).then_some(LeadHistory { segments, overflowed, press_output })
+    }
+
+    /// Main: this ticket's press lead could be placed only approximately (ADR 0073 rule 3.13).
+    pub fn mark_press_approximate(&self) {
+        self.mark_approximate();
+    }
+
+    /// Tests: as the audio thread's replay ring marks an eviction of the press's MIDI
+    /// ([`Publisher::mark_press_lost`]), for a host test that cannot service a thousand live events.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn mark_press_lost_for_test(&self) {
+        if self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence {
+            self.shared.press_lost.fetch_max(self.ticket.sequence, Ordering::AcqRel);
+        }
+    }
+
+    /// The audio thread may have lost MIDI events of this ticket's press: a mark of this ticket, never
+    /// another's (T2 (a)).
+    pub fn press_lost(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence
+            && self.shared.press_lost.load(Ordering::Acquire) == self.ticket.sequence
+    }
+
+    /// An interrupted audio thread may have lost or misattributed this ticket's press MIDI or
+    /// controller state (option B: K1, K2): a mark of this ticket, never another's.
+    pub fn press_interrupted(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence
+            && self.shared.press_interrupted.load(Ordering::Acquire) == self.ticket.sequence
+    }
+
+    /// Tests: as the audio thread's keyed checks mark an interruption
+    /// ([`Publisher::mark_press_interrupted`]), for a host test that cannot stall a callback.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn mark_press_interrupted_for_test(&self) {
+        if self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence {
+            self.shared.press_interrupted.fetch_max(self.ticket.sequence, Ordering::AcqRel);
+        }
+    }
+
+    /// This ticket's press, when it was prepared with one; None once a later ticket superseded it.
+    pub fn press(&self) -> Option<Press> {
+        if self.shared.state.load(Ordering::Acquire) & !FLAGS != self.ticket.sequence {
+            return None;
+        }
+        let host_ns = self.shared.press_ns.load(Ordering::Relaxed);
+        let generation = self.shared.press_generation.load(Ordering::Relaxed);
+        let frame = self.shared.press_frame.load(Ordering::Relaxed);
+        // The field loads are ordered before the state recheck (review N2), as in `pending_press`:
+        // without it a weakly ordered CPU can pair this ticket's state with the next ticket's
+        // press. The test-only mutation `--cfg transit_history_mutation="reader_press_fence"`
+        // removes it (never in a product build); only an arm64 run of
+        // `a_readers_press_is_never_paired_with_another_tickets_press` can catch that.
+        #[cfg(not(transit_history_mutation = "reader_press_fence"))]
+        std::sync::atomic::fence(Ordering::Acquire);
+        let fallback = (frame != NO_FRAME).then_some(PressFallback { generation, frame });
+        let current = host_ns != NO_FRAME && self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence;
+        #[cfg(test)]
+        if host_ns != NO_FRAME && !current {
+            RECHECK_MISSES.with(|c| c.set(c.get() + 1));
+        }
+        current.then_some(Press { host_ns, fallback })
     }
     pub fn cancel(&self) {
         cancel(&self.shared, self.ticket);
@@ -434,7 +764,9 @@ pub(super) struct History {
     /// The first frame captured after arm; unlike `first`, eviction never advances it.
     arm_first: Option<u64>,
     /// The input's longest block, in frames (#587): a start that maps before the first frame
-    /// captured after arm by less than this, and less than `max_early`, starts the take there.
+    /// captured after arm by at most this, and at most `max_early`, starts the take there. At most,
+    /// not less than: a duplex start placed by the preceding input ordinal lies up to one whole
+    /// block early by design ([`Publisher::duplex_input_frame`], #846).
     early: u64,
     /// The cap on that tolerance (100 ms in a recorder; 0, no move, until set).
     max_early: u64,
@@ -460,6 +792,21 @@ impl History {
         }
     }
 
+    /// The take writer's pre-start buffer for an input at `rate` with `channels` channels: exactly
+    /// the span the input's history holds ([`super::history::frames_for`], one definition for
+    /// both). The press lead relies on it (`press::Lead::begin`): once this buffer has let go of
+    /// frames after the arm, the history holds nothing before the arm either, so nothing it still
+    /// holds is discarded.
+    pub(super) fn for_input(rate: u32, channels: usize) -> Self {
+        Self::new(channels, super::history::frames_for(rate, channels))
+    }
+
+    /// Frames it holds at most.
+    #[cfg(test)]
+    pub(super) fn capacity_frames(&self) -> u64 {
+        (self.capacity / self.channels) as u64
+    }
+
     pub(super) fn set_start(&mut self, frame: u64) {
         self.start = Some(frame);
     }
@@ -473,6 +820,12 @@ impl History {
     /// The input's block length in frames, for a start just before the first frame after arm.
     pub(super) fn set_block(&mut self, frames: u64) {
         self.early = frames;
+    }
+
+    /// The earliest input frame this buffer still holds, before a start is set (None before it
+    /// holds any): what a late latch can still start from.
+    pub(super) fn oldest(&self) -> Option<u64> {
+        self.first
     }
 
     /// Was the start moved to the first retained frame (see [`History::set_block`])?
@@ -496,7 +849,7 @@ impl History {
             let oldest = self.first.unwrap_or(first);
             // Only before the first frame captured after arm, never before frames the bounded
             // history evicted (a late writer): moving the start there would drop captured audio.
-            if start < oldest && self.arm_first == Some(oldest) && oldest - start < self.early.min(self.max_early) {
+            if start < oldest && self.arm_first == Some(oldest) && oldest - start <= self.early.min(self.max_early) {
                 // Writer thread, once per take (#587): the input captured those frames before arm,
                 // so the history never received them; the take starts at the first frame after arm,
                 // approximately.
@@ -532,6 +885,19 @@ impl History {
         self.data.extend(data.get(data.len().saturating_sub(keep)..).unwrap_or_default());
         self.first = self.next.and_then(|next| next.checked_sub((self.data.len() / self.channels) as u64));
         Ok(())
+    }
+
+    /// After [`History::push`] refused `data` with [`OUTSIDE_HISTORY`] (#846): the start cannot be
+    /// placed on the audio, so the take keeps all of it, not placed. Every retained frame, then
+    /// `data`, is written, and every later contiguous frame belongs to the take.
+    pub(super) fn keep_unplaced(&mut self, data: &[f32], mut write: impl FnMut(&[f32])) {
+        if !self.data.is_empty() {
+            write(self.data.make_contiguous());
+            self.data.clear();
+        }
+        write(data);
+        self.start = self.next;
+        self.first = self.next;
     }
 }
 

@@ -9,7 +9,7 @@ block 55: transport.stop
 block 56: w plan(takes 1, journal true, placed true) journals [8] wavs 1
 block 57: w  journals [8] wavs 1
 block 58: w  journals [] wavs 1
-status Recorded 1 MIDI clip (3 notes) on Keys
+status Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (3 notes) on Keys
 output ch1 0x17920
 output ch2 0x17920
 track Bed Audio active playlist 0

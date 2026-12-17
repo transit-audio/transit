@@ -284,6 +284,14 @@ pub fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams(cmd.to_string(), msg.into())
 }
 
+/// A refused paste as `cmd`'s error: Shuffle's reason as before, a locked destination as its notice.
+pub fn paste_refused(cmd: &str, why: crate::edit::PasteRefused) -> EngineError {
+    match why {
+        crate::edit::PasteRefused::Shuffle(why) => bad(cmd, why),
+        crate::edit::PasteRefused::Locked(why) => why.into(),
+    }
+}
+
 pub fn f64_or(p: &Value, key: &str, d: f64) -> f64 {
     p.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(d)
 }

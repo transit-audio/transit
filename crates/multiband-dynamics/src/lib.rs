@@ -12,6 +12,10 @@
 //!   Depth, Downward and Upward, the band Gains, the solo mutes and On ramps, the sum and the Output
 //!   gain, with smoothing on its own sample clock and coefficients recomputed every 16 samples of it,
 //!   so the output does not depend on the host block size. Per-block meter values ([`Meters`]).
+//! - **Neutral** (#816, ADR 0053 amendment 2026-12-13, M1): while the effective controls ask for no
+//!   band processing ([`selects_dry_path`]) the output is the input itself, bit for bit, at zero
+//!   latency, the split and detectors running on; a change of path is a 3 ms complementary raised
+//!   cosine on the sample clock ([`transition_samples`]).
 //! - **Pure functions** for the panel and the host: [`used_crossovers`], [`check_spacing`] and the
 //!   static curves in [`curves`].
 //!
@@ -34,11 +38,13 @@ mod processor;
 mod record;
 mod smooth;
 mod split;
+mod transition;
 
 #[cfg(test)]
 mod tests;
 
 pub use processor::{Meters, MultibandDynamics};
+pub use transition::{TRANSITION_MS, transition_samples};
 
 /// The number of bands.
 pub const BANDS: usize = 3;
@@ -90,8 +96,10 @@ pub const F2_MAX_HZ: f32 = 16_000.0;
 /// instrument core's SVF), so `tan` stays finite.
 pub const NYQUIST_FRACTION: f32 = 0.49;
 
-/// One band's default values, the "Over the top" values of decision 9 (initial values, to be tuned by
-/// ear in the slice that lands the preset).
+/// One band's default values: a new instance's (#816, the neutral settings). The thresholds and times
+/// are decision 9's initial values (to be tuned by ear); the ratios are gentle (2:1 down, 1:1 up) so
+/// the first move of Depth from its neutral 0 % is a useful one. The factory preset "Over the top" is
+/// apart from these (its file under `assets/presets/multiband_dynamics/`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BandDefaults {
     pub down_threshold_db: f32,
@@ -102,12 +110,15 @@ pub struct BandDefaults {
     pub release_ms: f32,
 }
 
-/// Low, Mid and High defaults (decision 9). Band Gain 0 dB, Solo off and On on in every band.
+/// Low, Mid and High defaults (#816). Band Gain 0 dB, Solo off and On on in every band.
 pub const BAND_DEFAULTS: [BandDefaults; BANDS] = [
-    BandDefaults { down_threshold_db: -20.0, up_threshold_db: -40.0, down_ratio: 8.0, up_ratio: 3.0, attack_ms: 35.0, release_ms: 120.0 },
-    BandDefaults { down_threshold_db: -16.0, up_threshold_db: -34.0, down_ratio: 8.0, up_ratio: 3.0, attack_ms: 15.0, release_ms: 80.0 },
-    BandDefaults { down_threshold_db: -24.0, up_threshold_db: -46.0, down_ratio: 8.0, up_ratio: 3.0, attack_ms: 5.0, release_ms: 40.0 },
+    BandDefaults { down_threshold_db: -20.0, up_threshold_db: -40.0, down_ratio: 2.0, up_ratio: 1.0, attack_ms: 35.0, release_ms: 120.0 },
+    BandDefaults { down_threshold_db: -16.0, up_threshold_db: -34.0, down_ratio: 2.0, up_ratio: 1.0, attack_ms: 15.0, release_ms: 80.0 },
+    BandDefaults { down_threshold_db: -24.0, up_threshold_db: -46.0, down_ratio: 2.0, up_ratio: 1.0, attack_ms: 5.0, release_ms: 40.0 },
 ];
+
+/// Depth's default in percent: 0, so a new instance applies no dynamics (#816).
+pub const DEPTH_DEFAULT: f32 = 0.0;
 
 /// The detector's fixed fall time per band in milliseconds: Low, Mid, High (decision 3.1).
 pub const FALL_MS: [f32; BANDS] = [20.0, 5.0, 5.0];
@@ -203,11 +214,12 @@ impl Control {
         }
     }
 
-    /// The parameter's default (decision 9).
+    /// The parameter's default: a new instance's value (#816, the neutral settings).
     #[must_use]
     pub fn default_value(self) -> f32 {
         match self {
-            Control::Depth | Control::Downward | Control::Upward => 100.0,
+            Control::Depth => DEPTH_DEFAULT,
+            Control::Downward | Control::Upward => 100.0,
             Control::Time => 1.0,
             Control::Input | Control::Output => 0.0,
             Control::XoverLow => XOVER_LOW_DEFAULT,
@@ -227,6 +239,43 @@ impl Control {
             }
         }
     }
+}
+
+/// Whether the settings select the dry path once every smoother and ramp has settled (#816, ADR 0053
+/// amendment 2026-12-13, M1): `value` gives each control's stored value in its own unit (clamped here
+/// as [`MultibandDynamics::set`] clamps it). No solo excludes a band (none soloed, or all three), and
+/// every band is off, or has its Gain at 0 dB and no dynamic gain change: Depth 0 %, or both
+/// directions disabled (Downward 0 % or a 1:1 down ratio, and Upward 0 % or a 1:1 up ratio).
+/// Input, Output, thresholds, times and crossovers do not enter. The processor makes the same test on
+/// its smoothed values every sample.
+pub fn selects_dry_path(value: impl Fn(Control) -> f32) -> bool {
+    let v = |c: Control| c.range().clamp(value(c), c.default_value());
+    let soloed = (0..BANDS).filter(|&b| v(Control::Band(b, BandControl::Solo)) >= 0.5).count();
+    if soloed != 0 && soloed != BANDS {
+        return false;
+    }
+    (0..BANDS).all(|b| {
+        // The Gain as the processor holds it (a linear factor), so both tests agree on a Gain whose
+        // factor rounds to exactly 1.
+        let unity = math::db_to_gain(v(Control::Band(b, BandControl::Gain))) == 1.0;
+        v(Control::Band(b, BandControl::On)) < 0.5 || (unity && !band_has_dynamics(&v, b, v(Control::Depth)))
+    })
+}
+
+/// Whether raising Depth from these settings would apply dynamics: some band is on with a direction
+/// that is not disabled (#816, M1: the panel's "Raise Depth to begin" only when it is true).
+pub fn depth_would_act(value: impl Fn(Control) -> f32) -> bool {
+    let v = |c: Control| c.range().clamp(value(c), c.default_value());
+    (0..BANDS).any(|b| v(Control::Band(b, BandControl::On)) >= 0.5 && band_has_dynamics(&v, b, AMOUNT.max))
+}
+
+/// Whether band `b` changes gain dynamically at Depth `depth` (percent). The amounts compare as the
+/// processor holds them (percent times 0.01), so a value that underflows to 0 there is 0 here too.
+fn band_has_dynamics(v: &impl Fn(Control) -> f32, b: usize, depth: f32) -> bool {
+    let held = |pct: f32| pct * 0.01 != 0.0;
+    let down = held(v(Control::Downward)) && v(Control::Band(b, BandControl::DownRatio)) != 1.0;
+    let up = held(v(Control::Upward)) && v(Control::Band(b, BandControl::UpRatio)) != 1.0;
+    held(depth) && (down || up)
 }
 
 /// The highest used Mid · High crossover at `sample_rate`: 16 kHz, or 0.49 of the rate below it.

@@ -487,3 +487,24 @@ fn an_audio_clip_end_trim_snaps_and_stays_within_its_source() {
     let end = the_clip(&app, clip).end();
     assert_eq!(end, file_end, "snapped past the file, then clamped to its end");
 }
+
+/// Copy and Cut of the same selection put the same material on the clipboard: the selected clips,
+/// never an unselected clip between them (#819).
+#[test]
+fn copy_and_cut_of_selected_clips_put_the_same_clips_on_the_clipboard() {
+    let mut boards = Vec::new();
+    for cut in [false, true] {
+        let mut app = app();
+        let (t, a, bar) = track_with_clip(&mut app);
+        let more: Vec<u64> = [2, 4]
+            .iter()
+            .map(|k| app.run("midi.new_clip", json!({"tracks": [t.0], "start": k * bar, "end": (k + 1) * bar})).unwrap()["clip"].as_u64().unwrap())
+            .collect();
+        app.engine.session_mut().edit.selected_clips = vec![a, transit_model::ClipId(more[1])];
+        app.copy_selected(cut).unwrap();
+        let held: Vec<(i64, i64)> = app.engine.clipboard.tracks.iter().flatten().map(|c| (c.start, c.length)).collect();
+        assert_eq!(held, vec![(0, bar), (4 * bar, bar)], "cut {cut}: the two selected clips, not the one between");
+        boards.push(app.engine.clipboard.tracks.clone());
+    }
+    assert_eq!(boards[0], boards[1], "the same material");
+}

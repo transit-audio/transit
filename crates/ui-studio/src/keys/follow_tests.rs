@@ -209,7 +209,7 @@ fn zone() -> (T, ClipId, i64) {
         let id = s.new_clip_id();
         let mut seq = Sequence::default();
         seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: bar / 4 });
-        transit_engine::edit::place_clip(&mut s, track, Clip::midi(id, "m", start, bar_s, seq));
+        assert!(transit_engine::edit::place_clip(&mut s, track, Clip::midi(id, "m", start, bar_s, seq)));
         ids.push(id);
     }
     let mut app = StudioApp::new(transit_engine::Engine::new(s), None, Services::default());

@@ -9,6 +9,9 @@
 //! "Show clock pulses" is on (the taps skip it otherwise, and rows kept from while it was on are
 //! hidden); it is a per-port tempo readout instead. The copies hold exactly what the list shows.
 
+pub mod log_clear;
+pub mod log_file;
+
 use crate::StudioApp;
 use crate::theme::{RADIUS, SPACE, TOKENS};
 use egui::{Align2, Color32, Sense, pos2, vec2};
@@ -218,6 +221,45 @@ pub struct State {
     pub filter_bar: Option<FilterBar>,
     /// The Middle C setting the rows' text is in (ADR 0051); see [`State::set_convention`].
     convention: transit_midi::MiddleC,
+    /// Log to File (#805): the running log, if any. Only [`StudioApp::start_monitor_log`] and
+    /// [`StudioApp::stop_monitor_log`] set it.
+    pub log: Option<log_file::Logger>,
+    /// How the last log ended, for the window.
+    pub log_last: Option<log_file::Ended>,
+    /// The ring drop counts when the log started, so the file counts only its own.
+    log_ring_base: (u64, u64),
+    /// Where the log toggle was last drawn: its label and place, for `ui.inspect` and the tests.
+    pub log_toggle: Option<log_file::ToggleLayout>,
+    /// The old logs a Delete would remove, while its question is open.
+    pub clear_plan: Option<Vec<(std::path::PathBuf, u64)>>,
+    /// How many old logs there are and their size, counted off the UI thread (`None`: not yet).
+    pub old_logs: Option<(usize, u64)>,
+    old_logs_scan: Option<std::sync::mpsc::Receiver<(usize, u64)>>,
+    old_logs_stale: bool,
+    old_logs_seen_open: bool,
+    /// What the window last said about the logs folder (a clear's result), with its severity.
+    pub log_note: Option<(String, Option<crate::chrome::Severity>)>,
+    /// Where the Show in folder and Clear old logs buttons were last drawn.
+    pub log_buttons: Option<log_clear::Buttons>,
+    /// Tests: a file name that cannot be deleted.
+    #[cfg(test)]
+    pub clear_fail: Option<String>,
+    /// The system's name, read once on its own thread.
+    pub os_name: Option<log_file::OsName>,
+    /// Tests: what the next log is redacted with (instead of the environment's names).
+    #[cfg(test)]
+    pub log_redaction: Option<crate::diagnostics::Redaction>,
+    /// Tests: where the next log's writer writes instead of the file.
+    #[cfg(test)]
+    pub log_sink: Option<Box<dyn std::io::Write + Send>>,
+    /// Tests: why the file manager cannot start.
+    #[cfg(test)]
+    pub reveal_error: Option<String>,
+    /// The folder the last "Show in folder" asked for (the real call is skipped in tests).
+    pub revealed: Option<std::path::PathBuf>,
+    /// Tests: the size cap a log starts with.
+    #[cfg(test)]
+    pub log_cap: Option<u64>,
 }
 
 const CC_NAMES: [(u8, &str); 15] = [
@@ -399,6 +441,11 @@ pub fn port_severity(p: &PortReport, line: &str) -> Option<crate::chrome::Severi
     }
 }
 
+/// A row as the report and the log file print it: the window's line, its bytes and host time.
+pub fn report_row(r: &Row) -> String {
+    format!("{}  [{}]  host_ns={}", line(r), r.hex(), r.host_ns)
+}
+
 /// The text of "Copy report": ports, drop counts and the last [`REPORT_LINES`] of `shown` (the
 /// rows the window lists, oldest first), each with its hex and host time.
 pub fn report_text(port_lines: &[String], dropped: (u64, u64), shown: &[&Row]) -> String {
@@ -411,7 +458,8 @@ pub fn report_text(port_lines: &[String], dropped: (u64, u64), shown: &[&Row]) -
     }
     out.push_str(&format!("\nDropped events: {} in, {} out\n\nLast {REPORT_LINES} lines listed in the window:\n", dropped.0, dropped.1));
     for r in &shown[shown.len().saturating_sub(REPORT_LINES)..] {
-        out.push_str(&format!("{}  [{}]  host_ns={}\n", line(r), r.hex(), r.host_ns));
+        out.push_str(&report_row(r));
+        out.push('\n');
     }
     out
 }
@@ -454,7 +502,47 @@ impl State {
         self.push_captured(e, transport, None);
     }
 
+    /// Hands the log the events the rings dropped since it started. A reconnect gives a new
+    /// Player whose counts start again, so the base never passes the count.
+    fn note_ring_drops(&mut self) {
+        self.log_ring_base = (self.log_ring_base.0.min(self.dropped.0), self.log_ring_base.1.min(self.dropped.1));
+        if let Some(log) = &self.log {
+            log.note_ring_lost(self.dropped.0 - self.log_ring_base.0, self.dropped.1 - self.log_ring_base.1);
+        }
+    }
+
+    /// Adds one ring element from a frame's drain. With a log running, every element goes into the
+    /// log too, Clock included whether or not the window lists it (a Clock the window does not list
+    /// is only logged: it is not a row, not counted in the rates and not caught by Learn).
+    fn ingest(&mut self, e: &MonitorEvent, transport: Option<f64>, payload: Option<&transit_playback::player::monitor::SysEx>, clock_listed: bool) {
+        if self.log.is_some() && e.status == 0xF8 && !clock_listed {
+            let row = self.make_row(e, transport, payload, 0);
+            if let Some(log) = &self.log {
+                log.line(report_row(&row));
+            }
+            return;
+        }
+        self.push_captured(e, transport, payload);
+        if let (Some(log), Some(row)) = (&self.log, self.rows.back()) {
+            log.line(report_row(row));
+        }
+    }
+
     fn push_captured(&mut self, e: &MonitorEvent, transport: Option<f64>, payload: Option<&transit_playback::player::monitor::SysEx>) {
+        let row = self.make_row(e, transport, payload, self.next_seq);
+        self.next_seq += 1;
+        if self.learn == Learn::Armed && e.dir == Dir::In {
+            self.learn = Learn::Caught(Box::new(row.clone()));
+        }
+        self.rates.entry(row.port.clone()).or_default().add(1);
+        if self.rows.len() == MAX_ROWS {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(row);
+    }
+
+    /// The row for one ring element, with sequence number `seq`.
+    fn make_row(&self, e: &MonitorEvent, transport: Option<f64>, payload: Option<&transit_playback::player::monitor::SysEx>, seq: u64) -> Row {
         let (class, mut text) = describe(e, self.convention);
         let raw_len = match e.status {
             0x80..=0xBF | 0xE0..=0xEF | 0xF2 => 3,
@@ -472,7 +560,7 @@ impl State {
             }
         }
         let mut row = Row {
-            seq: self.next_seq,
+            seq,
             host_ns: e.host_ns,
             time: transport.filter(|t| t.is_finite()).map_or_else(
                 || self.wall_clock_ms.map_or_else(|| time_text(e.host_ns), wall_time),
@@ -489,15 +577,7 @@ impl State {
             search: String::new(),
         };
         row.search = format!("{} {}", row.text.to_lowercase(), row.hex().to_lowercase());
-        self.next_seq += 1;
-        if self.learn == Learn::Armed && e.dir == Dir::In {
-            self.learn = Learn::Caught(Box::new(row.clone()));
-        }
-        self.rates.entry(row.port.clone()).or_default().add(1);
-        if self.rows.len() == MAX_ROWS {
-            self.rows.pop_front();
-        }
-        self.rows.push_back(row);
+        row
     }
 
     /// Puts every retained row in `middle_c` (ADR 0051 decision 7): a row whose status names a
@@ -611,6 +691,11 @@ impl State {
     }
 }
 
+/// Whether the taps list Clock: when the window lists it, and always while a log runs.
+pub fn tap_clock(show_clock: bool, logging: bool) -> bool {
+    show_clock || logging
+}
+
 /// The header LED's decay: lit when the input activity counter moves, then fading.
 #[derive(Clone, Debug, Default)]
 pub struct Led {
@@ -715,6 +800,19 @@ impl StudioApp {
         self.midi_monitor.set_convention(self.ui.middle_c);
         let open = self.ui.midi_monitor.open;
         let clock = self.ui.midi_monitor.show_clock;
+        if open && self.midi_monitor.os_name.is_none() {
+            self.midi_monitor.os_name = Some(log_file::OsName::start(log_file::os_name_now));
+        }
+        // Nothing logs in the background: a closed window ends the log, and so does a log that hit
+        // its cap or could not be written.
+        if open {
+            self.check_monitor_log();
+        } else {
+            self.stop_monitor_log("the MIDI Monitor was closed");
+        }
+        // The taps list Clock while a log runs, so the file has it whatever the window lists; the
+        // window still hides the rows ([`State::ingest`]).
+        let tap_clock = tap_clock(clock, self.midi_monitor.log.is_some());
         let Some(player) = &self.player else {
             self.midi_monitor.learn_ports(&[]);
             self.midi_monitor.refresh_ports(now, &|id| format!("track {id}"));
@@ -724,7 +822,7 @@ impl StudioApp {
         let s = &mut self.midi_monitor;
         s.wall_clock_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| u64::try_from(d.as_millis()).ok());
         // Every frame (two relaxed stores): an audio reconnect swaps in a Player whose monitor is off.
-        player.set_midi_monitor(open, clock);
+        player.set_midi_monitor(open, tap_clock);
         if !open {
             return;
         }
@@ -733,10 +831,11 @@ impl StudioApp {
         s.learn_ports(&report.ports);
         s.dropped = (report.dropped_in, report.dropped_out);
         s.sysex_truncated = report.sysex_truncated;
+        s.note_ring_drops();
         let events = std::mem::take(&mut s.scratch);
         for e in &events {
             let payload = report.sysex.iter().find(|p| p.id == e.sysex_id && p.dir == e.dir);
-            s.push_captured(e, transport, payload);
+            s.ingest(e, transport, payload, clock);
         }
         s.scratch = events;
         let session = self.engine.session();
@@ -903,6 +1002,8 @@ fn spotlight(ui: &mut egui::Ui, row: &Row, dismiss: &mut bool) {
 pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
     app.midi_monitor_feed(now);
+    app.poll_old_logs(app.ui.midi_monitor.open);
+    app.clear_logs_dialog(ctx);
     app.midi_monitor.window = [0.0; 4];
     app.midi_monitor.update_spotlight(now);
     if !app.ui.midi_monitor.open {
@@ -912,6 +1013,13 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let size = app.ui.midi_monitor.size;
     let mut prefs = app.ui.midi_monitor.clone();
     let (mut clear, mut copy, mut copy_report, mut dismiss) = (false, false, false, false);
+    let (mut log_toggled, mut show_folder) = (false, false);
+    let can_log = app.services.config_dir.is_some();
+    let can_show = can_log;
+    let can_clear = can_log && app.midi_monitor.old_logs.is_none_or(|(n, _)| n > 0);
+    let mut clear_logs = false;
+    let mut buttons_layout = None;
+    let mut log_layout = None;
     let mut pause = app.midi_monitor.paused_at.is_some();
     let mut learn = app.midi_monitor.learn != Learn::Off;
     let has_player = app.player.is_some();
@@ -985,6 +1093,44 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                     crate::chrome::status_label(ui, format!("Paused: {} new events behind the view", s.behind()), 12.0, crate::chrome::Severity::Warning);
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                let status = s.log.as_ref().map(log_file::Logger::status);
+                let mut log_on = status.is_some();
+                let label = log_file::toggle_label(status.as_ref());
+                let toggle = ui
+                    .add_enabled_ui(can_log, |ui| crate::chrome_pick::option_toggle(ui, &mut log_on, &label).on_hover_text(log_file::TOGGLE_HINT))
+                    .inner;
+                crate::help::hover(ui, &toggle, crate::help::Id::MidiMonitorLogToFile);
+                log_toggled = toggle.changed();
+                log_layout = Some(log_file::ToggleLayout { label, on: log_on, rect: crate::arrange::r4(toggle.rect) });
+                let show = ui
+                    .add_enabled(can_show, egui::Button::new("Show in folder"))
+                    .on_hover_text("Shows the log file, or the logs folder, in your file manager. Logs are kept until you delete them.");
+                crate::help::hover(ui, &show, crate::help::Id::MidiMonitorShowLogFolder);
+                show_folder = show.clicked();
+                let clear_label = log_clear::button_label(s.old_logs);
+                let clear = ui
+                    .add_enabled(can_clear, egui::Button::new(&clear_label))
+                    .on_hover_text("Deletes the old MIDI Monitor logs in the logs folder after you confirm. The log being written and transit.log are never touched.");
+                crate::help::hover(ui, &clear, crate::help::Id::MidiMonitorClearLogs);
+                clear_logs = clear.clicked();
+                buttons_layout = Some(log_clear::Buttons {
+                    show: log_clear::ButtonLayout { label: "Show in folder".into(), enabled: can_show, rect: crate::arrange::r4(show.rect) },
+                    clear: log_clear::ButtonLayout { label: clear_label, enabled: can_clear, rect: crate::arrange::r4(clear.rect) },
+                });
+                if let Some((text, severity)) = log_file::notice(status.as_ref(), s.log_last.as_ref()) {
+                    crate::chrome::status_label(ui, text, 12.0, severity);
+                } else if let Some((text, severity)) = &s.log_note {
+                    match severity {
+                        Some(severity) => {
+                            crate::chrome::status_label(ui, text.clone(), 12.0, *severity);
+                        }
+                        None => {
+                            ui.label(egui::RichText::new(text).size(12.0).color(TOKENS.text_dim));
+                        }
+                    }
+                }
+            });
             match &s.learn {
                 Learn::Armed => {
                     ui.label(egui::RichText::new("Waiting for a MIDI message… press a button or move a control.").size(16.0).color(TOKENS.accent));
@@ -1023,6 +1169,8 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     }
     let s = &mut app.midi_monitor;
     s.hover_key = hover;
+    s.log_toggle = log_layout;
+    s.log_buttons = buttons_layout;
     s.drawn_spotlight = drawn_spotlight;
     s.filter_bar = filter_bar_layout;
     s.spotlight_scroll = None;
@@ -1046,9 +1194,28 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     } else if learn != (s.learn != Learn::Off) {
         s.learn = if learn { Learn::Armed } else { Learn::Off };
     }
+    if log_toggled {
+        if app.midi_monitor.log.is_some() {
+            app.stop_monitor_log("turned off");
+        } else {
+            app.start_monitor_log();
+        }
+    }
+    if show_folder {
+        app.reveal_monitor_log();
+    }
+    if clear_logs {
+        app.ask_clear_logs();
+    }
     prefs.open = open;
     app.ui.midi_monitor = prefs;
 }
 
+#[cfg(test)]
+mod log_clear_tests;
+#[cfg(test)]
+mod log_file_tests;
+#[cfg(test)]
+mod log_review_tests;
 #[cfg(test)]
 mod tests;

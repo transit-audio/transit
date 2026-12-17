@@ -191,17 +191,46 @@ pub fn render_stretched(s: &mut Session, cmd: &str, c: &Clip, out_len: Samples) 
     Ok(Some(crate::io::add_source(s, &format!("{}-TCE", c.name), buf, None, FileFormat::Wav)))
 }
 
-/// Replace clip `old` on track `t` with `new` (overwriting whatever `new` covers).
-pub fn replace_clip(s: &mut Session, t: TrackId, old: transit_model::ClipId, new: Clip) {
+/// Replace clip `old` on track `t` with `new` (overwriting whatever `new` covers). Refused, with
+/// `old` kept, when another clip under `new` is locked ([`crate::edit::locked_destination`]).
+pub fn replace_clip(s: &mut Session, t: TrackId, old: transit_model::ClipId, new: Clip) -> std::result::Result<(), crate::edit::LockedDestination> {
+    let mut kept = Vec::new();
     if let Some(pl) = s.track_mut(t).and_then(|tr| tr.playlist_mut()) {
-        pl.clips.retain(|c| c.id != old);
+        let (gone, stay) = std::mem::take(&mut pl.clips).into_iter().partition(|c| c.id == old);
+        (kept, pl.clips) = (gone, stay);
     }
-    crate::edit::place_clip(s, t, new);
+    crate::edit::try_place_clip(s, t, new).inspect_err(|_| {
+        if let Some(pl) = s.track_mut(t).and_then(|tr| tr.playlist_mut()) {
+            pl.clips.append(&mut kept);
+            pl.sort();
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A replacement that would land on a locked neighbor (#819) is refused and the old clip stays.
+    #[test]
+    fn a_replacement_over_a_locked_clip_keeps_the_old_clip() {
+        use transit_model::{ChannelFormat, SourceId, TrackKind};
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
+        let (old, locked) = (s.new_clip_id(), s.new_clip_id());
+        let mut l = Clip::audio(locked, "L", SourceId(1), 0, 2000, 1000);
+        l.time_locked = true;
+        s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips = vec![Clip::audio(old, "O", SourceId(1), 0, 0, 1000), l];
+        let longer = Clip::audio(s.new_clip_id(), "N", SourceId(2), 0, 0, 2500);
+        let why = replace_clip(&mut s, t, old, longer).unwrap_err();
+        assert_eq!((why.clip, why.to_string().as_str()), (locked, "Gtr has a locked clip where this would land"));
+        let ids: Vec<_> = s.track(t).unwrap().clips().iter().map(|c| (c.id, c.start, c.length)).collect();
+        assert_eq!(ids, vec![(old, 0, 1000), (locked, 2000, 1000)]);
+        let fits = Clip::audio(s.new_clip_id(), "N", SourceId(2), 0, 0, 2000);
+        let new = fits.id;
+        replace_clip(&mut s, t, old, fits).unwrap();
+        assert_eq!(s.track(t).unwrap().clips().iter().map(|c| c.id).collect::<Vec<_>>(), vec![new, locked]);
+    }
 
     #[test]
     fn text_settings_round_trip() {

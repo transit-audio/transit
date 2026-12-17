@@ -32,7 +32,7 @@ text = "On a group: arms every eligible member (every track in it that can recor
 [[entry]]
 id = "arrange_header.solo"
 name = "Solo (S)"
-text = "Plays only the soloed tracks. Other tracks go quiet until you turn solo off."
+text = "Plays only the soloed tracks. Other tracks go quiet until you turn solo off. On a group: plays every track in it, and the members' own S buttons stay as they are."
 
 [[entry]]
 id = "arrange_header.mute"

@@ -8,7 +8,8 @@ use std::path::Path;
 use transit_model::{ChannelFormat, Placement, Session, TrackKind};
 
 /// The `KNOWN_NEEDS` of the last build before the recording timing.
-const BEFORE_PLACEMENT: [&str; 11] = [
+const BEFORE_PLACEMENT: [&str; 12] = [
+    "audio_pre_count",
     "clip_anchor",
     "clip_loop",
     "clip_scale_mode",

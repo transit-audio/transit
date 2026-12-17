@@ -35,6 +35,9 @@ impl StudioApp {
     /// the take-safe locate's target; `playing`: fresh observed playback (punch or stopped start).
     pub(crate) fn prepare_record(&mut self, resume_at: Option<Samples>, playing: bool) -> (lifecycle::RecordPrep, Option<String>) {
         use lifecycle::{RecordPrep, RecordStart};
+        // Record while playing is a punch in on the fly: it keeps what was played from its press
+        // (ADR 0073 rule 3.13).
+        self.take_press(resume_at.is_none() && playing);
         let takes = match self.prepare_pass(resume_at.is_some()) {
             Ok(takes) => takes,
             Err((prep, text)) => return (prep, Some(text)),
@@ -231,6 +234,18 @@ impl StudioApp {
             // A pass with nothing to play punches in while playing, at its latch: its take starts
             // with the player's controller state there (ADR 0069 section 4.3, S2).
             punch_in: play.is_none(),
+            press: None,
+            latch_id: None,
+            // The takes carry the take-origin chunk: a file of this pass without a verified origin
+            // never takes legacy semantics (ADR 0073 amendment 2026-12-13, part 4.3).
+            press_format: self.press_pass.format,
+            // The pass records MIDI: recovery never reads a plan naming no journal as "no MIDI"
+            // (ADR 0073 amendment 2026-12-13, part 7.8).
+            midi_expected: self.midi_journal.is_some(),
+            // Its armed MIDI tracks (the journal header's tracks): recovery names them when the
+            // journal cannot be read (the coordinator's R1, 2026-12-16).
+            midi_tracks: if self.midi_journal.is_some() { self.midi_armed() } else { Vec::new() },
+            unplaced: None,
         });
     }
 
@@ -296,7 +311,15 @@ impl StudioApp {
     fn arm_recorder(&mut self) -> Result<Vec<transit_engine::io::Take>, String> {
         let midi = self.midi_armed();
         let mut takes = Vec::new();
+        self.midi_ticket = None;
+        self.press_pass.format = false;
         let audio = self.audio_armed();
+        // The MIDI capture is begun before any ticket of the pass is prepared (N7 judgment 4.A).
+        if !midi.is_empty()
+            && let Some(player) = &self.player
+        {
+            player.begin_midi_capture(&midi)?;
+        }
         if audio || midi.is_empty() {
             takes = self.arm_audio_takes()?;
         }
@@ -304,7 +327,16 @@ impl StudioApp {
             match &self.player {
                 Some(player) => {
                     let latch = if audio { self.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader) } else { None };
-                    player.prepare_midi_recording(midi, latch)?;
+                    // A MIDI-only punch prepares its own pressed ticket; a mixed one shares the
+                    // audio take's, which carries the press.
+                    let press = if audio {
+                        None
+                    } else {
+                        self.press_pass.take_pending().map(|p| transit_playback::record::start::Press { fallback: None, ..p })
+                    };
+                    player.prepare_midi_recording_pressed(midi, latch, press)?;
+                    // The ticket the pass latches by: its journal's header names it (part 7).
+                    self.midi_ticket = player.midi_recording_reader().map(|r| r.ticket().sequence());
                     self.midi_journal = Some(transit_engine::midi_journal::Writer::new(self.midi_journal_path()));
                 }
                 None if !audio => return Err("no audio device is open to record MIDI".into()),
@@ -327,6 +359,9 @@ impl StudioApp {
     /// taken yet. Control thread; the audio side only pushes. A failure is reported once and the
     /// pass carries on.
     fn journal_midi(&mut self, take: &transit_playback::MidiTake, plan: &transit_engine::io::Recording, flush: bool) {
+        // A punch's press lead on the MIDI side (ADR 0073 rule 3.13): its pieces in the plan and in
+        // the journal's header, before anything is placed (rule 3.12).
+        let plan = &self.plan_midi_press(take, plan);
         let (Some(journal), Some(point)) = (self.midi_journal.as_mut(), take.start) else { return };
         let s = self.engine.session();
         let latch = transit_engine::midi_journal::Latch {
@@ -343,6 +378,12 @@ impl StudioApp {
         // anything is placed (ADR 0073 rule 3.12): 0 until activation.
         let shifts = take.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: 0 }).collect();
         let header = transit_engine::midi_journal::Header::new(latch, &plan, loop_range, take.tracks.clone()).with_shifts(shifts);
+        // The transport identity of the latch, so recovery can tell this pass's journal from another
+        // run's (ADR 0073 amendment 2026-12-13, part 7): the pass's ticket and the latch's frame.
+        let header = match self.midi_ticket {
+            Some(transport) => header.with_latch(transit_engine::take_placement::LatchId { transport, output_frame: point.output_frame }),
+            None => header,
+        };
         let from = journal.consumed().min(take.events.len());
         let records: Vec<_> = take.events[from..].iter().filter_map(journal_record).collect();
         // Render-worker overruns while the pass recorded (ADR 0029) go in as marks, never events.
@@ -397,7 +438,15 @@ impl StudioApp {
             })
             .collect();
         if let Some(player) = &self.player {
-            player.prepare_recording(r, plan)?;
+            // The take files of a punch carry the pass's identity; each take's member index is its
+            // place in `plan`, the order the recovery plan lists them in.
+            let origin =
+                self.pass_id.map(|pass| transit_playback::record::press::PassOrigin { pass, session_rate: self.engine.session().sample_rate.hz() });
+            let press = self.press_pass.take_pending();
+            // Exactly the takes the recorder creates with the chunk: a pressed ticket with an origin.
+            let format = press.is_some() && origin.is_some();
+            player.prepare_recording_pressed(r, plan, press, origin)?;
+            self.press_pass.format = format;
         } else {
             r.arm(plan)?;
         }
@@ -424,7 +473,13 @@ impl StudioApp {
             self.midi_live = None;
             return;
         };
-        let events: Vec<_> = take.timed(self.engine.session().sample_rate.hz()).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect();
+        let pressed = self.take_plan.as_ref().is_some_and(|p| p.press.is_some());
+        let events: Vec<_> = take
+            .timed(self.engine.session().sample_rate.hz())
+            .iter()
+            .filter(|(offset, e)| super::press::kept_before_latch(pressed, *offset, e))
+            .filter_map(|(offset, e)| rec_event(*offset, e))
+            .collect();
         let start = latch.position.sample;
         let now = start + self.recording_elapsed(start);
         let cut = transit_engine::midi_take::Cut { start, pass: plan.pass, punch: plan.punch, stop: now - start, count_in: plan.count_in };
@@ -543,32 +598,26 @@ impl StudioApp {
     /// reported, the journal handed on. `count_in`: the count-in the pass phase carried (B10), for
     /// the plan fallback. Callers: `finish_recording`, the Player port.
     pub(super) fn place_pass(&mut self, count_in: Option<CountIn>) {
+        // The MIDI pass's press evidence is frozen into the plan while its reader is alive, before
+        // the audio is finalized and the MIDI pass is taken (N7 judgment 4.C): a Stop before any
+        // live journal update still journals and places the press.
+        if let (Some(take), Some(plan)) = (self.player.as_ref().and_then(Player::midi_recording_snapshot), self.take_plan.clone()) {
+            self.plan_midi_press(&take, &plan);
+        }
+        // Option B (B3): the MIDI pass's ticket, watched from its placement on.
+        let watched = self.player.as_ref().and_then(Player::midi_recording_reader);
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
-        let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
-        // Tests substitute only the device's finished files; placement and stop ordering stay real.
-        #[cfg(test)]
-        let finished = finished.or_else(|| self.finished_test_takes.take());
-        #[cfg(test)]
-        if finished.is_some() && self.test_approximate_at_finish {
-            self.test_approximate_start = true;
-        }
-        // Read after `finish`: the take writer's finalization can still place the start and mark it
-        // approximate (a placement that waited for the input clock, or a moved start, #587).
-        let approximate = self.pass_approximate();
+        // The MIDI pass is collected and its journal flushed before the audio take writer is
+        // joined (N7(a)): a writer blocked in a disk write never holds back the MIDI played since
+        // the last live journal update, and the drain survives a failing audio finalization. The
+        // final journal update reads only what the plan holds before `finish` (its start is the
+        // MIDI latch; the audio's press decision and lead never enter the header).
         let midi = self.player.as_ref().and_then(Player::finish_midi_recording);
         #[cfg(test)]
         let midi = midi.or_else(|| self.finished_test_midi.take());
-        let journal = self.midi_journal.take();
-        if finished.is_none() && midi.is_none() {
-            if let Some(journal) = journal {
-                journal.discard();
-            }
-            return;
-        }
-        let audio = finished.is_some();
         let mut plan = plan.unwrap_or_else(|| transit_engine::io::Recording {
             start: self.record_start,
             pass: None,
@@ -582,7 +631,66 @@ impl StudioApp {
             count_in: Some(count_in.or(self.sim_count_in_plan).map_or(0, |c| c.frames)),
             pass_id,
             punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         });
+        let mut journal = self.midi_journal.take();
+        if let Some(midi) = &midi {
+            // Whatever the last frame hadn't journaled reaches the file before the pass is placed:
+            // a crash while placing still leaves the whole pass.
+            self.midi_journal = journal.take();
+            self.journal_midi(midi, &plan, true);
+            journal = self.midi_journal.take();
+            // The last append may be the one that wrote the header (O.5.3).
+            if let Some(j) = journal.as_ref().filter(|j| plan.midi_journal.is_none() && (j.started() || j.failed())) {
+                plan.midi_journal = Some(j.path().to_path_buf());
+            }
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.test_at_writer_join.take() {
+            hook(self);
+        }
+        let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
+        // Tests substitute only the device's finished files; placement and stop ordering stay real.
+        #[cfg(test)]
+        let finished = finished.or_else(|| self.finished_test_takes.take());
+        #[cfg(test)]
+        if finished.is_some() && self.test_approximate_at_finish {
+            self.test_approximate_start = true;
+        }
+        // Read after `finish`: the take writer's finalization can still place the start and mark it
+        // approximate (a placement that waited for the input clock, or a moved start, #587).
+        let approximate = self.pass_approximate();
+        // A start the take writer could not place on the captured audio (#846): the take files hold
+        // every captured frame and the pass is kept whole, not placed, with the reason.
+        let unplaced = finished.is_some().then(|| self.recorder.as_ref().and_then(transit_playback::record::Recorder::unplaced)).flatten();
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.take());
+        // A start before the retained input (#429): both clocks' figures, so a tester's log tells
+        // which clock disagrees (the applied start survives `finish`).
+        if let Some(why) = unplaced.as_deref().filter(|why| why.contains(transit_playback::record::start::OUTSIDE_HISTORY))
+            && let Some(r) = self.recorder.as_mut()
+        {
+            let output = self.player.as_ref().map(|p| (p.clock_report(), p.output_latency));
+            log::warn!("recording: {why}: {}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
+        }
+        if finished.is_none() && midi.is_none() {
+            if let Some(journal) = journal {
+                journal.discard();
+            }
+            return;
+        }
+        let audio = finished.is_some();
+        // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
+        if audio {
+            self.plan_press_lead(&mut plan);
+        }
+        // The mark travels with the pass: Stop and any later recovery keep it not placed (#846).
+        plan.unplaced = unplaced;
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
             .is_some()
@@ -612,20 +720,16 @@ impl StudioApp {
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
         let mut report = String::new();
-        let mut journal = journal;
-        if let Some(midi) = &midi {
-            // Whatever the last frame hadn't journaled reaches the file before the pass is placed:
-            // a crash while placing still leaves the whole pass.
-            self.midi_journal = journal.take();
-            self.journal_midi(midi, &plan, true);
-            journal = self.midi_journal.take();
-            // The last append may be the one that wrote the header (O.5.3).
-            if let Some(j) = journal.as_ref().filter(|j| plan.midi_journal.is_none() && (j.started() || j.failed())) {
-                plan.midi_journal = Some(j.path().to_path_buf());
-            }
-        }
-        let mut events: Vec<_> =
-            midi.as_ref().map(|m| m.timed(rate).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect()).unwrap_or_default();
+        let mut events: Vec<_> = midi
+            .as_ref()
+            .map(|m| {
+                m.timed(rate)
+                    .iter()
+                    .filter(|(offset, e)| super::press::kept_before_latch(plan.press.is_some(), *offset, e))
+                    .filter_map(|(offset, e)| rec_event(*offset, e))
+                    .collect()
+            })
+            .unwrap_or_default();
         // The MIDI cut and the audio cut use the one end: what was stamped at or after it lies
         // past the punch-out (ADR 0069 section 1.5).
         if let Some(applied) = applied {
@@ -641,8 +745,15 @@ impl StudioApp {
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
+        // Each armed MIDI track's shift, 0 until activation, as the journal header writes them
+        // (ADR 0073 rule 3.12): placement reads the same shifts, and the press's loss is said of
+        // every armed track, also one that built no clip (review finding 1).
+        let shifts: Vec<transit_engine::take_placement::TrackShift> = midi
+            .as_ref()
+            .map(|m| m.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: 0 }).collect())
+            .unwrap_or_default();
         let midi_pass = midi.as_ref().map(|_| transit_engine::io::MidiPass {
-            shifts: Default::default(),
+            shifts: transit_engine::take_placement::Shifts(&shifts),
             plan: &plan,
             events: &events,
             stop: midi_end - plan.start,
@@ -650,13 +761,24 @@ impl StudioApp {
             held: &held,
         });
         let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
+        // An interruption the audio thread already marked is said with this pass's outcomes; one
+        // marked later, at the pass's receipts (B3).
+        if let (Some(reader), Some(m)) = (watched, midi.as_ref().filter(|m| m.start.is_some())) {
+            self.watch_press(reader, m.tracks.clone(), plan.pass_id, plan.press.as_ref().is_some_and(|p| p.press_lost));
+        }
         let mut placed = Vec::new();
+        // The audio sentence names its clips (not a loop pass's bare take count, which the MIDI
+        // sentence says again with its tracks).
+        let mut audio_named = false;
+        // What this pass has lost or left out, kept for a refusal's report (R2).
+        let mut warnings: Vec<String> = Vec::new();
         if audio {
-            self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
+            audio_named = self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
             placed.extend(pass.audio.iter().copied());
             if let Some(p) = problem {
                 log::warn!("recording: {p}");
                 report = format!("{report} ({p})");
+                warnings.push(format!("({p})"));
             }
         }
         if let Some(midi) = &midi {
@@ -664,7 +786,29 @@ impl StudioApp {
                 transit_engine::io::MidiOutcome::Placed(ids) => ids.clone(),
                 transit_engine::io::MidiOutcome::Empty | transit_engine::io::MidiOutcome::Refused => Vec::new(),
             };
-            self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
+            // The MIDI part is its own sentence after the audio one when that names its clips (a
+            // mixed pass names both its audio and its MIDI clips, N7).
+            if audio_named {
+                let mut midi_report = String::new();
+                self.report_midi_pass(&mut midi_report, &plan, midi, &events, &ids, pass.midi_takes);
+                if !midi_report.is_empty() {
+                    report = append_note(&report, ". ", &midi_report);
+                }
+            } else if audio && !pass.audio.is_empty() {
+                // A loop pass's audio sentence is its bare take count: a mixed one is one sentence
+                // naming its audio tracks, then its MIDI part, never the count sentence twice
+                // ("Recorded 2 takes on Vox and 2 takes (3 notes) on Keys", review delta2 C).
+                let mut midi_report = String::new();
+                self.report_midi_pass(&mut midi_report, &plan, midi, &events, &ids, pass.midi_takes);
+                report = format!("{report} on {}", self.track_names_of(&pass.audio).join(", "));
+                if let Some(rest) = midi_report.strip_prefix("Recorded ") {
+                    report = format!("{report} and {rest}");
+                } else if !midi_report.is_empty() {
+                    report = append_note(&report, "; ", &midi_report);
+                }
+            } else {
+                self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
+            }
             placed.extend(ids);
         }
         if let Some(why) = &pass.refused {
@@ -677,7 +821,12 @@ impl StudioApp {
                 }
                 j => j,
             };
-            report = format!("{}.", transit_engine::takes::pass::refused_note(why));
+            // A refusal adds to the report and never replaces it (R2; review delta2 6.2, delta4
+            // section 5 A and B): every warning already prepared for the pass follows the refusal.
+            if let Some(midi) = &midi {
+                warnings.extend(self.midi_warnings(&plan, midi, &events));
+            }
+            report = refused_report(why, &warnings);
             if let Err(not_stored) = self.retain_refused(journal, &plan) {
                 log::warn!("recording: {not_stored}");
                 report = format!("{report} {not_stored}");
@@ -743,17 +892,17 @@ impl StudioApp {
     /// Where the engine's messages and its count of short last laps stand before a placement, for
     /// [`StudioApp::report_lap_notes`] after it.
     pub(crate) fn lap_mark(&self) -> LapMark {
-        LapMark { messages: self.engine.message_pushes(), short: self.engine.short_laps() }
+        LapMark { messages: self.engine.message_pushes(), short: self.engine.short_laps(), notices: self.engine.notices().mark() }
     }
 
     /// End `report` with what the engine said, since `mark`, about laps of this pass that
-    /// are not a take of their own (#522, #634), after the placement reports: a final take past the
-    /// lap limit, said once, audio recorded before bar 1 that is not in its clip (ADR 0052), and
-    /// each last lap too short to be a take with the file that keeps it.
+    /// are not a take of their own (#522, #634) and about recorded MIDI events no tick can sound (#808), after the placement reports: a final take past the
+    /// lap limit, said once, and each last lap too short to be a take with the file that keeps it.
     /// More than two such files, or any whose note the engine's 100-message list no longer holds,
     /// are given as their exact count (the engine counts them as it places) and the log. The
     /// engine logged each note. Stop and crash recovery both end their report with it.
     pub(crate) fn report_lap_notes(&mut self, report: &mut String, mark: LapMark) {
+        use transit_engine::midi_take::is_unplayable_note;
         use transit_engine::take_laps::{OVER_LIMIT_NOTE, SHORT_LAP_NOTE};
         let files = self.engine.short_laps().saturating_sub(mark.short);
         let said = self.engine.messages_since(mark.messages);
@@ -763,10 +912,50 @@ impl StudioApp {
                 notes.push(m);
             }
         }
-        // Audio recorded before bar 1 stays in its file, said per take (ADR 0052 decision 11).
-        let early = transit_engine::io::BEFORE_BAR_ONE_NOTE;
-        notes.extend(said.iter().filter(|m| m.starts_with(early)).map(|m| m.trim_end_matches('.').to_string()));
+        // A recorded event no tick of its clip can sound (#808): kept in the clip, said here so the
+        // musician who loses the sound hears of it, once, after the lap-limit note.
+        for m in said.iter().filter(|m| is_unplayable_note(m)).map(|m| m.trim_end_matches('.').to_string()) {
+            if !notes.contains(&m) {
+                notes.push(m);
+            }
+        }
         let short: Vec<String> = said.iter().filter(|m| m.starts_with(SHORT_LAP_NOTE)).map(|m| m.trim_end_matches('.').to_string()).collect();
+        // This pass's recording outcomes (ADR 0073 amendment 2026-12-13, part 5, and part 7.7's
+        // MIDI press loss), each take's its own notice with its track (the recording-notice
+        // rulings of 2026-12-15), said from their grouped view: one sentence per outcome, worst
+        // first, the outcome and then the tracks it happened on ("The beginning of this recording
+        // was unavailable. ... Tracks: Bass, Keys"; past three tracks "Bass, Keys and 7 more"),
+        // each reason once. Known limit (review finding 2): very long track names in a narrow
+        // window can still push names past the bar's edge; the outcome itself comes first, and the
+        // notice surface (a separate job) is where every name is shown in full.
+        // They LEAD the report, so no width hides a loss or an estimate. A take kept unplaced is
+        // one of them, with its path, at Stop as at recovery (review finding 4: never left out
+        // because another take of the pass was placed); the complete message, every track with
+        // its reason, is `transit_engine::notice::report`.
+        let events: Vec<&transit_engine::notice::Event> =
+            self.engine.notices().since(mark.notices).filter(|e| transit_engine::recording_notice::is_recording(e)).collect();
+        let groups = transit_engine::notice::grouped(events.iter().copied());
+        let outcomes: Vec<String> = groups
+            .iter()
+            .map(|g| {
+                let mut reasons: Vec<&str> = Vec::new();
+                for r in g.events.iter().map(|e| e.reason.trim_end_matches('.')) {
+                    if !reasons.contains(&r) {
+                        reasons.push(r);
+                    }
+                }
+                // The outcome first, then whom (review finding 2): a clipped status bar shows
+                // what went wrong before the names.
+                let tracks = g.subjects().iter().all(|(s, _)| matches!(s, transit_engine::notice::Subject::Track { .. }));
+                let label = match (tracks, g.subjects().len() > 1) {
+                    (true, false) => "Track",
+                    (true, true) => "Tracks",
+                    (false, false) => "Recording",
+                    (false, true) => "Recordings",
+                };
+                format!("{}. {label}: {}", reasons.join(". "), transit_engine::notice::subjects_text(g))
+            })
+            .collect();
         if files > 2 || u64::try_from(short.len()).unwrap_or(u64::MAX) != files {
             notes.push(format!("{SHORT_LAP_NOTE}: {files} take files keep such a lap (see the log)"));
         } else {
@@ -775,6 +964,23 @@ impl StudioApp {
         if !notes.is_empty() {
             *report = append_note(report, ". ", &format!("{}.", notes.join(". ")));
         }
+        // The complete message (every track with its reason), once per pass, to the log the
+        // status line's sentences already go to (`transit.log`, which Help > Debug Logging names
+        // and Copy diagnostics ends with), so "and 10 more" can be looked up (review finding 3;
+        // interim until the notice surface exists).
+        if !events.is_empty() {
+            write_full_report(&transit_engine::notice::report(events.iter().copied()));
+        }
+        if !outcomes.is_empty() {
+            let lead = outcomes.join(". ");
+            *report = if report.is_empty() { format!("{lead}.") } else { format!("{lead}. {report}") };
+        }
+    }
+
+    /// Test only: the complete messages written so far on this thread, taken.
+    #[cfg(test)]
+    pub(crate) fn take_full_reports() -> Vec<String> {
+        FULL_REPORTS.with(|r| std::mem::take(&mut *r.borrow_mut()))
     }
 
     /// The most laps a cycle recording pass records ([`transit_engine::take_laps::MAX_LAPS`]);
@@ -861,6 +1067,30 @@ impl StudioApp {
         }
     }
 
+    /// The warnings a MIDI pass's report carries whatever becomes of the pass (R2): the events its
+    /// capture dropped, the notes played before its count-in, controller values not kept.
+    fn midi_warnings(
+        &self,
+        plan: &transit_engine::io::Recording,
+        midi: &transit_playback::MidiTake,
+        events: &[transit_engine::midi_take::RecEvent],
+    ) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if midi.dropped > 0 {
+            warnings.push(format!("{}: the capture queue was full.", events_lost(midi.dropped, true)));
+        }
+        let early = transit_engine::midi_take::played_before_count_in(plan, events);
+        if early > 0 {
+            warnings.push(format!("{}.", before_count_in_note(early)));
+        }
+        let lost = self.player.as_ref().map_or(0, transit_playback::Player::midi_held_lost);
+        if lost > 0 {
+            let n = usize::try_from(lost).unwrap_or(usize::MAX);
+            warnings.push(format!("{} held when the take started not kept: the controller snapshot queue was full.", counted(n, "controller value")));
+        }
+        warnings
+    }
+
     /// The report, selection and take lanes after a MIDI pass placed `ids` (none: nothing played).
     fn report_midi_take(&mut self, report: &mut String, midi: &transit_playback::MidiTake, ids: &[transit_model::ClipId], takes: usize) {
         if ids.is_empty() {
@@ -903,6 +1133,22 @@ impl StudioApp {
         if let Some((t, _)) = ids.first().and_then(|id| s.find_clip(*id)) {
             self.ui.focus_track = Some(t);
         }
+    }
+
+    /// The names of the tracks the clips `ids` are on (on any playlist: a take of an earlier lap
+    /// lives on one that is not the active one), each once, in the order of `ids`.
+    fn track_names_of(&self, ids: &[transit_model::ClipId]) -> Vec<String> {
+        let s = self.engine.session_arc();
+        let mut names: Vec<String> = Vec::new();
+        for id in ids {
+            let track = s.tracks.iter().find(|t| t.playlists.iter().flat_map(|p| p.clips.iter()).any(|c| c.id == *id));
+            if let Some(t) = track
+                && !names.contains(&t.name)
+            {
+                names.push(t.name.clone());
+            }
+        }
+        names
     }
 
     /// After cycle recording, open the take lanes of each track where `ids` (just recorded) made
@@ -960,7 +1206,8 @@ impl StudioApp {
     }
 
     /// The report after the audio of a pass placed `ids` as `takes` takes (B.7), written to
-    /// `report`; the clips are selected.
+    /// `report`; the clips are selected. True when the report names the placed clips (false for a
+    /// pass cut into laps, whose report is its take count).
     fn report_takes(
         &mut self,
         report: &mut String,
@@ -968,20 +1215,20 @@ impl StudioApp {
         ids: &[transit_model::ClipId],
         new_take: &[TrackId],
         takes: usize,
-    ) {
+    ) -> bool {
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         // Cut into laps: loop recording, or a take that ran past the end of the loop it cycled over (#567).
         if plan.pass.is_some() || (plan.cycle.is_some() && passes > 1) {
             self.show_new_takes(ids);
             *report = if passes > 0 { format!("Recorded {}", counted(passes, "take")) } else { "Loop-recorded 0 takes".into() };
-            return;
+            return false;
         }
         let s = self.engine.session_arc();
         let placed: Vec<(TrackId, &transit_model::Clip)> = ids.iter().filter_map(|id| s.find_clip(*id)).collect();
         let Some(longest) = placed.iter().map(|(_, c)| c.length).max() else {
             *report = "No audio clips placed".into();
-            return;
+            return true;
         };
         let mut names: Vec<String> = Vec::new();
         for (t, _) in &placed {
@@ -1004,6 +1251,7 @@ impl StudioApp {
         if let Some((t, _)) = placed.first() {
             self.ui.focus_track = Some(*t);
         }
+        true
     }
 }
 
@@ -1037,6 +1285,16 @@ pub(crate) fn events_lost(n: u64, leading: bool) -> String {
 
 /// What the status line adds when `n` notes were played before the count-in started (before the
 /// latch without a count-in): they are not in the take.
+/// The report of a refused pass (R2: a refusal adds to the report and never replaces it): the
+/// refusal, then every warning already prepared for the pass, in order.
+fn refused_report(why: &str, warnings: &[String]) -> String {
+    let mut report = format!("{}.", transit_engine::takes::pass::refused_note(why));
+    for warning in warnings {
+        report = format!("{report} {warning}");
+    }
+    report
+}
+
 pub(crate) fn before_count_in_note(n: usize) -> String {
     if n == 1 {
         "1 note played before recording began was not recorded".into()
@@ -1052,15 +1310,43 @@ pub(crate) const HALF_SPEED_WHILE_RECORDING: &str = "Half-Speed Playback is not 
 /// Where the engine's messages and its count of short last laps stood before a placement.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LapMark {
-    messages: u64,
+    pub(crate) messages: u64,
     short: u64,
+    /// The engine's notice log before the placement: this pass's notices are those after it.
+    pub(crate) notices: transit_engine::notice::EventId,
+}
+
+/// Write a pass's complete outcome message to the log (a warning: it says what was lost or is
+/// uncertain), one record, every line of it.
+fn write_full_report(text: &str) {
+    log::warn!(
+        "recording: what this pass's recordings came to, every track with its reason:
+{text}"
+    );
+    #[cfg(test)]
+    FULL_REPORTS.with(|r| r.borrow_mut().push(text.to_string()));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the complete messages of the passes' outcomes written on this thread.
+    static FULL_REPORTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A captured event as the journal keeps it (device frame, not yet placed); None for what
 /// [`rec_event`] cannot keep.
 fn journal_record(e: &transit_playback::midi_capture::CapturedEvent) -> Option<transit_engine::midi_journal::Record> {
     let kept = rec_event(0, e)?;
-    Some(transit_engine::midi_journal::Record { frame: e.frame, track: e.track, channel: e.channel, approximate: e.approximate, msg: kept.msg })
+    Some(transit_engine::midi_journal::Record {
+        frame: e.frame,
+        track: e.track,
+        channel: e.channel,
+        approximate: e.approximate,
+        msg: kept.msg,
+        lead: e.lead,
+        unmapped: e.unmapped,
+        press: e.press,
+    })
 }
 
 /// The pass's live controller snapshot (ADR 0069 section 4.3, S1) as the engine takes it: the
@@ -1076,6 +1362,10 @@ fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::midi_take::
                 channel: h.channel,
                 message: h.message,
                 approximate: false,
+                lead: 0,
+                unmapped: false,
+                press: false,
+                ticket: 0,
             };
             let kept = rec_event(0, &as_captured)?;
             Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: kept.msg, order: h.order })

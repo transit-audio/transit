@@ -303,7 +303,9 @@ fn select_split(e: &mut Engine, p: &Value) -> Result<Value> {
         let mut nc = c.clone();
         nc.id = s.new_clip_id();
         nc.content = ClipContent::Midi { sequence: transit_midi::Sequence { notes: hit.into(), ctrls: hit_ctrls } };
-        crate::edit::place_clip(s, nt, nc);
+        // A copy keeps its clip's lock, so overlapping sources can refuse each other's copies:
+        // then the split is refused whole rather than drop notes (#819).
+        crate::edit::try_place_clip(s, nt, nc)?;
     }
     Ok(json!({"matched": matched, "split": split, "tracks": new_tracks.values().collect::<Vec<_>>()}))
 }
@@ -413,7 +415,7 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
             }
             let cid = s.new_clip_id();
             let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-            crate::edit::place_clip(s, t, Clip::midi(cid, name, at, (end - at).max(1), transit_midi::Sequence::default()));
+            crate::edit::try_place_clip(s, t, Clip::midi(cid, name, at, (end - at).max(1), transit_midi::Sequence::default()))?;
             cid
         }
     };
@@ -798,7 +800,7 @@ fn retro_record(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let cid = s.new_clip_id();
     let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, t, Clip::midi(cid, name, start, (end - start).max(1), seq));
+    crate::edit::try_place_clip(s, t, Clip::midi(cid, name, start, (end - start).max(1), seq))?;
     s.midi_originals.insert(cid.0, performance);
     Ok(json!({"recorded": n, "clip": cid, "quantized": quantized}))
 }
@@ -975,6 +977,28 @@ mod tests {
         assert!((e.session().tempo.tempo_at_tick(0) - 120.0).abs() < 1e-9);
         e.execute("event.identify_beat", &json!({"start": 0, "end": 192_000, "bars": 1})).unwrap();
         assert!((e.session().tempo.tempo_at_tick(0) - 60.0).abs() < 1e-9);
+    }
+
+    /// Two overlapping clips split together, the first time-locked: its copy on the new track
+    /// keeps the lock, so the second copy cannot land over it. The split is refused whole and no
+    /// note is lost (#819; it used to drop the second clip's notes without a word).
+    #[test]
+    fn a_split_that_cannot_place_every_copy_is_refused_and_keeps_every_note() {
+        let (mut e, t) = midi_engine();
+        let note = |pitch: u8| transit_midi::Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 480 };
+        let s = e.session_mut();
+        let (a, b) = (s.new_clip_id(), s.new_clip_id());
+        let seq = || transit_midi::Sequence { notes: vec![note(36), note(72)].into(), ctrls: vec![] };
+        let mut first = Clip::midi(a, "a", 0, 48_000, seq());
+        first.time_locked = true;
+        s.track_mut(t).and_then(|t| t.playlist_mut()).unwrap().clips = vec![first, Clip::midi(b, "b", 24_000, 48_000, seq())];
+        let before = e.session().clone();
+        e.execute("edit.select", &json!({"clips": [a.0, b.0]})).unwrap();
+        let selected = e.session().clone();
+        let r = e.execute("event.select_split_notes", &json!({"pitch_from": 60, "pitch_to": 127, "action": "split"}));
+        assert!(matches!(r, Err(crate::EngineError::Refused(_))), "{r:?}");
+        assert!(*e.session() == selected, "nothing changed: every note is where it was");
+        assert_eq!(e.session().tracks, before.tracks);
     }
 
     #[test]

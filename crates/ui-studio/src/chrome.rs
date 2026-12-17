@@ -442,14 +442,15 @@ pub fn row_has_gutter(ui: &Ui) -> bool {
 /// A right-click on the widget while its own menu is open reopens the menu at the new pointer in
 /// that one click (#769), as Ableton and Logic do; see [`ContextMenu::show`].
 pub fn context_menu(response: &Response, checks: bool) -> ContextMenu {
-    ContextMenu { popup: egui::Popup::context_menu(response).style(menu_style_for(checks)), secondary: response.secondary_clicked() }
+    ContextMenu { popup: egui::Popup::context_menu(response).style(menu_style_for(checks)), secondary: response.secondary_clicked(), keyed: false }
 }
 
-/// A context menu from [`context_menu`]: egui's popup and whether this frame's secondary click
-/// landed on the menu's widget.
+/// A context menu from [`context_menu`]: egui's popup, whether this frame's secondary click
+/// landed on the menu's widget, and whether the keyboard opened it this frame.
 pub struct ContextMenu {
     popup: egui::Popup<'static>,
     secondary: bool,
+    keyed: bool,
 }
 
 impl ContextMenu {
@@ -463,12 +464,19 @@ impl ContextMenu {
     /// `response` opens it under the widget's bottom-left corner, where it stays until it closes.
     /// Call after [`Self::id`], if any.
     pub fn keyboard(self, response: &Response) -> Self {
+        let at = response.rect.left_bottom();
+        self.keyboard_at(response, at)
+    }
+
+    /// [`Self::keyboard`] for a widget whose menu belongs to a part of it (a clip on the
+    /// timeline): the keyboard opens the menu at `at` instead of under the widget.
+    pub fn keyboard_at(self, response: &Response, at: egui::Pos2) -> Self {
         let ctx = self.popup.ctx().clone();
         let id = self.popup.get_id();
         let anchor = id.with("keyboard_anchor");
         let pressed = response.has_focus() && crate::shortcuts::pressed(&ctx, crate::shortcuts::Action::OpenContextMenu);
         if pressed {
-            ctx.data_mut(|d| d.insert_temp(anchor, response.rect.left_bottom()));
+            ctx.data_mut(|d| d.insert_temp(anchor, at));
         } else if self.secondary || !egui::Popup::is_id_open(&ctx, id) {
             // A right-click opens it at the pointer again; a closed menu forgets the keyboard.
             ctx.data_mut(|d| d.remove::<egui::Pos2>(anchor));
@@ -476,10 +484,15 @@ impl ContextMenu {
         match ctx.data(|d| d.get_temp::<egui::Pos2>(anchor)) {
             Some(at) => {
                 let popup = self.popup.at_position(at);
-                Self { popup: if pressed { popup.open_memory(egui::SetOpenCommand::Bool(true)) } else { popup }, ..self }
+                Self { popup: if pressed { popup.open_memory(egui::SetOpenCommand::Bool(true)) } else { popup }, keyed: pressed, ..self }
             }
             None => self,
         }
+    }
+
+    /// Whether the keyboard opened the menu on this frame ([`Self::keyboard_at`]).
+    pub fn opened_by_keyboard(&self) -> bool {
+        self.keyed
     }
 
     /// Shows the menu while it is open.

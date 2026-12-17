@@ -98,10 +98,16 @@ impl StudioApp {
     /// is learned and the question errs toward asking. The first read's bytes are stored either
     /// way.
     pub(crate) fn capture_states_checked(&mut self, recheck: bool) -> Result<(), String> {
-        // Saving must not supersede the prerequisite of an admitted Play/Locate.
-        let action_pending = !self.sync_allowed();
-        let changed = self.player.as_ref().is_some_and(|p| !p.has_requested_session(&self.engine.session_arc()));
-        if (action_pending && changed) || !self.sync_player_session() {
+        // Saving must not supersede the prerequisite of an admitted Play/Locate. While one is
+        // pending the capture is refused only when the document itself changed since the Player's
+        // requested session; otherwise nothing is published: a waiting Low Latency or monitor
+        // change is a preference, not document state, and waits for `sync_allowed()` (ADR 0062,
+        // ruling of 2026-12-11).
+        if !self.sync_allowed() {
+            if self.player.as_ref().is_some_and(|p| !p.has_requested_session(&self.engine.session_arc())) {
+                return Err(STILL_UPDATING.into());
+            }
+        } else if !self.sync_player_session() {
             return Err(STILL_UPDATING.into());
         }
         let stable = recheck && self.stable_read();
@@ -278,11 +284,14 @@ impl StudioApp {
         let state_changed = p.take_plugin_state_changed();
         // The outputs each live instrument declares (ADR 0068): the engine's commands and the input
         // picker read them from its table, refreshed when an instance that declares any comes or goes.
+        // With them goes the live instance's own name, the one its card shows: a route made from an
+        // output saves it, so a replaced instrument is named by it (#838).
         if p.take_plugin_outputs_changed() {
             let slots: Vec<(transit_model::TrackId, String)> =
                 self.engine.session().tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| (t.id, i.plugin.clone()))).collect();
             for (t, plugin) in slots {
-                self.engine.set_plugin_outputs(t, &plugin, p.plugin_outputs(t, transit_mix::INSTRUMENT_SLOT));
+                let name = p.live_name(t, transit_mix::INSTRUMENT_SLOT).unwrap_or_default();
+                self.engine.set_plugin_outputs(t, &plugin, name, p.plugin_outputs(t, transit_mix::INSTRUMENT_SLOT));
             }
         }
         if discard {

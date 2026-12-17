@@ -214,7 +214,9 @@ fn one_locate_fewer_still_retains_the_endpoint_for_continue() {
 }
 
 /// A start the audio side refuses because the session changed under it (the Play's precondition
-/// publishes a new track, and before its plan is prepared Low Latency publishes a newer one):
+/// publishes a new track, and before its plan is prepared the host publishes a newer one; a Low
+/// Latency change no longer does, since it waits for `sync_allowed()`, ADR 0062's ruling of
+/// 2026-12-11, so the test publishes the newer session itself):
 /// submitted after the step that plays 49024 to 49536 of the selection 48000 to 50048, it is
 /// serviced in the callback that plays the selection out to its end, so its refusal is drained in
 /// the same admission as the natural end.
@@ -230,7 +232,8 @@ fn refused_in_the_ending_callback(app: &mut StudioApp) {
     assert!(app.is_playing() && app.engine.transport.position == 49_536, "{}", app.status);
     app.run("track.new", json!({"kind": "audio"})).unwrap();
     assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap()["transport"], "submitted");
-    app.run("options.low_latency", json!({"value": true})).unwrap();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert!(app.sync_player_session(), "the newer session is published");
 }
 
 /// StartPending: the only start of the group is refused in the callback that ends the playing
@@ -241,12 +244,11 @@ fn a_start_refused_with_the_natural_end_still_retains_the_endpoint() {
     let mut app = app();
     refused_in_the_ending_callback(&mut app);
     let seen = trace_then_continue(&mut app);
-    let trace = vec![x(true, true, 96_000, 0, "Play pending"), x(false, false, 50_048, 0, SUPERSEDED), x(false, false, 50_048, 0, LOW_LATENCY)];
+    let trace = vec![x(true, true, 96_000, 0, "Play pending"), x(false, false, 50_048, 0, SUPERSEDED)];
     assert_eq!(seen, (trace, (true, 50_048), vec![50_560, 51_072, 51_584]));
 }
 
 const SUPERSEDED: &str = "The audio engine rejected that change because the session changed under it.";
-const LOW_LATENCY: &str = "Low Latency on: 0 inserts bypassed, 0.0 ms saved";
 
 /// Play from stopped, then Stop: the Stop's completion and the playback's end are read in the same
 /// admission. A Stop is not a natural end: the retained position is the one the Stop leaves (where

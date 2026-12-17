@@ -13,7 +13,8 @@ use transit_model::{MidiInput, MidiOutPort, MidiPort};
 
 type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
-const LOOKAHEAD: u32 = 128;
+/// The ingress lookahead every native MIDI input route gives its events, in output-device frames.
+pub(crate) const LOOKAHEAD: u32 = 128;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;
@@ -31,6 +32,9 @@ pub struct Status {
     pub timing_quality: Option<crate::device_clock::Quality>,
     /// The bound of a `Measured` map: the calibration's uncertainty in nanoseconds.
     pub timing_uncertainty_ns: Option<u64>,
+    /// The output device clock has settled ([`crate::device_clock::ClockReport::settled`]): one
+    /// steady answer while single fits come and go. What the External Instrument's Measure gates on.
+    pub timing_settled: bool,
     /// External MIDI destinations (#61): output ports, per-track state, counters.
     pub output: midi_out::OutputStatus,
     /// Input ports muted by the feedback storm detector (#99), until the user re-enables them.
@@ -750,12 +754,18 @@ impl Native {
                 // needs no instrument binding.
                 let external = track.midi_output.is_external() && !track.is_rack();
                 // A rack (ADR 0034) has no instrument: the engine fans its input out to the members.
+                // A track whose instrument has no binding (loading, being replaced, failed, or none)
+                // keeps its input through a capture-only route, as an external destination does: its
+                // input stays open, a recording takes what is played and the controller state stays
+                // current, and nothing is delivered (#760: input ownership follows the selection).
+                let bound = if track.is_rack() || external { None } else { owner.binding(track.id, INSTRUMENT_SLOT) };
+                let capture_only = !track.is_rack() && !external && bound.is_none();
                 let target = if track.is_rack() {
                     Some(transit_mix::rack_binding(track.id))
-                } else if external {
+                } else if external || capture_only {
                     Some((track.id, INSTRUMENT_SLOT, SlotGen::VACANT))
                 } else {
-                    owner.binding(track.id, INSTRUMENT_SLOT)
+                    bound
                 };
                 // No self-echo (#99): the echo is held back per input port when it is the same
                 // device as the destination, unless the track allows it.
@@ -771,7 +781,7 @@ impl Native {
                             target,
                             channels,
                             lookahead: LOOKAHEAD,
-                            deliver: !external,
+                            deliver: !external && !capture_only,
                             echo: external,
                             self_echo: false,
                         },

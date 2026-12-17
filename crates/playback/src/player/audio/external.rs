@@ -219,13 +219,20 @@ impl External {
         let frame = self.played;
         self.played = self.played.saturating_add(block.frames as u64);
         let chase = jump || !self.was_playing;
-        let any_solo = session.tracks.iter().any(|t| t.mixer.solo);
+        // As the mix counts it: an inactive track's solo solos nothing (ADR 0058 decision 6).
+        let any_solo = session.tracks.iter().any(|t| t.mixer.solo && !t.inactive);
         for track in &session.tracks {
             if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
                 continue;
             }
             let host = block.host_for(track.external_instrument().is_some());
-            let silent = track.mixer.mute || (any_solo && !track.mixer.solo && !track.mixer.solo_safe);
+            // ADR 0058 decision 6 as amended 2026-12-13 (#818): a mute beats solo, and the mutes that
+            // reach a hardware track are its own, a muted group (or a group on a muted VCA) around it at any depth (the mix closes
+            // that group's strip; here there is no strip, so the walk asks) and its VCA's. A track inside
+            // a soloed group, or on a soloed VCA, plays: their Solo is their members'. The walks allocate nothing.
+            let muted = track.mixer.mute || session.inside_muted_folder(track) || session.vca_of(track).is_some_and(|v| v.mixer.mute);
+            let silent = muted
+                || (any_solo && !track.mixer.solo && !track.mixer.solo_safe && !session.inside_soloed_folder(track) && !session.on_soloed_vca(track));
             let (out, held) = (&mut self.out, &mut self.held);
             let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
@@ -352,6 +359,10 @@ fn release_unsounded(out: &mut Producer, h: &mut Held, session: &Session, track:
 #[cfg(test)]
 #[path = "external_edit_tests.rs"]
 mod edit_tests;
+
+#[cfg(test)]
+#[path = "external_solo_tests.rs"]
+mod solo_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

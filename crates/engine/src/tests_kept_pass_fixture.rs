@@ -38,7 +38,16 @@ pub(in crate::kept_pass) fn write_journal(path: &Path, plan: &Recording, tracks:
 
 /// A note on `track`, from frame 100 to frame 4 000.
 pub(in crate::kept_pass) fn note(track: TrackId) -> [Record; 2] {
-    let on = Record { frame: 100, track, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 60, velocity: 90 } };
+    let on = Record {
+        frame: 100,
+        track,
+        channel: 0,
+        approximate: false,
+        msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
     [on, Record { frame: 4_000, msg: Msg::NoteOff { pitch: 60, velocity: 0 }, ..on }]
 }
 

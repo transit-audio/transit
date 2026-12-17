@@ -87,7 +87,17 @@ fn app() -> (StudioApp, TrackId) {
 }
 
 fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
-    CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+    CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    }
 }
 
 fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
@@ -122,6 +132,12 @@ fn record_counted(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Opti
         count_in: Some(count_in),
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(stop, None, None);
@@ -325,6 +341,12 @@ fn the_lane_shows_a_growing_recording_clip_with_the_notes_played_so_far_until_st
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(&mut app, true);
     app.start_play(4 * BEAT, None, None);
@@ -372,6 +394,12 @@ fn journaled_pass(app: &mut StudioApp, t: TrackId, journal: &std::path::Path) {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(4 * BEAT, None, None);
@@ -398,6 +426,31 @@ fn a_pass_is_journaled_each_frame_with_its_latch_and_the_clean_stop_deletes_the_
     assert!(!path.exists(), "a clean Stop deletes the journal");
     assert_eq!(app.engine.session().track(t).unwrap().clips().len(), 1);
     assert!(app.midi_journal.is_none());
+}
+
+/// N7(a): at Stop the MIDI pass is drained and its journal flushed before the audio take writer is
+/// joined, so a writer blocked in its disk write never holds back the MIDI played since the last
+/// live journal update (a crash then keeps it). The hook reads the journal on disk at the join.
+#[test]
+fn the_final_midi_drain_is_on_disk_before_the_audio_take_writer_is_joined() {
+    let (mut app, t) = app();
+    let dir = folder("drain");
+    let path = midi_journal::journal_path(&dir, "Song");
+    journaled_pass(&mut app, t, &path);
+    assert_eq!(midi_journal::read(&path).unwrap().records.len(), 4);
+    // Played since the last live journal update: only the final drain takes it.
+    let frames = |beats: f64| LATCH + (beats * BEAT as f64) as u64;
+    let mut take = app.finished_test_midi.clone().unwrap();
+    take.events.extend([on(frames(4.0), t, 67), off(frames(4.5), t, 67)]);
+    app.finished_test_midi = Some(take);
+    let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (at_join, journal) = (seen.clone(), path.clone());
+    app.test_at_writer_join = Some(Box::new(move |_| at_join.set(Some(midi_journal::read(&journal).ok().map(|j| j.records.len())))));
+    app.stop_play();
+    let at_join = seen.get().expect("the hook ran at the writer join");
+    assert_eq!(at_join, Some(6), "the whole pass on disk before the writer is joined");
+    assert_eq!(app.engine.session().track(t).unwrap().clips().len(), 1);
+    assert!(!path.exists(), "a clean Stop still deletes the journal");
 }
 
 /// A pass whose app dies after its autosave is written: the journal and the plan stay on disk.
@@ -484,7 +537,7 @@ fn a_clean_stop_deletes_the_journal_once_the_autosave_without_the_recording_land
     flush(&app);
     assert!(path.is_file(), "not yet: the second write has only just landed");
     app.poll_journal();
-    assert!(!path.exists() && app.placed_journal.is_none());
+    assert!(!path.exists() && app.held_journals.is_empty());
     app.close_autosave();
     let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
     assert_eq!(left.len(), 1);
@@ -498,7 +551,7 @@ fn saving_the_session_releases_a_held_journal() {
     let file = root.join("Song.transit").to_string_lossy().into_owned();
     app.run("session.save", json!({"path": file})).unwrap();
     app.poll_journal();
-    assert!(!path.exists() && app.placed_journal.is_none());
+    assert!(!path.exists() && app.held_journals.is_empty());
 }
 
 #[test]
@@ -551,6 +604,12 @@ fn cycling(app: &mut StudioApp, at: i64) {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(at, None, None);
@@ -708,6 +767,10 @@ fn controller_only_capture_reaches_the_clip_through_host_stop_and_is_undoable() 
         channel: 3,
         message: Message::Control { cc: 64, value },
         approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
     });
     record(&mut app, 2 * BEAT, None, 6 * BEAT, pass(t, Some(2 * BEAT), events.to_vec()));
     let clips = app.engine.session().track(t).unwrap().clips();
@@ -782,7 +845,12 @@ fn recovery_of_a_looped_pass_past_the_lap_limit_keeps_every_lap() {
     let (next, _) = recovered(&root);
     let status = next.status.clone();
     assert!(status.starts_with("Recovered "), "{status}");
-    assert!(status.ends_with(&transit_engine::take_laps::over_limit_note(2)), "{status}");
+    // The four-sample laps hold no tick a recorded event could sound at their edge: the recovery
+    // status says so (#808) after the lap-limit note.
+    let over = transit_engine::take_laps::over_limit_note(2);
+    let (_, after) = status.split_once(over.as_str()).unwrap_or_else(|| panic!("{status}"));
+    assert!(transit_engine::midi_take::is_unplayable_note(after.trim_start_matches(". ")), "{status}");
+    assert!(status.ends_with("hear them."), "{status}");
     let tr = next.engine.session().track(t).unwrap();
     let mut takes: Vec<(i64, i64, Vec<u8>)> = tr
         .playlists

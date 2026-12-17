@@ -240,7 +240,7 @@ impl Driver {
     pub(crate) fn supports_output_ready(&mut self, _buffers: &Buffers) -> bool {
         let ready = self.vtbl().outputReady;
         // SAFETY: `outputReady()` takes no pointers. Host thread, with buffers created and the
-        // driver not started, which is where cpal and the SDK sample host probe it.
+        // driver not started.
         check(unsafe { ready(self.this()) }).is_ok()
     }
 
@@ -326,8 +326,8 @@ impl Drop for Buffers {
 pub(crate) struct Running(Buffers);
 
 /// The driver object as the buffer-switch callback uses it on the driver's thread: `outputReady`
-/// after the output buffers are filled, and `getSamplePosition` on the `bufferSwitch` path (the SDK
-/// sample host makes both calls from inside `bufferSwitch`). It does not own a reference: the
+/// after the output buffers are filled, and `getSamplePosition` on the `bufferSwitch` path (both are
+/// made from inside `bufferSwitch`). It does not own a reference: the
 /// session that holds it is torn down (stop, disposeBuffers, callback state freed) before the
 /// [`Driver`] releases the object.
 pub(crate) struct CallbackDriver(NonNull<IAsio>);
@@ -361,7 +361,7 @@ impl CallbackDriver {
         let (mut position, mut stamp) = (AsioSamples::default(), AsioTimeStamp::default());
         let get = self.vtbl().getSamplePosition;
         // SAFETY: `getSamplePosition(ASIOSamples *, ASIOTimeStamp *)` writes one 8-byte structure
-        // through each local pointer; called from inside `bufferSwitch` as the SDK sample host does.
+        // through each local pointer; called from inside `bufferSwitch`.
         check(unsafe { get(self.0.as_ptr(), &mut position, &mut stamp) }).ok()?;
         Some((position.value(), stamp.value()))
     }

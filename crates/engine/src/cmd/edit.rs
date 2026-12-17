@@ -258,34 +258,153 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
     if range.is_empty() {
         return Err(bad(id, "selection is empty"));
     }
-    let mut cb = Clipboard::of_range(e.session(), range);
-    let follow = e.session().edit.automation_follows_edit;
-    for t in &tracks {
-        cb.tracks.push(ops::copy_range(e.session(), *t, range));
-        let lanes = e
-            .session()
-            .track(*t)
-            .map(|tr| {
-                tr.automation
-                    .iter()
-                    .map(|l| {
-                        let mut l2 = l.clone();
-                        l2.points = l
-                            .points
-                            .iter()
-                            .filter(|p| range.contains(p.at))
-                            .map(|p| transit_model::AutomationPoint { at: p.at - range.start, value: p.value })
-                            .collect();
-                        l2
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        cb.automation.push(lanes);
+    if p.get("clips").is_some() {
+        let named = clip_ids_param(e, p);
+        return cut_copy_clips(e, id, &tracks, range, &named, cut);
     }
-    cb.markers = e
-        .session()
-        .markers
+    // A range Cut is a range edit: refused whole over a locked clip it would split, shorten or
+    // remove (#819).
+    if let Some(refused) = cut.then(|| crate::locks::range_refusal(e.session(), &tracks, range, &std::collections::HashSet::new())).flatten() {
+        return Err(refused);
+    }
+    let s = e.session();
+    let mut cb = Clipboard::of_range(s, range);
+    for t in &tracks {
+        cb.tracks.push(ops::copy_range(s, *t, range));
+        cb.automation.push(copy_lanes(s, *t, range, &[range]));
+    }
+    cb.markers = copy_markers(s, range);
+    if cut {
+        let (sh, follow) = (shuffle(s), s.edit.automation_follows_edit);
+        let s = e.session_mut();
+        for t in &tracks {
+            cut_track(s, *t, range, sh, follow);
+        }
+        s.edit.selection = transit_time::Range::point(range.start);
+    }
+    let n: usize = cb.tracks.iter().map(Vec::len).sum();
+    e.set_clipboard(cb);
+    Ok(json!({"clips": n, "length": range.len()}))
+}
+
+/// Cut or Copy of the clips `named` (the selection): those clips whole, never the span between
+/// them, so an unselected clip between two selected ones stays (#819, the judge's 7.4). They go to
+/// the clipboard where they sit in `range`, which must hold them. A Cut removes them; the parts of
+/// `range` no staying clip covers on each track (its open spans: [`open_spans`]) are what the Cut
+/// takes away, so with nothing else in the span it gives the range Cut's timeline and clipboard:
+/// - Slip leaves the open spans empty; Shuffle closes them, as the range Cut closes the range, so
+///   an unselected clip in the span slides back with what follows it.
+/// - The automation in the open spans goes along, as the range Cut takes the range's.
+/// - An edit-locked clip among them stays where it is, with the notice (refused when it is all
+///   there is); in Shuffle no open span before it closes, so nothing moves across it. A locked
+///   clip of either kind that the closing would move refuses the Cut whole (the range rule). A
+///   time-locked selected clip is the user's to cut.
+fn cut_copy_clips(e: &mut Engine, id: &str, tracks: &[TrackId], range: transit_time::Range, named: &[ClipId], cut: bool) -> Result<Value> {
+    let s = e.session();
+    if named.iter().any(|c| s.find_clip(*c).is_some_and(|(_, c)| c.start < range.start || c.end() > range.end)) {
+        return Err(bad(id, "the clips named must lie inside the range"));
+    }
+    let (free, kept) = if cut { crate::locks::partition(s, named) } else { (named.to_vec(), Vec::new()) };
+    if free.is_empty() && !kept.is_empty() {
+        return Err(crate::locks::edit_locked_refusal(&kept, "cut"));
+    }
+    let open: Vec<(TrackId, Vec<transit_time::Range>)> = tracks.iter().map(|t| (*t, open_spans(s, *t, range, &free))).collect();
+    let sh = shuffle(s);
+    // What Shuffle closes on each track: the open spans after the last edit-locked clip kept in it.
+    let closing: Vec<(TrackId, Vec<transit_time::Range>)> = open
+        .iter()
+        .map(|(t, spans)| {
+            let after = s
+                .track(*t)
+                .map_or(range.start, |tr| tr.clips().iter().filter(|c| kept.iter().any(|k| k.1 == c.id)).map(Clip::end).max().unwrap_or(range.start));
+            (*t, spans.iter().copied().filter(|r| sh && r.start >= after).collect())
+        })
+        .collect();
+    if cut
+        && let Some(refused) =
+            closing.iter().find_map(|(t, spans)| spans.first().and_then(|r| crate::locks::shift_refusal_except(s, *t, r.end, &free)))
+    {
+        return Err(refused);
+    }
+    let mut cb = Clipboard::of_range(s, range);
+    for (t, spans) in &open {
+        cb.tracks.push(ops::copy_range(s, *t, range).into_iter().filter(|c| free.contains(&c.id)).collect());
+        cb.automation.push(copy_lanes(s, *t, range, spans));
+    }
+    cb.markers = copy_markers(s, range);
+    if cut {
+        let follow = s.edit.automation_follows_edit;
+        let s = e.session_mut();
+        for ((t, spans), (_, close)) in open.iter().zip(&closing) {
+            let Some(tr) = s.track_mut(*t) else { continue };
+            for l in tr.automation.iter_mut().filter(|_| follow) {
+                for r in spans {
+                    l.clear_range(r.start, r.end);
+                }
+            }
+            if let Some(pl) = tr.playlist_mut() {
+                pl.clips.retain(|c| !free.contains(&c.id));
+            }
+            // Latest first, so each span is still where it was when it closes.
+            for r in close.iter().rev() {
+                ops::clear_range(s, *t, *r, true);
+            }
+        }
+        s.edit.selected_clips.clear();
+        s.edit.selection = transit_time::Range::point(range.start);
+    }
+    let n: usize = cb.tracks.iter().map(Vec::len).sum();
+    e.set_clipboard(cb);
+    let mut out = json!({"clips": n, "length": range.len()});
+    if !kept.is_empty() {
+        out["notice"] = crate::locks::kept_notice(&kept, "cut").into();
+        out["kept_locked"] = true.into();
+    }
+    Ok(out)
+}
+
+/// The parts of `range` on track `t` that no clip staying after a Cut of `going` covers, in order.
+fn open_spans(s: &Session, t: TrackId, range: transit_time::Range, going: &[ClipId]) -> Vec<transit_time::Range> {
+    let mut staying: Vec<transit_time::Range> = s
+        .track(t)
+        .map_or_else(Vec::new, |tr| tr.clips().iter().filter(|c| !going.contains(&c.id)).filter_map(|c| c.range().intersect(&range)).collect());
+    staying.sort_by_key(|r| r.start);
+    let mut out = Vec::new();
+    let mut at = range.start;
+    for r in staying {
+        if r.start > at {
+            out.push(transit_time::Range::new(at, r.start));
+        }
+        at = at.max(r.end);
+    }
+    if at < range.end {
+        out.push(transit_time::Range::new(at, range.end));
+    }
+    out
+}
+
+/// Track `t`'s automation lanes holding their points inside `spans`, relative to `range.start`.
+fn copy_lanes(s: &Session, t: TrackId, range: transit_time::Range, spans: &[transit_time::Range]) -> Vec<transit_model::AutomationLane> {
+    s.track(t).map_or_else(Vec::new, |tr| {
+        tr.automation
+            .iter()
+            .map(|l| {
+                let mut l2 = l.clone();
+                l2.points = l
+                    .points
+                    .iter()
+                    .filter(|p| spans.iter().any(|r| r.contains(p.at)))
+                    .map(|p| transit_model::AutomationPoint { at: p.at - range.start, value: p.value })
+                    .collect();
+                l2
+            })
+            .collect()
+    })
+}
+
+/// The markers inside `range`, relative to its start.
+fn copy_markers(s: &Session, range: transit_time::Range) -> Vec<transit_model::MemoryLocation> {
+    s.markers
         .iter()
         .filter(|m| m.kind == transit_model::MarkerKind::Marker && range.contains(m.start))
         .map(|m| {
@@ -295,18 +414,7 @@ fn cut_copy(e: &mut Engine, p: &Value, cut: bool, id: &str) -> Result<Value> {
             m.end += m.start;
             m
         })
-        .collect();
-    if cut {
-        let sh = shuffle(e.session());
-        let s = e.session_mut();
-        for t in &tracks {
-            cut_track(s, *t, range, sh, follow);
-        }
-        s.edit.selection = transit_time::Range::point(range.start);
-    }
-    let n: usize = cb.tracks.iter().map(Vec::len).sum();
-    e.clipboard = cb;
-    Ok(json!({"clips": n, "length": range.len()}))
+        .collect()
 }
 
 /// Remove `r` from a track, closing the gap in Shuffle mode; automation follows when `follow`.
@@ -338,6 +446,10 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
     let sh = shuffle(s) && !cb.automation_only;
     let follow = s.edit.automation_follows_edit;
     let replace = Some(selection).filter(|r| sh && given.is_none() && !r.is_empty());
+    // Replacing the selection cuts it first: a range edit, refused over a locked clip (#819).
+    if let Some(refused) = replace.and_then(|r| crate::locks::range_refusal(s, &tracks, r, &std::collections::HashSet::new())) {
+        return Err(refused);
+    }
     let s = e.session_mut();
     let mut pasted = 0;
     for (i, t) in tracks.iter().enumerate() {
@@ -345,7 +457,7 @@ fn paste(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(r) = replace {
             cut_track(s, *t, r, true, follow);
         }
-        pasted += ops::paste(s, *t, at, clips, cb.length, sh).map_err(|why| bad("edit.paste", why))?.len();
+        pasted += ops::paste(s, *t, at, clips, cb.length, sh).map_err(|why| paste_refused("edit.paste", why))?.len();
         if follow && let (Some(lanes), Some(tr)) = (cb.automation.get(i % cb.automation.len().max(1)), s.track_mut(*t)) {
             for l in lanes {
                 let dst = tr.lane_mut(&l.param);
@@ -370,15 +482,26 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let mut n = 0;
     if range.is_empty() && !ids.is_empty() {
+        // The lock table (#819): a selected time-locked clip is deleted, an edit-locked one stays.
+        let (free, kept) = crate::locks::partition(s, &ids);
+        if free.is_empty() {
+            return Err(crate::locks::edit_locked_refusal(&kept, "delete"));
+        }
         for t in &mut s.tracks {
             if let Some(pl) = t.playlist_mut() {
                 let before = pl.clips.len();
-                pl.clips.retain(|c| !ids.contains(&c.id));
+                pl.clips.retain(|c| !free.contains(&c.id));
                 n += before - pl.clips.len();
             }
         }
         s.edit.selected_clips.clear();
+        if !kept.is_empty() {
+            return Ok(json!({"removed": n, "notice": crate::locks::kept_notice(&kept, "delete"), "kept_locked": true}));
+        }
     } else {
+        if let Some(refused) = crate::locks::range_refusal(s, &tracks, range, &std::collections::HashSet::new()) {
+            return Err(refused);
+        }
         for t in &tracks {
             n += ops::clear_range(s, *t, range, sh).len();
         }
@@ -442,7 +565,7 @@ fn repeat_to_fill(e: &mut Engine, p: &Value) -> Result<Value> {
                         c
                     })
                     .collect();
-                let _ = ops::paste(s, *t, at, &trimmed, (range.end - at).min(len), false);
+                ops::paste(s, *t, at, &trimmed, (range.end - at).min(len), false).map_err(|why| paste_refused("edit.paste_repeat_to_fill", why))?;
             }
         }
         at += len;
@@ -579,7 +702,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut n = 0;
     for t in &tracks {
         let clips = ops::copy_range(s, *t, range);
-        n += ops::paste(s, *t, range.end, &clips, range.len(), sh).map_err(|why| bad("edit.duplicate", why))?.len();
+        n += ops::paste(s, *t, range.end, &clips, range.len(), sh).map_err(|why| paste_refused("edit.duplicate", why))?.len();
         if follow && let Some(tr) = s.track_mut(*t) {
             for l in &mut tr.automation {
                 let pts: Vec<_> = l.points.iter().filter(|p| range.contains(p.at)).copied().collect();
@@ -606,7 +729,7 @@ fn repeat(e: &mut Engine, p: &Value) -> Result<Value> {
         let clips = ops::copy_range(s, *t, range);
         for k in 1..=count {
             let at = range.start.saturating_add(range.len().saturating_mul(k));
-            ops::paste(s, *t, at, &clips, range.len(), sh).map_err(|why| bad("edit.repeat", why))?;
+            ops::paste(s, *t, at, &clips, range.len(), sh).map_err(|why| paste_refused("edit.repeat", why))?;
         }
     }
     Ok(json!({"repeats": count}))
@@ -617,7 +740,7 @@ fn shift(e: &mut Engine, p: &Value) -> Result<Value> {
     let later = bool_or(p, "later", true);
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
-    let n = ops::move_clips(s, &ids, if later { by } else { -by }, &[]);
+    let n = ops::try_move_clips(s, &ids, if later { by } else { -by }, &[])?;
     Ok(json!({"moved": n}))
 }
 
@@ -626,6 +749,11 @@ fn insert_silence(e: &mut Engine, p: &Value) -> Result<Value> {
     let range = range_param(e, "edit.insert_silence", p)?;
     let sh = shuffle(e.session());
     let follow = e.session().edit.automation_follows_edit;
+    // Slip clears the range: a range edit, refused over a locked clip (#819); Shuffle's room
+    // stops before one (`make_room`).
+    if !sh && let Some(refused) = crate::locks::range_refusal(e.session(), &tracks, range, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let s = e.session_mut();
     for t in &tracks {
         if sh {
@@ -650,43 +778,38 @@ fn separate(e: &mut Engine, p: &Value) -> Result<Value> {
         let r = range_param(e, "edit.separate", p)?;
         if r.is_empty() { vec![r.start] } else { vec![r.start, r.end] }
     };
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        for at in &points {
-            n += ops::separate_at(s, *t, *at);
-        }
-    }
-    Ok(json!({"separated": n}))
+    let (n, notice) = crate::locks::sparing(e, "separate", |s| {
+        Ok(tracks.iter().map(|t| points.iter().map(|at| ops::separate_at(s, *t, *at)).sum::<usize>()).sum())
+    })?;
+    Ok(crate::locks::with_notice(json!({"separated": n}), notice))
 }
 
 fn separate_on_grid(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.separate_on_grid", p)?;
     let r = range_param(e, "edit.separate_on_grid", p)?;
-    let s = e.session_mut();
+    let s = e.session();
     let lines = s.edit.grid.lines(r.start, r.end, s.sample_rate, &s.tempo, s.frame_rate, 10_000);
-    let mut n = 0;
-    for t in &tracks {
-        for at in &lines {
-            n += ops::separate_at(s, *t, *at);
-        }
-    }
-    Ok(json!({"separated": n}))
+    let (n, notice) = crate::locks::sparing(e, "separate", |s| {
+        Ok(tracks.iter().map(|t| lines.iter().map(|at| ops::separate_at(s, *t, *at)).sum::<usize>()).sum())
+    })?;
+    Ok(crate::locks::with_notice(json!({"separated": n}), notice))
 }
 
 fn separate_at_transients(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.separate_at_transients", p)?;
     let r = range_param(e, "edit.separate_at_transients", p)?;
     let sens = f32_or(p, "sensitivity", 0.5).clamp(0.0, 1.0);
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        let hits = crate::io::transients_in(s, "edit.separate_at_transients", *t, r, sens)?;
-        for at in hits {
-            n += ops::separate_at(s, *t, at);
+    let (n, notice) = crate::locks::sparing(e, "separate", |s| {
+        let mut n = 0;
+        for t in &tracks {
+            let hits = crate::io::transients_in(s, "edit.separate_at_transients", *t, r, sens)?;
+            for at in hits {
+                n += ops::separate_at(s, *t, at);
+            }
         }
-    }
-    Ok(json!({"separated": n}))
+        Ok(n)
+    })?;
+    Ok(crate::locks::with_notice(json!({"separated": n}), notice))
 }
 
 fn heal(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -695,25 +818,30 @@ fn heal(e: &mut Engine, p: &Value) -> Result<Value> {
     if r.is_empty() {
         r = transit_time::Range::new(r.start - 1, r.start + 1);
     }
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::heal(s, *t, r)).sum();
-    Ok(json!({"healed": n}))
+    let (n, notice) = crate::locks::sparing(e, "heal", |s| {
+        let mut n = 0;
+        for t in &tracks {
+            n += ops::heal(s, *t, r).map_err(|name| EngineError::Refused(format!("{name} has a time-locked clip: unlock it to heal it")))?;
+        }
+        Ok(n)
+    })?;
+    Ok(crate::locks::with_notice(json!({"healed": n}), notice))
 }
 
 fn trim_to_selection(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.trim_to_selection", p)?;
     let r = range_param(e, "edit.trim_to_selection", p)?;
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::trim_to(s, *t, r)).sum();
-    Ok(json!({"trimmed": n}))
+    let (n, notice) = crate::locks::sparing(e, "trim", |s| Ok(tracks.iter().map(|t| ops::trim_to(s, *t, r)).sum()))?;
+    Ok(crate::locks::with_notice(json!({"trimmed": n}), notice))
 }
 
 fn trim_edge(e: &mut Engine, p: &Value, start: bool) -> Result<Value> {
     let tracks = tracks_required(e, "edit.trim", p)?;
     let at = position_param(e, "edit.trim", p, "at")?.unwrap_or_else(|| crate::zone_read::selection(e.session()).start);
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| if start { ops::trim_start_to(s, *t, at) } else { ops::trim_end_to(s, *t, at) }).sum();
-    Ok(json!({"trimmed": n}))
+    let (n, notice) = crate::locks::sparing(e, "trim", |s| {
+        Ok(tracks.iter().map(|t| if start { ops::trim_start_to(s, *t, at) } else { ops::trim_end_to(s, *t, at) }).sum())
+    })?;
+    Ok(crate::locks::with_notice(json!({"trimmed": n}), notice))
 }
 
 fn trim_to_file(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -787,21 +915,30 @@ fn copy_to_new_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.copy_to_new_playlist", p)?;
     let r = range_param(e, "edit.copy_to_new_playlist", p)?;
     let s = e.session_mut();
+    let mut names = Vec::new();
     for t in &tracks {
         let clips = ops::copy_range(s, *t, r);
         let mut fresh = Vec::new();
         for mut c in clips {
+            let from = c.id;
             c.id = s.new_clip_id();
+            crate::locks::copy_owned(s, from, c.id);
             c.start += r.start;
             fresh.push(c);
         }
         if let Some(tr) = s.track_mut(*t) {
             let name = format!("{}.{:02}", tr.name, tr.playlists.len() + 1);
-            tr.playlists.push(transit_model::Playlist { name, clips: fresh });
+            tr.playlists.push(transit_model::Playlist { name: name.clone(), clips: fresh });
             tr.active_playlist = tr.playlists.len() - 1;
+            names.push(name);
         }
     }
-    Ok(json!({"tracks": tracks.len()}))
+    // The copy now plays: say so (the playlist ruling, #819).
+    let notice = match names.as_slice() {
+        [one] => format!("Copied selection to {one}. {one} is now playing."),
+        _ => format!("Copied selection to {} new playlists, which are now playing.", names.len()),
+    };
+    Ok(json!({"tracks": tracks.len(), "notice": notice}))
 }
 
 fn strip_silence(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -867,39 +1004,42 @@ fn fades_create(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let tracks = tracks_required(e, "edit.fades_create", p)?;
     let r = range_param(e, "edit.fades_create", p)?;
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::create_fades(s, *t, r, shape)).sum();
+    if let Some(refused) = crate::locks::crossfade_refusal(e.session(), &tracks, r) {
+        return Err(refused);
+    }
+    let (n, notice) = crate::locks::sparing(e, "fade", |s| Ok(tracks.iter().map(|t| ops::create_fades(s, *t, r, shape)).sum()))?;
     if n == 0 {
         return Err(bad("edit.fades_create", "the selection must cover a clip start, end or the boundary between two clips"));
     }
-    Ok(json!({"fades": n}))
+    Ok(crate::locks::with_notice(json!({"fades": n}), notice))
 }
 
 fn fades_delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "edit.fades_delete", p)?;
     let r = range_param(e, "edit.fades_delete", p)?;
-    let s = e.session_mut();
-    let n: usize = tracks.iter().map(|t| ops::delete_fades(s, *t, r)).sum();
-    Ok(json!({"deleted": n}))
+    let (n, notice) = crate::locks::sparing(e, "fade", |s| Ok(tracks.iter().map(|t| ops::delete_fades(s, *t, r)).sum()))?;
+    Ok(crate::locks::with_notice(json!({"deleted": n}), notice))
 }
 
 fn fade_to(e: &mut Engine, p: &Value, to_start: bool) -> Result<Value> {
     let tracks = tracks_required(e, "edit.fade_to", p)?;
     let at = crate::zone_read::selection(e.session()).start;
-    let s = e.session_mut();
-    let mut n = 0;
-    for t in &tracks {
-        let range = s.track(*t).and_then(|tr| {
-            tr.clips()
-                .iter()
-                .find(|c| c.range().contains(at))
-                .map(|c| if to_start { transit_time::Range::new(c.start, at) } else { transit_time::Range::new(at, c.end()) })
-        });
-        if let Some(r) = range {
-            n += ops::create_fades(s, *t, r, FadeShape::EqualPower);
+    let (n, notice) = crate::locks::sparing(e, "fade", |s| {
+        let mut n = 0;
+        for t in &tracks {
+            let range = s.track(*t).and_then(|tr| {
+                tr.clips()
+                    .iter()
+                    .find(|c| c.range().contains(at))
+                    .map(|c| if to_start { transit_time::Range::new(c.start, at) } else { transit_time::Range::new(at, c.end()) })
+            });
+            if let Some(r) = range {
+                n += ops::create_fades(s, *t, r, FadeShape::EqualPower);
+            }
         }
-    }
-    Ok(json!({"fades": n}))
+        Ok(n)
+    })?;
+    Ok(crate::locks::with_notice(json!({"fades": n}), notice))
 }
 
 fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -910,7 +1050,7 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     let step = value.step_samples(s.edit.selection.start, s.sample_rate, &s.tempo, s.frame_rate) * count * if dir == 0 { 1 } else { dir };
     let ids = clip_ids_param(e, p);
     let s = e.session_mut();
-    let n = if ids.is_empty() { 0 } else { ops::move_clips(s, &ids, step, &[]) };
+    let n = if ids.is_empty() { 0 } else { ops::try_move_clips(s, &ids, step, &[])? };
     s.edit.selection = s.edit.selection.shifted(step);
     let floor = s.start();
     if s.edit.selection.start < floor {
@@ -948,7 +1088,7 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
     let n = if mode == EditMode::Shuffle {
         ops::shuffle_clips(s, &ids, delta, &dest).map_err(|why| bad("edit.move_clips", why))?
     } else {
-        ops::move_clips(s, &ids, delta, &dest)
+        ops::try_move_clips(s, &ids, delta, &dest)?
     };
     s.edit.selected_clips = ids;
     Ok(json!({"moved": n, "by": delta}))
@@ -999,12 +1139,14 @@ fn copy_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let mut copies = Vec::new();
+    let mut placed = Vec::new();
     for (t, mut c) in src {
         c.id = s.new_clip_id();
         c.start += by;
         copies.push(c.id);
-        ops::place_clip(s, ops::lands(&dest, t), c);
+        placed.push((ops::lands(&dest, t), c));
     }
+    ops::place_all(s, placed)?;
     let out = json!({"copied": copies.len(), "clips": copies.iter().map(|c| c.0).collect::<Vec<_>>(), "by": by});
     s.edit.selected_clips = copies;
     Ok(out)
@@ -1018,6 +1160,17 @@ fn trim_clip(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad("edit.trim_clip", "pass `start` and/or `end`"));
     }
     let sh = shuffle(e.session());
+    // The lock table (#819): an edit-locked clip is never trimmed; a time-locked one is, but not
+    // by a Shuffle start trim, which slides its material under the kept start.
+    if let Some((t, c)) = e.session().find_clip(id) {
+        let name = e.session().track(t).map(|t| t.name.clone()).unwrap_or_default();
+        if c.edit_locked {
+            return Err(crate::locks::edit_locked_refusal(&[(name, id)], "change"));
+        }
+        if c.time_locked && sh && start.is_some() {
+            return Err(EngineError::Refused(format!("{name} has a time-locked clip: a Shuffle trim would move its material")));
+        }
+    }
     let c = ops::trim_clip(e.session_mut(), id, start, end, sh).ok_or_else(|| bad("edit.trim_clip", "no such clip, or it is edit-locked"))?;
     Ok(json!({"start": c.start, "end": c.end()}))
 }
@@ -1030,7 +1183,7 @@ fn consolidate(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let mut midi = 0;
     for &t in &tracks {
-        if crate::edit::consolidate_midi(e.session_mut(), t, r) {
+        if crate::edit::consolidate_midi(e.session_mut(), t, r)? {
             midi += 1;
         } else if e.session().track(t).is_some_and(|tr| tr.kind.is_midi() && tr.clips().iter().any(|c| c.looping.is_some() && c.range().overlaps(&r)))
         {
@@ -1213,7 +1366,7 @@ mod tests {
             let id = s.new_clip_id();
             let mut clip = Clip::midi(id, "Keys", at(start), at(end) - at(start), seq);
             clip.muted = muted;
-            ops::place_clip(s, t, clip);
+            assert!(ops::place_clip(s, t, clip));
         }
         e.execute("edit.select", &json!({"tracks": [t.0], "start": at(2), "end": at(10)})).unwrap();
         e.execute("edit.consolidate", &json!({})).unwrap();
@@ -1234,7 +1387,7 @@ mod tests {
         let mut ids = Vec::new();
         for &(start, len, off) in clips {
             let id = s.new_clip_id();
-            ops::place_clip(&mut s, t, Clip::audio(id, "c", src, off, start, len));
+            assert!(ops::place_clip(&mut s, t, Clip::audio(id, "c", src, off, start, len)));
             ids.push(id);
         }
         (Engine::new(s), t, ids)

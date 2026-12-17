@@ -25,7 +25,7 @@ fn midi() -> (Engine, TrackId, ClipId, Samples) {
     seq.notes.push(note(64, 2));
     seq.ctrls.push(CtrlEvent { tick: Q, channel: 0, kind: CtrlKind::Cc(1), value: 90 });
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 16 * beat, seq));
+    assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", 0, 16 * beat, seq)));
     s.edit.selected_tracks = vec![t];
     let mut e = Engine::new(s);
     e.execute("clip.set_loop", &json!({"clip": id.0, "start": 0, "end": 4 * beat})).unwrap();
@@ -109,7 +109,7 @@ fn kick_loop(hz: u32, bpm: f64, change: Option<(i64, f64)>, bars: i64) -> (Sessi
     let id = s.new_clip_id();
     let mut c = Clip::midi(id, "kick", 0, s.tempo.tick_to_samples(bars * 4 * Q, sr), seq);
     c.set_loop(Some(transit_model::ClipLoop { start: 0, end: s.tempo.tick_to_samples(4 * Q, sr) }));
-    crate::edit::place_clip(&mut s, t, c);
+    assert!(crate::edit::place_clip(&mut s, t, c));
     (s, t)
 }
 
@@ -258,7 +258,7 @@ fn audio() -> (Engine, TrackId, ClipId) {
     let data: Vec<f32> = (0..1000).map(|i| (i + 1) as f32 / 1000.0).collect();
     let src = crate::io::add_source(&mut s, "a", AudioBuffer { sample_rate: 48_000, channels: vec![data] }, None, transit_audio_io::FileFormat::Wav);
     let id = s.new_clip_id();
-    crate::edit::place_clip(&mut s, t, Clip::audio(id, "a", src, 0, 0, 100));
+    assert!(crate::edit::place_clip(&mut s, t, Clip::audio(id, "a", src, 0, 0, 100)));
     s.edit.selected_tracks = vec![t];
     (Engine::new(s), t, id)
 }
@@ -337,7 +337,7 @@ fn retime_rig(lock_beats: i64, with_lock: bool) -> (Session, TrackId, Samples) {
         let id = s.new_clip_id();
         let mut a = Clip::midi(id, "lock", 0, lock_beats * beat, Sequence::default());
         a.time_locked = true;
-        crate::edit::place_clip(&mut s, t, a);
+        assert!(crate::edit::place_clip(&mut s, t, a));
     }
     let mut seq = Sequence::default();
     seq.notes.push(note(60, 0));
@@ -345,7 +345,7 @@ fn retime_rig(lock_beats: i64, with_lock: bool) -> (Session, TrackId, Samples) {
     let id = s.new_clip_id();
     let mut b = Clip::midi(id, "m", 8 * beat, 16 * beat, seq);
     b.looping = Some(transit_model::ClipLoop { start: 0, end: 4 * beat });
-    crate::edit::place_clip(&mut s, t, b);
+    assert!(crate::edit::place_clip(&mut s, t, b));
     let old = s.tempo.clone();
     s.tempo.set_tempo(0, 240.0).unwrap();
     crate::retime::retime_to_tempo(&mut s, &old).unwrap();
@@ -373,7 +373,7 @@ fn with_neighbors(e: &mut Engine, t: TrackId, spans: &[(Samples, Samples)]) {
     for &(a, b) in spans {
         let src = e.session().track(t).unwrap().clips()[0].source().unwrap();
         let id = e.session_mut().new_clip_id();
-        crate::edit::place_clip(e.session_mut(), t, Clip::audio(id, "n", src, 0, a, b - a));
+        assert!(crate::edit::place_clip(e.session_mut(), t, Clip::audio(id, "n", src, 0, a, b - a)));
     }
 }
 
@@ -407,6 +407,16 @@ fn an_overwriting_loop_removes_covered_clips_and_stops_at_an_edit_locked_one() {
 }
 
 #[test]
+fn an_overwriting_loop_stops_at_a_time_locked_clip_too() {
+    let (mut e, t, id) = audio();
+    with_neighbors(&mut e, t, &[(120, 180), (200, 260), (300, 360)]);
+    let locked = e.session().track(t).unwrap().clips().iter().find(|c| c.start == 300).unwrap().id;
+    e.session_mut().find_clip_mut(locked).unwrap().time_locked = true;
+    e.execute("clip.loop_to", &json!({"clip": id.0, "to": 340, "overwrite": true})).unwrap();
+    assert_eq!(neighbors(&e, t), vec![(0, 300), (300, 360)], "covered clips gone, the time-locked clip untouched");
+}
+
+#[test]
 fn an_overwriting_loop_does_not_delete_an_edit_locked_clip_that_abuts_it() {
     let (mut e, t, id) = audio();
     with_neighbors(&mut e, t, &[(100, 160)]);
@@ -425,7 +435,7 @@ fn tiny_loop() -> (Engine, TrackId, ClipId) {
     let id = s.new_clip_id();
     let mut c = Clip::midi(id, "tiny", 0, 1000, Sequence::default());
     c.looping = Some(transit_model::ClipLoop { start: 0, end: 100 });
-    crate::edit::place_clip(&mut s, t, c);
+    assert!(crate::edit::place_clip(&mut s, t, c));
     (Engine::new(s), t, id)
 }
 

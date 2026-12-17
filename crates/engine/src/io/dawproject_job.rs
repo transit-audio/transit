@@ -10,7 +10,6 @@ use super::*;
 struct Planned {
     index: usize,
     track: TrackId,
-    downstream: HashSet<TrackId>,
     mono: bool,
     collapse: bool,
     /// The tracks that take this track's instrument outputs: muted in its stem (ADR 0068 5.5 (c)).
@@ -83,7 +82,6 @@ impl DawprojectJob {
                 Planned {
                     index,
                     track: track.id,
-                    downstream: downstream_tracks(s, track.id),
                     mono,
                     collapse: mono && straight_to_main(s, track, channels),
                     receivers: transit_model::audio_from::receivers(s, track.id).map(|t| t.id).collect(),
@@ -151,9 +149,11 @@ impl DawprojectJob {
     /// (the archive carries them), a mono track hard left when `hard_left`.
     fn solo_for(&mut self, i: usize, hard_left: bool) -> Arc<Session> {
         let Some(p) = self.planned.get(i) else { return Arc::clone(&self.solo) };
-        let (track, downstream, receivers) = (p.track, p.downstream.clone(), p.receivers.clone());
+        let (track, receivers) = (p.track, p.receivers.clone());
         for (t, orig) in Arc::make_mut(&mut self.solo).tracks.iter_mut().zip(&self.session.tracks) {
-            t.mixer.solo = t.id == track || downstream.contains(&t.id);
+            // Only the stem's track: implied solo hears its downstream path (ADR 0058 decision 6,
+            // #658), and a folder soloed on that path would play its other members too (#818).
+            t.mixer.solo = t.id == track;
             t.mixer.solo_safe = false;
             // From the session's own mute for every stem: the render copy serves every stem, so a
             // receiver muted for its source's stem plays again in its own. A source's stem is its

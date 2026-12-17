@@ -29,6 +29,8 @@ const LANE_PAD: f32 = 8.0;
 /// A stock card's height: the pane of old, less its padding.
 const STOCK_H: f32 = PANE_H - 2.0 * LANE_PAD;
 const CARD_W: f32 = 168.0;
+/// The flow arrow's size between two items of the row.
+const FLOW_ARROW: f32 = 12.0;
 
 /// A device being dragged by its title: the insert slot it started in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,11 +72,11 @@ pub(crate) fn drop_target(occ: &[usize], from: usize, pos: usize, copy: bool, sl
     }
 }
 
-/// The size a card asks for: the External Instrument's (`external_instrument::CARD_W`/`CARD_H`) has
+/// The size a card asks for: the External Instrument's (`external_card_model::CARD_W`/`CARD_H`) has
 /// the rows it needs; every other card keeps the stock size.
 fn card_size(slot: Option<usize>, ins: Option<&Insert>) -> egui::Vec2 {
     if slot.is_none() && ins.and_then(Insert::external_instrument).is_some() {
-        vec2(crate::external_instrument::CARD_W, crate::external_instrument::CARD_H)
+        vec2(crate::external_card_model::CARD_W, crate::external_card_model::CARD_H)
     } else {
         vec2(CARD_W, STOCK_H)
     }
@@ -276,7 +278,7 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
                 let ins = slot.map_or(t.instrument.as_ref(), |k| t.mixer.inserts[k].as_ref());
                 // A card not drawn discards the drafts it keeps (`devices_row::outside_lane`).
                 if slot.is_none() && ins.and_then(Insert::external_instrument).is_some() {
-                    crate::external_instrument::discard_drafts(&row_ui, tid);
+                    crate::external_card::discard_drafts(&row_ui, tid);
                 }
                 let plugin = ins.map(|i| i.plugin.clone()).unwrap_or_default();
                 let name = if plugin.is_empty() { String::new() } else { app.plugin_name(&plugin, slot.is_none()) };
@@ -284,8 +286,9 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
                 layout.cards.push(DeviceCard { slot, plugin, name, bypass, rect: r4(r), ..DeviceCard::default() });
             }
         }
-        // An arrow between devices: the signal flows left to right.
-        crate::icons::paint(&pc, pos2(r.max.x + GAP / 2.0, r.center().y), Icon::ChevronRight, 14.0, TOKENS.text_dim);
+        // The chain's flow arrow between devices (Device chain › Flow arrow): the signal flows left
+        // to right; 12 in `ink.arrow`, so it reads as the chain's, not as a control of the card.
+        crate::icons::paint(&pc, pos2(r.max.x + GAP / 2.0, r.center().y), Icon::ChevronRight, FLOW_ARROW, TOKENS.ink_arrow);
         x += size.x + GAP;
     }
     drag_devices(app, ui, &p, lane, tid, &mut layout);

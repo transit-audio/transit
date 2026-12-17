@@ -325,7 +325,7 @@ fn auto_copy(e: &mut Engine, p: &Value, which: Lanes, cut: bool, id: &str) -> Re
             }
         }
     }
-    e.clipboard = cb;
+    e.set_clipboard(cb);
     Ok(json!({"lanes": lanes_n, "length": r.len()}))
 }
 
@@ -353,7 +353,7 @@ pub(super) fn copy_clip_gain(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(env);
     }
     let n = out.iter().map(Vec::len).sum::<usize>();
-    e.clipboard = Clipboard { length: r.len(), clip_gain: out, ..Clipboard::default() };
+    e.set_clipboard(Clipboard { length: r.len(), clip_gain: out, ..Clipboard::default() });
     Ok(json!({"points": n, "length": r.len()}))
 }
 
@@ -410,7 +410,7 @@ fn clip_effects(e: &mut Engine, p: &Value, copy: bool, remove: bool, id: &str) -
         if fx.is_empty() {
             return Err(bad(id, "the clip has no clip effects"));
         }
-        e.clipboard = Clipboard { clip_effects: fx, ..Clipboard::default() };
+        e.set_clipboard(Clipboard { clip_effects: fx, ..Clipboard::default() });
     }
     let mut removed = 0;
     if remove {
@@ -464,7 +464,7 @@ fn paste_merge_midi(e: &mut Engine, p: &Value) -> Result<Value> {
                 let mut nc = c.clone();
                 nc.id = s.new_clip_id();
                 nc.start = pos;
-                ops::place_clip(s, *t, nc);
+                ops::try_place_clip(s, *t, nc)?;
                 placed += 1;
                 continue;
             };
@@ -502,7 +502,7 @@ fn paste_merge_midi(e: &mut Engine, p: &Value) -> Result<Value> {
                     let mut nc = c.clone();
                     nc.id = s.new_clip_id();
                     nc.start = pos;
-                    ops::place_clip(s, *t, nc);
+                    ops::try_place_clip(s, *t, nc)?;
                     placed += 1;
                 }
             }
@@ -556,7 +556,7 @@ fn duplicate_extend(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut n = 0;
     for t in &tracks {
         let clips = ops::copy_range(s, *t, r);
-        n += ops::paste(s, *t, r.end, &clips, r.len(), sh).map_err(|why| bad(id, why))?.len();
+        n += ops::paste(s, *t, r.end, &clips, r.len(), sh).map_err(|why| paste_refused(id, why))?.len();
         if follow && let Some(tr) = s.track_mut(*t) {
             for l in &mut tr.automation {
                 let pts: Vec<_> = l.points.iter().filter(|pt| r.contains(pt.at)).copied().collect();
@@ -636,7 +636,7 @@ fn space_clips(e: &mut Engine, p: &Value) -> Result<Value> {
         for mut c in sel {
             c.start = cur.max(ops::start_floor(&c, zone));
             cur = if s2s { c.start.saturating_add(gap) } else { c.end().saturating_add(gap) };
-            ops::place_clip(s, t, c);
+            ops::try_place_clip(s, t, c)?;
             moved += 1;
         }
     }
@@ -662,7 +662,7 @@ fn snap(e: &mut Engine, p: &Value, next: bool) -> Result<Value> {
             others.iter().filter(|x| x.end() <= c.start).map(Clip::end).max().map(|en| en - c.start)
         };
         if let Some(d) = delta.filter(|d| *d != 0) {
-            moved += ops::move_clips(s, &[id], d, &[]);
+            moved += ops::try_move_clips(s, &[id], d, &[])?;
         }
     }
     Ok(json!({"moved": moved}))
@@ -672,6 +672,10 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
     let tracks = tracks_required(e, id, p)?;
     let r = nonempty_range(e, p, id)?;
     let sh = shuffle(e.session());
+    // A move takes the range off the main playlist: a range edit, refused over a locked clip (#819).
+    if mv && let Some(refused) = crate::locks::range_refusal(e.session(), &tracks, r, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in &tracks {
@@ -706,7 +710,7 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
         for mut c in clips {
             c.id = s.new_clip_id();
             c.start = c.start.saturating_add(r.start);
-            ops::place_clip(s, *t, c);
+            ops::try_place_clip(s, *t, c)?;
         }
         if let Some(tr) = s.track_mut(*t) {
             tr.active_playlist = main;
@@ -754,7 +758,7 @@ fn tce(e: &mut Engine, p: &Value) -> Result<Value> {
     nc.fade_in.len = scale(c.fade_in.len).clamp(0, nc.length);
     nc.fade_out.len = scale(c.fade_out.len).clamp(0, nc.length);
     nc.sync_point = scale(c.sync_point).clamp(0, nc.length);
-    replace_clip(s, t, c.id, nc);
+    replace_clip(s, t, c.id, nc)?;
     s.edit.selected_clips = vec![c.id];
     Ok(json!({"clip": c.id, "source": src, "ratio": ratio}))
 }
@@ -949,7 +953,7 @@ mod tests {
         let mut ids = Vec::new();
         for (st, len) in starts {
             let id = s.new_clip_id();
-            ops::place_clip(&mut s, t, Clip::audio(id, "c", SourceId(1), 0, *st, *len));
+            assert!(ops::place_clip(&mut s, t, Clip::audio(id, "c", SourceId(1), 0, *st, *len)));
             ids.push(id);
         }
         s.edit.selected_tracks = vec![t];
@@ -1130,7 +1134,7 @@ mod tests {
         let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
         let src = crate::io::add_source(&mut s, "tone", buf, None, transit_audio_io::FileFormat::Wav);
         let id = s.new_clip_id();
-        ops::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 24_000));
+        assert!(ops::place_clip(&mut s, t, Clip::audio(id, "tone", src, 0, 0, 24_000)));
         s.edit.selected_tracks = vec![t];
         s.edit.selected_clips = vec![id];
         s.edit.timeline_selection = Range::new(1000, 31_000);

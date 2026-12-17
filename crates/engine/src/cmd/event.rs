@@ -168,6 +168,13 @@ fn insert_time(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let s = e.session_mut();
     let ids: Vec<_> = s.tracks.iter().map(|t| t.id).collect();
+    // A locked clip is neither split nor shifted (#819): refused whole, on every track.
+    let point = transit_time::Range::point(r.start);
+    if let Some(refused) =
+        crate::locks::range_refusal(s, &ids, point, &std::collections::HashSet::new()).or_else(|| crate::locks::shift_refusal(s, &ids, r.start))
+    {
+        return Err(refused);
+    }
     for t in ids {
         crate::edit::insert_silence(s, t, r);
         if let Some(tr) = s.track_mut(t) {
@@ -192,6 +199,12 @@ fn cut_time(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let s = e.session_mut();
     let ids: Vec<_> = s.tracks.iter().map(|t| t.id).collect();
+    // A locked clip is neither cut into nor shifted (#819): refused whole, on every track.
+    if let Some(refused) =
+        crate::locks::range_refusal(s, &ids, r, &std::collections::HashSet::new()).or_else(|| crate::locks::shift_refusal(s, &ids, r.end))
+    {
+        return Err(refused);
+    }
     for t in ids {
         crate::edit::clear_range(s, t, r, false);
         crate::edit::shift_from(s, t, r.end, -r.len());

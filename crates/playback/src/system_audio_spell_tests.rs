@@ -68,7 +68,7 @@ fn a_lag_that_eases_off_neither_moves_the_reading_nor_pins_the_trim() {
     // to -1591..-1715 ppm, and to the clamp at -1000 ppm.
     let segments = [(0.5, 45.0), (0.1, 15.0), (1.0, 18.0)];
     let delay = lag(&segments);
-    for cb in [128, 480, 960, 8_192] {
+    for cb in sizes(&[128, 480, 960, 8_192]) {
         assert_row(cb, "45 ms lag 0.5 s, 15 ms 0.1 s, 18 ms 1 s", 200.0, Opts { delay: Some(&delay), ..Opts::default() });
     }
 }
@@ -78,7 +78,7 @@ fn spells_with_one_and_three_milliseconds_of_device_jitter_neither_move_the_read
     // The committed chained spells and the 8192-frame runs of late callbacks, and a 45 ms lag,
     // each with 1 and 3 ms of device arrival jitter: on 1e9e0feb they read up to -327 ppm.
     for jitter_ms in [1.0, 3.0] {
-        for cb in [128, 480, 960] {
+        for cb in sizes(&[128, 480, 960]) {
             for (pattern, every, delay_ms, length) in
                 [("45 ms late every 50 ms for 0.5 s", 0.05, 45.0, 0.5), ("30 ms late every 35 ms for 1 s", 0.035, 30.0, 1.0)]
             {
@@ -99,7 +99,7 @@ fn spells_with_one_and_three_milliseconds_of_device_jitter_neither_move_the_read
         }
         let segments = [(0.5, 45.0)];
         let delay = lag(&segments);
-        for cb in [128, 480, 960, 8_192] {
+        for cb in sizes(&[128, 480, 960, 8_192]) {
             assert_row(
                 cb,
                 &format!("45 ms lag 0.5 s, device jitter {jitter_ms} ms"),
@@ -131,7 +131,7 @@ fn a_periodic_lag_that_eases_off_and_a_forty_percent_lag_neither_move_the_readin
     // ring's start-up and not the estimate's (the reading stays exact; the sixth review saw the
     // same, 352 frames discarded, for a 50 ms hiccup every 200 ms from 0 s on 1e9e0feb).
     let duty = |t: f64| if t >= 1.0 && t.rem_euclid(1.0) < 0.4 { 0.045 } else { 0.0 };
-    for cb in [128, 480, 960, 8_192] {
+    for cb in sizes(&[128, 480, 960, 8_192]) {
         assert_row(cb, "45-to-15 ms lag every 5 s", 200.0, Opts { delay: Some(&taper), ..Opts::default() });
         assert_row(cb, "45 ms lag for 40 % of every second", 200.0, Opts { delay: Some(&duty), ..Opts::default() });
     }
@@ -146,7 +146,7 @@ fn a_lasting_offset_of_half_a_second_with_device_jitter_keeps_the_reading() {
     // discard, the trim never at its clamp, and the reading within 20 ppm at every callback after
     // 30 s.
     let delay = |t: f64| if t >= 60.0 { 0.5 } else { 0.0 };
-    for cb in [128, 480, 960, 8_192] {
+    for cb in sizes(&[128, 480, 960, 8_192]) {
         for true_ppm in [0.0, -1_000.0] {
             let label = format!("cb {cb}, +500 ms lasting offset, device jitter 3 ms, endpoint {true_ppm:+} ppm");
             let run = simulate_with(&|_| true_ppm, cb, 0.0, 200.0, Opts { delay: Some(&delay), device_jitter_ms: 3.0, ..Opts::default() });

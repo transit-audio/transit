@@ -5,14 +5,32 @@ impl Player {
     /// Prepare input history and files on Main. The device applies the start in
     /// the same ordered transaction as Play, without waiting for a UI receipt.
     pub fn prepare_recording(&self, recorder: &mut record::Recorder, takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>) -> Result<(), String> {
+        self.prepare_recording_pressed(recorder, takes, None, None)
+    }
+
+    /// [`Player::prepare_recording`] for a punch in on the fly: the pass's ticket carries `press`
+    /// (ADR 0073 rule 3.13), so the take starts at the press, and with the pass's `origin` each
+    /// take file carries the take-origin chunk (ADR 0073 amendment 2026-12-13, part 2; the take's
+    /// index in `takes` is its member index).
+    pub fn prepare_recording_pressed(
+        &self,
+        recorder: &mut record::Recorder,
+        takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>,
+        press: Option<record::start::Press>,
+        origin: Option<record::press::PassOrigin>,
+    ) -> Result<(), String> {
         self.owner().map_err(|error| error.to_string())?;
         if recorder.has_pending_take() {
             return Err("already recording".into());
         }
         let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
         let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
-        let reader = control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
-        if let Err(error) = recorder.prepare(takes, reader) {
+        let reader = match press {
+            Some(press) => control.prepare_pressed(press),
+            None => control.prepare(),
+        };
+        let reader = reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
+        if let Err(error) = recorder.prepare_origin(takes, reader, origin) {
             control.cancel();
             return Err(error);
         }
@@ -70,25 +88,73 @@ impl Player {
         }
         result
     }
-    /// Prepare a MIDI recording pass of `tracks` (armed instrument tracks): clear the capture and
-    /// share the record-start latch of the audio take prepared for the same pass (`audio`), else
-    /// issue a latch of its own. The latch is applied by the audio thread with Play, so the pass
-    /// starts at the same sample as any audio take.
-    pub fn prepare_midi_recording(&self, tracks: Vec<TrackId>, audio: Option<record::start::Reader>) -> Result<(), String> {
+    /// Begin the capture of the next MIDI pass of `tracks`: clear it and arm its snapshot for the
+    /// streams those tracks take (ADR 0069 section 4.3, S1). Called before any record-start ticket
+    /// of the pass is prepared (N7 judgment 4.A), so a press replayed into the capture by a callback
+    /// between the ticket's publication and [`Player::prepare_midi_recording`] is never cleared.
+    pub fn begin_midi_capture(&self, tracks: &[TrackId]) -> Result<(), String> {
         self.owner().map_err(|error| error.to_string())?;
+        let issued = self.record_start.try_borrow().map_err(|_| PlayerError::Busy.to_string())?.as_ref().map(record::start::Control::issued);
+        let issued = issued.ok_or_else(|| PlayerError::Faulted.to_string())?;
+        let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
+        let streams: Vec<u64> = self.snapshot_routes(tracks).iter().map(|route| route.stream).collect();
+        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass_after(&streams, issued);
+        self.midi_capture_begun.set(Some(issued));
+        Ok(())
+    }
+    /// Prepare a MIDI recording pass of `tracks` (armed instrument tracks) on the capture
+    /// [`Player::begin_midi_capture`] began, without clearing it: share the record-start latch of
+    /// the audio take prepared for the same pass (`audio`), else issue a latch of its own. The
+    /// latch is applied by the audio thread with Play, so the pass starts at the same sample as any
+    /// audio take. Refused when the capture was not begun before the pass's ticket was prepared.
+    pub fn prepare_midi_recording(&self, tracks: Vec<TrackId>, audio: Option<record::start::Reader>) -> Result<(), String> {
+        self.prepare_midi_recording_pressed(tracks, audio, None)
+    }
+    /// The press of a punch in on the fly admitted now, in the host clock domain (ADR 0073
+    /// definition 1.6; N7 ruling 4): a mapped controller's `arrival`, else host time now as this
+    /// Player's maintained clock reads it, else the host origin's. An arrival of 0 is an event
+    /// without a host stamp: the admission's time then. No input fallback frame: a MIDI pass needs
+    /// none, and an audio take's comes from its recorder ([`record::Recorder::press_fallback`]).
+    pub fn press(&self, arrival: Option<u64>) -> Option<record::start::Press> {
+        let now = || {
+            self.clock
+                .try_borrow()
+                .ok()
+                .and_then(|clock| clock.as_ref().and_then(device_clock::MaintainedClock::now_ns))
+                .or_else(|| self.origin.now_ns())
+        };
+        let host_ns = arrival.filter(|&a| a != 0).or_else(now)?;
+        Some(record::start::Press { host_ns, fallback: None })
+    }
+    /// [`Player::prepare_midi_recording`] for a punch in on the fly: a pass with no audio take
+    /// prepares its own ticket with `press` (a pass sharing the audio take's ticket has its press
+    /// on that ticket already).
+    pub fn prepare_midi_recording_pressed(
+        &self,
+        tracks: Vec<TrackId>,
+        audio: Option<record::start::Reader>,
+        press: Option<record::start::Press>,
+    ) -> Result<(), String> {
+        self.owner().map_err(|error| error.to_string())?;
+        let begun = self.midi_capture_begun.take().ok_or("the MIDI capture of the pass was not begun")?;
+        if audio.as_ref().is_some_and(|reader| reader.ticket().sequence() <= begun) {
+            return Err("the MIDI capture of the pass was begun after its record start was prepared".into());
+        }
         let reader = match audio {
             Some(reader) => reader,
             None => {
                 let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
                 let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
-                control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
+                let reader = match press {
+                    Some(press) => control.prepare_pressed(press),
+                    None => control.prepare(),
+                };
+                reader.ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
             }
         };
-        let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
-        // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1).
+        // The snapshot copies only the streams the pass's tracks take (ADR 0069 section 4.3, S1):
+        // the same routes the capture was begun with, on Main in the same frame.
         let routes = self.snapshot_routes(&tracks);
-        let streams: Vec<u64> = routes.iter().map(|route| route.stream).collect();
-        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.begin_pass(&streams);
         *self.midi_pass.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())? = Some(MidiPass { reader, tracks, routes });
         Ok(())
     }
@@ -172,6 +238,8 @@ impl Player {
         let pass = self.midi_pass.try_borrow_mut().ok()?.take()?;
         let mut capture = self.capture.try_borrow_mut().ok()?;
         let capture = capture.as_mut()?;
+        // K1 (option B): the ticket this drain consumes, published before it.
+        capture.consume(pass.reader.ticket().sequence());
         let (events, dropped) = capture.finish();
         let snapshot = capture.take_snapshot(&self.pass_routes(&pass));
         let start = match pass.reader.status() {

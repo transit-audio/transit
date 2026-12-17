@@ -214,13 +214,17 @@ impl Transport {
         // the change; running on, it would be presented the lead later than the record says.
         self.hold = None;
         let mut lead = None;
+        let mut restarted = false;
         if ahead > 0 {
             match self.timeline.lead_in(ahead) {
                 Ok(()) => {
                     self.hold = self.timeline.next_output().checked_add(ahead).map(|until| Hold { until, sample: target });
                     lead = crate::heard::lead_of(before, ahead);
                 }
-                Err(_) => self.discard_pending = true,
+                Err(_) => {
+                    self.discard_pending = true;
+                    restarted = true;
+                }
             }
         }
         self.epoch = epoch;
@@ -234,8 +238,11 @@ impl Transport {
         self.name_plan(mix);
         let frame = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
         // The heard record names the new plan from `B` = `frame`; the frames `[s, B)` present the old
-        // plan's audio (a lead the timeline could not represent: `[s, s + ahead)`, ADR 0072 rule 2.10).
-        self.heard.re_anchor(applied_at, frame.max(applied_at.saturating_add(ahead)), mix.active().generation.get(), lead);
+        // plan's audio (ADR 0072 rule 2.10). A lead the timeline could not represent restarts the
+        // converter (above), so the new plan's audio is presented from `s` itself: `B` = `frame`
+        // there too, never `s + ahead`; otherwise `B` is at least `s + ahead`.
+        let b = if restarted { frame } else { frame.max(applied_at.saturating_add(ahead)) };
+        self.heard.re_anchor(applied_at, b, mix.active().generation.get(), lead);
         let kind = if wrap.is_some() { applied::AppliedKind::Wrap } else { applied::AppliedKind::Tempo };
         self.publish(kind, None, Some(target), frame);
         Ok(wrap.is_none().then_some(target))

@@ -229,7 +229,8 @@ pub fn demo_session() -> Session {
         let cid = s.new_clip_id();
         let mut clip = Clip::audio(cid, name, src, start, start, len - (srf * 1.5) as i64);
         clip.fade_out = Fade { len: (srf * 0.5) as i64, shape: FadeShape::SCurve, curvature: 0.0 };
-        crate::edit::place_clip(s, t, clip);
+        let placed = crate::edit::place_clip(s, t, clip);
+        debug_assert!(placed, "a new demo track holds no locked clip");
         t
     };
     let tk = add_audio(&mut s, "Kick", vec![k], 4, Some(7));
@@ -254,7 +255,8 @@ pub fn demo_session() -> Session {
         let len = bar_at(start_bar + bars) - start;
         let cid = s.new_clip_id();
         let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-        crate::edit::place_clip(&mut s, t, Clip::midi(cid, name, start, len, seq));
+        let placed = crate::edit::place_clip(&mut s, t, Clip::midi(cid, name, start, len, seq));
+        debug_assert!(placed, "a new demo track holds no locked clip");
         if let Some(tr) = s.track_mut(t) {
             tr.instrument = Some(insert(transit_model::DEFAULT_INSTRUMENT));
             tr.color = transit_model::TRACK_COLORS[color];

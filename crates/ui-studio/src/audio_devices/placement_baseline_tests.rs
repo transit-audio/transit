@@ -118,6 +118,9 @@ fn signal(block: u32) -> f32 {
     f32::from(u8::try_from(block % 255).unwrap_or(0) + 1) / 256.0
 }
 
+/// The pass identity every fixture's pass takes (see [`rig`]).
+const PASS_ID: u128 = 0x0073_0005_0000_0000_0000_0000_0000_0001;
+
 /// The host time of the first block's callbacks on a validated clock.
 const T0: u64 = 1_000_000_000;
 
@@ -226,6 +229,10 @@ fn rig(reference: Reference, midi: bool, clock: Clock, tag: &str) -> Rig {
     }
     let armed: Vec<u64> = std::iter::once(take.0).chain(keys.map(|k| k.0)).collect();
     t.app.run("mix.record_arm", json!({"tracks": armed, "value": true})).unwrap();
+    // A fixed pass identity for the fixture's pass: a punch take's file carries it in its origin
+    // descriptor (ADR 0073 amendment 2026-12-13, part 2), so the file's bytes, which the snapshot
+    // hashes whole, do not depend on a random mint.
+    t.app.test_pass_ids.push_back(Ok(transit_model::PassId::from_bits(PASS_ID)));
     Rig { t, driver, dir, clock, take, keys, block: 0, trace: Vec::new(), out: [Vec::new(), Vec::new()], host }
 }
 
@@ -334,7 +341,17 @@ impl Rig {
             (3_013, on(64)),
         ];
         for (offset, message) in events {
-            let ev = transit_playback::midi_capture::CapturedEvent { frame: latch + offset, track: keys, channel: 0, message, approximate: false };
+            let ev = transit_playback::midi_capture::CapturedEvent {
+                frame: latch + offset,
+                track: keys,
+                channel: 0,
+                message,
+                approximate: false,
+                lead: 0,
+                unmapped: false,
+                press: false,
+                ticket: 0,
+            };
             self.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
         }
         self.trace.push(format!("block {}: notes played", self.block));
@@ -498,7 +515,17 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
                 (now + 13, Message::NoteOn { key: 59, velocity: 90, id: NoteId::NONE }),
                 (now + 1_513, Message::NoteOff { key: 59, velocity: 0, id: NoteId::NONE }),
             ] {
-                let ev = transit_playback::midi_capture::CapturedEvent { frame: at, track: keys, channel: 0, message, approximate: false };
+                let ev = transit_playback::midi_capture::CapturedEvent {
+                    frame: at,
+                    track: keys,
+                    channel: 0,
+                    message,
+                    approximate: false,
+                    lead: 0,
+                    unmapped: false,
+                    press: false,
+                    ticket: 0,
+                };
                 r.t.app.player.as_ref().unwrap().inject_midi_capture(ev);
             }
         }
@@ -619,3 +646,15 @@ fn placement_matches_the_baseline() {
 
 #[path = "existing_curve_tests.rs"]
 mod existing_curve_tests;
+
+/// The press lead through the host, on this rig (ADR 0073 rules 3.12 and 3.13; the S5 lane's tests).
+#[path = "press_host_tests.rs"]
+mod press_host_tests;
+
+/// N7 through the host, on this rig.
+#[path = "press_midi_host_tests.rs"]
+mod press_midi_host_tests;
+
+/// N7's failure isolation and combined report through the host, on this rig.
+#[path = "press_isolation_host_tests.rs"]
+mod press_isolation_host_tests;

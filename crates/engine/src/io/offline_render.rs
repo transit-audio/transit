@@ -562,6 +562,8 @@ pub fn run_blocking(
 /// and, for one it has not, asks the job for it and fails the command (rolled back), so the job
 /// renders that print a frame at a time and runs the command again (module `print_job`).
 pub fn print_track(s: &transit_model::Session, cmd: &str, track: TrackId, range: transit_time::Range, what: &'static str) -> Result<super::Print> {
+    #[cfg(test)]
+    super::PRINTS.with(|n| n.set(n.get() + 1));
     if let Some(answer) = super::print_job::from_job(s, cmd, track, range, what) {
         return answer;
     }

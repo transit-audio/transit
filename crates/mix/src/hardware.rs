@@ -107,10 +107,18 @@ pub(crate) fn slot_latency(
     aligned: bool,
     heard: &mut StripHeard,
 ) -> Option<usize> {
+    let fig = slot_figure(ins, hw, slot, duplex, aligned)?;
+    Some(hw.iter_mut().find(|h| usize::from(h.spec.slot) == slot).map_or(fig, |h| h.counted.see(fig, heard)))
+}
+
+/// The figure [`slot_latency`] reports, read WITHOUT observing it: for the block's preparation
+/// (#837, `note_chain_latency`), which reads the chain between renders. Only a render observes
+/// (and first starts the strip's sum again), so a render that misses the block never adds the
+/// slot's figure to the strip's part of `S` a second time.
+pub(crate) fn slot_figure(ins: &Option<Insert>, hw: &[HwSlot], slot: usize, duplex: bool, aligned: bool) -> Option<usize> {
     let ins = ins.as_ref().filter(|x| x.hardware.is_some())?;
-    let Some(h) = hw.iter_mut().find(|h| usize::from(h.spec.slot) == slot) else { return Some(0) };
-    let fig = if duplex && ins.active && !ins.bypass { h.round_trip(aligned) } else { 0 };
-    Some(h.counted.see(fig, heard))
+    let h = hw.iter().find(|h| usize::from(h.spec.slot) == slot);
+    Some(h.filter(|_| duplex && ins.active && !ins.bypass).map_or(0, |h| h.round_trip(aligned)))
 }
 
 /// The shared ordinary-track/master hardware branch. Hardware slots return their added latency

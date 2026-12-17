@@ -23,7 +23,7 @@ fn app(zone: Option<Samples>) -> StudioApp {
         let id = s.new_clip_id();
         let mut seq = Sequence::default();
         seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: Q });
-        transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "zone", start, BAR, seq));
+        assert!(transit_engine::edit::place_clip(&mut s, t, Clip::midi(id, "zone", start, BAR, seq)));
     }
     let mut app = StudioApp::new(transit_engine::Engine::new(s), None, Services::default());
     app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
@@ -114,23 +114,11 @@ fn the_beat_pulse_follows_the_transport_in_the_zone() {
     assert_eq!(app.beat_phase(), Some((0.5, false)), "half way through the zone's last beat");
 }
 
-/// Audio recorded before bar 1 that is not in its clip ends the status line, as the lap notes do
-/// (Stop and crash recovery both report through it).
+/// ADR 0052 decision 18.2 (slice 11): an audio take recorded wholly before bar 1 is placed in the
+/// zone, and the status line reports the clip with no "before bar 1" note (Stop and crash recovery
+/// both report through it). Before slice 11 it said "No audio clips placed" and the note.
 #[test]
-fn audio_left_before_bar_1_is_said_on_the_status_line() {
-    let mut app = app(None);
-    let mut report = String::from("Recorded 1 clip (2.0 s) on Audio 1");
-    let mark = app.lap_mark();
-    app.engine.warn(transit_engine::io::before_bar_one_note(0.5, "Vox_01.wav"));
-    app.report_lap_notes(&mut report, mark);
-    assert_eq!(
-        report,
-        "Recorded 1 clip (2.0 s) on Audio 1. Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): its first 0.50 s stay in Vox_01.wav."
-    );
-}
-
-#[test]
-fn an_early_only_audio_take_does_not_say_recorded_nothing() {
+fn an_audio_take_before_bar_1_is_reported_as_recorded_with_no_before_bar_1_note() {
     let dir = transit_test_support::TestDir::created("early-status");
     let path = dir.join("Vox.wav");
     let mut bytes = transit_audio_io::wav_float_header(1, 48_000, 480).unwrap();
@@ -140,9 +128,11 @@ fn an_early_only_audio_take_does_not_say_recorded_nothing() {
     let track = app.engine.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
     let mark = app.lap_mark();
     let plan = transit_engine::io::Recording::new(-960);
-    assert!(app.place_takes(&plan, vec![(track, path)], -480, 1).is_empty());
+    let placed = app.place_takes(&plan, vec![(track, path)], -480, 1);
+    assert_eq!(placed.len(), 1);
+    assert_eq!(app.engine.session().find_clip(placed[0]).unwrap().1.start, -960);
     let mut report = app.status.last_text();
     app.report_lap_notes(&mut report, mark);
-    assert!(report.starts_with("No audio clips placed. Audio recorded before bar 1"), "{report}");
-    assert!(report.contains("stay in"));
+    assert!(report.starts_with("Recorded 1 clip"), "{report}");
+    assert!(!report.contains("before bar 1"), "{report}");
 }

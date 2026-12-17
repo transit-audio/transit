@@ -49,7 +49,7 @@ impl Rig {
         let silence = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 4 * BAR as usize]; 2] };
         let src = transit_engine::io::add_source(&mut s, "breaks_120.wav", silence, None, transit_audio_io::FileFormat::Wav);
         let audio = s.new_clip_id();
-        transit_engine::edit::place_clip(&mut s, track, Clip::audio(audio, "breaks_120", src, 0, 0, 4 * BAR));
+        assert!(transit_engine::edit::place_clip(&mut s, track, Clip::audio(audio, "breaks_120", src, 0, 0, 4 * BAR)));
         let engine = transit_engine::Engine::new(s);
         let player = transit_playback::Player::prepare_device_free(engine.session_arc()).expect("the device-free Player");
         let mut app = StudioApp::new(engine, Some(player), Services::default());

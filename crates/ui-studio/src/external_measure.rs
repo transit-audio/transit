@@ -29,6 +29,15 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// Said when a result belongs to another input, output or rate than the device open now.
 pub const DEVICE_CHANGED: &str = "The audio device changed since this measurement: nothing kept. Measure again.";
+/// Its short form on the card.
+pub(crate) const DEVICE_CHANGED_SHORT: &str = "Audio device changed: nothing kept";
+/// The short form of a cancelled run on the card ([`CANCELLED`] or [`CANCELLED_REOPEN`] its hover).
+pub(crate) const CANCELLED_SHORT: &str = "Measurement cancelled";
+
+/// What a cancelled run of `track` leaves on the card: `say`, stored nothing.
+fn cancelled(track: TrackId, say: &str, keep_on: (String, String)) -> Outcome {
+    Outcome { track, text: say.into(), short: CANCELLED_SHORT.into(), error: false, keep: None, stored: false, keep_on, basis: None }
+}
 
 /// A Measure the card started and has not collected yet.
 #[derive(Debug, Clone)]
@@ -48,12 +57,32 @@ pub struct Running {
     device_rate: Option<u32>,
 }
 
-/// What the card says after a Measure, until the next one on that track.
+/// The conditions a Measure's outcome was said under: the track's MIDI output, return and manual
+/// latency, and the device's rate, buffer and input timing. When any of them changes the attempt no
+/// longer describes the card, and a failed or cancelled outcome is cleared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Basis {
+    output: MidiOutput,
+    ret: String,
+    manual_ms: Option<f32>,
+    rate: u32,
+    device_rate: Option<u32>,
+    buffer: Option<u32>,
+    alignment: transit_model::Alignment,
+}
+
+/// What the card says after a Measure, until the musician acts on that track (see [`Basis`] and
+/// `StudioApp::dismiss_external_outcome`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub track: TrackId,
     /// The result or the refusal, as said.
     pub text: String,
+    /// The card's short form of `text` (its status row; `text` is the hover and the status bar).
+    pub short: String,
+    /// The run failed, was refused or its result cannot be kept: an error. A cancelled run, a
+    /// stored result and one waiting for Keep are not.
+    pub error: bool,
     /// A result whose spread is above 1 ms, stored only when the user presses Keep.
     pub keep: Option<ExternalLatency>,
     /// The result was stored: the card's state line says it ("Measured ... on ..."), not this.
@@ -61,6 +90,8 @@ pub struct Outcome {
     /// The output device's table key the held result was measured on (`keep` carries its input
     /// and rate); Keep stores it only while all three are still the open ones.
     pub keep_on: (String, String),
+    /// The conditions it was said under, taken at the first frame after it (`None` until then).
+    pub basis: Option<Basis>,
 }
 
 /// A stand-in for the Player's Measure, driven by tests.
@@ -75,6 +106,45 @@ pub(crate) struct FakeMeasure {
     pub buffer: Option<u32>,
     /// The output map has not settled.
     pub unsettled: bool,
+    /// The clock service's report this frame, read in place of `unsettled` when set (a test drives
+    /// the real report of a steady device frame by frame).
+    pub clock: Option<transit_playback::device_clock::ClockReport>,
+}
+
+/// The least time between two log lines about Measure's availability ([`BlockerLog`]).
+pub(crate) const BLOCKER_LOG_GAP: Duration = Duration::from_secs(1);
+
+/// Logs Measure's availability on the card when its reason changes (the Measure again flicker,
+/// 2026-12-16: if it ever alternates again on a tester's machine, the log names the input). At
+/// most one line per [`BLOCKER_LOG_GAP`]: changes in between are counted and said with the next
+/// line, so a reason that flips every frame logs once a second, never once a frame.
+#[derive(Debug, Default)]
+pub(crate) struct BlockerLog {
+    last: Option<(TrackId, Option<String>)>,
+    logged_at: Option<Instant>,
+    unlogged: u32,
+}
+
+impl BlockerLog {
+    /// The line to log for Measure on `track` blocked by `reason` (`None`: available) at `now`, if any.
+    pub(crate) fn note(&mut self, track: TrackId, reason: Option<&str>, now: Instant) -> Option<String> {
+        let changed = self.last.as_ref().is_none_or(|(t, r)| *t != track || r.as_deref() != reason);
+        if changed {
+            self.last = Some((track, reason.map(str::to_owned)));
+            self.unlogged += 1;
+        }
+        if self.unlogged == 0 || self.logged_at.is_some_and(|at| now.duration_since(at) < BLOCKER_LOG_GAP) {
+            return None;
+        }
+        let state = reason.map_or_else(|| "available".to_owned(), |why| format!("unavailable: {why}"));
+        let more = match self.unlogged {
+            0 | 1 => String::new(),
+            n => format!(" ({} changes since the last line)", n),
+        };
+        self.logged_at = Some(now);
+        self.unlogged = 0;
+        Some(format!("External Instrument card: Measure on track {} {state}{more}", track.0))
+    }
 }
 
 /// The card's Measure state.
@@ -82,6 +152,7 @@ pub(crate) struct FakeMeasure {
 pub struct MeasureState {
     pub running: Option<Running>,
     pub outcome: Option<Outcome>,
+    pub(crate) blocker_log: BlockerLog,
     #[cfg(test)]
     pub(crate) fake: Option<FakeMeasure>,
 }
@@ -257,12 +328,9 @@ impl StudioApp {
             port,
             ret,
             ret_found,
-            settled: self
-                .player
-                .as_ref()
-                .and_then(|p| p.midi_status().ok())
-                .and_then(|m| m.timing_quality)
-                .is_some_and(|q| q != transit_playback::device_clock::Quality::Invalid),
+            // The clock service's settled judgment, not whether a map is valid this instant: single
+            // fits come and go on a steady device (bunched USB ASIO callbacks), and Measure with them.
+            settled: self.player.as_ref().and_then(|p| p.midi_status().ok()).is_some_and(|m| m.timing_settled),
             busy: self.external_measure.running.is_some()
                 || self.audio_devices.measuring.is_some()
                 || self.player.as_ref().is_some_and(|p| p.external_measure_running() || p.hardware_probe_running() || p.loop_calibration_running()),
@@ -270,7 +338,8 @@ impl StudioApp {
         #[cfg(test)]
         if let Some(f) = &self.external_measure.fake {
             let port = if matches!(track.midi_output, MidiOutput::External { .. }) { None } else { c.port.clone() };
-            return Conditions { live: true, duplex: true, settled: !f.unsettled, busy: self.external_measure.running.is_some(), port, ..c };
+            let settled = f.clock.map_or(!f.unsettled, |r| r.settled);
+            return Conditions { live: true, duplex: true, settled, busy: self.external_measure.running.is_some(), port, ..c };
         }
         c
     }
@@ -278,6 +347,13 @@ impl StudioApp {
     /// Why Measure on `t` is off now; `None` when it can run.
     pub(crate) fn external_measure_blocker(&self, t: TrackId) -> Option<String> {
         measure_blocker(&self.measure_conditions(t))
+    }
+
+    /// The card drew Measure on `t` with `blocked`: logged when its reason changes ([`BlockerLog`]).
+    pub(crate) fn note_external_measure_blocker(&mut self, t: TrackId, blocked: Option<&str>) {
+        if let Some(line) = self.external_measure.blocker_log.note(t, blocked, Instant::now()) {
+            log::info!("{line}");
+        }
     }
 
     /// The card's Measure (and `instrument.measure_external`): check, then start the run and
@@ -352,9 +428,57 @@ impl StudioApp {
         None
     }
 
+    /// The conditions an outcome on `t` is said under now ([`Basis`]); `None` without the track.
+    fn outcome_basis(&self, t: TrackId) -> Option<Basis> {
+        let s = self.engine.session();
+        let track = s.track(t)?;
+        let e = track.external_instrument();
+        Some(Basis {
+            output: track.midi_output.clone(),
+            ret: e.map(|e| e.ret.clone()).unwrap_or_default(),
+            manual_ms: e.and_then(transit_model::ExternalInstrument::manual_ms),
+            rate: s.sample_rate.hz(),
+            device_rate: self.device_rate(),
+            buffer: self.device_buffer(),
+            alignment: self.input_alignment(),
+        })
+    }
+
+    /// A failed or cancelled outcome (nothing held for Keep, nothing stored) is about one attempt.
+    fn dismissable(o: &Outcome) -> bool {
+        !o.stored && o.keep.is_none()
+    }
+
+    /// Per frame, while no Measure runs: an outcome takes the conditions it is said under; a failed
+    /// or cancelled one is cleared when they change (another MIDI Out or Return, a typed or cleared
+    /// latency, Use, the device's rate, buffer or input timing). Nothing clears it on a timer.
+    fn follow_outcome(&mut self) {
+        let Some(t) = self.external_measure.outcome.as_ref().map(|o| o.track) else { return };
+        let now = self.outcome_basis(t);
+        let Some(o) = self.external_measure.outcome.as_mut() else { return };
+        match (&o.basis, now) {
+            (None, Some(now)) => o.basis = Some(now),
+            (Some(was), now) if Some(was) != now.as_ref() && Self::dismissable(o) => self.external_measure.outcome = None,
+            _ => {}
+        }
+    }
+
+    /// Dismiss on the status row: clear `t`'s failed or cancelled outcome (no data changes).
+    /// Returns whether there was one.
+    pub(crate) fn dismiss_external_outcome(&mut self, t: TrackId) -> bool {
+        let gone = self.external_measure.outcome.as_ref().is_some_and(|o| o.track == t && Self::dismissable(o));
+        if gone {
+            self.external_measure.outcome = None;
+        }
+        gone
+    }
+
     /// Per frame: collect a finished Measure, store it (or hold it for Keep) and say it.
     pub(crate) fn step_external_measure(&mut self) {
-        let Some(r) = self.external_measure.running.clone() else { return };
+        let Some(r) = self.external_measure.running.clone() else {
+            self.follow_outcome();
+            return;
+        };
         let Some(done) = self.poll_external(&r) else { return };
         self.external_measure.running = None;
         let outcome = match done {
@@ -379,15 +503,43 @@ impl StudioApp {
                 let said = result_text(&m, r.rate);
                 if m.needs_keep(r.rate) {
                     let text = format!("{said}. {}", spread_text(m.spread_ms(r.rate)));
-                    Outcome { track: r.track, text, keep: Some(record), stored: false, keep_on: r.output.clone() }
+                    let short = format!("Spread {:.1} ms is high: not stored", m.spread_ms(r.rate));
+                    Outcome { track: r.track, text, short, error: false, keep: Some(record), stored: false, keep_on: r.output.clone(), basis: None }
                 } else if self.measured_here(&record, &r.output) {
                     self.store_external(record);
-                    Outcome { track: r.track, text: said, keep: None, stored: true, keep_on: r.output.clone() }
+                    Outcome {
+                        track: r.track,
+                        short: said.clone(),
+                        text: said,
+                        error: false,
+                        keep: None,
+                        stored: true,
+                        keep_on: r.output.clone(),
+                        basis: None,
+                    }
                 } else {
-                    Outcome { track: r.track, text: DEVICE_CHANGED.into(), keep: None, stored: false, keep_on: r.output.clone() }
+                    Outcome {
+                        track: r.track,
+                        text: DEVICE_CHANGED.into(),
+                        short: DEVICE_CHANGED_SHORT.into(),
+                        error: true,
+                        keep: None,
+                        stored: false,
+                        keep_on: r.output.clone(),
+                        basis: None,
+                    }
                 }
             }
-            Err(e) => Outcome { track: r.track, text: error_text(&e, &r.ret), keep: None, stored: false, keep_on: r.output.clone() },
+            Err(e) => Outcome {
+                track: r.track,
+                text: error_text(&e, &r.ret),
+                short: crate::external_card_model::error_short(&e, &r.ret),
+                error: true,
+                keep: None,
+                stored: false,
+                keep_on: r.output.clone(),
+                basis: None,
+            },
         };
         self.status.set(&outcome.text);
         self.external_measure.outcome = Some(outcome);
@@ -419,6 +571,8 @@ impl StudioApp {
         if !self.measured_here(&record, &on) {
             if let Some(o) = self.external_measure.outcome.as_mut() {
                 o.text = DEVICE_CHANGED.into();
+                o.short = DEVICE_CHANGED_SHORT.into();
+                o.error = true;
             }
             return Err(DEVICE_CHANGED.into());
         }
@@ -440,19 +594,21 @@ impl StudioApp {
             if let Some(o) = self.external_measure.outcome.as_mut().filter(|o| o.keep.is_some()) {
                 o.keep = None;
                 o.text = say.into();
+                o.short = CANCELLED_SHORT.into();
+                o.error = false;
             }
             return;
         };
         #[cfg(test)]
         if let Some(f) = self.external_measure.fake.as_mut() {
             f.cancelled += 1;
-            self.external_measure.outcome = Some(Outcome { track: r.track, text: say.into(), keep: None, stored: false, keep_on: r.output.clone() });
+            self.external_measure.outcome = Some(cancelled(r.track, say, r.output.clone()));
             return;
         }
         if let Some(p) = &self.player {
             p.cancel_external_measure();
         }
-        self.external_measure.outcome = Some(Outcome { track: r.track, text: say.into(), keep: None, stored: false, keep_on: r.output });
+        self.external_measure.outcome = Some(cancelled(r.track, say, r.output));
     }
 
     /// `instrument.measure_external {track?, action?}`: start (returns at once), cancel, keep, or

@@ -415,6 +415,8 @@ impl StudioApp {
                 None
             }
             PlayerNotice::Action(r) => {
+                // Option B (B3): a receipt follows the audio thread's look that marks its pass.
+                self.follow_press_interrupted();
                 let ok = applied(&r);
                 let kind = match r.handler_result {
                     _ if !ok => ReceiptKind::Refused,

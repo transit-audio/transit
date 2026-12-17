@@ -222,3 +222,27 @@ fn an_offline_instance_is_reactivated_when_its_routed_set_changes() {
     let (main, taps) = block(&mut p, 64, &[1]);
     assert!(main.iter().all(|x| *x == 8.0) && all(&taps[0], 2.0), "Snare on its output");
 }
+
+/// Issue #365: the live list the host side shows (`declared_outputs`) is the one the activation
+/// found, and it follows a layout the plug-in changes (`kIoChanged`), its version moving with it.
+#[test]
+fn the_live_list_follows_a_layout_the_plug_in_changes() {
+    let _g = serial();
+    let mut p = create();
+    let live = p.declared_outputs().expect("a VST3 instance hands out its live list");
+    let names = |l: &transit_dsp::DeclaredOutputs| l.get().into_iter().map(|o| o.name).collect::<Vec<_>>();
+    assert_eq!(names(&live), vec!["Snare", "Hat", "Tom"], "found at the creation's activation");
+    assert_eq!(live.get(), p.outputs());
+    let first = live.version();
+    assert!(p.load_state(b"layout:1"));
+    assert_eq!(transit_vst3_host::service_requests().restarted, 1, "kIoChanged re-prepares");
+    assert_eq!(names(&live), vec!["Snare"]);
+    assert!(live.version() > first, "the version moved");
+    let second = live.version();
+    p.prepare(48_000.0, 64, 2);
+    assert_eq!(live.version(), second, "the same layout again is no change");
+    assert!(p.load_state(b"layout:3"));
+    assert_eq!(transit_vst3_host::service_requests().restarted, 1);
+    assert_eq!(names(&live), vec!["Snare", "Hat", "Tom"]);
+    assert!(live.version() > second);
+}

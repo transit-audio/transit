@@ -235,6 +235,7 @@ fn snap_frame(s: &Session, p: &PatchV1, l: &SliceLoop, requested: u64, lo: u64, 
 
 fn slice_loop(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "mix.sampler_slice_loop";
+    let started = e.session_arc();
     let t = instrument_track(e, id, p)?;
     let mut patch = patch_of(e.session(), id, t)?;
     if patch.slicing.is_some() {
@@ -264,7 +265,7 @@ fn slice_loop(e: &mut Engine, p: &Value) -> Result<Value> {
     patch.slicing = Some(SliceLoop { source: index, start, end, root, ..SliceLoop::default() });
     let used = patch.slice_root();
     store(e, id, t, patch)?;
-    take_import(e, p);
+    take_import(e, id, p, &started)?;
     Ok(json!({"track": t, "source": sid, "start": start, "end": end, "mode": "auto", "root": used, "root_stored": root.is_some()}))
 }
 

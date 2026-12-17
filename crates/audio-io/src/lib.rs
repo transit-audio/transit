@@ -10,6 +10,8 @@
 //!   encoder), with optional TPDF dither, and Ogg Opus (RFC 7845, libopus from transit-opus, #238),
 //!   transit's only lossy export. Ogg Opus also reads back through the same libopus decoder.
 //! * [`wav_float_header`] heads a float WAV written while it grows (recording).
+//! * [`take_origin`] is the private `tlpl` chunk a punch recording carries before its samples:
+//!   where the recording was meant to start (ADR 0073), and its bounded reader.
 //! * [`wav_cues`] / [`wav_tempo`] read a WAV's cue points with labels and its `acid` tempo.
 //! * [`probe_format`] reads a file's own rate, exact declared bit depth and codec without decoding;
 //!   [`FormatProbes`] does it off the calling thread and keeps each answer in memory per key.
@@ -36,6 +38,9 @@ mod pcm;
 pub mod peaks;
 mod resample;
 mod symph;
+pub mod take_origin;
+#[cfg(test)]
+mod take_origin_tests;
 mod wav;
 mod wav_cues;
 

@@ -51,7 +51,17 @@ fn stack_at_the_limit(app: &mut StudioApp, t: TrackId) {
 }
 
 fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
-    CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+    CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    }
 }
 
 fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
@@ -83,6 +93,12 @@ fn journaled_loop_pass(app: &mut StudioApp, t: TrackId, journal: &Path) {
         count_in: Some(0),
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(7 * BEAT, None, None);
@@ -457,7 +473,7 @@ fn a_refused_pass_stays_on_offer_through_another_recording_a_save_and_a_close() 
         app.poll_journal();
         app.autosaver.as_ref().unwrap().flush().unwrap();
     }
-    assert!(!second.exists() && app.placed_journal.is_none(), "the second pass's journal was handed off");
+    assert!(!second.exists() && app.held_journals.is_empty(), "the second pass's journal was handed off");
     let saved = root.join("Song.transit").to_string_lossy().into_owned();
     app.run("session.save", json!({"path": saved})).unwrap();
     app.autosave_changes();
@@ -699,6 +715,23 @@ fn an_audio_track_deleted_while_recording_refuses_the_whole_live_pass() {
     assert_eq!((plan.takes.len(), plan.midi_placed, left.midi_placed), (2, false, false));
 }
 
+/// Review delta2 section 1 (C): a mixed loop pass, two laps on Vox and on the MIDI track, names its
+/// audio and its MIDI tracks in one sentence, the count sentence not said twice. Base: the MIDI
+/// report replaced the audio one, so Vox went unnamed.
+#[test]
+fn a_mixed_loop_pass_report_names_its_audio_and_its_midi_tracks() {
+    let root = folder("mixed-loop-report");
+    let (mut app, m) = app_with(&root, "midi");
+    let vox = audio_track(&mut app, "Vox");
+    let keys = app.engine.session().track(m).unwrap().name.clone();
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("Vox_01.wav");
+    with_audio(&mut app, vox, &file);
+    app.stop_play();
+    assert_eq!(app.status.to_string(), format!("Recorded 2 takes on Vox and 2 takes (2 notes) on {keys}"));
+}
+
 /// A pass whose only take is shorter than one lap is still one take: "Recorded 1 take", never
 /// "Loop-recorded 0 takes" and never a plural.
 #[test]
@@ -712,4 +745,178 @@ fn a_pass_whose_only_take_is_short_reports_one_take() {
     let ids = app.place_takes(&loop_plan(lap), vec![(track, file)], lap / 16, 1);
     assert_eq!(ids.len(), 1);
     assert_eq!(app.status.to_string(), "Recorded 1 take");
+}
+
+/// #846: a pass whose audio start the take writer could not place on the captured audio (it lies
+/// before that audio by more than the writer may move it) is kept whole, not placed, with the
+/// reason: the take file, which holds every captured frame, is listed and kept, never placed at a
+/// start it does not belong to; the MIDI is not placed alone.
+#[test]
+fn a_take_whose_start_precedes_its_audio_is_kept_not_placed() {
+    let root = folder("start-precedes-audio");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    app.finished_test_unplaced = Some(transit_playback::record::start::OUTSIDE_HISTORY.to_string());
+    app.stop_play();
+    let said = format!("Recording kept but not placed: {}", transit_playback::record::start::OUTSIDE_HISTORY);
+    assert!(app.status.contains(&said), "{}", app.status);
+    let s = app.engine.session();
+    assert_eq!((clips_on(s, a), clips_on(s, m)), (0, 0), "nothing placed");
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let listed: Vec<String> = s.unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains(&name)).count(), 1, "{listed:?}");
+    assert!(file.is_file() && journal.is_file(), "nothing is discarded");
+}
+
+/// The merge of #846 into the recording-placement line: a pass kept not placed for its start is
+/// said as every other refused pass is (the refused-pass rule): the refusal sentence with its full
+/// reason leads the status once, a loss its capture already had (dropped MIDI events) is still
+/// said after it, the engine logs the refusal once, every take of the pass (the audio file and
+/// the MIDI journal) is listed with the whole reason, and no recording notice claims a placement.
+#[test]
+fn a_pass_kept_not_placed_for_its_start_is_said_as_a_refused_pass() {
+    let root = folder("start-precedes-audio-said");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    app.finished_test_midi.as_mut().unwrap().dropped = 2;
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    let (messages, notices) = (app.engine.message_pushes(), app.engine.notices().mark());
+    app.stop_play();
+    let status = app.status.to_string();
+    let refused = format!("Recording kept but not placed: {why}.");
+    assert!(status.starts_with(&refused), "the refusal leads the status: {status}");
+    assert_eq!(status.matches(why).count(), 1, "the reason said once: {status}");
+    let lost = status.find("2 MIDI events were lost: the capture queue was full.");
+    assert!(lost.is_some_and(|at| at >= refused.len()), "the capture's loss still said, after the refusal: {status}");
+    let said = app.engine.messages_since(messages);
+    assert_eq!(said.iter().filter(|m| **m == refused).count(), 1, "the engine logs the refusal once: {said:?}");
+    let s = app.engine.session();
+    assert_eq!((clips_on(s, a), clips_on(s, m)), (0, 0), "nothing placed");
+    for name in [file.file_name().unwrap().to_string_lossy().into_owned(), journal.file_name().unwrap().to_string_lossy().into_owned()] {
+        let listed: Vec<&str> = s
+            .unplaced_takes
+            .iter()
+            .filter_map(|u| match u {
+                transit_model::UnplacedTake::File { path, reason, .. } if path.ends_with(&name) => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(listed, [why], "{name} listed once with the whole reason: {:?}", s.unplaced_takes);
+    }
+    let recording: Vec<String> = app
+        .engine
+        .notices()
+        .since(notices)
+        .filter(|e| transit_engine::recording_notice::is_recording(e))
+        .map(|e| e.class.headline.to_string())
+        .collect();
+    assert!(recording.is_empty(), "no notice speaks of a placement: {recording:?}");
+    assert!(file.is_file() && journal.is_file(), "nothing is discarded");
+}
+
+/// #846 review item 3: an audio-only pass kept not placed because its start precedes its audio
+/// stays not placed through a restart and Recover: the retained offer's recovery lists the take
+/// again with the reason, creates no clip and keeps the file and the offer. Nothing in the recovered
+/// session refuses the pass again (the track is empty and not frozen), so the refusal must travel
+/// with the pass.
+#[test]
+fn a_take_kept_not_placed_for_its_start_stays_not_placed_through_recovery() {
+    let root = folder("start-precedes-audio-recovery");
+    let (mut app, a) = app_with(&root, "audio");
+    app.record_start = 0;
+    app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), ..transit_engine::io::Recording::new(0) });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(7 * BEAT, None, None);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    app.stop_play();
+    assert!(app.status.contains(&format!("Recording kept but not placed: {why}")), "{}", app.status);
+    app.autosave_changes();
+    app.autosaver.as_ref().unwrap().flush().unwrap();
+    drop(app);
+    let named =
+        |l: &transit_engine::autosave::Leftover| std::fs::read_to_string(l.dir.join("recording.json")).is_ok_and(|plan| plan.contains("A_01.wav"));
+    let left = transit_engine::autosave::leftovers(&root.join("Autosave")).into_iter().find(named).expect("the kept pass is on offer");
+    let next = recover_in_new_app(&root, &left);
+    assert!(next.status.contains(&format!("Recording kept but not placed: {why}")), "{}", next.status);
+    assert_eq!(clips_on(next.engine.session(), a), 0, "the take is not placed at a start the recorder refused");
+    let listed: Vec<String> = next.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
+    assert!(file.is_file() && left.dir.exists(), "nothing is discarded; the offer stays");
+}
+
+/// #846 review (a crash right after the keep): a pass kept not placed is on offer the moment Stop
+/// returns, before any autosave lands: Stop retains its own folder (the session as the refusal
+/// left it and the plan naming the take) synchronously, so a crash a moment later, with the
+/// autosaver neither flushed nor dropped, still recovers the take listed, not placed.
+#[test]
+fn a_kept_take_is_on_offer_when_the_app_crashes_right_after_stop() {
+    let root = folder("kept-then-crash");
+    let (mut app, a) = app_with(&root, "audio");
+    app.record_start = 0;
+    app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), ..transit_engine::io::Recording::new(0) });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(7 * BEAT, None, None);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    app.stop_play();
+    // What is on disk the moment Stop returns: the autosaver's own plan is gone with the pass, so
+    // only a folder Stop wrote itself can name the take.
+    let named =
+        |l: &transit_engine::autosave::Leftover| std::fs::read_to_string(l.dir.join("recording.json")).is_ok_and(|plan| plan.contains("A_01.wav"));
+    let left = transit_engine::autosave::leftovers(&root.join("Autosave")).into_iter().find(named);
+    // The crash: nothing flushed, nothing dropped.
+    std::mem::forget(app);
+    let left = left.expect("the kept pass is on offer at once");
+    let next = recover_in_new_app(&root, &left);
+    assert_eq!(clips_on(next.engine.session(), a), 0, "not placed");
+    let listed: Vec<String> = next.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
+    assert!(file.is_file());
+}
+
+/// #846: a crash while recording a pass the recorder already keeps not placed. The take file holds
+/// the captured audio, so the plan autosaved during the pass carries the mark the moment the
+/// recorder reports it, and recovery keeps the take listed, not placed at the start it refused.
+#[test]
+fn a_crash_while_recording_a_pass_kept_not_placed_recovers_it_not_placed() {
+    let root = folder("unplaced-mid-pass-crash");
+    let (mut app, a) = app_with(&root, "audio");
+    app.record_start = 0;
+    let file = takes_of(&app, &root).join("A_01.wav");
+    let takes = vec![transit_engine::io::Take::new(a, file.clone(), 1)];
+    app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), takes, ..transit_engine::io::Recording::new(0) });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(7 * BEAT, None, None);
+    write_take(&file, usize::try_from(8 * BEAT).unwrap());
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    app.follow_latch();
+    // The next autosave of the pass under way (any frame's).
+    assert!(app.write_autosave());
+    // The crash, mid-pass: what was autosaved stays on disk and the folder's lock goes with the
+    // process; nothing of the pass is finished or placed.
+    drop(app.autosaver.take());
+    std::mem::forget(app);
+    let named =
+        |l: &transit_engine::autosave::Leftover| std::fs::read_to_string(l.dir.join("recording.json")).is_ok_and(|plan| plan.contains("A_01.wav"));
+    let left = transit_engine::autosave::leftovers(&root.join("Autosave")).into_iter().find(named).expect("the pass is on offer");
+    let next = recover_in_new_app(&root, &left);
+    assert_eq!(clips_on(next.engine.session(), a), 0, "not placed at the start the recorder refused");
+    let listed: Vec<String> = next.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
+    assert!(file.is_file());
 }

@@ -94,6 +94,12 @@ pub const TM_WELL_LINE: &str = "line.inset";
 pub const DIVIDER: &str = "line";
 pub const DETAIL_SUB_LABEL: &str = "label.caption";
 pub const DIM: &str = "alpha.disabledSection";
+/// The factory preset a fresh insert is and names (#816: a new instance applies no dynamics).
+pub const DEFAULT_PRESET: &str = "Neutral";
+/// The neutral hint in the hero's label row after `BANDS` (#816), and its gap after the label.
+pub const NEUTRAL_HINT: &str = "No dynamics applied · Raise Depth to begin";
+pub const NEUTRAL_HINT_GAP: f32 = 12.0;
+/// The aggressive factory preset, recalled only deliberately (#816: not yet tuned or qualified).
 pub const FACTORY_PRESET: &str = "Over the top";
 pub const NOTE: &str = "accepted 2026-11-10; refined 2026-12-10, decided by the maintainer: the threshold meter, the crossover handles on the frequency strip with the band responses, totalGain and the Devices pane card";
 /// Band detail always reserves the knobs' sub-label row (`detail/reserveSubLabel`).
@@ -236,6 +242,7 @@ pub const METRICS: &[(&str, f32)] = &[
     ("detail/card/nameInset", 10.0),
     ("detail/card/nameGap", 4.0),
     ("noteRow", NOTE_ROW),
+    ("neutralHint/gap", NEUTRAL_HINT_GAP),
     ("card/width", 268.0),
     ("card/controlColumn", 56.0),
     ("card/controlGap", 4.0),
@@ -309,12 +316,17 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("card/bandLetter/color", "text.muted"),
     ("card/crossoverLine/font", "readout.display"),
     ("dim", DIM),
+    ("defaultPreset", DEFAULT_PRESET),
+    ("neutralHint/text", NEUTRAL_HINT),
+    ("neutralHint/font", "label.caption"),
+    ("neutralHint/color", "text.faint"),
     ("factoryPreset", FACTORY_PRESET),
 ];
 
 /// The paths in `multibandDynamics`, `frequencyAxis` and `frequencyStrip` whose string is a color
 /// token of the theme (the drift test checks each names one).
 pub const COLOR_PATHS: &[&str] = &[
+    "neutralHint/color",
     "strip/bandName/color",
     "strip/soloed",
     "gainChange/grid",

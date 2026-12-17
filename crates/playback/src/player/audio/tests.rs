@@ -1468,6 +1468,7 @@ mod loop_wrap;
 mod monitor_path;
 mod plain_start;
 mod pre_count;
+mod press_copy;
 mod preview;
 mod record_off;
 mod speed;

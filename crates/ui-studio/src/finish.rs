@@ -1216,12 +1216,8 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         // The host offers a save dialog only: the folder of the file picked is the folder.
         // The dialog starts in the form's folder (#385).
         let name = std::path::Path::new(&f.dir).join(format!("{}_stems", transit_engine::io::sanitize_name(&s.name)));
-        if let Some(p) = app
-            .services
-            .pick_save
-            .as_ref()
-            .and_then(|pick| pick(&name.to_string_lossy()))
-            .and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()))
+        if let Some(p) =
+            app.os_pick_save(&name.to_string_lossy()).and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()))
         {
             f.dir = p;
         }
@@ -1229,7 +1225,7 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         let named = fit_extension(std::path::Path::new(&f.path), &f.format);
         // The full path: the dialog starts in the form's folder (#385).
         let name = if named.file_name().is_some() { named } else { named.join("bounce.wav") };
-        if let Some(p) = app.services.pick_save.as_ref().and_then(|pick| pick(&name.to_string_lossy())) {
+        if let Some(p) = app.os_pick_save(&name.to_string_lossy()) {
             f.path = p;
         }
     }

@@ -42,3 +42,18 @@ text = "Lists MIDI Clock pulses, received and sent (24 to a beat). Off, they are
 id = "midi_monitor.copy_report"
 name = "Copy report"
 text = "Copies the port lines, the dropped-event counts and the last 200 lines listed here, each with its bytes and host time, as plain text for a bug report. It holds what the list shows: the filters, Show clock pulses and Pause apply."
+
+[[entry]]
+id = "midi_monitor.log_to_file"
+name = "Log to File"
+text = "Writes every line this window sees to a new file in the logs folder, with a header of version, system, ports and settings. Clock pulses are always written, whatever Show clock pulses says. It stops when you turn it off, close this window or quit transit, and at a size limit; the button shows the file's size as it grows."
+
+[[entry]]
+id = "midi_monitor.show_log_folder"
+name = "Show in folder"
+text = "Opens the log file being written, or the last one, in your file manager; with no log yet it opens the logs folder. Logs are kept until you delete them."
+
+[[entry]]
+id = "midi_monitor.clear_logs"
+name = "Clear old logs"
+text = "Deletes the MIDI Monitor's old log files (midi-monitor-*.log) from the logs folder, after you confirm; the button shows how many and how big. It never touches the log being written, transit.log or anything else, and it cannot be undone."

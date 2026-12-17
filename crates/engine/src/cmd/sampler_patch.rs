@@ -429,12 +429,16 @@ pub(super) fn source_param(e: &mut Engine, id: &str, p: &Value, admitted: &Patch
     Ok(NewSource::Audio(prepared, ownership))
 }
 
-/// Takes the prepared import a successful command used (`import` in `p`, read by `source_param`)
-/// out of the staging map. Called after the command's last check, the store.
-pub(super) fn take_import(e: &mut Engine, p: &Value) {
+/// Takes the prepared import a successful command `id` used (`import` in `p`, read by
+/// `source_param`) out of the staging map. Called after the command's last own check, the store;
+/// the checks every edit gets afterwards run first (against `before`, the document the command
+/// started from), so a refusal by them leaves the import staged (#819).
+pub(super) fn take_import(e: &mut Engine, id: &str, p: &Value, before: &std::sync::Arc<Session>) -> Result<()> {
+    e.validate_now(id, before)?;
     if let Some(job) = p.get("import").and_then(Value::as_u64) {
         let _ = e.imports.take(job);
     }
+    Ok(())
 }
 
 /// Adds decoded audio as a session source: a referenced file keeps its path (and is not written
@@ -454,6 +458,7 @@ pub(super) fn add_audio(e: &mut Engine, prepared: crate::io::PreparedAudio, owne
 
 fn zone_source(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "mix.sampler_zone_source";
+    let started = e.session_arc();
     let t = instrument_track(e, id, p)?;
     let mut patch = patch_of(e.session(), id, t)?;
     let zone = zone_param(id, p)?;
@@ -491,7 +496,7 @@ fn zone_source(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     patch.drop_unused_sources();
     store(e, id, t, patch)?;
-    take_import(e, p);
+    take_import(e, id, p, &started)?;
     Ok(json!({"track": t, "zone": zone + 1, "source": sid, "frames": frames, "channels": channels}))
 }
 

@@ -17,6 +17,7 @@ use crate::{Services, StudioApp};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use transit_model::{ClipContent, TrackId, TrackKind};
+use transit_rt::testing::stall;
 use transit_time::{BarBeat, Samples};
 
 /// A 16-bit PCM WAV.
@@ -112,29 +113,30 @@ impl T {
         }
     }
 
-    /// Frames until the background threads have answered (or 5 s).
+    /// Frames until the background threads have answered: every pending listing is in and every
+    /// audio row on screen shows its header. Only their answers end the wait; the shared stall
+    /// bound (`transit_rt::testing::stall`, minutes) is a deadlock guard, never a deadline a slow
+    /// disk or a starved reader can run out.
     fn settle(&mut self) {
-        let t0 = std::time::Instant::now();
-        loop {
+        stall::until("the browser's listing and header readers answer", || {
             self.frames(2);
             let b = &self.app.browser.layout;
-            let waiting = b.pending > 0 || b.rows.iter().any(|r| r.kind == Some(Kind::Audio) && r.rect.is_some() && r.info.is_none());
-            if !waiting || t0.elapsed().as_secs() > 5 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+            b.pending == 0 && !b.rows.iter().any(|r| r.kind == Some(Kind::Audio) && r.rect.is_some() && r.info.is_none())
+        });
         self.frames(2);
     }
 
-    /// Frames until every import has been committed or dropped (or 10 s).
+    /// Frames until every import has been committed or dropped: the engine's import workers finish
+    /// and the queue places or drops each file. Bounded only by the shared stall bound, as
+    /// [`T::settle`].
     fn settle_imports(&mut self) {
-        let t0 = std::time::Instant::now();
-        while self.app.imports.active() && t0.elapsed().as_secs() < 10 {
+        stall::until("the import workers finish and every queued import is placed or dropped", || {
+            if !self.app.imports.active() {
+                return true;
+            }
             self.frames(6);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        assert!(!self.app.imports.active(), "imports never finished: {}", self.app.status);
+            false
+        });
         self.frames(2);
     }
 
@@ -770,11 +772,13 @@ fn a_ready_import_waits_while_a_dialog_is_up_and_lands_once_it_closes() {
     t.app.about.open = true;
     t.frames(3);
     t.app.imports.pace = None;
-    let t0 = std::time::Instant::now();
-    while t.app.imports.items.first().is_some_and(|i| i.state != "done") && t0.elapsed().as_secs() < 10 {
+    stall::until("the import worker prepares the file behind the dialog", || {
+        if t.app.imports.items.first().is_none_or(|i| i.state == "done") {
+            return true;
+        }
         t.frames(6);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+        false
+    });
     t.frames(30);
     assert_eq!(t.app.imports.items.first().map(|i| i.state.as_str()), Some("done"), "prepared behind the dialog: {}", t.app.status);
     assert!(t.clips(audio).is_empty(), "nothing is placed while About is up");
@@ -940,14 +944,21 @@ fn an_import_the_engine_let_expire_says_so_and_is_removed() {
     let audio = t.track(TrackKind::Audio);
     drop_on_lane(&mut t, "loop 90.wav", audio);
     t.app.engine.imports.set_limits(std::time::Duration::ZERO, 32, std::time::Duration::from_secs(30));
-    // The expiry waits on the background preparation, so the wait is a wall-clock deadline, not a
-    // count of frames (E49).
-    let t0 = std::time::Instant::now();
-    while t.app.imports.active() && t0.elapsed() < std::time::Duration::from_secs(10) {
+    // The staging clock stands still from here: every poll is within the engine's "away" gap of
+    // the one before, so the first poll after the file is prepared expires it, however long the
+    // test thread is descheduled between polls (on the wall clock a gap of more than 5 s read as
+    // "away" and deferred the expiry).
+    let frozen = std::time::Instant::now();
+    t.app.engine.imports.set_clock_for_testing(std::sync::Arc::new(move || frozen));
+    // The expiry waits on the background preparation: only the worker's completion and the
+    // queue's drop end the wait (the shared stall bound is a deadlock guard).
+    stall::until("the import worker prepares the file and the queue drops it as expired", || {
+        if !t.app.imports.active() {
+            return true;
+        }
         t.frames(6);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(!t.app.imports.active(), "{}", t.app.status);
+        false
+    });
     assert_eq!(t.app.status, "The import of loop 90.wav expired: re-import");
     assert!(t.app.engine.imports.is_empty(), "the staging entry is canceled");
 }

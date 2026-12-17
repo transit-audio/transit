@@ -61,7 +61,7 @@ fn midi(profile_mappings: usize) -> diagnostics::Midi {
         Ok(ports) => (ports, "report mode opens no MIDI port, so none is shown open".to_owned()),
         Err(e) => (Vec::new(), format!("the MIDI ports could not be listed: {e}")),
     };
-    diagnostics::Midi { ports, note: Some(note), session_mappings: None, profile_mappings, in_force: None, last_heard: None }
+    diagnostics::Midi { ports, note: Some(note), session_mappings: None, profile_mappings, in_force: None, last_heard: None, clock: None }
 }
 
 #[cfg(test)]

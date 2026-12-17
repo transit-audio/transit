@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::cmd;
+use crate::takes::Refusal;
 use serde_json::json;
 use transit_model::Session;
 
@@ -54,9 +55,12 @@ fn refuse_frozen(e: &Engine, tracks: &[TrackId]) -> Result<()> {
 
 /// Run `op` on a copy of the session and keep the copy only when it changed, so a take edit
 /// that changes nothing leaves no undo step.
-fn edit<T>(e: &mut Engine, id: &str, op: impl FnOnce(&mut Session) -> std::result::Result<T, String>) -> Result<T> {
+fn edit<T>(e: &mut Engine, id: &str, op: impl FnOnce(&mut Session) -> std::result::Result<T, Refusal>) -> Result<T> {
     let mut work = e.session().clone();
-    let out = op(&mut work).map_err(|m| bad(id, m))?;
+    let out = op(&mut work).map_err(|r| match r {
+        Refusal::Locked(m) => EngineError::Refused(m),
+        Refusal::Other(m) => bad(id, m),
+    })?;
     if work != *e.session() {
         *e.session_mut() = work;
     }
@@ -135,6 +139,8 @@ fn flatten(e: &mut Engine, p: &Value) -> Result<Value> {
                     n += k;
                     flattened = true;
                 }
+                // A lock refuses the whole flatten, every track (#819).
+                Err(r @ Refusal::Locked(_)) => return Err(r),
                 Err(m) => last = Some(m),
             }
         }

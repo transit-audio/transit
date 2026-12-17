@@ -70,6 +70,8 @@ use transit_model::{
 use transit_time::{Range, Samples, TICKS_PER_QUARTER};
 
 mod active;
+#[cfg(test)]
+mod audit_1212_tests;
 mod automation;
 /// Metronome: a short synthesized blip on every beat of the tempo map, accented on beat 1 of
 /// each bar. Settings come from `setup.click_countoff` (`click.*` values).
@@ -126,7 +128,11 @@ mod render_path;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod solo_group_tests;
+#[cfg(test)]
 mod solo_tests;
+#[cfg(test)]
+mod solo_vca_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
 mod meter_rms;
@@ -153,6 +159,9 @@ pub use parameter_delivery::ParameterDelivery;
 mod device_pages_tests;
 #[cfg(test)]
 mod midi_latency_tests;
+/// #808: a receiving track moved between same-width outputs plays the new one.
+#[cfg(test)]
+mod output_switch_tests;
 /// ADR 0068 installment M1 with sidechain keys: a taken output keys a compressor on an FX channel.
 #[cfg(test)]
 mod outputs_key_tests;

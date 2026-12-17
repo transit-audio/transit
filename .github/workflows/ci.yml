@@ -32,6 +32,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The one Rust toolchain every job here installs. A change to it is a deliberate change of its own
+  # (docs/contributing/evidence/hardware-and-ci.md).
+  RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
   windows:
@@ -41,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt,clippy --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version && cargo clippy --version
         shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -87,7 +90,7 @@ jobs:
           apt_retry sudo apt-get -o Acquire::Retries=3 update
           apt_retry sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev pkg-config mesa-vulkan-drivers libvulkan1 xvfb
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt,clippy --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version && cargo clippy --version
         shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -122,9 +125,10 @@ jobs:
       # warning that exists only with it off would otherwise reach the release build alone (#215).
       - run: cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings
       # The native JACK backend (ADR 0021): its libjack calls build only with the feature. Its tests use
-      # a fake server; no JACK server runs here.
+      # a fake server; no JACK server runs here. playback's System Audio simulations (`system_audio::`)
+      # compile the same without the feature: they run once, in the workspace Test step below.
       - run: cargo clippy --locked --workspace --all-targets --features transit/native-jack,audio-bench/native-jack -- -D warnings
-      - run: cargo test --locked -p transit-audio-jack -p transit-playback -p audio-bench --features transit-audio-jack/libjack,transit-playback/native-jack,audio-bench/native-jack
+      - run: cargo test --locked -p transit-audio-jack -p transit-playback -p audio-bench --features transit-audio-jack/libjack,transit-playback/native-jack,audio-bench/native-jack -- --skip "system_audio::"
       # The egui_kittest tests render with wgpu; the runner has no GPU, so use Mesa's CPU Vulkan
       # driver (lavapipe). Both variables are set because Vulkan loaders honor either name.
       - name: Test
@@ -159,7 +163,7 @@ jobs:
           command: check
           arguments: --locked
           command-arguments: licenses
-          rust-version: stable
+          rust-version: ${{ env.RUST_TOOLCHAIN }}
 
   # crates/au-host and the objc2 code in crates/vst3-host compile only here.
   macos:
@@ -169,7 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component clippy --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version && cargo clippy --version
         shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:

@@ -40,16 +40,16 @@ pub fn detect(t: &mut T, tr: TrackId, mut p: serde_json::Value) {
 }
 
 /// The track's candidate once its worker finished: a handshake on the engine's own state (the
-/// worker runs a few hundred frames of analysis; nothing here measures time).
+/// worker runs a few hundred frames of analysis; nothing here measures time). Only the worker's
+/// answer ends the wait; the shared stall bound (`transit_rt::testing::stall`, minutes) is a
+/// deadlock guard, where a count of polls was a deadline a starved worker could run out.
 pub fn wait_candidate(t: &mut T, tr: TrackId) -> serde_json::Value {
-    for _ in 0..50_000_000u64 {
-        let c = t.app.engine.execute("mix.sampler_slice_candidate", &json!({"track": tr.0})).unwrap()["candidate"].clone();
-        if c["state"] != "pending" {
-            return c;
-        }
-        std::thread::yield_now();
-    }
-    panic!("the detection never finished");
+    let mut c = serde_json::Value::Null;
+    transit_rt::testing::stall::until("the slice detection worker answers", || {
+        c = t.app.engine.execute("mix.sampler_slice_candidate", &json!({"track": tr.0})).unwrap()["candidate"].clone();
+        c["state"] != "pending"
+    });
+    c
 }
 
 pub fn show_slices(t: &mut T, tr: TrackId) {

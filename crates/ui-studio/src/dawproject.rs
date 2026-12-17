@@ -12,7 +12,7 @@ impl StudioApp {
 
     fn pick_dawproject_export(&mut self) {
         let start = self.session_start_dir().join(format!("{}.dawproject", self.engine.session().name));
-        let Some(path) = self.services.pick_save.as_ref().and_then(|pick| pick(&start.to_string_lossy())) else { return };
+        let Some(path) = self.os_pick_save(&start.to_string_lossy()) else { return };
         // Rendered a slice per frame in the progress window (ADR 0018 G.2); the status line reports
         // the archive when it is in place.
         let _ = self.start_render(

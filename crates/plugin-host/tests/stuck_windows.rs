@@ -33,18 +33,32 @@ fn watch(host: &Host, done: impl Fn(&[StuckCall]) -> bool) -> Vec<StuckCall> {
     }
 }
 
-/// The jobs the recorded loop ran before its first idle turn (a turn that ran no job: its window
-/// pass follows the previous turn's pass or tick) after at least `after` jobs, once there is one.
-/// The loop takes at most one job per turn (section F.1), so every job queued before that idle turn
-/// has run by then.
-fn jobs_before_idle(steps: &std::sync::Mutex<Vec<&'static str>>, after: usize) -> Option<usize> {
+/// Whether recorded step `i` is an idle turn: a window pass that follows the previous turn's pass
+/// or tick, not a job.
+fn idle_at(steps: &[&'static str], i: usize) -> bool {
+    i > 0 && steps[i] == "dispatch" && steps[i - 1] != "job"
+}
+
+/// Where the recording's first idle turn ends, once there is one. A job's result is delivered
+/// before its thread records the job's step, so a recording started right after a result can still
+/// receive that job's step; by the first idle turn every job taken before the recording started has
+/// recorded its step.
+fn first_idle(steps: &std::sync::Mutex<Vec<&'static str>>) -> Option<usize> {
+    let steps = steps.lock().unwrap();
+    (0..steps.len()).find(|&i| idle_at(&steps, i)).map(|i| i + 1)
+}
+
+/// The jobs the recorded loop ran from step `from` to its first idle turn after at least `after`
+/// jobs, once there is one. The loop takes at most one job per turn (section F.1), so every job
+/// queued before that idle turn has run by then.
+fn jobs_before_idle(steps: &std::sync::Mutex<Vec<&'static str>>, from: usize, after: usize) -> Option<usize> {
     let steps = steps.lock().unwrap();
     let mut jobs = 0;
-    for (i, step) in steps.iter().enumerate() {
-        match *step {
-            "job" => jobs += 1,
-            "dispatch" if jobs >= after && i > 0 && steps[i - 1] != "job" => return Some(jobs),
-            _ => {}
+    for (i, step) in steps.iter().enumerate().skip(from) {
+        if *step == "job" {
+            jobs += 1;
+        } else if jobs >= after && idle_at(&steps, i) {
+            return Some(jobs);
         }
     }
     None
@@ -57,6 +71,9 @@ fn jobs_before_idle(steps: &std::sync::Mutex<Vec<&'static str>>, after: usize) -
 /// the queued request never ran and the state reader stayed unavailable). Negative control: make
 /// `hide_stuck_windows` send each stuck thread a no-op job (`send_or_leak`): the thread runs three
 /// jobs before its first idle turn, not two.
+/// The jobs are counted from an idle turn recorded before the open: the creation's result arrives
+/// before its thread records the creation's job step, so a count from the start of the recording
+/// could include the creation (a Windows gate under load read three jobs that way).
 #[test]
 fn hiding_a_stuck_threads_windows_sends_no_job_and_its_plug_ins_come_back_when_the_call_returns() {
     let host = host();
@@ -70,6 +87,8 @@ fn hiding_a_stuck_threads_windows_sends_no_job_and_its_plug_ins_come_back_when_t
     *log.open_gate.lock().unwrap() = Some(gate);
     let mut editor = plugin.editor().unwrap();
     let steps = transit_plugin_host::record_loop_steps(thread);
+    stall::until("the thread idle before the open", || first_idle(&steps).is_some());
+    let from = first_idle(&steps).unwrap();
     editor.open().unwrap();
     let stuck = watch(&host, |s| !s.is_empty());
     assert_eq!(stuck.len(), 1, "{stuck:?}");
@@ -85,9 +104,10 @@ fn hiding_a_stuck_threads_windows_sends_no_job_and_its_plug_ins_come_back_when_t
     drop(release);
     let after = watch(&host, <[StuckCall]>::is_empty);
     assert!(after.is_empty(), "{after:?}");
-    stall::until("the thread going idle after the queued request", || jobs_before_idle(&steps, 2).is_some());
-    assert_eq!(jobs_before_idle(&steps, 2), Some(2), "the open and the queued request: hiding sent no job");
+    stall::until("the thread going idle after the queued request", || jobs_before_idle(&steps, from, 2).is_some());
+    assert_eq!(jobs_before_idle(&steps, from, 2), Some(2), "the open and the queued request: hiding sent no job");
     assert_eq!(log.thread_of("editor_set_param"), Some(thread), "the request queued behind the call ran, on its thread");
+    assert_eq!(*log.editor_params.lock().unwrap(), [("gain".to_owned(), 0.5)], "the queued request ran once");
     let reader = plugin.state_reader().unwrap();
     assert!(reader.available().is_ok(), "its plug-ins answer again (nothing quarantined)");
     drop((reader, editor, plugin));

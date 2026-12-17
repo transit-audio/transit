@@ -4,6 +4,8 @@
 
 #[path = "audio_devices/calibration_tests.rs"]
 mod calibration_tests;
+#[path = "audio_devices/external_return_placement_tests.rs"]
+mod external_return_placement_tests;
 #[path = "audio_devices/follow_rows_tests.rs"]
 mod follow_rows_tests;
 #[path = "audio_devices/jack_rebuild_tests.rs"]
@@ -1141,9 +1143,25 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(&mut t.app, true);
-    let note = |frame, message| transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false };
+    let note = |frame, message| transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    };
     let events = vec![
         note(1_000, transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE }),
         note(9_000, transit_mix::Message::NoteOff { key: 60, velocity: 0, id: transit_mix::NoteId::NONE }),

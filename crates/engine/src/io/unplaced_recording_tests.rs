@@ -7,6 +7,15 @@ fn write_take(path: &Path, frames: usize) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// A track for a take that is kept but not placed: added, then deleted before the pass is placed,
+/// so its take is listed with its source ("track was deleted"), untagged, as a take recorded
+/// wholly before bar 1 was until ADR 0052 slice 11 placed such takes in the pre-count zone.
+fn gone_track(e: &mut Engine) -> TrackId {
+    let g = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gone"));
+    e.session_mut().tracks.retain(|t| t.id != g);
+    g
+}
+
 #[test]
 fn save_as_moves_the_unplaced_reference_out_of_autosave() {
     let dir = transit_test_support::TestDir::created("unplaced-save-as");
@@ -17,7 +26,8 @@ fn save_as_moves_the_unplaced_reference_out_of_autosave() {
     let takes = plan_takes(&e, &autosave, 1);
     let path = takes[0].2.clone();
     write_take(&path, 480);
-    assert!(place_recording(&mut e, &Recording::new(-960), vec![(t, path)]).is_empty());
+    let g = gone_track(&mut e);
+    assert!(place_recording(&mut e, &Recording::new(0), vec![(g, path)]).is_empty());
     let saved = dir.join("Saved/Song.transit");
     save_session(&mut e, saved.to_str().unwrap()).unwrap();
     let source = &e.session().sources[0];
@@ -25,7 +35,7 @@ fn save_as_moves_the_unplaced_reference_out_of_autosave() {
     assert!(kept.is_file());
     std::fs::remove_dir_all(&autosave).unwrap();
     let entry = e.session().unplaced_takes[0].to_string();
-    assert_eq!(entry, format!("{} (recorded before bar 1)", source.path));
+    assert_eq!(entry, format!("{} (track was deleted)", source.path));
     assert!(kept.is_file(), "the listed file survives removal of autosave");
     let mut reopened = Engine::default();
     open_session(&mut reopened, saved.to_str().unwrap()).unwrap();
@@ -40,7 +50,8 @@ fn undo_after_save_as_keeps_the_unplaced_file_reachable() {
     write_take(&path, 480);
     let mut e = Engine::default();
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    place_recording(&mut e, &Recording::new(-960), vec![(t, path.clone())]);
+    let g = gone_track(&mut e);
+    place_recording(&mut e, &Recording::new(0), vec![(g, path.clone())]);
     e.execute("mix.volume", &json!({"tracks": [t.0], "db": -6.0})).unwrap();
     save_session(&mut e, dir.join("Saved/Song.transit").to_str().unwrap()).unwrap();
     std::fs::remove_dir_all(dir.join("Autosave")).unwrap();
@@ -62,8 +73,8 @@ fn save_as_follows_every_entry_kind_and_reads_legacy_sessions() {
     let path = dir.join("Autosave/Audio Files/Vox (first)_01.wav");
     write_take(&path, 480);
     let mut e = Engine::default();
-    let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    place_recording(&mut e, &Recording::new(-960), vec![(t, path.clone())]);
+    let g = gone_track(&mut e);
+    place_recording(&mut e, &Recording::new(0), vec![(g, path.clone())]);
     let id = e.session().sources[0].id;
     for reason in ["last lap too short", "track deleted", "playlist could not be copied", "could not decode (damaged header)"] {
         e.session_mut().unplaced_takes.push(UnplacedTake::new(path.display().to_string(), reason.into(), Some(id), false));
@@ -135,7 +146,7 @@ fn a_failed_playlist_copy_lists_the_take_and_undoes_its_source() {
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let source = add_source(e.session_mut(), "Original", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 480]] }, None, FileFormat::Wav);
     let clip = e.session_mut().new_clip_id();
-    crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480));
+    assert!(crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480)));
     let track = e.session_mut().track_mut(t).unwrap();
     track.freeze = Some(transit_model::Frozen { source, start: 0, length: 480, hash: track.freeze_hash(), revision: 1, latency: 0 });
     let before = e.session_arc();
@@ -170,7 +181,8 @@ fn an_undecodable_nonempty_take_stays_listed_across_history() {
 #[test]
 fn a_short_first_lap_is_kept_and_a_short_last_lap_is_reported() {
     let dir = transit_test_support::TestDir::created("short-only-take");
-    for (start, frames, clips, listed) in [(0, 10, 1, 0), (-900, 810, 0, 1)] {
+    // A first lap wholly before bar 1 is a clip in the pre-count zone (ADR 0052 slice 11).
+    for (start, frames, clips, listed) in [(0, 10, 1, 0), (-900, 810, 1, 0)] {
         let path = dir.join(format!("Vox_{frames}.wav"));
         write_take(&path, frames);
         let mut e = Engine::default();
@@ -208,14 +220,16 @@ fn an_unreadable_take_keeps_a_reference_without_inventing_a_source() {
 }
 
 #[test]
-fn an_early_take_and_a_later_edit_follow_two_undos_and_redos() {
+fn an_unplaced_take_and_a_later_edit_follow_two_undos_and_redos() {
     let dir = transit_test_support::TestDir::created("early-history");
     let path = dir.join("Early.wav");
     write_take(&path, 480);
     let mut e = Engine::default();
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let g = gone_track(&mut e);
     let before = e.session_arc();
-    place_recording(&mut e, &Recording::new(-960), vec![(t, path.clone())]);
+    place_recording(&mut e, &Recording::new(0), vec![(g, path.clone())]);
+    assert_eq!(e.session().unplaced_takes.len(), 1);
     let recorded = e.session_arc();
     e.execute("mix.volume", &json!({"tracks": [t.0], "db": -6.0})).unwrap();
     let edited = e.session_arc();
@@ -231,13 +245,14 @@ fn an_early_take_and_a_later_edit_follow_two_undos_and_redos() {
 }
 
 #[test]
-fn a_refused_take_after_an_early_take_survives_its_undo_and_redo() {
+fn a_refused_take_after_an_unplaced_take_survives_its_undo_and_redo() {
     let dir = transit_test_support::TestDir::created("early-then-refused");
     let path = dir.join("Early.wav");
     write_take(&path, 480);
     let mut e = Engine::default();
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    place_recording(&mut e, &Recording::new(-960), vec![(t, path)]);
+    let g = gone_track(&mut e);
+    place_recording(&mut e, &Recording::new(0), vec![(g, path)]);
     let early = e.session().unplaced_takes[0].clone();
     let long = dir.join("Long.wav");
     let frames = transit_audio_io::MAX_DECODE_SAMPLES + 1_000;
@@ -257,7 +272,7 @@ fn a_refused_take_after_an_early_take_survives_its_undo_and_redo() {
 }
 
 #[test]
-fn crash_recovery_keeps_a_finished_or_interrupted_early_take_listed() {
+fn crash_recovery_keeps_a_finished_or_interrupted_unplaced_take_listed() {
     use crate::autosave::{Autosaver, leftovers, recover};
     let dir = transit_test_support::TestDir::created("early-recovery");
     for finished in [false, true] {
@@ -265,8 +280,8 @@ fn crash_recovery_keeps_a_finished_or_interrupted_early_take_listed() {
         let path = root.join("Untitled/Audio Files/Vox_01.wav");
         write_take(&path, 480);
         let mut e = Engine::default();
-        let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-        let mut plan = Recording::new(-960);
+        let t = gone_track(&mut e);
+        let mut plan = Recording::new(0);
         plan.rate = 48_000;
         plan.takes.push(Take::new(t, path.clone(), 1));
         if finished {
@@ -280,7 +295,7 @@ fn crash_recovery_keeps_a_finished_or_interrupted_early_take_listed() {
         assert!(recover(&mut recovered, &leftovers(&root)[0]).unwrap().missing.is_empty());
         let s = recovered.session();
         assert_eq!(s.unplaced_takes.len(), 1);
-        assert_eq!(s.unplaced_takes[0].to_string(), format!("{} (recorded before bar 1)", path.display()));
+        assert_eq!(s.unplaced_takes[0].to_string(), format!("{} (track was deleted)", path.display()));
         assert_eq!(s.sources.len(), 1);
         assert_eq!(s.pool.get(s.sources[0].id).unwrap().frames(), 480);
         assert_eq!(s.all_clips().count(), 0);
@@ -288,34 +303,38 @@ fn crash_recovery_keeps_a_finished_or_interrupted_early_take_listed() {
     }
 }
 
+/// ADR 0052 decision 18.2 (slice 11): a take latched before bar 1, finished or interrupted by a
+/// crash, is recovered as the live path places it: a clip in the pre-count zone, nothing listed.
 #[test]
-fn one_early_lap_after_the_first_uses_the_lap_note() {
-    let dir = transit_test_support::TestDir::created("one-early-lap");
-    let path = dir.join("Vox.wav");
-    write_take(&path, 30_000);
-    let mut e = Engine::default();
-    let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    let plan = Recording { cycle: Some(Range::new(-12_000, 12_000)), ..Recording::new(6_000) };
-    assert_eq!(place_recording(&mut e, &plan, vec![(t, path.clone())]).len(), 2);
-    assert_eq!(
-        e.messages.last(),
-        Some(&format!("Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): 0.25 s from 1 lap stay in {}.", path.display()))
-    );
-}
-
-#[test]
-fn one_early_lap_at_the_start_uses_the_lap_note() {
-    let dir = transit_test_support::TestDir::created("first-early-lap");
-    let path = dir.join("Vox.wav");
-    write_take(&path, 36_000);
-    let mut e = Engine::default();
-    let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    let plan = Recording { cycle: Some(Range::new(0, 12_000)), ..Recording::new(-12_000) };
-    assert_eq!(place_recording(&mut e, &plan, vec![(t, path.clone())]).len(), 2);
-    assert_eq!(
-        e.messages.last(),
-        Some(&format!("Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): 0.25 s from 1 lap stay in {}.", path.display()))
-    );
+fn crash_recovery_places_a_finished_or_interrupted_take_from_before_bar_1_in_the_zone() {
+    use crate::autosave::{Autosaver, leftovers, recover};
+    let dir = transit_test_support::TestDir::created("zone-recovery");
+    for finished in [false, true] {
+        let root = dir.join(if finished { "finished" } else { "interrupted" });
+        let path = root.join("Untitled/Audio Files/Vox_01.wav");
+        write_take(&path, 480);
+        let mut e = Engine::default();
+        let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let mut plan = Recording::new(-960);
+        plan.rate = 48_000;
+        plan.takes.push(Take::new(t, path.clone(), 1));
+        if finished {
+            assert_eq!(place_pass(&mut e, &plan, vec![(t, path.clone())], true, None).audio.len(), 1);
+        }
+        let writer = Autosaver::new(root.clone());
+        writer.write(e.session_arc(), None, (!finished).then_some(plan));
+        writer.flush().unwrap();
+        drop(writer);
+        let mut recovered = Engine::default();
+        assert!(recover(&mut recovered, &leftovers(&root)[0]).unwrap().missing.is_empty());
+        let s = recovered.session();
+        assert!(s.unplaced_takes.is_empty(), "finished {finished}: {:?}", s.unplaced_takes);
+        let clips: Vec<(Samples, Samples, Samples)> = s.all_clips().map(|c| (c.start, c.source_offset(), c.length)).collect();
+        assert_eq!(clips, [(-960, 0, 480)], "finished {finished}: where it was recorded");
+        assert_eq!(s.start(), -960);
+        assert_eq!(s.pool.get(s.sources[0].id).unwrap().frames(), 480);
+        assert!(path.is_file());
+    }
 }
 
 #[test]
@@ -326,7 +345,8 @@ fn save_as_matches_a_legacy_absolute_entry_to_a_relative_source() {
     write_take(&path, 480);
     let mut e = Engine::default();
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    place_recording(&mut e, &Recording::new(-960), vec![(t, path.clone())]);
+    let g = gone_track(&mut e);
+    place_recording(&mut e, &Recording::new(0), vec![(g, path.clone())]);
     // The previous format saved relative sources but left absolute text entries unchanged.
     e.session_mut().sources[0].path = "Audio Files/Vox (first).wav".into();
     e.session_mut().unplaced_takes = vec![format!("{} (recorded before bar 1)", path.display()).into()];

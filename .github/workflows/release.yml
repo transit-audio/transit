@@ -31,6 +31,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The one Rust toolchain every job here installs. A change to it is a deliberate change of its own
+  # (docs/contributing/evidence/hardware-and-ci.md).
+  RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
   build:
@@ -58,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
         shell: bash
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -208,7 +211,7 @@ jobs:
           - Settings and logs: %APPDATA%\transit (set TRANSIT_CONFIG_DIR to change).
           - audio-bench.exe and BENCH-README.txt measure your interface; see that file.
 
-          ASIO is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
+          ASIO is a registered trademark of Steinberg Media Technologies GmbH.
           "@ | Set-Content -Encoding utf8 "$d/README-WINDOWS.txt"
           Compress-Archive -Path $d -DestinationPath "$d.zip"
       - name: Package (macOS, Linux)
@@ -340,7 +343,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
         shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -398,8 +401,44 @@ jobs:
           path: transit-v*-macos-arm64.dmg
           if-no-files-found: error
 
+  # Release qualification: the sweeps the push gate (ci.yml) runs as a default subset run in full
+  # here, with TRANSIT_RELEASE_SWEEPS and the release seed counts (docs/contributing/evidence/gates.md,
+  # "Release-only sweeps"). They are simulations and bit-exact comparisons that do not depend on
+  # the platform, so one Linux job runs them; a release publishes only after they pass.
+  qualify:
+    name: qualify (full sweeps)
+    if: ${{ !inputs.discord_test }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      TRANSIT_RELEASE_SWEEPS: "1"
+      TRANSIT_SCHED_SEEDS: "32"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Linux system libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev pkg-config
+      - name: Install Rust
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
+        shell: bash
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: qualify
+      - name: System Audio simulations, every callback size
+        run: cargo test --locked -p transit-playback --lib system_audio
+      - name: Print completeness, every rate and channel count
+        run: cargo test --locked -p transit-dsp --test print_completeness
+      - name: Scheduling equivalence, release seed count
+        run: cargo test --locked -p transit-mix --test sched_equivalence --test sched_equivalence_tail
+      - name: Hostile parameters and sessions, release case counts
+        run: cargo test --locked -p transit-engine --test hostile_params --test hostile_sessions
+
   publish:
-    needs: [build, macos-dmg]
+    needs: [build, macos-dmg, qualify]
     # Only a pushed tag publishes. A manual run never does, even when it is started on a tag.
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest

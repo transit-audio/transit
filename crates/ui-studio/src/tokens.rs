@@ -100,6 +100,7 @@ pub mod component {
         SWITCH_ON_KNOB = "switch.onKnob" 0xFFFFFF;
         DEFAULT_BUTTON_HOVER = "chrome.defaultButton.hover" 0x66ACFF;
         DEFAULT_BUTTON_PRESSED = "chrome.defaultButton.pressed" 0x3E85D8;
+        ON_RAISED_BUTTON_HOVER = "chrome.button.onRaised.hover" 0x383E46;
     }
 }
 
@@ -156,6 +157,7 @@ pub mod color_light {
         SWITCH_ON_KNOB = "switch.onKnob" 0xFFFFFF;
         DEFAULT_BUTTON_HOVER = "chrome.defaultButton.hover" 0x1457BE;
         DEFAULT_BUTTON_PRESSED = "chrome.defaultButton.pressed" 0x4A86E0;
+        ON_RAISED_BUTTON_HOVER = "chrome.button.onRaised.hover" 0xE4E5E7;
     }
     /// Dims what lies outside a range: black at 28/255 (`#0000001C`).
     pub const OVERLAY: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 28);
@@ -1168,6 +1170,10 @@ pub mod device_chain;
 /// The arrangement's track header column (#516): the width range, the automation mode chip and
 /// the column resize edge. Checked both ways by the drift test.
 pub mod track_header;
+
+/// A locked clip's mark in the arrangement (`clipLock` in tokens.json, #841): the lock glyph's
+/// size, its gap to the name and the name's floor. Checked both ways by the drift test.
+pub mod clip_lock;
 
 /// The audio clip editor's stack (`clipEditor` in tokens.json, ADR 0067): the strips, the lane
 /// minimums, the region's alphas, the open mark. Checked both ways by the drift test.

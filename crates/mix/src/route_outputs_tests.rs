@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use transit_dsp::OutputSet;
 
 /// The fake multi-output instrument, recording every set it is handed.
-struct Routed {
+pub(crate) struct Routed {
     inner: MultiOut,
     sets: Arc<Mutex<Vec<OutputSet>>>,
     calls: Arc<AtomicUsize>,
@@ -57,7 +57,7 @@ impl Plugin for Routed {
     }
 }
 
-fn routed_fake() -> (Routed, Arc<Mutex<Vec<OutputSet>>>, Arc<AtomicUsize>) {
+pub(crate) fn routed_fake() -> (Routed, Arc<Mutex<Vec<OutputSet>>>, Arc<AtomicUsize>) {
     let sets = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(AtomicUsize::new(0));
     (Routed { inner: MultiOut::new(0, None, Seen::default()), sets: Arc::clone(&sets), calls: Arc::clone(&calls) }, sets, calls)

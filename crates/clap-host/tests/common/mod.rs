@@ -1,6 +1,8 @@
 //! Shared by the integration tests: builds the fixture plugins (a cdylib outside the workspace)
 //! and installs them in temp folders.
 
+pub mod transport;
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

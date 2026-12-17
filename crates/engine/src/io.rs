@@ -117,6 +117,45 @@ pub fn read_text(path: impl AsRef<Path>) -> Result<String> {
 /// Every path a session names (audio sources) goes through here before it reaches the
 /// file system. A relative path is taken from the session's folder, and only files on this
 /// computer or on the network share the session itself is on are opened (`craft_docpath`).
+/// What a folder entry is, its link not followed ([`list_dir`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryKind {
+    File,
+    Folder,
+    Other,
+}
+
+/// The entries of the folder `dir` (inside the automation read root when there is one), at most
+/// `most` of them, each with its kind (links not followed), and whether the folder holds more.
+pub(crate) fn list_dir(dir: &Path, most: usize) -> Result<(Vec<(PathBuf, EntryKind)>, bool)> {
+    crate::file_access::check_read(dir).map_err(EngineError::Io)?;
+    let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", dir.display()));
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(err)? {
+        if out.len() >= most {
+            return Ok((out, true));
+        }
+        let Ok(entry) = entry else { continue };
+        if let Ok(t) = entry.file_type() {
+            let kind = if t.is_file() {
+                EntryKind::File
+            } else if t.is_dir() {
+                EntryKind::Folder
+            } else {
+                EntryKind::Other
+            };
+            out.push((entry.path(), kind));
+        }
+    }
+    Ok((out, false))
+}
+
+/// The canonical form of `path` (inside the automation read root when there is one).
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    std::fs::canonicalize(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
+}
+
 /// Paths the person picks in this session (imports) are not stored paths and skip this.
 pub fn stored_path(stored: &str, session: &Path) -> std::result::Result<PathBuf, String> {
     let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
@@ -329,7 +368,7 @@ pub fn place_prepared(e: &mut Engine, prepared: PreparedAudio, target: Option<Tr
         None => s.add_track(TrackKind::Audio, ChannelFormat::for_channels(channels), Some(if stem.is_empty() { "Audio" } else { &stem })),
     };
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
+    crate::edit::try_place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames))?;
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
 }
 
@@ -472,6 +511,10 @@ pub fn transients_in(s: &Session, cmd: &str, t: TrackId, r: Range, sens: f32) ->
 /// Strip Silence: keep only the non-silent ranges of clips inside `r`.
 pub fn strip_silence(s: &mut Session, t: TrackId, r: Range, thr: f32, min_len: Samples, pre: Samples, post: Samples) -> Result<usize> {
     let r = bounded_to_track(s, t, r);
+    // A range edit, refused over a locked clip before anything renders (#819).
+    if let Some(refused) = crate::locks::range_refusal(s, &[t], r, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let keep = non_silent(s, t, r, SilenceOptions { threshold: thr, min_len, pre, post })?;
     let mut cut_points = vec![r.start];
     for (a, b) in &keep {
@@ -564,6 +607,9 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
         return Err(crate::cmd::bad(cmd, format!("selection is too long to consolidate on `{}` (at most {secs:.0} s)", tr.name)));
     }
     let r = Range::new(start, start + len);
+    if let Some(why) = crate::edit::locked_destination(s, [(t, r)]) {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, cmd, Some(&[t]), r)?;
     let _offline = offline();
     let audio = transit_mix::render_clips(s, t, r);
@@ -577,13 +623,20 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
     crate::edit::clear_range(s, t, r, false);
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()));
+    crate::edit::try_place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()))?;
     Ok(true)
 }
 
 /// The most frames of `channels`-channel audio one offline render holds.
 pub fn render_limit(channels: usize) -> usize {
     transit_mix::MAX_RENDER_SAMPLES / channels.max(1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Offline renders (track prints, generated audio, process in place) started on this thread: tests check that a
+    /// refusal comes before any render (#819).
+    pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Refuses `len` frames of `name` past `max`, where a render would cut the audio short.
@@ -738,6 +791,12 @@ pub fn bounce_track_range(
     }
     // The track renders through a main mix of at least two channels.
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
+    // A locked clip on the destination refuses the print before anything renders (#819).
+    if let Some(d) = destination
+        && let Some(why) = crate::edit::locked_destination(s, [(d, Range::new(range.start.max(0), range.end))])
+    {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
     let Print { audio, issues: reported, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
@@ -772,7 +831,7 @@ pub fn bounce_track_range(
     let (offset, at) = if range.start < 0 { (range.start.saturating_neg(), 0) } else { (0, range.start) };
     // The same overwrite operation as edit.paste in Slip mode: retain the material outside
     // the printed range. A bounce stays on the timeline regardless of the current edit mode.
-    crate::edit::place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)));
+    crate::edit::try_place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)))?;
     if let Some(old) = s.track_mut(t) {
         match source {
             BounceSource::Leave => {}
@@ -877,11 +936,11 @@ pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
 mod save_media;
 pub use recording::{
-    BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end,
-    before_bar_one_note, frozen_refusal, inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording,
-    place_recording_take, plan_takes, plan_takes_with, takes_end,
+    KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end, frozen_refusal,
+    inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
+    plan_takes_with, takes_end,
 };
-pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, unreadable_kept};
+pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, place_recovered_pass, unreadable_kept};
 
 #[cfg(test)]
 mod one_sample_tests;
@@ -1009,7 +1068,7 @@ mod strip_tests {
         let src = add_source(s, "tone", tone, None, FileFormat::Wav);
         for at in starts {
             let id = s.new_clip_id();
-            crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length));
+            assert!(crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length)));
         }
         (e, t)
     }

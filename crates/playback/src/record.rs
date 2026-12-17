@@ -5,10 +5,15 @@
 //! streams the ring into one WAV file per take, rewriting the header every second so a crash leaves
 //! a playable file.
 
+pub mod history;
+/// The late-latch path through the production writer, for other crates' tests (never a release build).
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod late_latch;
+pub mod press;
 pub mod start;
+#[cfg(feature = "test-hooks")]
+pub mod write_log;
 
-use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -119,10 +124,33 @@ struct Shared {
     /// without the header and the cleanup a finished take gets ([`Recorder::kill_writer_for_test`]).
     #[cfg(feature = "test-hooks")]
     killed: std::sync::atomic::AtomicBool,
+    /// Tests: every later write of the takes fails, through the writer's own error path
+    /// ([`Recorder::fail_writes_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    fail_writes: std::sync::atomic::AtomicBool,
+    /// The input's own history, written whenever the input runs, armed or not (ADR 0073 rule
+    /// 3.13); no take creates, clears or ends it.
+    history: history::InputHistory,
+    /// The press lead of the pass under way, between the writer and Main (ADR 0073 rule 3.13).
+    lead: press::LeadShared,
+    /// Tests: blocks the capture FIFO received before the input's history had committed them
+    /// ([`Shared::note_feed_order`]); the callback feeds the history first, so this stays 0.
+    #[cfg(test)]
+    fifo_before_history: AtomicU64,
+    /// Why the takes of this pass hold their audio but cannot be placed (#846), until the next arm.
+    unplaced: Mutex<Option<String>>,
 }
 
 impl Shared {
+    /// Without an input history (it holds nothing and the callback copies nothing into it). For
+    /// the detached recorders tests and test hooks build.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(ring: CaptureRing) -> Shared {
+        Shared::with_history(ring, history::InputHistory::with_frames(0, 0, 0))
+    }
+
+    fn with_history(ring: CaptureRing, history: history::InputHistory) -> Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
         Shared {
             capture_state: AtomicU64::new(0),
@@ -137,6 +165,24 @@ impl Shared {
             failed,
             #[cfg(feature = "test-hooks")]
             killed: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            fail_writes: std::sync::atomic::AtomicBool::new(false),
+            history,
+            lead: press::LeadShared::new(),
+            #[cfg(test)]
+            fifo_before_history: AtomicU64::new(0),
+            unplaced: Mutex::new(None),
+        }
+    }
+
+    /// Tests: count a block of `frames` from `first` that reaches the capture FIFO while the
+    /// input's history has not committed it yet. The press lead relies on the callback's order
+    /// (`press::Lead::begin`): the history is never behind what the writer receives.
+    #[cfg(test)]
+    fn note_feed_order(&self, first: u64, frames: u64) {
+        let end = first.saturating_add(frames);
+        if self.history.capacity() > 0 && self.history.committed().is_none_or(|c| c.end < end) {
+            self.fifo_before_history.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -207,6 +253,8 @@ impl Shared {
     /// and starts at input frame `first_frame`. Returns how many samples the full ring refused;
     /// the first refused frame is where the take's silence begins (#184).
     fn capture_at(&self, first_frame: u64, data: &[f32], channels: usize) -> usize {
+        #[cfg(test)]
+        self.note_feed_order(first_frame, (data.len() / channels.max(1)) as u64);
         let _ = self.first_frame.compare_exchange(u64::MAX, first_frame, Ordering::Release, Ordering::Relaxed);
         let refused = self.queue(data);
         if refused > 0 {
@@ -317,6 +365,11 @@ fn capture_callbacks(
                 }
                 let feed = |at: usize, frames: &[f32]| {
                     mon.push(frames);
+                    // The input's history first, so a take that sees a block in the capture FIFO
+                    // finds it committed in the history too (the handoff, ADR 0073 rule 3.13).
+                    if let Some(frame) = first_frame.checked_add(at as u64) {
+                        sh.history.write(frame, frames);
+                    }
                     if capture.is_some()
                         && let Some(frame) = first_frame.checked_add(at as u64)
                     {
@@ -352,6 +405,7 @@ fn capture_callbacks(
         // no such block joins it. One atomic; `finish` still joins the writer as usual.
         if matches!(e, ab::StreamError::ResetRequested | ab::StreamError::Stalled) {
             errors.stop_capture();
+            errors.history.cut();
         }
         let _ = errors.fault.compare_exchange(0, fault, Ordering::Relaxed, Ordering::Relaxed);
     };
@@ -483,8 +537,10 @@ impl Recorder {
             (crate::system_audio::SystemAudio::Off, None)
         };
         let channels = tap.as_ref().map_or(device_channels, crate::system_audio::Tap::channels);
-        let ring = CaptureRing::new((format.rate as usize).saturating_mul(channels * RING_SECONDS).min(1 << 25));
-        let shared = Arc::new(Shared::new(ring));
+        let ring = CaptureRing::new((format.rate as usize).saturating_mul(channels * RING_SECONDS).min(history::MAX_SAMPLES));
+        // A new history for every open: a reopen, a new rate or a new channel count never reads
+        // the last open's frames.
+        let shared = Arc::new(Shared::with_history(ring, history::InputHistory::new(format.rate, channels)));
         let monitor = InputRing::with_pairing(channels, format.rate, backend.capture_precedes_render(endpoint));
         if tap.is_some() {
             monitor.set_system_channel(device_channels);
@@ -519,6 +575,12 @@ impl Recorder {
             writer: None,
             seen,
         })
+    }
+
+    /// This input's history (ADR 0073 rule 3.13): the last four seconds of every channel, kept
+    /// whenever the input runs, across takes; bound to this open.
+    pub fn input_history(&self) -> &history::InputHistory {
+        &self.shared.history
     }
 
     /// The first live input channel of the System Audio pair, when this input carries one (it is
@@ -577,12 +639,25 @@ impl Recorder {
     /// Create each take's file and start recording into them: a track's take records the given
     /// input channels into a new file.
     pub fn arm(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>) -> Result<(), String> {
-        self.arm_with(takes, None)
+        self.arm_with(takes, None, None)
     }
 
     /// Prepare files and bounded input history. Only the applied audio transaction
     /// supplies the timestamp at which samples start belonging to the take.
     pub fn prepare(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, start: start::Reader) -> Result<(), String> {
+        self.prepare_origin(takes, start, None)
+    }
+
+    /// [`Self::prepare`] for a pass with an identity: when `start` carries a press (a punch in on
+    /// the fly), each take's file carries the take-origin chunk naming `origin`, the take's index in
+    /// `takes` as its member and its track (ADR 0073 amendment 2026-12-13, part 2); otherwise the
+    /// files are ordinary.
+    pub fn prepare_origin(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        start: start::Reader,
+        origin: Option<press::PassOrigin>,
+    ) -> Result<(), String> {
         if self.has_pending_take() {
             return Err("already recording".into());
         }
@@ -598,13 +673,14 @@ impl Recorder {
             let input_start = clock.prepare_recording(start.clone())?;
             let gate = WriterStart {
                 reader: start,
-                history: start::History::new(self.channels, (self.sample_rate as usize).saturating_mul(RING_SECONDS))
-                    .with_early_cap(u64::from(self.sample_rate) / 10),
+                history: start::History::for_input(self.sample_rate, self.channels).with_early_cap(u64::from(self.sample_rate) / 10),
                 input_start,
                 placed: false,
                 next: None,
+                lead: press::Lead::default(),
             };
-            self.arm_with(takes, Some(gate))
+            let origin = origin.filter(|_| gate.reader.press().is_some());
+            self.arm_with(takes, Some(gate), origin)
         }
     }
 
@@ -624,6 +700,14 @@ impl Recorder {
         self.record_start.as_ref().and_then(start::Reader::fallback).is_some_and(|f| f.approximate)
     }
 
+    /// Why this pass's takes hold their audio but cannot be placed (#846): the start lies before
+    /// the audio the input captured, further than the writer may move it. Their files keep every
+    /// frame captured after arm; the caller keeps the pass, not placed, with this reason. Read after
+    /// [`Self::finish`]; None for a take placed at its start.
+    pub fn unplaced(&self) -> Option<String> {
+        self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The applied origin survives Stop until the caller has collected the take.
     pub fn applied_start(&self) -> Option<start::Point> {
         match self.record_start.as_ref()?.status() {
@@ -632,17 +716,31 @@ impl Recorder {
         }
     }
 
-    fn arm_with(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, gate: Option<WriterStart>) -> Result<(), String> {
+    fn arm_with(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        gate: Option<WriterStart>,
+        origin: Option<press::PassOrigin>,
+    ) -> Result<(), String> {
         if self.writer.is_some() {
             return Err("already recording".into());
         }
-        let takes =
-            takes.into_iter().map(|(id, inputs, path)| TakeWriter::create(id, inputs, path, self.sample_rate)).collect::<Result<Vec<_>, _>>()?;
+        let member = |i: usize| u32::try_from(i).map_err(|_| "too many takes in one pass".to_string());
+        let takes = takes
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, inputs, path))| {
+                let origin = origin.map(|o| member(i).map(|m| (m, o))).transpose()?;
+                TakeWriter::create_origin(id, inputs, path, self.sample_rate, origin)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let live = takes.iter().map(|t| (t.id, Arc::clone(&t.live))).collect();
         let ring = &self.shared.ring;
         ring.tail.store(ring.head.load(Ordering::Acquire), Ordering::Release);
         *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
+        self.shared.lead.reset();
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
         self.shared.start_capture();
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
@@ -737,6 +835,42 @@ impl Recorder {
         self.writer.is_some()
     }
 
+    /// The press of a punch in on the fly admitted now (ADR 0073 definition 1.6 and rule 3.13):
+    /// host time now, or `arrival` (a mapped controller's arrival time), and the input's newest
+    /// committed frame for the degraded fallback. None without an input clock. An arrival of 0 is
+    /// an event without a host stamp: the press is then the admission's (review N9).
+    pub fn press(&self, arrival: Option<u64>) -> Option<start::Press> {
+        let host_ns = arrival.filter(|&a| a != 0).or_else(|| self.clock.as_ref().and_then(crate::device_clock::MaintainedClock::now_ns))?;
+        Some(start::Press { host_ns, fallback: self.press_fallback() })
+    }
+
+    /// The input's newest committed frame now, the degraded fallback of a press the host took on
+    /// the Player's clock (N7 ruling 4); None before the input committed a frame.
+    pub fn press_fallback(&self) -> Option<start::PressFallback> {
+        self.shared.history.committed().and_then(|c| Some(start::PressFallback { generation: c.generation, frame: c.end.checked_sub(1)? }))
+    }
+
+    /// Main: the press lead could not be placed through the transport history in full; the take is
+    /// approximate (ADR 0073 rule 3.13).
+    pub fn mark_press_approximate(&self) {
+        if let Some(start) = &self.record_start {
+            start.mark_approximate();
+        }
+    }
+
+    /// The take writer's finalized decision on this pass's press lead, once it has written it into
+    /// its punch takes' descriptors (ADR 0073 amendment 2026-12-13, part 2.6); None before, and for
+    /// a pass without a press. It governs the pass's audio only: the MIDI journal never waits for
+    /// it.
+    pub fn press_decision(&self) -> Option<press::PressDecision> {
+        self.shared.lead.decision()
+    }
+
+    /// What became of this pass's press lead (ADR 0073 rule 3.13).
+    pub fn press_lead(&self) -> press::PressLead {
+        self.shared.lead.report()
+    }
+
     pub fn finish(&mut self) -> Takes {
         if let Some(start) = &self.record_start {
             start.cancel();
@@ -749,6 +883,15 @@ impl Recorder {
         let lost = self.shared.dropped.swap(0, Ordering::Relaxed) / self.channels.max(1);
         // Never one in place of the other: a failed write must not hide lost input (#184).
         (takes, loss::join(problem, self.shared.losses.report(lost, self.sample_rate)))
+    }
+
+    /// Tests: a disk that stops taking the take files' writes. From the next block on, each take
+    /// fails through the writer's own error path (as a failed `write_all` does): no later sample is
+    /// written, the failure is reported once ([`Self::trouble`]) and the take keeps what it holds.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn fail_writes_for_test(&self) {
+        self.shared.fail_writes.store(true, Ordering::Release);
     }
 
     /// Tests: a crash of the process, made deterministic. Capture stops, the writer drains
@@ -788,6 +931,8 @@ struct WriterStart {
     input_start: start::mapping::InputStart,
     placed: bool,
     next: Option<u64>,
+    /// The press lead of a punch in on the fly (ADR 0073 rule 3.13).
+    lead: press::Lead,
 }
 
 impl WriterStart {
@@ -806,8 +951,11 @@ impl WriterStart {
             match self.reader.status() {
                 start::Status::Pending | start::Status::CountingIn | start::Status::Waiting => {}
                 start::Status::Started(_) => {
-                    if let Some(frame) = self.input_start.frame()? {
-                        self.history.set_start(frame);
+                    if let Some(frame) = self.input_start.frame()?
+                        && let press::Decision::Start(start) =
+                            self.lead.begin(shared, &self.reader, &self.input_start, frame, self.history.oldest(), channels, takes)
+                    {
+                        self.history.set_start(start);
                         self.placed = true;
                     }
                 }
@@ -826,7 +974,20 @@ impl WriterStart {
             }
             return Err("recording input arrived without a device position".into());
         }
-        self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)))?;
+        match self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels))) {
+            // The start lies before the audio by more than the writer may move it (#846): it cannot
+            // be placed on it, so the takes keep every captured frame, not placed, with the reason.
+            // Captured audio is never discarded because its placement failed.
+            Err(start::OUTSIDE_HISTORY) => {
+                self.history.keep_unplaced(block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)));
+                // Writer thread, once per take.
+                for take in takes.iter() {
+                    log::warn!("recording: {} kept, not placed: {}", take.path.display(), start::OUTSIDE_HISTORY);
+                }
+                *shared.unplaced.lock().unwrap_or_else(PoisonError::into_inner) = Some(start::OUTSIDE_HISTORY.to_string());
+            }
+            other => other?,
+        }
         if self.history.moved() {
             self.reader.mark_approximate();
         }
@@ -844,6 +1005,10 @@ impl WriterStart {
 }
 
 fn write_block(shared: &Shared, gate: &mut Option<WriterStart>, takes: &mut [TakeWriter], block: &[f32], channels: usize) {
+    #[cfg(feature = "test-hooks")]
+    if !block.is_empty() && shared.fail_writes.load(Ordering::Acquire) {
+        takes.iter_mut().for_each(|take| take.fail("the take could not be written (test seam)"));
+    }
     if let Some(gate) = gate {
         if let Err(error) = gate.write(shared, takes, block, channels) {
             shared.stop_capture();
@@ -922,95 +1087,21 @@ fn write_takes_started(shared: &Shared, mut takes: Vec<TakeWriter>, channels: us
         if let Some(note) = t.zeros.note(&file, t.rate) {
             log::info!("recording: {note}");
         }
-        if t.frames == 0 {
-            let _ = std::fs::remove_file(&t.path);
-        } else {
+        if t.frames != 0 {
             done.push((t.id, t.path));
+        } else if !t.kept_without_audio() {
+            let _ = std::fs::remove_file(&t.path);
         }
         problem = problem.or(t.error);
     }
     (done, problem)
 }
 
-/// One take's file. After an error it stops writing; its header keeps covering what was written.
-struct TakeWriter {
-    id: TrackId,
-    inputs: Vec<usize>,
-    path: PathBuf,
-    file: File,
-    rate: u32,
-    frames: u64,
-    error: Option<String>,
-    live: Arc<Mutex<LiveTake>>,
-    /// The longest exact-zero stretch between signal so far (#184).
-    zeros: loss::ZeroRun,
-}
-
-impl TakeWriter {
-    fn create(id: TrackId, inputs: Vec<usize>, path: PathBuf, rate: u32) -> Result<TakeWriter, String> {
-        let file = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| File::create_new(&path));
-        let file = file.map_err(|e| format!("{}: {e}", path.display()))?;
-        let live = Arc::new(Mutex::new(vec![Vec::new(); inputs.len()]));
-        let mut take = TakeWriter { id, inputs, path, file, rate, frames: 0, error: None, live, zeros: loss::ZeroRun::default() };
-        take.write_header();
-        take.error.take().map_or(Ok(take), Err)
-    }
-
-    /// Append this take's channels of `block` (interleaved, `channels` wide).
-    fn write(&mut self, block: &[f32], channels: usize) {
-        let channels = channels.max(1);
-        if self.error.is_some() {
-            return;
-        }
-        let bytes: Vec<u8> = block
-            .chunks_exact(channels)
-            .flat_map(|f| self.inputs.iter().flat_map(move |&i| f.get(i).copied().unwrap_or(0.0).to_le_bytes()))
-            .collect();
-        match self.file.write_all(&bytes) {
-            Ok(()) => {
-                self.summarize(block, channels);
-                for (f, at) in block.chunks_exact(channels).zip(self.frames..) {
-                    self.zeros.frame(at, self.inputs.iter().all(|&i| f.get(i).copied().unwrap_or(0.0) == 0.0));
-                }
-                self.frames += (block.len() / channels) as u64;
-            }
-            Err(e) => self.fail(e),
-        }
-    }
-
-    /// Add this take's channels of `block` to its live take.
-    fn summarize(&self, block: &[f32], channels: usize) {
-        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        for (f, n) in block.chunks_exact(channels).zip(self.frames..) {
-            let at = (n / LIVE_BLOCK as u64) as usize;
-            for (blocks, &i) in live.iter_mut().zip(&self.inputs) {
-                let v = f.get(i).copied().unwrap_or(0.0);
-                match blocks.get_mut(at) {
-                    Some(b) => *b = (b.0.min(v), b.1.max(v)),
-                    None if at < LIVE_BLOCKS => blocks.push((v, v)),
-                    None => {}
-                }
-            }
-        }
-    }
-
-    fn write_header(&mut self) {
-        let header = match transit_audio_io::wav_float_header(self.inputs.len(), self.rate, self.frames) {
-            Ok(h) => h,
-            Err(e) => return self.fail(e),
-        };
-        let f = &mut self.file;
-        if let Err(e) = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(&header)).and_then(|()| f.seek(SeekFrom::End(0))) {
-            self.fail(e);
-        }
-    }
-
-    fn fail(&mut self, e: impl std::fmt::Display) {
-        self.error.get_or_insert_with(|| format!("{}: {e}", self.path.display()));
-    }
-}
-
+#[cfg(test)]
+mod history_capture_tests;
 mod loss;
+mod take_writer;
+use take_writer::TakeWriter;
 #[cfg(test)]
 mod tests;
 

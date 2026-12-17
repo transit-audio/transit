@@ -183,8 +183,12 @@ fn shuffle_edits_that_would_push_a_locked_clip_are_refused() {
     }
     run(&mut e, "edit.insert_silence", json!({"tracks": [t.0], "start": 0, "end": 1000}));
     assert_eq!(clips(&e, t), vec![(1000, 1000), (2000, 1000)]);
-    run(&mut e, "event.cut_time", json!({"start": 0, "end": 1000}));
-    assert_eq!(clips(&e, t), vec![(0, 1000), (1000, 1000)]);
+    // Cut Time would shift the time-locked clip earlier: the maintainer's lock table (#819,
+    // 2026-12-13) rules that out for both locks, so it is refused whole. This step asserted the
+    // inherited behavior (the locked clip moved to 1000) before that ruling.
+    let err = e.execute("event.cut_time", &json!({"start": 0, "end": 1000})).unwrap_err().to_string();
+    assert_eq!(err, "Audio 1 has a locked clip this would move");
+    assert_eq!(clips(&e, t), vec![(1000, 1000), (2000, 1000)]);
 }
 
 #[test]

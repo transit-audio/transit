@@ -49,7 +49,7 @@ fn with_zone() -> (StudioApp, egui::Context, f64, transit_model::TrackId) {
     let id = s.new_clip_id();
     let mut seq = Sequence::default();
     seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: Q });
-    transit_engine::edit::place_clip(s, t, Clip::midi(id, "Take", -BAR, 2 * BAR, seq));
+    assert!(transit_engine::edit::place_clip(s, t, Clip::midi(id, "Take", -BAR, 2 * BAR, seq)));
     let mut app = StudioApp::new(e, None, Services::default());
     app.ui.show_mixer = false;
     app.ui.show_devices = false;

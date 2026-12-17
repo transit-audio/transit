@@ -272,6 +272,8 @@ impl StudioApp {
         if self.close.active.is_some() {
             return;
         }
+        // Nothing logs in the background once transit is quitting (#805).
+        self.stop_monitor_log("transit quit");
         let now = self.close_now();
         let since = self
             .close

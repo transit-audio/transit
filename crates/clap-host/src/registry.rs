@@ -436,12 +436,19 @@ fn scan_now(reuse: bool) -> Vec<ClapDescriptor> {
 /// A stream of folder additions must not keep the scan lock forever.
 const MAX_LATE_SCAN_ROUNDS: usize = 4;
 
+/// On by default in a test build (#365): a test never scans the machine's plug-in folders unless
+/// it opts in.
 #[cfg(feature = "test-hooks")]
-static EXTRA_DIRS_ONLY: AtomicBool = AtomicBool::new(false);
+static EXTRA_DIRS_ONLY: AtomicBool = AtomicBool::new(true);
 
 #[cfg(feature = "test-hooks")]
 pub fn set_scan_extra_dirs_only(only: bool) {
     EXTRA_DIRS_ONLY.store(only, Ordering::Release);
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn scan_extra_dirs_only() -> bool {
+    EXTRA_DIRS_ONLY.load(Ordering::Acquire)
 }
 
 /// Test hook: runs after each scan round loads its files and before publication.

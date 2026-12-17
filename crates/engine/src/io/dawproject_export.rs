@@ -5,7 +5,7 @@
 //! report names them.
 
 use super::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -230,16 +230,6 @@ fn exported_receiver(s: &Session, track: &transit_model::Track) -> bool {
 /// Every track the export writes: the kinds it carries, and the receiving tracks of those.
 fn exported(s: &Session, track: &transit_model::Track) -> bool {
     exported_track(track) || exported_receiver(s, track)
-}
-
-/// Auxes and folders downstream of `source`: every one its audio reaches by outputs, sends and bus
-/// inputs, at any depth, as the render plays it. The same route-graph walk resolves implied solo in
-/// the mix (#658), so soloing these with the source is what implied solo already hears; marking them
-/// keeps the stem's chain explicit.
-pub(crate) fn downstream_tracks(s: &Session, source: TrackId) -> HashSet<TrackId> {
-    let Some(src) = s.track_index(source) else { return HashSet::new() };
-    let on = s.route_graph().downstream(|i| i == src, |_| true);
-    s.tracks.iter().zip(on).filter(|(_, on)| *on).map(|(t, _)| t.id).collect()
 }
 
 fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {

@@ -12,10 +12,10 @@ use crate::tests::PlanRig;
 use transit_audio_io::AudioBuffer;
 use transit_model::{SendSlot, SourceAudio, SourceId};
 
-const LEN: usize = 4800;
+pub(crate) const LEN: usize = 4800;
 
 /// A mono audio track playing `level` for `LEN` samples, its output on `out`.
-fn dc(s: &mut Session, name: &str, level: f32, out: Route) -> TrackId {
+pub(crate) fn dc(s: &mut Session, name: &str, level: f32, out: Route) -> TrackId {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
     let src = SourceId(7_000 + s.tracks.len() as u64);
     s.pool.insert(src, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; LEN]] })));
@@ -27,7 +27,7 @@ fn dc(s: &mut Session, name: &str, level: f32, out: Route) -> TrackId {
 }
 
 /// A stereo aux reading a new stereo bus of its own, its output on `out`: the aux and its bus.
-fn aux(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
+pub(crate) fn aux(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
     let b = s.add_bus(&format!("{name} In"), ChannelFormat::Stereo);
     let a = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some(name));
     let tr = s.track_mut(a).unwrap();
@@ -36,48 +36,48 @@ fn aux(s: &mut Session, name: &str, out: Route) -> (TrackId, BusId) {
     (a, b)
 }
 
-fn send(s: &mut Session, t: TrackId, slot: usize, to: BusId, pre_fader: bool) {
+pub(crate) fn send(s: &mut Session, t: TrackId, slot: usize, to: BusId, pre_fader: bool) {
     let mut snd = SendSlot::new(Route::Bus(to));
     snd.level_db = 0.0;
     snd.pre_fader = pre_fader;
     s.track_mut(t).unwrap().mixer.sends[slot] = Some(snd);
 }
 
-fn with(s: &Session, f: impl FnOnce(&mut Session)) -> Session {
+pub(crate) fn with(s: &Session, f: impl FnOnce(&mut Session)) -> Session {
     let mut s = s.clone();
     f(&mut s);
     s
 }
 
-fn solo(s: &mut Session, ts: &[TrackId]) {
+pub(crate) fn solo(s: &mut Session, ts: &[TrackId]) {
     for t in ts {
         s.track_mut(*t).unwrap().mixer.solo = true;
     }
 }
 
-fn mute(s: &mut Session, ts: &[TrackId]) {
+pub(crate) fn mute(s: &mut Session, ts: &[TrackId]) {
     for t in ts {
         s.track_mut(*t).unwrap().mixer.mute = true;
     }
 }
 
-fn safe(s: &mut Session, ts: &[TrackId]) {
+pub(crate) fn safe(s: &mut Session, ts: &[TrackId]) {
     for t in ts {
         s.track_mut(*t).unwrap().mixer.solo_safe = true;
     }
 }
 
 /// The offline bounce of the main mix over the clips.
-fn bounce(s: &Session) -> Vec<Vec<f32>> {
+pub(crate) fn bounce(s: &Session) -> Vec<Vec<f32>> {
     render_range(s, Range::new(0, LEN as i64), 512)
 }
 
-fn peak(x: &[Vec<f32>]) -> f32 {
+pub(crate) fn peak(x: &[Vec<f32>]) -> f32 {
     x.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()))
 }
 
 /// `got` equals `want` bit for bit; the message names the first sample that differs and both values.
-fn same(what: &str, got: &[Vec<f32>], want: &[Vec<f32>]) {
+pub(crate) fn same(what: &str, got: &[Vec<f32>], want: &[Vec<f32>]) {
     assert_eq!(got.len(), want.len(), "{what}: channels");
     for (c, (g, w)) in got.iter().zip(want).enumerate() {
         assert_eq!(g.len(), w.len(), "{what}: channel {c} length");

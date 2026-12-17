@@ -207,7 +207,7 @@ fn a_render_from_the_pre_count_zone_counts_its_bars() {
     let mut s = transit_model::Session::default();
     let t = s.add_track(transit_model::TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, t, transit_model::Clip::midi(id, "m", -2 * BAR, 3 * BAR, Default::default()));
+    assert!(transit_engine::edit::place_clip(&mut s, t, transit_model::Clip::midi(id, "m", -2 * BAR, 3 * BAR, Default::default())));
     let mut app = StudioApp::new(transit_engine::Engine::new(s), None, Services::default());
     app.open_bounce();
     let mut f = app.finish.bounce_form.clone().unwrap();

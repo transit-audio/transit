@@ -426,10 +426,12 @@ dependencies = [
  "transit-audio-asio",
  "transit-audio-backend",
  "transit-audio-wasapi",
+ "transit-clap-host",
  "transit-midi-io",
  "transit-playback",
  "transit-rt",
  "transit-test-support",
+ "transit-vst3-host",
 ]
 
 [[package]]
@@ -4097,11 +4099,13 @@ dependencies = [
  "semver",
  "serde_json",
  "transit-automation",
+ "transit-clap-host",
  "transit-engine",
  "transit-playback",
  "transit-rt",
  "transit-test-support",
  "transit-ui-studio",
+ "transit-vst3-host",
  "ureq",
  "winresource",
 ]
@@ -4201,9 +4205,11 @@ dependencies = [
  "serde_json",
  "transit-audio-io",
  "transit-automation",
+ "transit-clap-host",
  "transit-dsp",
  "transit-engine",
  "transit-test-support",
+ "transit-vst3-host",
 ]
 
 [[package]]

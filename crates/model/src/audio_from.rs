@@ -126,6 +126,11 @@ pub struct AudioFrom {
     /// the instance in the slot was replaced by a different plug-in (decision 3).
     #[serde(default)]
     pub plugin: String,
+    /// The plug-in's display name when the route was made (the name its card showed), for the
+    /// reason a replaced instrument gives ([`Unresolved::Replaced`]). Empty in a file written
+    /// before the field: the reason then says it in words, never by the identifier.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin_name: String,
     /// The output taken.
     #[serde(default)]
     pub output: OutputKey,
@@ -442,7 +447,7 @@ impl Session {
                 Unresolved::SourceMissing => "The track it took audio from was deleted".to_string(),
                 Unresolved::OwnSource => format!("{} cannot take audio from itself", t.name),
                 Unresolved::NotAux => format!("{} is not an aux track", t.name),
-                Unresolved::Replaced => format!("{src} no longer holds {}", plugin_name(&from.plugin)),
+                Unresolved::Replaced => replaced_reason(&src, &from.plugin_name),
                 Unresolved::NoOutput => format!("The session file names no output of {src}"),
                 Unresolved::BadSource("it is frozen") => format!("{src} is frozen; unfreeze it to hear this output"),
                 Unresolved::BadSource(reason) => no_outputs_refusal(&src, reason),
@@ -537,10 +542,15 @@ pub fn output_name(o: &OutputKey) -> String {
     }
 }
 
-/// A plug-in id for a person: the part after the format prefix ("clap:org.x.drums" gives
-/// "org.x.drums").
-fn plugin_name(plugin: &str) -> &str {
-    plugin.split_once(':').map_or(plugin, |(_, rest)| rest)
+/// Why a route whose source's slot was emptied or given another plug-in hears nothing, with the
+/// next step: "Drums no longer holds Battery; put it back or pick another input". The plug-in is
+/// named by the display name the route saved; a route saved without one (an older file) says it
+/// in words. Never the plug-in's identifier, which a person cannot read.
+fn replaced_reason(src: &str, plugin_name: &str) -> String {
+    match plugin_name.trim() {
+        "" => format!("{src} no longer holds the instrument this output came from; pick another input"),
+        name => format!("{src} no longer holds {name}; put it back or pick another input"),
+    }
 }
 
 /// Whether loading `s` must change it (decisions 1.3 and 3): a track with both a route and a bus or

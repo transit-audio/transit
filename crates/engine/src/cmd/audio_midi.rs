@@ -43,7 +43,8 @@ fn audio_as_midi(e: &mut Engine, p: &Value) -> Result<Value> {
     seq.sort();
     let count = seq.notes.len();
     let clip = Clip::midi(ClipId(0), "Audio as MIDI", 0, r.len(), seq);
-    e.clipboard = Clipboard { tracks: vec![vec![clip]], automation: vec![Vec::new()], ..Clipboard::of_range(e.session(), r) };
+    let cb = Clipboard { tracks: vec![vec![clip]], automation: vec![Vec::new()], ..Clipboard::of_range(e.session(), r) };
+    e.set_clipboard(cb);
     Ok(json!({"notes": count, "length": r.len()}))
 }
 
@@ -65,7 +66,7 @@ mod tests {
         let src = crate::io::add_source(s, "mel", AudioBuffer { sample_rate: 48_000, channels: vec![a] }, None, transit_audio_io::FileFormat::Wav);
         let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
         let cid = s.new_clip_id();
-        crate::edit::place_clip(s, t, Clip::audio(cid, "mel", src, 0, 0, frames));
+        assert!(crate::edit::place_clip(s, t, Clip::audio(cid, "mel", src, 0, 0, frames)));
         let r = e.execute("edit.copy_audio_as_midi", &json!({"track": t.0, "start": 0, "end": frames})).unwrap();
         assert_eq!(r["notes"], 2, "{r}");
         let m = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, None);
