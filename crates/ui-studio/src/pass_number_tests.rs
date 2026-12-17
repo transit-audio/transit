@@ -772,3 +772,35 @@ fn a_take_kept_not_placed_for_its_start_stays_not_placed_through_recovery() {
     assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
     assert!(file.is_file() && left.dir.exists(), "nothing is discarded; the offer stays");
 }
+
+/// #846 review (a crash right after the keep): a pass kept not placed is on offer the moment Stop
+/// returns, before any autosave lands: Stop retains its own folder (the session as the refusal
+/// left it and the plan naming the take) synchronously, so a crash a moment later, with the
+/// autosaver neither flushed nor dropped, still recovers the take listed, not placed.
+#[test]
+fn a_kept_take_is_on_offer_when_the_app_crashes_right_after_stop() {
+    let root = folder("kept-then-crash");
+    let (mut app, a) = app_with(&root, "audio");
+    app.record_start = 0;
+    app.take_plan = Some(transit_engine::io::Recording { rate: 48_000, count_in: Some(0), ..transit_engine::io::Recording::new(0) });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(7 * BEAT, None, None);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    let why = transit_playback::record::start::OUTSIDE_HISTORY;
+    app.finished_test_unplaced = Some(why.to_string());
+    app.stop_play();
+    // What is on disk the moment Stop returns: the autosaver's own plan is gone with the pass, so
+    // only a folder Stop wrote itself can name the take.
+    let named =
+        |l: &transit_engine::autosave::Leftover| std::fs::read_to_string(l.dir.join("recording.json")).is_ok_and(|plan| plan.contains("A_01.wav"));
+    let left = transit_engine::autosave::leftovers(&root.join("Autosave")).into_iter().find(named);
+    // The crash: nothing flushed, nothing dropped.
+    std::mem::forget(app);
+    let left = left.expect("the kept pass is on offer at once");
+    let next = recover_in_new_app(&root, &left);
+    assert_eq!(clips_on(next.engine.session(), a), 0, "not placed");
+    let listed: Vec<String> = next.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.iter().filter(|u| u.contains("A_01.wav") && u.contains(why)).count(), 1, "{listed:?}");
+    assert!(file.is_file());
+}
