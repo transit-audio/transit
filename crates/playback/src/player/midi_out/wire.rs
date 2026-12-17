@@ -1,0 +1,67 @@
+//! Tests: the real output worker run synchronously on a fake port, for tests outside this module
+//! that need what a device actually received (the playback path end to end). The test pushes into
+//! the returned producer and calls [`Wire::pass`] at host times it chooses, with no thread and no
+//! wall clock. A pass runs only the worker's `drain` and `send_due`: it takes no control message,
+//! polls no port, reopens nothing (`open_missing`, `check_lost`), dispatches no sync and publishes
+//! nothing, so a port lost to a failed send stays lost. Only successful sends are logged, each with
+//! the instant it went out at.
+#![allow(clippy::unwrap_used)]
+
+use super::stepped::MidiClock;
+use super::*;
+use transit_midi_io::fake::Fake;
+
+pub(in crate::player) struct Wire {
+    fake: Fake,
+    key: PortKey,
+    worker: Worker,
+    clock: MidiClock,
+}
+
+impl Wire {
+    /// A worker with one fake port, named `port` in sessions, serving `destinations` (track id,
+    /// channel, offset in nanoseconds), and the playback producer feeding it.
+    pub(in crate::player) fn new(port: &str, destinations: &[(u64, MidiOutChannel, i64)]) -> (Self, Producer) {
+        let fake = Fake::default();
+        let key = fake.add_output_anonymous(port);
+        let (playback, receive_playback) = test_ring(QUEUE);
+        let (_echo, receive_echo) = test_ring(QUEUE);
+        let (_control, receive) = mpsc::sync_channel(1);
+        let mut worker = Worker::new(fake.io(), HostOrigin::default(), receive, receive_playback, receive_echo, Arc::default(), Arc::default());
+        let clock = MidiClock::new(0);
+        worker.clock = Some(clock.clone());
+        let as_port = MidiOutPort { backend: key.backend.as_str().into(), name: key.name.clone(), ordinal: key.ordinal, id: key.id.clone() };
+        worker.set_destinations(
+            destinations
+                .iter()
+                .map(|&(track, channel, offset_ns)| Destination {
+                    track: TrackId(track),
+                    port: as_port.clone(),
+                    channel,
+                    offset_ns,
+                    echo: false,
+                    device: false,
+                })
+                .collect(),
+        );
+        (Self { fake, key, worker, clock }, playback)
+    }
+
+    /// The worker's drain and send of due messages at host time `now` (never earlier than the
+    /// last): not a whole pass of its loop (no control, port polling or reopening, sync or publish).
+    pub(in crate::player) fn pass(&mut self, now: u64) {
+        self.clock.set(now.max(self.clock.now_ns()));
+        self.worker.drain();
+        self.worker.send_due();
+    }
+
+    /// Every successful send so far, with the host instant it went out at.
+    pub(in crate::player) fn log(&self) -> Vec<(u64, Vec<u8>)> {
+        self.clock.sent()
+    }
+
+    /// What the fake port received, in order.
+    pub(in crate::player) fn received(&self) -> Vec<Vec<u8>> {
+        self.fake.sent(&self.key)
+    }
+}

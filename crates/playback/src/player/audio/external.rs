@@ -365,6 +365,10 @@ mod edit_tests;
 mod solo_tests;
 
 #[cfg(test)]
+#[path = "external_oracle_tests.rs"]
+mod oracle_tests;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;

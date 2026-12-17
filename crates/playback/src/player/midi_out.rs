@@ -647,3 +647,6 @@ pub(in crate::player) mod stepped;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(in crate::player) mod wire;
