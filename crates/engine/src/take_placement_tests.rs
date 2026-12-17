@@ -77,3 +77,28 @@ fn the_lead_only_notice_keeps_the_rules_words_and_is_recognized() {
     assert!(!is_lead_only_note(&recovered_lead_note(0.5, true)));
     assert!(!is_lead_only_note("The take on Vox was kept."));
 }
+
+/// ADR 0073 amendment 2026-12-16: an External Instrument's return is shifted by `max(0, C − T)`.
+/// The hand-observed case (22.8 ms = 1,094 frames at 48 kHz against a 5.8 ms round trip) is
+/// shifted by the difference; `C` equal to `T` and `C` below `T` (manual 240 against 480) place as
+/// today. Negative controls (by value): the unfloored `C − T` of the third case is −240, which
+/// would land the take 240 frames after its capture; `s = C` would remove the round trip twice.
+#[test]
+fn an_external_returns_shift_is_its_latency_less_the_round_trip_never_negative() {
+    assert_eq!(external_return_shift(1_094, 278), 816, "the hand-observed case");
+    assert_eq!(external_return_shift(1_094, 0), 1_094, "a round trip of 0");
+    assert_eq!(external_return_shift(480, 480), 0, "C equal to T: today's placement");
+    assert_eq!(external_return_shift(240, 480), 0, "C below T: floored, today's placement");
+    assert_eq!(external_return_shift(-5, 0), 0, "a damaged figure adds nothing");
+    assert_ne!(external_return_shift(1_094, 278), 1_094, "not C: the round trip is removed once");
+}
+
+/// Rule 3.11 as amended 2026-12-16: the input gate of an External Instrument's return placed with
+/// `s` > 0 compares by `C` (handed `s` it would switch `T` early); at `s` = 0, and for every other
+/// take, it compares by `s`.
+#[test]
+fn the_input_gate_of_a_shifted_external_return_compares_by_its_latency() {
+    assert_eq!(input_gate_shift(816, Some(1_094)), 1_094);
+    assert_eq!(input_gate_shift(0, Some(240)), 0, "s = 0: as built");
+    assert_eq!(input_gate_shift(2_400, None), 2_400, "any other take: s");
+}

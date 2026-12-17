@@ -152,6 +152,26 @@ pub fn shift_of(placement: Option<&ResolvedPlacement>) -> Shift {
     }
 }
 
+/// An External Instrument's return (ADR 0073 amendment 2026-12-16, rule 2.3 as amended): the
+/// shift `s = max(0, C − T)`, `c` the latency `C` the instrument's strip counts and the mix
+/// compensates, `t` the interface round trip `T` today's position already removes, both in session
+/// samples. A returned sample the strip reads at render frame `R` then lands at `R − C`, or at
+/// today's `R − T` when `C` is not above `T`: never before it was captured.
+pub fn external_return_shift(c: Samples, t: Samples) -> Samples {
+    c.max(0).saturating_sub(t.max(0)).max(0)
+}
+
+/// The shift a take's input punch-monitoring gate compares by (rule 3.11 as amended 2026-12-16):
+/// for an External Instrument's return placed with `s` > 0 its latency `C` (the input read at
+/// render frame `R` belongs to `R − C`), otherwise the take's shift. `external`: the take's `C`
+/// when it is such a return.
+pub fn input_gate_shift(shift: Samples, external: Option<Samples>) -> Samples {
+    match external {
+        Some(c) if shift > 0 => c.max(0),
+        _ => shift.max(0),
+    }
+}
+
 /// The press lead's length in the file, `L_p` (rule 3.3): the sum of its pieces.
 pub fn press_lead(pieces: &[LeadPiece]) -> Samples {
     pieces.iter().fold(0, |n: Samples, p| n.saturating_add(p.len.max(0)))
