@@ -209,7 +209,9 @@ pub struct WriteStamp {
     pub output: OutputOrd,
     /// The last report of its point group (#614 paths, design b.5): the reports of one track, stage,
     /// lane and application published together, which the interface turns into one lane point,
-    /// written once at this report. Every report is a group of one today (true).
+    /// written once at this report. While a Player confirms presentation, the release marks each
+    /// group's last report and the ring takes a group whole or not at all (step 4.3); a report made
+    /// without one is a group of one (true).
     pub group_end: bool,
     /// The application the report is about ([`AppId`]). A report made without a block carries
     /// play 0, `r` equal to its ordinal and no evidence.
@@ -538,12 +540,10 @@ impl StampWriter {
     /// the ring or the store cannot hold is counted (P.8, L9). Whether it went.
     fn push(&mut self, x: WriteStamp) -> bool {
         let ok = if self.confirm.on { self.confirm.hold(x) } else { self.tx.push(x).is_ok() };
+        // An End at a kept block's last application records that block's boundary as the writer's
+        // own (CR4) when the ring accepts its group, not here ([`confirm`], step 4.3).
         if !ok {
             self.dropped.fetch_add(1, Ordering::Relaxed);
-        } else if self.confirm.on && x.kind == StampKind::End {
-            // An End at a kept block's last application: that block's boundary is the writer's own
-            // (CR4).
-            self.confirm.ended(&x);
         }
         ok
     }

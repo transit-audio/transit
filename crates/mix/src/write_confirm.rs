@@ -278,6 +278,34 @@ impl Held {
     }
 }
 
+/// What a report the release made records once the ring has accepted its whole group (step 4.3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rec {
+    None,
+    /// The writer's End: its block's boundary is the writer's own (CR4, [`Confirm::ended`]).
+    Ended,
+    /// A cut of one side (`start`) made at sample `i` of the kept block `(slot, seq)` (CR5).
+    Cut {
+        slot: u32,
+        seq: u64,
+        start: bool,
+        i: usize,
+    },
+}
+
+/// A report the release made, in publication order, before the ring takes it by groups.
+#[derive(Clone, Copy)]
+struct Staged {
+    x: WriteStamp,
+    rec: Rec,
+    done: bool,
+}
+
+/// Whether `x` belongs to a point group (Took and Stopped write no point: each leaves alone).
+fn grouped(x: &WriteStamp) -> bool {
+    !matches!(x.kind, StampKind::Took | StampKind::Stopped)
+}
+
 /// Why a writing track's stretch is unproven.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Reason {
@@ -346,6 +374,9 @@ pub(crate) struct Confirm {
     /// Held Locate Starts not bound to evidence yet (each new block of evidence binds those it
     /// renders; the scan runs only while there are some).
     unbound: usize,
+    /// The reports one release made, before the ring takes them by groups (at most the ring's
+    /// size: a release stops making reports when it is full and the rest wait).
+    out: Vec<Staged>,
 }
 
 impl Confirm {
@@ -371,7 +402,14 @@ impl Confirm {
             unrouted,
             seq: 0,
             unbound: 0,
+            out: Vec::with_capacity(WRITE_STAMPS),
         }
+    }
+
+    /// Whether a cut of side `start` at sample `i` of the kept block `seq` was made in this release
+    /// already (its group not yet taken by the ring: CR5 is recorded on acceptance).
+    fn staged_cut(&self, seq: u64, start: bool, i: usize) -> bool {
+        self.out.iter().any(|s| matches!(s.rec, Rec::Cut { seq: q, start: st, i: j, .. } if q == seq && st == start && j == i))
     }
 
     /// Holds `x` in order of play and output ordinal (after any held entry at the same place), and
@@ -544,10 +582,11 @@ impl Confirm {
         }
     }
 
-    /// A cut of `kind` was published from sample `i` of the kept block `ev` (CR5). O(1).
-    fn cut_made(&mut self, ev: &Evidence, kind: StampKind, i: usize) {
-        if let Some(e) = self.evidence.get_mut(usize::try_from(ev.slot).unwrap_or(usize::MAX)).filter(|e| e.seq == ev.seq) {
-            e.cut[usize::from(kind == StampKind::Start)] = i.saturating_add(1);
+    /// A cut of side `start` was published from sample `i` of the kept block `(slot, seq)` (CR5).
+    /// O(1).
+    fn cut_made(&mut self, slot: u32, seq: u64, start: bool, i: usize) {
+        if let Some(e) = self.evidence.get_mut(usize::try_from(slot).unwrap_or(usize::MAX)).filter(|e| e.seq == seq) {
+            e.cut[usize::from(start)] = i.saturating_add(1);
         }
     }
 
@@ -798,6 +837,10 @@ impl StampWriter {
         let mut waiting = [(TrackId(0), 0usize); WAITING];
         let mut nw = 0;
         while n < self.confirm.held.len() {
+            // Room for what one entry makes (one report per lane at most): else the rest waits.
+            if self.confirm.out.len() + 3 > self.confirm.out.capacity() {
+                break;
+            }
             let h = self.confirm.held[n];
             if waiting[..nw].iter().any(|w| w.0 == h.x.track) {
                 n += 1;
@@ -855,7 +898,8 @@ impl StampWriter {
                     if unsettled && h.shaken && self.buses.take_shook(h.x.track) {
                         self.confirm.count(Reason::Unsettled);
                     }
-                    self.publish(WriteStamp { unheard, unsettled, ..h.x });
+                    let rec = if h.x.kind == StampKind::End { Rec::Ended } else { Rec::None };
+                    self.stage(WriteStamp { unheard, unsettled, ..h.x }, rec);
                 }
                 Mark::CutEnd | Mark::CutStart if !poisoned => self.cut(h),
                 Mark::CutEnd | Mark::CutStart => {}
@@ -865,6 +909,7 @@ impl StampWriter {
                 Mark::UnsureEnd | Mark::UnsureStart => {}
             }
         }
+        self.flush();
         if nw == 0 {
             self.confirm.held.drain(..n);
         } else {
@@ -922,11 +967,12 @@ impl StampWriter {
             return;
         };
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-        // Another cause's cut of this side was made at this application already (CR5).
-        if ev.cut[usize::from(kind == StampKind::Start)] == i.saturating_add(1) {
+        // Another cause's cut of this side was made at this application already (CR5), in an
+        // earlier release or in this one.
+        let start = kind == StampKind::Start;
+        if ev.cut[usize::from(start)] == i.saturating_add(1) || self.confirm.staged_cut(ev.seq, start, i) {
             return;
         }
-        let mut made = false;
         for lane in ev.lanes.into_iter().flatten() {
             // The writer's own boundary for this lane's application wins, whichever arrived first.
             if self.confirm.natural(&h, kind, Some((&ev, i)), Some(lane)) {
@@ -934,29 +980,90 @@ impl StampWriter {
             }
             match ev.report(kind, q, lane) {
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
-                Some(x) => {
-                    self.publish(x);
-                    made = true;
-                }
+                Some(x) => self.stage(x, Rec::Cut { slot: ev.slot, seq: ev.seq, start, i }),
                 None => {
                     self.lost();
                     return;
                 }
             }
         }
-        if made {
-            self.confirm.cut_made(&ev, kind, i);
-        }
     }
 
-    /// One report to the ring; one it cannot hold is counted and breaks every run.
-    fn publish(&mut self, x: WriteStamp) {
+    /// One report the release made, kept for the ring in publication order (the release keeps room
+    /// for it; past the store, it is counted and breaks every run, as a full ring does).
+    fn stage(&mut self, x: WriteStamp, rec: Rec) {
         let x = WriteStamp { run: x.run.max(self.confirm.floor_run), ..x };
-        if self.tx.push(x).is_err() {
+        if self.confirm.out.len() < self.confirm.out.capacity() {
+            self.confirm.out.push(Staged { x, rec, done: false });
+        } else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             self.break_runs();
             self.confirm.floor_run = self.epoch;
         }
+    }
+
+    /// Step 4.3 (design b.5, point groups): the release's reports go to the ring by groups. A group
+    /// is the reports of one track, stage, lane and application in this release; each track's
+    /// entries leave in `(r, rank)` order, so a group's reports follow one another on their lane
+    /// (other lanes' and tracks' reports may lie between them: they go out after the group, each
+    /// lane's order unchanged). `group_end` marks its last report. The ring takes a group whole or
+    /// not at all: one it has no room for is counted as dropped, report by report, and breaks every
+    /// run, as a full ring did. A group's records (CR4's End, CR5's cut) are set only once the ring
+    /// took all of it. Bounded by the staged reports (at most the ring's size); no allocation.
+    fn flush(&mut self) {
+        let n = self.confirm.out.len();
+        for j in 0..n {
+            let s = self.confirm.out[j];
+            if s.done {
+                continue;
+            }
+            let member = |y: &WriteStamp| grouped(y) && y.track == s.x.track && y.lane == s.x.lane;
+            let (mut last, mut size) = (j, 1usize);
+            if grouped(&s.x) {
+                for k in j + 1..n {
+                    let y = self.confirm.out[k].x;
+                    if !member(&y) {
+                        continue;
+                    }
+                    if (y.app.play, y.app.r) != (s.x.app.play, s.x.app.r) {
+                        break;
+                    }
+                    (last, size) = (k, size + 1);
+                }
+            }
+            let fits = self.tx.slots() >= size;
+            if !fits {
+                self.dropped.fetch_add(size as u64, Ordering::Relaxed);
+                self.break_runs();
+                self.confirm.floor_run = self.epoch;
+            }
+            for k in j..=last {
+                let y = self.confirm.out[k];
+                if k != j && !member(&y.x) {
+                    continue;
+                }
+                self.confirm.out[k].done = true;
+                if fits {
+                    let x = WriteStamp { run: y.x.run.max(self.confirm.floor_run), group_end: k == last, ..y.x };
+                    // The room was counted for the whole group: never refused.
+                    let _ = self.tx.push(x);
+                }
+            }
+            if fits {
+                for k in j..=last {
+                    let y = self.confirm.out[k];
+                    if k != j && !member(&y.x) {
+                        continue;
+                    }
+                    match y.rec {
+                        Rec::None => {}
+                        Rec::Ended => self.confirm.ended(&y.x),
+                        Rec::Cut { slot, seq, start, i } => self.confirm.cut_made(slot, seq, start, i),
+                    }
+                }
+            }
+        }
+        self.confirm.out.clear();
     }
 
     /// A cut at a discarded interval's edge, from the evidence it was bound to (the block holding
@@ -979,11 +1086,12 @@ impl StampWriter {
         };
         let q = ev.q0().saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         // Another cause's cut of this side was made at this application already (an unproven
-        // stretch's, an earlier discard's from the same frontier): one per application (CR5).
-        if ev.cut[usize::from(kind == StampKind::Start)] == i.saturating_add(1) {
+        // stretch's, an earlier discard's from the same frontier): one per application (CR5), in an
+        // earlier release or in this one.
+        let start = kind == StampKind::Start;
+        if ev.cut[usize::from(start)] == i.saturating_add(1) || self.confirm.staged_cut(ev.seq, start, i) {
             return;
         }
-        let mut made = false;
         for lane in ev.lanes.into_iter().flatten() {
             // The writer's own boundary for this lane's application wins (one lane's never stands
             // for another's: CR3).
@@ -997,17 +1105,14 @@ impl StampWriter {
                 Some(x) => {
                     // Step 4.7: a Start whose gap's storage moved while it was resident announces
                     // the gap before it as unproven.
-                    self.publish(WriteStamp { unsettled: h.mark == Mark::CutStart && h.shaken, ..x });
-                    made = true;
+                    let rec = Rec::Cut { slot: ev.slot, seq: ev.seq, start, i };
+                    self.stage(WriteStamp { unsettled: h.mark == Mark::CutStart && h.shaken, ..x }, rec);
                 }
                 None => {
                     self.lost();
                     return;
                 }
             }
-        }
-        if made {
-            self.confirm.cut_made(&ev, kind, i);
         }
     }
 
@@ -1078,6 +1183,7 @@ mod store_sizes {
         let rows = [
             ("report ring (WRITE_STAMPS)", WRITE_STAMPS, size_of::<WriteStamp>()),
             ("held reports (HELD)", HELD, size_of::<Held>()),
+            ("staged reports of a release (WRITE_STAMPS)", WRITE_STAMPS, size_of::<Staged>()),
             ("evidence blocks (EVIDENCE)", EVIDENCE, size_of::<Evidence>()),
             ("discarded intervals (DISCARDS)", DISCARDS, size_of::<Discard>()),
             ("unproven stretches (UNSURE)", UNSURE, size_of::<Unsure>()),
