@@ -218,7 +218,7 @@ it does not delete them. Drag the start edge back out and they return exactly wh
 played. The start edge drags back as far as the session start (bar 1, or the start of a zone before
 bar 1), or further when the clip's earliest hidden note or controller move is before that: then it
 stops exactly at that event. Another clip on the track in the way stops the trim at that clip. A
-looped clip's start stops at the session start. Trim Start to Insertion and Trim to Selection work the same way. A note
+looped clip's start stops at the session start. Edit > Trim Start to Cursor and Crop to Selection work the same way. A note
 that starts before the edge is silent as a whole, even if it is still held after the edge: a chord
 held across the edge stays silent until the edge is dragged back before it. The end edge already
 worked this way: notes past it stay in the clip and do not play. The end edge and the loop handle of
@@ -799,7 +799,7 @@ land in a print.
 - **Destination:** **New track** creates **\<name> bounce** directly under the source and copies its
   volume, output and sends. **Existing track** adds the print to the active playlist of a visible,
   unfrozen audio track other than the source. It overwrites material inside the printed range,
-  preserving material outside it, just like pasting over clips in Slip mode.
+  preserving material outside it.
 - **Source:** **Leave** keeps it unchanged. **Mute** (the default) mutes it only: it stays active
   and its plug-ins keep running; Mute means mute, as in Logic's Bounce in Place.
   **Mute and deactivate** mutes it and deactivates it, stopping its plug-ins while keeping it
