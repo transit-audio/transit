@@ -5,10 +5,11 @@
 //! gains a Tempo row after Mode. Only a build where Transport and Clock is available gets here (the
 //! rig build, and tests).
 //!
-//! What is shown: the tempo transit is tracking, the same value playback uses (the received
-//! unit's estimate, else its last estimate), in the tempo field's usual form, as it changes; it may
-//! move in its last digits. Before the unit has measured anything, the saved tempo at the start;
-//! after a Stop or with the clock silent, the last tracked value.
+//! What is shown: the tempo of the last second's Clocks, refreshed at most four times a second
+//! (the worker's shown value; playback keeps the unit's estimate untouched), in the tempo field's
+//! usual form; while that window is short, the unit's estimate. Before the unit has measured
+//! anything, the saved tempo at the start; after a Stop or with the clock silent, the last shown
+//! value.
 
 use super::*;
 use transit_playback::player::FollowState;
@@ -19,8 +20,8 @@ pub(crate) const TEMPO_FOLLOWS: &str = "Tempo follows the external clock. Switch
 /// The followed tempo as the surfaces read it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FollowedTempo {
-    /// The tracked tempo in BPM (none before the unit measured).
-    pub tracked: Option<f64>,
+    /// The shown tempo in BPM (none before the unit measured).
+    pub shown: Option<f64>,
     /// The saved tempo at the start position.
     pub saved: f64,
 }
@@ -28,7 +29,7 @@ pub(crate) struct FollowedTempo {
 impl FollowedTempo {
     /// The text of the read-only tempo field and of EXT's Tempo row: the tempo field's usual form.
     pub(crate) fn text(&self) -> String {
-        format!("{:.2} BPM", self.tracked.unwrap_or(self.saved))
+        format!("{:.2} BPM", self.shown.unwrap_or(self.saved))
     }
 }
 
@@ -51,7 +52,7 @@ impl StudioApp {
             return None;
         }
         let saved = self.engine.session().tempo.tempo_at_tick(0);
-        Some(FollowedTempo { tracked: self.midi_sync.follow.clock.and_then(|s| s.tracked_bpm()), saved })
+        Some(FollowedTempo { shown: self.midi_sync.follow.clock.and_then(|s| s.shown_bpm()), saved })
     }
 
     /// Hands the clock follow choice to the Player and reads back what the worker published for
@@ -79,7 +80,8 @@ impl StudioApp {
         json!({
             "following": tempo.is_some(),
             "field": tempo.map(|t| t.text()),
-            "bpm": state.and_then(|s| s.tracked_bpm()),
+            "bpm": state.and_then(|s| s.shown_bpm()),
+            "tracked_bpm": state.and_then(|s| s.tracked_bpm()),
             "transport": state.map(|s| format!("{:?}", s.transport)),
             "clocks": state.map(|s| s.clock.received),
             "gaps": state.map(|s| s.clock.gaps),

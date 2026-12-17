@@ -90,7 +90,8 @@ fn tolerance(bpm: f64) -> f64 {
 }
 
 /// Steady 120 BPM with jitter, a step to 180, Stop, silence: the field shows the tempo transit
-/// tracks (the value playback uses) in its usual form, through the real worker.
+/// shows (the last second's Clocks, refreshed four times a second; display only) in its usual form,
+/// through the real worker, and `midi.sync` reports both the shown and the tracked value.
 #[test]
 fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_through_stop_and_silence() {
     let _available = Available::on();
@@ -122,7 +123,8 @@ fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_th
         let s = state(&r).unwrap();
         assert_eq!(s.transport, Observed::Running);
         let bpm = s.tracked_bpm().unwrap();
-        assert_eq!(tempo(&r).text(), format!("{bpm:.2} BPM"), "the field shows the tracked tempo");
+        let shown = s.shown_bpm().unwrap();
+        assert_eq!(tempo(&r).text(), format!("{shown:.2} BPM"), "the field shows the shown tempo");
         if batch >= 3 {
             worst = worst.max((bpm - 120.0).abs());
         }
@@ -140,13 +142,14 @@ fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_th
         }
         let s = state(&r).unwrap();
         let bpm = s.tracked_bpm().unwrap();
-        assert_eq!(tempo(&r).text(), format!("{bpm:.2} BPM"));
+        assert_eq!(tempo(&r).text(), format!("{:.2} BPM", s.shown_bpm().unwrap()));
         if batch >= 4 {
             worst = worst.max((bpm - 180.0).abs());
         }
     }
     assert!(worst <= tolerance(180.0), "tracked within {} BPM of 180: worst {worst}", tolerance(180.0));
-    let last = state(&r).unwrap().tracked_bpm().unwrap();
+    let (last, tracked) = (state(&r).unwrap().shown_bpm().unwrap(), state(&r).unwrap().tracked_bpm().unwrap());
+    assert!((last - 180.0).abs() <= 0.5, "the shown tempo reads 180 within 0.5 BPM: {last}");
 
     // Stop, then silence: transport stops, the field keeps the last tracked tempo; nothing changes it.
     let stop_at = script.at as u64 + 1_000_000;
@@ -158,7 +161,8 @@ fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_th
     assert_eq!(tempo(&r).text(), format!("{last:.2} BPM"));
     let reply = r.run("midi.sync", json!({})).unwrap();
     assert_eq!(reply["clock"]["field"], json!(format!("{last:.2} BPM")), "{reply}");
-    assert_eq!(reply["clock"]["bpm"], json!(last), "{reply}");
+    assert_eq!(reply["clock"]["bpm"], json!(last), "the displayed value: {reply}");
+    assert_eq!(reply["clock"]["tracked_bpm"], json!(tracked), "the raw tracked value: {reply}");
     assert_eq!(reply["clock"]["transport"], json!("Stopped"), "{reply}");
 }
 
