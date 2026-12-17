@@ -168,7 +168,9 @@ impl Run {
         // One worker pass: everything offered so far is in the lanes (the port's horizon).
         self.source.begin(self.seq + 1);
         self.source.apply();
+        // A driver's reused buffer: the block starts dirty and the callback must overwrite all of it.
         let mut out = vec![0.0f32; self.callback * 2];
+        super::tests::dirty(&mut out);
         let mut fill = || self.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
         if measure {
             let ((), heap) = transit_rt::testing::measure(fill);
@@ -176,6 +178,7 @@ impl Run {
         } else {
             fill();
         }
+        super::tests::assert_overwritten(&out);
         self.left.extend(out.iter().step_by(2));
         self.control.service(&mut make);
     }

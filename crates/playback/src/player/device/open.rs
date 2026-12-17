@@ -176,6 +176,7 @@ impl Player {
         // for a failing test) and its log records deferred.
         let was = crate::on_audio_thread();
         crate::mark_audio_thread();
+        let mut ran = false;
         if let Ok(mut output) = self.test_output.try_borrow_mut()
             && let Some(output) = output.as_mut()
         {
@@ -183,11 +184,23 @@ impl Player {
             if let Some(preview) = &self.preview {
                 preview.pump();
             }
+            // A real driver hands back the memory it played before, never zeros: the block starts
+            // dirty, and the device caller must overwrite all of it.
+            for (i, x) in block.iter_mut().enumerate() {
+                *x = device_free_sentinel(i);
+            }
             output.fill_f32(&mut block);
+            ran = true;
         }
         if !was {
             transit_mix::unmark_audio_thread();
         }
+        let survivor = block.iter().enumerate().position(|(i, x)| ran && x.to_bits() == device_free_sentinel(i).to_bits());
+        assert!(
+            survivor.is_none(),
+            "the device callback left sample {survivor:?} of {} unwritten (the driver's previous block would play again)",
+            block.len()
+        );
         block
     }
 
@@ -1012,6 +1025,13 @@ fn start_system_midi(native: &mut native::Native) {
         }
     }
     native.enable(transit_midi_io::MidiIo::new("transit"));
+}
+
+/// The device-free step's dirty buffer: a value no render produces (every sample the callback
+/// writes is clamped to [-1, 1]).
+#[cfg(feature = "test-hooks")]
+fn device_free_sentinel(i: usize) -> f32 {
+    2.0 + (i % 61) as f32 * 0.25
 }
 
 #[cfg(feature = "test-hooks")]
