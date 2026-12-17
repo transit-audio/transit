@@ -131,6 +131,25 @@ impl Rig {
         }
     }
 
+    /// Waits until the real ingress worker has taken a whole pass begun after this call (two
+    /// completed passes past the count read here), so everything delivered to the fake inputs
+    /// before it is scanned, followed and published before the next [`Self::step`] runs the
+    /// callback. Without it, which block first sees a delivery depends on the worker thread's
+    /// schedule (gq8, 2026-12-17: a loaded machine saw a followed Start, Stop and Continue 5 to
+    /// 6 Clocks late). Only the shared stall bound ends the wait otherwise.
+    pub(super) fn settle_ingress(&mut self) {
+        let passes = || self.app.player.as_ref().and_then(transit_playback::Player::midi_ingress_passes_for_test);
+        let Some(from) = passes() else { return };
+        // timing: stall-bound the shared stall bound catches a stuck ingress worker; success requires the two passes
+        let deadline = transit_rt::testing::stall::deadline();
+        while passes().is_some_and(|now| now < from + 2) {
+            if Instant::now() >= deadline {
+                transit_rt::testing::stall::stalled("the MIDI ingress worker took no pass");
+            }
+            std::thread::yield_now();
+        }
+    }
+
     pub(super) fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.app.run(id, params)
     }

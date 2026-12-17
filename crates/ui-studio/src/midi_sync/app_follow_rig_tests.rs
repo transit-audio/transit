@@ -85,8 +85,8 @@ fn a_followed_start_keeps_playing_through_the_host_frame_loop_and_a_local_stop_s
             clocks += 1;
             next += period;
         }
+        r.settle_ingress();
         r.step();
-        std::thread::yield_now();
         if r.app.is_playing() {
             playing_steps += 1;
         } else if playing_steps > 0 {
@@ -157,8 +157,10 @@ fn frame_loop(r: &mut Rig, drum: &PortKey, steps: usize, bpm: f64, script: &mut 
             clocks += 1;
             next += period;
         }
+        // Everything delivered for this block reaches the callback in this block, whatever the
+        // worker thread's schedule: the trace depends on the Clocks and the script only.
+        r.settle_ingress();
         r.step();
-        std::thread::yield_now();
         trace.push((if period.is_infinite() { step as u64 } else { clocks }, r.app.is_playing()));
     }
     trace
@@ -171,13 +173,19 @@ fn all(trace: &[(u64, bool)], from: u64, to: u64, playing: bool) -> Result<(), S
         return Err(format!("no step in {from}..{to}"));
     }
     match window.iter().find(|(_, p)| *p != playing) {
+        // The transitions, so a failure says whether transit played and then stopped.
         Some((n, _)) => {
-            // The transitions, so a failure says whether transit played and then stopped.
-            let edges: Vec<_> = trace.windows(2).filter(|w| w[0].1 != w[1].1).map(|w| (w[1].0, w[1].1)).collect();
-            Err(format!("Clock {n}: playing {} in {from}..{to}, expected {playing}; transitions (Clock, playing): {edges:?}", !playing))
+            Err(format!("Clock {n}: playing {} in {from}..{to}, expected {playing}; transitions (Clock, playing): {:?}", !playing, edges(trace)))
         }
         None => Ok(()),
     }
+}
+
+/// The trace's transitions: (Clocks sent when transit's playing changed, playing). With the
+/// ingress handshake each falls on the block that received the master's message: a Start or
+/// Continue just before Clock `n` (0-based) shows as `(n + 1, true)`, a Stop as `(n + 1, false)`.
+fn edges(trace: &[(u64, bool)]) -> Vec<(u64, bool)> {
+    trace.windows(2).filter(|w| w[0].1 != w[1].1).map(|w| (w[1].0, w[1].1)).collect()
 }
 
 /// ESCAPED DEFECT (rig run 6, 2026-12-16; class: the frame-loop test had one MIDI input and no
@@ -228,9 +236,11 @@ fn echoed_stop_and_continue_follow_only_the_masters_own() {
     });
     all(&trace, 30, 121, true).unwrap();
     all(&trace, 124, 201, false).unwrap();
-    // The resume is allowed up to 12 Clocks (half a beat): in this loop the real ingress worker
-    // thread publishes the Continue's origin a variable number of Clocks late (1 to 6 seen).
     all(&trace, 212, u64::MAX, true).unwrap();
+    // Exactly at the master's own Start (before Clock 24), Stop (120) and Continue (200), in the
+    // block that received each (the frame loop waits for the ingress worker; gq8 2026-12-17 saw
+    // the Stop at 125 and the Continue at 205 without that wait).
+    assert_eq!(edges(&trace), [(25, true), (121, false), (201, true)], "transit's transport did not move at the master's own messages");
 }
 
 /// An unrelated input's Stop while transit follows and plays changes nothing; transit's own Stop
@@ -331,7 +341,8 @@ fn the_playhead_and_play_follow_the_master_without_the_host_commanding_the_callb
     lit(250, 300, false);
     assert!(seen.iter().filter(|s| (250..300).contains(&s.0)).all(|s| s.2 == stopped), "the playhead moved while stopped");
     let resumed = seen.iter().find(|s| s.0 > 300 && s.3).expect("the Continue resumed");
-    eprintln!("the Continue (before Clock 300) lit Play at Clock {}", resumed.0);
+    // The script runs before Clock n is sent, so the Continue's block shows from Clock 301 on.
+    assert_eq!(resumed.0, 301, "the Continue (before Clock 300) lit Play at Clock {}", resumed.0);
     assert!((resumed.2 - stopped).abs() < 24_000, "resumed at {}, stopped at {stopped}: from there (within a beat)", resumed.2);
     lit(315, 420, true);
     let again = rate(330, 410);
@@ -383,6 +394,7 @@ fn the_followers_rig_bursts_at_start_and_at_their_stop_keys_change_nothing() {
         _ => Vec::new(),
     });
     all(&trace, 30, u64::MAX, true).unwrap();
+    assert_eq!(edges(&trace), [(25, true)], "transit did not start at the master's Start (before Clock 24) and play on");
     assert_eq!(r.app.lifecycle.phase, crate::host::lifecycle::TransportPhase::Playing, "the host does not show playing");
     assert_eq!(crate::host::submissions::take(), (0, 0), "the host submitted (Play, Stop) to the Player");
 }
