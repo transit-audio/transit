@@ -32,6 +32,7 @@ mod delivery_tests;
 #[cfg(test)]
 mod display_tests;
 mod drive;
+pub(crate) mod external_return;
 #[cfg(test)]
 mod fault_status_tests;
 pub(crate) use drive::HostLifecycle;

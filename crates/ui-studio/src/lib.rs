@@ -293,6 +293,9 @@ pub struct StudioApp {
     record_start: Samples,
     /// The press of a punch in on the fly and its lead (ADR 0073 rule 3.13).
     press_pass: host::press::PressPass,
+    /// The pass's audio takes recording an External Instrument's return (ADR 0073 amendment
+    /// 2026-12-16), resolved at the press.
+    external_return: Vec<host::external_return::ExternalReturn>,
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
     record_clock: Option<host::RecordClock>,
@@ -537,6 +540,7 @@ impl StudioApp {
             checkpoints: Vec::new(),
             record_start: 0,
             press_pass: Default::default(),
+            external_return: Vec::new(),
             record_clock: None,
             take_cycle: None,
             midi_live: None,

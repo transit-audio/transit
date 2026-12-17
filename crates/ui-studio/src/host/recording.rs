@@ -313,6 +313,7 @@ impl StudioApp {
         let mut takes = Vec::new();
         self.midi_ticket = None;
         self.press_pass.format = false;
+        self.external_return.clear();
         let audio = self.audio_armed();
         // The MIDI capture is begun before any ticket of the pass is prepared (N7 judgment 4.A).
         if !midi.is_empty()
@@ -430,7 +431,7 @@ impl StudioApp {
         }
         // Each take's placement goes into the plan at preparation, so the first plan autosaved
         // holds it before anything is placed (ADR 0073 rule 3.12): a shift of 0 until activation.
-        let takes = plan
+        let mut takes: Vec<_> = plan
             .iter()
             .map(|(track, inputs, path)| transit_engine::io::Take {
                 placement: Some(transit_engine::take_placement::ResolvedPlacement::ZERO),
@@ -450,6 +451,8 @@ impl StudioApp {
         } else {
             r.arm(plan)?;
         }
+        // An External Instrument's return is placed by its latency (ADR 0073 amendment 2026-12-16).
+        self.prepare_external_returns(&mut takes);
         Ok(takes)
     }
 
@@ -687,6 +690,7 @@ impl StudioApp {
         let audio = finished.is_some();
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {
+            self.latch_external_returns(&mut plan, true);
             self.plan_press_lead(&mut plan);
         }
         // The mark travels with the pass: Stop and any later recovery keep it not placed (#846).
@@ -863,6 +867,12 @@ impl StudioApp {
             self.telemetry.approximate_takes += 1;
             log::warn!("recording: the take was aligned without a validated audio device clock");
             report = append_note(&report, ". ", APPROXIMATE_TAKE);
+        }
+        if audio && pass.refused.is_none() {
+            for note in self.external_return_notes(&plan) {
+                log::info!("recording: {note}");
+                report = append_note(&report, ". ", &note);
+            }
         }
         self.show_pickups(&placed, plan.start);
         self.report_lap_notes(&mut report, said);
