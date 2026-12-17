@@ -558,10 +558,18 @@ pub(crate) fn sparing(e: &mut Engine, verb: &str, edit: impl Fn(&mut Session) ->
         }
     }
     let n = edit(&mut held)?;
-    // Back where they were, in their layer order.
+    // Back where they were, in their layer order; the edit may have moved clips ahead of them, so
+    // each playlist is put back in time order.
+    let mut touched = Vec::new();
     for (t, i, k, c) in out.into_iter().rev() {
         if let Some(p) = held.track_mut(t).and_then(|t| t.playlists.get_mut(i)) {
             p.clips.insert(k.min(p.clips.len()), c);
+            touched.push((t, i));
+        }
+    }
+    for (t, i) in touched {
+        if let Some(p) = held.track_mut(t).and_then(|t| t.playlists.get_mut(i)) {
+            p.sort();
         }
     }
     if !others_alike(&before, e.session(), &held, &held_ids) {
