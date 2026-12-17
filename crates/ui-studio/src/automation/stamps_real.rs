@@ -92,6 +92,8 @@ pub(super) struct Real {
     pub(super) stopped: Option<i64>,
     vol: f32,
     mute: bool,
+    /// Every ride touches Volume (Latch and Touch modes).
+    touch_volume: bool,
 }
 
 impl Real {
@@ -100,6 +102,13 @@ impl Real {
     /// another track C carries the padding insert. Every interface seam that would stop at a second
     /// write, a refusal or a boundary below its run counts instead (they are measured).
     pub(super) fn new(t: &mut T, floor: i64, ticks: bool) -> Real {
+        Real::with_mode(t, floor, ticks, "write", &[])
+    }
+
+    /// [`Real::new`] in automation `mode` ("write", "latch" or "touch"; outside Write every ride
+    /// touches Volume, as a held fader does), with the extra old Volume points `old` on the curve
+    /// before the pass.
+    pub(super) fn with_mode(t: &mut T, floor: i64, ticks: bool, mode: &str, old: &[(i64, f32)]) -> Real {
         let st = &mut t.app.auto.stamps;
         st.seam = true;
         st.seam_again = true;
@@ -120,9 +129,12 @@ impl Real {
             set_point(t, w, at, OLD);
             t.app.run("automation.set_point", json!({"track": w.0, "param": "mute", "at": at, "value": 1.0})).unwrap();
         }
+        for &(at, v) in old {
+            set_point(t, w, at, v);
+        }
         t.app.heard.seam =
             Some(crate::host::heard::Heard { position: floor, time: floor, approximate: false, playing: true, generation: 1, ordinal: Some(floor) });
-        t.app.run("mix.automation_mode", json!({"tracks": [w.0], "mode": "write"})).unwrap();
+        t.app.run("mix.automation_mode", json!({"tracks": [w.0], "mode": mode})).unwrap();
         t.frames(2);
         t.key("Space");
         assert!(t.app.is_playing());
@@ -150,6 +162,7 @@ impl Real {
             stopped: None,
             vol: 0.0,
             mute: false,
+            touch_volume: mode != "write",
         }
     }
 
@@ -180,6 +193,9 @@ impl Real {
     pub(super) fn ride(&mut self, t: &mut T, vol: f32, mute: Option<bool>) {
         t.app.run("mix.volume", json!({"tracks": [self.w.0], "db": vol})).unwrap();
         self.vol = vol;
+        if self.touch_volume {
+            t.app.auto.stamps.seam_touch.push((self.w, Lane::Volume));
+        }
         if let Some(m) = mute {
             t.app.run("mix.mute", json!({"tracks": [self.w.0], "value": m})).unwrap();
             t.app.auto.stamps.seam_touch.push((self.w, Lane::Mute));
@@ -319,3 +335,6 @@ mod review;
 
 #[path = "stamps_property.rs"]
 mod property;
+
+#[path = "stamps_r12_tests.rs"]
+mod r12;
