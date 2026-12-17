@@ -318,3 +318,40 @@ fn a_start_before_the_first_frame_after_arm_beyond_the_move_cap_keeps_the_take_n
         recorder.finish();
     }
 }
+
+/// #846 review item 5: a duplex input at 256-frame callbacks. The track is armed after an input
+/// callback and before that cycle's render callback; render places the start by the duplex
+/// estimate, the preceding input ordinal (`duplex_input_frame`: the input's next frame less one
+/// block, "at most one block of extra pre-roll"), so the start lies exactly one block before the
+/// first frame captured after arm. That is the estimate's designed worst case, within the move
+/// tolerance: the take starts at the first frame after arm, approximate, placed.
+#[test]
+fn a_duplex_start_exactly_one_block_before_the_first_frame_after_arm_is_moved_there() {
+    const SMALL: u64 = 256;
+    let arm_first = 40 * SMALL;
+    let path = transit_test_support::TestDir::file("duplex-one-block-early", "wav");
+    let _ = std::fs::remove_file(&path);
+    let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
+    let shared = Shared::new(CaptureRing::new(1 << 16));
+    shared.start_capture();
+    shared.block_frames.store(SMALL, Ordering::Relaxed);
+    {
+        let _lease = shared.begin_capture().unwrap();
+        assert_eq!(shared.capture_at(arm_first, &frames(arm_first..arm_first + 8 * SMALL), 1), 0);
+    }
+    shared.stop_capture();
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(846));
+    let reader = control.prepare().unwrap();
+    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), ClockKey { generation: 9, domain: 9, direction: Direction::Input });
+    assert!(publisher.start_placed(reader.ticket(), point(0), Some(arm_first - SMALL), true));
+    assert!(mapping.service(None, None));
+    let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
+    let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None };
+    let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
+    assert_eq!(error, None);
+    assert_eq!(takes, vec![(TrackId(1), path.to_path_buf())], "placed, not kept unplaced");
+    assert_eq!(*shared.unplaced.lock().unwrap(), None);
+    assert_eq!(decode(&path)[0], frames(arm_first..arm_first + 8 * SMALL));
+    assert_eq!(reader.fallback().map(|f| f.approximate), Some(true));
+    std::fs::remove_file(path).unwrap();
+}
