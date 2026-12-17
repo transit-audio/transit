@@ -878,7 +878,17 @@ impl WriterStart {
             }
             return Err("recording input arrived without a device position".into());
         }
-        self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels)))?;
+        match self.history.push(first, block, |data| takes.iter_mut().for_each(|take| take.write(data, channels))) {
+            // The start precedes the audio the take holds by more than the move allows: it cannot
+            // be placed on it, so the captured audio (the retained history and `block`) is kept
+            // unplaced with the reason, never discarded (the maintainer's rule: "Where placement
+            // cannot be reasonably established, preserve the audio unplaced").
+            Err(start::OUTSIDE_HISTORY) => {
+                self.refuse(shared, takes, block, channels, start::OUTSIDE_HISTORY, false);
+                return Ok(());
+            }
+            other => other?,
+        }
         if self.history.moved() {
             self.reader.mark_approximate();
         }

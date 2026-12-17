@@ -84,8 +84,9 @@ impl StudioApp {
             return;
         };
         // A start before the retained input (#429): log both clocks' figures before Stop clears the
-        // applied start, so a tester's log tells which clock disagrees.
-        if let Trouble::Disk(what) = &trouble
+        // applied start, so a tester's log tells which clock disagrees. Its audio is kept unplaced
+        // (a refusal, `Trouble::Clock`).
+        if let Trouble::Disk(what) | Trouble::Clock(what) = &trouble
             && what.contains(transit_playback::record::start::OUTSIDE_HISTORY)
         {
             let output = self.player.as_ref().map(|p| (p.clock_report(), p.output_latency));

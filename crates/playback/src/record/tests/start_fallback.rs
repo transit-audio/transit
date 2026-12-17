@@ -251,3 +251,77 @@ fn a_moved_start_measures_its_losses_from_the_takes_first_frame() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+/// The review of 749dc9e9..6832b15c, item 3 (AUDIO LOST): one large buffer, a track armed and
+/// Record pressed inside it. 48 kHz, three 5,760-frame callbacks stamped (host callback, backend
+/// callback, backend capture) (1000, 0, 0), (1120, 120, 120), (1240, 240, 237) ms; arm at 1005 ms
+/// (after block 0's callback: the first frame captured after arm is 5,760), start at 1010 ms. The
+/// start is Estimated at frame 480, 5,280 frames before the first captured frame: beyond the
+/// writer's move cap (100 ms, 4,800 frames). The design's outcome for a start that precedes the
+/// available audio by more than the move allows is UNPLACED: every captured frame is kept, unplaced,
+/// with the refusal's reason; the writer never deletes captured audio. (Before the fix the writer
+/// failed the take with `OUTSIDE_HISTORY` and removed its file: both captured blocks were lost.)
+#[test]
+fn a_start_before_the_first_captured_frame_beyond_the_move_cap_keeps_the_audio_unplaced() {
+    const LARGE: u64 = 5_760;
+    let ms = |ms: u64| ms * 1_000_000;
+    let (_, clock) = device_clock::stream_clock(Direction::Input, RATE as u32).unwrap();
+    let key = clock.key();
+    drop(clock);
+    let stamps = [(1_000, 0, 0), (1_120, 120, 120), (1_240, 240, 237)];
+    let mut history = start::observed::History::new(key, RATE as u32);
+    for (k, &(host, callback, capture)) in stamps.iter().enumerate() {
+        let _ = history.push(Observation {
+            key,
+            first_frame: k as u64 * LARGE,
+            frames: LARGE as u32,
+            nominal_rate: RATE as u32,
+            stamp: Stamp {
+                host_callback_ns: ms(host),
+                backend_callback_ns: ms(callback) as i64,
+                backend_frame_ns: ms(capture) as i64,
+                quality: Quality::BackendEstimate,
+                offset_uncertainty_ns: None,
+                discontinuity: false,
+            },
+        });
+    }
+    let fake = ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ALSA", "pipewire").with_capture(1, false);
+    let mut recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
+    let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
+    let pump = |k: u64| {
+        let data = frames(k * LARGE..(k + 1) * LARGE);
+        assert!(fake.pump_capture(LARGE as usize, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 1 }));
+    };
+    // Block 0 before the arm (1005 ms), blocks 1 and 2 after it.
+    pump(0);
+    recorder.shared.start_capture();
+    (1..3).for_each(pump);
+    recorder.shared.stop_capture();
+
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(3));
+    let reader = control.prepare().unwrap();
+    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
+    assert!(publisher.start_placed(reader.ticket(), point(ms(1_010)), None, false));
+    assert!(mapping.service(Some(&history), Some(ms(1_250))));
+    assert_eq!(input_start.frame(), Ok(Some(480)), "the start is placed at frame 480");
+    assert_eq!(reader.fallback().map(|f| f.approximate), Some(true), "Estimated");
+
+    let path = transit_test_support::TestDir::file("start-before-capture-beyond-cap", "wav");
+    let _ = std::fs::remove_file(&path);
+    let kept = transit_model::refused_start_file(&path);
+    let _ = std::fs::remove_file(&kept);
+    let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
+    let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
+    let gate = WriterStart::new(reader.clone(), history, input_start);
+    let ((takes, error), unplaced) = write_pass(&recorder.shared, takes, 1, Some(gate));
+    assert_eq!(error, None, "never a failed take: the captured audio is kept");
+    assert!(takes.is_empty(), "the start is not placed");
+    let unplaced = unplaced.expect("the captured audio is kept unplaced");
+    assert_eq!(unplaced.reason, start::OUTSIDE_HISTORY, "the refusal's own reason");
+    assert_eq!(unplaced.kept, vec![(TrackId(1), kept.clone())]);
+    assert!(unplaced.lost.is_empty(), "{unplaced:?}");
+    assert_eq!(decode(&kept)[0], frames(LARGE..3 * LARGE), "every frame captured after arm is kept");
+    std::fs::remove_file(kept).unwrap();
+    recorder.finish();
+}
