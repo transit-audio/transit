@@ -113,6 +113,13 @@ pub struct Shift {
 /// with that pedal or controller where it was later, and its moves in between are missing.
 pub const PRESS_LOST_NOTE: &str = "Some MIDI played just after the Record press may be missing, and a pedal or controller moved then may start the take in its later position: more arrived than could be held until recording began.";
 
+/// What a pass says when the audio engine was interrupted while recording began (option B, ADR
+/// 0073 gate 2: the keyed checks K1 and K2): MIDI played just after the press may be missing, and a
+/// pedal or controller may start the take where it was earlier OR later than at the press (review
+/// delta4 section 3A: the earlier value), so the sentence says "the wrong position". Told apart from
+/// [`PRESS_LOST_NOTE`] (more arrived than could be held), which keeps its own words.
+pub const PRESS_INTERRUPTED_NOTE: &str = "Some MIDI played just after the Record press may be missing, and a pedal or controller moved then may start the take in the wrong position: the audio engine was interrupted while recording began.";
+
 /// What a pass says when part of its press lead was placed by an estimate (amendment 2026-12-13,
 /// part 5; the take-origin reconciliation's words).
 pub const PRESS_ESTIMATED_NOTE: &str = crate::take_origin::ESTIMATED;

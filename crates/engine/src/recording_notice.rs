@@ -27,6 +27,9 @@ pub enum Reason {
     Unplaced(PathBuf),
     /// The MIDI press's replay ring lost events (part 7.7).
     MidiPressLost,
+    /// The audio engine was interrupted while the pass began: its press MIDI or controller state
+    /// may be lost or another pass's (option B, the keyed checks K1 and K2).
+    MidiPressInterrupted,
     /// Crash recovery found only the press lead, or its beginning (part 5's recovery message,
     /// its words with the seconds recovered).
     RecoveredLead(String),
@@ -45,6 +48,7 @@ const fn class(id: &'static str, headline: &'static str, rank: u8) -> Class {
 /// The recording classes (ranks: 1 lost, 2 kept off the timeline, 3 uncertain).
 pub const LOST: Class = class("recording.press-lost", "Record press was lost", 1);
 pub const MIDI_PRESS_LOST: Class = class("recording.midi-press-lost", "MIDI after the Record press may be missing", 1);
+pub const MIDI_PRESS_INTERRUPTED: Class = class("recording.midi-press-interrupted", "MIDI after the Record press may be missing", 1);
 pub const SHORTENED: Class = class("recording.shortened", "Recording start shortened", 1);
 pub const SHORTENED_ESTIMATED: Class = class("recording.shortened-estimated", "Recording start shortened, timing estimated", 1);
 pub const UNPLACED: Class = class("recording.unplaced", "Recording kept unplaced", 2);
@@ -54,8 +58,19 @@ pub const ENDED_EARLY: Class = class("recording.ended-early", "Recording ended b
 pub const LEAD_ONLY: Class = class("recording.lead-only", "Recording holds only what was played before the start", 3);
 pub const MIDI_UNRECOVERED: Class = class("recording.midi-not-recovered", "No MIDI was recovered", 1);
 /// Every recording class.
-pub const CLASSES: [Class; 10] =
-    [LOST, MIDI_PRESS_LOST, MIDI_UNRECOVERED, SHORTENED, SHORTENED_ESTIMATED, ENDED_EARLY, UNPLACED, ESTIMATED, UNVERIFIED, LEAD_ONLY];
+pub const CLASSES: [Class; 11] = [
+    LOST,
+    MIDI_PRESS_LOST,
+    MIDI_PRESS_INTERRUPTED,
+    MIDI_UNRECOVERED,
+    SHORTENED,
+    SHORTENED_ESTIMATED,
+    ENDED_EARLY,
+    UNPLACED,
+    ESTIMATED,
+    UNVERIFIED,
+    LEAD_ONLY,
+];
 
 impl Reason {
     /// Its class.
@@ -68,6 +83,7 @@ impl Reason {
             Reason::Unverified => UNVERIFIED,
             Reason::Unplaced(_) => UNPLACED,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
+            Reason::MidiPressInterrupted => MIDI_PRESS_INTERRUPTED,
             Reason::RecoveredLead(_) => ENDED_EARLY,
             Reason::LeadOnly(_) => LEAD_ONLY,
             Reason::MidiUnrecovered => MIDI_UNRECOVERED,
@@ -85,6 +101,7 @@ impl Reason {
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
+            Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
             Reason::RecoveredLead(text) | Reason::LeadOnly(text) => text.clone(),
             Reason::MidiUnrecovered => crate::autosave::MIDI_NOT_RECOVERED.to_string(),
         }
