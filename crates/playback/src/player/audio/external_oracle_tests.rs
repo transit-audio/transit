@@ -821,3 +821,16 @@ fn a_track_muted_by_its_group_sends_no_chase_state() {
         }
     }
 }
+
+/// Stop in the middle of a bend, then Play from a later position whose bend in force is the
+/// center: the first note is in tune. (Play from before any bend is written sends no bend: no
+/// default is filled in, ADR 0071 C2.)
+#[test]
+fn play_after_a_stop_in_the_middle_of_a_bend_is_in_tune() {
+    let writes = vec![w(0, 100, CtrlKind::PitchBend, 6000), w(0, 600, CtrlKind::PitchBend, 0)];
+    let f = Fixture::new(1, writes, vec![(1920, 60)], vec![Move::Play(0, 300), Move::Stop, Move::Play(1920, 2400)]);
+    every_block_size_passes(&f);
+    let (log, _) = play(&f, 97);
+    let at_attack = log.iter().position(|(_, m)| m[0] == 0x90).unwrap();
+    assert_eq!(log[..at_attack].iter().rev().find(|(_, m)| m[0] == 0xE0).unwrap().1, vec![0xE0, 0, 64], "centered before the note");
+}
