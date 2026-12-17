@@ -247,6 +247,30 @@ fn an_estimated_start_is_said_once_per_opening_on_each_track() {
     assert_eq!(said(&t), 4);
 }
 
+/// The review of the recording-start merge, finding 2: the input stays open (a held input) while
+/// the session is replaced, and the new session's track ids start again, so its first track has
+/// the id the old session's first track had. Its first estimated start IS said: what was told
+/// belongs to the old session.
+#[test]
+fn an_estimated_start_on_a_new_sessions_track_is_said_on_an_input_held_open() {
+    const NOTE: &str = "Recording start estimated from the audio device's timing. Track: Audio 1. ";
+    let mut t = T::new();
+    let track = |t: &mut T| TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    t.app.test_input_opening = Some(7);
+    let first = track(&mut t);
+    takes_on(&mut t, &[first], "new-session-1");
+    assert!(t.app.status.starts_with(NOTE), "the first session: {}", t.app.status);
+    t.app.run("session.new", json!({})).unwrap();
+    t.frames(8);
+    t.app.set_cursor(48_000, None);
+    t.frames(3);
+    let again = track(&mut t);
+    assert_eq!(again, first, "the new session's first track reuses the id");
+    assert_eq!(t.app.test_input_opening, Some(7), "the same opened input");
+    takes_on(&mut t, &[again], "new-session-2");
+    assert!(t.app.status.starts_with(NOTE), "the new session's first estimated start: {}", t.app.status);
+}
+
 fn take_on(t: &mut T, track: TrackId, tag: &str, approximate: bool, at_finish: bool) {
     let take = TakeFile::new(tag);
     t.app.record_start = 48_000;
