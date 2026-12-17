@@ -28,6 +28,19 @@ pub(crate) struct PressPass {
     /// The pass's audio takes were armed with the take-origin chunk (a pressed ticket with the
     /// pass's origin): its plan declares the format (ADR 0073 amendment 2026-12-13, part 4.3).
     pub(super) format: bool,
+    /// The last placed MIDI pass whose ticket is watched for an interruption mark (option B, B3).
+    watch: Option<PressWatch>,
+}
+
+/// Option B (ADR 0073 gate 2, B3): a placed MIDI pass's ticket, watched after its placement, so an
+/// interruption the audio thread marks after the placement read its state (review delta4 section 2:
+/// the mark follows Main's drain, and the pass's end receipt follows the mark) is still said; read
+/// for every ticketed MIDI pass, pressed or started from stop (sections 3A and 3B).
+pub(crate) struct PressWatch {
+    reader: transit_playback::record::start::Reader,
+    tracks: Vec<transit_model::TrackId>,
+    pass: Option<transit_model::PassId>,
+    said: bool,
 }
 
 impl PressPass {
@@ -42,7 +55,9 @@ impl StudioApp {
     /// start none.
     pub(super) fn take_press(&mut self, punch: bool) {
         let arrival = self.press_pass.controller_arrival.take();
-        self.press_pass = PressPass::default();
+        // The previous pass stays watched until its receipts are in (B3).
+        let watch = self.press_pass.watch.take();
+        self.press_pass = PressPass { watch, ..PressPass::default() };
         if punch {
             // The press in the host clock domain, taken by the Player whether or not an audio input
             // is open (N7 ruling 4); an open input adds its fallback frame for the audio take, and
@@ -126,6 +141,47 @@ impl StudioApp {
             }
             _ => plan.takes.iter_mut().for_each(|t| t.press_lead.clear()),
         }
+    }
+}
+
+impl StudioApp {
+    /// At the placement of a latched MIDI pass whose ticket `reader` names: watch it, and say an
+    /// interruption already marked with the pass's other outcomes (the report is built after).
+    pub(super) fn watch_press(
+        &mut self,
+        reader: transit_playback::record::start::Reader,
+        tracks: Vec<transit_model::TrackId>,
+        pass: Option<transit_model::PassId>,
+    ) {
+        self.press_pass.watch = Some(PressWatch { reader, tracks, pass, said: false });
+        self.say_press_interrupted();
+    }
+
+    /// The watched pass's interruption, once: a notice on each of its MIDI tracks. True when said now.
+    fn say_press_interrupted(&mut self) -> bool {
+        let Some(w) = self.press_pass.watch.as_mut().filter(|w| !w.said && w.reader.press_interrupted()) else { return false };
+        w.said = true;
+        use transit_engine::recording_notice::{Reason, Said};
+        let said: Vec<Said> = w.tracks.iter().map(|&t| Said::new(t, Reason::MidiPressInterrupted)).collect();
+        let pass = w.pass;
+        log::warn!("recording: {}", transit_engine::take_placement::PRESS_INTERRUPTED_NOTE);
+        self.engine.say_recording_outcomes(pass, &said);
+        true
+    }
+
+    /// At every action receipt (the pass's Record, record-off or Stop receipt among them, each sent
+    /// after the audio thread's look that marks it): an interruption marked after the placement is
+    /// said now, leading the pass's report as its other outcomes do.
+    pub(crate) fn follow_press_interrupted(&mut self) {
+        if !self.press_pass.watch.as_ref().is_some_and(|w| !w.said && w.reader.press_interrupted()) {
+            return;
+        }
+        let mark = self.lap_mark();
+        self.say_press_interrupted();
+        let mut report = self.pass_report.clone().unwrap_or_default();
+        self.report_lap_notes(&mut report, mark);
+        self.status.set(report.as_str());
+        self.pass_report = Some(report);
     }
 }
 

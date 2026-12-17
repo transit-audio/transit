@@ -604,6 +604,8 @@ impl StudioApp {
         if let (Some(take), Some(plan)) = (self.player.as_ref().and_then(Player::midi_recording_snapshot), self.take_plan.clone()) {
             self.plan_midi_press(&take, &plan);
         }
+        // Option B (B3): the MIDI pass's ticket, watched from its placement on.
+        let watched = self.player.as_ref().and_then(Player::midi_recording_reader);
         let plan = self.take_plan.take();
         let pass_id = self.pass_id.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
@@ -759,6 +761,11 @@ impl StudioApp {
             held: &held,
         });
         let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
+        // An interruption the audio thread already marked is said with this pass's outcomes; one
+        // marked later, at the pass's receipts (B3).
+        if let (Some(reader), Some(m)) = (watched, midi.as_ref().filter(|m| m.start.is_some())) {
+            self.watch_press(reader, m.tracks.clone(), plan.pass_id);
+        }
         let mut placed = Vec::new();
         // The audio sentence names its clips (not a loop pass's bare take count, which the MIDI
         // sentence says again with its tracks).
