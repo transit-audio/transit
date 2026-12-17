@@ -145,6 +145,10 @@ impl Sender {
     /// ([`Self::clock_confirms`]). A negative Delay beyond the record lead is then honored at the
     /// wrap. Only one prediction is queued at a time.
     pub(in super::super) fn clock_predict(&mut self, i: usize, now_ns: u64) {
+        #[cfg(test)]
+        if self.no_prediction {
+            return;
+        }
         let playing = self.playing();
         let stop = self.queued_stop(i).is_some();
         let Some(p) = self.ports.get_mut(i) else { return };

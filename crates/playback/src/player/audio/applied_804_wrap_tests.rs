@@ -13,7 +13,7 @@
 //! the device received stand; the pulse count still equals transit's crossings, and the clock is
 //! back on its grid within a few pulses.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use super::loop_trace_tests::{Action, Sent, Timing, Trace, run_timed};
+use super::loop_trace_tests::{Action, Sent, Timing, Trace, run_ports, run_timed};
 use super::tests_804::expected_crossings;
 use crate::player::applied::AppliedKind;
 use crate::player::midi_out::sync::{Message, PortConfig};
@@ -339,6 +339,45 @@ fn check_window(event: Event, before: u64, j: usize) {
         assert_eq!(c.at, c.deadline + lateness, "{what}: a Clock off its deadline after the window: {c:?}");
         let on = expected.iter().any(|&e| e.abs_diff(at(c)) <= 1_000_000);
         assert!(on, "{what}: a Clock off transit's crossings: {c:?}");
+    }
+}
+
+/// Every message from the first Stop on: (message, deadline, send).
+fn after_the_stop(trace: &Trace) -> Vec<(Message, u64, u64)> {
+    let from = trace.sent.iter().position(|s| s.message == Message::Stop).expect("a Stop");
+    trace.sent[from..].iter().map(|s| (s.message, s.deadline, s.at)).collect()
+}
+
+/// Review of the contained fix, B1: the window fixture's one-pulse locate (one Clock of the next lap
+/// out when it is read, so one crossing is still to be skipped), then Stop before that skip is
+/// taken, then Play again, from the bar line and from beat 2 (the device waits for bar 2 with a
+/// running clock). The next Start resets the device: from the Stop on, the device receives what main
+/// sends for the same history (the same history with no prediction), every Clock at the same
+/// deadline and send, none lost to a skip left over from the play before. Compared for three
+/// seconds of the fresh play, before its first wrap (where main, unlike the fix, goes late by the
+/// Delay). Idle clock is off, so every message after the Stop is the fresh play's (the idle grid
+/// after a jump in the window is seeded from the jump's grown lateness, which the predicted Clock
+/// that stands changes by a fraction of a millisecond: contract 3, not this rule).
+#[test]
+fn a_stop_and_a_fresh_play_after_a_locate_in_the_window_lose_no_clock() {
+    let looped = Some(Range { start: 0, end: 192_000 });
+    for from in [0, 24_000] {
+        let script = [
+            (0, Action::Play { from: 24_000, looped }),
+            (168_000 - 4_320, Action::Locate(48_000)),
+            (165_760, Action::Stop),
+            (165_760 + 48_000, Action::Play { from, looped }),
+        ];
+        let timing = Timing { block: 128, latency: 700_000, hold: None, wake: None };
+        let config = PortConfig { idle_clock: false, ..pattern(WINDOW_DELAY_MS) };
+        let run = |predict| run_ports(Session::default(), &[config], predict, &script, 165_760 + 48_000 * 4, 0, timing).remove(0);
+        let (fixed, main) = (run(true), run(false));
+        assert_eq!(ahead(&fixed, Event::Jump).2, 1, "one Clock of the next lap out before the locate was read (the review's history)");
+        assert_eq!((fixed.counts.faults, main.counts.faults), (0, 0));
+        let (got, want) = (after_the_stop(&fixed), after_the_stop(&main));
+        let clocks = |v: &[(Message, u64, u64)]| v.iter().filter(|m| m.0 == Message::Clock).count();
+        assert_eq!(clocks(&got), clocks(&want), "fresh play from {from}: the Clock count from the Stop on against main's");
+        assert_eq!(got, want, "fresh play from {from}: every message from the Stop on (message, deadline, send) against main's");
     }
 }
 

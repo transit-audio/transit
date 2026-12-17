@@ -796,8 +796,13 @@ impl PortClock {
     /// unconfirmed: it is removed before the record takes main's path. The Clocks it already sent
     /// stand: when the record continues the clock (`continues`: not a Stop or a fresh Start, after
     /// which the next Start resets the device), the first that many crossings after the old lap's
-    /// last one are skipped ([`Self::skip_ahead`]), so the device's pulse count is main's.
+    /// last one are skipped ([`Self::skip_ahead`]), so the device's pulse count is main's. A Stop
+    /// or a Start clears any skip still pending, prediction or not: the next Start resets the
+    /// device, so no skip outlives it (review of the contained fix, B1).
     fn unpredict(&mut self, continues: bool) {
+        if !continues {
+            self.ahead = None;
+        }
         if !self.runs.back().is_some_and(|r| r.predicted) {
             return;
         }
