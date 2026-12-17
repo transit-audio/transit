@@ -242,6 +242,9 @@ impl StudioApp {
             // The pass records MIDI: recovery never reads a plan naming no journal as "no MIDI"
             // (ADR 0073 amendment 2026-12-13, part 7.8).
             midi_expected: self.midi_journal.is_some(),
+            // Its armed MIDI tracks (the journal header's tracks): recovery names them when the
+            // journal cannot be read (the coordinator's R1, 2026-12-16).
+            midi_tracks: if self.midi_journal.is_some() { self.midi_armed() } else { Vec::new() },
         });
     }
 
@@ -643,6 +646,7 @@ impl StudioApp {
             latch_id: None,
             press_format: false,
             midi_expected: false,
+            midi_tracks: Vec::new(),
         });
         // The press lead the take file holds, as its writer finished (ADR 0073 rule 3.13).
         if audio {

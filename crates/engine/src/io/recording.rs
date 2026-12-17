@@ -161,6 +161,12 @@ pub struct Recording {
     /// looks for the journal that names the pass. `false` in a plan an older build wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub midi_expected: bool,
+    /// The MIDI tracks armed for the pass, set at preparation with `midi_expected` (the journal's
+    /// header names them too, but only once it is written whole): recovery names them when the
+    /// pass's journal cannot say (the coordinator's R1, 2026-12-16). Empty without MIDI, and in a
+    /// plan an older build wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_tracks: Vec<TrackId>,
 }
 
 impl Recording {
@@ -182,6 +188,7 @@ impl Recording {
             press: None,
             press_format: false,
             midi_expected: false,
+            midi_tracks: Vec::new(),
             latch_id: None,
         }
     }

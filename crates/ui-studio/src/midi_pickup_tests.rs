@@ -68,6 +68,7 @@ fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Rec
         latch_id: None,
         press_format: false,
         midi_expected: false,
+        midi_tracks: Vec::new(),
     }
 }
 

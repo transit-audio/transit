@@ -36,6 +36,7 @@ fn plan(end: Samples) -> Recording {
         press_format: false,
         latch_id: None,
         midi_expected: false,
+        midi_tracks: Vec::new(),
     }
 }
 

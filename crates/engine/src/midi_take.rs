@@ -1060,6 +1060,7 @@ mod tests {
             latch_id: None,
             press_format: false,
             midi_expected: false,
+            midi_tracks: Vec::new(),
         }
     }
     fn two_notes(t: TrackId) -> Vec<RecEvent> {

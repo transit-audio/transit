@@ -96,6 +96,7 @@ fn journaled_loop_pass(app: &mut StudioApp, t: TrackId, journal: &Path) {
         latch_id: None,
         press_format: false,
         midi_expected: false,
+        midi_tracks: Vec::new(),
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(7 * BEAT, None, None);

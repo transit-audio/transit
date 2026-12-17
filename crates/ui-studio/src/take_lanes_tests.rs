@@ -94,6 +94,7 @@ impl T {
             latch_id: None,
             press_format: false,
             midi_expected: false,
+            midi_tracks: Vec::new(),
         };
         self.app.place_takes(&plan, vec![(t, path)], start + 48_000, 1);
         self.frames(3);
@@ -395,6 +396,7 @@ mod midi {
             latch_id: None,
             press_format: false,
             midi_expected: false,
+            midi_tracks: Vec::new(),
         });
         crate::host::testing::set_guard_recording(&mut t.app, true);
         t.app.start_play(4 * BEAT, None, None);

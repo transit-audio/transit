@@ -428,6 +428,9 @@ fn a_pass_expecting_midi_is_recovered_from_its_journal_when_its_plan_names_none(
     assert_eq!(left.len(), 1, "one interrupted session");
     let on_disk: transit_engine::io::Recording = serde_json::from_str(&std::fs::read_to_string(left[0].dir.join("recording.json")).unwrap()).unwrap();
     assert!(on_disk.midi_journal.is_none() && on_disk.midi_expected, "the plan on disk expects MIDI and names no journal: {on_disk:?}");
+    // The prepared plan names the pass's armed MIDI tracks (R1: recovery names them when the
+    // journal cannot be read).
+    assert_eq!(on_disk.midi_tracks, vec![keys], "the plan names the armed MIDI track: {on_disk:?}");
     let mut e = transit_engine::Engine::default();
     let rec = transit_engine::autosave::recover(&mut e, &left[0]).expect("recovers");
     assert!(rec.refused.is_none(), "nothing refused: {:?}", rec.refused);
