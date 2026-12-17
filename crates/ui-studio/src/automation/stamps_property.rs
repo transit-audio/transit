@@ -309,7 +309,13 @@ pub(super) fn judge(m: &Real, t: &T, s: &Scenario, truth: &[App], lane: StampLan
         while r < len && domain[r] && !written[r] {
             r += 1;
         }
-        let why = if flagged.iter().any(|&f| a as i64 <= f && f < r as i64) { Omit::Unsettled } else { Omit::Unheard };
+        // The segment rule (S2'): a writer that announces discarded audio replayed by its storage's
+        // movement with ONE count (no per-entry flag) covers a gap of heard applications whose
+        // occurrence a Locate discarded and whose storage the oracle has moving, when it counted any.
+        let replayed =
+            |x: usize| truth[x].heard && truth[x].moved && truth[x].occurrences.iter().any(|o| m.discards.iter().any(|d| o.1 >= d.0 && o.1 < d.1));
+        let counted = m.unsettled_count() > 0 && (a..r).any(replayed);
+        let why = if counted || flagged.iter().any(|&f| a as i64 <= f && f < r as i64) { Omit::Unsettled } else { Omit::Unheard };
         for (x, app) in truth.iter().enumerate().take(r).skip(a) {
             // An application never presented is a proven discard whatever the stretch.
             let why = if app.heard { why } else { Omit::Unheard };

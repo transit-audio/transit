@@ -410,19 +410,18 @@ fn a_second_stretch_in_one_callback_never_ends_the_earlier_run_below_its_reads()
     assert_eq!(ends, vec![991], "the first run ends at its last presented read: {shown:?}");
 }
 
-/// Step 4.7, negative finality (STOP 2 of section U; the real-writer property's seeds 98, 111,
-/// 147): 300 samples of padding (the writing strip's line is live), two blocks presented, the third
-/// rendered and discarded by a Locate (its Applied 1,024 has `q` 1,324 in `[1,024, 1,536)`). That
-/// application is still resident in the strip's line (it holds its whole written history up to its
-/// ring), so its unheard decision waits. Two more blocks are presented (the frontier passes 1,324,
-/// so a stretch opening later starts above 1,024). With the padding steady the decision is final
-/// at the play's end: unheard, not unsettled. With the padding rising to 960 then (the storage
-/// moves while it is resident, and the longer delay can pass it again at a presented output) it is
-/// decided `unsettled`: unheard and flagged.
-/// Negative control: storage movement ignored (nothing marked): the moving case's Applied 1,024 is
-/// final unheard, not unsettled.
+/// The segment rule, S2' (restated from step 4.7's per-entry `unsettled` flag, which no longer
+/// exists): 300 samples of padding (the writing strip's line is live), two blocks presented, the
+/// third rendered and discarded by a Locate (its Applied 1,024 has `q` 1,324 in `[1,024, 1,536)`).
+/// Nothing is held: the discarded application is final at once, unheard and not flagged. With the
+/// padding steady nothing is counted. With the padding rising to 960 while the discarded audio may
+/// still be in the strip's line (the longer delay can replay it at a presented output), ONE
+/// `unsettled` omission is counted for the movement, beside the one the rise's own unproven
+/// stretch counts (a live line's crossfade).
+/// Negative control: the movement count off (`storage_moved` returning at once): the moving case
+/// counts 1.
 #[test]
-fn a_discarded_application_resident_while_its_storage_moves_is_unsettled() {
+fn a_discarded_application_is_final_at_once_and_its_storage_moving_is_counted_once() {
     for moves in [false, true] {
         let mut p = Pass::new(300, |_, _| {});
         p.blocks(2);
@@ -430,29 +429,29 @@ fn a_discarded_application_resident_while_its_storage_moves_is_unsettled() {
         p.rig.eng.discard_unpresented();
         p.rig.eng.release_write_stamps();
         p.rx.drain(&mut p.got);
+        let x = p.got.iter().find(|x| x.track == p.a && x.kind == Applied && x.ordinal.get() == 1_024).copied();
+        assert_eq!(x.map(|x| (x.unheard, x.unsettled)), Some((true, false)), "moves {moves}: final at once, unheard");
         p.blocks(2);
         if moves {
             p.other.store(960, std::sync::atomic::Ordering::Relaxed);
         }
         p.blocks(6);
+        let counted = p.rx.unsettled();
         p.stop();
-        let x = p.got.iter().find(|x| x.track == p.a && x.kind == Applied && x.ordinal.get() == 1_024).copied();
-        assert_eq!(x.map(|x| (x.unheard, x.unsettled)), Some((true, moves)), "moves {moves}");
+        assert_eq!(counted, if moves { 2 } else { 0 }, "moves {moves}: the omissions counted");
     }
 }
 
-/// Step 4.7's wait is per track (#614 r11, the per-track holds): two writing tracks, `a` behind
-/// 300 samples of padding (its line is live) and `c`, whose own insert reports those 300 samples
-/// (its line into Main is idle). The third block is discarded by a Locate: `a`'s Applied 1,024
-/// (`q` 1,324) is resident in `a`'s line, so its unheard decision waits; `c`'s Applied 1,024 is
-/// resident nowhere and is final at once. The next block is presented: `c`'s Applied there is
-/// released with it although `a`'s decision is still waiting (it would wait behind it under a
-/// global head-of-line hold); `a`'s Applied 1,024 is released later, unheard, before anything of
-/// `a` after it.
-/// Negative control: a waiting entry stops the whole release (the global hold): `c`'s Applied at
-/// 1,536 is not released with its block.
+/// The segment rule, S2' (restated from step 4.7's per-track holds, which no longer exist): two
+/// writing tracks, `a` behind 300 samples of padding (its line is live) and `c`, whose own insert
+/// reports those 300 samples (its line into Main is idle). The third block is discarded by a
+/// Locate: `a`'s Applied 1,024 (`q` 1,324) is decided unheard at once (nothing waits while it is
+/// resident), and `c`'s Applied at the next block is released with that block; `a`'s Applied 1,024
+/// leaves before anything of `a` after it.
+/// Negative control: `a`'s discarded Applied held while resident (the step 4.7 wait): it is not
+/// delivered with the Locate's release.
 #[test]
-fn one_tracks_held_decision_does_not_delay_another_tracks_writes() {
+fn a_discarded_application_is_decided_at_once_and_delays_no_track() {
     let mut c = TrackId(0);
     let mut p = Pass::new(300, |s, a| {
         c = s.tracks.iter().map(|t| t.id).find(|t| *t != a).unwrap();
@@ -463,31 +462,28 @@ fn one_tracks_held_decision_does_not_delay_another_tracks_writes() {
     p.rig.eng.discard_unpresented();
     p.rig.eng.release_write_stamps();
     p.rx.drain(&mut p.got);
+    assert!(p.of(p.a).contains(&(Applied, 1_024, U)), "a's discarded Applied 1,024 is decided unheard at once: {:?}", p.of(p.a));
     p.block();
-    let a_waits = !p.of(p.a).iter().any(|x| x.0 == Applied && x.1 == 1_024);
-    assert!(a_waits, "precondition: a's discarded Applied 1,024 is still resident and waits: {:?}", p.of(p.a));
     // `c` reads 300 samples ahead (its own latency): its block at 1,536 is source ordinal 1,236.
     assert!(p.of(c).contains(&(Applied, 1_236, H)), "c's block at 1,536 is released with it: {:?}", p.of(c));
     p.blocks(6);
     p.stop();
     let a = p.of(p.a);
     let at = a.iter().position(|x| x.0 == Applied && x.1 == 1_024).unwrap_or_else(|| panic!("a's Applied 1,024 delivered: {a:?}"));
-    assert!(a[at].2, "unheard: {a:?}");
     assert!(a[..at].iter().all(|x| x.1 < 1_024), "nothing of a after it is released before it: {a:?}");
 }
 
-/// Step 4.7 for a gap no report carries (the real-writer property's seed 98): the third block is
-/// rendered and only its first 412 samples presented before a Locate, so `[1,436, 1,536)` is
-/// discarded: applications in the middle of a block, carried only by the discard's cut pair (End
-/// before, Start at 1,536). The gap is resident in the strip's line (padding 300), so the cut
-/// Start, which decides it unheard, waits like a report would. Steady padding: the Start is
-/// published once the gap drained, not flagged, nothing counted. Padding rising to 960 meanwhile:
-/// the Start carries `unsettled` and one omission is counted for it (beside the one the rise's own
-/// unproven stretch counts).
-/// Negative control: the cut Start published at once (not waited for): the moving case's Start is
-/// not flagged.
+/// The segment rule, S2', for a gap no report carries (restated from step 4.7's flag on the cut
+/// Start, which no longer exists; the real-writer property's seed 98): the third block is rendered
+/// and only its first 412 samples presented before a Locate, so `[1,436, 1,536)` is discarded:
+/// applications in the middle of a block, carried only by the discard's cut pair (End before,
+/// Start at 1,536). The cut Start is published heard and unflagged in both cases. Steady padding:
+/// nothing counted. Padding rising to 960 while the gap may still be in the strip's line: one
+/// omission for the rise's own unproven stretch and ONE for the storage movement over the
+/// discarded gap.
+/// Negative control: the movement count off: the moving case counts 1.
 #[test]
-fn a_discarded_gap_resident_while_its_storage_moves_is_unsettled_at_its_cut_start() {
+fn a_discarded_gaps_storage_moving_is_counted_once_and_its_cut_start_is_unflagged() {
     for moves in [false, true] {
         let mut p = Pass::new(300, |_, _| {});
         p.blocks(2);
@@ -509,8 +505,7 @@ fn a_discarded_gap_resident_while_its_storage_moves_is_unsettled_at_its_cut_star
             .filter(|x| x.track == p.a && x.kind == Start && x.output.get() == 1_536)
             .map(|x| (x.ordinal.get(), x.unheard, x.unsettled))
             .collect();
-        assert_eq!(starts.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), vec![(false, moves)], "moves {moves}: {starts:?}");
-        // Moving: one for the unproven stretch the rise opens (a live line's crossfade), one for the gap.
+        assert_eq!(starts.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), vec![(false, false)], "moves {moves}: {starts:?}");
         assert_eq!(counted, if moves { 2 } else { 0 }, "moves {moves}: the omissions counted");
     }
 }

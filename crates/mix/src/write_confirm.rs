@@ -61,9 +61,6 @@ pub const SEGMENTS: usize = 8;
 pub const DISCARDS: usize = 32;
 /// Unproven intervals kept at once (past them, every later report of the play is unproven).
 pub const UNSURE: usize = 64;
-/// Tracks whose release may wait on a resident negative decision (step 4.7) in one release while
-/// the other tracks' entries go on; past them the release stops as a whole (the global hold).
-pub const WAITING: usize = 16;
 
 /// The read segments of one block: where each starts (sample) and its first read position.
 #[derive(Clone, Copy, Debug, Default)]
@@ -264,24 +261,6 @@ struct Held {
     /// A cut's original evidence: its `seq` and the sample within it (none: a report, or a Locate's
     /// Start no block has rendered yet).
     bind: Option<(u64, usize)>,
-    /// A report, or a discard's cut Start: its track's storage moved while the application (for
-    /// the Start, the discarded gap before it) was still resident in it (step 4.7), so a discarded
-    /// occurrence does not prove it unheard: it is decided `unsettled`.
-    shaken: bool,
-}
-
-impl Held {
-    /// Step 4.7: the newest output ordinal whose application this entry decides unheard when
-    /// discarded: a report's own; a discard's cut Start's, the gap's last (the gap's applications
-    /// are carried by no report, only by the cut pair around them; the Start decides them).
-    /// None: the entry decides nothing resident.
-    fn decides(&self) -> Option<i64> {
-        match self.mark {
-            Mark::Report => Some(self.q),
-            Mark::CutStart => Some(self.q.saturating_sub(1)),
-            _ => None,
-        }
-    }
 }
 
 /// What a report the release made records once the ring has accepted its whole group (step 4.3).
@@ -431,7 +410,7 @@ impl Confirm {
             let q = x.output.get();
             (q, q.max(self.last_order(play, x.track)))
         };
-        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false, bind: None, shaken: false })
+        self.insert(Held { x, play, q, order, mark: Mark::Report, void: false, bind: None })
     }
 
     /// The release place of the last held report of `track` in `play` (`i64::MIN`: none).
@@ -521,7 +500,7 @@ impl Confirm {
         let found = at_q.or_else(|| self.evidence_reading(self.play, track, k)).and_then(|e| Some((e, usize::try_from(k - e.k0.get()).ok()?)));
         let bind = found.map(|(e, i)| (e.seq, i));
         let x = found.map_or(x, |(e, i)| e.name(x, i));
-        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind, shaken: false })
+        self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind })
     }
 
     /// Counts one omission for `reason`.
@@ -530,20 +509,17 @@ impl Confirm {
         c.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Step 4.7: `track`'s storage moved (its path is not steady this block) while the reports
-    /// still resident in it (`q + horizon` not yet rendered) were held: each is marked, so a
-    /// discarded occurrence no longer decides it unheard (bounded by the held store).
-    /// True when any report was marked.
-    pub(super) fn shake(&mut self, track: TrackId, horizon: i64) -> bool {
-        let (play, rendered) = (self.play, self.rendered);
-        let mut any = false;
-        for h in self.held.iter_mut().filter(|h| h.play == play && h.x.track == track) {
-            if h.decides().is_some_and(|q| rendered < q.saturating_add(horizon)) {
-                h.shaken = true;
-                any = true;
-            }
-        }
-        any
+    /// S2' (the segment rule): the end of the newest discarded interval of the current play (a
+    /// Locate's, or the poisoned hull's), if any.
+    pub(super) fn last_discard(&self) -> Option<i64> {
+        let play = self.play;
+        let d = self.discards[..self.nd].iter().filter(|d| d.play == play).map(|d| d.to).max();
+        d.into_iter().chain(self.poison.map(|p| p.1)).max()
+    }
+
+    /// The render ordinal after the last block rendered in the current play.
+    pub(super) fn rendered_now(&self) -> i64 {
+        self.rendered
     }
 
     /// The presentation frontier of the current play.
@@ -694,7 +670,7 @@ impl Confirm {
             let bind = usize::try_from(qe - ev.q0()).ok().map(|i| (ev.seq, i));
             let x = bind.map_or(base, |(_, i)| ev.name(base, i));
             if !first {
-                ok &= self.insert(Held { x, play: self.play, q: qe, order: qe, mark: Mark::CutEnd, void: false, bind, shaken: false });
+                ok &= self.insert(Held { x, play: self.play, q: qe, order: qe, mark: Mark::CutEnd, void: false, bind });
             }
             if to < i64::MAX {
                 let x = WriteStamp { output: OutputOrd::new(to), kind: StampKind::Start, ..base };
@@ -705,7 +681,7 @@ impl Confirm {
                 let bind = found.map(|(e, i)| (e.seq, i));
                 let x = found.map_or(x, |(e, i)| e.name(x, i));
                 self.unbound += usize::from(bind.is_none());
-                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false, bind, shaken: false });
+                ok &= self.insert(Held { x, play: self.play, q: to, order: to, mark: Mark::CutStart, void: false, bind });
             }
         }
         ok
@@ -832,32 +808,18 @@ impl StampWriter {
     }
 
     /// Audio thread, at the end of a callback whose fill succeeded: every decided held entry goes
-    /// to the ring in order; the first undecided one and everything after it wait. A resident
-    /// negative decision (step 4.7) waits for its own track only: that track's entries after it
-    /// wait with it, every other track's go on (per-track holds; past [`WAITING`] waiting tracks in
-    /// one release, or at a `Stopped` report, the release stops there as a whole).
+    /// to the ring in order; the first undecided one and everything after it wait. S2' (the segment
+    /// rule): nothing is held for a negative decision: an entry whose output was discarded is final
+    /// (unheard) at once; replayed discarded audio is announced by one count when the track's
+    /// storage moves ([`StampWriter::settle_strips`]).
     pub(crate) fn release(&mut self) {
         let mut n = 0;
-        // Step 4.7 at the held store's bound: past three quarters full, a resident negative decision
-        // is not waited for: it is decided `unsettled` (counted once per release), never dropped.
-        let pressed = self.confirm.held.len().saturating_mul(4) >= self.confirm.held.capacity().saturating_mul(3);
-        let mut forced = false;
-        // The tracks waiting in this release and the index of each one's first waiting entry.
-        let mut waiting = [(TrackId(0), 0usize); WAITING];
-        let mut nw = 0;
         while n < self.confirm.held.len() {
             // Room for what one entry makes (one report per lane at most): else the rest waits.
             if self.confirm.out.len() + 3 > self.confirm.out.capacity() {
                 break;
             }
             let h = self.confirm.held[n];
-            if waiting[..nw].iter().any(|w| w.0 == h.x.track) {
-                n += 1;
-                continue;
-            }
-            if nw > 0 && h.mark == Mark::Report && h.x.kind == StampKind::Stopped {
-                break;
-            }
             // Poisoned (a discard the table could not hold): never presented, as a discard.
             let poisoned = h.void || self.confirm.poisoned(h.play, h.q);
             let gone = poisoned || self.confirm.discarded(h.play, h.q);
@@ -865,50 +827,12 @@ impl StampWriter {
             if !(gone || unsure || h.play < self.confirm.play || h.q < self.confirm.presented) {
                 break;
             }
-            // Step 4.7, negative finality: a report whose occurrence was discarded (a Locate) is
-            // final only once the application has drained from its track's storage (`q` plus the
-            // storage horizon rendered) or the play ended (a Stop clears the lines); until then it
-            // waits, and if the storage moved while it was resident it is `unsettled`.
-            // A discard's cut Start decides the gap before it (applications no report carries) the
-            // same way: it waits while the gap is resident, and carries the announcement.
-            let negative = (gone && !unsure && h.mark == Mark::Report && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped))
-                || (h.mark == Mark::CutStart && !poisoned);
-            let resident = negative
-                && h.play == self.confirm.play
-                && h.decides().is_some_and(|q| self.confirm.rendered < q.saturating_add(self.buses.horizon(h.x.track)));
-            if resident && !h.shaken && !pressed {
-                if nw == WAITING {
-                    break;
-                }
-                waiting[nw] = (h.x.track, n);
-                nw += 1;
-                n += 1;
-                continue;
-            }
             n += 1;
-            if h.mark == Mark::CutStart && !poisoned {
-                let unsettled = h.shaken || resident;
-                if unsettled && !h.shaken {
-                    forced = true;
-                }
-                if unsettled && h.shaken && self.buses.take_shook(h.x.track) {
-                    self.confirm.count(Reason::Unsettled);
-                }
-                self.cut(Held { shaken: unsettled, ..h });
-                continue;
-            }
             match h.mark {
                 Mark::Report => {
                     let unheard = (gone || unsure) && !matches!(h.x.kind, StampKind::Took | StampKind::Stopped);
-                    let unsettled = negative && (h.shaken || resident);
-                    if unsettled && !h.shaken {
-                        forced = true;
-                    }
-                    if unsettled && h.shaken && self.buses.take_shook(h.x.track) {
-                        self.confirm.count(Reason::Unsettled);
-                    }
                     let rec = if h.x.kind == StampKind::End { Rec::Ended } else { Rec::None };
-                    self.stage(WriteStamp { unheard, unsettled, ..h.x }, rec);
+                    self.stage(WriteStamp { unheard, ..h.x }, rec);
                 }
                 Mark::CutEnd | Mark::CutStart if !poisoned => self.cut(h),
                 Mark::CutEnd | Mark::CutStart => {}
@@ -919,21 +843,7 @@ impl StampWriter {
             }
         }
         self.flush();
-        if nw == 0 {
-            self.confirm.held.drain(..n);
-        } else {
-            // Released: every entry before `n` but the waiting tracks' from their first waiting
-            // entry on (in place, no allocation).
-            let mut i = 0;
-            self.confirm.held.retain(|e| {
-                let keep = i >= n || waiting[..nw].iter().any(|w| w.0 == e.x.track && i >= w.1);
-                i += 1;
-                keep
-            });
-        }
-        if forced {
-            self.confirm.count(Reason::Unsettled);
-        }
+        self.confirm.held.drain(..n);
         // A discarded interval no held entry can fall in any more is forgotten.
         let (held, mut k) = (&self.confirm.held, 0);
         for j in 0..self.confirm.nd {
@@ -1112,12 +1022,7 @@ impl StampWriter {
                 // A discard's cut inside an unproven stretch of its track: the stretch keeps its
                 // old automation, so no point is cut into it (nor into what was never presented).
                 Some(x) if self.confirm.blocked(h.play, &x) => {}
-                Some(x) => {
-                    // Step 4.7: a Start whose gap's storage moved while it was resident announces
-                    // the gap before it as unproven.
-                    let rec = Rec::Cut { slot: ev.slot, seq: ev.seq, start, i, lane };
-                    self.stage(WriteStamp { unsettled: h.mark == Mark::CutStart && h.shaken, ..x }, rec);
-                }
+                Some(x) => self.stage(x, Rec::Cut { slot: ev.slot, seq: ev.seq, start, i, lane }),
                 None => {
                     self.lost();
                     return;

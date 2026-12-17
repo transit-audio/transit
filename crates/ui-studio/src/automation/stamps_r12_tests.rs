@@ -22,7 +22,6 @@ fn step(m: &mut Real, t: &mut T, n: usize, pos: i64, vol: f32) {
 /// block is rendered and presented (the natural Start leaves; the cut Start waits while its gap is
 /// resident), then the Stop. Application 32 is written once.
 #[test]
-#[ignore = "r11 item 1 CONFIRMED at a3ade465: the held cut Start and the floor Start both write application 32: `[(Volume, 32, [0, 0])]`; reports (Start, 0, r 32, q 64) twice"]
 fn r11_1_a_held_cut_start_and_the_floor_start_write_one_point() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 0, false);
