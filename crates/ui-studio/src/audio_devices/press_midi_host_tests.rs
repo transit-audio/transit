@@ -321,7 +321,7 @@ fn a_mixed_punchs_midi_journal_reaches_the_disk_while_the_audio_is_undecided() {
 /// its lead.
 #[test]
 fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_decides() {
-    use super::press_host_tests::{press_lead, pump, wait};
+    use super::press_host_tests::{lead_settled, press_lead, pump, wait};
     use transit_mix::{Message, NoteId};
     let mut r = rig(Reference::Heard, true, Clock::Degraded, "press-midi-journal-first");
     r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
@@ -350,7 +350,7 @@ fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_d
     let frames: Vec<u64> = read.records.iter().map(|rec| rec.frame).collect();
     assert_eq!(frames, vec![latch.output_frame - 100, latch.output_frame + 50], "the records on disk");
     // The audio decides (input reaches its writer); the journal on disk says the same.
-    wait(&mut r, "the audio writer decides", |r| r.t.app.recorder.as_ref().unwrap().press_decision().is_some());
+    wait(&mut r, "the audio writer decides and settles its lead", lead_settled);
     assert!(matches!(press_lead(&r), transit_playback::record::press::PressLead::Written { .. }), "{:?}", press_lead(&r));
     let again = transit_engine::midi_journal::read(&path).expect("the journal reads from disk");
     assert_eq!((again.header.pass_id, again.header.latch_id), (read.header.pass_id, read.header.latch_id), "the identity unchanged");
@@ -564,6 +564,10 @@ fn an_exact_punch_places_midi_played_before_its_latch_and_the_audio_lead_from_th
     for _ in 0..10 {
         r.run(1);
     }
+    // The take writer is a thread: it decides the lead on its own schedule once input reached it.
+    // Wait for that decision itself (the shared stall guard only ends a hung wait), then read it:
+    // the approximate mark, the lead and the start are all the writer's.
+    transit_rt::testing::stall::until("the take writer settles the press lead", || super::press_host_tests::lead_settled(&r));
     let recorder = r.t.app.recorder.as_ref().expect("the pass is recording");
     assert!(!recorder.start_approximate(), "the validated rig's start is not approximate");
     let audio_latch = recorder.applied_start().expect("the audio take's start was applied");
