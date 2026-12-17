@@ -216,9 +216,12 @@ fn every_prefix_of_a_shifted_return_punch_crossing_the_shifts_stretch_recovers_w
         vec![0, 500, 999, LEAD, LEAD + 1, 1_120, LEAD + s - 1, LEAD + s, LEAD + s + 1, 1_421, 1_600],
         "the complete frame counts reached"
     );
+    // Thirteen writes (the creation header, the descriptor, seven audio writes, two header rewrites
+    // of two writes each): fourteen whole prefixes and seven torn (the four one-frame writes and the
+    // two 8-byte `data` chunk headers have no half plus four bytes).
     let calls = writes(vox_id(), &decision(LEAD, 0), &STRETCH);
     let points = crash_points(&calls).len();
-    assert_eq!(points, 23, "the crash points of the script");
+    assert_eq!(points, 21, "the crash points of the script");
     assert_eq!(n, points * PLANS.len(), "every crash point against every plan (exact)");
 }
 
