@@ -298,6 +298,8 @@ pub struct Recorder {
     _stream: Option<Box<dyn transit_audio_backend::Stream>>,
     clock: Option<crate::device_clock::MaintainedClock>,
     record_start: Option<start::Reader>,
+    /// The prepared start's input frame, as the take writer reads it (Main's view).
+    latch_input: Option<start::mapping::Placed>,
     /// The display name of the endpoint the capture open was asked for (the output's on ASIO and
     /// native WASAPI); not an identity ([`Self::input_identity`]).
     pub device_name: String,
@@ -563,6 +565,7 @@ impl Recorder {
             _stream: Some(stream),
             clock,
             record_start: None,
+            latch_input: None,
             device_name: endpoint.name.clone(),
             input_identity,
             input_ports,
@@ -622,6 +625,7 @@ impl Recorder {
             _stream: None,
             clock: None,
             record_start: None,
+            latch_input: None,
             device_name: name.into(),
             input_identity: ab::CaptureEndpoint { id: name.into(), name: name.into() },
             input_ports: Vec::new(),
@@ -700,6 +704,18 @@ impl Recorder {
         self.record_start.as_ref().and_then(start::Reader::fallback).is_some_and(|f| f.approximate)
     }
 
+    /// The interface round trip today's placement already removes (ADR 0073 amendment 2026-12-16,
+    /// `T`), in input device frames, once the latch is placed: the input frame placed at the latch
+    /// (captured when the latch's output frame was presented) less the input frame the plan reads
+    /// while it renders that output frame (the duplex ordinal the audio thread published with the
+    /// latch). None before the latch is placed, and without a duplex ordinal (an input on another
+    /// device), where the mapping gives no such pair.
+    pub fn latch_round_trip(&self) -> Option<u64> {
+        let placed = self.latch_input.as_ref()?.frame()?;
+        let read = self.record_start.as_ref()?.fallback()?.input_frame?;
+        Some(placed.saturating_sub(read))
+    }
+
     /// Why this pass's takes hold their audio but cannot be placed (#846): the start lies before
     /// the audio the input captured, further than the writer may move it. Their files keep every
     /// frame captured after arm; the caller keeps the pass, not placed, with this reason. Read after
@@ -742,6 +758,7 @@ impl Recorder {
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
         self.shared.lead.reset();
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
+        self.latch_input = gate.as_ref().map(|gate| gate.input_start.placed());
         self.shared.start_capture();
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
         match std::thread::Builder::new().name("take writer".into()).spawn(move || write_takes_started(&shared, takes, channels, gate)) {

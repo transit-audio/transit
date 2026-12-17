@@ -183,7 +183,27 @@ impl Drop for Mapping {
     }
 }
 
+/// Main's read of a start's input frame (ADR 0073 amendment 2026-12-16): the same immutable
+/// result [`InputStart::frame`] gives the take writer, once it is published.
+#[derive(Clone)]
+pub(crate) struct Placed {
+    shared: Arc<Shared>,
+}
+
+impl Placed {
+    /// The input frame placed at the latch, once the start is placed; None before, or when it
+    /// could not be.
+    pub(crate) fn frame(&self) -> Option<u64> {
+        matches!(self.shared.state.load(Ordering::Acquire), READY | READY_APPROXIMATE).then(|| self.shared.frame.load(Ordering::Relaxed))
+    }
+}
+
 impl InputStart {
+    /// Main's view of this start's input frame.
+    pub(crate) fn placed(&self) -> Placed {
+        Placed { shared: Arc::clone(&self.shared) }
+    }
+
     pub(crate) fn with_lifetime(mut self, finished: Arc<AtomicBool>) -> Self {
         self.finished = Some(finished);
         self
