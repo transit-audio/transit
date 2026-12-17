@@ -610,12 +610,12 @@ fn idle_line_restarts_are_written() {
 /// whose occurrence a Locate discarded was published unheard at once while still resident in the
 /// writing track's line, and a growing delay later replayed it at a presented output (147:
 /// application 1,805, occurrences 2,005 discarded and 2,665 presented). Each history is clean on
-/// both lanes: the decision waits until the application drained, and is `unsettled` when the
-/// storage moved meanwhile. Seed 98: the same for one application (2,147) that no report carries,
-/// only the discard's cut pair around it: the cut Start waits while the gap is resident and
-/// carries `unsettled` when the storage moved.
+/// both lanes. Under the segment rule (S2') nothing waits: the discarded application is final
+/// (unheard) at once and not written, and its replay by the storage's movement is announced by
+/// the writer's one `unsettled` count. Seed 98: the same for one application (2,147) that no
+/// report carries, only the discard's cut pair around it.
 #[test]
-fn a_negative_decision_waits_while_the_application_is_resident() {
+fn a_discarded_application_replayed_by_moving_storage_is_announced_not_written() {
     for seed in [111, 147, 98] {
         let (shape, lanes, _) = case(seed);
         for (lane, f) in &lanes {
