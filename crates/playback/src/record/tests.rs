@@ -176,6 +176,49 @@ fn decode(path: &std::path::Path) -> Vec<Vec<f32>> {
     transit_audio_io::decode(&std::fs::read(path).unwrap(), None).unwrap().1.channels
 }
 
+/// What a take writer kept: the placed take file's frames, the kept unplaced file's frames (each
+/// `None` when absent) and the take's error.
+pub(crate) type KeptForTest = (Option<Vec<f32>>, Option<Vec<f32>>, Option<String>);
+
+/// A whole writer pass over audio already captured, for tests outside this module (the placement's
+/// robustness fixtures): `blocks` are mono blocks captured in order from device frame 0, all after
+/// arm, and the start is read through `reader` and `input_start` exactly as the take writer reads
+/// it. The files are removed before returning.
+pub(crate) fn keep_for_test(
+    name: &str,
+    reader: start::Reader,
+    input_start: start::mapping::InputStart,
+    rate: u32,
+    blocks: &[Vec<f32>],
+) -> KeptForTest {
+    let path = transit_test_support::TestDir::file(name, "wav");
+    let kept = transit_model::refused_start_file(&path);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&kept);
+    let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), rate).unwrap()];
+    let total: usize = blocks.iter().map(Vec::len).sum();
+    let shared = Shared::new(CaptureRing::new(total + 1));
+    shared.start_capture();
+    {
+        let _lease = shared.begin_capture().unwrap();
+        let mut first = 0;
+        for block in blocks {
+            shared.block_frames.store(block.len() as u64, Ordering::Relaxed);
+            assert_eq!(shared.capture_at(first, block, 1), 0, "the ring holds every block");
+            first += block.len() as u64;
+        }
+    }
+    shared.stop_capture();
+    let history = start::History::new(1, rate as usize * 4).with_early_cap(u64::from(rate) / 10);
+    let gate = WriterStart::new(reader, history, input_start);
+    let ((takes, error), unplaced) = write_pass(&shared, takes, 1, Some(gate));
+    let placed = takes.first().map(|(_, file)| decode(file).remove(0));
+    let unplaced = unplaced.filter(|u| !u.kept.is_empty()).map(|_| decode(&kept).remove(0));
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&kept);
+    (placed, unplaced, error)
+}
+
 fn recording_map() -> (crate::device_clock::ClockKey, crate::device_clock::ClockMap, u64) {
     use crate::device_clock::{self, ClockFitter, Direction, Observation, Quality, Stamp};
     let (_, reader) = device_clock::stream_clock(Direction::Input, 48_000).unwrap();

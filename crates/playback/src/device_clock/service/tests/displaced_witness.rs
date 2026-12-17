@@ -1,22 +1,64 @@
-//! THE LARGEST ESTIMATED ERRORS of the census (widened population, 20.1 ms), WRITTEN OUT for the
-//! maintainer's qualification question (2026-12-16): what evidence the Estimated decision rests on,
-//! whether anything observable at decision time contradicts it, and whether the stream is plausible
-//! backend behavior. No rule is changed here: each witness PRINTS its stream, callback by callback,
-//! and PINS the outcome it gets today.
+//! THE BACKWARD-TIMESTAMP ROBUSTNESS FIXTURES (the maintainer's ruling of 2026-12-16). They are
+//! NOT part of the realistic placement qualification population (the census's widened generator
+//! admits only streams a running device can produce); they exist because a driver may REPORT
+//! backward timestamps even though a physical clock cannot run backward. "We do not require
+//! reconstruction or accurate placement from malformed timing evidence. We require predictable
+//! behavior, honest classification and preservation of captured audio." Each fixture is built
+//! directly (no generator) and asserts those three, and nothing about accuracy:
+//! (a) PREDICTABLE: the same stream gives the same outcome class at every worker cadence the
+//!     cadence matrix uses, and the same outcome again when run twice (pinned per cadence);
+//! (b) HONEST CLASSIFICATION: the outcome is never Exact, and the take's log line states its class
+//!     and basis;
+//! (c) PRESERVATION: every captured frame of the take is in a kept file: from the placed start
+//!     (Estimated) or every frame captured after arm (Unplaced), asserted on the frames.
+//! The product has no check, threshold or recovery path for these streams.
 //!
-//! Every Estimated start beyond 5 ms in the census is of one family: `GenerationStart` (the
-//! widened generator), +20.1 ms from block 0 for 3 to 16 blocks, then truthful, with no declared
-//! discontinuity, of kind Host, Common or (at 1,024 frames) Capture.
-use super::displaced::Case;
+//! The fixtures are the census's 20 ms witnesses of b076g (+20.1 ms from block 0, then truthful,
+//! nothing declared), which the generator made before its correction: Host (the host stamp steps
+//! backward), Common (the backend's capture times step backward) and Capture (blocks ending after
+//! the callback that delivered them). The smallest one's decision trace (b076h) stays below.
+use super::displaced::{Blocks, Cadence, Case, Kind, Shift};
 use super::displaced_stream::{Outcome, RESOLVE_NS, Stream, record};
 use super::displaced_widened::{Family, widened};
 use crate::device_clock::Observation;
 use crate::record::start::observed::{Class, Decision, History, Short, trace};
+use std::cell::RefCell;
 
-/// The generated case named `what` at `period` (the generator is deterministic: its description
-/// and period are its seed).
-fn case(period: u64, what: &str) -> Case {
-    widened(period, Family::GenerationStart).into_iter().find(|w| w.what == what).map(|w| w.case).expect("the generator makes it")
+/// 256 frames at 48 kHz, Eighths blocks, a worker every third callback; `kind` stamps of blocks 0
+/// to 2 are 20.1 ms late, then truthful; the start in the middle of block 4 (23.667 ms after the
+/// open).
+fn three_blocks_late(kind: Kind) -> Case {
+    let mut case = Case::new(256, 48_000, 0, &[Shift::new(kind, 20_100_000, 0, 3)]);
+    case.blocks = Blocks::Eighths;
+    case.cadence = Cadence::EveryThird;
+    case.latch = case.middle(4);
+    case
+}
+
+/// THE SMALLEST HOST CASE: block 3's host stamp (21.833 ms) is earlier than block 2's (36.600 ms).
+fn host_backstep() -> Case {
+    let case = three_blocks_late(Kind::Host);
+    assert!(case.stamp(3).1.host_callback_ns < case.stamp(2).1.host_callback_ns, "the host stamp steps backward");
+    case
+}
+
+/// THE COMMON CASE: every stamp of blocks 0 to 2 late; the backend's capture time steps backward at
+/// block 3 (and the host and backend callback stamps with it).
+fn common_backstep() -> Case {
+    let case = three_blocks_late(Kind::Common);
+    assert!(case.stamp(3).1.backend_frame_ns < case.stamp(2).1.backend_frame_ns, "the backend capture time steps backward");
+    case
+}
+
+/// THE CAPTURE CASE: 1,024 frames at 48 kHz, fixed blocks, a worker every 5 ms; the capture stamps
+/// of blocks 0 to 15 are 20.1 ms late, so each of those blocks ends 19.6 ms after the callback that
+/// delivered it; the start in the middle of block 8 (181.333 ms).
+fn capture_after_callback() -> Case {
+    let mut case = Case::new(1_024, 48_000, 0, &[Shift::new(Kind::Capture, 20_100_000, 0, 16)]);
+    case.latch = case.middle(8);
+    let (_, s) = case.stamp(0);
+    assert!(s.backend_frame_ns + 21_333_333 > s.backend_callback_ns, "block 0 ends after its callback");
+    case
 }
 
 /// Write the stream out: per callback its frames, delivery, the three stamps, and each stamp's
@@ -60,43 +102,144 @@ fn write_out(name: &str, case: &Case, through: u64) {
     }
 }
 
-/// One witness: its stream written out, its outcome pinned: Estimated, `error` frames from the truth.
-fn witness(name: &str, period: u64, what: &str, through: u64, error: i64) {
-    let case = case(period, what);
-    write_out(name, &case, through);
-    let run = record(&case);
-    println!(
-        "witness {name}: {what} at {period}: outcome {:?}, truth {:?}, decided {:?} at {:?} ms after open",
-        run.outcome,
-        run.truth,
-        run.stream.shadow.decided,
-        run.resolved_at.map(|t| (t as f64 - case.opened as f64) / 1e6)
-    );
-    let got = match (run.outcome, run.truth) {
-        (Outcome::Approximate(got), Some(truth)) => got as i64 - truth as i64,
-        other => panic!("{name}: {other:?}"),
-    };
-    assert_eq!(got, error, "{name}");
+thread_local! {
+    /// The placement's log lines said on this thread (the clock worker's step runs on the test's).
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The smallest: 256 frames at 48 kHz, the host stamps of blocks 0 to 2 20.1 ms late, the start in
-/// block 4 (Eighths blocks, a worker every third callback): Estimated 171, truth 1136.
-#[test]
-fn the_smallest_20_ms_witness_host() {
-    witness("host x3", 256, "start Host 20100000 from 0 x3 After 48000 Eighths", 8, -965);
+/// Keeps the record start's log lines per thread.
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("transit_playback::record::start")
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            LOG.with(|log| log.borrow_mut().push(record.args().to_string()));
+        }
+    }
+    fn flush(&self) {}
 }
 
-/// The same with every stamp of blocks 0 to 2 20.1 ms late (Common).
-#[test]
-fn the_20_ms_witness_common() {
-    witness("common x3", 256, "start Common 20100000 from 0 x3 After 48000 Eighths", 8, -965);
+/// This thread's record start log lines from now on.
+fn capture_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        log::set_logger(&Capture).expect("the only logger of the playback tests");
+        log::set_max_level(log::LevelFilter::Info);
+    });
+    LOG.with(|log| log.borrow_mut().clear());
 }
 
-/// The only Capture-kind witness: 1,024 frames, the capture stamps of blocks 0 to 15 20.1 ms late,
-/// the start in block 8.
+/// One recording of `case` at `cadence`: the outcome, the take's record start log lines, and what
+/// the take writer kept of the audio captured from the open (every block delivered; armed at the
+/// open), with the captured frames.
+struct Kept {
+    outcome: Outcome,
+    log: Vec<String>,
+    captured: Vec<f32>,
+    kept: crate::record::KeptForTest,
+}
+
+/// Mono frames whose value is their stream frame, scaled into range.
+fn frames(range: std::ops::Range<u64>) -> Vec<f32> {
+    range.map(|f| f as f32 / 1e6).collect()
+}
+
+fn recorded(name: &str, case: &Case, cadence: &Cadence) -> Kept {
+    let mut case = case.clone();
+    case.cadence = cadence.clone();
+    capture_log();
+    let t = case.at();
+    let mut stream = Stream::open(&case);
+    let mut take = stream.arm();
+    stream.run_until(t);
+    let ordinal = stream.ordinal();
+    stream.latch(&mut take, t, ordinal);
+    let (outcome, _) = stream.resolve(&take, RESOLVE_NS);
+    assert_ne!(outcome, Outcome::Pending, "{name} {cadence:?}: the start decides");
+    let log = LOG.with(|log| log.take());
+    let blocks: Vec<Vec<f32>> = (0..stream.delivered).map(|k| frames(case.first_frame(k)..case.first_frame(k) + case.frames(k))).collect();
+    let captured = blocks.concat();
+    let file = format!("backward-{name}-{cadence:?}").replace([' ', '(', ')', '[', ']', ','], "-");
+    let kept = crate::record::keep_for_test(&file, take.start.clone(), take.reader.watch(), case.rate as u32, &blocks);
+    Kept { outcome, log, captured, kept }
+}
+
+/// The cadences of the cadence matrix (contract.rs `cadence_matrix`).
+fn cadences() -> [Cadence; 4] {
+    [Cadence::EveryCallback, Cadence::Every5Ms, Cadence::EveryThird, Cadence::Every50MsOverflow]
+}
+
+/// The log line that states an Estimated start's class and basis (the input's own timing; these
+/// separate inputs carry no ordinal).
+const ESTIMATED_LINE: &str = "recording start Estimated from the audio input's own timing (steady, but not within 2 ms for Exact)";
+
+/// THE THREE REQUIREMENTS for one fixture; `pinned` is its outcome class per cadence of
+/// [`cadences`]: "Estimated", or "Unplaced: <the reader's reason>".
+fn robust(name: &str, case: &Case, pinned: [&str; 4]) {
+    write_out(name, case, 18);
+    let mut classes = Vec::new();
+    for cadence in cadences() {
+        let run = recorded(name, case, &cadence);
+        // (a) PREDICTABLE: the same stream at the same cadence gives the same outcome again.
+        let again = recorded(name, case, &cadence);
+        assert_eq!((again.outcome, &again.log), (run.outcome, &run.log), "{name} {cadence:?}: the same outcome when run again");
+        let (placed, unplaced, error) = &run.kept;
+        println!(
+            "robustness {name} {cadence:?}: {:?}; log {:?}; kept {:?} placed, {:?} unplaced",
+            run.outcome,
+            run.log,
+            placed.as_ref().map(Vec::len),
+            unplaced.as_ref().map(Vec::len)
+        );
+        assert_eq!(*error, None, "{name} {cadence:?}: never a failed take");
+        let class = match run.outcome {
+            // (b) HONEST: never Exact.
+            Outcome::Exact(frame) => panic!("{name} {cadence:?}: a backward-timestamp stream reached Exact at {frame}: new evidence, report it"),
+            Outcome::Approximate(frame) => {
+                assert_eq!(run.log, [ESTIMATED_LINE], "{name} {cadence:?}: the log states the class and basis");
+                // (c) PRESERVED: the take file holds every captured frame from its placed start on.
+                assert_eq!(placed.as_deref(), Some(&run.captured[frame as usize..]), "{name} {cadence:?}: every frame from the placed start is kept");
+                assert_eq!(*unplaced, None, "{name} {cadence:?}");
+                "Estimated".to_string()
+            }
+            Outcome::Refused(reason) => {
+                assert!(
+                    run.log.len() == 1 && run.log[0].starts_with("recording start refused: "),
+                    "{name} {cadence:?}: the log states the class and its reason: {:?}",
+                    run.log
+                );
+                // (c) PRESERVED: the kept file holds every frame captured after arm.
+                assert_eq!(unplaced.as_deref(), Some(&run.captured[..]), "{name} {cadence:?}: every captured frame is kept unplaced");
+                assert_eq!(*placed, None, "{name} {cadence:?}");
+                format!("Unplaced: {reason}")
+            }
+            Outcome::Pending => panic!("{name} {cadence:?}: the start decides"),
+        };
+        classes.push(class);
+    }
+    assert_eq!(classes, pinned, "{name}: the outcome class at every callback, 5 ms, every third and 50 ms with overflow");
+}
+
 #[test]
-fn the_20_ms_witness_capture() {
-    witness("capture x16", 1_024, "start Capture 20100000 from 0 x16 Within 48000 Fixed", 18, -965);
+fn a_host_stamp_stepping_backward_is_never_exact_and_keeps_its_audio() {
+    robust("host backstep", &host_backstep(), ["Estimated", "Estimated", "Estimated", "Estimated"]);
+}
+
+#[test]
+fn backend_capture_times_stepping_backward_are_never_exact_and_keep_their_audio() {
+    robust("common backstep", &common_backstep(), ["Estimated", "Estimated", "Estimated", "Estimated"]);
+}
+
+/// The outcome differs by cadence, pinned: Estimated with a worker at every callback or every 5 ms;
+/// Unplaced (Unstable, logged `Unstable(Touching)`: a recorded change touches the start's region)
+/// with a worker every third callback or every 50 ms with overflow.
+#[test]
+fn blocks_ending_after_their_callback_are_never_exact_and_keep_their_audio() {
+    let unstable = "Unplaced: the audio input's timing was unstable at the start";
+    robust("capture after callback", &capture_after_callback(), ["Estimated", "Estimated", unstable, unstable]);
 }
 
 /// THE DECISION TRACE of a witness (b076h; test-only, no rule): every event of the stream in order
@@ -104,11 +247,10 @@ fn the_20_ms_witness_capture() {
 /// latch), then the admission of every observation with its reason, then the committing decision's
 /// internal values, recomputed from the shadow history exactly as it stood when the decision
 /// committed (`decide` is pure; the recomputation is asserted equal to the committed decision).
-fn traced(name: &str, period: u64, what: &str) -> (Decision, Vec<Class>) {
-    let case = case(period, what);
+fn traced(name: &str, case: &Case) -> (Decision, Vec<Class>) {
     let t = case.at();
     let ms = |ns: u64| (ns as f64 - case.opened as f64) / 1e6;
-    let mut stream = Stream::open(&case);
+    let mut stream = Stream::open(case);
     let mut take = stream.arm();
     let end = t + RESOLVE_NS;
     let mut events = Vec::new();
@@ -172,13 +314,13 @@ fn traced(name: &str, period: u64, what: &str) -> (Decision, Vec<Class>) {
     (decision, classes)
 }
 
-/// The smallest witness's decision, traced (b076h item 1): blocks 3 to 5 fail admission (their host
-/// stamps are not after block 2's), so the basis span is cut at block 2 and the start is Estimated
-/// for Span on blocks 0 to 2 alone.
+/// The smallest host case's decision, traced (b076h item 1): blocks 3 to 5 fail admission (their
+/// host stamps are not after block 2's), so the basis span is cut at block 2 and the start is
+/// Estimated for Span on blocks 0 to 2 alone.
 #[test]
 fn the_smallest_20_ms_witness_decision_traced() {
-    let (decision, classes) = traced("host x3", 256, "start Host 20100000 from 0 x3 After 48000 Eighths");
-    assert!(matches!(decision, Decision::Estimated { frame: 171, .. }), "{decision:?}");
+    let (decision, classes) = traced("host x3", &host_backstep());
+    assert!(matches!(decision, Decision::Estimated { why: Short::Span, .. }), "{decision:?}");
     assert_eq!(&classes[..3], &[Class::Evidence; 3]);
     assert!(classes[3..].iter().all(|&c| c == Class::Failed), "{classes:?}");
 }

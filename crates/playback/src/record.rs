@@ -1091,6 +1091,8 @@ impl TakeWriter {
 mod loss;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{KeptForTest, keep_for_test};
 mod unplaced;
 pub use unplaced::Unplaced;
 
