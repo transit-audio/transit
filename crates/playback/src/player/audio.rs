@@ -808,6 +808,8 @@ mod follow_rate_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_step_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_stop_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_tests;
 #[cfg(test)]
 mod tests;

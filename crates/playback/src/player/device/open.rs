@@ -160,6 +160,15 @@ impl Player {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn step_device_free_frames(&self, frames: usize) {
+        let _ = self.step_device_free_output(frames);
+    }
+
+    /// [`Self::step_device_free_frames`], returning the block's interleaved stereo output (a caller
+    /// test asserts what the device would have played).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn step_device_free_output(&self, frames: usize) -> Vec<f32> {
         // Made before the thread is marked as the audio thread: the block itself allocates nothing.
         let mut block = vec![0.0f32; frames * 2];
         // The caller's thread is the audio thread for this block only: left marked, its later
@@ -179,6 +188,7 @@ impl Player {
         if !was {
             transit_mix::unmark_audio_thread();
         }
+        block
     }
 
     fn shared() -> Arc<Shared> {
