@@ -548,10 +548,11 @@ fn place_core(
 const AUDIO_TRACK_GONE: &str = "an audio track it was recorded on was deleted";
 
 /// Keep a pass whole without trying to place it (#25): crash recovery whose MIDI journal cannot be
-/// used never places the audio alone. As a refused pass: nothing placed, its supplied take files
+/// used never places the audio alone, and live Stop keeps a pass whose audio start could not be
+/// placed on its take files (#846). As a refused pass: nothing placed, its supplied take files
 /// kept as sources and listed as unplaced takes with `why`, `journal` (when given) listed and never
 /// touched, in one "Record" step.
-pub(crate) fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, why: String, journal: Option<&Path>) -> PassPlaced {
+pub fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, why: String, journal: Option<&Path>) -> PassPlaced {
     let pass = plan.pass_id;
     if let Some(why) = pass.and_then(|p| inconsistent_listing(e.session(), plan, p)) {
         return unreadable_kept(e, &why, MidiOutcome::Refused);
