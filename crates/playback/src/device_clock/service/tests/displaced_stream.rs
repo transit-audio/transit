@@ -294,7 +294,7 @@ impl Stream {
         if self.case.cadence == Cadence::Every50MsOverflow { SLOW_TICK } else { TICK }
     }
     /// Run one event (a delivery or a worker step) at or before `until`; false when none is due.
-    fn advance(&mut self, until: u64) -> bool {
+    pub(super) fn advance(&mut self, until: u64) -> bool {
         let due = self.next_due();
         let timed = self.next_timed_step(due.is_none());
         match (due, timed) {

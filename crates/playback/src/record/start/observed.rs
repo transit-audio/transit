@@ -18,6 +18,60 @@
 //! second), [`decide`] (the decision of a start's frame), [`place`] (the start's placement: the
 //! observed decision, then the eligible duplex ordinal after the history check, and a zero `T`).
 
+/// Test builds only: one line of the decision trace (admission and the decision's internal values),
+/// recorded while [`trace::start`] has enabled it on this thread. Expands to nothing otherwise.
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        #[cfg(test)]
+        $crate::record::start::observed::trace::line(|| format!($($arg)*));
+    };
+}
+
+/// Test builds only: the decision trace's recorder (thread-local, off unless started).
+#[cfg(test)]
+pub(crate) mod trace {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LINES: RefCell<Option<(i128, Vec<String>)>> = const { RefCell::new(None) };
+    }
+
+    /// Record from now on, times printed in ms after host time `origin_ns`.
+    pub(crate) fn start(origin_ns: u64) {
+        LINES.with(|lines| *lines.borrow_mut() = Some((i128::from(origin_ns), Vec::new())));
+    }
+    /// Stop recording; the lines recorded since [`start`].
+    pub(crate) fn take() -> Vec<String> {
+        LINES.with(|lines| lines.borrow_mut().take().map(|(_, lines)| lines).unwrap_or_default())
+    }
+    pub(crate) fn line(text: impl FnOnce() -> String) {
+        if LINES.with(|lines| lines.borrow().is_none()) {
+            return;
+        }
+        // Formatted outside the borrow: the text reads the origin.
+        let text = text();
+        LINES.with(|lines| {
+            if let Some((_, lines)) = lines.borrow_mut().as_mut() {
+                lines.push(text);
+            }
+        });
+    }
+    /// A scaled value kept `times` over (a phase, or a doubled level), as ms after the origin.
+    pub(crate) fn at(r: i128, value: i128, times: i128) -> String {
+        let origin = LINES.with(|lines| lines.borrow().as_ref().map_or(0, |(origin, _)| *origin));
+        format!("{:.3} ms", (value as f64 / (times * r) as f64 - origin as f64) / 1e6)
+    }
+    /// A scaled difference kept `times` over, as ms.
+    pub(crate) fn dur(r: i128, value: i128, times: i128) -> String {
+        format!("{:+.3} ms", value as f64 / (times * r) as f64 / 1e6)
+    }
+    /// A host time in ns, as ms after the origin.
+    pub(crate) fn host(ns: impl Into<i128>) -> String {
+        let origin = LINES.with(|lines| lines.borrow().as_ref().map_or(0, |(origin, _)| *origin));
+        format!("{:.3} ms", (ns.into() - origin) as f64 / 1e6)
+    }
+}
+
 mod compare;
 #[cfg(test)]
 mod compare_tests;

@@ -411,6 +411,13 @@ impl History {
             return hold(Wait::Awaiting, reason);
         };
         let scale = self.scale();
+        trace!(
+            "decide T {} at now {:?} (deadline {}, past {past}); entries 0..{}; anchor (first evidence at or after T): entry {anchor}",
+            super::trace::host(t_ns),
+            now_ns.map(super::trace::host),
+            super::trace::host(deadline_ns),
+            self.pushed
+        );
         // The provisional level and the containing observation, recomputed once from c's segment.
         let mut base = anchor;
         let mut located = None;
@@ -427,6 +434,12 @@ impl History {
                 return if self.oldest() > 0 { Decision::Refused(Refusal::Capacity(Capacity::Evicted)) } else { unstable(Cause::Coverage) };
             };
             let Some(entry) = self.entry(c) else { return unstable(Cause::Coverage) };
+            trace!(
+                "  provisional level around entry {base}: {} -> F^ = frame {f_hat}, in entry {c} ({:?}); same segment as {base}: {}",
+                super::trace::at(scale.r, med2, 2),
+                entry.class,
+                self.same_segment(c, base)
+            );
             if entry.class != super::Class::Evidence {
                 missing = Some(entry.class);
                 located = Some((base, med2, f_hat));
@@ -451,6 +464,17 @@ impl History {
             let Some((values, _)) = self.values(&support, Phase::Capture) else { return unstable(Cause::Arithmetic) };
             let Some(med2) = median2(&values[..support.n]) else { return waiting(Wait::Awaiting) };
             let Some(frame) = frame_of(scale, t_ns, med2) else { return unstable(Cause::Arithmetic) };
+            trace!(
+                "  candidates around c = entry {c}: before {:?} (stop {:?}), after {:?} (stop {:?}); even support {:?}, capture phases {:?}; level {} -> F = frame {frame}, in entry {:?}",
+                &before.seqs[..before.len],
+                before.stop,
+                &after.seqs[..after.len],
+                after.stop,
+                &support.used[..support.n],
+                values[..support.n].iter().map(|&v| super::trace::at(scale.r, v, 1)).collect::<Vec<_>>(),
+                super::trace::at(scale.r, med2, 2),
+                self.containing(frame)
+            );
             match self.containing(frame) {
                 Some(seq) if seq == c => {
                     estimate = Some((support, med2, frame));
@@ -497,10 +521,23 @@ impl History {
         let waiting = |wait| hold(wait, Refusal::Unstable(Cause::Deadline(wait)));
         let c = support.c;
         let Some((first, region_start, region_end)) = self.region(support) else { return unstable(Cause::Coverage) };
+        trace!(
+            "  region: entries from {first}, frames [{region_start}, {region_end}); scope {scope}; recorded intervals in the store: {}; touching the region: {}",
+            self.store.records().len(),
+            self.region_touched(support, scope)
+        );
         // Check 5: a recorded change touching the region.
         if self.region_touched(support, scope) {
             return unstable(Cause::Touching);
         }
+        trace!(
+            "  successor entry {}: {:?}; veto pending: {:?}; after side stop: {:?}; open admission-failure run: {:?}",
+            c + 1,
+            self.entry(c + 1).map(|e| e.class),
+            self.veto_pending().map(|v| v.boundary),
+            support.after.stop,
+            self.failures
+        );
         // The containing observation's successor on its segment.
         match self.entry(c + 1) {
             None => return waiting(Wait::Awaiting),
@@ -549,9 +586,14 @@ impl History {
             return Decision::Refused(Refusal::Capacity(Capacity::Evicted));
         }
         let cut = last < newest;
+        trace!(
+            "  settling: {settled:?}; basis span entries {first}..={last} (newest entry {newest}{})",
+            if cut { format!(", cut: entry {} is {:?}", last + 1, self.entry(last + 1).map(|e| e.class)) } else { String::new() }
+        );
         let newest = last;
         // Check 1: enough observations.
         let n = usize::try_from(newest + 1 - first).unwrap_or(usize::MAX);
+        trace!("  check 1 (count): n = {n}, N_MIN = {N_MIN}: {}", if n < N_MIN { "FAIL" } else { "pass" });
         if n < N_MIN {
             return unstable(Cause::Few);
         }
@@ -563,6 +605,13 @@ impl History {
         }
         // Check 3: the start's own block on the level around it.
         let Some(around2) = self.level_around(c, first, newest, Phase::Capture) else { return unstable(Cause::Arithmetic) };
+        trace!(
+            "  check 3 (own block): entry {c} capture phase {:?} against the level around it {}: deviation {:?}, limit {}",
+            self.phase(c, Phase::Capture).map(|v| super::trace::at(self.scale().r, v, 1)),
+            super::trace::at(self.scale().r, around2, 2),
+            self.phase(c, Phase::Capture).and_then(|v| v.checked_mul(2)?.checked_sub(around2)).map(|d| super::trace::dur(self.scale().r, d, 2)),
+            super::trace::dur(self.scale().r, OWN_BLOCK_NS * self.scale().r, 1)
+        );
         match self.phase(c, Phase::Capture).and_then(|v| v.checked_mul(2)?.checked_sub(around2)).zip(doubled(self, OWN_BLOCK_NS)) {
             Some((d, l2)) if d.abs() <= l2 => {}
             Some(_) => return unstable(Cause::Level),
@@ -582,6 +631,7 @@ impl History {
             return estimated(Short::Arrival);
         }
         // Exact reads through to the frontier: an evidence boundary after the start is not Exact.
+        trace!("  quality {quality:?}; Exact span (the second before F^ = {f_hat}): {:?}, cut {cut}", self.exact_span(f_hat, first, scope));
         let Some(span_first) = self.exact_span(f_hat, first, scope).filter(|_| !cut) else { return estimated(Short::Span) };
         match (self.within_level_limit(span_first, newest, med2), self.callbacks_agree(span_first, newest, cb_med2)) {
             (Some(true), Some(true)) => Decision::Exact { frame, quality, n, settled },
@@ -603,9 +653,16 @@ impl History {
                 *slot = self.phase(seq, Phase::Capture)?;
             }
             let med2 = median2(&window[..m])?;
+            trace!("  check 3 (sliding level): window of {m} from entry {start}: median {}", super::trace::at(self.scale().r, med2, 2));
             (low, high) = (low.min(med2), high.max(med2));
         }
         let bound2 = self.scale().ns(B_LEVEL_NS)?.checked_mul(2)?;
+        trace!(
+            "  check 3 (sliding level): spread {} against B_LEVEL {}: {}",
+            super::trace::dur(self.scale().r, high - low, 2),
+            super::trace::dur(self.scale().r, bound2, 2),
+            if high - low <= bound2 { "pass" } else { "FAIL" }
+        );
         Some(high.checked_sub(low)? <= bound2)
     }
 
@@ -626,6 +683,7 @@ impl History {
         for (slot, seq) in values.iter_mut().zip(from..=to) {
             *slot = self.phase(seq, phase)?;
         }
+        trace!("  level around entry {c} in {phase:?}: entries {from}..={to}");
         median2(&values[..usize::try_from(to + 1 - from).ok()?])
     }
 
@@ -633,7 +691,17 @@ impl History {
     /// than the doubled callback level `level2` by more than `L`. None on overflow.
     fn callbacks_agree(&self, first: u64, last: u64, level2: i128) -> Option<bool> {
         let l2 = self.scale().ns(L_NS)?.checked_mul(2)?;
+        trace!(
+            "  check 4 (callback): entries {first}..={last} against the callback level {}, limit -{}",
+            super::trace::at(self.scale().r, level2, 2),
+            super::trace::dur(self.scale().r, l2, 2)
+        );
         for seq in first..=last {
+            trace!(
+                "    entry {seq}: callback phase {:?}, off the level {:?}",
+                self.phase(seq, Phase::Callback).map(|v| super::trace::at(self.scale().r, v, 1)),
+                self.phase(seq, Phase::Callback).and_then(|v| v.checked_mul(2)?.checked_sub(level2)).map(|d| super::trace::dur(self.scale().r, d, 2))
+            );
             if self.phase(seq, Phase::Callback)?.checked_mul(2)?.checked_sub(level2)? < -l2 {
                 return Some(false);
             }

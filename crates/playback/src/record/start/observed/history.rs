@@ -337,7 +337,17 @@ impl History {
     /// Admit one drained observation and run the comparisons it completes: bounded work (at most
     /// two entries stored; see [`History::compare`]).
     pub(crate) fn push(&mut self, o: Observation) -> Admission {
+        trace!(
+            "observation frames [{}, {}) host {} backend callback {:.3} ms capture {:.3} ms ({:?})",
+            o.first_frame,
+            o.first_frame + u64::from(o.frames),
+            super::trace::host(o.stamp.host_callback_ns),
+            o.stamp.backend_callback_ns as f64 / 1e6,
+            o.stamp.backend_frame_ns as f64 / 1e6,
+            o.stamp.quality
+        );
         let admission = self.admit(o);
+        trace!("  -> entry {}: {admission:?}", self.pushed.saturating_sub(1));
         if admission != Admission::Ignored {
             self.compare();
             let reach = self.pushed.saturating_sub(2 * super::SIDE as u64);
@@ -427,6 +437,11 @@ impl History {
             return Err(false);
         }
         if self.host.is_some_and(|host| stamp.host_callback_ns <= host) {
+            trace!(
+                "  failed: host stamp {} not after the last ADMITTED host stamp {} (host stamps strictly increase)",
+                super::trace::host(stamp.host_callback_ns),
+                super::trace::host(self.host.unwrap_or(0))
+            );
             return Err(false);
         }
         let Some(previous) = self.backend else {
@@ -437,9 +452,11 @@ impl History {
         let callback_backstep = i128::from(previous.callback_ns) - i128::from(stamp.backend_callback_ns);
         let frame_backstep = i128::from(previous.frame_ns) - i128::from(stamp.backend_frame_ns);
         if callback_backstep > tolerance {
+            trace!("  failed: backend callback stepped back {callback_backstep} ns (tolerance {tolerance})");
             return Err(true);
         }
         if frame_backstep > tolerance {
+            trace!("  failed: backend capture stepped back {frame_backstep} ns (tolerance {tolerance})");
             return Err(false);
         }
         Ok(())
