@@ -225,6 +225,12 @@ impl Sink {
         self.table.observe(stream, channel, message);
     }
 
+    /// [`Sink::observe`] for a message that arrived at host time `arrival`: the controller write
+    /// it made, with the slot's prior entry, for the press's ring (G8 as amended 2026-12-16).
+    pub(crate) fn observe_at(&mut self, stream: Stream, channel: u8, message: &Message, arrival: u64) -> Option<crate::live_controllers::Write> {
+        self.table.observe_at(stream, channel, message, arrival)
+    }
+
     /// Take a table carried across an audio device reopen, if one waits: called before any
     /// message of a service is observed. The empty table it replaces goes back to the control side
     /// (never dropped here). Bounded and allocation free.
@@ -249,6 +255,12 @@ impl Sink {
     /// tracks take go into the snapshot queue, before any event of the pass; the queue holds the
     /// whole table. Bounded by what is in use, allocation free.
     pub fn follow_capture(&mut self, capturing: bool) {
+        self.follow_capture_at(capturing, None);
+    }
+
+    /// [`Sink::follow_capture`], a snapshot it copies reading the slots a press changed as they
+    /// stood at the press (`at_press`, G8 as amended 2026-12-16). The live table is not touched.
+    pub(crate) fn follow_capture_at(&mut self, capturing: bool, at_press: Option<&crate::live_controllers::AtPress>) {
         if capturing && !self.capturing && self.counters.snapshot_armed.swap(false, Ordering::AcqRel) {
             let mut wanted = [0u64; crate::live_controllers::STREAMS];
             let n = self.counters.wanted_len.load(Ordering::Acquire).min(wanted.len());
@@ -256,7 +268,7 @@ impl Sink {
                 *w = slot.load(Ordering::Relaxed);
             }
             let (snapshot, counters) = (&mut self.snapshot, &self.counters);
-            self.table.snapshot(&wanted[..n], |entry| {
+            self.table.snapshot_at(&wanted[..n], at_press, |entry| {
                 if snapshot.push(entry).is_err() {
                     debug_assert!(false, "the snapshot queue holds the whole table");
                     counters.held_lost.fetch_add(1, Ordering::Relaxed);

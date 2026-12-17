@@ -108,9 +108,10 @@ pub struct Shift {
 }
 
 /// What a pass says when its press's replay ring lost MIDI (rule 3.13; amendment 2026-12-13, part
-/// 7.7): a possible loss, independent of the timing's quality.
-pub const PRESS_LOST_NOTE: &str =
-    "Some MIDI played just after the Record press may be missing: more arrived than could be held until recording began.";
+/// 7.7): a possible loss, independent of the timing's quality. It also covers a controller whose
+/// state at the press could not be restored (G8 as amended 2026-12-16, N7(b)): the take then starts
+/// with that pedal or controller where it was later, and its moves in between are missing.
+pub const PRESS_LOST_NOTE: &str = "Some MIDI played just after the Record press may be missing, and a pedal or controller moved then may start the take in its later position: more arrived than could be held until recording began.";
 
 /// What a pass says when part of its press lead was placed by an estimate (amendment 2026-12-13,
 /// part 5; the take-origin reconciliation's words).

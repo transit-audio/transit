@@ -720,9 +720,15 @@ impl Audio {
         if let Some(capture) = &mut self.capture {
             // A table carried across a device reopen is in place before any message is observed.
             capture.take_seed();
-            capture.follow_capture(capturing || press.is_some());
         }
-        self.press_midi.begin(&self.transport.record_start, self.transport.recording, self.capture.as_mut())
+        // The replay runs before the capture start, so a snapshot copied here holds each slot as
+        // it stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
+        let window = self.press_midi.begin(&self.transport.record_start, self.transport.recording, self.capture.as_mut());
+        if let Some(capture) = &mut self.capture {
+            capture.follow_capture_at(capturing || press.is_some(), Some(self.press_midi.at_press()));
+        }
+        self.press_midi.retire();
+        window
     }
 
     fn service_midi(&mut self, budget: &mut action_lane::Budget) {
@@ -746,9 +752,9 @@ impl Audio {
             // Every live controller updates its stream's row of the snapshot table, recording or
             // not, whatever track the route feeds (S1); after the capture start, so a value sent at
             // the start is an event, not an entry.
-            if let Some(capture) = capture.as_mut() {
-                capture.observe(packet.stream, packet.source.channel, &packet.message);
-            }
+            // The write keeps the slot's prior entry for a press not seen yet (G8 as amended).
+            let write =
+                capture.as_mut().and_then(|c| c.observe_at(packet.stream, packet.source.channel, &packet.message, packet.raw.host_arrival_ns));
             let mapped =
                 state.clock_map.zip(state.clock_now).and_then(|(map, now)| map.host_to_frame(state.clock_key, packet.raw.host_arrival_ns, now).ok());
             // Live playing remains available during warmup, invalid estimates or
@@ -795,9 +801,10 @@ impl Audio {
                 && let Some(capture) = capture
             {
                 capture.push(event);
-            } else if admitted && press.is_none() {
-                // Kept for a mapped controller's press the audio thread has not seen yet.
-                press_midi.remember(packet.raw.host_arrival_ns, event);
+            } else if press.is_none() && (admitted || write.is_some()) {
+                // Kept for a mapped controller's press the audio thread has not seen yet: an
+                // admitted event to replay, a controller write observed only for its prior entry.
+                press_midi.keep(packet.raw.host_arrival_ns, event, admitted, write);
             }
             #[cfg(feature = "test-hooks")]
             if let Some(capture) = capture {

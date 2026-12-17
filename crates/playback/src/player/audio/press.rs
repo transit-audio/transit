@@ -92,14 +92,27 @@ pub(super) const RECENT: usize = 1024;
 struct Recent {
     arrival: u64,
     event: crate::midi_capture::CapturedEvent,
+    /// The event was admitted (a press replays it); false for a controller write the table
+    /// observed without admitting it (rejected, or a rack's input), kept for its prior entry only.
+    replay: bool,
+    /// A controller write: its slot's entry before and after it (G8 as amended 2026-12-16).
+    write: Option<crate::live_controllers::Write>,
 }
+
+/// One override per ring entry at most.
+const _: () = assert!(crate::live_controllers::AtPress::CAPACITY >= RECENT);
 
 /// The audio thread's MIDI side of a punch's press (ADR 0073 rule 3.13): the window of arrival
 /// times whose events are press lead, and a ring of the last [`RECENT`] live events no capture
 /// took, replayed into the capture when a press is first seen pending, for those that arrived at
-/// or after it. A controller event is not replayed: the capture's live controller snapshot, taken
-/// as it starts, already holds its value, and one value is never both an entry and an event
-/// (G8). Preallocated on Main; nothing here allocates, locks or waits.
+/// or after it. G8 as amended 2026-12-16 (N7(b)): a controller change after the press is replayed
+/// as a timed event like any other, and the capture's live controller snapshot, copied at the same
+/// capture start, holds each slot's state AT the press: the ring keeps every controller write's
+/// prior entry (observation-only writes too), and the one forward replay selects the state before
+/// the press per slot ([`crate::live_controllers::AtPress`]); the live table is not touched, and one
+/// value is never both an entry and an event. A slot whose history before the press is exhausted
+/// keeps the live entry and its changes are not replayed (as before the amendment), and the press
+/// says MIDI may be missing. Preallocated on Main; nothing here allocates, locks or waits.
 pub(super) struct PressMidi {
     recent: Box<[Option<Recent>]>,
     next: usize,
@@ -111,6 +124,9 @@ pub(super) struct PressMidi {
     replayed: Option<start::Ticket>,
     /// The press time of the pass pending or recording, when it has one.
     window: Option<u64>,
+    /// The snapshot's slots as they stood at the press, from the latest replay, for the capture
+    /// start in the same service ([`PressMidi::at_press`]).
+    at_press: crate::live_controllers::AtPress,
     #[cfg(test)]
     pub(super) work: Work,
 }
@@ -125,9 +141,22 @@ impl PressMidi {
             evicted: None,
             replayed: None,
             window: None,
+            at_press: crate::live_controllers::AtPress::new(),
             #[cfg(test)]
             work: Work::default(),
         }
+    }
+
+    /// The overrides the replay in this service made (the capture start that follows it reads
+    /// them; [`PressMidi::retire`] then spends them).
+    pub(super) fn at_press(&self) -> &crate::live_controllers::AtPress {
+        &self.at_press
+    }
+
+    /// After the capture start that follows a [`PressMidi::begin`]: no later snapshot reads this
+    /// press's overrides.
+    pub(super) fn retire(&mut self) {
+        self.at_press.retire();
     }
 
     /// Before a MIDI service: the press time whose later arrivals are press lead, `None` without a
@@ -144,16 +173,21 @@ impl PressMidi {
                         publisher.mark_press_lost(ticket);
                     }
                     if let Some(capture) = capture {
+                        self.at_press.begin(ticket);
                         for k in 0..self.filled {
                             let at = (self.next + RECENT - self.filled + k) % RECENT;
                             #[cfg(test)]
                             {
                                 self.work.scanned += 1;
                             }
-                            if let Some(Some(r)) = self.recent.get(at)
-                                && r.arrival >= press
-                                && !crate::live_controllers::held(&r.event.message)
-                            {
+                            let Some(Some(r)) = self.recent.get(at) else { continue };
+                            // A controller write: the slot's state at the press, from its prior
+                            // entry; an exhausted history keeps the live entry, unreplayed.
+                            let exact = r.write.is_none_or(|w| self.at_press.see(&w, r.arrival >= press, press));
+                            if !exact && r.arrival >= press {
+                                publisher.mark_press_lost(ticket);
+                            }
+                            if r.replay && r.arrival >= press && exact && (r.write.is_some() || !crate::live_controllers::held(&r.event.message)) {
                                 capture.push(crate::midi_capture::CapturedEvent { press: true, ..r.event });
                                 #[cfg(test)]
                                 {
@@ -181,8 +215,21 @@ impl PressMidi {
         }
     }
 
-    /// A live event no capture took: kept for a press that may yet be seen.
+    /// Tests: an admitted live event no capture took, kept for a press that may yet be seen.
+    #[cfg(test)]
     pub(super) fn remember(&mut self, arrival: u64, event: crate::midi_capture::CapturedEvent) {
+        self.keep(arrival, event, true, None);
+    }
+
+    /// A live event serviced while no press is open: kept when it was admitted (`replay`) or wrote
+    /// a controller slot (`write`, its prior entry: G8 as amended 2026-12-16).
+    pub(super) fn keep(
+        &mut self,
+        arrival: u64,
+        event: crate::midi_capture::CapturedEvent,
+        replay: bool,
+        write: Option<crate::live_controllers::Write>,
+    ) {
         if let Some(slot) = self.recent.get_mut(self.next) {
             // A full ring overwrites its oldest entry: remember the latest arrival it evicts.
             if self.filled == RECENT
@@ -190,7 +237,7 @@ impl PressMidi {
             {
                 self.evicted = Some(self.evicted.map_or(old.arrival, |a| a.max(old.arrival)));
             }
-            *slot = Some(Recent { arrival, event });
+            *slot = Some(Recent { arrival, event, replay, write });
         }
         self.next = (self.next + 1) % RECENT;
         self.filled = (self.filled + 1).min(RECENT);

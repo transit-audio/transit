@@ -120,3 +120,101 @@ fn an_eligible_entry_evicted_behind_out_of_order_arrivals_is_a_loss() {
     assert!(replayed.is_empty(), "no kept entry is eligible");
     assert!(said, "the evicted entry was eligible, whatever the oldest kept arrival says");
 }
+
+/// G8 as amended 2026-12-16 (N7(b)), at the ring: a stream's controller writes kept with their
+/// prior entries, then the press first seen and the capture started in the same service.
+mod at_press {
+    use super::*;
+    use crate::live_controllers::Stream;
+
+    const KEYS: Stream = Stream { slot: 0, id: 1 };
+
+    fn pedal(value: u8) -> Message {
+        Message::Control { cc: 64, value }
+    }
+
+    struct Ring {
+        ring: PressMidi,
+        sink: crate::midi_capture::Sink,
+        capture: crate::midi_capture::Capture,
+    }
+
+    impl Ring {
+        fn new() -> Self {
+            let (mut capture, sink) = crate::midi_capture::pair(4 * RECENT);
+            capture.begin_pass(&[KEYS.id]);
+            Ring { ring: PressMidi::new(), sink, capture }
+        }
+
+        /// A live `message` serviced while no press is open: observed by the table, kept by the
+        /// ring as an admitted event (`admitted`) or for its prior entry only.
+        fn service(&mut self, arrival: u64, frame: u64, message: Message, admitted: bool) {
+            let write = self.sink.observe_at(KEYS, 0, &message, arrival);
+            self.ring.keep(arrival, CapturedEvent { message, ..event(frame) }, admitted, write);
+        }
+
+        /// The press first seen, the capture started with it: (the snapshot's pedal entries, the
+        /// replayed controller events as (frame, message), whether the press says MIDI may be lost).
+        fn press(mut self) -> (Vec<Message>, Vec<(u64, Message)>, bool) {
+            let (mut control, publisher) = start::pair(EngineEpoch(1));
+            let reader = control.prepare_pressed(start::Press { host_ns: PRESS, fallback: None }).unwrap();
+            self.ring.begin(&publisher, false, Some(&mut self.sink));
+            self.sink.follow_capture_at(true, Some(self.ring.at_press()));
+            self.ring.retire();
+            self.capture.poll();
+            let entries = self.capture.snapshot().iter().map(|e| e.message).collect();
+            let events = self.capture.events().iter().filter(|e| crate::live_controllers::held(&e.message)).map(|e| (e.frame, e.message)).collect();
+            (entries, events, reader.press_lost())
+        }
+    }
+
+    /// Writes the table observed without admitting them (a rejected packet, a rack's input) in the
+    /// press window: the state at the press is the value before them; they are never replayed.
+    /// Control: the ring not keeping an observation-only write (only admitted events kept): the
+    /// admitted change's prior entry is then the observation-only value, written after the press:
+    /// the slot's history is exhausted and the snapshot holds the live value.
+    #[test]
+    fn observation_only_writes_in_the_window_leave_the_state_at_the_press_intact() {
+        let mut r = Ring::new();
+        r.service(PRESS - 10, 1, pedal(127), true);
+        r.service(PRESS + 10, 2, pedal(0), false);
+        r.service(PRESS + 20, 3, pedal(64), true);
+        let (entries, events, lost) = r.press();
+        assert_eq!(entries, vec![pedal(127)], "the pedal's state at the press, once");
+        assert_eq!(events, vec![(3, pedal(64))], "the admitted change after the press, timed; the observed-only one never replayed");
+        assert!(!lost, "nothing was lost");
+        // Only observation-only writes after the press.
+        let mut r = Ring::new();
+        r.service(PRESS - 10, 1, pedal(127), true);
+        r.service(PRESS + 10, 2, pedal(0), false);
+        let (entries, events, lost) = r.press();
+        assert_eq!((entries, events, lost), (vec![pedal(127)], vec![], false));
+    }
+
+    /// A slot whose history before the press was evicted: its first kept write after the press has
+    /// a prior entry written after the press too, so the state at the press is not known. Nothing
+    /// is invented: the slot keeps the live entry and its kept changes are not replayed (as before
+    /// the amendment), and the press says MIDI may be missing; another slot is still exact.
+    /// Control: the exhausted check removed (the evicted change's value would be the "state at the
+    /// press").
+    #[test]
+    fn a_slot_whose_history_before_the_press_was_evicted_is_reported_and_keeps_the_live_entry() {
+        let mut r = Ring::new();
+        r.service(PRESS - 10, 1, pedal(127), true);
+        r.service(PRESS - 5, 2, Message::Control { cc: 1, value: 10 }, true);
+        // After the press: the pedal half lifted, then a full ring of notes evicts that change.
+        r.service(PRESS + 10, 3, pedal(30), true);
+        for k in 0..RECENT as u64 - 3 {
+            r.ring.keep(PRESS + 20, event(100 + k), true, None);
+        }
+        r.service(PRESS + 30, 4, Message::Control { cc: 1, value: 90 }, true);
+        r.service(PRESS + 40, 5, pedal(127), true);
+        r.service(PRESS + 50, 6, pedal(0), true);
+        let (entries, events, lost) = r.press();
+        assert!(lost, "the press says MIDI may be missing");
+        let pedals: Vec<Message> = entries.iter().copied().filter(|m| matches!(m, Message::Control { cc: 64, .. })).collect();
+        assert_eq!(pedals, vec![pedal(0)], "the live entry, as before the amendment: never a guessed state at the press");
+        assert!(entries.contains(&Message::Control { cc: 1, value: 10 }), "the wheel is exact: its state at the press");
+        assert_eq!(events, vec![(4, Message::Control { cc: 1, value: 90 })], "the exhausted pedal's kept changes are not replayed; the wheel's are");
+    }
+}
