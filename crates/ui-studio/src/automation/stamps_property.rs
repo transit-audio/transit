@@ -88,8 +88,13 @@ fn frontier(g: &mut Rng, m: &Real) -> i64 {
     f.clamp(m.presented, m.k)
 }
 
-/// Plays history `seed` through the real mix and interface.
-pub(super) fn history(seed: u64, t: &mut T) -> (Real, Shape) {
+/// Plays history `seed` through the real mix and interface; with step 6's widening when `wide`
+/// (drawn from a second generator, so the base history of a seed is the same either way): thinning
+/// after a write on; releases inside a callback with part of it presented (a release order the
+/// default histories never make); Undo then Redo after the Stop (the pass's points restored).
+pub(super) fn history_with(seed: u64, t: &mut T, wide: bool) -> (Real, Shape) {
+    let mut w2 = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+    let widen = |g: &mut Rng, p: u64| wide && g.chance(p);
     let mut g = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..4 {
         g.next();
@@ -134,6 +139,10 @@ pub(super) fn history(seed: u64, t: &mut T) -> (Real, Shape) {
         t.app.engine.session_mut().tempo = transit_time::TempoMap::new(120.0, 4, 4).unwrap();
     }
     let mut m = Real::new(t, floor, re_anchor.is_some());
+    let undo = widen(&mut w2, 50);
+    if widen(&mut w2, 50) {
+        t.app.ui.thin_after_write = true;
+    }
     m.own.store(own, Ordering::Relaxed);
     m.other.store(pad0, Ordering::Relaxed);
     let mut shape = Shape { own, floor, pads: pads.clone(), mute, re_anchor, ..Shape::default() };
@@ -157,11 +166,23 @@ pub(super) fn history(seed: u64, t: &mut T) -> (Real, Shape) {
             m.render(t, sizes[i], pos);
             pos += sizes[i] as i64;
             i += 1;
+            // A release inside the callback, part of it presented.
+            if widen(&mut w2, 20) {
+                let f = frontier(&mut w2, &m);
+                m.present(f);
+                m.deliver(t);
+            }
         }
         if i == sizes.len() {
             let f = frontier(&mut g, &m);
             m.present(f);
             m.stop(t);
+            if undo {
+                t.app.run("edit.undo", json!({})).unwrap();
+                t.still(1);
+                t.app.run("edit.redo", json!({})).unwrap();
+                t.still(1);
+            }
             break;
         }
         // A Locate, more often where the callback's last block began at a boundary (a jump, a delay
@@ -396,8 +417,13 @@ pub(super) fn kind(v: &Violation) -> &'static str {
 
 /// One history judged on both lanes: (lane, findings).
 pub(super) fn case(seed: u64) -> (Shape, Vec<(StampLane, Found)>, String) {
+    case_with(seed, false)
+}
+
+/// [`case`], widened ([`history_with`]).
+pub(super) fn case_with(seed: u64, wide: bool) -> (Shape, Vec<(StampLane, Found)>, String) {
     let mut t = T::new();
-    let (m, shape) = history(seed, &mut t);
+    let (m, shape) = history_with(seed, &mut t, wide);
     let s = scenario(&m);
     let truth = run(&s);
     let lanes = [StampLane::Volume, StampLane::Mute].into_iter().map(|l| (l, judge(&m, &t, &s, &truth, l, shape.floor))).collect();
@@ -461,9 +487,10 @@ pub(super) fn measure(seeds: std::ops::Range<u64>) -> Table {
 fn measure_the_real_writer() {
     let n: u64 = std::env::var("TRANSIT_R7_CASES").ok().and_then(|x| x.parse().ok()).unwrap_or(200);
     let from: u64 = std::env::var("TRANSIT_R7_FROM").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let wide = std::env::var("TRANSIT_R7_WIDE").is_ok_and(|x| x == "1");
     let mut by = Table::new();
     for seed in from..n {
-        let (shape, lanes, trace) = case(seed);
+        let (shape, lanes, trace) = case_with(seed, wide);
         tally(&mut by, seed, &shape, &lanes);
         for (lane, f) in &lanes {
             if f.v.is_empty() && f.damaged.is_empty() {
@@ -563,4 +590,18 @@ fn a_negative_decision_waits_while_the_application_is_resident() {
 fn the_real_writer_findings_are_pinned() {
     let found: Vec<(&str, usize)> = measure(0..CASES).into_iter().map(|(k, n, _)| (k, n)).collect();
     assert_eq!(found, PINNED, "the real writer's findings per class over {CASES} histories");
+}
+
+/// Step 6: the same histories widened ([`history_with`]: thinning, releases inside a callback,
+/// Undo then Redo after the Stop), pinned as measured (#614 r11: no finding). Negative control (by
+/// hand, r11): Undo without its Redo: 92 histories with cuts and unpaired decisions, 86 silent.
+#[test]
+fn the_widened_real_writer_findings_are_pinned() {
+    let mut by = Table::new();
+    for seed in 0..CASES {
+        let (shape, lanes, _) = case_with(seed, true);
+        tally(&mut by, seed, &shape, &lanes);
+    }
+    let found: Vec<(&str, usize)> = by.into_iter().map(|(k, n, _)| (k, n)).collect();
+    assert_eq!(found, PINNED, "the widened histories' findings per class over {CASES} histories");
 }
