@@ -167,7 +167,6 @@ fn the_mixer_faders_reset_during_a_pass_joins_the_pass() {
 /// Negative control: `execute_beside_merge` restoring the merge key after the Undo: the next Undo
 /// also reverses the rename.
 #[test]
-#[ignore = "B5: the next Undo also reverses the rename (the merge key is restored after the Undo)"]
 fn undo_during_a_pass_ends_its_step_and_leaves_the_step_before_it() {
     for mode in ["write", "latch", "touch"] {
         let other = std::cell::Cell::new(TrackId(0));

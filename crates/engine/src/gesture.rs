@@ -95,7 +95,7 @@ impl Engine {
         revert: impl FnOnce(&transit_model::Session, &transit_model::Session) -> transit_model::Session,
     ) -> Result<(Value, bool)> {
         let open = self.merge_key.clone().filter(|k| self.merge_hold.as_ref() == Some(k));
-        let pushes = self.undo_pushes;
+        let (pushes, len) = (self.undo_pushes, self.undo.len());
         let r = run(self)?;
         let Some(key) = open else { return Ok((r, false)) };
         let mut placed = false;
@@ -106,8 +106,13 @@ impl Engine {
             self.undo.push(crate::HistoryEntry { doc: gesture_before, ..gesture });
             placed = true;
         }
-        // The gesture goes on: its next step merges into its own entry, still the newest.
-        self.merge_key = Some(key);
+        // The gesture goes on (its next step merges into its own entry, still the newest) when the
+        // command's step was placed below it or the command left the history as it was. A command
+        // that moved the history under the gesture (an Undo or a Redo) ends it, as any document
+        // change did before: what the gesture does next is a new step.
+        if placed || (self.undo_pushes == pushes && self.undo.len() == len) {
+            self.merge_key = Some(key);
+        }
         Ok((r, placed))
     }
 
