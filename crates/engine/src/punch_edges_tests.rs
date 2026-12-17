@@ -176,7 +176,8 @@ fn punch(b: Samples, e: Samples) -> Recording {
 /// Places the pass as the host does: one "Record" undo step.
 fn record(e: &mut Engine, plan: &Recording, events: &[RecEvent], snapshot: &[Held]) -> Vec<ClipId> {
     let stop = plan.end.unwrap_or(0);
-    let placed = place_pass(e, plan, Vec::new(), false, Some(MidiPass { plan, events, stop, wrap: None, held: snapshot }));
+    let placed =
+        place_pass(e, plan, Vec::new(), false, Some(MidiPass { shifts: Default::default(), plan, events, stop, wrap: None, held: snapshot }));
     match placed.midi {
         crate::io::MidiOutcome::Placed(ids) => ids,
         other => panic!("not placed: {other:?}"),
@@ -245,7 +246,13 @@ fn a_recording_from_stopped_places_nothing_from_the_snapshot_with_a_96k_device_a
     let (mut e, t) = engine();
     let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 1, value: 90 })];
     let plan = Recording { rate: 96_000, count_in: Some(0), end: Some(24_000), ..Recording::new(0) };
-    let placed = place_pass(&mut e, &plan, Vec::new(), false, Some(MidiPass { plan: &plan, events: &[], stop: 24_000, wrap: None, held: &snapshot }));
+    let placed = place_pass(
+        &mut e,
+        &plan,
+        Vec::new(),
+        false,
+        Some(MidiPass { shifts: Default::default(), plan: &plan, events: &[], stop: 24_000, wrap: None, held: &snapshot }),
+    );
     assert_eq!(placed.midi, crate::io::MidiOutcome::Empty, "no clip of controllers only");
     let ids = record(&mut e, &plan, &[on(t, 100, 60), off(t, 200, 60)], &snapshot);
     assert!(ctrls(&e, ids[0]).is_empty(), "{:?}", ctrls(&e, ids[0]));
@@ -281,8 +288,13 @@ fn a_cycle_punch_in_starts_its_first_lap_with_the_held_pedal_and_bend_and_leaves
         // One note in the first lap, one in the second; the pass stops inside the second lap.
         let events = [on(t, 2_000, 60), off(t, 3_000, 60), on(t, first + 10_000, 62), off(t, first + 11_000, 62)];
         let stop = first + 20_000;
-        let placed =
-            place_pass(&mut e, &plan, Vec::new(), false, Some(MidiPass { plan: &plan, events: &events, stop, wrap: Some(cycle), held: &snapshot }));
+        let placed = place_pass(
+            &mut e,
+            &plan,
+            Vec::new(),
+            false,
+            Some(MidiPass { shifts: Default::default(), plan: &plan, events: &events, stop, wrap: Some(cycle), held: &snapshot }),
+        );
         let crate::io::MidiOutcome::Placed(ids) = placed.midi else { panic!("not placed: {:?}", placed.midi) };
         // Laps after the first go on playlists of their own: looked up on every playlist.
         let lap = |pitch: u8| {
@@ -546,8 +558,26 @@ fn recovered_punch_places_the_same_controller_state() {
     let mut writer = Writer::new(path.to_path_buf());
     writer.snapshot(&header, &snapshot).unwrap();
     let records = [
-        Record { frame: 2_000, track: t, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 60, velocity: 90 } },
-        Record { frame: 3_000, track: t, channel: 0, approximate: false, msg: Msg::NoteOff { pitch: 60, velocity: 0 } },
+        Record {
+            frame: 2_000,
+            track: t,
+            channel: 0,
+            approximate: false,
+            msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+            lead: 0,
+            unmapped: false,
+            press: false,
+        },
+        Record {
+            frame: 3_000,
+            track: t,
+            channel: 0,
+            approximate: false,
+            msg: Msg::NoteOff { pitch: 60, velocity: 0 },
+            lead: 0,
+            unmapped: false,
+            press: false,
+        },
     ];
     writer.append(&header, &records, records.len()).unwrap();
     writer.flush().unwrap();

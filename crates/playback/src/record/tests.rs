@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::File;
 
 #[test]
 fn low_latency_adoption_during_capture_preserves_samples_and_placement() {
@@ -651,7 +652,7 @@ fn a_failed_write_is_trouble_while_still_recording() {
     let dir = transit_test_support::TestDir::new("failed-take");
     let _ = std::fs::remove_dir_all(&dir);
     let mut take = TakeWriter::create(TrackId(1), vec![0], dir.join("Vox_01.wav"), 48_000).unwrap();
-    take.file = File::open(&take.path).unwrap();
+    take.file = Box::new(File::open(&take.path).unwrap());
     let shared = Arc::new(Shared::new(CaptureRing::new(1 << 12)));
     shared.start_capture();
     let mut r = recorder(&shared);
@@ -799,7 +800,13 @@ fn a_refused_start_logs_both_clocks_and_latencies() {
     let mut r = Recorder::detached("pipewire");
     r.latency = Some(Duration::from_millis(43));
     let (_, map, _) = recording_map();
-    let output = crate::device_clock::ClockReport { map: Some(map), publication: Default::default(), fitting: Default::default() };
+    let output = crate::device_clock::ClockReport {
+        map: Some(map),
+        publication: Default::default(),
+        fitting: Default::default(),
+        settled: true,
+        settled_at_ns: 0,
+    };
     let line = r.start_figures(Some(output), Some(Duration::from_millis(85)));
     assert!(line.starts_with("recording start not applied; output clock: BackendEstimate, residual "), "{line}");
     assert!(line.contains(&format!("revision {}", map.revision)) && line.contains("offset "), "{line}");
@@ -911,7 +918,7 @@ fn a_write_failure_and_lost_input_are_both_reported() {
     let dir = transit_test_support::TestDir::new("lost-and-failed");
     let _ = std::fs::remove_dir_all(&dir);
     let mut take = TakeWriter::create(TrackId(1), vec![0], dir.join("Vox_01.wav"), 48_000).unwrap();
-    take.file = File::open(&take.path).unwrap();
+    take.file = Box::new(File::open(&take.path).unwrap());
     let shared = Arc::new(Shared::new(CaptureRing::new(8)));
     shared.start_capture();
     {
@@ -1053,7 +1060,10 @@ fn substituted_zeros_the_ring_refused_are_counted_once() {
     assert_eq!(recorder(&shared).lost_ms(), 2, "128 frames lost in all, not 192");
 }
 
+mod press_mapping;
+mod press_writer;
 mod start_fallback;
+mod take_origin_writer;
 
 /// The duplex input ordinal is eligible only where each device cycle's capture precedes its render
 /// (ASIO, JACK): a paired input whose capture and render loops are separate (paired WASAPI) publishes

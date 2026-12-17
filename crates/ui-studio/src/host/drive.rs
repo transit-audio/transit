@@ -415,6 +415,8 @@ impl StudioApp {
                 None
             }
             PlayerNotice::Action(r) => {
+                // Option B (B3): a receipt follows the audio thread's look that marks its pass.
+                self.follow_press_interrupted();
                 let ok = applied(&r);
                 let kind = match r.handler_result {
                     _ if !ok => ReceiptKind::Refused,
@@ -472,7 +474,10 @@ impl StudioApp {
     /// once, together, and publish them as the one pair every readout reads (B9). True when
     /// playback ended since the last publication.
     pub(crate) fn refresh_playback(&mut self) -> bool {
-        let Some(p) = &self.player else { return false };
+        let Some(p) = &self.player else {
+            self.refresh_heard();
+            return false;
+        };
         let (playing, (position, map)) = (p.is_playing(), p.position_and_map());
         let ended = self.engine.transport.playing && !playing;
         if ended {
@@ -482,6 +487,8 @@ impl StudioApp {
         // and its re-anchor) is put on its beat under the document's map (ADR 0066, the stamp).
         let position = self.played_position(position, map);
         self.publish_pair(playing, position);
+        // Right after the B9 pair (ADR 0072 rule 2.12).
+        self.refresh_heard();
         ended
     }
 

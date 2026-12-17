@@ -319,7 +319,8 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
     // Playhead: moving while the transport plays the clip on an active track, unmuted; else the
     // edit cursor, standing.
     let moving = app.is_playing() && !c.muted && !o.inactive;
-    let at = if moving { app.engine.transport.position } else { app.cursor() };
+    // Moving, at the heard position (ADR 0072 section 3).
+    let at = if moving { app.heard_position() } else { app.cursor() };
     let px = v.x(x0, at as f64);
     if px >= stack_rect.min.x && px <= stack_rect.max.x {
         p.line_segment([pos2(px, ruler.min.y), pos2(px, source_ruler.max.y)], Stroke::new(1.0, t.cursor));

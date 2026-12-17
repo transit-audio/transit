@@ -1171,6 +1171,10 @@ pub mod device_chain;
 /// the column resize edge. Checked both ways by the drift test.
 pub mod track_header;
 
+/// A locked clip's mark in the arrangement (`clipLock` in tokens.json, #841): the lock glyph's
+/// size, its gap to the name and the name's floor. Checked both ways by the drift test.
+pub mod clip_lock;
+
 /// The audio clip editor's stack (`clipEditor` in tokens.json, ADR 0067): the strips, the lane
 /// minimums, the region's alphas, the open mark. Checked both ways by the drift test.
 pub mod clip_editor;

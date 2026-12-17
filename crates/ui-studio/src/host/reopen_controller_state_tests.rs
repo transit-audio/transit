@@ -90,6 +90,7 @@ fn a_device_reopen_keeps_the_held_pedal_of_a_carried_input_and_drops_one_not_car
     // audio thread has adopted its plan, while the instrument bindings are still pending.
     until(&new, "both inputs open and routed after the reopen", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 2 && s.routes == 2));
 
+    new.begin_midi_capture(&[ta2, tb2]).unwrap();
     new.prepare_midi_recording(vec![ta2, tb2], None).unwrap();
     new.record_midi_with_count_in(Some(0), None, None, None).unwrap();
     until(&new, "the pass latched", |p| p.midi_recording_latch().is_some());
@@ -160,6 +161,7 @@ fn one_track(selection: MidiInput, instrument: Option<&str>) -> (Arc<Session>, T
 
 /// Records on `t` while `play` sends messages through the port: the take's events and snapshot.
 fn take_of(p: &Player, t: TrackId, play: impl FnOnce()) -> transit_playback::MidiTake {
+    p.begin_midi_capture(&[t]).unwrap();
     p.prepare_midi_recording(vec![t], None).unwrap();
     p.record_midi_with_count_in(Some(0), None, None, None).unwrap();
     until(p, "the pass latched", |p| p.midi_recording_latch().is_some());

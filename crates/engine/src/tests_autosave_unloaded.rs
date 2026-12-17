@@ -57,7 +57,7 @@ fn inconsistent_offer(root: &Path) -> (Leftover, SourceId) {
     let a = track(&mut e, "A");
     let take = root.join("Untitled/Audio Files/A_01.wav");
     write_take_at(&take, 44_100, 44_100);
-    let p = Recording { pass_id: Some(P), rate: 44_100, takes: vec![Take { track: a, path: take.clone(), channels: 1 }], ..Recording::new(0) };
+    let p = Recording { pass_id: Some(P), rate: 44_100, takes: vec![Take::new(a, take.clone(), 1)], ..Recording::new(0) };
     let s = e.session_mut();
     let src = crate::io::add_source(s, "A_01", quarter(), None, transit_audio_io::FileFormat::Wav);
     s.unplaced_takes.push(UnplacedTake::new(take.display().to_string(), "refused".into(), Some(src), false).member_of(P, 3, a));

@@ -92,6 +92,11 @@ pub struct Player {
     midi_error: Option<String>,
     /// The host's lane of this runtime's application evidence (ADR 0043 section 5).
     applied: RefCell<Option<super::applied::Consumer>>,
+    /// The heard records of the open output (ADR 0072 rule 2.12): the reader of the triple buffer
+    /// the callback writes once per callback.
+    heard: RefCell<Option<triple_buffer::Output<crate::heard::HeardPublication>>>,
+    /// The heard reader's map book and watermark (ADR 0072 rule 2.13), with the open output.
+    heard_maps: Option<heard_api::HeardMaps>,
     /// The External Instrument tracks the last plan was told have no MIDI port (ADR 0020).
     external_off: RefCell<Vec<TrackId>>,
     record_start: RefCell<Option<record::start::Control>>,
@@ -101,6 +106,9 @@ pub struct Player {
     /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
     carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
+    /// The last record-start ticket issued when the next MIDI pass's capture was begun
+    /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
+    midi_capture_begun: Cell<Option<u64>>,
     state: Option<Anchor<Audio>>,
     #[cfg(feature = "test-hooks")]
     test_output: RefCell<Option<DeviceOutput>>,
@@ -135,6 +143,9 @@ pub struct Player {
     fake_only: bool,
     /// The output stream's latency as the backend reported it at open (ASIO: `getLatencies`).
     pub output_latency: Option<std::time::Duration>,
+    /// How the open backend's output stamps know the output delay (ADR 0072 rule 2.15): what the
+    /// Audio Devices Output latency line says of the figure. Not reported for the silent clock.
+    pub output_provenance: ab::OutputProvenance,
     /// The device sample format the output stream converts to.
     pub output_sample: Option<ab::SampleFormat>,
     /// The names of the open device's output and input channels, in channel order, where the
@@ -442,6 +453,26 @@ impl Player {
     pub fn position_and_map(&self) -> (Samples, u64) {
         self.shared.read_position()
     }
+    /// The newest heard record (ADR 0072 rule 2.12): the position of the audio leaving Main, with
+    /// its plan, heard frame, play state and whether it is approximate. `None` without an open
+    /// output stream. Control side, once per step: never blocks the callback. The host reads it
+    /// with its plan's map through [`Self::heard_reading`].
+    pub fn heard(&self) -> Option<crate::heard::HeardRecord> {
+        self.heard.borrow_mut().as_mut().map(|out| out.read().record)
+    }
+    /// The compensation entries the newest heard record was computed from, each with its output
+    /// frames, accumulated bound and unknown flag (ADR 0072 rule 2.2 as built; read by ADR 0073's
+    /// take placement): look up the entry containing an output frame with
+    /// [`crate::heard::CompensationRing::entry_at`]. Control side; `None` without an open output.
+    pub fn heard_ring(&self) -> Option<crate::heard::CompensationRing> {
+        self.heard.borrow_mut().as_mut().map(|out| out.read().ring)
+    }
+    /// The newest heard record and the compensation ring it was computed from, from one read of
+    /// the buffer (rule 2.12): calling [`Player::heard`] and [`Player::heard_ring`] apart can pair a
+    /// record with a later callback's ring. Control side; `None` without an open output.
+    pub fn heard_publication(&self) -> Option<crate::heard::HeardPublication> {
+        self.heard.borrow_mut().as_mut().map(|out| *out.read())
+    }
     /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
     /// the transport has consumed to: how far a pass has run, laps included, read from the clock
     /// the audio thread already keeps, so no wrap between two reads is missed (#522). The MIDI
@@ -646,6 +677,7 @@ impl DeviceOutput {
         let mut actions = action_lane::callback_scope();
         let (access, fault, shared, channels) = (&mut self.access, &*self.fault, &*self.shared, self.channels);
         let (probe, position, frames) = (self.loop_probe.as_deref(), block.device_position, block.frames);
+        plans.set_output_delay(block.stamp);
         let mut offset = 0u64;
         block.render(&mut |buffer| {
             // The live input's anchor pairs the callback's last frame, not a chunk's (#709).
@@ -783,6 +815,7 @@ mod golden;
 pub use drain::TestRefusal;
 mod external_measure;
 mod fault_api;
+mod heard_api;
 mod input_api;
 mod links_api;
 mod low_latency;

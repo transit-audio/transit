@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 1dc212f0026723d05bfcfbb29fcff476eda7f491e9bea9cd5d26dccf006a81f6 # shrinks to ops = [(9, 0, 2420494, 1), (3, 0, 2396495, 1)]
+cc fbce15e26dc16022e074d771df3aa8d17f7857d77c50c41895394f7024b243dc # shrinks to ops = [(49, 1329231, 1329231, 0), (7, 443078, 1329232, 0)]

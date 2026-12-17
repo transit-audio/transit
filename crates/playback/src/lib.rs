@@ -23,6 +23,7 @@ pub mod device_clock;
 pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
+pub mod heard;
 pub mod live_controllers;
 pub mod loop_probe;
 pub mod midi_capture;
@@ -61,6 +62,9 @@ pub use player::{MapHeard, MapSpec};
 /// What a reopen holds of the device's links between the old Player and its replacement
 /// ([`Player::snapshot_links`]).
 pub use transit_audio_backend::LinkSnapshot;
+/// How a backend's output stamps know the output delay ([`Player::output_provenance`], ADR 0072
+/// rule 2.15).
+pub use transit_audio_backend::OutputProvenance;
 pub use transit_midi_io::TRANSPORT_CAPACITY;
 pub use transit_plugin_host::{HiddenWindows, LoadPhase, RELOG_EVERY, StuckCall, loading_text, seconds_text};
 /// ADR 0018 F.2 (macOS): the process main thread becomes the plug-in main thread, and the UI frame

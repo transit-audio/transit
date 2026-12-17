@@ -43,7 +43,7 @@ impl Rig {
         let t = new_track(&mut app, json!({"kind": "instrument", "name": "Drums"}));
         app.engine.session_mut().track_mut(t).unwrap().instrument = Some(Insert::new(PLUGIN));
         if n > 0 {
-            app.engine.set_plugin_outputs(t, PLUGIN, declared(n));
+            app.engine.set_plugin_outputs(t, PLUGIN, "Multi Out", declared(n));
         }
         app.ui.show_devices = true;
         app.focus(t);
@@ -390,7 +390,7 @@ fn frozen_and_not_loaded_are_unavailable_and_do_not_open() {
         let mut gone = Rig::new(ppp, 9);
         gone.app.new_track_from_output(gone.t, 2).unwrap();
         gone.app.new_track_from_output(gone.t, 3).unwrap();
-        gone.app.engine.set_plugin_outputs(gone.t, PLUGIN, Vec::new());
+        gone.app.engine.set_plugin_outputs(gone.t, PLUGIN, "", Vec::new());
         gone.frames(3);
         let c = gone.card();
         assert_eq!((c.outputs_text.as_str(), c.outputs_available), ("Feeds 2 tracks", false), "at {ppp}");
@@ -545,7 +545,7 @@ fn a_long_taker_name_is_elided_clear_of_the_label() {
         let mut r = Rig::new(ppp, 3);
         let outs: Vec<OutputDesc> =
             (1..=3).map(|index| OutputDesc { index, id: Some(index + 1), name: format!("Overhead microphone pair {index}"), channels: 2 }).collect();
-        r.app.engine.set_plugin_outputs(r.t, PLUGIN, outs);
+        r.app.engine.set_plugin_outputs(r.t, PLUGIN, "Multi Out", outs);
         r.frames(3);
         r.app.new_track_from_output(r.t, 2).unwrap();
         let taker = r.app.engine.session().tracks.last().unwrap().id;
@@ -601,7 +601,7 @@ fn feeds_twelve_tracks_is_not_elided() {
         for n in 2..=13 {
             r.app.new_track_from_output(r.t, n).unwrap();
         }
-        r.app.engine.set_plugin_outputs(r.t, PLUGIN, Vec::new());
+        r.app.engine.set_plugin_outputs(r.t, PLUGIN, "", Vec::new());
         r.frames(3);
         let card = r.card();
         assert_eq!((card.outputs_text.as_str(), card.outputs_available), ("Feeds 12 tracks", false), "at {ppp}");

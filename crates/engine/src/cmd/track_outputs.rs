@@ -3,8 +3,9 @@
 //! of the outputs each live instance declares.
 //!
 //! The engine never touches a plug-in instance: the host that makes one tells the engine what it
-//! declares ([`Engine::set_plugin_outputs`]), keyed by the track and the plug-in in its instrument
-//! slot, so a replaced plug-in's list never answers for the new one. The table is per machine, like
+//! declares ([`Engine::set_plugin_outputs`]) and the instance's display name, keyed by the track
+//! and the plug-in in its instrument slot, so a replaced plug-in's list never answers for the new
+//! one. A route made from the table saves that name, so a replaced instrument is named by it. The table is per machine, like
 //! the I/O map: setting it neither dirties the session nor makes an undo step. A slot the host has
 //! not reported declares no extra output.
 
@@ -18,20 +19,22 @@ use transit_model::{ChannelFormat, Route, Session, TrackId, TrackKind};
 /// The most outputs a plug-in gives (#298: 64 buses per direction, the main one included).
 pub const MAX_OUTPUT_INDEX: u32 = 63;
 
-/// The outputs each live instance declares, by (track, plug-in id of its instrument slot).
+/// The display name and the outputs each live instance declares, by (track, plug-in id of its
+/// instrument slot).
 #[derive(Debug, Default, Clone)]
-pub(crate) struct PluginOutputs(std::collections::BTreeMap<(TrackId, String), Vec<OutputDesc>>);
+pub(crate) struct PluginOutputs(std::collections::BTreeMap<(TrackId, String), (String, Vec<OutputDesc>)>);
 
 impl Engine {
-    /// The host made (or re-prepared) the instance in `track`'s instrument slot, a `plugin`, which
+    /// The host made (or re-prepared) the instance in `track`'s instrument slot, a `plugin` whose
+    /// display name is `name` (the name its card shows; empty when the host has none), which
     /// declares `outputs` beyond its main one (`transit_dsp::Plugin::outputs`). An empty list
     /// forgets it. Not an edit: no undo step, the session stays as it was.
-    pub fn set_plugin_outputs(&mut self, track: TrackId, plugin: &str, outputs: Vec<OutputDesc>) {
+    pub fn set_plugin_outputs(&mut self, track: TrackId, plugin: &str, name: &str, outputs: Vec<OutputDesc>) {
         let key = (track, plugin.to_string());
         if outputs.is_empty() {
             self.plugin_outputs.0.remove(&key);
         } else {
-            self.plugin_outputs.0.insert(key, outputs);
+            self.plugin_outputs.0.insert(key, (name.to_string(), outputs));
         }
     }
 
@@ -40,7 +43,17 @@ impl Engine {
     #[must_use]
     pub fn plugin_outputs(&self, track: TrackId) -> Vec<OutputDesc> {
         let Some(plugin) = self.session().track(track).and_then(|t| t.instrument.as_ref()).map(|i| i.plugin.clone()) else { return Vec::new() };
-        self.plugin_outputs.0.get(&(track, plugin)).map_or_else(Vec::new, |o| o.iter().filter(|d| d.index <= MAX_OUTPUT_INDEX).cloned().collect())
+        self.plugin_outputs
+            .0
+            .get(&(track, plugin))
+            .map_or_else(Vec::new, |(_, o)| o.iter().filter(|d| d.index <= MAX_OUTPUT_INDEX).cloned().collect())
+    }
+
+    /// The display name the host reported with the outputs of the instrument in `track`'s slot
+    /// (empty when it has reported none for the plug-in the slot holds).
+    fn plugin_display_name(&self, track: TrackId) -> String {
+        let Some(plugin) = self.session().track(track).and_then(|t| t.instrument.as_ref()).map(|i| i.plugin.clone()) else { return String::new() };
+        self.plugin_outputs.0.get(&(track, plugin)).map_or_else(String::new, |(name, _)| name.clone())
     }
 }
 
@@ -159,7 +172,7 @@ pub(super) fn input_from(e: &mut Engine, p: &Value) -> Result<Value> {
     let output = output_of(e.session(), CMD, src, &outputs, from.get("output"))?;
     refuse_route(e.session(), CMD, receiver, src, slot, &output)?;
     let plugin = e.session().track(src).and_then(|t| t.instrument.as_ref()).map(|i| i.plugin.clone()).unwrap_or_default();
-    let route = AudioFrom { track: src, slot, plugin, output, parked: false };
+    let route = AudioFrom { track: src, slot, plugin, plugin_name: e.plugin_display_name(src), output, parked: false };
     let s = e.session_mut();
     if let Some(tr) = s.track_mut(receiver) {
         tr.audio_from = Some(route.clone());
@@ -170,8 +183,9 @@ pub(super) fn input_from(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// Makes the receiving track for `output` of `src` (decision 7): an aux after the source and its
 /// existing receiving tracks in output order, named "<source> <output name>", the source's color,
-/// the output's width, not grouped. Returns its id.
-fn make_receiver(s: &mut Session, src: TrackId, slot: SourceSlot, output: OutputKey) -> Option<TrackId> {
+/// the output's width, not grouped; its route saves `plugin_name`, the instrument's display name.
+/// Returns its id.
+fn make_receiver(s: &mut Session, src: TrackId, slot: SourceSlot, plugin_name: &str, output: OutputKey) -> Option<TrackId> {
     let (name, color, plugin) = {
         let t = s.track(src)?;
         (format!("{} {}", t.name, audio_from::output_name(&output)), t.color, t.instrument.as_ref().map(|i| i.plugin.clone()).unwrap_or_default())
@@ -182,7 +196,7 @@ fn make_receiver(s: &mut Session, src: TrackId, slot: SourceSlot, output: Output
     if let Some(t) = s.track_mut(id) {
         t.color = color;
         t.mixer.input = Route::None;
-        t.audio_from = Some(AudioFrom { track: src, slot, plugin, output, parked: false });
+        t.audio_from = Some(AudioFrom { track: src, slot, plugin, plugin_name: plugin_name.to_string(), output, parked: false });
     }
     // After the source and its receiving tracks of lower outputs that follow it.
     let new = s.track_index(id)?;
@@ -203,8 +217,9 @@ fn new_from_output(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(taker) = e.session().output_taker(src, slot, &output) {
         return Err(bad(CMD, audio_from::taken_refusal(&audio_from::output_name(&output), &taker.name)));
     }
+    let plugin_name = e.plugin_display_name(src);
     let s = e.session_mut();
-    let id = make_receiver(s, src, slot, output).ok_or_else(|| bad(CMD, "no track"))?;
+    let id = make_receiver(s, src, slot, &plugin_name, output).ok_or_else(|| bad(CMD, "no track"))?;
     s.edit.selected_tracks = vec![id];
     let route = e.session().track(id).and_then(|t| t.audio_from.clone()).unwrap_or_default();
     Ok(json!({"track": id, "from": reply_of(e.session(), &route)}))
@@ -223,8 +238,9 @@ fn new_from_outputs(e: &mut Engine, p: &Value) -> Result<Value> {
         let name = e.session().track(src).map_or_else(String::new, |t| t.name.clone());
         return Err(bad(CMD, format!("every output of {name} already feeds a track")));
     }
+    let plugin_name = e.plugin_display_name(src);
     let s = e.session_mut();
-    let ids: Vec<TrackId> = free.into_iter().filter_map(|k| make_receiver(s, src, slot, k)).collect();
+    let ids: Vec<TrackId> = free.into_iter().filter_map(|k| make_receiver(s, src, slot, &plugin_name, k)).collect();
     s.edit.selected_tracks = ids.clone();
     Ok(json!({"tracks": ids}))
 }

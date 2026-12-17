@@ -47,6 +47,7 @@ fn claimed_aux_before_cell_entry_keeps_snapshot_across_render_boundary() {
         monitor_armed: true,
         no_suspend: true,
         frame: N as u64,
+        sub: crate::heard::FIRST_SUB,
         marker: None,
         aligned: false,
         gains: &plan.gain_indexes,
@@ -189,6 +190,7 @@ fn host<R>(rig: &mut PlanRig, f: impl FnOnce(&mut Host<'_, '_>, usize, usize) ->
         monitor_armed: true,
         no_suspend: true,
         frame: 0,
+        sub: crate::heard::FIRST_SUB,
         marker: None,
         aligned: false,
         gains: &plan.gain_indexes,
@@ -231,7 +233,7 @@ fn host<R>(rig: &mut PlanRig, f: impl FnOnce(&mut Host<'_, '_>, usize, usize) ->
             inputs: &mut tables.inputs,
             law: PanLaw::default(),
             host_frame: 0,
-            latency: DeviceLatency { main: 0, device: 0, aborted: false },
+            latency: DeviceLatency { main: 0, device: 0, heard: 0, aborted: false },
         }),
     };
     f(&mut h, at, at + 1)
@@ -351,7 +353,7 @@ fn t4b_force_publish_only() {
 /// Host entry installs and expires pending seams even when the complete block is serial.
 #[test]
 fn t4c_serial_host_installs_then_expires_overrides_and_captures_before_publication() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (mut rig, _, aux, _) = fixture(false);
     let slot = rig.eng.strip_index(aux).unwrap();
     let mut reader = rig.eng.render_measurement_reader().unwrap();
@@ -622,7 +624,7 @@ fn t18_callback_cost_warms_a_cold_aux() {
 /// timing: held-worker the aux hold and deterministic deadline force Late, never a sleep.
 #[test]
 fn t5_held_worker_panic_settlement_adoption_and_reset() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     for serial in [false, true] {
         for action in 0..4 {
             let (mut rig, mut s, aux, probe) = fixture(false);
@@ -703,7 +705,7 @@ fn t5_held_worker_panic_settlement_adoption_and_reset() {
 /// Removing settlement's checkpoint, or applying another strip's reset before it, fails.
 #[test]
 fn t5g_settlement_cleans_every_owner_before_any_processor_operation() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     for entry in [false, true] {
         let (mut rig, mut s, aux, probe) = fixture(false);
         let second = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("second"));
@@ -787,7 +789,7 @@ fn t9_capacity_recovery_with_an_away_phase1_source() {
     pool.cells.with(0, |job| send_away(st, &mut job.strip));
     pool.away[0] = true;
     let slot = rig.eng.strip_index(aux).unwrap();
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     MixEngine::force_graph(true);
     MixEngine::force_tail(true);
     MixEngine::force_serial(false);
@@ -848,7 +850,7 @@ fn t5h_pool_adoption_orders_checkpoints_before_parked_delivery() {
 /// timing: far-deadline worker results use FAR; zero-worker reclaim uses the injected deadline.
 #[test]
 fn t5_panicked_results_fail_hard_keys_but_release_soft_readers() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     for mode in 0..3 {
         let (mut rig, mut s, aux, source) = fixture(false);
         let bus = s.track(aux).unwrap().mixer.input.clone();
@@ -919,7 +921,7 @@ fn t5_panicked_results_fail_hard_keys_but_release_soft_readers() {
 /// T5f master latency is guarded by MIX just like aux latency.
 #[test]
 fn capacity_recovery_propagates_a_new_panic_to_hard_dependents() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (mut rig, mut s, aux, dependent) = fixture(false);
     let source_id = s.tracks[0].id;
     s.track_mut(source_id).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
@@ -944,7 +946,7 @@ fn capacity_recovery_propagates_a_new_panic_to_hard_dependents() {
 /// Oversized keyed recovery must drain real deferred MIDI for a home instrument.
 #[test]
 fn capacity_recovery_delivers_parked_home_midi() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = crate::tests::synth_session(-6.0);
     let id = s.tracks[0].id;
     s.tracks[0].playlist_mut().unwrap().clips.clear();
@@ -1007,7 +1009,7 @@ fn t5f_mix_retains_a_master_latency_panic() {
 /// timing: held-worker the real worker is released through its hold signal, not elapsed time.
 #[test]
 fn t19_held_aux_chain_adoption_uses_fresh_input_and_latency() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     for published in [false, true] {
         let (mut rig, mut s, aux, old) = fixture(true);
         let feed = crate::tests::add_dc_track(&mut s, 0.25, 48_000);
@@ -1090,7 +1092,7 @@ fn t19_held_aux_chain_adoption_uses_fresh_input_and_latency() {
 /// `published` five a block and `tail_callback` zero.
 #[test]
 fn a_lone_ready_aux_renders_on_the_callback_without_a_publish_or_a_wake() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (mut rig, ..) = fixture(false);
     MixEngine::force_graph(true);
     MixEngine::force_tail(true);

@@ -1,0 +1,28 @@
+heard-countin
+writes
+block 1: w  journals [] wavs 0
+block 10: count-in 1 bar
+block 10: transport.record
+block 11: w plan(takes 1, journal false, placed false) journals [] wavs 1
+block 381: pickup, latched false
+block 386: w plan(takes 1, journal true, placed false) journals [3] wavs 1
+block 386: notes played
+block 387: w plan(takes 1, journal true, placed false) journals [10] wavs 1
+block 406: transport.stop
+block 407: w plan(takes 1, journal true, placed true) journals [10] wavs 1
+block 408: w  journals [10] wavs 1
+block 409: w  journals [] wavs 1
+status Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (4 notes) on Keys. Recorded with approximate alignment: the audio device clock did not validate
+output not compared: transcendental gains (fader dB or click)
+track Bed Audio active playlist 0
+track Take Audio active playlist 0
+  p0 audio at 0 len 5376 off 0 name Take_01: bytes 43124 fnv f1220d27b462f94e ch1 131x256 132x256 133x256 134x256 135x256 136x256 137x256 138x256 139x256 140x256 141x256 142x256 143x256 144x256 145x256 146x256 147x256 148x256 149x256 150x256 151x256 | ch2 131x256 132x256 133x256 134x256 135x256 136x256 137x256 138x256 139x256 140x256 141x256 142x256 143x256 144x256 145x256 146x256 147x256 148x256 149x256 150x256 151x256
+track Keys Midi active playlist 0
+  p0 midi at -96000 len 101376 name Keys_01
+    note 59 at 3800 len 60 vel 90/64
+    note 60 at 3844 len 76 vel 100/64
+    note 62 at 3845 len 100 vel 100/64
+    note 64 at 3961 len 94 vel 100/64
+    ctrl Cc(1) at 3881 = 40
+    ctrl Cc(1) at 3881 = 41
+unplaced 0

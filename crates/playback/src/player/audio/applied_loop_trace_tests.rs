@@ -156,7 +156,8 @@ struct Worker {
     pending: std::collections::VecDeque<(u64, AppliedEvent, std::sync::Arc<TempoMap>)>,
     held: Option<(u64, u64)>,
     wake: Option<u64>,
-    sent: Vec<Sent>,
+    /// Every message sent, with its port.
+    sent: Vec<(usize, Sent)>,
     reads: Vec<Read>,
 }
 
@@ -194,7 +195,7 @@ impl Worker {
                 assert!(passes < 100_000, "dispatch did not settle at {at}");
                 let sent = &mut self.sent;
                 self.sender.dispatch(at, &mut |w| {
-                    sent.push(Sent { at, deadline: w.deadline_ns, message: w.message, late: w.late });
+                    sent.push((w.port, Sent { at, deadline: w.deadline_ns, message: w.message, late: w.late }));
                     Outcome::Sent
                 });
             }
@@ -218,6 +219,22 @@ pub(super) struct Read {
 
 /// [`run_compensated`] with the callback and worker timed by `timing`.
 pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64, compensation: u64, timing: Timing) -> Trace {
+    run_ports(session, &[config], true, script, frames, compensation, timing).remove(0)
+}
+
+/// [`run_timed`] on one port per entry of `configs` (in that order, all on the same sender), one
+/// trace each: its own messages and counts, the records and reads shared. `predict`: whether the
+/// sender predicts a wrap ahead of its record (#804); without it, main's path, the reference the
+/// fixtures compare a history with.
+pub(super) fn run_ports(
+    session: Session,
+    configs: &[PortConfig],
+    predict: bool,
+    script: &[(u64, Action)],
+    frames: u64,
+    compensation: u64,
+    timing: Timing,
+) -> Vec<Trace> {
     let Timing { block, latency, hold, wake } = timing;
     let expected = compensation;
     let mut session = session;
@@ -232,10 +249,13 @@ pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Ac
     let mut control = control;
     control.service(&mut super::super::tests::make);
 
-    let mut sender = Sender::new(1, 64);
-    let port = sender.add_port().unwrap();
-    sender.set_open(port, true);
-    sender.configure(port, config);
+    let mut sender = Sender::new(configs.len(), 64);
+    sender.no_prediction = !predict;
+    for &config in configs {
+        let port = sender.add_port().unwrap();
+        sender.set_open(port, true);
+        sender.configure(port, config);
+    }
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
     sender.bind(consumer.runtime(), consumer.watch());
@@ -323,9 +343,15 @@ pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Ac
     worker.run_until(host_of(base + frames));
     let (host, position, compensation) = origin.expect("a Start record");
     assert_eq!(compensation, expected, "the fixture plan's delay compensation");
-    let (gaps, counts) = (worker.sender.counts(port).gaps, worker.sender.counts(port));
     control.retire(audio.plans, audio.actions);
-    Trace { sent: worker.sent, origin_ns: host, origin: position, records, gaps, counts, heard, reads: worker.reads }
+    (0..configs.len())
+        .map(|port| {
+            let counts = worker.sender.counts(port);
+            let sent = worker.sent.iter().filter(|(p, _)| *p == port).map(|&(_, s)| s).collect();
+            let (records, heard, reads) = (records.clone(), heard.clone(), worker.reads.clone());
+            Trace { sent, origin_ns: host, origin: position, records, gaps: counts.gaps, counts, heard, reads }
+        })
+        .collect()
 }
 
 /// What a receiver does: the step (sixteenth, counted from bar 1) it plays and when.

@@ -28,15 +28,21 @@ pub mod locks;
 pub mod midi_journal;
 pub mod midi_take;
 mod midi_undo;
+pub mod notice;
+pub(crate) mod orphan_takes;
 pub mod path_latency;
 mod plugin_hosts;
 pub mod presets;
+pub(crate) mod press_lead;
 mod punch_edges;
+pub mod recording_notice;
 pub mod retime;
 pub mod score;
 pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
+pub(crate) mod take_origin;
+pub mod take_placement;
 pub mod takes;
 pub mod tempo_lock;
 pub mod zone_read;
@@ -113,7 +119,24 @@ pub enum TransportRequest {
 pub struct TransportStatus {
     pub playing: bool,
     pub recording: bool,
+    /// The render position (ADR 0072 definition 1): scheduling, recording, meters and the
+    /// metronome pulse read it.
     pub position: Samples,
+    /// The heard position while playing (ADR 0072 rules 2.12 and 2.14): where the playhead is
+    /// drawn, the position of Main's audio leaving the converter, through the document's tempo
+    /// map. `None` when the host has no playing heard record (no Player, the simulated transport,
+    /// the step a start straddles); readers then use `position`.
+    #[serde(rename = "heard_position")]
+    pub heard: Option<Samples>,
+}
+
+impl TransportStatus {
+    /// Where a command "at the playhead" acts while playing (ADR 0072 section 3): the drawn
+    /// playhead, the heard position, else the render position.
+    #[must_use]
+    pub fn playhead(&self) -> Samples {
+        self.heard.unwrap_or(self.position)
+    }
 }
 
 /// Clipboard contents: per-track clip copies relative to the copied range start.
@@ -258,6 +281,10 @@ pub struct Engine {
     /// Take files placed with a last lap too short to be a take (#634), counted since creation:
     /// exact however many messages the 100-entry list has dropped since.
     short_laps: u64,
+    /// What the engine said to the musician as notices (`notice`; recording outcomes first).
+    notices: notice::NoticeLog,
+    /// Ordinals given to recording passes without an identity, for their notices' occurrence.
+    local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
     /// Kept out of the document so selecting never marks the session modified.
     pub last_selection: Option<(transit_time::Range, Vec<TrackId>)>,
@@ -341,6 +368,8 @@ impl Engine {
             undo_pushes: 0,
             message_pushes: 0,
             short_laps: 0,
+            notices: notice::NoticeLog::default(),
+            local_passes: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
             clipboard_before: None,
@@ -1238,6 +1267,8 @@ mod lock_mixed_tests;
 mod lock_render_tests;
 #[cfg(test)]
 mod lock_rulings_tests;
+#[cfg(test)]
+mod lock_spared_order_tests;
 #[cfg(test)]
 mod lock_sweep_tests;
 #[cfg(test)]

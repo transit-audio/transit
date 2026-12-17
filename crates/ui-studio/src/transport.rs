@@ -263,12 +263,14 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                 crate::metronome::button(app, ui);
                 app.low_latency_button(ui);
                 ui.add_space(2.0 * crate::theme::SPACE);
-                let at = app.position();
+                // Bars-Beats at the heard tick, Min:Secs under the heard record's own map (ADR 0072
+                // rule 2.13).
+                let at = app.heard_position();
                 match &counting {
                     Some(label) => readout(ui, &format!("Count-in {label}"), 128.0, TOKENS.record, Id::TransportPosition),
                     None => readout(ui, &bars_beats(app, at), 128.0, TOKENS.text, Id::TransportPosition),
                 }
-                readout(ui, &min_sec(app, at), 92.0, TOKENS.text_dim, Id::TransportTime);
+                readout(ui, &min_sec(app, app.heard_time()), 92.0, TOKENS.text_dim, Id::TransportTime);
                 ui.add_space(2.0 * crate::theme::SPACE);
                 crate::tempo_edit::tempo_field(app, ui);
                 crate::tempo_edit::meter_field(app, ui);

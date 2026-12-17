@@ -60,7 +60,7 @@ impl Refused {
         for (slot, take) in self.slots.iter_mut().zip(takes) {
             if matches!(slot, Slot::Waiting) {
                 let path = transit_model::refused_start_file(&take.path);
-                *slot = match TakeWriter::create(take.id, take.inputs.clone(), path, take.rate) {
+                *slot = match TakeWriter::create_origin(take.id, take.inputs.clone(), path, take.rate, None) {
                     Ok(file) => Slot::Open(file),
                     Err(error) => Slot::Failed(error),
                 };

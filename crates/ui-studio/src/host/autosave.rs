@@ -4,6 +4,7 @@ impl StudioApp {
     /// Autosave a modified session within a second of every change, also while recording. The
     /// plugins' own state reaches the session every two minutes (`autosave`).
     pub(crate) fn autosave_changes(&mut self) {
+        self.follow_press_lead();
         self.poll_journal();
         if let Some(e) = self.autosaver.as_ref().and_then(transit_engine::autosave::Autosaver::failure) {
             self.status.set(format!("Autosave failed: {e}"));
@@ -20,6 +21,12 @@ impl StudioApp {
     }
 
     pub(super) fn queue_autosave(&mut self, root: std::path::PathBuf) {
+        self.queue_autosave_ticket(root);
+    }
+
+    /// [`StudioApp::queue_autosave`], with the write's ticket (ADR 0073 rule 3.12: a press lead is
+    /// written once the plan naming it has landed).
+    pub(super) fn queue_autosave_ticket(&mut self, root: std::path::PathBuf) -> transit_engine::autosave::Ticket {
         if let Some(point) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start)
             && let Some(plan) = self.take_plan.as_mut().filter(|plan| !plan.takes.is_empty())
         {
@@ -43,6 +50,7 @@ impl StudioApp {
                 JournalStep::Cleared(t) => JournalStep::Cleared(t),
             };
         }
+        ticket
     }
 
     /// Stop placed the pass's MIDI clips in memory. The journal is the only copy of those notes
@@ -296,6 +304,26 @@ impl StudioApp {
                         }
                     }
                     Err(e) => report = format!("{report} The MIDI take couldn't be recovered: {e}"),
+                }
+                // What the engine said that the musician must hear of (an interrupted punch's
+                // MIDI, a recording kept where it was found): each once, in the order said. A
+                // sentence a recording notice of this pass says (a take kept unplaced) is said by
+                // the notices that lead the report, never a second time here.
+                let noticed: Vec<String> = self
+                    .engine
+                    .notices()
+                    .since(said.notices)
+                    .filter(|e| transit_engine::recording_notice::is_recording(e))
+                    .map(|e| e.reason.clone())
+                    .collect();
+                let mut forwarded: Vec<String> = Vec::new();
+                for m in self.engine.messages_since(said.messages).iter().filter(|m| transit_engine::autosave::reported_at_recovery(m)) {
+                    if !forwarded.contains(m) && !noticed.contains(m) {
+                        forwarded.push(m.clone());
+                    }
+                }
+                for m in forwarded {
+                    report = format!("{report} {m}");
                 }
                 if let Some(why) = refused {
                     report = format!("{report} {}.", transit_engine::takes::pass::refused_note(&why));

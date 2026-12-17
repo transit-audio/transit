@@ -98,6 +98,12 @@ fn slot_cc(slot: usize) -> Option<u8> {
     u8::try_from(cc).ok()
 }
 
+/// Is `message` one the live controller snapshot keeps (its value then goes into a pass as an entry
+/// when the capture starts)?
+pub(crate) fn held(message: &Message) -> bool {
+    slot_of(message).is_some()
+}
+
 /// The kind slot and value of a live message the snapshot keeps, `None` for any other.
 fn slot_of(message: &Message) -> Option<(usize, u16)> {
     match *message {
@@ -164,11 +170,123 @@ pub fn attribute(entries: &[StreamEntry], routes: &[Route]) -> Vec<SnapshotEntry
     out
 }
 
-/// One entry: the value and the order it was written in (0: never written).
-#[derive(Debug, Clone, Copy, Default)]
-struct Entry {
+/// One entry: the value, the order it was written in (0: never written) and the host arrival time
+/// of the write ([`LiveControllers::observe_at`]; 0 when not known).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Entry {
     value: u16,
     order: u64,
+    arrival: u64,
+}
+
+/// One write to the table of a kind the snapshot keeps (G8 as amended 2026-12-16): the slot, the
+/// stream that held the row, the entry before the write and the entry it wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Write {
+    row: u16,
+    k: u16,
+    id: u64,
+    prior: Entry,
+    now: Entry,
+}
+
+/// One slot's entry as it stood at a press.
+#[derive(Debug, Clone, Copy)]
+struct Override {
+    row: u16,
+    k: u16,
+    id: u64,
+    at: Entry,
+    /// The slot's history before the press is gone (its prior entry was itself written at or after
+    /// the press): the snapshot keeps the live entry, as before the amendment.
+    exhausted: bool,
+}
+
+/// The snapshot's entries as they stood at a press (G8 as amended 2026-12-16; N7(b)): the press's
+/// replay fills them in its one forward pass over the ring, from the prior entries the ring keeps
+/// beside each controller write; the snapshot copied at the same capture start reads them instead
+/// of the live entries; the live table is never touched. A sparse set: at most [`Self::CAPACITY`]
+/// slots (one per ring entry), a dense slot index checked against the list, so nothing is cleared
+/// per press. Allocated once, before the audio thread owns it; every operation is bounded and
+/// allocation free.
+pub(crate) struct AtPress {
+    index: Box<[[u16; ENTRIES]]>,
+    list: Box<[Override]>,
+    len: usize,
+    /// The press the overrides were made for (`None`: no overrides).
+    ticket: Option<crate::record::start::Ticket>,
+}
+
+impl AtPress {
+    pub(crate) const CAPACITY: usize = 1024;
+
+    /// Main.
+    pub(crate) fn new() -> Self {
+        let blank = Override { row: 0, k: 0, id: 0, at: Entry::default(), exhausted: false };
+        AtPress { index: vec![[0; ENTRIES]; STREAMS].into_boxed_slice(), list: vec![blank; Self::CAPACITY].into_boxed_slice(), len: 0, ticket: None }
+    }
+
+    /// A press's replay begins: no override yet.
+    pub(crate) fn begin(&mut self, ticket: crate::record::start::Ticket) {
+        self.len = 0;
+        self.ticket = Some(ticket);
+    }
+
+    /// After the capture start that may have read them: the overrides are spent.
+    pub(crate) fn retire(&mut self) {
+        self.len = 0;
+        self.ticket = None;
+    }
+
+    fn find(&self, row: u16, k: u16) -> Option<usize> {
+        let i = usize::from(*self.index.get(usize::from(row))?.get(usize::from(k))?);
+        self.list[..self.len].get(i).filter(|o| o.row == row && o.k == k).map(|_| i)
+    }
+
+    /// The replay's next ring entry for slot `w`, in service order; `post` when it arrived at or
+    /// after the press at `press`. The first such write after the press fixes the slot's state at the
+    /// press as its prior entry, unless that prior entry was itself written at or after the press
+    /// (its history is exhausted: false is returned and the slot keeps the live entry). A write
+    /// before the press serviced after one of its slot's writes after it (arrival stamps out of
+    /// order) is part of the state at the press. True when the slot follows the press exactly: its
+    /// eligible changes are then replayed as timed events.
+    pub(crate) fn see(&mut self, w: &Write, post: bool, press: u64) -> bool {
+        match self.find(w.row, w.k) {
+            Some(i) if self.list[i].id == w.id => {
+                let o = &mut self.list[i];
+                if !post && !o.exhausted {
+                    o.at = w.now;
+                }
+                !o.exhausted
+            }
+            found if post => {
+                let exhausted = w.prior.order != 0 && w.prior.arrival >= press;
+                let o = Override { row: w.row, k: w.k, id: w.id, at: w.prior, exhausted };
+                let i = match found {
+                    Some(i) => i,
+                    None if self.len < self.list.len() => {
+                        self.len += 1;
+                        self.len - 1
+                    }
+                    // One override per ring entry: never full.
+                    None => return false,
+                };
+                self.list[i] = o;
+                if let Some(slot) = self.index.get_mut(usize::from(w.row)).and_then(|r| r.get_mut(usize::from(w.k))) {
+                    *slot = u16::try_from(i).unwrap_or(0);
+                }
+                !exhausted
+            }
+            _ => true,
+        }
+    }
+
+    /// The entry slot `k` of `row`, held by stream `id`, had at the press, when the press changed it.
+    fn at(&self, row: usize, id: u64, k: usize) -> Option<Entry> {
+        self.ticket?;
+        let (row, k) = (u16::try_from(row).ok()?, u16::try_from(k).ok()?);
+        self.find(row, k).map(|i| self.list[i]).filter(|o| o.id == id && !o.exhausted).map(|o| o.at)
+    }
 }
 
 /// The table: one row of [`ENTRIES`] per stream slot.
@@ -199,11 +317,22 @@ impl LiveControllers {
     /// snapshot keeps. False only for a stream outside the worker's slots ([`Stream::NONE`]), which
     /// is no live input. Bounded and allocation free.
     pub fn observe(&mut self, stream: Stream, channel: u8, message: &Message) -> bool {
-        let row = usize::from(stream.slot);
-        if row >= STREAMS {
+        if usize::from(stream.slot) >= STREAMS {
             return false;
         }
-        let Some((slot, value)) = slot_of(message) else { return true };
+        self.observe_at(stream, channel, message, 0);
+        true
+    }
+
+    /// [`LiveControllers::observe`] for a message that arrived at host time `arrival`: the write it
+    /// made, with the slot's entry before it (G8 as amended 2026-12-16), `None` when it wrote
+    /// nothing. Bounded and allocation free.
+    pub(crate) fn observe_at(&mut self, stream: Stream, channel: u8, message: &Message, arrival: u64) -> Option<Write> {
+        let row = usize::from(stream.slot);
+        if row >= STREAMS {
+            return None;
+        }
+        let (slot, value) = slot_of(message)?;
         if self.ids[row] != Some(stream.id) {
             // Another input in this slot: the one before it was detached, its state gone with it.
             let count = self.counts[row];
@@ -216,25 +345,38 @@ impl LiveControllers {
         }
         self.next = self.next.saturating_add(1);
         let k = usize::from(channel & 15) * KINDS + slot;
-        if self.entries[row][k].order == 0 {
+        let prior = self.entries[row][k];
+        if prior.order == 0 {
             let n = self.counts[row];
             self.written[row][n] = u16::try_from(k).unwrap_or(0);
             self.counts[row] = n + 1;
         }
-        self.entries[row][k] = Entry { value, order: self.next };
-        true
+        let now = Entry { value, order: self.next, arrival };
+        self.entries[row][k] = now;
+        Some(Write { row: stream.slot, k: u16::try_from(k).unwrap_or(0), id: stream.id, prior, now })
     }
 
     /// Every written entry of the rows of `streams` (the reader sorts by `order`): at most
     /// `streams.len()` x [`ENTRIES`]. Bounded and allocation free.
-    pub fn snapshot(&self, streams: &[u64], mut out: impl FnMut(StreamEntry)) {
+    pub fn snapshot(&self, streams: &[u64], out: impl FnMut(StreamEntry)) {
+        self.snapshot_at(streams, None, out);
+    }
+
+    /// [`LiveControllers::snapshot`], each slot a press changed read as it stood at the press
+    /// (`at_press`; a slot unwritten then is left out) and in its original write order. Bounded and
+    /// allocation free.
+    pub(crate) fn snapshot_at(&self, streams: &[u64], at_press: Option<&AtPress>, mut out: impl FnMut(StreamEntry)) {
         for (row, id) in self.ids.iter().enumerate() {
             let Some(stream) = *id else { continue };
             if !streams.contains(&stream) {
                 continue;
             }
             for &k in &self.written[row][..self.counts[row]] {
-                let (k, e) = (usize::from(k), self.entries[row][usize::from(k)]);
+                let k = usize::from(k);
+                let e = at_press.and_then(|p| p.at(row, stream, k)).unwrap_or(self.entries[row][k]);
+                if e.order == 0 {
+                    continue;
+                }
                 let channel = u8::try_from(k / KINDS).unwrap_or(0);
                 if let Some(message) = message(k % KINDS, e.value) {
                     out(StreamEntry { stream, channel, message, order: e.order });

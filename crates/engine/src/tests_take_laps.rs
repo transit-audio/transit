@@ -46,6 +46,12 @@ fn plan(start: Samples, pass: Option<Samples>, cycle: Option<Range>) -> Recordin
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     }
 }
 

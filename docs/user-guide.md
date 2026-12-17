@@ -104,8 +104,14 @@ session.
 
 ## Locked clips
 
-**Clip > Time Lock/Unlock** (Ctrl+Alt+L) and **Clip > Edit Lock/Unlock** (Cmd+L) protect a clip.
-Yes means the operation is allowed:
+Right-click a clip in the arrangement and choose **Lock Position** (a time lock) or **Lock
+Editing** (an edit lock); the same rows read **Unlock Position** and **Unlock Editing** while every
+selected clip holds that lock. They act on the selected clips: a right-click on a clip outside the
+selection selects it first, and a selection where only some clips hold the lock reads Lock and
+locks them all. Each is one undo step, and neither has a keyboard shortcut. With the arrangement
+focused, Shift+F10 opens the same menu for the selection. A locked clip shows a lock before its
+name; hovering it says which lock it holds (on a clip too narrow for both, the name keeps the
+room). Yes means the operation is allowed:
 
 | Operation | Time lock | Edit lock |
 |---|---|---|
@@ -113,63 +119,47 @@ Yes means the operation is allowed:
 | Trim it, keeping its material in place | Yes | No |
 | A range edit that splits or shortens it | No | No |
 | Delete, Cut or Clear it when it is selected | Yes | No |
-| Edit its contents (MIDI notes, gain, fades, loop) or mute it | Yes | No |
-| Rename it, color it or rate it | Yes | Yes |
+| Edit its contents (MIDI notes, fades, loop) | Yes | No |
+| Rename it or color it | Yes | Yes |
 | Have another clip placed over it | No | No |
-| Shift it with Cut Time or Insert Time | No | No |
 
 Separate splits a time-locked clip and both pieces keep the lock; it is refused on an edit-locked
 clip. Heal will not join a time-locked piece with one that is not. A time-locked clip keeps its
 position in samples when the tempo changes; an edit-locked clip that is not also time-locked moves
 with its bars, its notes, fades and loop with it, and a tempo change that would trim or shorten it
-is refused. Grouping, ungrouping or regrouping an edit-locked clip is refused. Send to Back and
-Bring to Front only change which clip is drawn on top (overlapping clips all play), so they work on
-locked clips. To change what a lock protects, unlock the clip first: there is no override.
+is refused. To change what a lock protects, unlock the clip first: there is no override.
 
 An operation that would break a lock is refused whole: nothing changes and the status line says
 why, naming the track: "Gtr has a locked clip where this would land" (a copy, paste, duplicate,
 repeat, drop from the browser, import, bounce or render landing on it), "Gtr has a locked clip in
-this range" (Cut, Clear, Insert Silence, Strip Silence or Cut Time over it), "Gtr has a locked clip
-this would move" (Cut Time or Insert Time before it), "Gtr has a locked clip in the comp edit"
-(choosing a take over it, or choosing a locked take), or "Gtr has an edit-locked clip: unlock it to
-change it".
+this range" (Cut or Clear over it), "Gtr has a locked clip in the comp edit" (choosing a take over
+it, or choosing a locked take), or "Gtr has an edit-locked clip: unlock it to change it".
 
 With a selection of locked and unlocked clips, an edit that changes each clip on its own applies
-to the others and the edit-locked clips stay as they are: Delete, Cut, clip gain, mute and effects,
-MIDI note edits (Transpose, Quantize, velocity, duration, Flatten and Restore Performance),
-Separate, the trims, fades, Heal and process in place. It is one undo step, and the status line
-says how many clips were kept and on which tracks ("Kept 1 edit-locked clip on Gtr: unlock it to
-separate it"). Moves, nudges, spacing and quantize to grid do the same with clips under either lock
-("Kept 1 locked clip on Gtr: unlock it to move it"). With only locked clips selected, the edit is
-refused. An edit made across clips together is refused whole when one of them is edit-locked,
-because applying it to the others alone would give a different result from the one asked for: a
-crossfade between a locked and an unlocked clip, a Heal joining them, Separate at Transients when
-the transients come from a mix that holds an edit-locked clip, a move of clips that share a group
-with a locked one, and grouping, ungrouping or regrouping. A process in place of edit-locked clips
-alone is refused before anything is rendered.
+to the others and the edit-locked clips stay as they are: Delete, Cut, MIDI note edits (Transpose,
+Quantize, velocity, duration), Separate, the trims, fades and Heal. It is one undo step, and the
+status line says how many clips were kept and on which tracks ("Kept 1 edit-locked clip on Gtr:
+unlock it to separate it"). Moves and nudges do the same with clips under either lock ("Kept 1
+locked clip on Gtr: unlock it to move it"). With only locked clips selected, the edit is refused.
+An edit made across clips together is refused whole when one of them is edit-locked, because
+applying it to the others alone would give a different result from the one asked for: a crossfade
+between a locked and an unlocked clip, or a Heal joining them.
 
 The edit lock protects musical content, position and playback behavior, not descriptive metadata:
-renaming, recoloring and rating apply to every clip, locked or not.
+renaming and recoloring apply to every clip, locked or not.
 
-Cut and Copy of selected clips take only those clips, whole, never another clip between them. In
-Slip mode a Cut leaves the gaps empty; in Shuffle mode it closes them as a range Cut does, keeping a
-selected edit-locked clip in its place, and it is refused when closing the gaps would move a locked
-clip ("Gtr has a locked clip this would move").
+Cut and Copy of selected clips take only those clips, whole, never another clip between them. A Cut
+leaves the gaps empty.
 
 While you drag, the clips that would land on a locked clip are hatched, and so is the clip in the
 way. An overwriting loop drag stops at a locked clip.
 
-An edit lock protects a clip on its own playlist, not the track's choice of playlist: you can
-select, create or duplicate a playlist without unlocking anything, and the locked clip stays as it
-is on the playlist it belongs to. A copy of a locked clip, on a duplicated playlist or anywhere
-else, is locked the same way. A duplicated playlist's clips, and the clips Copy to New Playlist
-makes, keep their clip effects and their other clip settings (elastic and conform settings, the
-performance Restore Performance goes back to).
+A copy of a locked clip is locked the same way.
 
 A recording pass that would land on a locked clip, in any of its loop passes, is not placed: the
 take is kept in the unplaced takes and the status line says "Gtr has a locked clip where this pass
 recorded". A MIDI overdub into an edit-locked clip is refused the same way; a time-locked clip
-takes it. A track or playlist that holds an edit-locked clip is not deleted, and Flatten and Delete
+takes it. A track that holds an edit-locked clip is not deleted, and Flatten and Delete
 Take never remove one: unlock it first.
 
 ## Piano roll
@@ -228,7 +218,7 @@ it does not delete them. Drag the start edge back out and they return exactly wh
 played. The start edge drags back as far as the session start (bar 1, or the start of a zone before
 bar 1), or further when the clip's earliest hidden note or controller move is before that: then it
 stops exactly at that event. Another clip on the track in the way stops the trim at that clip. A
-looped clip's start stops at the session start. Trim Start to Insertion and Trim to Selection work the same way. A note
+looped clip's start stops at the session start. Edit > Trim Start to Cursor and Crop to Selection work the same way. A note
 that starts before the edge is silent as a whole, even if it is still held after the edge: a chord
 held across the edge stays silent until the edge is dragged back before it. The end edge already
 worked this way: notes past it stay in the clip and do not play. The end edge and the loop handle of
@@ -686,8 +676,8 @@ the newest when you stop. Takes work the same for audio and MIDI.
   from a later autosave does not place the take a second time.
 - **A recording that cannot be placed.** A recording that would need a take number past
   4,294,967,295, or whose audio or MIDI cannot go where it was recorded (its track was deleted, or it
-  would keep the material under it on a frozen track as the previous take, and a frozen track's
-  playlist cannot be copied, or it would go on a frozen track at all: transit never unfreezes a
+  would keep the material under it on a frozen track as the previous take, and a frozen track
+  cannot gain a take lane, or it would go on a frozen track at all: transit never unfreezes a
   track or renders it again for you), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
   says "Recording kept but not placed:" and why.
@@ -770,13 +760,10 @@ when its first clip starts mid-bar), so they line up when imported at one positi
 falls that many whole bars into each file: one bar in for a one-bar zone. Without a zone the files
 start at bar 1, as before.
 
-**File > Export > MIDI…** writes one Standard MIDI File with a track per MIDI or instrument track
-(`file.export_midi`). Each clip is written as it plays: a note that starts past the clip's end is
-left out, a note held over the end stops there, and a looped clip's repeats are written out. The
-notes are the clips' own: real-time properties, track offsets and MIDI effects are not applied.
-Muted clips are left out, since a MIDI file cannot mark them muted; muted tracks are included.
-MIDI file and consolidated exports move markers before the export start to the start and say how
-many were moved.
+The MIDI files of a consolidated export write each clip as it plays: a note that starts past the
+clip's end is left out, a note held over the end stops there, and a looped clip's repeats are
+written out. Muted tracks are included. Consolidated exports move markers before the export start to
+the start and say how many were moved.
 
 With Opus the bit depth row gives way to **Bitrate**: 96, 128, 160 (the default), 192 or 256 kb/s
 for stereo; a mono bus offers 96 (the default), 128 or 160 kb/s.
@@ -797,7 +784,7 @@ five above); a `path` ending in `.opus` picks Opus on its own.
 
 Choose **Track > Bounce in Place** (Commit, **Alt+Shift+C**) to print the focused track through
 its inserts, before its fader. The print starts at bar 1 and ends two seconds after the last clip
-on the active playlist. Until prints can start before bar 1, this print (and Commit) leaves out
+on the track's playing take. Until prints can start before bar 1, this print (and Commit) leaves out
 anything a track plays in the pre-count zone before bar 1; the source keeps it. With the source set
 to Mute, Mute and deactivate, or Hide, the status line says when that part stops playing; choose
 Leave to keep it sounding. There is no notice if the source track or all its clips before bar 1
@@ -807,9 +794,9 @@ been running for a few seconds, as live play from a stop does, so a plug-in's st
 land in a print.
 
 - **Destination:** **New track** creates **\<name> bounce** directly under the source and copies its
-  volume, output and sends. **Existing track** adds the print to the active playlist of a visible,
+  volume, output and sends. **Existing track** adds the print to the playing take of a visible,
   unfrozen audio track other than the source. It overwrites material inside the printed range,
-  preserving material outside it, just like pasting over clips in Slip mode.
+  preserving material outside it.
 - **Source:** **Leave** keeps it unchanged. **Mute** (the default) mutes it only: it stays active
   and its plug-ins keep running; Mute means mute, as in Logic's Bounce in Place.
   **Mute and deactivate** mutes it and deactivates it, stopping its plug-ins while keeping it
@@ -975,6 +962,36 @@ running, and Audio Devices and the status line say "The chosen input "..." is no
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
 
+### The playhead and output latency
+
+While transit plays, the playhead and the position readouts show what Main is playing now: the
+audio leaving your interface, as far as the audio system reports its output delay. Plug-ins that
+report latency make transit render ahead of what you hear (delay compensation), and the interface
+adds its own output delay; the playhead sits behind the render by both, so it lines up with the
+sound. Commands that act "at the playhead" while playing act where the playhead is drawn: Add
+Marker, Cycle on, Rewind and Fast Forward, the tempo and meter fields, step entry, slice placement
+and the audio editor's zoom. A click on the ruler moves the playhead at once, and it waits there
+until the new place is heard.
+
+**Audio > Audio Devices > System** shows an **Output latency** line beside the Calibration line:
+the interface's output delay as the driver reports it (transit does not verify it) plus the plug-in
+delay compensation. When the audio system reports its buffer only, or no output delay at all, the
+line says so, and the playhead may run ahead of the sound by what is not reported. A loopback
+calibration times the round trip and is not used for the playhead.
+
+After a change of what delays the audio (inserting, removing, reordering or bypassing a device, a
+routing change, adding or deleting a track, freezing, Low Latency on or off, or a plug-in changing
+its own latency), the line says **(estimating: audio timing not settled)** for a moment, from
+under half a second in a small session to several seconds in a large one; meanwhile the playhead
+may be off the sound by up to the compensation involved, and it waits in place while the
+compensation grows. Fader, pan, mute, solo, parameter moves and clip edits change nothing here.
+With **Delay Compensation** off the line says so: the playhead follows Main through the master
+inserts only, and tracks with latent plug-ins sound later than it.
+
+Meters, the metronome's visual pulse and the MIDI Monitor still run slightly ahead of the playhead,
+and a punch in on the fly starts its take where the audio is rendered, up to the same delay after
+the drawn playhead.
+
 ### Input and output paths
 
 **Audio > Audio Devices > I/O paths** names channels of the open devices as paths ("In 1",
@@ -1013,7 +1030,9 @@ A hardware insert or External Instrument measurement remembers the input it came
 is used only while that input is open; through another input, or one a figure from an older build
 cannot name, the card says **Measure again** and the insert counts no latency, as an unmeasured
 one does. A result waiting for **Keep** is dropped when the device, its input or the rate changes. Paths and measurements are saved on this
-machine in ui.json, never in the session.
+machine in ui.json, never in the session. So **Keep** is not an undo step, and Undo does not bring back a
+measurement that Keep replaced; on an External Instrument's card the manual latency, MIDI Out and
+Return are edits of the session, and each is one undo step.
 
 A measurement also remembers the rate the audio device ran at and how transit timed its input. On a
 device whose input and output run together (native ASIO, JACK) at 1x, transit lines the input up with

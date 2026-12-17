@@ -143,7 +143,7 @@ Contributors add one entry file and never commit the generated blocks of `docs/k
 
 ## Scheduling-condition equivalence (#210)
 
-`crates/mix/tests/sched_equivalence.rs` proves that the render workers' task graph changes nothing but which blocks a strip misses: for every keyed topology, the continuity session and a graph change under a held task, a seeded stall schedule is replayed through deterministic seams (no clock decides who misses, E49), the missed blocks are exactly the counted skips, the output equals a serial render with those blocks muted on every sample, and each strip's state fingerprint (plug-in state, key and delay lines, MIDI) matches at every block boundary. It runs 32 seeds per case by default (`TRANSIT_SCHED_SEEDS=<n>` raises it locally); a failure prints the case, the seed and a minimal schedule found by shrinking. Reproduce one with `TRANSIT_SCHED_SEED=<seed> cargo test -p transit-mix --test sched_equivalence -- --nocapture`; land the minimal schedule as a named `#[test]` that calls `regression(&topology, workers, &Schedule::new(&[...]))` with the printed literal (see `regression_a_chain_held_at_each_link`), named after what it found, in the same change as the fix.
+`crates/mix/tests/sched_equivalence.rs` proves that the render workers' task graph changes nothing but which blocks a strip misses: for every keyed topology, the continuity session and a graph change under a held task, a seeded stall schedule is replayed through deterministic seams (no clock decides who misses, E49), the missed blocks are exactly the counted skips, the output equals a serial render with those blocks muted on every sample, and each strip's state fingerprint (plug-in state, key and delay lines, MIDI) matches at every block boundary. It runs 8 seeds per case by default and 32 in release qualification (`TRANSIT_SCHED_SEEDS=<n>` sets it; see "Release-only sweeps"); a failure prints the case, the seed and a minimal schedule found by shrinking. Reproduce one with `TRANSIT_SCHED_SEED=<seed> cargo test -p transit-mix --test sched_equivalence -- --nocapture`; land the minimal schedule as a named `#[test]` that calls `regression(&topology, workers, &Schedule::new(&[...]))` with the printed literal (see `regression_a_chain_held_at_each_link`), named after what it found, in the same change as the fix.
 
 The suite needs the `testing` cargo feature of `transit-mix` (which turns on `transit-dsp`'s): it compiles the seams the gate uses, `Plugin::fingerprint` and the strip state fingerprints, the muted serial blocks, the deterministic deadline and the per-block views (`crates/mix/src/fingerprint.rs`, `sched_seam.rs`, `strip_pool/seam.rs`), and `transit-rt`'s `testing` feature compiles the schedule and its shrinker (`worker_set::schedule`). Each is enabled only by a `[dev-dependencies]` entry (`transit-mix` names itself there), so tests and `--all-targets` lints get it and a release build (`cargo build --release`, `release.yml`) never compiles it; nothing has to be passed by hand. More seeds: `TRANSIT_SCHED_SEEDS=256 cargo test -p transit-mix --test sched_equivalence -- --nocapture`; one seed: `TRANSIT_SCHED_SEED=<n>` (the same command).
 
@@ -153,6 +153,19 @@ Skip/Discard reference, snapshots, deadline reclaims and zero callback allocatio
 ```sh
 TRANSIT_RENDER_TAIL=1 cargo test --locked -p transit-mix --test render_tail --test sched_equivalence_tail --test render_graph --test sched_equivalence
 ```
+
+## Release-only sweeps
+
+Some suites sweep an axis (callback sizes, sample rates and channel counts, seeds, random cases) whose every point runs the same assertions. The push gate (`ci.yml`, and a local `cargo test`) runs a default subset chosen so that each distinct regime is still covered and each recorded mutation is still caught; the `qualify` job of `release.yml` runs the full sweep before a release publishes. Nothing is removed: a point outside the default subset runs at every release. The variables:
+
+| variable | default (push gate) | release (`release.yml`) |
+|---|---|---|
+| `TRANSIT_RELEASE_SWEEPS=1` | playback `system_audio` simulations: drift at 128, 480, 1440 and 4096-frame callbacks; QPC skew at 128; late callbacks at 480 and 8192; arrival jitter at 480; the spell rows without 960 | every callback size (drift also at 256, 512, 960, 1024, 2048; the others at their full lists) |
+| `TRANSIT_RELEASE_SWEEPS=1` | dsp `print_completeness`: every witness at 44.1 kHz stereo | every witness at 44.1, 48 and 96 kHz, mono and stereo |
+| `TRANSIT_RELEASE_SWEEPS=1` | engine `hostile_params` 2 random cases, `hostile_sessions` 32 | 6 and 96 |
+| `TRANSIT_SCHED_SEEDS=<n>` | 8 seeds per case (corpus 4) | 32 |
+
+Shrunk regressions stay in the default whatever the count: the `regression_*` tests in `crates/mix/tests/sched_equivalence.rs` and the `.proptest-regressions` files of the engine's hostile tests. To run a release sweep locally, set the variable for the one suite, for example `TRANSIT_RELEASE_SWEEPS=1 cargo test --locked -p transit-playback --lib system_audio`.
 
 ## Oracle null tests
 

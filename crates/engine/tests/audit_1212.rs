@@ -32,6 +32,12 @@ fn plan(end: Samples) -> Recording {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        press_format: false,
+        latch_id: None,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     }
 }
 

@@ -201,7 +201,7 @@ impl History {
     /// frame captured at `opened_ns` plus its frames' nominal duration and delivered at its end,
     /// every stamp a valid backend estimate. Fed through [`History::push`], as the clock worker
     /// feeds it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn clean_for_test(key: ClockKey, rate: u32, block: u32, opened_ns: u64, frames: u64) -> Self {
         let ns = |frames: u64| u64::try_from(u128::from(frames) * 1_000_000_000 / u128::from(rate)).unwrap_or(u64::MAX);
         let mut history = Self::new(key, rate);

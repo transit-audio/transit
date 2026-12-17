@@ -11,7 +11,7 @@ use super::*;
 fn crashed_over(root: &Path, s: &transit_model::Session, a: TrackId, plan: &Recording, frames: i64) -> (crate::autosave::Leftover, Recording) {
     let audio = root.join(crate::io::sanitize_name(&s.name)).join("Audio Files/A_01.wav");
     write_take(&audio, frames);
-    let plan = Recording { takes: vec![crate::io::Take { track: a, path: audio, channels: 1 }], end: None, ..plan.clone() };
+    let plan = Recording { takes: vec![crate::io::Take::new(a, audio, 1)], end: None, ..plan.clone() };
     let w = crate::autosave::Autosaver::new(root.to_path_buf());
     w.write(std::sync::Arc::new(s.clone()), None, Some(plan.clone()));
     drop(w);

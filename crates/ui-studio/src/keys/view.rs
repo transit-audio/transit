@@ -218,10 +218,13 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         ui.ctx().request_repaint_after(delay);
     }
     layout.step_on = step_cur.is_some();
+    layout.playhead = None;
     if app.is_playing() {
-        let rel = to_rel(app.engine.transport.position);
+        // At the heard position: what Main plays now (ADR 0072 section 3).
+        let rel = to_rel(app.heard_position());
         let px = map.x(rel);
         p.line_segment([pos2(px, ruler.min.y), pos2(px, vel.max.y)], Stroke::new(1.5, TOKENS.accent));
+        layout.playhead = Some(px);
         // Page the view so the playhead stays on screen, only while it plays inside what the editor
         // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
         // its clip (#785).

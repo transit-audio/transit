@@ -75,7 +75,7 @@ fn a_crash_right_after_a_refusal_lists_the_kept_file_and_places_nothing() {
     let take = root.join(crate::io::sanitize_name(&e.session().name)).join("Audio Files/Vox_01.wav");
     let kept = transit_model::refused_start_file(&take);
     write_wav(&kept, 480);
-    let plan = Recording { rate: 48_000, takes: vec![Take { track, path: take.clone(), channels: 1 }], ..Recording::new(48_000) };
+    let plan = Recording { rate: 48_000, takes: vec![Take::new(track, take.clone(), 1)], ..Recording::new(48_000) };
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(plan));
     drop(w);

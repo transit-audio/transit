@@ -381,7 +381,8 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         (Some(a), _, _) => (a, a),
         (None, Some(a), Some(b)) => (a, b),
         _ if kind == MarkerKind::Selection => (sel.start, sel.end),
-        _ => (if e.transport.playing { e.transport.position } else { sel.start }, sel.start),
+        // While playing, under the drawn playhead (ADR 0072 section 3).
+        _ => (if e.transport.playing { e.transport.playhead() } else { sel.start }, sel.start),
     };
     let s = e.session_mut();
     let n = s.markers.len() + 1;

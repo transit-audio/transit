@@ -85,6 +85,8 @@ struct Job {
     monitor_armed: bool,
     no_suspend: bool,
     frame: u64,
+    /// The sub-block's number (ADR 0072 definition 4).
+    sub: u64,
     /// The engine had live input this block (its emptiness is all a worker strip reads of it).
     duplex: bool,
     /// The engine's live input was aligned with the #709 term in force this block.
@@ -126,6 +128,7 @@ impl Job {
             monitor_armed: true,
             no_suspend: false,
             frame: 0,
+            sub: 0,
             duplex: false,
             aligned: false,
             no_input: vec![Vec::new()],
@@ -154,6 +157,7 @@ impl Job {
             monitor_armed,
             no_suspend,
             frame,
+            sub,
             duplex,
             aligned,
             no_input,
@@ -179,6 +183,7 @@ impl Job {
                 monitor_armed: *monitor_armed,
                 no_suspend: *no_suspend,
                 frame: *frame,
+                sub: *sub,
                 marker,
                 aligned: *aligned,
                 gains,
@@ -1032,6 +1037,7 @@ impl StripPool {
             job.monitor_armed = b.live.monitor_armed;
             job.no_suspend = b.live.no_suspend;
             job.frame = b.live.frame;
+            job.sub = b.live.sub;
             job.duplex = !b.live.input.is_empty();
             job.aligned = b.live.aligned;
             job.graph = 0;
@@ -1232,7 +1238,9 @@ mod graph_tests;
 #[cfg(test)]
 mod latency_away_tests;
 #[cfg(test)]
-pub(crate) use tests::SWITCH;
+pub(crate) use tests::switches;
 
+#[cfg(test)]
+mod heard_tests;
 #[cfg(test)]
 mod tail_tests;

@@ -17,7 +17,6 @@ use super::graph_tests::{Hold, STALL, as_callback};
 use super::*;
 use crate::render_path::{PATH_TAIL, PATH_WORKERS};
 use crate::tests::PlanRig;
-use std::sync::PoisonError;
 use transit_model::Insert;
 
 const BLOCK: usize = 256;
@@ -174,7 +173,7 @@ fn run(miss: Miss, workers: usize, tail: bool) {
 /// [`run`] for the session `make` publishes, whose serial render has Main arrive at `arrival` in
 /// every block (Monitor first heard there); `what` names the session in a failure.
 fn run_session(miss: Miss, workers: usize, tail: bool, make: MakeRig, arrival: usize, what: &str) {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     MixEngine::force_tail(tail);
     let want = reference(make);
     assert_eq!(onset(&want), Some(arrival), "the reference: Monitor is heard at Main's arrival (its own {OWN} plus {})", arrival - OWN);
@@ -288,7 +287,7 @@ const BEFORE: usize = 4;
 /// first block, as the serial reference (where Bed renders) does. A device change or a reset
 /// reaches the delay walk the same way: an adoption whose new chain has not rendered yet.
 fn after_an_insert_change(workers: usize, tail: bool) {
-    let _switch = SWITCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     MixEngine::force_tail(tail);
     let want = {
         let (mut rig, _, next) = rig_before_a_change(&Arc::default());
@@ -472,4 +471,68 @@ lookahead! {
     on_the_tail_graph_a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_1_worker: Miss::Held, 1, true;
     on_the_tail_graph_a_held_strip_counts_its_lookahead_at_the_lanes_block_start_value_on_8_workers: Miss::Held, 8, true;
     on_the_tail_graph_an_unstarted_strip_counts_its_lookahead_at_the_lanes_block_start_value: Miss::Unstarted, 0, true;
+}
+
+/// The block's `S` (ADR 0072 definition 4) for a run of [`BLOCKS`] blocks.
+fn s_of(rig: &mut PlanRig) -> Vec<usize> {
+    (0..BLOCKS)
+        .map(|b| {
+            block(rig, b);
+            rig.eng.heard_block().s
+        })
+        .collect()
+}
+
+/// On the recording-placement line a strip's latency terms observe what its render counts (ADR
+/// 0072 definition 4 (c)), and the render starts the strip's sum again. The block's preparation
+/// (#837) reads the chain's latency WITHOUT observing it: were it to observe, a strip whose render
+/// misses the block (here taken back unrendered, `Unstarted`, so it stays home and is gathered)
+/// would add its terms once more in every missed block with no render to reset them, and the
+/// block's `S` would grow past the serial render's: an approximate bound wider than any delay
+/// held. The latency here is a latent instrument's (the head of the strip, where an External
+/// Instrument's and a frozen track's are counted) and a latent insert's.
+#[test]
+fn a_strip_whose_render_misses_the_block_adds_its_latency_terms_to_s_at_most_once() {
+    for (make, what) in [(taken_output_rig as MakeRig, "latent instrument"), (rig as MakeRig, "latent insert")] {
+        let _switch = crate::strip_pool::switches();
+        MixEngine::force_tail(false);
+        let want = s_of(&mut make(&Arc::default()).0);
+        let (mut rig, bed) = make(&Arc::default());
+        assert_eq!(rig.eng.start_render_workers_with(16, 0), 0);
+        let at = rig.eng.strip_index(bed).unwrap();
+        let (got, outcomes) = as_callback(move || {
+            let (mut got, mut outcomes) = (Vec::new(), Vec::new());
+            for b in 0..BLOCKS {
+                if b < MISSED {
+                    // No worker and no cost history: taken back unrendered whatever the clock says.
+                    rig.eng.clock_deadline();
+                    rig.eng.set_strip_deadline(Some(Duration::ZERO));
+                } else {
+                    if b == MISSED {
+                        rig.eng.set_strip_cost(at, Duration::from_nanos(1));
+                    }
+                    rig.eng.set_strip_deadline(Some(STALL));
+                    rig.eng.hold_until_alone(&[]);
+                }
+                block(&mut rig, b);
+                got.push(rig.eng.heard_block().s);
+                outcomes.push(rig.eng.strip_outcomes()[at]);
+            }
+            rig.eng.clock_deadline();
+            let PlanRig { eng, .. } = rig;
+            drop(eng.into_retired());
+            (got, outcomes)
+        });
+        assert!(
+            outcomes[..MISSED].iter().all(|o| *o == Some(Outcome::Overrun(OverrunCause::Unstarted))),
+            "{what}: the strip misses its first blocks: {outcomes:?}"
+        );
+        assert!(want.iter().all(|s| *s >= BED), "{what}: the serial render counts the strip's latency in S: {want:?}");
+        for (b, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!(
+                g <= w,
+                "{what}: block {b}: S is {g}, past the serial render's {w}: the missed strip's terms were added again; S per block {got:?}, serial {want:?}"
+            );
+        }
+    }
 }

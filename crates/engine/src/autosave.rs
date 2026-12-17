@@ -567,12 +567,20 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
+    // Interrupted take files and MIDI journals nothing accounts for, found whether the plan is readable or not,
+    // before anything of the pass is placed or listed (ADR 0073 amendment 2026-12-13, 4.6).
+    let journal = pass_journal(left);
+    let accounted = crate::orphan_takes::accounted(&s, left.origin.as_deref(), plan.as_ref(), journal.as_deref(), left.dir.parent(), &left.dir);
+    let orphans = crate::orphan_takes::discover(&known_take_folders(left), &accounted);
+    let pass_id = plan.as_ref().and_then(|p| p.pass_id);
     // Checked before any work for the pass (O.4.3, amended 2026-12-08 (2)).
     if let Some(why) = plan.as_ref().and_then(|p| Some(crate::io::inconsistent_listing(&s, p, p.pass_id?)).flatten()) {
         // No take file is repaired or read for the pass, nothing is placed; the entries stay listed.
         home_relative(&mut s, left.origin.as_deref());
         install(e, s, left.origin.clone());
         let refused = crate::io::unreadable_kept(e, &why, crate::io::MidiOutcome::Refused).refused;
+        // Nothing is tagged for a pass whose listing is not consistent: found files are listed for discovery only.
+        crate::orphan_takes::keep(e, orphans, None);
         return Ok(Recovery { missing, midi: Ok(crate::midi_journal::Recovered { refused: refused.clone(), ..no_midi() }), refused });
     }
     let unfinished = plan.map(|plan| {
@@ -583,8 +591,31 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     install(e, s, left.origin.clone());
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
     let pass = match journal_pass(left) {
+        // A punch that expected MIDI and left no journal (the press to the first host frame after
+        // the latch, open row (iv)): whether it latched, or anything was played, cannot be told,
+        // so it is said once, claiming neither; a mixed pass is refused whole (ADR 0073 part 7.8).
+        Midi::None if midi_unrecovered(left, &plan) => {
+            if plan.takes.is_empty() {
+                e.warn(PUNCH_MIDI_NOT_RECOVERED.to_string());
+                None
+            } else {
+                let why = PUNCH_MIDI_REFUSED.to_string();
+                let kept = crate::io::keep_pass(e, &plan, takes, why.clone(), None);
+                crate::orphan_takes::keep(e, orphans, pass_id);
+                let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
+                return Ok(Recovery { missing, midi, refused: Some(why) });
+            }
+        }
         Midi::None => None,
         Midi::Pass(pass) => Some(*pass),
+        Midi::Conflict { why, journal } => {
+            // Contradicting evidence: the pass is kept whole and unplaced, the journal listed and
+            // never touched; retrying cannot help, so the sentence says only what and where.
+            let kept = crate::io::keep_pass(e, &plan, takes, why.clone(), Some(&journal));
+            crate::orphan_takes::keep(e, orphans, pass_id);
+            let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
+            return Ok(Recovery { missing, midi, refused: Some(why) });
+        }
         Midi::Unavailable { why, listed } => {
             // The MIDI the pass recorded can't be had: its audio is never placed without it (#25).
             // The status line gets the short form; the warning and the unplaced takes say what to do.
@@ -594,22 +625,82 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
                  or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing"
             );
             let kept = crate::io::keep_pass(e, &plan, takes, guidance, listed.as_deref());
+            crate::orphan_takes::keep(e, orphans, pass_id);
             let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
             return Ok(Recovery { missing, midi, refused: Some(status) });
         }
     };
     let before = e.session_arc();
+    let said = e.message_pushes();
+    let noticed = e.notices().mark();
+    // A pass started from stop that expected MIDI, no journal found by its identity, and a journal
+    // whose header cannot be read in its folders (the coordinator's R1, 2026-12-16): its audio is
+    // placed (it stands alone on the timeline; a punch is refused whole above, part 7.8), and the
+    // MIDI loss is said next to the journal's own line.
+    let midi_unread = pass.is_none() && midi_unread(left, &plan) && orphans.journals.iter().any(|j| !j.readable);
     // Placed as Stop places it: material under the take stays as the previous take (#25).
-    let placed = crate::io::place_pass(e, &plan, takes, true, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
-    // A journal cut off by the crash: its complete records were placed, and it is said (O.5.2).
-    if let (Some(n), None) = (pass.as_ref().and_then(|p| p.cut_off), &placed.refused) {
+    let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
+    crate::orphan_takes::keep(e, orphans, pass_id);
+    if midi_unread {
+        // Once for the pass, placed or refused (a refusal never swallows a loss already known,
+        // review delta2 D: retrying the kept pass cannot recover this MIDI); a notice on each armed
+        // MIDI track the plan names. A plan naming none (an older build's) leaves the tracks
+        // unknown: said without a name, never guessed.
+        e.warn(MIDI_NOT_RECOVERED.to_string());
+        let said: Vec<_> =
+            plan.midi_tracks.iter().map(|&t| crate::recording_notice::Said::new(t, crate::recording_notice::Reason::MidiUnrecovered)).collect();
+        e.say_recording_outcomes(pass_id, &said);
+    }
+    // A journal cut off by the crash: said (O.5.2), placed or refused (R2: a refusal adds to the
+    // report and never replaces it, review delta4 section 5C).
+    if let Some(n) = pass.as_ref().and_then(|p| p.cut_off) {
         e.warn(crate::midi_journal::cut_off_note(n));
+    }
+    // A take whose placement was latched but whose shift was not written recovers with 0 and is
+    // said (ADR 0073 rule 3.12); a plan or journal written before the shifts existed says nothing.
+    let midi_missing = pass.as_ref().is_some_and(|p| crate::take_placement::Shifts(&p.shifts).any_missing(p.events.iter().map(|ev| &ev.track)));
+    if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing) || midi_missing) {
+        e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
+    }
+    // A take whose plan says its press lead was dropped (`press_dropped`, read backward-compatibly:
+    // it keeps the reason for an actual lost lead, ADR 0073 amendment 2026-12-13, part 6) and whose
+    // file verifies no origin starts at its latch, and which placed a clip (a take that placed nothing,
+    // such as a 0-byte file, is not said of): part 5's "No press lead survived", once for the
+    // pass, as reconciliation says it of a file whose descriptor records a lost press (never a
+    // second time beside it). A take whose file verifies its origin is not counted: its descriptor
+    // says what it holds, whatever the plan says (4.3).
+    // Each such take is its own notice on its track (the recording-notice rulings of 2026-12-15),
+    // never a second one for a track reconciliation already said lost; the log says it once.
+    let dropped: Vec<(transit_model::TrackId, std::path::PathBuf)> = plan
+        .takes
+        .iter()
+        .filter(|t| t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_)))
+        // Only of a take that placed a clip: a sentence about a recording that placed nothing is wrong (R1, 2026-12-16).
+        .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
+        .map(|t| (t.track, t.path.clone()))
+        .collect();
+    let lost = crate::take_placement::PRESS_LEAD_LOST_NOTE;
+    if placed.refused.is_none() && !dropped.is_empty() {
+        if !e.messages_since(said).iter().any(|m| m == lost) {
+            e.warn(lost.to_string());
+        }
+        let said_lost = |track: transit_model::TrackId, ev: &crate::notice::Event| {
+            ev.class.id == crate::recording_notice::LOST.id && matches!(&ev.subject, crate::notice::Subject::Track { id, .. } if *id == track)
+        };
+        let new: Vec<crate::recording_notice::Said> = dropped
+            .into_iter()
+            .filter(|(t, _)| !e.notices().since(noticed).any(|ev| said_lost(*t, ev)))
+            .map(|(track, path)| crate::recording_notice::Said::new(track, crate::recording_notice::Reason::Lost).of_file(&path))
+            .collect();
+        e.say_recording_outcomes(pass_id, &new);
     }
     let midi = Ok(match (pass, placed.midi) {
         (None, _) => no_midi(),
         (Some(pass), crate::io::MidiOutcome::Placed(ids)) => crate::midi_journal::recovered(e, &before, &pass, ids),
         (Some(pass), crate::io::MidiOutcome::Empty) => crate::midi_journal::recovered(e, &before, &pass, Vec::new()),
-        (Some(_), crate::io::MidiOutcome::Refused) => crate::midi_journal::Recovered { refused: placed.refused.clone(), ..no_midi() },
+        (Some(pass), crate::io::MidiOutcome::Refused) => {
+            crate::midi_journal::Recovered { refused: placed.refused.clone(), cut_off: pass.cut_off, ..no_midi() }
+        }
     });
     Ok(Recovery { missing, midi, refused: placed.refused })
 }
@@ -651,6 +742,53 @@ pub(crate) fn install(e: &mut Engine, s: Session, origin: Option<String>) {
 /// The session file an autosave folder was autosaved from, if it had one.
 pub(crate) fn origin_of(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(ORIGIN)).ok().filter(|o| !o.is_empty())
+}
+
+/// What recovery says, once, of a punch whose plan expected MIDI when no journal of it is found
+/// (the openrow ruling a, approved by the maintainer 2026-12-15): it claims neither that recording
+/// started nor that notes were lost. A warning in plain text (design language, "Warnings and
+/// errors").
+pub const PUNCH_MIDI_NOT_RECOVERED: &str = "No MIDI was recovered from this Record press. If you played anything, it may have been lost.";
+
+/// What recovery says, once, of a pass started from stop that expected MIDI when no journal names
+/// it and a MIDI journal whose header cannot be read lies in its folder (the coordinator's R1,
+/// 2026-12-16): its audio is placed, and its MIDI loss is said, claiming neither that anything was
+/// played nor which journal was its. Also each armed MIDI track's notice when the plan names them.
+pub const MIDI_NOT_RECOVERED: &str = "No MIDI was recovered from this recording. If you played anything, it may have been lost.";
+
+/// Why a mixed punch with no journal found is kept but not placed (ADR 0073 part 7.8: its audio
+/// is never placed without its MIDI), in the refused-pass sentence ([`crate::takes::pass::refused_note`]).
+pub const PUNCH_MIDI_REFUSED: &str = "no MIDI was recovered from its Record press. If you played anything, it may have been lost";
+
+/// Is the pass of `left` (its plan `plan`) a punch whose prepared plan expects MIDI, names no
+/// journal and was not placed by Stop? Then no journal was found for it ([`journal_pass`] said
+/// none). A pass started from stop, whose count-in alone shows nothing started, is not one (ADR
+/// 0039 O.5.3).
+fn midi_unrecovered(left: &Leftover, plan: &Recording) -> bool {
+    plan.punch_in && plan.midi_expected && plan.midi_journal.is_none() && left.midi_journal.is_none() && !left.midi_placed
+}
+
+/// Is the pass of `left` (its plan `plan`) one started from stop whose prepared plan expects MIDI,
+/// names no journal and was not placed by Stop? Then, with no journal found for it and an
+/// unreadable one in its folders, its MIDI was not recovered ([`MIDI_NOT_RECOVERED`]).
+fn midi_unread(left: &Leftover, plan: &Recording) -> bool {
+    !plan.punch_in && plan.midi_expected && plan.midi_journal.is_none() && left.midi_journal.is_none() && !left.midi_placed
+}
+
+/// The reasons a recording found at recovery and listed for discovery only is listed with
+/// (ADR 0073 amendment 2026-12-13, 4.6; the judge's ruling A).
+pub use crate::orphan_takes::{JOURNAL as DISCOVERED_JOURNAL, UNACCOUNTED as DISCOVERED_TAKE, UNREADABLE_JOURNAL as DISCOVERED_UNREADABLE_JOURNAL};
+
+/// Is `m`, said by the engine during a recovery, one the recovery report carries to the musician
+/// (the host's status assembly forwards only these and its own)? The reasons a take file's origin
+/// gives ([`crate::take_placement::PRESS_ORIGIN_NOTES`]) reach it through the lap notes, as at Stop.
+pub fn reported_at_recovery(m: &str) -> bool {
+    m == PUNCH_MIDI_NOT_RECOVERED
+        || m == MIDI_NOT_RECOVERED
+        || crate::take_placement::is_recovered_lead_note(m)
+        || m.starts_with(crate::take_origin::UNPLACED_LEAD)
+        || (m.starts_with(crate::orphan_takes::FOUND_JOURNAL_LEAD) && m.ends_with(crate::orphan_takes::FOUND_JOURNAL_END))
+        || (m.starts_with(crate::orphan_takes::PARTIAL_LEAD) && m.ends_with(crate::orphan_takes::PARTIAL_END))
 }
 
 fn no_midi() -> crate::midi_journal::Recovered {
@@ -732,12 +870,32 @@ fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mu
     takes
 }
 
-/// The folders a recording in `left`'s session writes its takes into: the `Audio Files` next to
-/// the session file, or, never saved, the one in its folder under the autosave root.
+/// The folders a recording in `left`'s session writes its takes into, resolved (links followed),
+/// for checking that a file is inside one: see [`known_take_folders`].
 fn take_folders(left: &Leftover) -> Vec<PathBuf> {
+    known_take_folders(left).into_iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect()
+}
+
+/// The folders a recording in `left`'s session writes its takes into: the `Audio Files` next to
+/// the session file, or, never saved, the one in its folder under the autosave root; those that
+/// exist, each once (two names of one folder are one folder), in the form the session knows them
+/// by. A file found in one is said in that form, the form the plan's own takes are said in, never
+/// in a resolved form the person did not choose (a short name expanded, a link or a mapped drive
+/// followed).
+fn known_take_folders(left: &Leftover) -> Vec<PathBuf> {
     let saved = left.origin.as_deref().and_then(|o| Path::new(o).parent()).map(|d| d.join("Audio Files"));
     let unsaved = left.dir.parent().map(|root| root.join(sanitize_name(&left.name)).join("Audio Files"));
-    saved.into_iter().chain(unsaved).filter_map(|d| std::fs::canonicalize(d).ok()).collect()
+    let mut resolved = Vec::new();
+    let mut out = Vec::new();
+    for d in saved.into_iter().chain(unsaved) {
+        if let Ok(r) = std::fs::canonicalize(&d)
+            && !resolved.contains(&r)
+        {
+            resolved.push(r);
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// Make a take file's header cover all the audio in it; returns its frames. The recorder
@@ -752,19 +910,48 @@ fn repair_take(path: &Path, folders: &[PathBuf], channels: usize, rate: u32) -> 
     if !folder.is_some_and(|d| folders.contains(&d)) {
         return Err(refuse("not in a folder transit records into"));
     }
-    let header = |frames| transit_audio_io::wav_float_header(channels, rate, frames).map_err(std::io::Error::other);
-    let expected = header(0)?;
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    let mut head = vec![0u8; expected.len()];
-    if std::io::Read::read_exact(&mut f, &mut head).is_err() || !is_take_header(&head, &expected) {
+    let plain = transit_audio_io::wav_float_header(channels, rate, 0).map_err(std::io::Error::other)?;
+    let mut head = Vec::with_capacity(plain.len() + transit_audio_io::take_origin::CHUNK_LEN);
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, (plain.len() + transit_audio_io::take_origin::CHUNK_LEN) as u64), &mut head)?;
+    // The layout the recorder wrote (ADR 0073 amendment 2026-12-13, part 3): plain, or carrying
+    // the take-origin chunk before `data`, its descriptor rewritten as read, never added.
+    let Some(payload) = take_layout(&head, &plain, channels, rate) else {
         return Err(refuse("not a take transit recorded"));
-    }
-    let audio = f.metadata()?.len().saturating_sub(expected.len() as u64);
+    };
+    let header = |frames| {
+        match &payload {
+            None => transit_audio_io::wav_float_header(channels, rate, frames),
+            Some(p) => transit_audio_io::take_origin::wav_float_header(channels, rate, frames, p),
+        }
+        .map_err(std::io::Error::other)
+    };
+    let start = header(0)?.len() as u64;
+    let audio = f.metadata()?.len().saturating_sub(start);
     let frames = audio / (channels.max(1) as u64 * 4);
     std::io::Seek::rewind(&mut f)?;
     f.write_all(&header(frames)?)?;
     f.sync_all()?;
     Ok(frames)
+}
+
+/// Which of the recorder's two header layouts `head` (a take file's first bytes) has, given the
+/// plain one, `plain`: `Some(None)` plain, `Some(Some(descriptor))` with a `tlpl` chunk of version
+/// 1's length just before `data` (its bytes as read, whatever they say), `None` neither.
+fn take_layout(head: &[u8], plain: &[u8], channels: usize, rate: u32) -> Option<Option<[u8; transit_audio_io::take_origin::PAYLOAD_LEN]>> {
+    use transit_audio_io::take_origin::{CHUNK_LEN, ID, PAYLOAD_LEN};
+    if head.get(..plain.len()).is_some_and(|h| is_take_header(h, plain)) {
+        return Some(None);
+    }
+    let at = plain.len().checked_sub(8)?;
+    let chunk = head.get(at..at + CHUNK_LEN)?;
+    if chunk[..4] != ID || chunk[4..8] != (PAYLOAD_LEN as u32).to_le_bytes() {
+        return None;
+    }
+    let mut payload = [0u8; PAYLOAD_LEN];
+    payload.copy_from_slice(&chunk[8..]);
+    let expected = transit_audio_io::take_origin::wav_float_header(channels, rate, 0, &payload).ok()?;
+    head.get(..expected.len()).is_some_and(|h| is_take_header(h, &expected)).then_some(Some(payload))
 }
 
 /// `head` is a take header like `expected` (the recorder's header for no frames yet): RIFF or
@@ -786,7 +973,7 @@ fn is_take_header(head: &[u8], expected: &[u8]) -> bool {
 }
 
 /// The recording plan in `dir`.
-fn plan_of(dir: &Path) -> Option<Recording> {
+pub(crate) fn plan_of(dir: &Path) -> Option<Recording> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDING)).ok()?).ok()
 }
 
@@ -811,9 +998,19 @@ fn trusted_journal(left: &Leftover, path: &Path) -> std::io::Result<()> {
 }
 
 /// Is `left`'s MIDI journal still there and one [`recover`] may use? After a failed
-/// recovery this says the failure may pass (a locked file) and the leftover is worth keeping.
+/// recovery this says the failure may pass (a locked file) and the leftover is worth keeping. The
+/// journal is the one its plan names, or the one found by its pass's identity (part 7.8).
 pub fn midi_journal_usable(left: &Leftover) -> bool {
-    left.midi_journal.as_deref().is_some_and(|j| trusted_journal(left, j).is_ok())
+    pass_journal(left).is_some_and(|j| trusted_journal(left, &j).is_ok())
+}
+
+/// The journal of `left`'s pass: the one its plan names, else, for a plan that expects MIDI and
+/// names none, the one journal found by its pass's identity ([`expected_journal`]; part 7.8).
+fn pass_journal(left: &Leftover) -> Option<PathBuf> {
+    left.midi_journal.clone().or_else(|| match expected_journal(left) {
+        Expected::Found(path) => Some(path),
+        Expected::None | Expected::Several(_) => None,
+    })
 }
 
 /// What recovery has of an interrupted pass's MIDI ([`journal_pass`]).
@@ -826,6 +1023,42 @@ enum Midi {
     /// The plan names a journal recovery cannot use, said in `why`; `listed` is the journal when
     /// it is one transit wrote, to list with the pass. The journal is left exactly as it is.
     Unavailable { why: String, listed: Option<PathBuf> },
+    /// The journal's header names another pass or another latch than the plan (both sides carry
+    /// the identity): said in `why`, the journal listed with the pass and left exactly as it is.
+    Conflict { why: String, journal: PathBuf },
+}
+
+/// Which identity a journal's header contradicts its plan on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Conflict {
+    Pass,
+    Latch,
+}
+
+/// Does the header of the journal read back as `journal` (its `pass_id` and `latch_id`) contradict
+/// `plan`'s? Only when both sides carry an identity: one a journal or plan written before it
+/// existed lacks is no evidence either way.
+fn conflict(plan: Option<&Recording>, journal: &Recording) -> Option<Conflict> {
+    let plan = plan?;
+    fn differ<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+        matches!((a, b), (Some(a), Some(b)) if a != b)
+    }
+    if differ(plan.pass_id, journal.pass_id) {
+        Some(Conflict::Pass)
+    } else if differ(plan.latch_id, journal.latch_id) {
+        Some(Conflict::Latch)
+    } else {
+        None
+    }
+}
+
+/// The journal at `path` contradicts `left`'s plan ([`conflict`]); a journal whose header cannot
+/// be read shows nothing either way.
+fn conflicting(left: &Leftover, path: &Path) -> bool {
+    let header = crate::midi_journal::read(path).ok().map(|j| j.header);
+    header.is_some_and(|h| {
+        conflict(plan_of(&left.dir).as_ref(), &Recording { pass_id: h.pass_id, latch_id: h.latch_id, ..Recording::new(0) }).is_some()
+    })
 }
 
 /// The MIDI of the pass `left`'s plan names (#25). A journal the plan names is expected MIDI:
@@ -834,10 +1067,28 @@ enum Midi {
 /// reads back its complete records. With the clips already in the autosave, the journal transit
 /// wrote is deleted: they are placed.
 fn journal_pass(left: &Leftover) -> Midi {
-    let Some(journal) = left.midi_journal.as_deref() else { return Midi::None };
+    let found;
+    let journal = match left.midi_journal.as_deref() {
+        Some(journal) => journal,
+        None if left.midi_placed => return Midi::None,
+        // A pass that expected MIDI and whose plan names no journal yet (its header was written
+        // after the plan on disk): the journal naming the pass, never "no MIDI" (part 7.8).
+        None => match expected_journal(left) {
+            Expected::Found(path) => {
+                found = path;
+                &found
+            }
+            Expected::None => return Midi::None,
+            Expected::Several(n) => {
+                return Midi::Unavailable { why: format!("{n} MIDI journals name its pass, so which one it recorded cannot be told"), listed: None };
+            }
+        },
+    };
     let trusted = trusted_journal(left, journal);
     if left.midi_placed {
         match trusted {
+            // Contradicting evidence is never retired automatically (the judge's ruling B).
+            Ok(()) if conflicting(left, journal) => log::warn!("autosave: left a MIDI journal naming another recording alone"),
             Ok(()) => {
                 let _ = std::fs::remove_file(journal);
             }
@@ -856,10 +1107,60 @@ fn journal_pass(left: &Leftover) -> Midi {
         return unavailable(format!("its MIDI journal could not be opened ({shown}: {err})"), true);
     }
     // The audio takes of the same pass: its laps are cut through the same end as theirs.
-    let takes = plan_of(&left.dir).map(|p| p.takes).unwrap_or_default();
+    let plan = plan_of(&left.dir);
+    let takes = plan.as_ref().map(|p| p.takes.clone()).unwrap_or_default();
     match crate::midi_journal::read_pass(journal, takes) {
-        Ok(pass) => Midi::Pass(Box::new(pass)),
+        // A header naming another pass or another latch than the plan's (ADR 0073 part 7.8, the
+        // judge's ruling B): the pass is refused whole, saying which and where the journal is.
+        Ok(pass) => match conflict(plan.as_ref(), &pass.plan) {
+            Some(c) => {
+                let what = match c {
+                    Conflict::Pass => "recording",
+                    Conflict::Latch => "transport latch",
+                };
+                // Said in the form the plan names it or it was found in (`known_take_folders`).
+                let at = crate::file_access::plain(journal.to_path_buf());
+                let why = format!("its MIDI journal identifies a different {what}. The journal was kept at {}", at.display());
+                Midi::Conflict { why, journal: journal.to_path_buf() }
+            }
+            None => Midi::Pass(Box::new(pass)),
+        },
         Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
+    }
+}
+
+/// What [`expected_journal`] found.
+enum Expected {
+    /// The plan does not expect MIDI (or names no pass), or no journal names the pass: no journal
+    /// was written (the pass had not latched its MIDI).
+    None,
+    Found(PathBuf),
+    /// More than one journal names the pass.
+    Several(usize),
+}
+
+/// The MIDI journal of `left`'s pass when its plan expects MIDI but names no journal: the one
+/// journal in the folders transit records into whose header names the pass's identity (ADR 0073
+/// amendment 2026-12-13, part 7.8). At most [`crate::orphan_takes::MOST_ENTRIES`] entries of each
+/// folder are read.
+fn expected_journal(left: &Leftover) -> Expected {
+    let Some(pass) = plan_of(&left.dir).filter(|p| p.midi_expected).and_then(|p| p.pass_id) else { return Expected::None };
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in known_take_folders(left) {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for path in entries.flatten().take(crate::orphan_takes::MOST_ENTRIES).map(|e| e.path()) {
+            if trusted_journal(left, &path).is_err() || found.contains(&path) {
+                continue;
+            }
+            if crate::midi_journal::read(&path).is_ok_and(|j| j.header.pass_id == Some(pass)) {
+                found.push(path);
+            }
+        }
+    }
+    match found.len() {
+        0 => Expected::None,
+        1 => Expected::Found(found.remove(0)),
+        n => Expected::Several(n),
     }
 }
 
@@ -923,8 +1224,11 @@ fn own_journal(dir: &Path, plan: &Recording) -> Result<Recording> {
 /// under the root, or when that cannot be told (a folder or a plan in it cannot be read, a path a
 /// plan names cannot be resolved, or the root is larger or deeper than the search goes).
 pub fn discard(left: &Leftover) {
-    if let Some(journal) = &left.midi_journal {
+    // A journal found by the pass's identity is retired as a named one is (part 7.8).
+    if let Some(journal) = &pass_journal(left) {
         match trusted_journal(left, journal).and_then(|()| unshared_journal(left, journal)) {
+            // Contradicting evidence is never retired (the judge's ruling B).
+            Ok(()) if conflicting(left, journal) => log::warn!("autosave: left a MIDI journal naming another recording alone"),
             Ok(()) => {
                 let _ = std::fs::remove_file(journal);
             }
@@ -937,7 +1241,7 @@ pub fn discard(left: &Leftover) {
 /// How many folders below the autosave root [`unshared_journal`] searches through, and how many
 /// folders it reads at most: a root beyond either keeps the journal.
 const SEARCH_DEPTH: usize = 16;
-const SEARCH_FOLDERS: usize = 10_000;
+pub(crate) const SEARCH_FOLDERS: usize = 10_000;
 
 /// `journal` (named by `left`'s plan) lies in `left`'s own folder, or no other folder under the
 /// autosave root names it in its plan. The root is searched through its whole tree, folder by
@@ -1052,6 +1356,25 @@ mod tests;
 #[cfg(test)]
 #[path = "tests_autosave_journal.rs"]
 mod tests_journal;
+
+#[cfg(test)]
+#[path = "tests_orphan_takes.rs"]
+mod tests_orphan_takes;
+#[cfg(test)]
+#[path = "tests_placement_recovery.rs"]
+mod tests_placement_recovery;
+#[cfg(test)]
+#[path = "tests_press_journal.rs"]
+mod tests_press_journal;
+#[cfg(test)]
+#[path = "tests_press_lead_crash.rs"]
+mod tests_press_lead_crash;
+#[cfg(test)]
+#[path = "tests_punch_midi_notice.rs"]
+mod tests_punch_midi_notice;
+#[cfg(test)]
+#[path = "tests_take_repair.rs"]
+mod tests_take_repair;
 
 #[cfg(test)]
 #[path = "tests_autosave_unloaded.rs"]

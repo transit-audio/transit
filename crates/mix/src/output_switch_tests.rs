@@ -136,7 +136,7 @@ fn fresh(s: &Session, src: TrackId, blocks: usize) -> Vec<Vec<f32>> {
 /// against `want(plan, first frame)` and against a fresh compilation of that plan's session at the
 /// same frames.
 fn play(workers: Workers, src: TrackId, plans: &[Session], per: usize, want: &dyn Fn(usize, u64) -> Vec<f32>) {
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut run = Run::new(workers, MultiOut::new(0, None, Seen::default()), src);
     let total = plans.len() * per;
     for (p, s) in plans.iter().enumerate() {
@@ -209,7 +209,7 @@ pub(crate) fn undo_of_the_switch(workers: Workers) {
 /// deactivated and Tom's activated at the adoption, and back.
 pub(crate) fn activation_follows_the_switch(workers: Workers) {
     let base = scene();
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (hat, src, _) = session(&base, &[(1, HAT)], Some(1));
     let (tom, _, _) = session(&base, &[(1, TOM)], Some(1));
     let (fake, sets, _) = crate::route_outputs_tests::routed_fake();
@@ -226,7 +226,7 @@ pub(crate) fn activation_follows_the_switch(workers: Workers) {
 /// audio thread (the plans are compiled and reclaimed on the calling, control, side).
 pub(crate) fn switch_allocates_nothing(workers: Workers) {
     let base = scene();
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (hat, src, _) = session(&base, &[(1, HAT)], Some(1));
     let (tom, _, _) = session(&base, &[(1, TOM)], Some(1));
     let mut run = Run::new(workers, MultiOut::new(0, None, Seen::default()), src);
@@ -321,7 +321,7 @@ fn two_source_rig(a: TrackId, b: TrackId) -> PlanRig {
 /// source's output from its first frame, as a fresh compilation of that plan does. Kills a tap
 /// identity without its source (only the output index and bus would compare equal).
 pub(crate) fn receiver_moved_between_two_sources(workers: Workers) {
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let (mut base, a, rs) = scene();
     let unread = base.track(a).unwrap().mixer.output.clone();
     let b = base.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums 2"));

@@ -30,7 +30,14 @@ pub(crate) const WAIT_NS: u64 = super::observed::WAIT_NS;
 struct Shared {
     state: AtomicU8,
     frame: AtomicU64,
+    /// The press's input frame (`NO_PRESS`: none), and the history generation of a fallback frame
+    /// (`CLOCK`: placed by the input clock). Stored before the state that publishes them.
+    press: AtomicU64,
+    press_generation: AtomicU64,
 }
+
+const NO_PRESS: u64 = u64::MAX;
+const CLOCK: u64 = u64::MAX;
 
 pub(crate) struct Mapping {
     start: Reader,
@@ -41,13 +48,28 @@ pub(crate) struct Mapping {
     placing: Option<Start>,
 }
 
+/// Where the press of a punch in on the fly lies on the input (ADR 0073 rule 3.13), placed with its
+/// latch: by the input clock (the map that placed the latch, or the last validated one it fell back
+/// to), or, where the latch fell back to its duplex ordinal, at the press's own committed fallback
+/// frame, which names the input history generation it was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressFrame {
+    Clock(u64),
+    Fallback(super::PressFallback),
+}
+
 pub(crate) struct InputStart {
     shared: Arc<Shared>,
     finished: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) fn pair(start: Reader, input: ClockKey) -> (Mapping, InputStart) {
-    let shared = Arc::new(Shared { state: AtomicU8::new(PENDING), frame: AtomicU64::new(0) });
+    let shared = Arc::new(Shared {
+        state: AtomicU8::new(PENDING),
+        frame: AtomicU64::new(0),
+        press: AtomicU64::new(NO_PRESS),
+        press_generation: AtomicU64::new(CLOCK),
+    });
     (Mapping { start, input, shared: Arc::clone(&shared), placing: None }, InputStart { shared, finished: None })
 }
 
@@ -93,6 +115,9 @@ impl Mapping {
             }
             Placement::Estimated { frame, basis: Basis::DuplexOrdinal } => {
                 log::info!("recording start Estimated from the output device's count of input frames (the input's own timing gave no basis)");
+                // The press by its own committed fallback, as the latch by its own ordinal (ADR 0073
+                // rule 3.13; the duplex-ordinal path keeps its generation check in the writer).
+                self.set_press(self.start.press().and_then(|p| p.fallback).map(PressFrame::Fallback));
                 self.place_approximately(frame);
             }
             Placement::Estimated { frame, basis: Basis::Observed } => {
@@ -114,6 +139,16 @@ impl Mapping {
             Status::Started(point) if point.host_ns != 0 => Some(point.host_ns.saturating_sub(WAIT_NS + 2 * super::observed::W_NS)),
             _ => None,
         }
+    }
+
+    fn set_press(&self, press: Option<PressFrame>) {
+        let (frame, generation) = match press {
+            None => (NO_PRESS, CLOCK),
+            Some(PressFrame::Clock(frame)) => (frame, CLOCK),
+            Some(PressFrame::Fallback(f)) => (f.frame, f.generation),
+        };
+        self.shared.press.store(frame, Ordering::Relaxed);
+        self.shared.press_generation.store(generation, Ordering::Relaxed);
     }
 
     /// Publish the refusal whose index is `index` ([`super::observed::Refusal::index`]), as the
@@ -153,6 +188,20 @@ impl InputStart {
     pub(crate) fn watch(&self) -> Self {
         Self { shared: Arc::clone(&self.shared), finished: self.finished.clone() }
     }
+    /// The press's input frame, once the start is placed ([`InputStart::frame`] is `Some`); None
+    /// for a start without a press, or one its latch's path could not place.
+    pub(crate) fn press(&self) -> Option<PressFrame> {
+        if !matches!(self.shared.state.load(Ordering::Acquire), READY | READY_APPROXIMATE) {
+            return None;
+        }
+        let frame = self.shared.press.load(Ordering::Relaxed);
+        let generation = self.shared.press_generation.load(Ordering::Relaxed);
+        (frame != NO_PRESS).then_some(match generation {
+            CLOCK => PressFrame::Clock(frame),
+            generation => PressFrame::Fallback(super::PressFallback { generation, frame }),
+        })
+    }
+
     pub(crate) fn frame(&self) -> Result<Option<u64>, &'static str> {
         let mut state = self.shared.state.load(Ordering::Acquire);
         if state == PENDING && self.finished.as_ref().is_some_and(|finished| finished.load(Ordering::Acquire)) {

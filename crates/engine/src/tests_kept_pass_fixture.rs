@@ -38,7 +38,16 @@ pub(in crate::kept_pass) fn write_journal(path: &Path, plan: &Recording, tracks:
 
 /// A note on `track`, from frame 100 to frame 4 000.
 pub(in crate::kept_pass) fn note(track: TrackId) -> [Record; 2] {
-    let on = Record { frame: 100, track, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 60, velocity: 90 } };
+    let on = Record {
+        frame: 100,
+        track,
+        channel: 0,
+        approximate: false,
+        msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
     [on, Record { frame: 4_000, msg: Msg::NoteOff { pitch: 60, velocity: 0 }, ..on }]
 }
 
@@ -130,7 +139,7 @@ pub(in crate::kept_pass) fn refused(dir: &Path, root: &Path, setup: Setup) -> Ke
     let journal = dir.join("Audio Files/Song_1.midijournal");
     let plan = Recording {
         rate: 48_000,
-        takes: takes.iter().map(|(track, path)| Take { track: *track, path: path.clone(), channels: 1 }).collect(),
+        takes: takes.iter().map(|(track, path)| Take::new(*track, path.clone(), 1)).collect(),
         midi_journal: setup.midi.then(|| journal.clone()),
         end: Some(FRAMES),
         count_in: Some(0),
@@ -144,7 +153,7 @@ pub(in crate::kept_pass) fn refused(dir: &Path, root: &Path, setup: Setup) -> Ke
     }
     e.execute("track.delete", &json!({"tracks": [b.0]})).unwrap();
     let events = crate::midi_journal::read(&journal).unwrap().events();
-    let midi = setup.midi.then(|| MidiPass { plan: &plan, events: &events, stop: FRAMES, wrap: None, held: &[] });
+    let midi = setup.midi.then(|| MidiPass { shifts: Default::default(), plan: &plan, events: &events, stop: FRAMES, wrap: None, held: &[] });
     let placed = place_pass_as(&mut e, &plan, takes, true, midi, Some(setup.pass));
     assert!(placed.refused.is_some(), "the pass is refused");
     let kept = placed.kept.expect("the refusal says what it tagged");

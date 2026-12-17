@@ -558,6 +558,15 @@ pub struct ClockReport {
     pub map: Option<ClockMap>,
     pub publication: PublicationCounts,
     pub fitting: FitCounts,
+    /// Whether the clock has settled, for readers that show or gate on it (the External
+    /// Instrument's Measure, its card): judged on the clock worker with hysteresis (settled after
+    /// a map with no invalidation for [`service::SETTLE_QUIET_NS`]; unsettled on an invalidation,
+    /// or with no map for [`service::SETTLE_GAP_NS`]), so a steady device gives one answer while
+    /// single fits come and go. Not placement evidence: a placement reads `map` and `fitting`,
+    /// which this does not change.
+    pub settled: bool,
+    /// Host time at which the worker judged `settled` (0 for a report not from the service).
+    pub settled_at_ns: u64,
 }
 
 /// Unique per stream incarnation, including failed opens. This is control-thread work.
@@ -608,7 +617,14 @@ impl ClockReader {
         }
         let now = now();
         let map = reader.fitter.map().filter(|map| now.is_some_and(|now| map.valid(map.key, now).is_ok()));
-        ClockReport { map, publication: reader.observations.counts(), fitting: reader.fitter.counts() }
+        // Without the service there is no history to judge by: settled means a map now.
+        ClockReport {
+            map,
+            publication: reader.observations.counts(),
+            fitting: reader.fitter.counts(),
+            settled: map.is_some(),
+            settled_at_ns: now.unwrap_or(0),
+        }
     }
 }
 
@@ -617,13 +633,14 @@ mod tests;
 
 pub mod service;
 
-#[cfg(test)]
-pub(crate) mod stepped;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod stepped;
 
 /// Native device clocks are maintained independently of UI progress.
 pub(crate) struct MaintainedClock {
     service: Box<service::ClockService>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     stepped: Option<stepped::HostClock>,
 }
 impl MaintainedClock {
@@ -636,12 +653,21 @@ impl MaintainedClock {
     pub(crate) fn key(&self) -> ClockKey {
         self.service.key()
     }
+    /// Host time H now, in nanoseconds, as this clock's maintenance reads it (a test's stepped host
+    /// clock when one is installed): the time base of a punch's press (ADR 0073 definition 1.6).
+    pub(crate) fn now_ns(&self) -> Option<u64> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(clock) = &self.stepped {
+            return Some(clock.now_ns());
+        }
+        HostOrigin::default().now_ns()
+    }
     pub(crate) fn take_audio_reader(&mut self) -> Option<service::SnapshotReader> {
         self.service.take_audio_reader()
     }
 
     pub(crate) fn start(reader: ClockReader) -> std::io::Result<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = stepped::installed() {
             let now = clock.clone();
             let service = service::ClockService::start_with(reader, move || Some(now.now_ns()), service::PERIOD)?;
@@ -649,12 +675,12 @@ impl MaintainedClock {
         }
         Ok(Self {
             service: Box::new(service::ClockService::start(reader)?),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             stepped: None,
         })
     }
     pub(crate) fn report(&mut self) -> ClockReport {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = &self.stepped {
             return self.service.report_at(clock.now_ns());
         }

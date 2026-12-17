@@ -238,7 +238,7 @@ const PAN: f32 = 0.707_945_8;
 #[test]
 #[ignore = "audit 2026-12-12 A5-F1: reproduces a defect; unignore with the fix"]
 fn input_monitoring_off_crossfades_the_live_input_on_render_workers_as_on_the_serial_path() {
-    let _switch = crate::strip_pool::SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = Session::default();
     s.edit.click = false;
     let tracks: Vec<TrackId> = (0..4).map(|_| add_dc_track(&mut s, 0.5, 48_000)).collect();

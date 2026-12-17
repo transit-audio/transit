@@ -277,9 +277,26 @@ pub struct CallbackBudget {
     /// Frames of the device callback after the conversion chunk being filled (0 when the callback
     /// is one chunk): the live input's anchor pairs the callback's last frame (#709).
     rest: usize,
+    /// The output delay the callback's stamp claims, in nanoseconds (`None`: an invalid stamp), for
+    /// the heard record (ADR 0072 rules 2.4 and 2.12).
+    output_delay_ns: Option<u64>,
+    /// The output frame of the callback's first frame, set by its first chunk: rule 2.4's
+    /// presented frame without a map counts back from it, as the mapped form does.
+    first_output: Option<u64>,
 }
 
 impl CallbackBudget {
+    /// The device adapter, once per callback: the output delay its stamp claims.
+    pub(super) fn set_output_delay(&mut self, stamp: crate::device_clock::Stamp) {
+        let claimed = stamp.backend_frame_ns.checked_sub(stamp.backend_callback_ns).and_then(|d| u64::try_from(d).ok());
+        self.output_delay_ns = claimed.filter(|_| stamp.quality != crate::device_clock::Quality::Invalid);
+    }
+
+    /// The output delay the callback's stamp claims (`None`: no valid stamp in this callback).
+    pub(crate) fn output_delay(&self) -> Option<u64> {
+        self.output_delay_ns
+    }
+
     /// The device adapter, before each conversion chunk: the callback's frames after it.
     pub(super) fn set_rest(&mut self, frames: usize) {
         self.rest = frames;
@@ -289,12 +306,18 @@ impl CallbackBudget {
     pub(crate) fn rest(&self) -> usize {
         self.rest
     }
+
+    /// Each chunk, before it renders: `next_output` is its first output frame. The first chunk's
+    /// is kept, and returned for every chunk: the callback's first output frame.
+    pub(crate) fn callback_start(&mut self, next_output: u64) -> u64 {
+        *self.first_output.get_or_insert(next_output)
+    }
 }
 
 // Only the parent device adapter can mint production tokens. Tests are inside this
 // module so no public constructor or Default implementation is needed for fixtures.
 pub(super) fn callback_scope() -> CallbackBudget {
-    CallbackBudget { serviced: false, deferral_counted: false, rest: 0 }
+    CallbackBudget { serviced: false, deferral_counted: false, rest: 0, output_delay_ns: None, first_output: None }
 }
 
 #[derive(Default)]

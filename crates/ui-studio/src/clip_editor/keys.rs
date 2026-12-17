@@ -74,7 +74,8 @@ impl StudioApp {
     pub fn clip_editor_zoom(&mut self, factor: f64) {
         let (width, x0) = self.clip_editor_width();
         let v = self.clip_editor.view;
-        let at = self.position() as f64;
+        // The drawn (heard) playhead, so the anchor does not move under the zoom (ADR 0072 section 3).
+        let at = self.heard_position() as f64;
         let x = v.x(x0, at) - x0;
         let (anchor, ax) = if (0.0..=width).contains(&x) { (at, x) } else { (v.pos(x0, x0 + width / 2.0), width / 2.0) };
         let limits = self.clip_editor.layout.zoom_limits;

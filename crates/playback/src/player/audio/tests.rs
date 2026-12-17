@@ -13,10 +13,14 @@ use transit_mix::{DeviceGeneration, InstanceSpec, NewInstance, SlotGen};
 use transit_model::Session;
 use transit_rt::testing::measure;
 
-fn fixture(device_rate: u32) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+pub(super) fn fixture(device_rate: u32) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     fixture_session(device_rate, Arc::new(Session::default()))
 }
 pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+    fixture_generation(device_rate, session, 1)
+}
+/// [`fixture_session`] on stream generation `generation` (a device change or reopen).
+pub(super) fn fixture_generation(device_rate: u32, session: Arc<Session>, generation: u64) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
         position_map: std::sync::atomic::AtomicU64::new(0),
@@ -31,8 +35,8 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
     });
-    let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
-    let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
+    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
+    let key = ClockKey { generation, domain: 1, direction: Direction::Output };
     let (mut control, audio) = pair(target, PlanLimits::default(), key, device_rate, Arc::clone(&shared)).unwrap();
     control.request(session, None).unwrap();
     control.service(&mut make);
@@ -1458,6 +1462,7 @@ mod loop_wrap;
 mod monitor_path;
 mod plain_start;
 mod pre_count;
+mod press_copy;
 mod preview;
 mod record_off;
 mod speed;

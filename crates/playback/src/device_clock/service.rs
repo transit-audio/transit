@@ -8,6 +8,59 @@ use std::time::Duration;
 
 pub(super) const PERIOD: Duration = Duration::from_millis(5);
 
+/// After an invalidation (an invalid stamp, a discontinuity, a step restart), the clock is settled
+/// again only once this long has passed without another.
+pub const SETTLE_QUIET_NS: u64 = 1_000_000_000;
+/// The clock is unsettled once no valid map has been published for this long: a fit rejected that
+/// long, or a stream gone silent (a map expires 100 ms after its last callback, so silence
+/// unsettles within 350 ms).
+pub const SETTLE_GAP_NS: u64 = 250_000_000;
+
+/// Whether the clock has settled, judged on the worker from every report it publishes, so a reader
+/// sees one steady answer from a steady device. A map comes and goes with single fits: the fitter
+/// rejects a fit whenever one callback lies more than 2 ms off its line, which a USB driver that
+/// services its buffers in bunches (Focusrite USB ASIO at 64 frames: about every 3 ms) does at
+/// every few callbacks with no change in the clock. So:
+/// - settled once a valid map is published and no invalidation happened in the last
+///   [`SETTLE_QUIET_NS`];
+/// - unsettled at once on evidence: an invalidation ([`super::FitCounts::invalidations`]), the
+///   worker stopping, no host time;
+/// - unsettled when no valid map was published for [`SETTLE_GAP_NS`].
+///
+/// It changes no map: placements and the audio thread read `map` and `fitting` as before.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Settle {
+    settled: bool,
+    last_map: Option<u64>,
+    last_invalidation: Option<u64>,
+    invalidations: u64,
+}
+
+impl Settle {
+    /// Judges `report`, published at worker time `now`, and writes the answer into it.
+    pub(super) fn judge(&mut self, report: &mut ClockReport, now: Option<u64>) {
+        let Some(now) = now else {
+            self.settled = false;
+            report.settled = false;
+            return;
+        };
+        let invalidations = report.fitting.invalidations();
+        if invalidations != self.invalidations {
+            self.invalidations = invalidations;
+            self.last_invalidation = Some(now);
+        }
+        if report.map.is_some() {
+            self.last_map = Some(now);
+        }
+        let quiet = self.last_invalidation.is_none_or(|at| now.saturating_sub(at) >= SETTLE_QUIET_NS);
+        let mapped = self.last_map.is_some_and(|at| now.saturating_sub(at) <= SETTLE_GAP_NS);
+        // Settling needs a map now; staying settled needs one within the gap.
+        self.settled = quiet && if self.settled { mapped } else { report.map.is_some() };
+        report.settled = self.settled;
+        report.settled_at_ns = now;
+    }
+}
+
 // The pinned buffer permits Sync handles for some non-Sync payloads. Require
 // the actual payload's stronger bound independently of its handle auto traits.
 const _: () = {
@@ -42,8 +95,12 @@ impl SnapshotReader {
         let now = now();
         if self.state.stop.load(Ordering::Acquire) || self.state.finished.load(Ordering::Acquire) {
             report.map = None;
+            report.settled = false;
         } else {
             report.map = report.map.filter(|map| now.is_some_and(|now| map.valid(map.key, now).is_ok()));
+            // The worker's judgment stands while its publication is recent: a stalled worker
+            // unsettles readers after the same gap as a missing map.
+            report.settled &= now.is_some_and(|now| now.saturating_sub(report.settled_at_ns) <= SETTLE_GAP_NS);
         }
         report
     }
@@ -60,6 +117,7 @@ struct Pump {
     /// an input lane (the control thread, before the device starts: its ring is the only
     /// allocation), fed every drained observation, a pending start pinned before each drain.
     history: Option<Box<observed::History>>,
+    settle: Settle,
 }
 
 impl Pump {
@@ -81,7 +139,7 @@ impl Pump {
             }
         }
         let history = &mut self.history;
-        let report = self.reader.poll_each(
+        let mut report = self.reader.poll_each(
             || now,
             |observation| {
                 if let Some(history) = history.as_deref_mut() {
@@ -89,6 +147,7 @@ impl Pump {
                 }
             },
         );
+        self.settle.judge(&mut report, now);
         if self.placement.as_mut().is_some_and(|placement| placement.service(self.history.as_deref(), now)) {
             self.placement = None;
         }
@@ -115,13 +174,22 @@ fn prepare(reader: ClockReader) -> (Pump, SnapshotReader, SnapshotReader, rtrb::
     let origin = reader.inner.origin;
     let key = reader.key();
     let history = (key.direction == Direction::Input).then(|| Box::new(observed::History::for_lane(key)));
-    let empty = ClockReport { map: None, publication: Default::default(), fitting: Default::default() };
+    let empty = ClockReport { map: None, publication: Default::default(), fitting: Default::default(), settled: false, settled_at_ns: 0 };
     let state = Arc::new(State { stop: AtomicBool::new(false), finished: Arc::new(AtomicBool::new(false)) });
     let (ui_send, ui_receive) = triple_buffer::triple_buffer(&empty);
     let (audio_send, audio_receive) = triple_buffer::triple_buffer(&empty);
     let (placements, receive_placements) = rtrb::RingBuffer::new(8);
     (
-        Pump { reader, ui: ui_send, audio: audio_send, state: Arc::clone(&state), placements: receive_placements, placement: None, history },
+        Pump {
+            reader,
+            ui: ui_send,
+            audio: audio_send,
+            state: Arc::clone(&state),
+            placements: receive_placements,
+            placement: None,
+            history,
+            settle: Settle::default(),
+        },
         SnapshotReader { receive: ui_receive, state: Arc::clone(&state), origin },
         SnapshotReader { receive: audio_receive, state, origin },
         placements,
@@ -166,7 +234,7 @@ impl ClockService {
     }
 
     /// [`Self::report`] at host time `now_ns` (test builds: a stepped clock's time).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn report_at(&self, now_ns: u64) -> ClockReport {
         self.ui.lock().unwrap_or_else(PoisonError::into_inner).poll_with(|| Some(now_ns))
     }
@@ -212,3 +280,6 @@ impl Drop for ClockService {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod testing;

@@ -61,12 +61,13 @@ impl StudioApp {
             });
             return Err(self.status.last_text());
         }
-        // Cycle on makes a region where the playhead is, so the engine is told where that is.
+        // Cycle on makes a region where the playhead is drawn (ADR 0072 section 3), so the engine is
+        // told where that is.
         let mut params = params;
         if id == "options.loop_playback"
             && let Some(o) = params.as_object_mut()
         {
-            o.entry("at").or_insert_with(|| self.position().into());
+            o.entry("at").or_insert_with(|| self.heard_position().into());
         }
         if id == "ui.set" {
             return self.set_ui(&params);

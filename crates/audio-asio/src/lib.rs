@@ -70,6 +70,9 @@ use transit_audio_backend as ab;
 
 /// The system name every endpoint of this backend carries (the one saved configurations use).
 pub const SYSTEM: &str = "ASIO";
+/// The output stamp is the buffer-switch time plus the driver's `getLatencies` output figure
+/// (ADR 0072 rule 2.15): reported by the driver, not verified.
+pub const OUTPUT_PROVENANCE: ab::OutputProvenance = ab::OutputProvenance::ReportedByDriver;
 /// How long a caller waits for the host thread before a request fails (a blocking driver).
 pub const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a fresh host thread may take to be scheduled and create its window and apartment;
@@ -644,6 +647,10 @@ impl Drop for Loaded {
 impl ab::Backend for AsioBackend {
     fn system(&self) -> &str {
         SYSTEM
+    }
+
+    fn output_provenance(&self) -> ab::OutputProvenance {
+        OUTPUT_PROVENANCE
     }
 
     /// The probed drivers ([`AsioBackend::probe`]) with channels in `direction`, in the order they

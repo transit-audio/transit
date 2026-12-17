@@ -194,11 +194,14 @@ impl Player {
             midi: RefCell::new(None),
             midi_error: None,
             applied: RefCell::new(None),
+            heard: RefCell::new(None),
+            heard_maps: None,
             external_off: RefCell::new(Vec::new()),
             record_start: RefCell::new(None),
             capture: RefCell::new(None),
             carried_table: RefCell::new(None),
             midi_pass: RefCell::new(None),
+            midi_capture_begun: Cell::new(None),
             state: None,
             #[cfg(feature = "test-hooks")]
             test_output: RefCell::new(None),
@@ -224,6 +227,7 @@ impl Player {
             // This crate's unit tests never open an input on the machine's devices (#363).
             fake_only: cfg!(test),
             output_latency: None,
+            output_provenance: ab::OutputProvenance::NotReported,
             output_sample: None,
             output_channel_names: Vec::new(),
             input_channel_names: Vec::new(),
@@ -302,6 +306,9 @@ impl Player {
         // section 5): the output worker's transport sender reads it from there.
         let map_book = Arc::new(crate::plan_bridge::MapBook::default());
         owner.set_map_book(Arc::clone(&map_book));
+        // The heard reader (ADR 0072 rule 2.13) takes its watermark when the book is made, before
+        // any sync worker binds.
+        player.heard_maps = Some(super::heard_api::HeardMaps::watch(&map_book));
         owner.service();
         if owner.faulted() {
             owner.retire(ports);
@@ -322,6 +329,10 @@ impl Player {
         let (publisher, lanes) = crate::player::applied::fan_out(next_runtime());
         audio.set_applied(publisher);
         *player.applied.get_mut() = Some(lanes.ledger);
+        // The heard records (ADR 0072 rule 2.12): the callback writes, the host reads once per step.
+        let (heard_in, heard_out) = triple_buffer::triple_buffer(&crate::heard::HeardPublication::none());
+        audio.set_heard(heard_in);
+        *player.heard.get_mut() = Some(heard_out);
         match owner.midi_lane() {
             Ok((control, endpoint)) => match super::native::Native::new(control, player.origin) {
                 Ok(mut native) => {
@@ -655,6 +666,7 @@ impl Player {
                 io.system_audio = Some(inputs);
             }
             let (mut player, access, clock) = Self::prepare_with(Arc::clone(&session), rate, io, false, monitor)?;
+            player.output_provenance = backend.output_provenance();
             player.system_audio.set(player.io.get_mut().system_audio);
             *player.input.get_mut() = if let Some(input) = &capture {
                 let progress = player.record_start.get_mut().as_ref().map(record::start::Control::input_progress);

@@ -274,9 +274,24 @@ fn ranges(configs: impl Iterator<Item = cpal::SupportedStreamConfigRange>) -> Ve
         .collect()
 }
 
+/// How cpal's output stamps know the output delay on host `host` (ADR 0072 rule 2.15): ALSA's
+/// status timestamp plus `snd_pcm_delay` (reported by the driver), Core Audio's callback time plus one
+/// buffer (buffer only); any other host is not declared to report one.
+pub(crate) fn output_provenance(host: &str) -> ab::OutputProvenance {
+    match host {
+        "ALSA" => ab::OutputProvenance::ReportedByDriver,
+        "CoreAudio" => ab::OutputProvenance::BufferOnly,
+        _ => ab::OutputProvenance::NotReported,
+    }
+}
+
 impl ab::Backend for CpalBackend {
     fn system(&self) -> &str {
         self.host.id().name()
+    }
+
+    fn output_provenance(&self) -> ab::OutputProvenance {
+        output_provenance(self.host.id().name())
     }
 
     fn endpoints(&self, direction: ab::Direction) -> Result<Vec<ab::Endpoint>, ab::OpenError> {

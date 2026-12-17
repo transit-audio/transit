@@ -35,6 +35,9 @@ use watcher::Watcher;
 
 /// The system name every endpoint of this backend carries.
 pub const SYSTEM: &str = "WASAPI";
+/// The output stamp is the device position's QPC plus the padding plus `GetStreamLatency` (ADR 0072
+/// rule 2.15, known limit L3): reported by the driver, not verified.
+pub const OUTPUT_PROVENANCE: ab::OutputProvenance = ab::OutputProvenance::ReportedByDriver;
 
 /// Creates the native backend for the system named "WASAPI" (or the default one).
 #[derive(Debug, Clone, Default)]
@@ -192,6 +195,10 @@ impl WasapiBackend {
 impl ab::Backend for WasapiBackend {
     fn system(&self) -> &str {
         SYSTEM
+    }
+
+    fn output_provenance(&self) -> ab::OutputProvenance {
+        OUTPUT_PROVENANCE
     }
 
     fn endpoints(&self, direction: ab::Direction) -> Result<Vec<ab::Endpoint>, ab::OpenError> {

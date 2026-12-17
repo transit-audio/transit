@@ -718,6 +718,31 @@ pub struct Mixer {
     /// frame through `Engine::set_touched`.
     #[serde(skip)]
     pub touched: Vec<AutoParam>,
+    /// How this track's takes are placed (ADR 0073 rule 3.1): the placement reference the musician
+    /// chose, `Auto` unless set. A document field, written only when not `Auto`, so a session
+    /// that never sets it saves as before; a track not on `Auto` lists the need `placement`.
+    /// Read by nothing yet (step S1): every take is placed as today until activation.
+    #[serde(default, skip_serializing_if = "Placement::is_auto")]
+    pub placement: Placement,
+}
+
+/// A track's recording timing (ADR 0073 rule 3.1): `Auto` resolves when a pass is prepared;
+/// `Heard` places a take where the performer played against the music Main presented;
+/// `Monitored` where they played against what they monitored through transit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    #[default]
+    Auto,
+    Heard,
+    Monitored,
+}
+
+impl Placement {
+    /// The default, never written.
+    pub fn is_auto(&self) -> bool {
+        *self == Placement::Auto
+    }
 }
 
 impl Mixer {
@@ -745,6 +770,7 @@ impl Mixer {
             vca: None,
             surround: None,
             touched: Vec::new(),
+            placement: Placement::Auto,
         }
     }
 

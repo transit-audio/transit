@@ -28,6 +28,10 @@ fn midi(t: TrackId) -> MidiTake {
         channel: 0,
         message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE },
         approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
     };
     let off = CapturedEvent { frame: 22_000, message: Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, ..on };
     let start = Some(Point { host_ns: 0, output_frame: 10_000, position: Position { sample: 0, fraction: 0, denominator: 1 } });
@@ -41,7 +45,7 @@ fn record(app: &mut StudioApp, takes: transit_playback::record::Takes, unplaced:
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(96_000, None, None);
     app.finished_test_takes = Some(takes);
-    app.finished_test_unplaced = unplaced;
+    app.finished_test_refused = unplaced;
     app.finished_test_midi = midi;
     app.stop_play();
 }

@@ -39,11 +39,16 @@ pub(crate) use drive::HostLifecycle;
 mod error_status_tests;
 #[cfg(test)]
 mod gates_tests;
+pub(crate) mod heard;
+#[cfg(test)]
+mod heard_tests;
 pub mod lifecycle;
 #[cfg(test)]
 mod low_latency_routes_tests;
 #[cfg(test)]
 mod low_latency_wait_tests;
+#[cfg(test)]
+mod midi_capture_order_tests;
 #[cfg(test)]
 mod natural_end_retained_tests;
 #[cfg(test)]
@@ -53,6 +58,8 @@ mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
 mod positions;
+/// A punch's press (ADR 0073 rule 3.13).
+pub(crate) mod press;
 #[cfg(test)]
 mod reopen_controller_state_tests;
 pub use positions::StoppedPosition;
@@ -165,7 +172,8 @@ impl StudioApp {
         self.admission.active = outer;
     }
 
-    /// The latched start moves the planned take (and its autosave plan) to where it latched.
+    /// The latched start moves the planned take (and its autosave plan) to where it latched; a
+    /// pass the recorder keeps not placed marks the plan so (#846).
     pub(crate) fn follow_latch(&mut self) {
         if let Some(point) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start)
             && self.take_plan.as_ref().is_some_and(|plan| !plan.takes.is_empty() && plan.start != point.position.sample)
@@ -174,6 +182,19 @@ impl StudioApp {
             if let Some(plan) = &mut self.take_plan {
                 plan.start = self.record_start;
             }
+            if let Some(root) = self.autosave_dir.clone() {
+                self.queue_autosave(root);
+            }
+        }
+        // The recorder keeps this pass's audio not placed (#846): the mark reaches the autosaved
+        // plan at once, so a crash recovery never places the take at the start it refused.
+        let unplaced = self.recorder.as_ref().filter(|r| r.has_pending_take()).and_then(transit_playback::record::Recorder::unplaced);
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.clone());
+        if let Some(why) = unplaced
+            && let Some(plan) = self.take_plan.as_mut().filter(|plan| !plan.takes.is_empty() && plan.unplaced.is_none())
+        {
+            plan.unplaced = Some(why);
             if let Some(root) = self.autosave_dir.clone() {
                 self.queue_autosave(root);
             }

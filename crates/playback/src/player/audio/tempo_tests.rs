@@ -529,7 +529,9 @@ fn a_tempo_edit_while_stopped_re_anchors_the_parked_position() {
 /// (120 to 60 BPM, which doubles the render position) once near song zero and once ending two
 /// samples after -2^40: the record's frame differs by exactly the lead (printed), and only the
 /// edge case restarts the converter. Base failure: the edge case does not restart it (the error is
-/// the lead). Control: the fallback without the restart.
+/// the lead). Control: the fallback without the restart. The heard plan from the record's frame on
+/// is the new one, exact, in both cases (R2 T1); control: the edge case's heard plan entry from the
+/// applied frame plus the lead, which names the old plan there.
 #[test]
 fn a_re_anchor_whose_lead_the_timeline_cannot_represent_restarts_the_converter() {
     let run = |from: Samples| {
@@ -543,6 +545,13 @@ fn a_re_anchor_whose_lead_the_timeline_cannot_represent_restarts_the_converter()
         rig.tempo(map(60.0), None);
         rig.fill(128);
         let record = *rig.records.iter().find(|e| e.kind == AppliedKind::Tempo).expect("a Tempo record");
+        // ADR 0072 rule 2.10 (R2 T1): from the record's frame on, through one converter lead, a
+        // heard record names the new plan, exact; a record naming the old plan there would convert
+        // the position with the old tempo map.
+        let plan = rig.audio.plans.engine().active().generation.get();
+        for g in record.output_frame..record.output_frame + 16 {
+            assert_eq!(rig.audio.transport.heard.plan_at(g), Some((plan, false)), "the heard plan at frame {g}");
+        }
         (r - from, record, rig.audio.restarts - restarts)
     };
     let (delta, near_zero, restarts) = run(96_000);
