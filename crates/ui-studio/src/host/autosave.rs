@@ -34,16 +34,18 @@ impl StudioApp {
             self.record_start = plan.start;
         }
         self.autosaved_rev = self.engine.revision;
-        let placed = self.placed_journal.as_ref().filter(|p| !matches!(p.step, JournalStep::Release | JournalStep::Cleared(_)));
-        let plan = self.take_plan.clone().or_else(|| placed.map(|p| p.plan.clone()));
+        // Only the newest held journal can still be carried (`hold_journal` moves the older ones
+        // on to `Release`).
+        let carried = self.held_journals.iter().rposition(|p| matches!(p.step, JournalStep::Queue | JournalStep::Placed(_)));
+        let plan = self.take_plan.clone().or_else(|| carried.map(|i| self.held_journals[i].plan.clone()));
         let carries = plan.as_ref().is_some_and(|p| p.midi_placed);
         #[cfg(test)]
         self.checkpoints.push((self.engine.session_arc(), plan.clone()));
         let w = self.autosaver.get_or_insert_with(|| transit_engine::autosave::Autosaver::new(root));
         let ticket = w.write(self.engine.session_arc(), self.engine.path.clone(), plan);
-        if let Some(p) = &mut self.placed_journal {
+        for (i, p) in self.held_journals.iter_mut().enumerate() {
             p.step = match p.step {
-                JournalStep::Queue | JournalStep::Placed(_) if carries => JournalStep::Placed(ticket),
+                JournalStep::Queue | JournalStep::Placed(_) if carries && carried == Some(i) => JournalStep::Placed(ticket),
                 JournalStep::Queue | JournalStep::Placed(_) | JournalStep::Release => JournalStep::Cleared(ticket),
                 JournalStep::Cleared(t) => JournalStep::Cleared(t),
             };
@@ -52,19 +54,40 @@ impl StudioApp {
     }
 
     /// Stop placed the pass's MIDI clips in memory. The journal is the only copy of those notes
-    /// that a crash leaves, so it stays until the autosaver has written them: first a write whose
-    /// plan says the clips are placed (a crash then discards the journal on recovery), then one
-    /// whose plan no longer carries the recording, and only then is the journal deleted. Without
-    /// an autosave folder there is no plan to pair it with, and it goes at once.
+    /// that a crash leaves, so it is held.
+    ///
+    /// **Invariant (#808).** A placed pass's journal, its only recoverable copy, is deleted only
+    /// once a durable save holds the pass's clips and no durable autosave plan still needs the
+    /// journal: either an autosave written and synced after the placement whose plan does not name
+    /// the journal (its own handoff: first a write whose plan says the clips are placed, so a crash
+    /// then has recovery discard the journal, then one whose plan no longer names it), or the
+    /// session file saved by the user (the session is clean). Every held journal follows that
+    /// handoff on its own, whatever passes come after it: a newer pass never releases an older
+    /// pass's journal. A write that fails or has not landed releases nothing; the journals wait
+    /// for the next write that lands. Each is released, at the next poll, as soon as that write
+    /// has landed, so the journals held are bounded: the passes placed since the last write
+    /// landed, plus at most the newest pass still in its handoff. Deleting one any earlier is what
+    /// #808 found: the newest durable autosave still named it unplaced, and recovery found the
+    /// pass's MIDI journal missing.
+    ///
+    /// The failure paths: with no autosave folder there is no plan to pair the journal with and no
+    /// recovery that reads it, so it goes at once, as before. Closing with the autosave kept hands
+    /// the held journals to the close, which deletes those the kept write does not name once that
+    /// write has landed ([`AutosaveClose`]); closing without keeping it (Don't Save, or nothing
+    /// unsaved) deletes them with the folder.
     pub(super) fn hold_journal(&mut self, journal: transit_engine::midi_journal::Writer, plan: &transit_engine::io::Recording) {
         if self.autosave_dir.is_none() {
             journal.discard();
             return;
         }
         let plan = transit_engine::io::Recording { midi_journal: Some(journal.path().to_path_buf()), midi_placed: true, ..plan.clone() };
-        if let Some(old) = self.placed_journal.replace(PlacedJournal { journal, plan, step: JournalStep::Queue }) {
-            old.journal.discard();
+        // The older journals are no longer carried; each goes once a write without it has landed.
+        for older in &mut self.held_journals {
+            if matches!(older.step, JournalStep::Queue | JournalStep::Placed(_)) {
+                older.step = JournalStep::Release;
+            }
         }
+        self.held_journals.push(PlacedJournal { journal, plan, step: JournalStep::Queue });
     }
 
     /// A pass kept but not placed (ADR 0039 amendment, A.4) stays recoverable on its own: its
@@ -101,29 +124,38 @@ impl StudioApp {
     /// Move a held journal along (see [`StudioApp::hold_journal`]); every frame.
     pub(crate) fn poll_journal(&mut self) {
         let Some(root) = self.autosave_dir.clone() else { return };
-        let Some(step) = self.placed_journal.as_ref().map(|p| p.step) else { return };
-        let landed = |app: &StudioApp, t| app.autosaver.as_ref().is_some_and(|w| w.landed(t));
+        if self.held_journals.is_empty() {
+            return;
+        }
         if !self.engine.is_dirty() {
-            // Saved (or undone): the session file holds the clips, or nothing wants them.
-            if let Some(p) = self.placed_journal.take() {
+            // Saved (the session file, written and synced, holds the clips) or undone (nothing
+            // wants them).
+            for p in self.held_journals.drain(..) {
                 p.journal.discard();
             }
             return;
         }
-        match step {
-            JournalStep::Queue => self.queue_autosave(root),
-            JournalStep::Placed(t) if landed(self, t) => {
-                if let Some(p) = &mut self.placed_journal {
-                    p.step = JournalStep::Release;
-                }
-                self.queue_autosave(root);
-            }
-            JournalStep::Cleared(t) if landed(self, t) => {
-                if let Some(p) = self.placed_journal.take() {
+        let landed = |t| self.autosaver.as_ref().is_some_and(|w| w.landed(t));
+        let mut owed = false;
+        let mut kept = Vec::with_capacity(self.held_journals.len());
+        for mut p in std::mem::take(&mut self.held_journals) {
+            match p.step {
+                JournalStep::Cleared(t) if landed(t) => {
                     p.journal.discard();
+                    continue;
                 }
+                JournalStep::Placed(t) if landed(t) => {
+                    p.step = JournalStep::Release;
+                    owed = true;
+                }
+                JournalStep::Queue | JournalStep::Release => owed = true,
+                JournalStep::Placed(_) | JournalStep::Cleared(_) => {}
             }
-            JournalStep::Placed(_) | JournalStep::Cleared(_) | JournalStep::Release => {}
+            kept.push(p);
+        }
+        self.held_journals = kept;
+        if owed {
+            self.queue_autosave(root);
         }
     }
 
@@ -171,29 +203,43 @@ impl StudioApp {
             let _ = self.admit(super::Cause::Stop);
         }
         let keep = self.engine.is_dirty() && (protect_take || !self.quit_requested);
-        // A journal still held stays on disk with the autosave that names it, or goes with it.
-        if let Some(mut held) = self.placed_journal.take() {
-            if keep {
-                held.step = JournalStep::Queue;
-                self.placed_journal = Some(held);
-            } else {
-                held.journal.discard();
+        // Journals still held stay on disk with the autosave that names them, or go with it.
+        if keep {
+            // The newest is named again, placed, by the kept write (recovery then deletes it).
+            if let Some(newest) = self.held_journals.last_mut() {
+                newest.step = JournalStep::Queue;
+            }
+        } else {
+            for p in self.held_journals.drain(..) {
+                p.journal.discard();
             }
         }
         // The same jobs in the same order as before: the write and its flush, the close, a flush.
         let mut write = None;
+        let mut superseded = Vec::new();
         if keep
             && self.capture_plugin_states().is_ok()
             && let Some(root) = self.autosave_dir.clone()
         {
             self.queue_autosave(root);
             write = self.autosaver.as_ref().map(transit_engine::autosave::Autosaver::begin_flush);
+            // The journals the kept write does not name: its session holds their clips, so they
+            // go once it has landed (`AutosaveClose`). One it names stays for recovery.
+            superseded = self
+                .held_journals
+                .drain(..)
+                .filter_map(|p| match p.step {
+                    JournalStep::Cleared(_) => Some(p.journal),
+                    _ => None,
+                })
+                .collect();
         }
         let written = if write.is_some() { None } else { Some(false) };
         self.release_autosave(keep);
         let closed = self.autosaver.as_ref().map(transit_engine::autosave::Autosaver::begin_flush);
-        self.placed_journal = None;
-        AutosaveClose { keep, write, written, failure: None, closed }
+        // Whatever is still held (no kept write was handed over) stays on disk, untouched.
+        self.held_journals.clear();
+        AutosaveClose { keep, write, written, failure: None, closed, superseded }
     }
 
     /// Run part of a frame. If it panics, the session is autosaved (once per change) and the app
@@ -351,6 +397,9 @@ pub(crate) struct AutosaveClose {
     failure: Option<String>,
     /// The flush after the folder's close, until it answers.
     closed: Option<transit_engine::autosave::FlushWait>,
+    /// Held journals the kept write does not name: deleted once it landed, left on disk (and
+    /// named by the autosave already on disk) when it failed.
+    superseded: Vec<transit_engine::midi_journal::Writer>,
 }
 
 impl AutosaveClose {
@@ -366,6 +415,12 @@ impl AutosaveClose {
     }
 
     fn settle_write(&mut self, answer: transit_engine::Result<()>) {
+        let superseded = std::mem::take(&mut self.superseded);
+        if answer.is_ok() {
+            for journal in superseded {
+                journal.discard();
+            }
+        }
         self.written = Some(answer.is_ok());
         self.failure = answer.err().map(|e| e.to_string());
         self.write = None;

@@ -46,8 +46,15 @@ impl StudioApp {
             self.low_latency.revision = self.low_latency.revision.wrapping_add(1);
             self.low_latency.pending = self.player.is_some();
             self.save_audio_preferences();
-            self.sync_player_session();
-            self.poll_low_latency();
+            // Applied only when `sync_allowed()` holds (ADR 0062, ruling of 2026-12-11): while a
+            // start, Locate, Record or record-off is tracked, a Stop is owed or a render runs, the
+            // publication would supersede the plan that request awaits. The frame step's session
+            // sync, gated the same way, publishes it once the request retires; until then the
+            // control shows pending.
+            if self.sync_allowed() {
+                self.sync_player_session();
+                self.poll_low_latency();
+            }
         }
         Ok(json!({"value": self.ui.low_latency, "limit_ms": self.ui.low_latency_limit_ms}))
     }
@@ -66,7 +73,12 @@ impl StudioApp {
                 let _ = player.set_monitor_armed(value);
             }
             self.save_audio_preferences();
-            self.sync_player_session();
+            // Like Low Latency, only when `sync_allowed()` holds (ADR 0062, ruling of 2026-12-11):
+            // the sync would publish a waiting Low Latency change or a pending edit and supersede
+            // the plan a pending request awaits. The setting itself is already on the Player.
+            if self.sync_allowed() {
+                self.sync_player_session();
+            }
         }
         Ok(json!({"value": self.ui.monitor_armed}))
     }

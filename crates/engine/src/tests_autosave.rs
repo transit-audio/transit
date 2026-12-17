@@ -31,7 +31,7 @@ fn record(e: &mut Engine, level: f32) {
     };
     let src = crate::io::add_source(s, "Audio 1_01", AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4_800]] }, None, FileFormat::Wav);
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(id, "Audio 1_01", src, 0, 0, 4_800));
+    assert!(crate::edit::place_clip(s, t, Clip::audio(id, "Audio 1_01", src, 0, 0, 4_800)));
     e.push_undo("Record", before);
 }
 
@@ -71,7 +71,7 @@ fn audio_above_full_scale_survives_autosave_and_crash_recovery_bit_for_bit() {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let src = crate::io::add_source(s, "Hot", AudioBuffer { sample_rate: 48_000, channels: vec![hot.clone()] }, None, FileFormat::Wav);
     let id = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(id, "Hot", src, 0, 0, 6));
+    assert!(crate::edit::place_clip(s, t, Clip::audio(id, "Hot", src, 0, 0, 6)));
     let mut a = Autosave::create(&dir, "Hot").unwrap();
     a.write(e.session(), None, None).unwrap();
     drop(a);

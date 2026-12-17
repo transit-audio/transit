@@ -123,7 +123,7 @@ fn a_punch_merged_into_a_longer_clip_keeps_ordinary_rounding() {
     let id = {
         let s = e.session_mut();
         let id = s.new_clip_id();
-        crate::edit::place_clip(s, t, transit_model::Clip::midi(id, "old", 0, 96_000, Sequence::default()));
+        assert!(crate::edit::place_clip(s, t, transit_model::Clip::midi(id, "old", 0, 96_000, Sequence::default())));
         id
     };
     let plan = Recording { end: Some(50_000), count_in: Some(0), rate: 48_000, punch: Some(Range::new(0, 48_000)), ..Recording::new(0) };

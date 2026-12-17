@@ -15,7 +15,7 @@ fn note(frame: u64, track: TrackId, key: u8, on: bool) -> transit_playback::midi
 }
 
 /// The pitches of every note on `t`, over all its MIDI clips, sorted.
-fn pitches(app: &StudioApp, t: TrackId) -> Vec<u8> {
+pub(super) fn pitches(app: &StudioApp, t: TrackId) -> Vec<u8> {
     let mut out: Vec<u8> = app
         .engine
         .session()
@@ -36,7 +36,7 @@ fn pitches(app: &StudioApp, t: TrackId) -> Vec<u8> {
 }
 
 /// Inject one note `key` 100 frames after the current MIDI latch, released 2,000 frames after it.
-fn play_note(app: &mut StudioApp, t: TrackId, key: u8) {
+pub(super) fn play_note(app: &mut StudioApp, t: TrackId, key: u8) {
     let latch = player(app).midi_recording_latch().unwrap().output_frame;
     player(app).inject_midi_capture(note(latch + 100, t, key, true));
     player(app).inject_midi_capture(note(latch + 2_000, t, key, false));
@@ -56,7 +56,6 @@ fn stalled_autosaver(dir: &std::path::Path) -> transit_engine::autosave::Autosav
 // second placement's journal handoff must not delete pass A's journal while the last durable
 // autosave still names it: recovery after a crash at that point has pass A's note exactly once.
 #[test]
-#[ignore = "audit 2026-12-12 A6-F1: reproduces a defect; unignore with the fix"]
 fn a_second_placed_pass_keeps_the_first_passs_journal_until_its_clip_is_durable() {
     let (mut app, dir) = recording();
     let t = app.engine.session().tracks[0].id;

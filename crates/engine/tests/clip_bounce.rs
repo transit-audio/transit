@@ -16,7 +16,7 @@ fn track(e: &mut Engine, name: &str, level: f32, spans: &[(i64, i64)]) -> (Track
         let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![level; (b - a) as usize]] };
         let src = io::add_source(s, name, buf, None, FileFormat::Wav);
         let id = s.new_clip_id();
-        edit::place_clip(s, t, transit_model::Clip::audio(id, name, src, 0, *a, b - a));
+        assert!(edit::place_clip(s, t, transit_model::Clip::audio(id, name, src, 0, *a, b - a)));
         ids.push(id);
     }
     (t, ids)

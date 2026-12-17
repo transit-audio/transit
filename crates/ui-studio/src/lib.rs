@@ -30,6 +30,8 @@ pub mod debug_log;
 pub mod device_editor;
 pub mod device_window;
 pub mod devices;
+pub(crate) mod devices_outputs;
+pub(crate) mod devices_outputs_model;
 pub mod devices_row;
 pub mod diagnostics;
 pub mod drops;
@@ -296,8 +298,9 @@ pub struct StudioApp {
     /// The record start's ticket the MIDI pass under way latches by: with the latch's output frame,
     /// the transport identity its journal's header names (ADR 0073 amendment 2026-12-13, part 7).
     pub(crate) midi_ticket: Option<u64>,
-    /// The journal of a finished pass, until the autosave holds its clips (K13).
-    pub(crate) placed_journal: Option<host::PlacedJournal>,
+    /// The journals of finished passes, oldest first, each until a durable save holds its clips
+    /// (K13; the invariant is on `hold_journal`).
+    pub(crate) held_journals: Vec<host::PlacedJournal>,
     /// Makes the next Stop see an approximate start, standing in for the recorder's latch.
     #[cfg(test)]
     test_approximate_start: bool,
@@ -527,7 +530,7 @@ impl StudioApp {
             midi_live_tick: 0,
             midi_journal: None,
             midi_ticket: None,
-            placed_journal: None,
+            held_journals: Vec::new(),
             #[cfg(test)]
             test_approximate_start: false,
             #[cfg(test)]
@@ -988,15 +991,19 @@ mod arrange_edit_tests;
 #[cfg(test)]
 mod arrange_ghost_tests;
 #[cfg(test)]
+mod arrange_locked_drop_tests;
+#[cfg(test)]
 mod arrange_loop_tests;
 #[cfg(test)]
 mod arrange_marquee_tests;
 #[cfg(test)]
 mod devices_chain_tests;
 #[cfg(test)]
-mod devices_outputs_chip_tests;
+mod devices_outputs_button_tests;
 #[cfg(test)]
 mod devices_outputs_live_tests;
+#[cfg(test)]
+mod devices_outputs_model_tests;
 #[cfg(test)]
 mod devices_row_clip_tests;
 #[cfg(test)]

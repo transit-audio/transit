@@ -5,7 +5,8 @@
 //! coordinates, so the stripes of a track header and its lane line up across the seam.
 //!
 //! Use it for inactive tracks, suspended or missing plug-ins, frozen lanes, unavailable insert
-//! slots and the space beyond a clip's end in an editor. Never for a disabled-but-editable section
+//! slots, the space beyond a clip's end in an editor, and the ghosts of a clip drag whose drop
+//! would be refused (a locked clip where they would land, #819). Never for a disabled-but-editable section
 //! (that dims to 40 percent), a muted track, a single small control (ghost it instead), or a
 //! sliver under 16 px ([`applies`]): track headers and lanes hatch at every height. The kit stores nothing: [`paint`] takes the rect and returns what it
 //! drew.

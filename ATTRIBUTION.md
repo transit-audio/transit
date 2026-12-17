@@ -136,6 +136,8 @@ and, at runtime, the operating system's own UI fonts when available (never redis
 | `assets/brand/transit-wordmark-white-2172.png` | @derekmwright | transit wordmark | MIT OR Apache-2.0 |
 | `assets/brand/transit-wordmark-graphite-2172.png` | @derekmwright | transit wordmark | MIT OR Apache-2.0 |
 | `assets/brand/social-preview-1280x640.png` | @derekmwright | GitHub social preview (wordmark on charcoal with tagline; derived from the wordmark PNG) | MIT OR Apache-2.0 |
+| `assets/brand/transit-social-1024.png` | @derekmwright | square profile image for social accounts (graphite t on the app icon's blue; derived from the app icon) | MIT OR Apache-2.0 |
+| `site/static/assets/transit-youtube-banner-2560x1440.png` | @derekmwright | video channel banner (the arrange screenshot faded into charcoal, with the white wordmark and tagline; derived from the screenshot and the wordmark PNG; tagline set in IBM Plex Sans) | MIT OR Apache-2.0 |
 | `docs/images/transit-wordmark-dark.png` | @derekmwright | transit wordmark | MIT OR Apache-2.0 |
 | `site/static/assets/transit-arrange.png` | @derekmwright | screenshot of transit (arrange) | MIT OR Apache-2.0 |
 | `site/static/assets/transit-mixer.png` | @derekmwright | screenshot of transit (mixer) | MIT OR Apache-2.0 |

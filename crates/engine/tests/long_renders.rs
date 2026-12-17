@@ -15,7 +15,7 @@ fn long_clip(frames: usize) -> (Engine, ClipId) {
     let buf = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 48_000]; 2] };
     let src = transit_engine::io::add_source(&mut s, "talk", buf, None, FileFormat::Wav);
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, "Talk", src, 0, 0, frames as i64));
+    assert!(transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, "Talk", src, 0, 0, frames as i64)));
     (Engine::new(s), id)
 }
 

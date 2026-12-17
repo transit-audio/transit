@@ -39,7 +39,7 @@ fn existing(e: &mut Engine, t: TrackId, start: Samples, len: Samples, notes: Vec
     let id = s.new_clip_id();
     let mut clip = Clip::midi(id, "old", start, len, Sequence { notes: notes.into(), ctrls });
     clip.looping = looped.map(|end| ClipLoop { start: 0, end });
-    crate::edit::place_clip(s, t, clip);
+    assert!(crate::edit::place_clip(s, t, clip));
     id
 }
 fn note(pitch: u8, start: i64, length: i64) -> Note {

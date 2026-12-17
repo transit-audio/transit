@@ -5,17 +5,20 @@ that has worked, so you can reproduce it with any agent or model. Nothing here i
 
 ## The shape
 
-- **One coordinator.** It briefs workers, gates their results and merges. It writes no code itself.
-- **Workers.** Each works in its own git worktree on its own branch, with a narrow scope.
-- **A refutation reviewer** ([ADR 0009](../adr/0009-refutation-review-before-every-push.md)). A fresh
-  agent with no context on the change tries to break it before it merges. The bar is critical-only:
-  crash, data loss, hang, allocation or blocking on the audio thread, unsound `unsafe`, or a test that
-  does not test what it claims. Anything else becomes a known issue or a follow-up issue.
-- **A housekeeping pass after every push to `main`.** Close issues with the commit hashes, update
+- **Coordinator and architect.** It briefs builders, classifies findings, decides what is in scope and
+  takes decisions to the project owner. It writes no code itself.
+- **Builders.** Each works in its own git worktree on its own branch, with a narrow scope.
+- **An independent reviewer for every change** ([ADR 0009](../adr/0009-refutation-review-before-every-push.md)).
+  A fresh agent with no context on the change tries to break it before it merges. The bar is
+  critical-only: crash, data loss, hang, allocation or blocking on the audio thread, unsound `unsafe`,
+  or a test that does not test what it claims. Anything else becomes a known issue or a follow-up issue.
+  See [Design and review](#design-and-review) for how findings are classified.
+- **An independent judge for designs and records.** An ADR, an amendment or a design is judged by
+  someone who did not write it, over rounds until settled.
+- **A gate runner.** It runs the full gates on dedicated hardware and reports each result by commit.
+- **A housekeeping pass after every landing.** Close issues with the commit hashes, update
   [known issues](../known-issues/README.md) and the README feature list.
-- **GitHub CI is checked after the push.** A landing passes the full local gates on Windows and on
-  Linux first, and then pushes; CI's result is checked once it finishes. A red `main` stops every
-  landing until it is fixed, and a release tag and an external pull request merge need green CI.
+- **`main` moves only by a landing.** How a branch reaches one is in [Hand-off and landing](#hand-off-and-landing).
 
 ## Model tiers by task class, not by name
 
@@ -32,22 +35,30 @@ A good brief is the biggest token saver. Include:
 - the goal, and what is already ruled out;
 - file and line pointers instead of pasted code;
 - the exact gate commands to run;
-- scope boundaries: the files it must not touch, and the worktree it works in;
-- what the report must contain: commit SHAs, test counts, and every `// SAFETY:` block quoted when
-  `unsafe` is involved.
+- scope boundaries: the files it must not touch, and the worktree it works in. A builder that hits a
+  boundary stops (see [Working practices](#working-practices));
+- what the report must contain: commit SHAs, test counts, a coverage table of what each new test
+  proves and what its negative control printed, and every `// SAFETY:` block quoted when `unsafe` is
+  involved.
 
 ## Token habits
 
-- Run per-crate tests while iterating (`cargo test -p <crate>`) and one workspace gate before the merge.
+- Run per-crate tests while iterating (`cargo test -p <crate>`) and the full workspace test before hand-off.
 - Never ask for verbose builds. Grep before reading whole crates.
-- At most two heavy cargo jobs at once.
+- One cargo job per worker, each worktree on its own target directory, and a small cap on concurrent
+  heavy builds on one machine. Why: targets are large and fill the disk, and a shared target lets one
+  checkout reuse another's stale artifacts.
 - Start a fresh worker for each new task; long-lived workers carry stale context.
 - Have workers report conclusions, not file dumps.
 
 ## Repo rules agents must know
 
 - Commit by pathspec (`git commit -- <paths>`), never `git add -A`. No attribution or co-author lines.
-- `unsafe` only in the crates on the xtask allowlist (`cargo xtask layers` enforces it): `rt`, the native audio backends `audio-wasapi` and `audio-asio` (COM, Win32 and ASIO driver calls) and `audio-jack` (libjack calls and their callbacks), the plug-in host crates' SDK-interface code (`clap-host`, `vst3-host`, `au-host`), the libopus C API in `opus`'s `src/ffi.rs` (ADR 0048), and the dev-only C++ oracle's `src/ffi.rs` (`macro-osc-oracle`, ADR 0033). Every block carries a `// SAFETY:` comment, and the refutation review quotes each one ([ADR 0013](../adr/0013-unsafe-only-in-soundcraft-rt.md) and its amendments).
+- Small commits: one nameable thing each (a pure move, one behavior with its tests, one fix, one docs
+  change), never squashed at landing. Why: a regression bisects to one reason.
+- Public text (code, docs, commits, issues) carries no private paths and no agent or model names. Why:
+  the repository is public and its history is permanent.
+- `unsafe` only in the crates on the xtask allowlist (`cargo xtask layers` enforces it): `rt`, the native audio backends `audio-wasapi` and `audio-asio` (COM, Win32 and ASIO driver calls) and `audio-jack` (libjack calls and their callbacks), the plug-in host crates' SDK-interface code (`clap-host`, `vst3-host`, `au-host`), the libopus C API in `opus`'s `src/ffi.rs` (ADR 0048), and the dev-only C++ oracle's `src/ffi.rs` (`macro-osc-oracle`, ADR 0033). Every block carries a `// SAFETY:` comment, and the refutation review quotes each one ([ADR 0013](../adr/0013-unsafe-only-in-transit-rt.md) and its amendments).
 - American English in code, comments, UI strings and docs.
 - An escaped defect gets an escape record and a gate-class rule
   ([escape record](evidence/escape-record.md)); never patch around a defect, keep the repro.
@@ -77,45 +88,98 @@ A good brief is the biggest token saver. Include:
 - A default changes only on a measurement on the reference hardware. Benchmarks live in
   [`../benchmarks/`](../benchmarks/README.md); the escapes behind the rules are in [`../escapes/`](../escapes/).
 - Non-blocking review notes become known issues or follow-up issues. Do not drop them silently.
-- Decisions live in ADRs, which the project owner maintains; do not add or change one unless asked.
+- Decisions live in ADRs. The project owner accepts them. A worker may draft an ADR or a dated amendment when the brief asks for it; a draft is judged by an independent reviewer over rounds until settled and is not in force until accepted.
 - Crates form layers and a crate depends only on lower ones; nothing below the UI depends on egui.
   `cargo xtask layers` enforces it.
 - Never crash: no `unwrap()`, `expect()`, `panic!`, `todo!` or `unreachable!` in non-test code; treat
   file, MIDI and plug-in data as hostile; the audio callback never allocates, locks or blocks. Every
   crash fix lands with a regression test.
-- Session files: new fields use `serde(default)`, never `deny_unknown_fields`; old sessions must load.
-- A test is evidence only if it fails without the fix.
+- Session files: new fields use `serde(default)`, never `deny_unknown_fields`. While transit is alpha there is no migration guarantee between releases and no migration shims are written; a compatibility reader exists only where a record says so and is removed when that record says.
+- A test is evidence only if it fails without the fix ([below](#a-test-is-evidence-only-if-it-failed-first)).
+- Never edit an expected value to make a test pass without stating why the new value is right. A test
+  whose expected coordinates or strings no longer match is a finding: find what moved and why first.
 - Every bundled asset needs a row in `ATTRIBUTION.md`.
 
-"Green" means two things. The local gate, as in [CONTRIBUTING.md](../../CONTRIBUTING.md):
+## The three rules agents break most often
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked -p transit-mix -p transit-plugin-host -p transit-dsp -p transit-rt -- -D warnings   # lib targets only (#215)
-cargo test --locked --workspace --no-fail-fast
-cargo test -p transit-rt --release
-cargo xtask layers
-cargo xtask assets
-cargo xtask timing
-cargo xtask file-size
-cargo xtask temp-dirs
-cargo xtask help
-cargo xtask indexes --validate
-cargo xtask indexes --check
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-instrument-core
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-sampler-core
-cargo check --locked --target thumbv7em-none-eabihf -p transit-math
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-parametric-eq
-cargo check --locked --target thumbv7em-none-eabihf --no-default-features -p transit-resample
-```
+### Gates print success before the commit
 
-(plus `cargo xtask rt-targets` when `crates/rt` or `crates/mix` changed), run on Windows and on
-Linux before a landing pushes, and then `.github/workflows/ci.yml` on GitHub, which spreads these
-checks over Windows, Linux and macOS jobs ([the job lists](evidence/hardware-and-ci.md#ci)). The Linux job
-needs `libasound2-dev` and `pkg-config`, adds the native JACK clippy and tests, and runs the plug-in
-editor window tests under Xvfb (`xvfb-run`). Release chains run the workspace test with `TRANSIT_FULL_ORACLE=1`, the full oracle nulls; CI runs the strided subset ([gates](evidence/gates.md)).
-Area gates are in [`evidence/gates.md`](evidence/gates.md).
+A commit follows a gate's printed success, never the other way. Do not chain a commit after a command
+that only prints (a pipe into `tail`, an `echo`, anything that discards the gate's exit status): the
+commit runs whatever the gate said. Run the gate, read its pass line, then commit. Why: a commit with a
+failing lint or a failing build is a bisect hazard, because history is bisected commit by commit.
+
+### A test is evidence only if it failed first
+
+A new test fails by assertion before the fix (not by a compile error or a panic elsewhere), and then
+passes with it. A negative control proves the test bites: remove the fix, or apply one mutation per
+build, and the test must fail again for the right reason. A control that needs the old code runs from
+a `git archive` copy in a fresh target directory, because a warm target reuses the head's artifacts and
+passes falsely. Report what each control printed. A control that still passes proves nothing: say so
+and fix the control. Why: a test that passes with the fix removed guards nothing.
+
+### Run CI's exact commands
+
+Run the command CI runs, with the same flags and scope, not a narrower local form:
+`cargo clippy --locked --workspace --all-targets -- -D warnings`, not a per-crate `-p <crate>` lint.
+Why: a per-crate lint passed locally and failed on all three CI platforms. The commands are in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands).
+
+## Evidence
+
+- **Hardware evidence.** Exploratory captures inform a design and are labeled as such; they never stand
+  in for qualification. A result "verified against a fake" is unverified for a claim about a device.
+  Why: a fake encodes what the author expected the device to do.
+- **An independent instrument.** For a property that keeps producing defects one at a time, build an
+  oracle that shares no code with the thing it checks, prove by mutation that it rejects a wrong
+  implementation, and measure before redesigning. Why: a checker that shares code with the subject
+  repeats its mistakes, and a redesign without a measurement guesses.
+- **A builder's coverage table is a claim.** The reviewer matches it row by row against the tests and
+  their controls. Why: a table nobody checks only records what the builder believes.
+
+## Design and review
+
+- **Design before build for architectural repairs.** The design is written to be attacked, is judged by
+  someone who did not write it, and states which properties hold by construction and which by a bounded
+  check. Why: a repair built on an unexamined design repeats the defect in a new place.
+- **Findings are classified.** Safety (asserting something there is no evidence for) and proportion (a
+  recovery more disruptive than the fault) block. Completeness alone (not reconstructing information the
+  source did not deliver) is documented as a known limitation and does not block. Why: a recovery that
+  invents data or disrupts more than the fault does harm, while a documented gap does not.
+
+## Working practices
+
+- **Stop and hand back at a boundary.** When a boundary in the brief is hit or a tool permission is
+  refused, stop and hand back; never work around it, and report the exact text. Why: the boundary was
+  set for a reason the worker may not see.
+- **A known correctness defect is never accepted as a cost by a worker.** It goes to the project owner.
+  Why: whether a defect is worth its benefit is the owner's call.
+- **Related defects become task lines.** A defect in the same code path or with the same cause, found
+  during a fix, is added to that issue as a task line and blocks its close. Fix it in the same branch
+  when it is small. Why: a separate issue lets the parent close with the defect still live.
+- **Hand back before the context is two-thirds used,** at a commit boundary, with the exact state
+  (head, what ran, what is owed). Why: a worker that runs out mid-step leaves work nobody can verify.
+
+## Gates
+
+The local gate is the [gate commands in CONTRIBUTING.md](../../CONTRIBUTING.md#gate-commands), the only
+place they are listed. `.github/workflows/ci.yml` runs the same checks over Windows, Linux and macOS
+jobs ([the job lists](evidence/hardware-and-ci.md#ci)). Area gates are in
+[`evidence/gates.md`](evidence/gates.md).
+
+## Hand-off and landing
+
+- A full local workspace test at the exact head precedes every hand-off for review. Filtered,
+  crate-scoped tests are for the inner loop only. Why: a change in one crate breaks tests far from it.
+- Public CI (Windows, Linux, macOS) is the hand-off bar for a component branch. Push the branch as
+  `gate/<name>` and start the workflow on it: `gh workflow run ci.yml --ref gate/<name>`. A push to a
+  gate branch starts nothing by itself, because the workflow runs on its own only for pull requests and
+  pushes to `main`; other branches need `workflow_dispatch`. Read the result, then delete the gate branch.
+- Integration and final qualification of a landing stack run the full gates on dedicated hardware, on the
+  combined tree. Why: individual branches pass on their own and can still break each other.
+- `main` moves only by a landing. A red `main` stops every landing until it is explained and fixed, and a
+  release tag and an external pull request merge need green CI. CI is watched after a landing's push, not
+  waited for.
 
 ## A worked example
 

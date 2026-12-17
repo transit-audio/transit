@@ -224,7 +224,7 @@ fn a_last_event_before_a_punch_out_onto_a_following_clip_plays_one_tick_early() 
         let id = s.new_clip_id();
         let n = transit_midi::Note { pitch: 72, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 240 };
         let seq = transit_midi::Sequence { notes: vec![n].into(), ctrls: Vec::new() };
-        transit_engine::edit::place_clip(s, t, transit_model::Clip::midi(id, "next", f, 48_000, seq));
+        assert!(transit_engine::edit::place_clip(s, t, transit_model::Clip::midi(id, "next", f, 48_000, seq)));
         id
     };
     let at = latch.output_frame + u64::try_from(o).unwrap();
@@ -305,7 +305,7 @@ fn a_recorded_event_no_tick_fits_is_said_on_the_status_line_at_stop() {
             let id = s.new_clip_id();
             let n = transit_midi::Note { pitch: 72, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 240 };
             let seq = transit_midi::Sequence { notes: vec![n].into(), ctrls: Vec::new() };
-            transit_engine::edit::place_clip(s, t, transit_model::Clip::midi(id, "next", f, 48_000, seq));
+            assert!(transit_engine::edit::place_clip(s, t, transit_model::Clip::midi(id, "next", f, 48_000, seq)));
         }
         player(&app).inject_midi_capture(note(latch.output_frame, t, 64, true));
         cmd(&mut app, "transport.record", json!({})).unwrap();

@@ -28,7 +28,7 @@ fn ramp(frames: usize, offset: Samples, length: Samples, stretch: f64, looping: 
     let mut c = Clip::audio(id, "c", src, offset, 1_000, length);
     c.stretch = stretch;
     c.set_loop(looping);
-    crate::edit::place_clip(&mut s, t, c);
+    assert!(crate::edit::place_clip(&mut s, t, c));
     s.edit.selected_tracks = vec![t];
     (Engine::new(s), t, id)
 }

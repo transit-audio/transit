@@ -13,7 +13,6 @@ use super::*;
 // samples (frame 65: 0.5, not Hat's 0.375), as a fresh compilation of that session does; then back
 // to Hat.
 #[test]
-#[ignore = "audit 2026-12-12 A3-F1: reproduces a defect; unignore with the fix"]
 fn changing_a_receiver_between_two_same_width_outputs_plays_the_new_output() {
     use crate::outputs_tests::{LEVELS, MultiOut, Seen, scene};
     let (mut s, src, rs) = scene();

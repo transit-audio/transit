@@ -146,7 +146,7 @@ fn a_failed_playlist_copy_lists_the_take_and_undoes_its_source() {
     let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let source = add_source(e.session_mut(), "Original", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 480]] }, None, FileFormat::Wav);
     let clip = e.session_mut().new_clip_id();
-    crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480));
+    assert!(crate::edit::place_clip(e.session_mut(), t, Clip::audio(clip, "Original", source, 0, 0, 480)));
     let track = e.session_mut().track_mut(t).unwrap();
     track.freeze = Some(transit_model::Frozen { source, start: 0, length: 480, hash: track.freeze_hash(), revision: 1, latency: 0 });
     let before = e.session_arc();

@@ -69,6 +69,11 @@ name = "Sidechain key"
 text = "Makes a compressor or gate listen to another track or bus instead of this one, for example to duck a pad under a kick. On the Cross Modulator the key is the second signal it combines with this track: the carrier."
 
 [[entry]]
+id = "device_chain.outputs"
+name = "Outputs"
+text = "Shows how many extra outputs the instrument has and how many are free. Choose one from its list to give it its own aux track after this one. Unavailable while the track is frozen or the plug-in is not loaded."
+
+[[entry]]
 id = "device_chain.rack_macro"
 name = "Macro"
 text = "One of the rack's eight macro knobs. Right-click to map a parameter of an instrument or effect in the rack, set the mapping's range and curve, or MIDI Learn the knob. Moving it moves every mapped parameter."

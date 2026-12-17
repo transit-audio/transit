@@ -51,7 +51,7 @@ fn drawn(ticks: i64) -> Engine {
     let seq = Sequence { notes: vec![n(48, 1_600, 40), n(60, 1_920, ticks)].into(), ctrls: Vec::new() };
     let s = e.session_mut();
     let id = s.new_clip_id();
-    transit_engine::edit::place_clip(s, t, Clip::midi(id, "drawn", 0, 192_000, seq));
+    assert!(transit_engine::edit::place_clip(s, t, Clip::midi(id, "drawn", 0, 192_000, seq)));
     e
 }
 

@@ -32,7 +32,7 @@ layer and egui UI.
 
 ## Why transit
 
-- A native ASIO backend written from the protocol up, without the Steinberg SDK.
+- A native ASIO backend that builds without the Steinberg SDK, with transit's own driver hosting, threading and timing.
 - Latency you can measure in the app, not just read off a box.
 - Plug-in loading that cannot freeze the window.
 - Ableton and Logic ergonomics on a measured engine.

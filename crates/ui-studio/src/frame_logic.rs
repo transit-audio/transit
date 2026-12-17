@@ -202,6 +202,12 @@ impl StudioApp {
                 {
                     self.status.set(notice.to_string());
                 }
+                // Edit-locked clips a command kept out of a selection, from any command (#819).
+                if v.get("kept_locked").is_some()
+                    && let Some(notice) = v["notice"].as_str()
+                {
+                    self.status.set(notice.to_string());
+                }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
                 }

@@ -195,7 +195,7 @@ fn new_clip(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let id = s.new_clip_id();
     let name = s.track(t).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, t, Clip::midi(id, name, r.start, r.len(), Sequence::default()));
+    crate::edit::try_place_clip(s, t, Clip::midi(id, name, r.start, r.len(), Sequence::default()))?;
     Ok(json!({"clip": id, "start": r.start, "end": r.end}))
 }
 

@@ -192,8 +192,12 @@ pub fn drop_left_hidden(clip: &mut Clip) {
 
 /// Merge the MIDI inside `range` into one clip covering the whole range, gaps included, as it
 /// sounds (muted clips stay silent). Returns false for tracks that aren't MIDI or instrument tracks.
-pub fn consolidate_midi(s: &mut Session, track: TrackId, range: Range) -> bool {
-    let Some(name) = s.track(track).filter(|t| t.kind.is_midi()).map(|t| t.name.clone()) else { return false };
+/// Refused, with nothing changed, when a locked clip lies in the range ([`locked_destination`]).
+pub fn consolidate_midi(s: &mut Session, track: TrackId, range: Range) -> Result<bool, LockedDestination> {
+    let Some(name) = s.track(track).filter(|t| t.kind.is_midi()).map(|t| t.name.clone()) else { return Ok(false) };
+    if let Some(why) = locked_destination(s, [(track, range)]) {
+        return Err(why);
+    }
     let mut merged = transit_midi::Sequence::default();
     {
         let t = TimeCtx::of(s);
@@ -203,7 +207,7 @@ pub fn consolidate_midi(s: &mut Session, track: TrackId, range: Range) -> bool {
             if part.looping.is_some() {
                 let mut abs = part.clone();
                 abs.start = range.start.saturating_add(part.start);
-                let Some(seq) = transit_mix::unroll_midi_loop(s, &abs) else { return false };
+                let Some(seq) = transit_mix::unroll_midi_loop(s, &abs) else { return Ok(false) };
                 part.content = ClipContent::Midi { sequence: seq };
                 part.looping = None;
             }
@@ -223,16 +227,39 @@ pub fn consolidate_midi(s: &mut Session, track: TrackId, range: Range) -> bool {
     }
     merged.sort();
     let id = s.new_clip_id();
-    place_clip(s, track, Clip::midi(id, name, range.start, range.len(), merged));
-    true
+    overwrite(s, track, Clip::midi(id, name, range.start, range.len(), merged));
+    Ok(true)
+}
+
+/// Why [`paste`] placed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteRefused {
+    /// Shuffle mode could not make room ([`make_room`]'s reason).
+    Shuffle(&'static str),
+    /// A locked clip lies where a pasted clip would land.
+    Locked(LockedDestination),
+}
+
+impl std::fmt::Display for PasteRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PasteRefused::Shuffle(why) => f.write_str(why),
+            PasteRefused::Locked(why) => why.fmt(f),
+        }
+    }
 }
 
 /// Insert `clips` (positions relative to 0) at `at`. Overwrites what's underneath unless
 /// `shuffle`, which first makes room for `length` (see [`make_room`], whose refusal it returns).
-pub fn paste(s: &mut Session, track: TrackId, at: Samples, clips: &[Clip], length: Samples, shuffle: bool) -> Result<Vec<ClipId>, &'static str> {
+/// Refused whole, with nothing placed, when a locked clip lies under any of them
+/// ([`locked_destination`]); in Shuffle the room made never holds one.
+pub fn paste(s: &mut Session, track: TrackId, at: Samples, clips: &[Clip], length: Samples, shuffle: bool) -> Result<Vec<ClipId>, PasteRefused> {
     let length = length.max(clips.iter().map(Clip::end).max().unwrap_or(0));
     if shuffle {
-        make_room(s, track, at, length)?;
+        make_room(s, track, at, length).map_err(PasteRefused::Shuffle)?;
+    }
+    if let Some(why) = locked_destination(s, clips.iter().map(|c| (track, c.range().shifted(at)))) {
+        return Err(PasteRefused::Locked(why));
     }
     let mut ids = Vec::new();
     for c in clips {
@@ -240,13 +267,43 @@ pub fn paste(s: &mut Session, track: TrackId, at: Samples, clips: &[Clip], lengt
         nc.id = s.new_clip_id();
         nc.start += at;
         ids.push(nc.id);
-        place_clip(s, track, nc);
+        overwrite(s, track, nc);
     }
     Ok(ids)
 }
 
-/// Place one clip, overwriting whatever it covers.
-pub fn place_clip(s: &mut Session, track: TrackId, clip: Clip) {
+/// Place one clip, overwriting whatever it covers; refused, with nothing changed, when a locked
+/// clip lies under it ([`locked_destination`]).
+pub fn try_place_clip(s: &mut Session, track: TrackId, clip: Clip) -> Result<(), LockedDestination> {
+    if let Some(why) = locked_destination(s, [(track, clip.range())]) {
+        return Err(why);
+    }
+    overwrite(s, track, clip);
+    Ok(())
+}
+
+/// [`try_place_clip`] for a caller with no refusal to report (a fresh track, a fixture): whether
+/// the clip was placed. A command reports the refusal through [`try_place_clip`] instead.
+#[must_use = "a placement over a locked clip is refused: check it, or use try_place_clip and report it"]
+pub fn place_clip(s: &mut Session, track: TrackId, clip: Clip) -> bool {
+    try_place_clip(s, track, clip).is_ok()
+}
+
+/// Place `clips` in order, each overwriting what it covers, after one check of them all: refused
+/// whole, with none placed, when a locked clip lies under any of them. A clip placed earlier in
+/// the list is not a destination for the check, as it is not for the overwrite of today's order.
+pub fn place_all(s: &mut Session, clips: Vec<(TrackId, Clip)>) -> Result<(), LockedDestination> {
+    if let Some(why) = locked_destination(s, clips.iter().map(|(t, c)| (*t, c.range()))) {
+        return Err(why);
+    }
+    for (t, c) in clips {
+        overwrite(s, t, c);
+    }
+    Ok(())
+}
+
+/// The overwrite every placement runs once [`locked_destination`] has passed it.
+fn overwrite(s: &mut Session, track: TrackId, clip: Clip) {
     clear_range(s, track, clip.range(), false);
     if let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) {
         pl.clips.push(clip);
@@ -276,6 +333,36 @@ pub fn shift_from(s: &mut Session, track: TrackId, from: Samples, by: Samples) {
 /// Time- or edit-locked: the clip doesn't move, and Shuffle stops at it.
 pub fn locked(c: &Clip) -> bool {
     c.time_locked || c.edit_locked
+}
+
+/// Why a placement was refused (#819): a time- or edit-locked clip lies where material would land.
+/// A move, copy or paste never cuts, splits or removes a locked clip, and never places around one:
+/// the whole operation is refused, with nothing changed. Both locks protect a clip as a
+/// destination alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedDestination {
+    pub track: TrackId,
+    /// The track's name when the placement was refused, for the notice.
+    pub track_name: String,
+    /// The locked clip in the way.
+    pub clip: ClipId,
+}
+
+impl std::fmt::Display for LockedDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} has a locked clip where this would land", self.track_name)
+    }
+}
+
+/// The one check every placement runs before it changes anything (#819): the first locked clip
+/// on a destination track's active playlist that a destination range overlaps. Touching edges do
+/// not overlap, and an empty range covers nothing.
+pub fn locked_destination(s: &Session, placed: impl IntoIterator<Item = (TrackId, Range)>) -> Option<LockedDestination> {
+    placed.into_iter().filter(|(_, r)| !r.is_empty()).find_map(|(t, r)| {
+        let tr = s.track(t)?;
+        let c = tr.clips().iter().find(|c| locked(c) && c.range().overlaps(&r))?;
+        Some(LockedDestination { track: t, track_name: tr.name.clone(), clip: c.id })
+    })
 }
 
 /// A clip's place on its track, for working out Shuffle layouts without touching the clips.
@@ -451,8 +538,14 @@ pub fn trim_end_to(s: &mut Session, track: TrackId, at: Samples) -> usize {
 /// later piece's mapping back, compared in canonical form (ADR 0056 decision 5.4): the same source
 /// and stretch, and the later piece reading at every sample the position the earlier piece would
 /// read there. At rate 1 that is today's offset continuity; at any other rate it is the anchor's.
-pub fn heal(s: &mut Session, track: TrackId, range: Range) -> usize {
-    let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) else { return 0 };
+///
+/// Refused (`Err` with the track's name, the playlist left part way for the command to roll back)
+/// when a pair it would join has different time locks: joining would drop the lock from one
+/// piece's material or spread it over the other's (#819 ruling 7g).
+pub fn heal(s: &mut Session, track: TrackId, range: Range) -> Result<usize, String> {
+    let Some(t) = s.track_mut(track) else { return Ok(0) };
+    let name = t.name.clone();
+    let Some(pl) = t.playlist_mut() else { return Ok(0) };
     pl.sort();
     let mut out: Vec<Clip> = Vec::with_capacity(pl.clips.len());
     let mut healed = 0;
@@ -461,6 +554,9 @@ pub fn heal(s: &mut Session, track: TrackId, range: Range) -> usize {
             let contiguous = prev.end() == c.start && c.start >= range.start && c.start <= range.end;
             let same = prev.is_audio() && c.is_audio() && continues(prev, &c);
             if contiguous && same && prev.looping.is_none() && c.looping.is_none() && (prev.gain_db - c.gain_db).abs() < 1e-6 {
+                if prev.time_locked != c.time_locked {
+                    return Err(name);
+                }
                 prev.length += c.length;
                 prev.fade_out = c.fade_out;
                 healed += 1;
@@ -470,7 +566,7 @@ pub fn heal(s: &mut Session, track: TrackId, range: Range) -> usize {
         out.push(c);
     }
     pl.clips = out;
-    healed
+    Ok(healed)
 }
 
 /// Whether `next`, touching `prev`'s end, is what a split of the two merged at the seam gives back
@@ -487,36 +583,55 @@ fn continues(prev: &Clip, next: &Clip) -> bool {
 }
 
 /// Move clips by `delta`, overwriting what they land on; `dest` sends whole tracks of them
-/// elsewhere (see [`destinations`]).
-pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> usize {
+/// elsewhere (see [`destinations`]). Locked clips among `ids` stay. Refused whole, with nothing
+/// moved, when any clip would land on a locked clip ([`move_refusal`]).
+pub fn try_move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> Result<usize, LockedDestination> {
+    let placed = move_plan(s, ids, delta, dest);
+    if let Some(why) = locked_destination(s, placed.iter().map(|(t, c)| (*t, c.range()))) {
+        return Err(why);
+    }
     let ids: HashSet<ClipId> = ids.iter().copied().collect();
-    let mut moving: Vec<(TrackId, Clip)> = Vec::new();
     for t in &mut s.tracks {
-        let tid = t.id;
         if let Some(pl) = t.playlist_mut() {
-            pl.clips.retain(|c| {
-                if ids.contains(&c.id) && !locked(c) {
-                    moving.push((tid, c.clone()));
-                    false
-                } else {
-                    true
-                }
-            });
+            pl.clips.retain(|c| !(ids.contains(&c.id) && !locked(c)));
         }
     }
-    let n = moving.len();
+    let n = placed.len();
+    put_clips(s, placed);
+    Ok(n)
+}
+
+/// [`try_move_clips`] for a caller with no refusal to report: how many clips moved (none when
+/// refused).
+pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> usize {
+    try_move_clips(s, ids, delta, dest).unwrap_or(0)
+}
+
+/// Why [`try_move_clips`] with these arguments would be refused, without moving anything: the
+/// check the arrangement's drag preview shows before the drop.
+pub fn move_refusal(s: &Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> Option<LockedDestination> {
+    locked_destination(s, move_plan(s, ids, delta, dest).iter().map(|(t, c)| (*t, c.range())))
+}
+
+/// Where [`try_move_clips`] puts each movable clip of `ids`: its destination track and the clip
+/// at its new start, in track order and then playlist order.
+fn move_plan(s: &Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> Vec<(TrackId, Clip)> {
+    let ids: HashSet<ClipId> = ids.iter().copied().collect();
+    let moving: Vec<(TrackId, Clip)> =
+        s.tracks.iter().flat_map(|t| t.clips().iter().filter(|c| ids.contains(&c.id) && !locked(c)).map(move |c| (t.id, c.clone()))).collect();
     // The clips stop together where the first one reaches its floor, keeping their spacing (ADR
     // 0052 decision 7). A clip already before its floor (only from a hand-edited file) does not
     // hold the others; it is lifted to its floor on its own, as every clip was before.
     let zone = s.start().min(moving.iter().map(|(_, c)| c.start).min().unwrap_or(0));
     let floor = |c: &Clip| start_floor(c, zone);
     let delta = delta.max(lowest_delta(moving.iter().map(|(_, c)| c).filter(|c| c.start >= floor(c)), zone));
-    let placed = moving.into_iter().map(|(tid, mut c)| {
-        c.start = c.start.saturating_add(delta).max(floor(&c));
-        (lands(dest, tid), c)
-    });
-    put_clips(s, placed.collect());
-    n
+    moving
+        .into_iter()
+        .map(|(tid, mut c)| {
+            c.start = c.start.saturating_add(delta).max(floor(&c));
+            (lands(dest, tid), c)
+        })
+        .collect()
 }
 
 /// The earliest start a clip may be moved, pasted or copied to (ADR 0052 decisions 7 and 18.1):
@@ -629,7 +744,7 @@ pub fn lowest_delta<'a>(clips: impl IntoIterator<Item = &'a Clip>, zone: Samples
 }
 
 /// Place moved clips, overwriting what they cover but not each other, so a crossfaded pair
-/// moved together stays a crossfade.
+/// moved together stays a crossfade. [`try_move_clips`] has run [`locked_destination`] on them.
 fn put_clips(s: &mut Session, placed: Vec<(TrackId, Clip)>) {
     for (t, c) in &placed {
         clear_range(s, *t, c.range(), false);
@@ -1004,6 +1119,9 @@ pub fn delete_fades(s: &mut Session, track: TrackId, range: Range) -> usize {
 }
 
 #[cfg(test)]
+// The #819 regression test places a copy and then checks the locked clip itself; it stays as it
+// was written, so `place_clip`'s result may go unused here.
+#[allow(unused_must_use)]
 mod tests {
     use super::*;
     use transit_model::{ChannelFormat, Source, SourceId, TrackKind};
@@ -1040,7 +1158,7 @@ mod tests {
         assert_eq!(separate_at(&mut s, t, 3000), 1);
         assert_eq!(clips(&s, t), vec![(1000, 2000, 1000), (3000, 2000, 3000)]);
         assert_eq!(separate_at(&mut s, t, 1000), 0);
-        assert_eq!(heal(&mut s, t, Range::new(0, 10_000)), 1);
+        assert_eq!(heal(&mut s, t, Range::new(0, 10_000)), Ok(1));
         assert_eq!(clips(&s, t), vec![(1000, 4000, 1000)]);
     }
 
@@ -1206,5 +1324,72 @@ mod tests {
         assert_eq!(clips(&s, t), vec![(1500, 4000, 1000)]);
         s.find_clip_mut(id).unwrap().time_locked = true;
         assert_eq!(move_clips(&mut s, &[id], 500, &[]), 0);
+    }
+    /// A locked clip is protected material: placing, moving or copying another clip over it must
+    /// leave its range and content as they were. Each case runs on a fresh session and records
+    /// what the command returned; every violation is collected so one run shows them all.
+    #[test]
+    fn placement_over_a_locked_destination_leaves_it_untouched() {
+        // A locked clip [1000, 5000) reading the source from offset 1000, and a free clip [6000, 7000).
+        fn setup(edit_lock: bool) -> (Session, TrackId, ClipId, ClipId, ClipId) {
+            let (mut s, t) = session_with_clip();
+            let locked_id = s.track(t).unwrap().clips()[0].id;
+            let (a, b) = (s.new_clip_id(), s.new_clip_id());
+            if let Some(pl) = s.track_mut(t).and_then(|t| t.playlist_mut()) {
+                pl.clips.push(Clip::audio(a, "m", SourceId(500), 0, 6000, 1000));
+                pl.clips.push(Clip::audio(b, "n", SourceId(500), 0, 8000, 1000));
+                pl.sort();
+            }
+            let c = s.find_clip_mut(locked_id).unwrap();
+            if edit_lock {
+                c.edit_locked = true;
+            } else {
+                c.time_locked = true;
+            }
+            (s, t, locked_id, a, b)
+        }
+        let intact =
+            |s: &Session, t: TrackId| s.track(t).unwrap().clips().iter().any(|c| (c.start, c.length, c.source_offset()) == (1000, 4000, 1000));
+        let mut report = Vec::new();
+        for edit_lock in [false, true] {
+            let kind = if edit_lock { "edit-locked" } else { "time-locked" };
+            // Move: the free clip lands over the tail of the locked one ([4000, 5000)).
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let r = move_clips(&mut s, &[a], -2000, &[]);
+            report.push(format!("{kind} move: returned {r}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Move over the head of the locked clip, from the left ([0, 2000) onto [1000, ...)).
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let r = move_clips(&mut s, &[a], -5500, &[]);
+            report.push(format!("{kind} move over head: returned {r}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Copy: a clone of the free clip placed (as edit.copy_clips does) over the middle.
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let mut copy = s.find_clip(a).unwrap().1.clone();
+            copy.id = s.new_clip_id();
+            copy.start = 2000;
+            place_clip(&mut s, t, copy);
+            report.push(format!("{kind} copy (place_clip): clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Paste over it.
+            let (mut s, t, _, a, _) = setup(edit_lock);
+            let src = s.find_clip(a).unwrap().1.clone();
+            let r = paste(&mut s, t, 4500, &[Clip { start: 0, ..src }], 1000, false);
+            report.push(format!("{kind} paste: returned {r:?}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+            // Multi-clip move: both free clips shift left together, the first over the locked tail.
+            let (mut s, t, _, a, b) = setup(edit_lock);
+            let r = move_clips(&mut s, &[a, b], -2500, &[]);
+            report.push(format!("{kind} multi move: returned {r}, clips {:?}, locked intact {}", clips(&s, t), intact(&s, t)));
+        }
+        let violated = report.iter().any(|l| l.ends_with("locked intact false"));
+        for l in &report {
+            eprintln!("{l}");
+        }
+        assert!(
+            !violated,
+            "a locked destination clip was cut or removed:
+{}",
+            report.join(
+                "
+"
+            )
+        );
     }
 }

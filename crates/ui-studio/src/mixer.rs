@@ -347,9 +347,22 @@ pub struct DeviceCard {
     pub drag_handle: R4,
     /// The instrument card's name (or "Choose…" when there is none): opens the instrument menu.
     pub pick_button: R4,
-    /// The instrument card's outputs chip (zero unless the plug-in declares extra outputs) and its text.
-    pub outputs_chip: R4,
+    /// The instrument card's Outputs button (zero when the card has none), its face, its hover and
+    /// whether it opens its list (false: the unavailable look, the reason on hover).
+    pub outputs_button: R4,
     pub outputs_text: String,
+    pub outputs_hover: String,
+    pub outputs_available: bool,
+    /// The button's widget (keyboard focus).
+    #[serde(skip)]
+    pub outputs_id: Option<egui::Id>,
+    /// Its open list (zero while closed), the output rows it shows at once, and whether it opened
+    /// upward.
+    pub outputs_list: R4,
+    pub outputs_rows_shown: usize,
+    pub outputs_list_above: bool,
+    /// The output the keyboard marks in the open list.
+    pub outputs_key_row: Option<u32>,
     /// The sidechain key dropdown of an insert that takes a key (zero when it has none).
     pub key_button: R4,
     /// What the key dropdown reads, e.g. "Key: Kick (post)" or "Key: None".

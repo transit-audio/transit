@@ -508,7 +508,7 @@ fn a_clean_stop_deletes_the_journal_once_the_autosave_without_the_recording_land
     flush(&app);
     assert!(path.is_file(), "not yet: the second write has only just landed");
     app.poll_journal();
-    assert!(!path.exists() && app.placed_journal.is_none());
+    assert!(!path.exists() && app.held_journals.is_empty());
     app.close_autosave();
     let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
     assert_eq!(left.len(), 1);
@@ -522,7 +522,7 @@ fn saving_the_session_releases_a_held_journal() {
     let file = root.join("Song.transit").to_string_lossy().into_owned();
     app.run("session.save", json!({"path": file})).unwrap();
     app.poll_journal();
-    assert!(!path.exists() && app.placed_journal.is_none());
+    assert!(!path.exists() && app.held_journals.is_empty());
 }
 
 #[test]

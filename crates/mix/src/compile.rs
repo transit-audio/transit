@@ -144,6 +144,15 @@ struct Desc {
     /// chains with a stage that asks for one (ADR 0057, decision 7; [`crate::midi_fx::latency`]).
     /// Part of the structure, so changed figures always bring new tables.
     midi: Vec<(TrackId, crate::midi_fx::latency::Figures)>,
+    /// The taken outputs of each instrument (ADR 0068 decisions 2.2 and 4.1), by source track in
+    /// render order, for the sources with any: each tap's output index with the bus its receiving
+    /// track reads (what `build` gives the strip's `outs` and `out_busses`), and the routed set the
+    /// instrument is handed (its `out_set`). Invariant: a tap is identified by its source (the
+    /// source track here; the instrument instance is that slot's uid in `slots`) and its output
+    /// index, never by the receiving bus and its width alone. A receiving track moved to another
+    /// output of the same width keeps its bus id and width, so without the index here the plan would
+    /// take the Session-only shortcut and keep the old tap and activation set (#808).
+    outputs: Vec<(TrackId, Vec<(u32, BusId)>, transit_dsp::OutputSet)>,
 }
 
 /// What the compiler knows of one plan's tables.
@@ -913,6 +922,16 @@ impl PlanCompiler {
             let figures = crate::midi_fx::latency::requested(s, t, rate, &|i, uid| self.movable_stage_latency(t, i, uid, mode));
             if !figures.is_empty() {
                 desc.midi.push((t.id, figures));
+            }
+        }
+        // `build` gives each strip these taps and this set, so the two cannot disagree; a session
+        // with no audio route has none to read.
+        for &ti in rows.iter().filter(|_| s.has_audio_routes()) {
+            let Some(t) = s.tracks.get(ti) else { continue };
+            let taps: Vec<(u32, BusId)> = s.output_taps(ti).into_iter().map(|(key, bus)| (key.index, bus)).collect();
+            let set = transit_dsp::OutputSet::from_indices(s.routed_outputs(ti));
+            if !taps.is_empty() || set != transit_dsp::OutputSet::NONE {
+                desc.outputs.push((t.id, taps, set));
             }
         }
         Description { desc, order, specs }

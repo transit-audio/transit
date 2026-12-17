@@ -52,7 +52,7 @@ fn drums(e: &mut Engine, d: &Dir) -> TrackId {
     }
     let s = e.session_mut();
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(cid, "beat", 0, 48_000, seq));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(cid, "beat", 0, 48_000, seq)));
     t
 }
 

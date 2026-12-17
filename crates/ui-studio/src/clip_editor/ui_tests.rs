@@ -42,11 +42,11 @@ fn mixed() -> (R, ClipId, ClipId) {
     let inst = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
     let src = add_source(&mut s, "breaks_120.wav", ramp(2, 4 * BAR as usize));
     let a = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, audio, Clip::audio(a, "breaks_120", src, 0, BAR, BAR));
+    assert!(transit_engine::edit::place_clip(&mut s, audio, Clip::audio(a, "breaks_120", src, 0, BAR, BAR)));
     let b = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, audio, Clip::audio(b, "fill_02", src, BAR, 6 * BAR, BAR));
+    assert!(transit_engine::edit::place_clip(&mut s, audio, Clip::audio(b, "fill_02", src, BAR, 6 * BAR, BAR)));
     let m = s.new_clip_id();
-    transit_engine::edit::place_clip(&mut s, inst, Clip::midi(m, "Bass line", 4 * BAR, BAR, transit_midi::Sequence::default()));
+    assert!(transit_engine::edit::place_clip(&mut s, inst, Clip::midi(m, "Bass line", 4 * BAR, BAR, transit_midi::Sequence::default())));
     let mut r = R::with(s, audio, a, src);
     r.width = 1600.0;
     r.frames(3);
@@ -112,7 +112,7 @@ fn a_followed_piano_roll_leaves_the_arrangement_its_keys() {
             let id = s.new_clip_id();
             let mut seq = transit_midi::Sequence::default();
             seq.notes.push(transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 240 });
-            transit_engine::edit::place_clip(&mut s, inst, Clip::midi(id, "m", (1 + 2 * k) * BAR, BAR, seq));
+            assert!(transit_engine::edit::place_clip(&mut s, inst, Clip::midi(id, "m", (1 + 2 * k) * BAR, BAR, seq)));
             ids.push(id);
         }
         let src = super::rig::add_source(&mut s, "x.wav", super::rig::ramp(1, 1000));

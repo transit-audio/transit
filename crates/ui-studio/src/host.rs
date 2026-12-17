@@ -44,6 +44,10 @@ pub(crate) mod heard;
 mod heard_tests;
 pub mod lifecycle;
 #[cfg(test)]
+mod low_latency_routes_tests;
+#[cfg(test)]
+mod low_latency_wait_tests;
+#[cfg(test)]
 mod midi_capture_order_tests;
 #[cfg(test)]
 mod natural_end_retained_tests;
@@ -316,7 +320,8 @@ pub(crate) fn refusal_text(outcome: transit_playback::action_lane::Outcome, resu
 /// Said once at Stop when the audio take started without a validated device clock.
 const APPROXIMATE_TAKE: &str = "Recorded with approximate alignment: the audio device clock did not validate";
 
-/// A finished pass's MIDI journal, kept until the autosaver has the clips.
+/// A finished pass's MIDI journal, kept until a durable save has the clips (see
+/// [`StudioApp::hold_journal`] for the invariant).
 pub(crate) struct PlacedJournal {
     journal: transit_engine::midi_journal::Writer,
     /// The recording plan the autosave carries meanwhile: the clips are already placed.
@@ -331,7 +336,8 @@ pub(crate) enum JournalStep {
     Queue,
     /// That autosave is handed over (landed once the autosaver says so).
     Placed(transit_engine::autosave::Ticket),
-    /// It landed: hand over one that no longer carries the recording.
+    /// It landed, or a newer pass's journal is held now: hand over one that no longer names this
+    /// journal.
     Release,
     /// That one is handed over; once it lands the journal goes.
     Cleared(transit_engine::autosave::Ticket),

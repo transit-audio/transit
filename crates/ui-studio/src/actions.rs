@@ -534,7 +534,12 @@ impl StudioApp {
             self.status.set("Nothing selected to copy.");
             return Err(self.status.last_text());
         };
-        let r = self.run(if cut { "edit.cut" } else { "edit.copy" }, json!({"tracks": tracks, "start": range.start, "end": range.end}))?;
+        // Copy and Cut name the selected clips: those clips go to the clipboard, never an unselected
+        // clip between them. A Cut takes a time-locked one too, while an edit-locked one stays and
+        // the notice says so (#819).
+        let clips: Vec<u64> = self.selected_clips().into_iter().map(|(_, c, _)| c.0).collect();
+        let p = json!({"tracks": tracks, "clips": clips, "start": range.start, "end": range.end});
+        let r = self.run(if cut { "edit.cut" } else { "edit.copy" }, p)?;
         self.copied = if cut { Vec::new() } else { tracks.iter().map(|t| (TrackId(*t), range)).collect() };
         self.admission.copied_generation = self.admission.reset_generation;
         Ok(r)

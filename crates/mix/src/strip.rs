@@ -712,15 +712,29 @@ pub(crate) fn head_latency(t: &Track, strip: &mut Strip, duplex: bool, aligned: 
     frozen.saturating_add(instrument).saturating_add(ext)
 }
 
+/// The figure [`head_latency`] counts, read WITHOUT observing its terms: for the block's
+/// preparation (#837, [`note_chain_latency`]), which reads the chain between renders. Only a render
+/// observes (and first starts the strip's sum again), so a render that misses the block never adds
+/// the strip's terms to its part of `S` a second time.
+pub(crate) fn head_figure(t: &Track, strip: &Strip, duplex: bool, aligned: bool) -> usize {
+    frozen_latency(t)
+        .saturating_add(strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency()))
+        .saturating_add(strip.ext.as_ref().map_or(0, |x| x.latency(duplex, aligned)))
+}
+
 /// The latency the adopted plan provisions for the track's MIDI effect chain, `L_midi` (ADR 0057,
 /// decision 7): the chain delays what reaches the instrument by it, so the strip's compensation and
 /// key alignment count it ahead of the instrument's own; the note readers' alignment never does.
 /// Nothing while the instrument does not run (no chain runs then), as for its own latency. The
 /// chain's term observes its figure (ADR 0072 definition 4 (c)).
 pub(crate) fn midi_latency(strip: &mut Strip) -> usize {
-    let fig =
-        strip.instrument.as_ref().filter(|i| !i.failed && i.events.is_some()).map_or(0, |_| crate::midi_fx::latency::sum(&strip.midi_provision));
+    let fig = midi_figure(strip);
     strip.midi_term.see(fig, &mut strip.heard)
+}
+
+/// The figure [`midi_latency`] counts, read without observing it (as [`head_figure`]).
+pub(crate) fn midi_figure(strip: &Strip) -> usize {
+    strip.instrument.as_ref().filter(|i| !i.failed && i.events.is_some()).map_or(0, |_| crate::midi_fx::latency::sum(&strip.midi_provision))
 }
 
 /// The latency in samples a frozen track reports (0 for any other).
@@ -776,6 +790,50 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, du
         latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
     }
     strip.latency = latency.min(MAX_LATENCY);
+}
+
+/// A phase-1 strip's figures as its chain reports them now, counted as `process_strip_inserts`
+/// counts them after a render, without rendering (#837): its latency and its taken outputs'
+/// arrival (`head`). The block's preparation notes them for every home strip, so a strip whose
+/// render misses the block (taken back unrendered, or held by a worker it was sent to with these
+/// figures) keeps its own chain's latency in the delay walk: never 0 before its first render and
+/// never a replaced chain's after an adoption. Each running slot first gets its block-start
+/// parameter values at `pos` (as `KeyBank::align` and the aux pass do; processing sends the
+/// breakpoints inside the block), so a value that moves the reported latency (a lookahead held by
+/// its lane from the block's start) counts as the render of this block counts it, never the
+/// value the instance held before. No plug-in runs; allocation-free; per running slot one
+/// block-start parameter pass (a set only on a change) and one `latency` read.
+///
+/// Every figure is read WITHOUT observing it (ADR 0072 definition 4 (c): only a render observes
+/// its terms, after starting the strip's sum again): a preparation that observed would add the
+/// strip's terms to its part of `S` once more in every block whose render it misses, with no
+/// render's reset, and so widen the approximate bound past any delay the strip holds.
+pub(crate) fn note_chain_latency(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, duplex: bool, aligned: bool) {
+    let midi = midi_figure(strip);
+    let mut latency = head_figure(t, strip, duplex, aligned);
+    strip.head = latency.saturating_add(midi).min(MAX_LATENCY);
+    for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        // As `process_strip`: a hardware insert that runs adds its round trip.
+        if let Some(l) = hardware::slot_figure(ins, &strip.hw, i, duplex, aligned) {
+            latency = latency.saturating_add(l);
+            continue;
+        }
+        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        // As `process_strip`: a skipped or failed insert's latency does not count.
+        if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            continue;
+        }
+        // Block-start values only: processing sends the breakpoints inside the block.
+        apply_params(Some(s), slot, ins, t, &strip.touch, i, pos, 0);
+        // The delay `KeyBank::align` gave the signal before a keyed insert (0 without one).
+        if ins.key.is_some()
+            && let Some(k) = strip.key_in.iter().find(|k| usize::from(k.slot) == i)
+        {
+            latency = latency.saturating_add(k.want.min(k.line.cap()));
+        }
+        latency = latency.saturating_add(slot.plugin.latency());
+    }
+    strip.latency = latency.saturating_add(midi).min(MAX_LATENCY);
 }
 
 #[cfg(test)]

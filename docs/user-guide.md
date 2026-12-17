@@ -102,6 +102,76 @@ beneath the clips and over them; the ruler keeps its ticks and bar numbers and s
 follows the grid, as when you hide the grid in Ableton Live or Logic Pro. It is saved in the
 session.
 
+## Locked clips
+
+**Clip > Time Lock/Unlock** (Ctrl+Alt+L) and **Clip > Edit Lock/Unlock** (Cmd+L) protect a clip.
+Yes means the operation is allowed:
+
+| Operation | Time lock | Edit lock |
+|---|---|---|
+| Move it (drag, nudge, shift) | No | No |
+| Trim it, keeping its material in place | Yes | No |
+| A range edit that splits or shortens it | No | No |
+| Delete, Cut or Clear it when it is selected | Yes | No |
+| Edit its contents (MIDI notes, gain, fades, loop) or mute it | Yes | No |
+| Rename it, color it or rate it | Yes | Yes |
+| Have another clip placed over it | No | No |
+| Shift it with Cut Time or Insert Time | No | No |
+
+Separate splits a time-locked clip and both pieces keep the lock; it is refused on an edit-locked
+clip. Heal will not join a time-locked piece with one that is not. A time-locked clip keeps its
+position in samples when the tempo changes; an edit-locked clip that is not also time-locked moves
+with its bars, its notes, fades and loop with it, and a tempo change that would trim or shorten it
+is refused. Grouping, ungrouping or regrouping an edit-locked clip is refused. Send to Back and
+Bring to Front only change which clip is drawn on top (overlapping clips all play), so they work on
+locked clips. To change what a lock protects, unlock the clip first: there is no override.
+
+An operation that would break a lock is refused whole: nothing changes and the status line says
+why, naming the track: "Gtr has a locked clip where this would land" (a copy, paste, duplicate,
+repeat, drop from the browser, import, bounce or render landing on it), "Gtr has a locked clip in
+this range" (Cut, Clear, Insert Silence, Strip Silence or Cut Time over it), "Gtr has a locked clip
+this would move" (Cut Time or Insert Time before it), "Gtr has a locked clip in the comp edit"
+(choosing a take over it, or choosing a locked take), or "Gtr has an edit-locked clip: unlock it to
+change it".
+
+With a selection of locked and unlocked clips, an edit that changes each clip on its own applies
+to the others and the edit-locked clips stay as they are: Delete, Cut, clip gain, mute and effects,
+MIDI note edits (Transpose, Quantize, velocity, duration, Flatten and Restore Performance),
+Separate, the trims, fades, Heal and process in place. It is one undo step, and the status line
+says how many clips were kept and on which tracks ("Kept 1 edit-locked clip on Gtr: unlock it to
+separate it"). Moves, nudges, spacing and quantize to grid do the same with clips under either lock
+("Kept 1 locked clip on Gtr: unlock it to move it"). With only locked clips selected, the edit is
+refused. An edit made across clips together is refused whole when one of them is edit-locked,
+because applying it to the others alone would give a different result from the one asked for: a
+crossfade between a locked and an unlocked clip, a Heal joining them, Separate at Transients when
+the transients come from a mix that holds an edit-locked clip, a move of clips that share a group
+with a locked one, and grouping, ungrouping or regrouping. A process in place of edit-locked clips
+alone is refused before anything is rendered.
+
+The edit lock protects musical content, position and playback behavior, not descriptive metadata:
+renaming, recoloring and rating apply to every clip, locked or not.
+
+Cut and Copy of selected clips take only those clips, whole, never another clip between them. In
+Slip mode a Cut leaves the gaps empty; in Shuffle mode it closes them as a range Cut does, keeping a
+selected edit-locked clip in its place, and it is refused when closing the gaps would move a locked
+clip ("Gtr has a locked clip this would move").
+
+While you drag, the clips that would land on a locked clip are hatched, and so is the clip in the
+way. An overwriting loop drag stops at a locked clip.
+
+An edit lock protects a clip on its own playlist, not the track's choice of playlist: you can
+select, create or duplicate a playlist without unlocking anything, and the locked clip stays as it
+is on the playlist it belongs to. A copy of a locked clip, on a duplicated playlist or anywhere
+else, is locked the same way. A duplicated playlist's clips, and the clips Copy to New Playlist
+makes, keep their clip effects and their other clip settings (elastic and conform settings, the
+performance Restore Performance goes back to).
+
+A recording pass that would land on a locked clip, in any of its loop passes, is not placed: the
+take is kept in the unplaced takes and the status line says "Gtr has a locked clip where this pass
+recorded". A MIDI overdub into an edit-locked clip is refused the same way; a time-locked clip
+takes it. A track or playlist that holds an edit-locked clip is not deleted, and Flatten and Delete
+Take never remove one: unlock it first.
+
 ## Piano roll
 
 Click the ruler above the notes to set the playhead; drag it up or down to zoom.
@@ -1051,9 +1121,9 @@ the rights to what you record.
 
 ## Instruments with more than one output
 
-Some instrument plug-ins, drum machines above all, have more outputs than the main one: a snare, a hat, a room. When an instrument declares them, its card in the Devices pane shows a chip beside the format line: **+9 outputs** while none is routed, **3 of 9 outputs** once some have their own track. The card of an instrument with a single output has no chip.
+Some instrument plug-ins, drum machines above all, have more outputs than the main one: a snare, a hat, a room. When an instrument declares them, its card in the Devices pane shows an **Outputs** button under the format line that says what is free: **9 extra outputs** while none is routed, **6 of 9 outputs free** once some have their own track, **All 9 outputs in use** when every one has. The card of an instrument with a single output has no button. The button is unavailable while the track is frozen, and reads **Feeds 3 tracks** when the plug-in is not loaded but tracks still wait for its outputs.
 
-Click the chip for the **New Track from Output** list: one row per output ("2 · Snare (stereo)"). Pick a row and transit adds a receiving track after the instrument's track. A receiving track is an aux track fed by that one output; put effects on it, mix it and route it like any aux track. An output that already has a receiving track shows that track's name and cannot be picked again.
+Click the button (or press Enter or Space on it) for the **New Track from Output** list, which opens upward: one row per output ("2 · Snare (stereo)"), up to twelve at a time before it scrolls; the arrow keys move through it. Pick a row and transit adds a receiving track after the instrument's track. A receiving track is an aux track fed by that one output; put effects on it, mix it and route it like any aux track. An output that already has a receiving track shows that track's name and cannot be picked again.
 
 Things to know:
 
