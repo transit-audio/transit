@@ -318,6 +318,9 @@ pub(super) enum PressHookAt {
     /// In a MIDI service, after its `follow_press` read the press and owner and before its lane
     /// (review delta4 section 3B's stall).
     BeforeMidiService,
+    /// In a MIDI service, just before an admitted event is pushed into the capture (review 1A's
+    /// stall: Main drains the pass, then the push lands).
+    BeforeCapturePush,
     /// In the action lane's loop, just after a Record latched or a record-off ended a pass and the
     /// look that follows it (T1'), before the loop takes its next action: where Main could first
     /// see the receipt (review delta3 items 1 and 2).
@@ -811,6 +814,10 @@ impl Audio {
         let inbox = &mut self.midi_inbox;
         let capture = &mut self.capture;
         let press_midi = &mut self.press_midi;
+        #[cfg(test)]
+        let press_hook = &mut self.press_hook;
+        // Whether this service pushed an event for `owner` (K1 after the service, review 1A).
+        let mut pushed = false;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
             let action_lane::Event::Action { payload: packet, .. } = event else {
                 live.all_notes_off();
@@ -874,7 +881,12 @@ impl Audio {
                 && (state.count_in.is_some() || (state.recording && state.playing) || pressed)
                 && let Some(capture) = capture
             {
+                #[cfg(test)]
+                if let Some(hook) = press_hook.as_mut() {
+                    hook(PressHookAt::BeforeCapturePush);
+                }
                 capture.push(event);
+                pushed = true;
             } else if press.is_none() && (admitted || write.is_some()) {
                 // Kept for a mapped controller's press the audio thread has not seen yet: an
                 // admitted event to replay, a controller write observed only for its prior entry.
@@ -887,8 +899,9 @@ impl Audio {
             result
         });
         self.faulted |= report.faulted;
-        // K2 (option B): did a later pass's capture begin while this service acted for `owner`?
-        self.press_midi.check_service(owner_ticket, self.capture.as_ref());
+        // K1 and K2 (option B): was `owner`'s pass drained before this service's pushes landed (review
+        // 1A), and did a later pass's capture begin while this service acted for `owner`?
+        self.press_midi.check_service(owner_ticket, pushed, self.capture.as_ref(), &self.transport.record_start);
     }
 }
 

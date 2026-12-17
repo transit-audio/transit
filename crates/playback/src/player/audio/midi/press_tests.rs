@@ -641,6 +641,40 @@ fn a_pass_drained_before_its_first_replay_is_marked_interrupted() {
     );
 }
 
+/// Option B, K1 after a MIDI service (qualifying review 1A, "a live press event pushed after
+/// consumption"): a pressed pass latched and its first look done; a note played after the press is
+/// admitted and the callback stalls just before its push; in that stall Main sees the latch, stops
+/// and drains the pass. The push then lands in the drained capture, and no later look is fresh: the
+/// service's own check must mark the take.
+#[test]
+fn a_note_pushed_after_its_pass_was_drained_is_marked_interrupted() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    let press_at = rig.audio.transport.timeline.next_output() + 100;
+    let reader = publish_press(&mut start, host(&rig, press_at), Some(&mut rig.control));
+    rig.render(256);
+    assert!(matches!(reader.status(), start::Status::Started(_)) && rig.audio.transport.recording, "the pass latched");
+    let note_at = rig.audio.transport.timeline.next_output() + 40;
+    rig.send(note_at, 0, false);
+    let mut taken = Vec::new();
+    render_with_main_steps(&mut rig, &[PressHookAt::BeforeCapturePush], |_, control, capture| {
+        control.send_action(Command::Recording(false), true).unwrap();
+        capture.consume(reader.ticket().sequence());
+        taken = capture.finish().0;
+    });
+    rig.render(256);
+    let kept = taken.iter().any(|e| e.frame == note_at);
+    assert_eq!(
+        (kept, reader.press_interrupted()),
+        (false, true),
+        "(note in the drained take, take marked): the stalled push loses the note and the take says so"
+    );
+}
+
 /// Option B, K2 (review delta4 section 3A, "a cancelled pass writes the next pass's controller
 /// snapshot"): the wheel held at 10, A's press at 100, the wheel moved to 90 at 150 (in the ring);
 /// A's look stalls just after reading A's ticket; Main cancels A, begins B's capture and publishes

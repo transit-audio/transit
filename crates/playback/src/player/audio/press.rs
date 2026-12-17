@@ -186,12 +186,24 @@ impl PressMidi {
         self.note_stale(owner, begun_after);
     }
 
-    /// Option B, K2 after a MIDI service that acted for `owner` (its events carry `owner`'s ticket):
-    /// one SeqCst fence and one load.
-    pub(super) fn check_service(&mut self, owner: Option<start::Ticket>, capture: Option<&crate::midi_capture::Sink>) {
+    /// Option B after a MIDI service that acted for `owner` (its events carry `owner`'s ticket): one
+    /// SeqCst fence and two loads.
+    /// - K1 (review 1A): the service `pushed` for `owner` and Main had already consumed `owner`'s
+    ///   pass, so a push may have landed in a drained capture: `owner` is marked.
+    /// - K2: a later pass's capture had begun while this service acted for `owner`: carried.
+    pub(super) fn check_service(
+        &mut self,
+        owner: Option<start::Ticket>,
+        pushed: bool,
+        capture: Option<&crate::midi_capture::Sink>,
+        publisher: &start::Publisher,
+    ) {
         let (Some(owner), Some(capture)) = (owner, capture) else { return };
         std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-        let (_, begun_after) = capture.press_checks();
+        let (consumed, begun_after) = capture.press_checks();
+        if pushed && consumed >= owner.sequence() {
+            publisher.mark_press_interrupted(owner);
+        }
         self.note_stale(owner, begun_after);
     }
 
