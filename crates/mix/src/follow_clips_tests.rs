@@ -150,3 +150,57 @@ fn a_streamed_clip_plays_on_its_bar_and_an_entry_in_its_middle_is_one_block_late
     assert_eq!(first_difference(&entered[BLOCK..], &want[BLOCK..]), None, "after the entering block: (frame - BLOCK, heard, expected)");
     assert_eq!(underruns, 1, "one underrun: the entering block");
 }
+
+/// Owed from slice 2 (clock follow slice 3): while following and stopped the host primes each
+/// streamed clip at the content a master Start or Continue would enter it at the tracked tempo, less
+/// a margin (`transit_model::disk::prime_followed`). Entered in its middle six seconds (saved) in at
+/// 180 against 120, four seconds of content in, the streamed clip then plays the memory clip's
+/// samples bit-exact from the entering block on, with no underrun. The saved map's offset (what
+/// `prime_session` primes for a Locate) is 1.5 times too far in and leaves the entering block late.
+#[test]
+fn a_streamed_clip_primed_at_the_followed_entry_plays_from_the_entering_block() {
+    use crate::disk_tests::{content, fake_source};
+    let data = content(800_000);
+    let with = |audio: Arc<SourceAudio>| {
+        let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        s.pool.insert(SOURCE, audio);
+        let id = s.new_clip_id();
+        s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "c", SOURCE, 0, BAR, 6 * BAR));
+        s
+    };
+    let memory = with(Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: data.clone() })));
+    let span = BLOCK as i64 * 3 / 2;
+    // Three bars (six seconds saved) into the clip.
+    let from = 4 * BAR;
+    let entered = |prime: &dyn Fn(&Session)| {
+        let disk = fake_source(&data, 96_000);
+        let s = with(Arc::new(SourceAudio::disk(Arc::clone(&disk))));
+        prime(&s);
+        crate::render_pool::mark_audio_thread();
+        let mut rig = Rig::new();
+        assert_eq!(rig.publish(&s), Adoption::Adopted);
+        rig.eng.render_active(-10_000_000, BLOCK, &mut rig.out);
+        let (mut out, mut pos) = (Vec::new(), from);
+        while out.len() < 60_000 {
+            rig.eng.follow_span = Some(span);
+            rig.eng.render_active(pos, BLOCK, &mut rig.out);
+            out.extend_from_slice(&rig.out[0][..BLOCK]);
+            pos += span;
+            disk.pump();
+        }
+        crate::render_pool::unmark_audio_thread();
+        out.truncate(60_000);
+        (out, disk.underruns())
+    };
+    let want = render(&memory, from, 60_000, Some(span));
+    assert!(want[..BLOCK].iter().any(|x| *x != 0.0), "the reference does not sound from the entry");
+    // The host's margin: 0.75 s.
+    let (got, underruns) = entered(&|s| assert_eq!(transit_model::disk::prime_followed(s, from, 180.0, 36_000), 0, "not ready"));
+    assert_eq!(first_difference(&got, &want), None, "primed at the followed entry: (frame, heard, expected)");
+    assert_eq!(underruns, 0, "primed at the followed entry, the entry underran");
+    let (got, underruns) = entered(&|s| {
+        transit_model::disk::prime_session(s, from);
+    });
+    assert!(got[..BLOCK].iter().all(|x| *x == 0.0) && underruns >= 1, "the saved map's prime covered the followed entry ({underruns} underruns)");
+}
