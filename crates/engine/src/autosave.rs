@@ -646,8 +646,9 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
             plan.midi_tracks.iter().map(|&t| crate::recording_notice::Said::new(t, crate::recording_notice::Reason::MidiUnrecovered)).collect();
         e.say_recording_outcomes(pass_id, &said);
     }
-    // A journal cut off by the crash: its complete records were placed, and it is said (O.5.2).
-    if let (Some(n), None) = (pass.as_ref().and_then(|p| p.cut_off), &placed.refused) {
+    // A journal cut off by the crash: said (O.5.2), placed or refused (R2: a refusal adds to the
+    // report and never replaces it, review delta4 section 5C).
+    if let Some(n) = pass.as_ref().and_then(|p| p.cut_off) {
         e.warn(crate::midi_journal::cut_off_note(n));
     }
     // A take whose placement was latched but whose shift was not written recovers with 0 and is
@@ -692,7 +693,9 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         (None, _) => no_midi(),
         (Some(pass), crate::io::MidiOutcome::Placed(ids)) => crate::midi_journal::recovered(e, &before, &pass, ids),
         (Some(pass), crate::io::MidiOutcome::Empty) => crate::midi_journal::recovered(e, &before, &pass, Vec::new()),
-        (Some(_), crate::io::MidiOutcome::Refused) => crate::midi_journal::Recovered { refused: placed.refused.clone(), ..no_midi() },
+        (Some(pass), crate::io::MidiOutcome::Refused) => {
+            crate::midi_journal::Recovered { refused: placed.refused.clone(), cut_off: pass.cut_off, ..no_midi() }
+        }
     });
     Ok(Recovery { missing, midi, refused: placed.refused })
 }

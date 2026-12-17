@@ -736,3 +736,25 @@ fn a_placed_pass_unlists_an_untagged_journal_entry_by_path_and_never_a_tagged_on
         assert_eq!(e.session().unplaced_takes, vec![other], "{pass:?}: the untagged entry goes by its path, the tagged one stays");
     }
 }
+
+/// R2 (a refusal adds to the report and never replaces it), review delta4 section 5C: a journal cut
+/// off by the crash of a pass whose audio track was deleted: the pass is refused, and recovery still
+/// says how many MIDI events the journal kept. Base: the refusal suppressed the cut-off.
+#[test]
+fn a_refused_recovery_still_says_its_journal_was_cut_off() {
+    let mut e = Engine::default();
+    let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
+    e.execute("track.delete", &serde_json::json!({"tracks": [a.0]})).unwrap();
+    let root = fresh("identity-cut-off-refused");
+    let left = crashed(&root, &e.session().clone(), a, Some(m), Some(L), 2 * L);
+    let journal = left.midi_journal.clone().unwrap();
+    let bytes = std::fs::read(&journal).unwrap();
+    std::fs::write(&journal, &bytes[..bytes.len() - 5]).unwrap();
+    let mut r = Engine::default();
+    let mark = r.message_pushes();
+    let rec = recover(&mut r, &left).unwrap();
+    assert!(rec.refused.is_some(), "refused: {rec:?}");
+    let midi = rec.midi.unwrap();
+    assert_eq!(midi.cut_off, Some(3), "the cut-off is reported with the refusal");
+    assert!(r.messages_since(mark).iter().any(|m| m == &crate::midi_journal::cut_off_note(3)), "{:?}", r.messages_since(mark));
+}
