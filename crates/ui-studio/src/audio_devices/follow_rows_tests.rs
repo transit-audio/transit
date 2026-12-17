@@ -146,10 +146,7 @@ fn a_rig_builds_follow_row_offers_transport_and_clock_and_a_click_on_it_chooses_
     // The third segment's center: the track's right edge less its padding and half the segment.
     t.click((drum[2] - PADDING - clock / 2.0, (drum[1] + drum[3]) / 2.0));
     assert_eq!(t.app.midi_sync.error, None, "the click's command was refused");
-    assert_eq!(
-        t.app.ui.midi_sync.requested_source().map(|i| (i.port.name.clone(), i.mode)),
-        Some(("Drum".into(), SyncMode::TransportAndClock))
-    );
+    assert_eq!(t.app.ui.midi_sync.requested_source().map(|i| (i.port.name.clone(), i.mode)), Some(("Drum".into(), SyncMode::TransportAndClock)));
     assert!(t.app.ui.midi_sync.following_on(), "a new choice is followed");
     // The Transport segment still chooses Transport (the second of three).
     let drum = all(&t, "sync_follow")[0].1;

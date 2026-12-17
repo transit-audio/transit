@@ -77,13 +77,22 @@ fn plugins_are_told_the_followed_tempo_and_position_with_no_jump_between_blocks(
                 let pos = from + k as i64 * span;
                 assert!(t.playing, "{what}: block {k} not playing");
                 assert!((t.tempo - bpm).abs() < 1e-9, "{what}: block {k} told {} BPM", t.tempo);
-                assert!((t.quarters - pos as f64 / 24_000.0).abs() < 1e-9, "{what}: block {k} at {} quarters, the followed position is {}", t.quarters, pos as f64 / 24_000.0);
+                assert!(
+                    (t.quarters - pos as f64 / 24_000.0).abs() < 1e-9,
+                    "{what}: block {k} at {} quarters, the followed position is {}",
+                    t.quarters,
+                    pos as f64 / 24_000.0
+                );
                 let bar = (pos / 96_000) as i64;
                 assert_eq!((t.bar, t.bar_start), (bar, bar as f64 * 4.0), "{what}: block {k}'s bar");
             }
             for (k, w) in seen.windows(2).enumerate() {
                 let next = w[0].advanced(BLOCK, 48_000.0);
-                assert!((next.quarters - w[1].quarters).abs() < 1e-9, "{what}: from block {k} the plug-in's beat jumps by {}", w[1].quarters - next.quarters);
+                assert!(
+                    (next.quarters - w[1].quarters).abs() < 1e-9,
+                    "{what}: from block {k} the plug-in's beat jumps by {}",
+                    w[1].quarters - next.quarters
+                );
                 assert_eq!(next.bar, w[1].bar, "{what}: block {k}'s advanced bar");
             }
         }
