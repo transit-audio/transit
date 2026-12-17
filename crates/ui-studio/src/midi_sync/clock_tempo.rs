@@ -17,6 +17,13 @@ use transit_playback::player::FollowState;
 /// The tempo field's hover while it is read-only (ADR 0043 item 4.1's text).
 pub(crate) const TEMPO_FOLLOWS: &str = "Tempo follows the external clock. Switch off EXT to change tempo.";
 
+/// How far before the tracked tempo's entry a streamed clip is primed while following and stopped:
+/// a tempo that moves before the start and a Continue's snap to the master's beat (at most half a
+/// beat, 0.5 s at 60 BPM) land the entry up to this much earlier; a ring holds two seconds from
+/// the primed place, so an entry up to 1.25 s later (the start's render lead included) is ready too.
+#[cfg(feature = "clock-follow-rig")]
+const PRIME_MARGIN_S: f64 = 0.75;
+
 /// The followed tempo as the surfaces read it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FollowedTempo {
@@ -77,6 +84,35 @@ impl StudioApp {
         // stays shown. The tracked tempo is logged once a second by the rig's log line (playback).
         let kept = self.midi_sync.follow.clock.filter(|s| wanted.is_some() && s.generation == generation);
         self.midi_sync.follow.clock = read.or(kept);
+        #[cfg(feature = "clock-follow-rig")]
+        self.prime_followed_disk();
+    }
+
+    /// Clock follow (rig builds, slice 3; owed from slice 2): while following and stopped, long
+    /// takes streamed from disk are primed where the master's next Start (the cycle start, else
+    /// bar 1) or Continue (the retained position, which the playhead shows while stopped) would
+    /// enter them at the tracked tempo, less [`PRIME_MARGIN_S`], so a Start or Continue landing
+    /// inside one is not late. Primed again only when one of the two places or the tempo (to a
+    /// tenth of a BPM) changes.
+    #[cfg(feature = "clock-follow-rig")]
+    fn prime_followed_disk(&mut self) {
+        let Some(bpm) = self.midi_sync.follow.clock.and_then(|s| s.tracked_bpm()).filter(|_| self.following_clock() && !self.is_playing()) else {
+            self.midi_sync.follow.primed = None;
+            return;
+        };
+        let start = self.wanted_loop().map_or(0, |c| c.start.max(0));
+        let retained = self.engine.transport.position;
+        let key = (start, retained, (bpm * 10.0).round() as i64);
+        if self.midi_sync.follow.primed == Some(key) {
+            return;
+        }
+        self.midi_sync.follow.primed = Some(key);
+        let s = self.engine.session();
+        let margin = s.sample_rate.samples(PRIME_MARGIN_S);
+        let late: usize = [start, retained].iter().map(|&at| transit_model::disk::prime_followed(s, at, bpm, margin)).sum();
+        if late > 0 {
+            log::info!("{late} disk-backed clips were not ready for the followed master's Start or Continue");
+        }
     }
 
     /// The `midi.sync` reply's `clock` object (only where Transport and Clock is available).

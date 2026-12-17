@@ -54,6 +54,10 @@ pub(crate) struct Tracker {
     /// The followed source's state the ingress worker published for the current generation (clock
     /// follow slice 1; `super::clock_tempo`).
     pub(crate) clock: Option<transit_playback::player::FollowState>,
+    /// Clock follow (rig builds, slice 3): the last places and tempo the streamed clips were
+    /// primed for while following and stopped (Start target, retained position, BPM x 10).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) primed: Option<(i64, i64, i64)>,
 }
 
 /// An input mode's name in texts (`<mode>`).
