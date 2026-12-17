@@ -566,3 +566,52 @@ fn a_local_play_joins_a_running_master_and_waits_visibly_for_a_stopped_one() {
     span(565, 600, "the second press cancels the wait", &|s| !s.1 && !s.3 && s.4 != Some("Waiting for external start"));
     assert_eq!(crate::host::submissions::take(), (0, 1), "the host submitted (Play, Stop) to the Player: only the local Stop is the host's");
 }
+
+/// ADR 0043 item 5.7 (rig builds): Half speed and Scrub are refused while following, in every
+/// phase, with item 5.1's text, where refusals are shown (the command's error and the status line);
+/// nothing is submitted, and the phase, the speed and the positions are unchanged. Playing (the
+/// master's Start), stopped, and in the wait for the master's Start.
+#[test]
+fn half_speed_and_scrub_are_refused_while_following_in_every_phase() {
+    if !rig_build() {
+        return;
+    }
+    const TEXT: &str = "Half speed and scrub are not available while following an external clock.";
+    let (mut r, drum, _, _) = rig_with_followers("rig-follow-speed-refused", true);
+    let _ = crate::host::submissions::take();
+    // (Clock, playing, playhead, Play pending, the speed) after each refusal.
+    let mut seen: Vec<(u64, bool, i64, bool, f32)> = Vec::new();
+    let refuse = |r: &mut Rig, n: u64, seen: &mut Vec<(u64, bool, i64, bool, f32)>| {
+        let before = (r.app.is_playing(), r.app.engine.transport.position, r.app.play_pending());
+        assert_eq!(r.run("transport.half_speed", json!({})), Err(TEXT.to_owned()), "Clock {n}: Half speed was not refused with the text");
+        assert_eq!(r.app.status.to_string(), TEXT, "Clock {n}: the status line does not show the refusal");
+        r.app.engine.transport_requests.push(transit_engine::TransportRequest::Scrub(96_000));
+        r.step();
+        assert_eq!(r.app.status.to_string(), TEXT, "Clock {n}: Scrub was not refused with the text");
+        let speed = r.app.player.as_ref().unwrap().speed();
+        let after = (r.app.is_playing(), r.app.engine.transport.position, r.app.play_pending());
+        assert_eq!((before.0, before.2), (after.0, after.2), "Clock {n}: the refusal changed the phase");
+        if !before.0 {
+            assert_eq!(before.1, after.1, "Clock {n}: the refusal moved the stopped position");
+        }
+        seen.push((n, after.0, after.1, after.2, speed));
+    };
+    frame_loop(&mut r, &drum, 1_200, 120.0, &mut |n, r| match n {
+        24 => vec![(drum.clone(), -1_000_000, START)],
+        100 | 220 | 300 => {
+            refuse(r, n, &mut seen);
+            Vec::new()
+        }
+        150 => vec![(drum.clone(), -1_000_000, STOP)],
+        250 => {
+            r.run("transport.play", json!({})).unwrap();
+            Vec::new()
+        }
+        _ => Vec::new(),
+    });
+    assert_eq!(seen.len(), 3, "the three refusals ran: {seen:?}");
+    assert!(seen[0].1 && !seen[1].1 && !seen[2].1, "playing, stopped, waiting: {seen:?}");
+    assert!(seen[2].3, "the wait was kept: {seen:?}");
+    assert!(seen.iter().all(|s| s.4 == 1.0), "the speed changed: {seen:?}");
+    assert_eq!(crate::host::submissions::take(), (0, 0), "the host submitted (Play, Stop) to the Player");
+}

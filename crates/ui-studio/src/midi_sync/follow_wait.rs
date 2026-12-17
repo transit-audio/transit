@@ -18,6 +18,8 @@ pub(crate) const WAITING: &str = "Waiting for external start";
 /// Item 5.9 a's Note: clock arrives and no Start was seen on this opening, or a Stop since.
 pub(crate) const NOT_SEEN_STARTING: &str =
     "The device is sending clock but transit has not seen it start. Start the device; if it is already playing, stop it and start it again.";
+/// Item 5.1's refusal of Half speed and Scrub while following (item 5.7).
+pub(crate) const SPEED_REFUSED: &str = "Half speed and scrub are not available while following an external clock.";
 /// Item 5.1's Note when the source stops being effective while transit waits.
 pub(crate) const SOURCE_CHANGED: &str = "Stopped waiting: the sync source changed.";
 
@@ -45,7 +47,8 @@ impl StudioApp {
     /// A local transport request while the master owns transport. Play, PlayExact, PlaySelection
     /// and the Play/Stop toggle from stopped are taken here (true): a join or the wait, never a
     /// Player submission; while waiting, the toggle cancels the wait and the others do nothing.
-    /// Stop and Pause cancel a wait and go on to the lifecycle as before (false).
+    /// Stop and Pause cancel a wait and go on to the lifecycle as before (false). Half speed and
+    /// Scrub are refused (true).
     pub(crate) fn follow_local_request(&mut self, r: &TransportRequest) -> bool {
         if !self.master_owns_transport(self.followed_source().is_some()) {
             return false;
@@ -72,6 +75,13 @@ impl StudioApp {
                     }
                 }
                 self.show_state();
+                true
+            }
+            // Item 5.7: refused while following, in every phase (the wait included), with item 5.1's
+            // text; phase, speed and positions unchanged; nothing submitted.
+            TransportRequest::HalfSpeed | TransportRequest::Scrub(_) => {
+                self.status.set(SPEED_REFUSED);
+                self.admission.note_refused(SPEED_REFUSED);
                 true
             }
             TransportRequest::Stop | TransportRequest::Pause => {
