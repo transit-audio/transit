@@ -114,7 +114,11 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
         && plan.start == o.latch
         && !take.press_dropped
         && rates;
-    let press_lead = if agree { take.press_lead.clone() } else { vec![LeadPiece { at: o.latch.saturating_sub(lead), len: lead }] };
+    // Without agreeing pieces the lead is placed linearly from the verified latch, less the take's
+    // shift (4.4: `latch − s − Q(L)`), so it runs on into the take's origin as the pieces would.
+    let shift = take.shift().samples;
+    let press_lead =
+        if agree { take.press_lead.clone() } else { vec![LeadPiece { at: o.latch.saturating_sub(shift).saturating_sub(lead), len: lead }] };
     let shortened = has(flags::SHORTENED);
     let note = match (shortened, agree) {
         (true, false) => Some(SHORTENED_ESTIMATED),
