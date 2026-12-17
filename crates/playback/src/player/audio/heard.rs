@@ -34,6 +34,9 @@ pub(super) struct AudioHeard {
     publish: Option<triple_buffer::Input<HeardPublication>>,
     /// Records computed: one per callback (tests count it).
     pub(super) computed: u64,
+    /// The key of the newest block rendered in this stream generation (ADR 0073 definition 1.3:
+    /// once it is at or after a latch's frame, the entry containing that frame is final).
+    newest_key: Option<u64>,
     /// The key of the block rendered last (tests).
     #[cfg(test)]
     pub(super) last_key: u64,
@@ -65,6 +68,7 @@ impl AudioHeard {
             delay_ns: None,
             publish: None,
             computed: 0,
+            newest_key: None,
             #[cfg(test)]
             last_key: 0,
             #[cfg(test)]
@@ -102,6 +106,18 @@ impl AudioHeard {
         }
         self.ring.append(Compensation::new(key, report.latency as u64, approximate));
         self.ordinals.rendered(key, frames, report.ordinal, report.position, report.playing);
+        self.newest_key = Some(key);
+    }
+
+    /// The heard delay at output frame `frame` (ADR 0073 definition 1.3): the ring's entry
+    /// containing it, once a block keyed at or after it was rendered (before then the entry that
+    /// will contain it may not exist yet); None until then. Bounded: at most 64 entries read.
+    pub(super) fn heard_delay_at(&self, frame: u64) -> Option<crate::record::start::HeardDelay> {
+        if self.newest_key? < frame {
+            return None;
+        }
+        let (entry, before) = self.ring.entry_at(frame)?;
+        Some(crate::record::start::HeardDelay::of(entry, before))
     }
 
     /// A Start or a running Locate was applied at output frame `frame` with `position` (rule 2.6).
@@ -146,6 +162,16 @@ impl AudioHeard {
 }
 
 impl Transport {
+    /// After a latch and after each rendered block: the latched ticket's heard delay `D_L`, published
+    /// with its start once the entry containing its latch frame is final (ADR 0073 definition 1.3,
+    /// rule 3.12). At most one ring lookup; nothing once published.
+    pub(super) fn publish_heard_delay(&mut self) {
+        let Some((ticket, frame)) = self.heard_latch else { return };
+        let Some(d) = self.heard.heard_delay_at(frame) else { return };
+        self.record_start.heard_delay(ticket, d);
+        self.heard_latch = None;
+    }
+
     /// Rule 2.1: once per callback, in its last `consumed`. `delay`: the output delay this
     /// callback's stamp claims (`None`: no valid stamp); `first`: the callback's first output frame.
     pub(super) fn publish_heard(&mut self, delay: Option<u64>, first: u64) {

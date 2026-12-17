@@ -1044,3 +1044,24 @@ fn failed_finishes_the_writer_start() {
     assert!(!shared.armed(), "Failed stops the capture, as Cancelled does");
     assert!(mapping.service(Some(map), Some(now)), "the mapping ends too");
 }
+
+/// ADR 0073 rule 3.12 (S2): the heard delay is published with its ticket's start and read only
+/// for that ticket: none before the latch (the audio thread refuses to write it then), none for a
+/// ticket a later one superseded, and the next ticket never reads the previous one's.
+#[test]
+fn a_starts_heard_delay_is_read_for_its_own_latched_ticket_only() {
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(7));
+    let reader = control.prepare().unwrap();
+    let d = start::HeardDelay { latency: 960, approximate: false, bound: 0, unknown: false };
+    assert!(!publisher.heard_delay(reader.ticket(), d), "not written before the latch");
+    assert_eq!(reader.heard_delay(), None);
+    let point = start::Point { host_ns: 1, output_frame: 100, position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 } };
+    assert!(publisher.start_placed(reader.ticket(), point, None, false));
+    assert_eq!(reader.heard_delay(), None, "latched, not published yet");
+    assert!(publisher.heard_delay(reader.ticket(), d));
+    assert_eq!(reader.heard_delay(), Some(d));
+    let next = control.prepare().unwrap();
+    assert_eq!(reader.heard_delay(), None, "superseded");
+    assert_eq!(next.heard_delay(), None, "never the previous ticket's");
+    assert!(!publisher.heard_delay(reader.ticket(), d), "the superseded ticket is not written");
+}

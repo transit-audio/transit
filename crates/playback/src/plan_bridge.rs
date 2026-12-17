@@ -614,6 +614,11 @@ impl Control {
         self.compiler.low_latency_bypasses()
     }
 
+    /// See [`transit_mix::PlanCompiler::own_latency`].
+    pub fn own_latency(&self, track: &transit_model::Track) -> usize {
+        self.compiler.own_latency(track)
+    }
+
     pub fn set_io(&mut self, io: Arc<IoMap>) {
         self.io = io;
     }

@@ -39,6 +39,13 @@ impl Player {
         self.owner().map(|o| o.low_latency_bypasses()).unwrap_or_default()
     }
 
+    /// The latency on `track`'s own strip as the active plan runs it (ADR 0073 rule 3.1's own
+    /// path): its instrument, MIDI effect chain, running inserts and hardware inserts. 0 without a
+    /// runtime.
+    pub fn own_latency(&self, track: &transit_model::Track) -> usize {
+        self.owner().map(|o| o.own_latency(track)).unwrap_or(0)
+    }
+
     pub fn latest_plan_state(&self) -> Option<super::super::RequestState> {
         self.owner().ok().map(|o| o.requested_state().1)
     }

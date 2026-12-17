@@ -260,6 +260,11 @@ impl Transport {
         if !self.record_start.start_placed(ticket, point, basis.input_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }
+        // The heard delay at the latch goes with the start (ADR 0073 definition 1.3): now when the
+        // block presenting the latch frame was already rendered (a punch while playing), else after
+        // the block that presents it.
+        self.heard_latch = Some((ticket, point.output_frame));
+        self.publish_heard_delay();
         if let Some(from) = from {
             self.timeline = timeline;
             self.epoch = epoch;

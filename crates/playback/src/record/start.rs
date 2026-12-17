@@ -185,6 +185,47 @@ struct Shared {
     /// press): the keyed checks K1 and K2 set it; told apart from `press_lost` (more arrived than the
     /// ring could hold) so each cause says its own sentence. Keyed and grown as `press_lost` is.
     press_interrupted: AtomicU64,
+    /// The heard delay at the latch (ADR 0073 definition 1.3, rule 3.12: published with the start):
+    /// the sequence of the ticket it belongs to (0: none yet), written last with Release after its
+    /// fields; the fields are those of [`HeardDelay`].
+    heard_ticket: AtomicU64,
+    heard_latency: AtomicU64,
+    heard_bound: AtomicU64,
+    /// Bit 0: approximate; bit 1: unknown.
+    heard_flags: AtomicU64,
+}
+
+/// The heard delay `D_L` in force at a pass's latch (ADR 0073 definition 1.3): the compensation
+/// entry whose output frames contain the latch's output frame, found by frame, never by position.
+/// Published by the audio thread with the start ([`Publisher::heard_delay`]), so a take's shift
+/// does not depend on how long the ring keeps its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeardDelay {
+    /// `D`, in render samples (session samples): `A` with delay compensation on, the master
+    /// chain's `M` with it off (ADR 0072 definition 5).
+    pub latency: u64,
+    /// The entry is approximate (an approximate interval, compensation off, or a latch frame before
+    /// the oldest retained entry).
+    pub approximate: bool,
+    /// The entry's accumulated error bound (ADR 0072 rule 2.3), render samples; 0 while exact.
+    pub bound: u64,
+    /// The bound does not bound the error (a strip resumed from a gap, or the frame lay before the
+    /// oldest retained entry).
+    pub unknown: bool,
+}
+
+impl HeardDelay {
+    /// From the ring's entry containing the latch frame, and whether the frame lay before the
+    /// oldest retained entry ([`crate::heard::CompensationRing::entry_at`]).
+    #[must_use]
+    pub fn of(entry: crate::heard::Compensation, before_oldest: bool) -> Self {
+        HeardDelay {
+            latency: entry.latency,
+            approximate: entry.approximate || before_oldest,
+            bound: entry.bound,
+            unknown: entry.unknown || before_oldest,
+        }
+    }
 }
 
 /// Segments the start state can publish for a press lead: a full press copy and a live history.
@@ -282,6 +323,10 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         lead_press_output: AtomicU64::new(NO_FRAME),
         press_lost: AtomicU64::new(0),
         press_interrupted: AtomicU64::new(0),
+        heard_ticket: AtomicU64::new(0),
+        heard_latency: AtomicU64::new(0),
+        heard_bound: AtomicU64::new(0),
+        heard_flags: AtomicU64::new(0),
     });
     (
         Control { shared: Arc::clone(&shared), next: 0 },
@@ -490,6 +535,20 @@ impl Publisher {
         self.shared.lead_overflowed.store(copy.overflowed(), Ordering::Relaxed);
         self.shared.lead_press_output.store(press_output.unwrap_or(NO_FRAME), Ordering::Relaxed);
         n
+    }
+
+    /// Audio thread, once `ticket` latched and the block presenting its latch frame was rendered:
+    /// the heard delay at the latch (ADR 0073 definition 1.3). Bounded atomic stores; no
+    /// allocation. Nothing for a ticket that is not this start's latched one. True when written.
+    pub fn heard_delay(&mut self, ticket: Ticket, d: HeardDelay) -> bool {
+        if ticket.engine != self.shared.engine || self.shared.state.load(Ordering::Acquire) != ticket.sequence | STARTED {
+            return false;
+        }
+        self.shared.heard_latency.store(d.latency, Ordering::Relaxed);
+        self.shared.heard_bound.store(d.bound, Ordering::Relaxed);
+        self.shared.heard_flags.store(u64::from(d.approximate) | (u64::from(d.unknown) << 1), Ordering::Relaxed);
+        self.shared.heard_ticket.store(ticket.sequence, Ordering::Release);
+        true
     }
 
     /// Tests: the hook's lock, made on first use.
@@ -710,6 +769,22 @@ impl Reader {
         let frame = self.shared.fallback_frame.load(Ordering::Acquire);
         let approximate = self.shared.approximate.load(Ordering::Acquire);
         (self.shared.state.load(Ordering::Acquire) == before).then_some(Fallback { input_frame: (frame != NO_FRAME).then_some(frame), approximate })
+    }
+
+    /// The heard delay at this ticket's latch ([`HeardDelay`]), once the audio thread published it
+    /// (after the block presenting the latch frame was rendered); None before then, for another
+    /// ticket, or once superseded. Validated against a concurrent rearm.
+    pub fn heard_delay(&self) -> Option<HeardDelay> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        if before != self.ticket.sequence | STARTED || self.shared.heard_ticket.load(Ordering::Acquire) != self.ticket.sequence {
+            return None;
+        }
+        let latency = self.shared.heard_latency.load(Ordering::Relaxed);
+        let bound = self.shared.heard_bound.load(Ordering::Relaxed);
+        let flags = self.shared.heard_flags.load(Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Acquire);
+        let current = self.shared.state.load(Ordering::Acquire) == before && self.shared.heard_ticket.load(Ordering::Relaxed) == self.ticket.sequence;
+        current.then_some(HeardDelay { latency, approximate: flags & 1 != 0, bound, unknown: flags & 2 != 0 })
     }
 
     /// At most two state reads. An intervening rearm discards the payload.

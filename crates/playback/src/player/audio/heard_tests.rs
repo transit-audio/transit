@@ -610,3 +610,33 @@ fn after_a_locate_that_discards_a_wrapping_block_the_heard_ordinal_counts_on() {
     assert!(checked > 10, "the heard position passed the Locate ({checked})");
     control.retire(audio.plans, audio.actions);
 }
+
+/// ADR 0073 definition 1.3 (S2): a latch's heard delay `D_L` is the entry whose output frames
+/// contain the latch frame, found by frame, never by position, and it is final only once a block
+/// keyed at or after that frame was rendered. Two blocks present the same session position (a
+/// loop replaying it) under different compensation: a latch in each gets its own block's `D`, so a
+/// lookup by position (control) could not tell them apart. A latch inside a block not yet rendered
+/// waits (None), then resolves. A latch before the oldest retained entry is approximate and
+/// unknown.
+#[test]
+fn a_latchs_heard_delay_is_the_entry_containing_its_frame() {
+    use transit_mix::HeardBlock;
+    let mut heard = AudioHeard::new(512, 1);
+    let at = |latency: usize| HeardBlock { latency, compensated: true, position: 48_000, playing: true, ..HeardBlock::default() };
+    heard.rendered(0, 512, at(960));
+    heard.rendered(512, 512, at(960));
+    assert_eq!(heard.heard_delay_at(1_100), None, "the block presenting 1,100 is not rendered yet");
+    heard.rendered(1_024, 512, at(2_400));
+    assert_eq!(heard.heard_delay_at(1_100), None, "key 1,024 is before 1,100: the entry is not final");
+    heard.rendered(1_536, 512, at(2_400));
+    let first = heard.heard_delay_at(700).unwrap();
+    let second = heard.heard_delay_at(1_100).unwrap();
+    assert_eq!((first.latency, first.approximate), (960, false), "the first occurrence of 48,000");
+    assert_eq!((second.latency, second.approximate), (2_400, false), "the second occurrence of 48,000, by frame");
+    // Overflow drops the oldest entries: a frame before the oldest kept is approximate, unknown.
+    for k in 0..crate::heard::RING as u64 {
+        heard.rendered(2_048 + 512 * k, 512, at(if k % 2 == 0 { 100 } else { 200 }));
+    }
+    let gone = heard.heard_delay_at(700).unwrap();
+    assert!(gone.approximate && gone.unknown, "before the oldest retained entry: {gone:?}");
+}

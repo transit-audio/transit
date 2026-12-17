@@ -153,6 +153,10 @@ struct Transport {
     /// ticket is no longer pending, and this is how the press path still sees a press published
     /// after its last look ([`Audio::follow_press`]). Read only with `pass`.
     pass_press: Option<u64>,
+    /// A latched ticket and its latch's output frame whose heard delay is not published yet: it is
+    /// published once a block keyed at or after that frame was rendered (ADR 0073 definition 1.3,
+    /// [`Transport::publish_heard_delay`]).
+    heard_latch: Option<(start::Ticket, u64)>,
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
@@ -463,6 +467,7 @@ impl Audio {
                     recording: false,
                     pass: None,
                     pass_press: None,
+                    heard_latch: None,
                     end: None,
                     looped: None,
                     loop_engaged: false,

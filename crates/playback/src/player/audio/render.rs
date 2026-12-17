@@ -131,6 +131,7 @@ impl Audio {
             state.heard.log_epoch = state.epoch;
         }
         state.heard.rendered(heard_key, frames, self.plans.engine().heard_block());
+        state.publish_heard_delay();
         if let Some(publisher) = &mut state.applied {
             // The compensation the engine measured in this block belongs to this plan.
             let engine = self.plans.engine();
