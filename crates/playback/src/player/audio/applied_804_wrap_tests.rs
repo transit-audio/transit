@@ -45,11 +45,15 @@ struct Case {
     bpm: f64,
     tempo: Tempo,
     laps: u64,
+    /// The cycle is bar 2, played from beat 3 of bar 1: the device's Start (at bar 2) has half a bar
+    /// of lead, so no start lateness is in play whatever the Delay. Otherwise the cycle is bar 1,
+    /// played from its start.
+    early: bool,
 }
 
 impl Case {
     fn new(delay_ms: f64, lead_ns: u64, block: usize, tempo: Tempo) -> Self {
-        Self { delay_ms, lead_ns, block, bpm: 120.0, tempo, laps: 5 }
+        Self { delay_ms, lead_ns, block, bpm: 120.0, tempo, laps: 5, early: false }
     }
 }
 
@@ -63,12 +67,18 @@ fn pattern(delay_ms: f64) -> PortConfig {
     PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: delay_ms }
 }
 
-/// A one-bar cycle from bar 1, played from its start (each edit keeps the cycle on its bars).
+/// A one-bar cycle from bar 1, played from its start (each edit keeps the cycle on its bars); an
+/// early case's cycle is bar 2 ([`Case::early`]).
 fn run(case: Case) -> Trace {
     let mut session = Session::default();
     session.tempo.set_tempo(0, case.bpm).unwrap();
     let end = session.tempo.tick_to_samples(4 * transit_time::TICKS_PER_QUARTER, session.sample_rate);
-    let mut script = vec![(0, Action::Play { from: 0, looped: Some(Range { start: 0, end }) })];
+    let play = if case.early {
+        Action::Play { from: end / 2, looped: Some(Range { start: end, end: 2 * end }) }
+    } else {
+        Action::Play { from: 0, looped: Some(Range { start: 0, end }) }
+    };
+    let mut script = vec![(0, play)];
     let lap = bar(case.bpm);
     match case.tempo {
         Tempo::Steady => {}
@@ -81,8 +91,9 @@ fn run(case: Case) -> Trace {
             }
         }
     }
-    // Long enough for `laps` laps at the slowest tempo reached.
-    let frames = bar(case.bpm - 38.0) * (case.laps + 1);
+    // Long enough for `laps` laps at the slowest tempo reached (and the half bar before an early
+    // case's cycle).
+    let frames = bar(case.bpm - 38.0) * (case.laps + 1) + if case.early { bar(case.bpm) / 2 } else { 0 };
     let timing = Timing { block: case.block, latency: case.lead_ns, hold: None, wake: None };
     run_timed(session, pattern(case.delay_ms), &script, frames, 0, timing)
 }
@@ -107,9 +118,11 @@ const FRAME_NS: i64 = 21_000;
 /// How far the bar line's Clock may lie from the wrap at a wrap a drag is still moving: a step that
 /// arrives after that Clock went out (the contradiction window) moves the wrap, and the Clock the
 /// device received stands (its pulse count is kept), off the moved wrap by what the steps since
-/// moved it, sent at its own deadline (measured at Delay -40 ms: 0.58 ms early in a drag down, 0.27
-/// ms late in a drag up). No lateness stays: every Clock after it goes at its deadline.
-const MOVED_NS: i64 = 1_000_000;
+/// moved it, sent at its own deadline. Measured over every drag case here, the most early (a drag
+/// down) and the most late (a drag up): 583 333 and 270 834 ns, both at Delay -40 ms; the bounds sit
+/// just above them, 0.6 ms early and 0.3 ms late (plus [`FRAME_NS`]). No lateness stays: every
+/// Clock after it goes at its deadline.
+const MOVED_NS: (i64, i64) = (600_000, 300_000);
 
 /// Every way `case` breaks the accepted rule, one line each (empty when none): no fault; at each
 /// wrap the bar line's Clock (Clock `96 n` of a one-bar loop) at the wrap's presentation plus the
@@ -142,8 +155,8 @@ fn check(case: Case) -> Result<(), String> {
             lines.push(format!("{case:?} wrap {}: the bar line is Clock {k}, not {} (a lost or extra pulse)", n + 1, 96 * (n + 1)));
         }
         let moving = matches!(case.tempo, Tempo::Drag | Tempo::DragAt(_) | Tempo::DragUp) && n == 0;
-        let moved = if moving { MOVED_NS } else { 0 };
-        if !(-moved..=FRAME_NS + moved).contains(&late) {
+        let (early, later) = if moving { MOVED_NS } else { (0, 0) };
+        if !(-early..=FRAME_NS + later).contains(&late) {
             lines.push(format!("{case:?} wrap {}: bar-line Clock sent {late} ns after the wrap plus the Delay", n + 1));
         }
         let (gap, before) = (c.at - clocks[k - 1].at, clocks[k - 1].at - clocks[k - 2].at);
@@ -201,8 +214,47 @@ fn the_wrap_rule_holds_at_every_block_size() {
 /// the period was 21.3 ms, and every later bar line 14.3 ms late.
 #[test]
 fn the_capture_a_drag_through_the_first_wrap_at_delay_minus_15_ms() {
-    let case = Case { delay_ms: -15.0, lead_ns: 700_000, block: 128, bpm: 147.0, tempo: Tempo::DragAt(60_000), laps: 5 };
+    let case = Case { bpm: 147.0, ..Case::new(-15.0, 700_000, 128, Tempo::DragAt(60_000)) };
     check(case).unwrap();
+}
+
+/// Delay -100 ms (four Clocks of the next lap out before the wrap's record at a 0.7 ms lead) in
+/// steady play at leads of 0.7, 3 and 10 ms, from a start early enough that the device's Start has
+/// its lead ([`Case::early`]): the same rule at every wrap.
+#[test]
+fn the_wrap_rule_holds_at_delay_minus_100_ms_from_an_early_enough_start() {
+    let cases = [700_000, 3_000_000, 10_000_000].into_iter().map(|lead| Case { early: true, ..Case::new(-100.0, lead, 128, Tempo::Steady) });
+    let failed = failures(cases);
+    assert!(failed.is_empty(), "{failed}");
+}
+
+/// The disclosed limit (review B3; main does the same and grows it at every wrap): a Start whose
+/// first Clock is later than the six compressed catch-up intervals can absorb (here Delay -100 ms
+/// from the bar line, a 10 ms record lead) keeps the rest as one constant lateness, counted once,
+/// and every wrap after it inherits that lateness unchanged: the bar line's Clock goes at the wrap
+/// plus the Delay plus that lateness, 96 Clocks a lap, every Clock that long after its deadline.
+/// Measured: 32.5 ms (the first Clock about 95 ms late, the Start gap included, less the 62.5 ms
+/// the six compressed intervals absorb).
+#[test]
+fn a_start_later_than_the_catch_up_absorbs_keeps_the_rest_as_one_constant_lateness_through_every_wrap() {
+    let trace = run(Case::new(-100.0, 10_000_000, 128, Tempo::Steady));
+    assert_eq!((trace.counts.faults, trace.counts.late_runs), (0, 1), "{:?}", trace.counts);
+    let lateness = trace.counts.late_run_ns;
+    assert!((32_400_000..32_600_000).contains(&lateness), "the constant lateness {lateness} ns, not the measured 32.5 ms");
+    let clocks = counted(&trace);
+    let wraps = presented(&trace, AppliedKind::Wrap);
+    assert!(wraps.len() >= 4, "{} wraps", wraps.len());
+    let delay = (-100.0 * 1e6) as i64;
+    for (n, &w) in wraps.iter().enumerate().filter(|(n, _)| 96 * (n + 1) < clocks.len()) {
+        let (late, wrap) = (clocks[96 * (n + 1)].at as i64 - (w as i64 + delay), n + 1);
+        assert!(
+            (lateness as i64..=lateness as i64 + FRAME_NS).contains(&late),
+            "wrap {wrap}: bar-line Clock {late} ns after the wrap plus the Delay"
+        );
+    }
+    for c in &clocks[96..] {
+        assert_eq!(c.at, c.deadline + lateness, "a Clock from the first wrap on not at its deadline plus the constant lateness: {c:?}");
+    }
 }
 
 /// What reaches the worker inside the contradiction window.

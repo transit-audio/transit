@@ -104,3 +104,85 @@ fn a_stop_after_predicted_clocks_leaves_the_idle_grid_where_main_has_it() {
         assert!(on > end || grid.iter().any(|&g| g.abs_diff(on) <= 1), "a Pattern idle Clock off the shared grid: {c:?}");
     }
 }
+
+/// A Pattern port with Delay zero, Idle clock on.
+const PATTERN_ZERO: PortConfig = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: 0.0 };
+
+/// A Song Position port (Song Position on locate on), Delay zero, Idle clock on.
+const SONG_POSITION: PortConfig = PortConfig { transport: true, song_position: true, clock: true, idle_clock: true, output_delay_ms: 0.0 };
+
+/// What reaches the worker in the first wrap's window (or nothing: steady loops).
+#[derive(Clone, Copy, Debug)]
+enum Window {
+    Steady,
+    TempoStep,
+    LoopEdit,
+    CycleOff,
+    Locate,
+    StopThenPlay,
+}
+
+impl Window {
+    /// The script: Play, then the event `before` frames before the first wrap is rendered.
+    fn script(self, before: u64) -> Vec<(u64, Action)> {
+        let at = WRAP - before;
+        let mut script = vec![(0, Action::Play { from: 24_000, looped: LOOPED })];
+        match self {
+            Self::Steady => {}
+            Self::TempoStep => script.push((at, Action::Tempo { bpm: 119.0, cycle_bars: Some((0, 2)) })),
+            Self::LoopEdit => script.push((at, Action::SetLoop(Some(Range { start: 0, end: 288_000 })))),
+            Self::CycleOff => script.push((at, Action::SetLoop(None))),
+            Self::Locate => script.push((at, Action::Locate(48_000))),
+            Self::StopThenPlay => {
+                script.push((at, Action::Stop));
+                script.push((at + 48_000, Action::Play { from: 24_000, looped: LOOPED }));
+            }
+        }
+        script
+    }
+}
+
+/// Two and three ports of mixed kinds (the -40 ms Pattern port, a zero-Delay Pattern port, a
+/// Clock-only port, a Song Position port), the predicting port first, second and last: through
+/// steady loops (two wraps, the predictions confirmed) and through each event read in the first
+/// wrap's window, after one predicted Clock went out (1200 frames before the wrap: read 35 ms before
+/// it) and after two (384 frames: 18 ms), every port but the predicting one sends exactly what main
+/// sends for the same history (message, deadline, send, reported late), and no port faults.
+#[test]
+fn ports_beside_a_predicting_port_send_what_main_sends() {
+    let families: [&[PortConfig]; 4] = [
+        &[CLOCK_ONLY, PATTERN_AHEAD],
+        &[PATTERN_AHEAD, PATTERN_ZERO],
+        &[PATTERN_AHEAD, CLOCK_ONLY, SONG_POSITION],
+        &[SONG_POSITION, PATTERN_ZERO, PATTERN_AHEAD],
+    ];
+    let windows = [Window::TempoStep, Window::LoopEdit, Window::CycleOff, Window::Locate, Window::StopThenPlay];
+    let histories = std::iter::once((Window::Steady, 0)).chain(windows.into_iter().flat_map(|w| [(w, 1_200), (w, 384)]));
+    let frames = WRAP + 2 * 192_000;
+    let mut lines = Vec::new();
+    for (window, before) in histories {
+        let script = window.script(before);
+        for configs in families {
+            let (fixed, main) = (run(configs, &script, frames, true), run(configs, &script, frames, false));
+            for (i, config) in configs.iter().enumerate() {
+                let what = format!("{window:?} {before} frames before the wrap, ports {configs:?}, port {i}");
+                if fixed[i].counts.faults != 0 {
+                    lines.push(format!("{what}: {} faults", fixed[i].counts.faults));
+                }
+                if config.output_delay_ms < 0.0 {
+                    // The prediction is in play: on time at the wraps, where main goes late.
+                    if let Window::Steady = window
+                        && departure(&fixed[i], &main[i]).is_none()
+                    {
+                        lines.push(format!("{what}: the predicting port sends what main sends (no prediction made)"));
+                    }
+                    continue;
+                }
+                if let Some(departure) = departure(&fixed[i], &main[i]) {
+                    lines.push(format!("{what}: {departure}"));
+                }
+            }
+        }
+    }
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
