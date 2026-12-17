@@ -499,7 +499,8 @@ fn cycle_recording_ends_at_its_lap_limit_with_every_lap_a_take_issue_522() {
     assert_eq!(laps(&t.app, audio), vec![(48_000, lap, 0), (48_000, lap, lap), (48_000, lap, 2 * lap)], "every lap a take, nothing past the limit");
     assert_eq!(laps(&t.app, keys).iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), vec![(48_000, lap); 3], "the MIDI laps line up");
     let status = t.app.status.clone();
-    assert!(status.starts_with("Recorded 3 takes (3 notes) on"), "{status}");
+    // A mixed loop pass names its audio track with its MIDI part (review delta2 C).
+    assert!(status.starts_with("Recorded 3 takes on Audio 1 and 3 takes (3 notes) on"), "{status}");
     let short = format!("{}: the last 150 frames (3.1 ms) stay in {}.", transit_engine::take_laps::SHORT_LAP_NOTE, take.0.display());
     assert!(status.contains(&short), "{status}");
     assert!(status.ends_with(". Cycle recording ended at its limit of 3 laps; press Record to continue."), "{status}");
