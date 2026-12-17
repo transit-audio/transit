@@ -176,12 +176,13 @@ fn the_estimate_restarts_at_start_reopen_and_unknown_only() {
     }
     // Stop, Continue and Song Position do not restart it (review CRITICAL 2): each is applied
     // INDEPENDENTLY to a window holding a valid 20 ms estimate, and the estimate is read at once and
-    // after exactly one further Clock at a different interval (30 ms). A restart would leave one
-    // point after the instruction (no estimate). Stop and Continue begin a new segment, so the 30 ms
-    // interval is no tempo observation (B6) and the kept 20 ms estimate stands; a Song Position
-    // neither restarts nor breaks a segment, so the 30 ms interval enters the fit: x = 0..6,
-    // y = 0, 20, .., 100, 130 ms gives sxy / sxx = 590 ms / 28.
-    for (input, after) in [(Input::Stop, 20_000_000.0), (Input::Continue, 20_000_000.0), (Input::SongPosition(5), 590_000_000.0 / 28.0)] {
+    // after exactly one further Clock at a different interval (22 ms: within the step detector's
+    // threshold, so it enters the fit at once; slice 5). A restart would leave one point after the
+    // instruction (no estimate). Stop and Continue begin a new segment, so the 22 ms interval is no
+    // tempo observation (B6) and the kept 20 ms estimate stands; a Song Position neither restarts
+    // nor breaks a segment, so the 22 ms interval enters the fit: x = 0..6, y = 0, 20, .., 100,
+    // 122 ms gives sxy / sxx = 566 ms / 28.
+    for (input, after) in [(Input::Stop, 20_000_000.0), (Input::Continue, 20_000_000.0), (Input::SongPosition(5), 566_000_000.0 / 28.0)] {
         let mut f = Received::open(None);
         f.apply(Input::Start);
         let mut t = ORIGIN;
@@ -192,7 +193,7 @@ fn the_estimate_restarts_at_start_reopen_and_unknown_only() {
         assert_eq!(f.estimate(), Some(20_000_000.0), "{input:?}: the window before the instruction");
         f.apply(input);
         assert_eq!(f.estimate(), Some(20_000_000.0), "{input:?} changed the estimate at once");
-        t += 30_000_000;
+        t += 22_000_000;
         f.apply(Input::Clock { stamp_ns: t, receipt_ns: t });
         let got = f.estimate().unwrap_or_else(|| panic!("{input:?} restarted the window: no estimate one Clock after it"));
         assert!((got - after).abs() < 1.0, "{input:?}: estimate {got} one Clock after it, expected {after}");

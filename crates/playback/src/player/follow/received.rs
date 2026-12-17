@@ -305,6 +305,24 @@ struct Point {
     segment: u32,
 }
 
+/// Step detection (clock follow slice 5; the coordinator's ruling (C) of 2026-12-17: a step of the
+/// master's tempo is adopted within two or three Clock intervals, while jitter at a steady tempo
+/// never is). A new Clock's residual is its stamp minus the window's line extrapolated to its
+/// ordinal. A step makes the residuals grow by the step every interval; arrival jitter does not
+/// accumulate. Two consecutive residuals beyond the threshold on the same side (the second against
+/// the line without the first) adopt a step: the window restarts from the point before the first.
+/// One residual earlier than [`STEP_EARLY_FRACTION`] of a period adopts at once: lateness can be a
+/// delivery hiccup, an early arrival that large cannot.
+///
+/// The threshold, the larger of a fraction of the period and a floor: the floor is set from the
+/// rig's arrival spread (rig run 2, the Digitakt at 180 BPM: phase error from -0.7 to +2.9 ms; the
+/// residual of the wide tail against a line through it reaches about 2.5 ms).
+pub const STEP_FRACTION: f64 = 0.25;
+pub const STEP_FLOOR_NS: f64 = 3_000_000.0;
+pub const STEP_EARLY_FRACTION: f64 = 0.5;
+/// Points the newest segment needs before a residual is judged.
+const STEP_MIN_POINTS: usize = 4;
+
 /// The tempo window: the newest [`WINDOW_POINTS`] points, oldest first.
 #[derive(Clone, Copy, Debug)]
 struct Window {
@@ -313,28 +331,103 @@ struct Window {
     segment: u32,
     /// A Stop or Continue arrived since the newest point.
     broken: bool,
+    /// A point whose residual was beyond the threshold, held out of the fit until the next Clock
+    /// confirms a step or clears it; `true`: late.
+    suspect: Option<(Point, bool)>,
 }
 
 impl Window {
     const fn new() -> Self {
-        Self { points: [Point { ordinal: 0, stamp: 0, segment: 0 }; WINDOW_POINTS], len: 0, segment: 0, broken: false }
+        Self { points: [Point { ordinal: 0, stamp: 0, segment: 0 }; WINDOW_POINTS], len: 0, segment: 0, broken: false, suspect: None }
     }
 
     fn newest_stamp(&self) -> Option<u64> {
-        self.len.checked_sub(1).and_then(|i| self.points.get(i)).map(|p| p.stamp)
+        self.suspect.map(|(p, _)| p.stamp).or_else(|| self.len.checked_sub(1).and_then(|i| self.points.get(i)).map(|p| p.stamp))
+    }
+
+    /// The residual (nanoseconds) of a Clock at `ordinal` and `stamp` against the fitted line of the
+    /// newest segment, and the line's period; none while that segment is short or broken.
+    fn residual(&self, ordinal: u64, stamp: u64) -> Option<(f64, f64)> {
+        let period = self.estimate()?;
+        let points = self.points.get(..self.len)?;
+        let segment = points.last()?.segment;
+        let first = points.iter().position(|p| p.segment == segment)?;
+        let run = points.get(first..)?;
+        if run.len() < STEP_MIN_POINTS {
+            return None;
+        }
+        let origin = run.first()?;
+        let n = run.len() as f64;
+        let x = |o: u64| o.wrapping_sub(origin.ordinal) as f64;
+        let y = |s: u64| s.wrapping_sub(origin.stamp) as f64;
+        let (mx, my) = run.iter().fold((0.0, 0.0), |(a, b), p| (a + x(p.ordinal), b + y(p.stamp)));
+        let predicted = my / n + period * (x(ordinal) - mx / n);
+        let r = y(stamp) - predicted;
+        r.is_finite().then_some((r, period))
     }
 
     /// Adds a point; a stamp earlier than the newest is a rollback: the Clock is counted by the
-    /// caller, its stamp is excluded here.
-    fn push(&mut self, ordinal: u64, stamp: u64) {
+    /// caller, its stamp is excluded here. Returns whether a tempo step was adopted at it.
+    fn push(&mut self, ordinal: u64, stamp: u64) -> bool {
         if self.newest_stamp().is_some_and(|newest| stamp < newest) {
-            return;
+            return false;
         }
         if self.broken {
+            self.clear_suspect();
             self.segment = self.segment.wrapping_add(1);
             self.broken = false;
+            self.insert(Point { ordinal, stamp, segment: self.segment });
+            return false;
         }
         let point = Point { ordinal, stamp, segment: self.segment };
+        let Some((r, period)) = self.residual(ordinal, stamp) else {
+            self.clear_suspect();
+            self.insert(point);
+            return false;
+        };
+        let threshold = (STEP_FRACTION * period).max(STEP_FLOOR_NS);
+        match self.suspect.take() {
+            Some((first, late)) if (late && r > threshold) || (!late && r < -threshold) => {
+                self.restart_from(&[first, point]);
+                true
+            }
+            Some((first, _)) => {
+                self.insert(first);
+                self.insert(point);
+                false
+            }
+            None if r < -(STEP_EARLY_FRACTION * period).max(threshold) => {
+                self.restart_from(&[point]);
+                true
+            }
+            None if r.abs() > threshold => {
+                self.suspect = Some((point, r > 0.0));
+                false
+            }
+            None => {
+                self.insert(point);
+                false
+            }
+        }
+    }
+
+    /// A held suspect point joins the fit as an ordinary point.
+    fn clear_suspect(&mut self) {
+        if let Some((p, _)) = self.suspect.take() {
+            self.insert(p);
+        }
+    }
+
+    /// A step: the window keeps its newest point (the one before the step) and `new`.
+    fn restart_from(&mut self, new: &[Point]) {
+        let before = self.len.checked_sub(1).and_then(|i| self.points.get(i)).copied();
+        self.len = 0;
+        for p in before.iter().chain(new) {
+            self.insert(*p);
+        }
+    }
+
+    fn insert(&mut self, point: Point) {
         if self.len < WINDOW_POINTS {
             if let Some(slot) = self.points.get_mut(self.len) {
                 *slot = point;
@@ -411,6 +504,8 @@ pub struct Received {
     stall: Option<Stall>,
     /// The newest stamped running Clock of the current reference ([`Phase`]).
     phase: Option<Phase>,
+    /// Tempo steps adopted by the window (slice 5; diagnostics and tests).
+    steps: u64,
 }
 
 fn valid_period(ns_per_tick: f64) -> Option<f64> {
@@ -435,7 +530,13 @@ impl Received {
             newest_receipt: None,
             stall: None,
             phase: None,
+            steps: 0,
         }
+    }
+
+    /// Tempo steps the window adopted on this opening (slice 5).
+    pub fn steps(&self) -> u64 {
+        self.steps
     }
 
     pub fn apply(&mut self, input: Input) -> Outcome {
@@ -581,7 +682,9 @@ impl Received {
         self.classify_return(stamp, outcome);
         self.ordinal = self.ordinal.wrapping_add(1);
         self.newest_receipt = Some(self.newest_receipt.map_or(receipt, |r| r.max(receipt)));
-        self.window.push(self.ordinal, stamp);
+        if self.window.push(self.ordinal, stamp) {
+            self.steps = self.steps.wrapping_add(1);
+        }
         self.estimate = self.window.estimate();
         if self.estimate.is_some() {
             self.last_valid = self.estimate;

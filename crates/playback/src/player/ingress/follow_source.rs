@@ -112,6 +112,12 @@ impl FollowSource {
         }
     }
 
+    /// Tempo steps the unit adopted (slice 5; tests).
+    #[cfg(all(test, feature = "clock-follow-rig"))]
+    pub(in crate::player) fn steps(&self) -> u64 {
+        self.received.steps()
+    }
+
     /// The start of a pass: everything the port offered below `horizon` is in its lanes now.
     pub(in crate::player) fn begin(&mut self, horizon: u64) {
         self.horizon = self.horizon.max(horizon);
