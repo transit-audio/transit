@@ -83,7 +83,7 @@ fn plugins_are_told_the_followed_tempo_and_position_with_no_jump_between_blocks(
                     t.quarters,
                     pos as f64 / 24_000.0
                 );
-                let bar = (pos / 96_000) as i64;
+                let bar = pos / 96_000;
                 assert_eq!((t.bar, t.bar_start), (bar, bar as f64 * 4.0), "{what}: block {k}'s bar");
             }
             for (k, w) in seen.windows(2).enumerate() {

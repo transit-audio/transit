@@ -311,7 +311,7 @@ fn a_restored_transport_and_clock_is_followed_after_a_restart() {
     use super::app_sync_tests::{Rig, port_json_of};
     use transit_midi_io::fake::Fake;
     use transit_model::midi_sync::SyncMode;
-    assert!(transit_model::midi_sync::RIG_BUILD, "the rig feature turns on the model's rig build");
+    const { assert!(transit_model::midi_sync::RIG_BUILD, "the rig feature turns on the model's rig build") };
     // Before the restart: chosen through the command, as the Follow row does.
     let saved = {
         let fake = Fake::default();
