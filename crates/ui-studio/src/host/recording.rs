@@ -913,7 +913,12 @@ impl StudioApp {
             let kept: Vec<std::path::PathBuf> = unplaced.kept.iter().map(|(_, path)| path.clone()).collect();
             transit_engine::io::list_refused_start(&mut self.engine, &kept, &unplaced.reason);
             self.record_start_outcome(format!("Unplaced: {}", unplaced.reason));
-            outcomes.extend(unplaced.kept.iter().map(|(track, path)| Said::new(*track, Reason::Unplaced(path.clone())).of_file(path)));
+            // A kept file whose last part could not be written is said once: kept, but incomplete.
+            outcomes.extend(unplaced.kept.iter().map(|(track, path)| {
+                let reason =
+                    if unplaced.incomplete.contains(path) { Reason::UnplacedIncomplete(path.clone()) } else { Reason::Unplaced(path.clone()) };
+                Said::new(*track, reason).of_file(path)
+            }));
         }
         self.engine.say_recording_outcomes(plan.pass_id, &outcomes);
         self.show_pickups(&placed, plan.start);
