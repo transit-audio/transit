@@ -65,9 +65,10 @@ fn origin(pass: PassId, member: u32, track: TrackId) -> TakeOrigin {
     }
 }
 
-/// The path recovery says, as people read it.
+/// What recovery says of a file found at `path`: the path in the form the session's folder is
+/// known by, never resolved.
 fn shown(path: &Path) -> String {
-    crate::take_origin::unplaced_text(&crate::file_access::plain(std::fs::canonicalize(path).unwrap()))
+    crate::take_origin::unplaced_text(path)
 }
 
 /// Recover the one leftover under `root` into a new engine.
@@ -276,5 +277,54 @@ fn a_cut_take_header_is_reported_missing_and_another_passs_file_stays_listed_aft
     }
     assert_eq!(std::fs::read(&other).unwrap(), o, "the other pass's audio is still on disk, unchanged");
     assert_eq!(std::fs::read(&cut).unwrap(), c, "the cut file too");
+    drop(dir);
+}
+
+/// Makes `link` a second name of the folder `target`: a junction on Windows (no privilege
+/// needed), a symbolic link elsewhere.
+fn second_name(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap();
+        assert!(out.status.success(), "the junction was made: {out:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// A session whose folder the person reaches through a second name (a short name, a link, a mapped
+/// drive): a file found there is said and listed with its path in the form the session knows its
+/// folder by, the form the plan's own takes are said in, never the resolved form (public CI,
+/// 2026-12-17: the Windows runner's temp folder is known by its short name, and the found file was
+/// said with the long one).
+#[test]
+fn a_file_found_through_a_second_name_of_the_session_folder_is_said_in_that_form() {
+    let dir = transit_test_support::TestDir::created("orphan-second-name");
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.join("second");
+    second_name(&real, &link);
+    let root = link.join("Autosave");
+    let mut e = Engine::default();
+    let vox = TrackId(e.execute("track.new", &json!({"name": "Vox", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let found = takes.join("Vox_01.wav");
+    chunked(&found, &origin(PassId::from_bits(7), 0, vox).encode(), 2_000);
+    let resolved = crate::file_access::plain(std::fs::canonicalize(&found).unwrap());
+    assert_ne!(resolved, found, "the folder has a second name");
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, None);
+    drop(w);
+    let (r, left, _) = recovered(&root);
+    let said = r.messages_since(0);
+    assert_eq!(said.iter().filter(|m| **m == shown(&found)).count(), 1, "said once in the session's form: {said:?}");
+    assert!(!said.iter().any(|m| m.contains(&resolved.display().to_string())), "never in the resolved form: {said:?}");
+    let listed = entry_of(&r, "Vox_01.wav");
+    assert!(
+        matches!(listed.as_slice(), [transit_model::UnplacedTake::File { path, .. }] if *path == found.display().to_string()),
+        "listed once in the session's form: {listed:?}"
+    );
+    discard(&left);
     drop(dir);
 }

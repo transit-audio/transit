@@ -98,9 +98,9 @@ fn clips(e: &Engine) -> Vec<(i64, i64, i64, String)> {
     v
 }
 
-fn canonical_shown(p: &Path) -> String {
-    let c = std::fs::canonicalize(p).map_or_else(|_| p.display().to_string(), |c| c.display().to_string());
-    c.strip_prefix(r"\\?\").map_or(c.clone(), str::to_string)
+/// The path `p` as recovery says it: in the form the session's folder is known by, never resolved.
+fn shown(p: &Path) -> String {
+    p.display().to_string()
 }
 
 /// The earlier pass's file in state `a`, the later pass's file `b` (none: not created) under its
@@ -151,7 +151,7 @@ fn recover_with(tag: &str, a: Earlier, b: Option<&[u8]>, decided: bool) -> Recov
         refused: result.refused.clone(),
         a_after: std::fs::read(&a_path).ok(),
         b_after: std::fs::read(&b_path).ok(),
-        a_path: canonical_shown(&a_path),
+        a_path: shown(&a_path),
     };
     assert_eq!(out.a_after.as_deref(), Some(a_bytes.as_slice()), "{tag}: the earlier pass's file is never changed");
     let _ = std::fs::remove_dir_all(&dir);

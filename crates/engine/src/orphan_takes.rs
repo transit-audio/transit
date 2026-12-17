@@ -24,14 +24,16 @@ use transit_model::{PassId, Session};
 /// searched only that far.
 pub(crate) const MOST_ENTRIES: usize = 10_000;
 
-/// An interrupted take file nothing accounts for: its path (canonical) and what its header says.
+/// An interrupted take file nothing accounts for: its path, as found in the folder searched (the
+/// form the session knows that folder by), and what its header says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     pub path: PathBuf,
     pub origin: Origin,
 }
 
-/// A MIDI journal nothing accounts for: its path (canonical), and whether it could be read.
+/// A MIDI journal nothing accounts for: its path, as found in the folder searched, and whether it
+/// could be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FoundJournal {
     pub path: PathBuf,
@@ -57,9 +59,12 @@ pub(crate) struct Accounted {
 /// The files of `folders` nothing in `accounted` accounts for: regular files named `.wav` (any
 /// case) carrying a `tlpl` chunk, and regular files with the MIDI journal's extension whose header
 /// does not name a pass `accounted` holds; links not followed, in name order; at most
-/// [`MOST_ENTRIES`] entries of each folder are read.
+/// [`MOST_ENTRIES`] entries of each folder are read. A file is known by its resolved path (two
+/// names of one file are one file) and kept with the path it was found at, so it is said in the
+/// form of the folder searched, never in a resolved form the person did not choose.
 pub(crate) fn discover(folders: &[PathBuf], accounted: &Accounted) -> Discovery {
     let mut d = Discovery::default();
+    let mut kept: Vec<PathBuf> = Vec::new();
     for folder in folders {
         let Ok((entries, more)) = crate::io::list_dir(folder, MOST_ENTRIES) else { continue };
         if more {
@@ -74,14 +79,14 @@ pub(crate) fn discover(folders: &[PathBuf], accounted: &Accounted) -> Discovery 
                 continue;
             }
             let Ok(canonical) = crate::io::canonical(&path) else { continue };
-            let seen = d.found.iter().any(|f| f.path == canonical) || d.journals.iter().any(|j| j.path == canonical);
-            if accounted.paths.contains(&canonical) || seen {
+            if accounted.paths.contains(&canonical) || kept.contains(&canonical) {
                 continue;
             }
             if wav {
                 let origin = crate::take_origin::origin_of(&canonical);
                 if origin != Origin::Absent {
-                    d.found.push(Found { path: canonical, origin });
+                    kept.push(canonical);
+                    d.found.push(Found { path, origin });
                 }
                 continue;
             }
@@ -89,7 +94,8 @@ pub(crate) fn discover(folders: &[PathBuf], accounted: &Accounted) -> Discovery 
             if header.as_ref().and_then(|h| h.pass_id).is_some_and(|p| accounted.passes.contains(&p)) {
                 continue;
             }
-            d.journals.push(FoundJournal { path: canonical, readable: header.is_some() });
+            kept.push(canonical);
+            d.journals.push(FoundJournal { path, readable: header.is_some() });
         }
     }
     d

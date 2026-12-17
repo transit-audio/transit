@@ -566,7 +566,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // before anything of the pass is placed or listed (ADR 0073 amendment 2026-12-13, 4.6).
     let journal = pass_journal(left);
     let accounted = crate::orphan_takes::accounted(&s, left.origin.as_deref(), plan.as_ref(), journal.as_deref(), left.dir.parent(), &left.dir);
-    let orphans = crate::orphan_takes::discover(&take_folders(left), &accounted);
+    let orphans = crate::orphan_takes::discover(&known_take_folders(left), &accounted);
     let pass_id = plan.as_ref().and_then(|p| p.pass_id);
     // Checked before any work for the pass (O.4.3, amended 2026-12-08 (2)).
     if let Some(why) = plan.as_ref().and_then(|p| Some(crate::io::inconsistent_listing(&s, p, p.pass_id?)).flatten()) {
@@ -860,12 +860,32 @@ fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mu
     takes
 }
 
-/// The folders a recording in `left`'s session writes its takes into: the `Audio Files` next to
-/// the session file, or, never saved, the one in its folder under the autosave root.
+/// The folders a recording in `left`'s session writes its takes into, resolved (links followed),
+/// for checking that a file is inside one: see [`known_take_folders`].
 fn take_folders(left: &Leftover) -> Vec<PathBuf> {
+    known_take_folders(left).into_iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect()
+}
+
+/// The folders a recording in `left`'s session writes its takes into: the `Audio Files` next to
+/// the session file, or, never saved, the one in its folder under the autosave root; those that
+/// exist, each once (two names of one folder are one folder), in the form the session knows them
+/// by. A file found in one is said in that form, the form the plan's own takes are said in, never
+/// in a resolved form the person did not choose (a short name expanded, a link or a mapped drive
+/// followed).
+fn known_take_folders(left: &Leftover) -> Vec<PathBuf> {
     let saved = left.origin.as_deref().and_then(|o| Path::new(o).parent()).map(|d| d.join("Audio Files"));
     let unsaved = left.dir.parent().map(|root| root.join(sanitize_name(&left.name)).join("Audio Files"));
-    saved.into_iter().chain(unsaved).filter_map(|d| std::fs::canonicalize(d).ok()).collect()
+    let mut resolved = Vec::new();
+    let mut out = Vec::new();
+    for d in saved.into_iter().chain(unsaved) {
+        if let Ok(r) = std::fs::canonicalize(&d)
+            && !resolved.contains(&r)
+        {
+            resolved.push(r);
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// Make a take file's header cover all the audio in it; returns its frames. The recorder
@@ -1088,7 +1108,8 @@ fn journal_pass(left: &Leftover) -> Midi {
                     Conflict::Pass => "recording",
                     Conflict::Latch => "transport latch",
                 };
-                let at = std::fs::canonicalize(journal).map_or_else(|_| journal.to_path_buf(), crate::file_access::plain);
+                // Said in the form the plan names it or it was found in (`known_take_folders`).
+                let at = crate::file_access::plain(journal.to_path_buf());
                 let why = format!("its MIDI journal identifies a different {what}. The journal was kept at {}", at.display());
                 Midi::Conflict { why, journal: journal.to_path_buf() }
             }
@@ -1115,7 +1136,7 @@ enum Expected {
 fn expected_journal(left: &Leftover) -> Expected {
     let Some(pass) = plan_of(&left.dir).filter(|p| p.midi_expected).and_then(|p| p.pass_id) else { return Expected::None };
     let mut found: Vec<PathBuf> = Vec::new();
-    for folder in take_folders(left) {
+    for folder in known_take_folders(left) {
         let Ok(entries) = std::fs::read_dir(&folder) else { continue };
         for path in entries.flatten().take(crate::orphan_takes::MOST_ENTRIES).map(|e| e.path()) {
             if trusted_journal(left, &path).is_err() || found.contains(&path) {

@@ -482,10 +482,9 @@ fn a_refused_pass_whose_journal_cannot_be_read_still_says_no_midi_was_recovered(
     );
 }
 
-/// The path `p` as recovery shows it: canonical, without Windows' verbatim prefix.
+/// The path `p` as recovery says it: in the form the session's folder is known by, never resolved.
 fn shown(p: &Path) -> String {
-    let c = std::fs::canonicalize(p).map_or_else(|_| p.display().to_string(), |c| c.display().to_string());
-    c.strip_prefix(r"\\?\").map_or(c.clone(), str::to_string)
+    p.display().to_string()
 }
 
 /// The one sentence a pass refused for its journal's identity says ("Warnings and errors" in the
