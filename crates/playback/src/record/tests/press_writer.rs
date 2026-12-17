@@ -316,6 +316,61 @@ fn an_unstamped_controller_arrival_is_not_a_press_at_host_time_zero() {
     assert_eq!(r.press(Some(0)), r.press(None), "it is the press admission gives");
 }
 
+/// A punch in on the fly latched on its input clock, then ended with NO input block admitted after
+/// the arm (independently scheduled input and output: the output latched, then Stop, or the input
+/// went away, before the next input callback). No frame of the take will ever come, so the press
+/// lead cannot wait for one: Stop returns, nothing was recorded (no take, no file, no lead), and
+/// no problem is claimed. `stop`: None is Stop; Some(error) is the input's stream error first (a
+/// lost device, which the host then stops; a reset request, which closes capture itself). Bounded
+/// by the harness's stall guard, never by a sleep.
+fn stop_after_a_latched_punch_without_input(name: &str, error: Option<ab::StreamError>) -> Takes {
+    let (fake, mut recorder) = pumped(40, 0);
+    let arm = 40 * BLOCK;
+    let (latch, press) = (arm + 300, arm - 500);
+    let (reader, input_start) = clocked_start(latch, press);
+    let path = transit_test_support::TestDir::file(name, "wav");
+    let _ = std::fs::remove_file(&path);
+    let origin = press::PassOrigin { pass: transit_model::PassId::from_bits(0x5a), session_rate: RATE as u32 };
+    recorder.arm_with(vec![(TrackId(1), vec![0], path.to_path_buf())], Some(gate(&reader, input_start)), Some(origin)).unwrap();
+    if let Some(error) = error {
+        assert!(fake.inject_error(ab::Direction::Input, error), "the input's error callback ran");
+        transit_mix::unmark_audio_thread();
+    }
+    // Stop closes the capture first (`Recorder::finish`), then joins the writer: the join returns
+    // once the writer has ended, so the writer ending is what the stall guard bounds. On a writer
+    // that never ends the recorder is leaked, never dropped (its drop would join it).
+    recorder.shared.stop_capture();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        transit_rt::testing::stall::until_every(std::time::Duration::from_millis(10), "the take writer ending after Stop", || {
+            recorder.writer.as_ref().is_none_or(|(w, _)| w.is_finished())
+        });
+    }));
+    if ended.is_err() {
+        std::mem::forget(recorder);
+        panic!("writer did not finish: Stop would wait forever for a first input block after capture closed ({name})");
+    }
+    let takes = recorder.finish();
+    assert_eq!(recorder.press_lead(), press::PressLead::None, "no lead: nothing of the take was captured");
+    assert!(!path.exists(), "no file for a take that captured nothing");
+    takes
+}
+
+/// The review of the recording-start merge, finding 1 (Stop freezing after a latched punch): Stop
+/// before the input's first block after the latch ends the pass, nothing recorded.
+#[test]
+fn stop_after_a_latched_punch_before_any_input_block_returns_with_nothing_recorded() {
+    assert_eq!(stop_after_a_latched_punch_without_input("press-stop-no-input", None), (Vec::new(), None));
+}
+
+/// The same wait's sibling: the input lost (or reset by its driver) between the latch and its
+/// first block: Stop returns, nothing recorded.
+#[test]
+fn an_input_lost_between_a_punchs_latch_and_its_first_block_does_not_hang_stop() {
+    for (name, error) in [("press-lost-device", ab::StreamError::DeviceNotAvailable), ("press-reset-input", ab::StreamError::ResetRequested)] {
+        assert_eq!(stop_after_a_latched_punch_without_input(name, Some(error)), (Vec::new(), None), "{name}");
+    }
+}
+
 /// Stereo frame-index input: channel 1 is [`frames`], channel 2 its negation, interleaved.
 fn stereo(range: std::ops::Range<u64>) -> Vec<f32> {
     range.flat_map(|f| [f as f32 / 1e6, -(f as f32 / 1e6)]).collect()
