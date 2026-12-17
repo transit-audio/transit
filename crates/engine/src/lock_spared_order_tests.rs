@@ -15,7 +15,13 @@ const LEN: i64 = 96_000;
 /// recording at its own start, so touching pieces heal.
 fn track(clips: &[(&str, i64, i64, bool)]) -> (Engine, TrackId) {
     let mut s = Session::default();
-    let src = crate::io::add_source(&mut s, "tone", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4 * LEN as usize]] }, None, FileFormat::Wav);
+    let src = crate::io::add_source(
+        &mut s,
+        "tone",
+        AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4 * LEN as usize]] },
+        None,
+        FileFormat::Wav,
+    );
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gtr"));
     let mut cs = Vec::new();
     for &(name, start, len, locked) in clips {
