@@ -62,6 +62,9 @@ pub(crate) struct Tracker {
     /// (a join, or Waiting for external start; `super::follow_wait`).
     #[cfg(feature = "clock-follow-rig")]
     pub(crate) wait: Option<super::follow_wait::Wait>,
+    /// Clock follow (rig builds): the status line shows "Waiting for clock" (item 5.2).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) clock_wait: bool,
 }
 
 /// An input mode's name in texts (`<mode>`).

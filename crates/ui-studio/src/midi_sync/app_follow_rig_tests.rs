@@ -615,3 +615,41 @@ fn half_speed_and_scrub_are_refused_while_following_in_every_phase() {
     assert!(seen.iter().all(|s| s.4 == 1.0), "the speed changed: {seen:?}");
     assert_eq!(crate::host::submissions::take(), (0, 0), "the host submitted (Play, Stop) to the Player");
 }
+
+/// ADR 0043 item 5.2 (with 10.3; rig builds): the master's Start with no Clock after it waits in
+/// the Player and the status line says "Waiting for clock" until its first Clock (then transit
+/// plays and the text goes) or a Stop (the text goes, nothing plays).
+#[test]
+fn a_master_start_with_no_clock_shows_waiting_for_clock_until_its_clock_or_a_stop() {
+    if !rig_build() {
+        return;
+    }
+    const WAITING: Option<&str> = Some("Waiting for clock");
+    let (mut r, drum, _, _) = rig_with_followers("rig-follow-waiting-for-clock", true);
+    // No Clock: the Start at step 10, the state read every step.
+    let mut seen: Vec<(u64, bool, Option<&'static str>)> = Vec::new();
+    frame_loop(&mut r, &drum, 60, 0.0, &mut |n, r| {
+        seen.push((n, r.app.is_playing(), r.app.status.state()));
+        if n == 10 { vec![(drum.clone(), 0, START)] } else { Vec::new() }
+    });
+    assert!(seen.iter().filter(|s| s.0 < 10).all(|s| s.2 != WAITING), "waiting before the Start: {seen:?}");
+    assert!(seen.iter().filter(|s| s.0 > 14).all(|s| !s.1 && s.2 == WAITING), "the Start with no Clock: {seen:?}");
+    // Its first Clock: transit plays and the text goes.
+    let trace = frame_loop(&mut r, &drum, 60, 120.0, &mut |_, _| Vec::new());
+    assert!(trace.last().unwrap().1, "the Start's first Clock did not start transit");
+    assert_ne!(r.app.status.state(), WAITING, "still waiting for clock while playing");
+    // A Stop, then a Start with no Clock, then a Stop: the text comes and goes, nothing plays.
+    r.run("transport.stop", json!({})).unwrap();
+    let mut seen = Vec::new();
+    frame_loop(&mut r, &drum, 60, 0.0, &mut |n, r| {
+        seen.push((n, r.app.is_playing(), r.app.status.state()));
+        match n {
+            0 => vec![(drum.clone(), 0, STOP)],
+            10 => vec![(drum.clone(), 0, START)],
+            30 => vec![(drum.clone(), 0, STOP)],
+            _ => Vec::new(),
+        }
+    });
+    assert!(seen.iter().filter(|s| (15..30).contains(&s.0)).all(|s| s.2 == WAITING), "the second Start: {seen:?}");
+    assert!(seen.iter().filter(|s| s.0 > 34).all(|s| !s.1 && s.2 != WAITING), "the Stop ends the wait: {seen:?}");
+}

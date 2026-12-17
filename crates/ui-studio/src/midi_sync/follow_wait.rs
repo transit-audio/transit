@@ -15,6 +15,8 @@ use transit_playback::player::Observed;
 
 /// The wait's state text (item 10.3).
 pub(crate) const WAITING: &str = "Waiting for external start";
+/// Item 5.2's state text: the master's Start (or Continue) waits for its first Clock.
+pub(crate) const WAITING_FOR_CLOCK: &str = "Waiting for clock";
 /// Item 5.9 a's Note: clock arrives and no Start was seen on this opening, or a Stop since.
 pub(crate) const NOT_SEEN_STARTING: &str =
     "The device is sending clock but transit has not seen it start. Start the device; if it is already playing, stop it and start it again.";
@@ -37,6 +39,15 @@ impl StudioApp {
     /// generation has a running master with a running anchor.
     pub(crate) fn master_known_running(&self) -> bool {
         self.midi_sync.follow.clock.is_some_and(|s| s.transport == Observed::Running && s.master_position.anchor.is_some())
+    }
+
+    /// ADR 0043 item 5.2 (with 10.3): the master's Start or Continue was received and waits for its
+    /// first Clock, transit stopped: the status line says "Waiting for clock" until that Clock or
+    /// a Stop.
+    pub(crate) fn waiting_for_clock(&self) -> bool {
+        self.master_owns_transport(self.midi_sync.follow.current.is_some())
+            && !self.player.as_ref().is_some_and(transit_playback::Player::is_playing)
+            && self.midi_sync.follow.clock.is_some_and(|s| matches!(s.transport, Observed::StartPending | Observed::ContinuePending))
     }
 
     /// A local Play is pending while following: Play shows its pending look.
@@ -98,6 +109,11 @@ impl StudioApp {
     /// whose master is no longer known to be running waits for its Start instead; a change of the
     /// sync source ends the wait with its Note.
     pub(crate) fn follow_wait_frame(&mut self) {
+        let clock_wait = self.waiting_for_clock();
+        if clock_wait != self.midi_sync.follow.clock_wait {
+            self.midi_sync.follow.clock_wait = clock_wait;
+            self.show_state();
+        }
         let Some(wait) = self.midi_sync.follow.wait else { return };
         let changed = !self.master_owns_transport(self.followed_source().is_some());
         let next = if changed || self.player.as_ref().is_some_and(transit_playback::Player::is_playing) {

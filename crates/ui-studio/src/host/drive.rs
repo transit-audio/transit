@@ -259,6 +259,10 @@ impl StudioApp {
         }
         // Clock follow (rig builds, slice 4): a local Play pending while the master owns transport.
         #[cfg(feature = "clock-follow-rig")]
+        if self.lifecycle.phase == TransportPhase::Stopped && self.midi_sync.follow.clock_wait {
+            return Some(crate::midi_sync::follow_wait::WAITING_FOR_CLOCK);
+        }
+        #[cfg(feature = "clock-follow-rig")]
         if self.lifecycle.phase == TransportPhase::Stopped
             && let Some(wait) = self.follow_wait()
         {
