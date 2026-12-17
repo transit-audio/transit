@@ -285,3 +285,104 @@ fn without_following_another_inputs_start_and_stop_are_buttons() {
     frame_loop(&mut r, &drum, 40, 0.0, &mut |step, _| if step == 20 { vec![(keys.clone(), 0, START)] } else { Vec::new() });
     assert!(r.app.status.to_string().contains("Transport from Keys: Play"), "the Start was not a button: {}", r.app.status);
 }
+
+/// The playhead and the play indicator follow the callback (the maintainer at the rig, 2026-12-16:
+/// "the playahead never moved"): at a followed 180 BPM against the session's 120 the published
+/// playhead advances at 1.5 times the session rate and the transport bar's Play is lit; after the
+/// master's Stop the playhead stays where transit stopped and Play is unlit; the Continue resumes
+/// from there; a Start plays from the top. Across the master's Start, Stop, Continue and Start the
+/// host submits no Play and no Stop to the Player (the callback is the transport's authority); a
+/// local Stop still stops and unlights Play.
+#[test]
+fn the_playhead_and_play_follow_the_master_without_the_host_commanding_the_callback() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, _, _) = rig_with_followers("rig-follow-playhead", true);
+    assert_eq!(r.app.engine.session().tempo.tempo_at_tick(0), 120.0, "the session's tempo");
+    let _ = crate::host::submissions::take();
+    // (Clock, output frame, published playhead, Play lit) at every Clock.
+    let mut seen: Vec<(u64, u64, i64, bool)> = Vec::new();
+    frame_loop(&mut r, &drum, 1500, 180.0, &mut |n, r| {
+        seen.push((n, r.frames(), r.app.engine.transport.position, r.app.is_playing()));
+        match n {
+            24 | 480 => vec![(drum.clone(), -1_000_000, START)],
+            240 => vec![(drum.clone(), -1_000_000, STOP)],
+            300 => vec![(drum.clone(), -1_000_000, CONTINUE)],
+            420 => vec![(drum.clone(), -1_000_000, STOP)],
+            _ => Vec::new(),
+        }
+    });
+    let at = |n: u64| *seen.iter().find(|s| s.0 == n).unwrap_or_else(|| panic!("no Clock {n}: {} seen", seen.len()));
+    let rate = |a: u64, b: u64| {
+        let (a, b) = (at(a), at(b));
+        (b.2 - a.2) as f64 / (b.1 - a.1) as f64
+    };
+    let lit = |from: u64, to: u64, want: bool| {
+        let off: Vec<_> = seen.iter().filter(|s| (from..to).contains(&s.0) && s.3 != want).map(|s| s.0).collect();
+        assert!(off.is_empty(), "Play lit {} at Clocks {off:?} (expected {want} in {from}..{to})", !want);
+    };
+    let playing = rate(60, 230);
+    eprintln!("followed 180 against 120: playhead {playing:.4} x the session rate");
+    assert!((playing - 1.5).abs() < 0.02, "the playhead moves at {playing} times the session rate, not 1.5");
+    lit(40, 240, true);
+    let stopped = at(250).2;
+    eprintln!("stopped at {stopped}; last playing position {}", at(240).2);
+    lit(250, 300, false);
+    assert!(seen.iter().filter(|s| (250..300).contains(&s.0)).all(|s| s.2 == stopped), "the playhead moved while stopped");
+    let resumed = seen.iter().find(|s| s.0 > 300 && s.3).expect("the Continue resumed");
+    eprintln!("the Continue (before Clock 300) lit Play at Clock {}", resumed.0);
+    assert!((resumed.2 - stopped).abs() < 24_000, "resumed at {}, stopped at {stopped}: from there (within a beat)", resumed.2);
+    lit(315, 420, true);
+    let again = rate(330, 410);
+    assert!((again - 1.5).abs() < 0.02, "after the Continue the playhead moves at {again} times");
+    lit(430, 480, false);
+    let top = seen.iter().find(|s| s.0 > 480 && s.3).expect("the Start played");
+    assert!((0..24_000).contains(&top.2), "a Start plays from the top: playhead {} at Clock {}", top.2, top.0);
+    lit(495, u64::MAX, true);
+    assert_eq!(crate::host::submissions::take(), (0, 0), "the host submitted (Play, Stop) to the Player while the master owned transport");
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped by the local Stop", |r| !r.app.is_playing());
+    assert_eq!(crate::host::submissions::take().1, 1, "the local Stop is the host's one Stop");
+}
+
+/// Rig run 7 (2026-12-16): the followers' exact bursts. At the master's Start, in the same pass,
+/// the KeyStep Pro sends FA and MMC Play, the DrumBrute Impact sends FC FIRST, then FA, MMC Stop and
+/// MMC Play (six messages from two other inputs); at a follower's Stop key the KeyStep sends FC and
+/// MMC Stop, the DrumBrute FC and MMC Pause, then the KeyStep repeats MMC Stop. Transit starts on the
+/// master's Start and plays through all of it; the host submits nothing to the Player.
+#[test]
+fn the_followers_rig_bursts_at_start_and_at_their_stop_keys_change_nothing() {
+    if !rig_build() {
+        return;
+    }
+    const MMC_STOP: &[u8] = &[0xf0, 0x7f, 0x7f, 0x06, 0x01, 0xf7];
+    const MMC_PLAY: &[u8] = &[0xf0, 0x7f, 0x7f, 0x06, 0x02, 0xf7];
+    const MMC_PAUSE: &[u8] = &[0xf0, 0x7f, 0x7f, 0x06, 0x09, 0xf7];
+    let (mut r, drum, keys, brute) = rig_with_followers("rig-follow-run7-bursts", true);
+    let _ = crate::host::submissions::take();
+    let burst = |r: &Rig, messages: &[(&PortKey, &[u8])]| {
+        let at = super::app_sync_tests::host(r.frames());
+        for (k, (port, bytes)) in messages.iter().enumerate() {
+            assert!(r.fake.input_port(port).unwrap().deliver_at(0, at + k as u64 * 100_000, bytes), "{port:?} is not open");
+        }
+    };
+    let trace = frame_loop(&mut r, &drum, 900, 120.0, &mut |n, r| match n {
+        24 => {
+            burst(r, &[(&keys, &[START]), (&keys, MMC_PLAY), (&brute, &[STOP]), (&brute, &[START]), (&brute, MMC_STOP), (&brute, MMC_PLAY)]);
+            vec![(drum.clone(), -1_000_000, START)]
+        }
+        150 => {
+            burst(r, &[(&keys, &[STOP]), (&keys, MMC_STOP), (&brute, &[STOP]), (&brute, MMC_PAUSE)]);
+            Vec::new()
+        }
+        165 | 175 => {
+            burst(r, &[(&keys, MMC_STOP)]);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    });
+    all(&trace, 30, u64::MAX, true).unwrap();
+    assert_eq!(r.app.lifecycle.phase, crate::host::lifecycle::TransportPhase::Playing, "the host does not show playing");
+    assert_eq!(crate::host::submissions::take(), (0, 0), "the host submitted (Play, Stop) to the Player");
+}

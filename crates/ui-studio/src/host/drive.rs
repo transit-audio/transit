@@ -575,7 +575,37 @@ impl StudioApp {
 /// caused it and the phase it was decided in (rig run 6, 2026-12-16: a release build's backtrace
 /// did not name the event reliably).
 fn log_stop_cause(event: &dyn std::fmt::Debug, before: TransportPhase, applied: &Applied<TransportRequest>) {
+    #[cfg(test)]
+    submissions::count(applied);
     if transit_model::midi_sync::RIG_BUILD && applied.step.effects.iter().any(|e| matches!(e, Effect::SubmitStop | Effect::RetryOwedStop)) {
         log::info!("clock follow (rig): host step for {event:?} in phase {before:?} submits a Stop (phase now {:?})", applied.step.phase);
+    }
+}
+
+/// Tests: the Play-family starts and the Stops the host submitted to the Player on this thread
+/// (the rig's frame-loop tests pin that following never makes the host command the callback).
+#[cfg(test)]
+pub(crate) mod submissions {
+    use super::{Applied, Effect, TransportRequest};
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(super) fn count(applied: &Applied<TransportRequest>) {
+        for effect in &applied.step.effects {
+            let (starts, stops) = match effect {
+                Effect::SubmitStart(_) | Effect::SubmitRecord(_) | Effect::SubmitRenderPlay => (1, 0),
+                Effect::SubmitStop | Effect::RetryOwedStop => (0, 1),
+                _ => (0, 0),
+            };
+            COUNT.with(|c| c.set((c.get().0 + starts, c.get().1 + stops)));
+        }
+    }
+
+    /// (starts, stops) submitted since the last call; resets the count.
+    pub(crate) fn take() -> (u32, u32) {
+        COUNT.with(|c| c.replace((0, 0)))
     }
 }
