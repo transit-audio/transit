@@ -98,6 +98,9 @@ mod fader_tests;
 mod fingerprint;
 #[cfg(test)]
 mod fm_loop_wrap_tests;
+mod follow_clips;
+#[cfg(test)]
+mod follow_clips_tests;
 #[cfg(test)]
 mod frozen_state_tests;
 mod gate;
@@ -678,6 +681,9 @@ struct Strip {
     /// transport-scoped, its offset and clip entries moved with the strip, its suppression flags
     /// taken from each adopted plan.
     cont: continuation::Continuation,
+    /// Clock follow: the audio clips sounding while following (transport-scoped, moved with the
+    /// strip; cleared by a jump).
+    follow: follow_clips::FollowClips,
     /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
     /// strip and moved with it), and this block's strip gate for its routing.
     gains: gate::StripGains,
@@ -991,6 +997,7 @@ impl Strip {
             edited: false,
             own: MidiOwnership::default(),
             cont: continuation::Continuation::default(),
+            follow: follow_clips::FollowClips::default(),
             gains: gate::StripGains::default(),
             ramps: Box::default(),
             chunk: Vec::new(),

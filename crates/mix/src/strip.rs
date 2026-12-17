@@ -128,9 +128,18 @@ fn audio_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let steady = gate.steady();
     // The clips (and their clip effects) run for exactly the samples their weight is not zero.
     let clip_frames = gate.clip_frames(frames);
-    // Audio clips are silent while following (clock follow slice 2 places them).
-    if clip_frames > 0 && !live.monitor_only && live.follow_span.is_none() {
-        render_audio_clips(s, t, strip, pos, clip_frames);
+    // While following, each clip by its bar at unit speed (clock follow slice 2).
+    match live.follow_span {
+        Some(span) if clip_frames > 0 && !live.monitor_only => {
+            crate::follow_clips::render(s, t, strip, pos, span, frames, clip_frames, live.frame);
+        }
+        Some(_) => {}
+        None => {
+            strip.follow.clear();
+            if clip_frames > 0 && !live.monitor_only {
+                render_audio_clips(s, t, strip, pos, clip_frames);
+            }
+        }
     }
     if steady == Some(false) {
         return;

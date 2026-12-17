@@ -461,9 +461,10 @@ impl MixEngine {
                 }
                 st.chase = true;
                 // A jump clears the boundary ownership and the audio continuation (ADR 0066
-                // section 7).
+                // section 7), and the clips sounding by following (clock follow slice 2).
                 st.own.clear();
                 st.cont.clear();
+                st.follow.clear();
             }
             if let Some(pool) = self.pool.as_mut() {
                 pool.mark_away(strip_pool::PENDING_SEEK);
