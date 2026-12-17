@@ -294,11 +294,20 @@ fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool) -> Refusal {
     let mut gain = -12.0f32;
     let run = |t: &mut T, n: u32, ride: bool, gain: &mut f32| {
         for _ in 0..n {
-            let data = [0.0f32; 512];
-            let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
-            assert!(driver.pump_capture(256, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
-            let mut out = [0.0f32; 512];
-            driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+            // On a thread of its own, as a driver calls: a callback marks its thread as an audio
+            // thread, whose panics the engine's hook keeps quiet, so pumped on the test's own
+            // thread a failing assertion would fail without its message.
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    let data = [0.0f32; 512];
+                    let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+                    assert!(driver.pump_capture(256, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
+                    let mut out = [0.0f32; 512];
+                    driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+                })
+                .join()
+                .unwrap();
+            });
             if ride {
                 *gain -= 0.5;
                 t.app.set_value_merged(crate::fine::Target::Fader(take), *gain, None).unwrap();
