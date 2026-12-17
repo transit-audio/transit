@@ -311,6 +311,13 @@ pub(super) enum PressHookAt {
     AfterView,
     /// In an actions service, after its `follow_press` and before its lanes.
     BeforeLanes,
+    /// In the action lane's loop, just after a command changed the pass, recording or count-in
+    /// state (a latch publishes `Started` here) and before the look that follows it (T1'): review
+    /// delta4 section 2's stall.
+    BeforeTransitionLook,
+    /// In a MIDI service, after its `follow_press` read the press and owner and before its lane
+    /// (review delta4 section 3B's stall).
+    BeforeMidiService,
     /// In the action lane's loop, just after a Record latched or a record-off ended a pass and the
     /// look that follows it (T1'), before the loop takes its next action: where Main could first
     /// see the receipt (review delta3 items 1 and 2).
@@ -735,6 +742,10 @@ impl Audio {
             // this closure returns). So two press transitions never happen without a look between
             // them. No latency, no placement change: the look only reads the press and replays.
             if (transport.pass, transport.recording, transport.count_in.is_some()) != before {
+                #[cfg(test)]
+                if let Some(hook) = press_hook.as_mut() {
+                    hook(PressHookAt::BeforeTransitionLook);
+                }
                 look(
                     transport,
                     press_midi,
@@ -779,7 +790,7 @@ impl Audio {
     /// and the retirement of the press's overrides all follow from that one read. A press Main
     /// publishes after this read (with or without its Record, which may latch before the next
     /// look) is handled whole at the next look, which always precedes the next MIDI service.
-    fn follow_press(&mut self) -> (Option<u64>, u64) {
+    fn follow_press(&mut self) -> (Option<u64>, Option<start::Ticket>) {
         look(
             &self.transport,
             &mut self.press_midi,
@@ -790,7 +801,10 @@ impl Audio {
     }
 
     fn service_midi(&mut self, budget: &mut action_lane::Budget) {
-        let (press, owner) = self.follow_press();
+        let (press, owner_ticket) = self.follow_press();
+        let owner = owner_ticket.map_or(0, start::Ticket::sequence);
+        #[cfg(test)]
+        self.run_press_hook(PressHookAt::BeforeMidiService);
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
@@ -873,6 +887,8 @@ impl Audio {
             result
         });
         self.faulted |= report.faulted;
+        // K2 (option B): did a later pass's capture begin while this service acted for `owner`?
+        self.press_midi.check_service(owner_ticket, self.capture.as_ref());
     }
 }
 
@@ -888,7 +904,7 @@ fn look(
     press_midi: &mut press::PressMidi,
     capture: &mut Option<crate::midi_capture::Sink>,
     #[cfg(test)] press_hook: &mut Option<Box<dyn FnMut(PressHookAt) + Send>>,
-) -> (Option<u64>, u64) {
+) -> (Option<u64>, Option<start::Ticket>) {
     // The capture runs during a record count-in and while recording plays; when it starts, the
     // live controller table goes into it once (ADR 0069 section 4.3, S1).
     let capturing = transport.count_in.is_some() || (transport.recording && transport.playing);
@@ -897,8 +913,8 @@ fn look(
     let view = transport.record_start.pending_press().or(transport.pass.zip(transport.pass_press));
     // The ticket whose pass the capture runs for (T2 (b)): a pressed ticket from its press, else the
     // recording pass's, else the count-in's; 0 for a pass without one.
-    let owner = view.map(|(ticket, _)| ticket).or(transport.pass).or(transport.count_in.as_ref().map(|c| c.ticket));
-    let owner = owner.map_or(0, start::Ticket::sequence);
+    let owner_ticket = view.map(|(ticket, _)| ticket).or(transport.pass).or(transport.count_in.as_ref().map(|c| c.ticket));
+    let owner = owner_ticket.map_or(0, start::Ticket::sequence);
     #[cfg(test)]
     if let Some(hook) = press_hook {
         hook(PressHookAt::AfterView);
@@ -909,12 +925,19 @@ fn look(
     }
     // The replay runs before the capture start, so a snapshot copied here holds each slot as it
     // stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
+    let replayed = press_midi.replayed();
     let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
+    // This look replayed a new ticket's ring, or begins a capture (its snapshot) for its owner.
+    let mut fresh = press_midi.replayed() != replayed;
     if let Some(capture) = capture.as_mut() {
-        capture.follow_capture_at((capturing || window.is_some()).then_some(owner), Some(press_midi.at_press()));
+        let runs = capturing || window.is_some();
+        fresh |= runs && capture.capturing() != Some(owner);
+        capture.follow_capture_at(runs.then_some(owner), Some(press_midi.at_press()));
     }
     press_midi.retire();
-    (window, owner)
+    // K1 and K2 (option B): a stall inside this look is reported on the take it cost.
+    press_midi.check_look(owner_ticket, fresh, capture.as_ref(), &transport.record_start);
+    (window, owner_ticket)
 }
 
 /// Tests: increasing loop revisions for the SetLoop commands tests send (ADR 0066 section 4).

@@ -128,6 +128,9 @@ pub(super) struct PressMidi {
     /// The snapshot's slots as they stood at the press, from the latest replay, for the capture
     /// start in the same service ([`PressMidi::at_press`]).
     at_press: crate::live_controllers::AtPress,
+    /// Option B, K2: the latest owner (ticket sequence) a look or MIDI service acted for while a
+    /// later pass's capture began (0: none); the next look for a newer ticket marks that ticket.
+    stale: u64,
     #[cfg(test)]
     pub(super) work: Work,
 }
@@ -143,8 +146,58 @@ impl PressMidi {
             replayed: None,
             window: None,
             at_press: crate::live_controllers::AtPress::new(),
+            stale: 0,
             #[cfg(test)]
             work: Work::default(),
+        }
+    }
+
+    /// The ticket whose press was last replayed (a look compares it before and after its replay).
+    pub(super) fn replayed(&self) -> Option<start::Ticket> {
+        self.replayed
+    }
+
+    /// Option B (ADR 0073 gate 2: loss at the Record press under an audio-thread stall is reported,
+    /// never silent), after a look that acted for `owner`; `fresh`: it replayed `owner`'s ring or
+    /// began `owner`'s capture (its snapshot). One SeqCst fence and two loads; no allocation, lock
+    /// or wait.
+    /// - K1: Main had already consumed `owner`'s pass, so that replay or snapshot went into a drained
+    ///   capture: `owner` is marked.
+    /// - K2: a later pass's capture had begun while this look acted for `owner`: carried, and the next
+    ///   look for a newer ticket marks that ticket (`owner`'s step may have taken its snapshot arm or
+    ///   given its events `owner`'s ticket).
+    pub(super) fn check_look(
+        &mut self,
+        owner: Option<start::Ticket>,
+        fresh: bool,
+        capture: Option<&crate::midi_capture::Sink>,
+        publisher: &start::Publisher,
+    ) {
+        let (Some(owner), Some(capture)) = (owner, capture) else { return };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        let (consumed, begun_after) = capture.press_checks();
+        if fresh && consumed >= owner.sequence() {
+            publisher.mark_press_interrupted(owner);
+        }
+        if self.stale != 0 && owner.sequence() > self.stale {
+            publisher.mark_press_interrupted(owner);
+            self.stale = 0;
+        }
+        self.note_stale(owner, begun_after);
+    }
+
+    /// Option B, K2 after a MIDI service that acted for `owner` (its events carry `owner`'s ticket):
+    /// one SeqCst fence and one load.
+    pub(super) fn check_service(&mut self, owner: Option<start::Ticket>, capture: Option<&crate::midi_capture::Sink>) {
+        let (Some(owner), Some(capture)) = (owner, capture) else { return };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        let (_, begun_after) = capture.press_checks();
+        self.note_stale(owner, begun_after);
+    }
+
+    fn note_stale(&mut self, owner: start::Ticket, begun_after: u64) {
+        if begun_after >= owner.sequence() {
+            self.stale = self.stale.max(owner.sequence());
         }
     }
 

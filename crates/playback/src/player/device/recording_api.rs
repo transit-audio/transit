@@ -238,6 +238,8 @@ impl Player {
         let pass = self.midi_pass.try_borrow_mut().ok()?.take()?;
         let mut capture = self.capture.try_borrow_mut().ok()?;
         let capture = capture.as_mut()?;
+        // K1 (option B): the ticket this drain consumes, published before it.
+        capture.consume(pass.reader.ticket().sequence());
         let (events, dropped) = capture.finish();
         let snapshot = capture.take_snapshot(&self.pass_routes(&pass));
         let start = match pass.reader.status() {

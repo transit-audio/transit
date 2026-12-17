@@ -600,3 +600,105 @@ fn a_cancelled_press_replay_never_reaches_the_next_pass_or_marks_it_lost() {
     let lost = b.press_lost();
     assert_eq!((early, marked, lost), (0, 0, false), "B's capture holds nothing from before B's press, and B lost nothing");
 }
+
+/// Option B, K1 (review delta4 section 2, "Main finalizes a latched take before its first replay"):
+/// while playing, a note played after a controller's press is serviced into the ring; Main publishes
+/// the pressed ticket with its Record; the lanes latch it and the callback stalls between `Started`
+/// and the look that follows (T1'); in that stall Main sees the latch, stops and drains the pass (as
+/// `Player::finish_midi_recording` does). The replay then lands in a drained capture: the note is
+/// lost, and the take must say so (correctness under the stall is not required; silence is wrong).
+#[test]
+fn a_pass_drained_before_its_first_replay_is_marked_interrupted() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    let press_at = rig.audio.transport.timeline.next_output() + 100;
+    rig.send(press_at + 50, 0, false);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    let host_ns = host(&rig, press_at);
+    let mut reader = None;
+    let mut taken = Vec::new();
+    render_with_main_steps(&mut rig, &[PressHookAt::BeforeLanes, PressHookAt::BeforeTransitionLook], |step, control, capture| {
+        if step == 0 {
+            reader = Some(publish_press(&mut start, host_ns, Some(control)));
+        } else {
+            let r = reader.as_ref().unwrap();
+            assert!(matches!(r.status(), start::Status::Started(_)), "Main sees the latch: {:?}", r.status());
+            capture.consume(r.ticket().sequence());
+            taken = capture.finish().0;
+        }
+    });
+    let reader = reader.unwrap();
+    rig.render(256);
+    let kept = taken.iter().any(|e| e.frame == press_at + 50);
+    assert_eq!(
+        (kept, reader.press_interrupted()),
+        (false, true),
+        "(note in the drained take, take marked): the stall loses the note and the take says so"
+    );
+}
+
+/// Option B, K2 (review delta4 section 3A, "a cancelled pass writes the next pass's controller
+/// snapshot"): the wheel held at 10, A's press at 100, the wheel moved to 90 at 150 (in the ring);
+/// A's look stalls just after reading A's ticket; Main cancels A, begins B's capture and publishes
+/// B's press at 200 (the wheel at 90 then). A's look resumes, takes B's snapshot arm and writes 10.
+/// B starts with the wheel's earlier position: B must say so.
+#[test]
+fn a_stalled_look_of_a_cancelled_pass_that_takes_the_next_passs_snapshot_marks_it_interrupted() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    controller(&mut rig, 40, 0, 1, 10);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    controller(&mut rig, 150, 1, 1, 90);
+    rig.render(256);
+    let _a = publish_press(&mut start, host(&rig, 100), None);
+    let press_b = host(&rig, 200);
+    let mut b = None;
+    render_with_main_steps(&mut rig, &[PressHookAt::AfterView], |_, _, capture| {
+        start.cancel();
+        capture.begin_pass_after(&[1], start.issued());
+        b = Some(publish_press(&mut start, press_b, None));
+    });
+    let b = b.unwrap();
+    rig.render(256);
+    rig.render(256);
+    let (entries, _) = held_of(&mut rig);
+    let wheel = |value| Message::Control { cc: 1, value };
+    assert_eq!(
+        (entries, b.press_interrupted()),
+        (vec![wheel(10)], true),
+        "(B's snapshot, B marked): A's stalled look wrote the wheel's earlier 10 for B"
+    );
+}
+
+/// Option B, K2 (review delta4 section 3B, "a note captured under the cancelled pass's ticket"): A's
+/// press is pending; a MIDI service reads A as its owner and stalls before its lane; Main cancels
+/// A, begins B's capture and publishes B's press at 500; the note arriving at 600 (after B's press)
+/// is then captured under A's ticket and B's poll drops it. B must say MIDI may be missing.
+#[test]
+fn a_note_captured_under_a_cancelled_passs_ticket_marks_the_next_pass_interrupted() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.capture.begin_pass(&[1]);
+    let _a = publish_press(&mut start, host(&rig, 100), None);
+    rig.render(256);
+    let press_b = host(&rig, 500);
+    rig.send(600, 0, false);
+    let mut b = None;
+    render_with_main_steps(&mut rig, &[PressHookAt::BeforeMidiService], |_, _, capture| {
+        start.cancel();
+        capture.begin_pass_after(&[1], start.issued());
+        b = Some(publish_press(&mut start, press_b, None));
+    });
+    let b = b.unwrap();
+    rig.render(256);
+    rig.capture.poll();
+    let kept = rig.capture.events().iter().any(|e| e.frame == 600);
+    assert_eq!((kept, b.press_interrupted()), (false, true), "(note in B's take, B marked): the note went to A's ticket and B says so");
+}

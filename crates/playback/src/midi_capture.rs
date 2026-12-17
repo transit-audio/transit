@@ -100,6 +100,13 @@ struct Counters {
     held_lost: AtomicU64,
     /// Events the audio side has committed, for the UI's provisional notes.
     committed: AtomicU64,
+    /// Option B, K1: the highest ticket whose pass Main consumed ([`Capture::consume`]), stored before
+    /// the drain; a replay or capture start for it after that went into a drained capture.
+    consumed: AtomicU64,
+    /// Option B, K2: the floor of the latest capture Main began ([`Capture::begin_pass_after`]),
+    /// stored before its queues are emptied and its snapshot armed: a step that acted for a ticket at
+    /// or below it acted while a later pass's capture began.
+    begun_after: AtomicU64,
     /// Tests: live events whose capture the audio thread has decided (captured or not), counted
     /// after the decision and its push. Only with `test-hooks`: a normal build has no field.
     #[cfg(feature = "test-hooks")]
@@ -115,6 +122,8 @@ impl Default for Counters {
             wanted_len: AtomicUsize::new(0),
             held_lost: AtomicU64::new(0),
             committed: AtomicU64::new(0),
+            consumed: AtomicU64::new(0),
+            begun_after: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
             decided: AtomicU64::new(0),
         }
@@ -292,6 +301,17 @@ impl Sink {
         self.capturing = owner;
     }
 
+    /// The ticket whose capture the last look ran for (`None`: it did not run).
+    pub(crate) fn capturing(&self) -> Option<u64> {
+        self.capturing
+    }
+
+    /// Option B's keyed checks (K1, K2), after the caller's SeqCst fence: the highest ticket whose pass
+    /// Main consumed, and the floor of the latest capture Main began. Two loads, allocation free.
+    pub(crate) fn press_checks(&self) -> (u64, u64) {
+        (self.counters.consumed.load(Ordering::SeqCst), self.counters.begun_after.load(Ordering::SeqCst))
+    }
+
     /// Tests: the audio thread has decided one live event's capture (after any push), so a test
     /// can wait for an event to reach that decision. One atomic add, allocation and lock free.
     #[cfg(feature = "test-hooks")]
@@ -394,6 +414,11 @@ impl Capture {
     /// event captured for a ticket at or below it is never taken into this pass (T2 (c)).
     pub fn begin_pass_after(&mut self, streams: &[u64], issued: u64) {
         self.floor = issued;
+        // K2 (option B): published before anything of the earlier pass is discarded or the snapshot
+        // re-armed, so a step of the audio thread still acting for a ticket at or below `issued`
+        // finds it after its own fence (or its pushes are drained here, before the new pass).
+        self.counters.begun_after.fetch_max(issued, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
         self.counters.snapshot_armed.store(false, Ordering::Release);
         while self.queue.pop().is_ok() {}
         while self.marks_rx.pop().is_ok() {}
@@ -429,6 +454,14 @@ impl Capture {
     /// Snapshot queue entries touched when the pair was made: the whole queue.
     pub fn pretouched(&self) -> usize {
         self.pretouched
+    }
+
+    /// Option B, K1: Main is about to drain the pass of `ticket` for good. Stored before the drain
+    /// with a SeqCst fence: either the drain sees what the audio thread pushed for `ticket`, or the
+    /// audio thread's check after its push (its own fence, then [`Sink::press_checks`]) sees this.
+    pub fn consume(&mut self, ticket: u64) {
+        self.counters.consumed.fetch_max(ticket, Ordering::SeqCst);
+        std::sync::atomic::fence(Ordering::SeqCst);
     }
 
     /// Take the list and the drop count, ending the pass (the overrun marks stay readable through

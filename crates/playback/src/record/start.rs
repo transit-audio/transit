@@ -180,6 +180,11 @@ struct Shared {
     /// never reads as a later one's (review delta3 items 4 and 5), and it only grows (`fetch_max`),
     /// so a stale mark never erases a later ticket's.
     press_lost: AtomicU64,
+    /// The sequence of the ticket whose press MIDI or controller state an interrupted audio thread
+    /// may have lost or misattributed (0: none). Option B (ADR 0073 gate 2, the stall at the Record
+    /// press): the keyed checks K1 and K2 set it; told apart from `press_lost` (more arrived than the
+    /// ring could hold) so each cause says its own sentence. Keyed and grown as `press_lost` is.
+    press_interrupted: AtomicU64,
 }
 
 /// Segments the start state can publish for a press lead: a full press copy and a live history.
@@ -265,6 +270,7 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         lead_overflowed: AtomicBool::new(false),
         lead_press_output: AtomicU64::new(NO_FRAME),
         press_lost: AtomicU64::new(0),
+        press_interrupted: AtomicU64::new(0),
     });
     (
         Control { shared: Arc::clone(&shared), next: 0 },
@@ -489,6 +495,15 @@ impl Publisher {
         }
     }
 
+    /// Audio thread, option B (the keyed checks K1 and K2): `ticket`'s press MIDI or controller state
+    /// may have been lost or given to another pass while this thread was interrupted. One load and
+    /// one atomic max; nothing for a superseded ticket.
+    pub fn mark_press_interrupted(&self, ticket: Ticket) {
+        if ticket.engine == self.shared.engine && self.shared.state.load(Ordering::Acquire) & !FLAGS == ticket.sequence {
+            self.shared.press_interrupted.fetch_max(ticket.sequence, Ordering::AcqRel);
+        }
+    }
+
     /// Does this pass record audio input (so the take needs the input aligned to the output)?
     pub fn audio_pass(&self) -> bool {
         self.shared.audio.load(Ordering::Relaxed)
@@ -600,6 +615,23 @@ impl Reader {
     pub fn press_lost(&self) -> bool {
         self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence
             && self.shared.press_lost.load(Ordering::Acquire) == self.ticket.sequence
+    }
+
+    /// An interrupted audio thread may have lost or misattributed this ticket's press MIDI or
+    /// controller state (option B: K1, K2): a mark of this ticket, never another's.
+    pub fn press_interrupted(&self) -> bool {
+        self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence
+            && self.shared.press_interrupted.load(Ordering::Acquire) == self.ticket.sequence
+    }
+
+    /// Tests: as the audio thread's keyed checks mark an interruption
+    /// ([`Publisher::mark_press_interrupted`]), for a host test that cannot stall a callback.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn mark_press_interrupted_for_test(&self) {
+        if self.shared.state.load(Ordering::Acquire) & !FLAGS == self.ticket.sequence {
+            self.shared.press_interrupted.fetch_max(self.ticket.sequence, Ordering::AcqRel);
+        }
     }
 
     /// This ticket's press, when it was prepared with one; None once a later ticket superseded it.
