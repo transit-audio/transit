@@ -73,6 +73,8 @@ mod active;
 #[cfg(test)]
 mod audit_1212_tests;
 mod automation;
+/// The external output's controller chase (ADR 0071 C2): what must be in force at a position.
+mod chase;
 /// Metronome: a short synthesized blip on every beat of the tempo map, accented on beat 1 of
 /// each bar. Settings come from `setup.click_countoff` (`click.*` values).
 mod click;
@@ -227,6 +229,10 @@ mod write_paths;
 mod write_stamp;
 
 use automation::{apply_params, transport_at};
+pub use chase::{
+    BankProgram, BankProgramSent, CHASE_PER_BLOCK, CHASE_PORTS, ControllerKind, ExternalChase, GROUP_PLACES, Jump, Restore, SentState, any_solo,
+    external_silent, port_key,
+};
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which
 /// builds with the dev-dependency on this crate that turns `testing` on); not an API.
