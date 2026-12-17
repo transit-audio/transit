@@ -259,6 +259,8 @@ pub struct Recorder {
     _stream: Option<Box<dyn transit_audio_backend::Stream>>,
     clock: Option<crate::device_clock::MaintainedClock>,
     record_start: Option<start::Reader>,
+    /// The prepared take's input placement, read only for [`Recorder::placement_pending`].
+    placement: Option<start::mapping::InputStart>,
     /// The display name of the endpoint the capture open was asked for (the output's on ASIO and
     /// native WASAPI); not an identity ([`Self::input_identity`]).
     pub device_name: String,
@@ -522,6 +524,7 @@ impl Recorder {
             _stream: Some(stream),
             clock,
             record_start: None,
+            placement: None,
             device_name: endpoint.name.clone(),
             input_identity,
             input_ports,
@@ -576,6 +579,7 @@ impl Recorder {
             _stream: None,
             clock: None,
             record_start: None,
+            placement: None,
             device_name: name.into(),
             input_identity: ab::CaptureEndpoint { id: name.into(), name: name.into() },
             input_ports: Vec::new(),
@@ -642,6 +646,12 @@ impl Recorder {
         self.shared.opening
     }
 
+    /// Whether the take's start has been applied but its input placement is not decided yet (the
+    /// observed placement waits for the input's timing): the musician is told after 300 ms.
+    pub fn placement_pending(&self) -> bool {
+        self.applied_start().is_some() && self.placement.as_ref().is_some_and(|placement| placement.frame() == Ok(None))
+    }
+
     /// The applied origin survives Stop until the caller has collected the take.
     pub fn applied_start(&self) -> Option<start::Point> {
         match self.record_start.as_ref()?.status() {
@@ -664,6 +674,7 @@ impl Recorder {
         self.unplaced = None;
         self.shared.first_frame.store(u64::MAX, Ordering::Relaxed);
         self.record_start = gate.as_ref().map(|gate| gate.reader.clone());
+        self.placement = gate.as_ref().map(|gate| gate.input_start.watch());
         self.shared.start_capture();
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
         match std::thread::Builder::new().name("take writer".into()).spawn(move || write_pass(&shared, takes, channels, gate)) {

@@ -148,6 +148,11 @@ impl InputStart {
         self.finished = Some(finished);
         self
     }
+    /// A second handle on the same placement, for a watcher that only reads it (the recorder's
+    /// pending notice); the take writer keeps the first.
+    pub(crate) fn watch(&self) -> Self {
+        Self { shared: Arc::clone(&self.shared), finished: self.finished.clone() }
+    }
     pub(crate) fn frame(&self) -> Result<Option<u64>, &'static str> {
         let mut state = self.shared.state.load(Ordering::Acquire);
         if state == PENDING && self.finished.as_ref().is_some_and(|finished| finished.load(Ordering::Acquire)) {

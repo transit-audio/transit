@@ -293,9 +293,15 @@ pub struct StudioApp {
     /// The input opening ([`transit_playback::record::Recorder::opening`]) on which an estimated
     /// start was last said in a take's summary: said once per opened input, recorded every time.
     estimated_note_said: Option<u64>,
+    /// Since when the started audio pass's input placement has been pending, and whether the
+    /// pending notice is shown (design commit 14: said after 300 ms, gone when decided).
+    placement_pending_since: Option<(std::time::Instant, bool)>,
     /// Stands in for the recorder's input opening in tests.
     #[cfg(test)]
     test_input_opening: Option<u64>,
+    /// Stands in for the recorder's pending placement in tests.
+    #[cfg(test)]
+    test_placement_pending: Option<bool>,
     /// Every take's start outcome as recorded in the log, in order (tests read it).
     #[cfg(test)]
     start_outcomes: Vec<String>,
@@ -527,8 +533,11 @@ impl StudioApp {
             midi_journal: None,
             held_journals: Vec::new(),
             estimated_note_said: None,
+            placement_pending_since: None,
             #[cfg(test)]
             test_input_opening: None,
+            #[cfg(test)]
+            test_placement_pending: None,
             #[cfg(test)]
             start_outcomes: Vec::new(),
             #[cfg(test)]

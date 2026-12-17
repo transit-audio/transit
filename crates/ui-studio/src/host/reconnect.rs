@@ -70,6 +70,7 @@ impl StudioApp {
     /// Stop recording, keeping the take, when the input device or the disk fails.
     pub(crate) fn watch_input(&mut self) {
         let (recording, now) = (self.record_engaged(), self.watch_now());
+        self.watch_placement(recording, now);
         let Some(r) = &mut self.recorder else { return };
         let Some(trouble) = r.trouble_at(now) else {
             let lost = r.lost_ms();

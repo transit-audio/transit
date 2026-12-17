@@ -359,6 +359,7 @@ fn recorder(shared: &Arc<Shared>) -> Recorder {
         _stream: None,
         clock: None,
         record_start: None,
+        placement: None,
         device_name: "Mic In".into(),
         input_identity: ab::CaptureEndpoint { id: "Mic In".into(), name: "Mic In".into() },
         input_ports: Vec::new(),

@@ -121,3 +121,44 @@ fn an_audio_problem_survives_the_midi_report_of_its_pass() {
     record(&mut app, (Vec::new(), Some("Vox_01.wav: the disk is full".into())), None, Some(midi(keys)));
     assert_eq!(app.status, "Recorded 1 MIDI clip (1 note) on Keys (Vox_01.wav: the disk is full)");
 }
+
+/// Design commit 14: once a started audio pass's placement has been pending for 300 ms the status
+/// line says so; the notice goes when the placement is decided, and only if nothing else has been
+/// said since. A placement decided before 300 ms says nothing; no notice while not recording.
+#[test]
+fn a_placement_pending_for_300_ms_says_so_until_it_is_decided() {
+    use crate::host::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER};
+    use std::time::Duration;
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let ms = |n: u64| Duration::from_millis(n);
+    let t0 = std::time::Instant::now();
+    app.test_placement_pending = Some(true);
+    app.watch_placement(false, t0);
+    app.watch_placement(false, t0 + ms(400));
+    assert_ne!(app.status.shown(), PLACEMENT_PENDING, "not while no record operation is under way");
+    app.watch_placement(true, t0);
+    app.watch_placement(true, t0 + PLACEMENT_PENDING_AFTER - ms(1));
+    assert_ne!(app.status.shown(), PLACEMENT_PENDING, "not before 300 ms");
+    app.watch_placement(true, t0 + PLACEMENT_PENDING_AFTER);
+    assert_eq!(app.status.shown(), PLACEMENT_PENDING, "said at 300 ms");
+    app.test_placement_pending = Some(false);
+    app.watch_placement(true, t0 + ms(500));
+    assert_ne!(app.status.shown(), PLACEMENT_PENDING, "gone when decided");
+    // Decided before 300 ms: nothing said, and the next pending wait counts from its own start.
+    let t1 = t0 + ms(1_000);
+    app.test_placement_pending = Some(true);
+    app.watch_placement(true, t1);
+    app.test_placement_pending = Some(false);
+    app.watch_placement(true, t1 + ms(200));
+    app.test_placement_pending = Some(true);
+    app.watch_placement(true, t1 + ms(250));
+    app.watch_placement(true, t1 + ms(500));
+    assert_ne!(app.status.shown(), PLACEMENT_PENDING, "a new wait counts from its own start");
+    app.watch_placement(true, t1 + ms(550));
+    assert_eq!(app.status.shown(), PLACEMENT_PENDING);
+    // Something said since the notice stays when the placement is decided.
+    app.status.set("Something else");
+    app.test_placement_pending = Some(false);
+    app.watch_placement(true, t1 + ms(600));
+    assert_eq!(app.status.shown(), "Something else");
+}

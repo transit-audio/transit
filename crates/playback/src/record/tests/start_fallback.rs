@@ -325,3 +325,20 @@ fn a_start_before_the_first_captured_frame_beyond_the_move_cap_keeps_the_audio_u
     std::fs::remove_file(kept).unwrap();
     recorder.finish();
 }
+
+/// The recorder's pending notice reads the take writer's placement through a second handle: it is
+/// pending until the placement decides, then not.
+#[test]
+fn a_watching_handle_sees_the_placement_decide() {
+    let (_, clock) = device_clock::stream_clock(Direction::Input, RATE as u32).unwrap();
+    let key = clock.key();
+    drop(clock);
+    let (mut control, _publisher) = start::pair(transit_mix::EngineEpoch(14));
+    let reader = control.prepare().unwrap();
+    let (mapping, input_start) = start::mapping::pair(reader, key);
+    let watch = input_start.watch();
+    assert_eq!(watch.frame(), Ok(None), "pending");
+    mapping.refuse_for_test(0);
+    assert_eq!(watch.frame(), input_start.frame(), "the same placement");
+    assert!(watch.frame().is_err(), "decided");
+}

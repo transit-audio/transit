@@ -66,6 +66,8 @@ mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
 #[cfg(test)]
+pub(crate) use recording::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER};
+#[cfg(test)]
 mod render_phase_tests;
 #[cfg(test)]
 mod render_settle_tests;
