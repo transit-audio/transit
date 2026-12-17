@@ -760,13 +760,10 @@ when its first clip starts mid-bar), so they line up when imported at one positi
 falls that many whole bars into each file: one bar in for a one-bar zone. Without a zone the files
 start at bar 1, as before.
 
-**File > Export > MIDI…** writes one Standard MIDI File with a track per MIDI or instrument track
-(`file.export_midi`). Each clip is written as it plays: a note that starts past the clip's end is
-left out, a note held over the end stops there, and a looped clip's repeats are written out. The
-notes are the clips' own: real-time properties, track offsets and MIDI effects are not applied.
-Muted clips are left out, since a MIDI file cannot mark them muted; muted tracks are included.
-MIDI file and consolidated exports move markers before the export start to the start and say how
-many were moved.
+The MIDI files of a consolidated export write each clip as it plays: a note that starts past the
+clip's end is left out, a note held over the end stops there, and a looped clip's repeats are
+written out. Muted tracks are included. Consolidated exports move markers before the export start to
+the start and say how many were moved.
 
 With Opus the bit depth row gives way to **Bitrate**: 96, 128, 160 (the default), 192 or 256 kb/s
 for stereo; a mono bus offers 96 (the default), 128 or 160 kb/s.
