@@ -798,7 +798,10 @@ impl PortClock {
     /// which the next Start resets the device), the first that many crossings after the old lap's
     /// last one are skipped ([`Self::skip_ahead`]), so the device's pulse count is main's. A Stop
     /// or a Start clears any skip still pending, prediction or not: the next Start resets the
-    /// device, so no skip outlives it (review of the contained fix, B1).
+    /// device, so no skip outlives it (review of the contained fix, B1). The last running crossing
+    /// the idle grid is seeded from at a Stop ([`Self::last_cross`]) goes back to the old lap's last
+    /// one, with its constant lateness, as main has it: a predicted crossing beyond the wrap moved
+    /// the grid every port shares, and another port's idle Clocks skipped (review B2).
     fn unpredict(&mut self, continues: bool) {
         if !continues {
             self.ahead = None;
@@ -810,10 +813,13 @@ impl PortClock {
         let sent = predicted.prog(0).map_or(0, |prog| predicted.k - prog.first_crossing_on_or_after(prog.origin()));
         let last = self.runs.back().and_then(|old| {
             let prog = old.prog(0)?;
-            prog.instant_fx(prog.crossing(prog.first_crossing_at_or_after(old.end) - 1))
+            prog.instant_fx(prog.crossing(prog.first_crossing_at_or_after(old.end) - 1)).map(|at| (at, old.offset))
         });
+        if let Some((at, offset)) = last.filter(|_| sent > 0) {
+            self.last_cross = Some(at + i128::from(offset) * FX);
+        }
         self.ahead = match (u32::try_from(sent), last) {
-            (Ok(j @ 1..), Some(last)) if continues => Some((j, last)),
+            (Ok(j @ 1..), Some((last, _))) if continues => Some((j, last)),
             _ => None,
         };
     }
