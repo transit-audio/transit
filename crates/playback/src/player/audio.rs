@@ -254,10 +254,11 @@ pub(super) struct Audio {
     /// represent restarts the converter, [`Transport::re_anchor`]).
     #[cfg(test)]
     restarts: u64,
-    /// Tests: a closure the callback runs at a point of its press path ([`PressHookAt`]), standing
-    /// in for Main publishing between two of the callback's steps (kept, never dropped in it).
+    /// Tests: a closure the callback runs at each point of its press path ([`PressHookAt`]),
+    /// standing in for Main acting between two of the callback's steps (kept, never dropped in it;
+    /// the closure decides at which points it acts).
     #[cfg(test)]
-    pub(super) press_hook: Option<(PressHookAt, Box<dyn FnMut() + Send>)>,
+    pub(super) press_hook: Option<Box<dyn FnMut(PressHookAt) + Send>>,
     /// The External Instrument Measure (control arms it; this thread sends its notes through
     /// the MIDI output ring and records the return).
     ext_probe: Option<Arc<crate::external_probe::ExtProbe>>,
@@ -310,6 +311,9 @@ pub(super) enum PressHookAt {
     AfterView,
     /// In an actions service, after its `follow_press` and before its lanes.
     BeforeLanes,
+    /// In the action lane's loop, just after a Record latched or a record-off ended a pass, before
+    /// the loop takes its next action (review delta3 items 1 and 2).
+    AfterRecordAction,
 }
 
 /// Payload ownership follows Audio back to Main. This separate field wrapper
@@ -701,6 +705,8 @@ impl Audio {
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
+        #[cfg(test)]
+        let press_hook = &mut self.press_hook;
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
                 && !sources.permits(note.source.port, note.source.generation)
@@ -718,7 +724,14 @@ impl Audio {
             // after the pending block (#725); none is left once an earlier command of this pass
             // asked for a restart.
             let ahead = if transport.discard_pending { 0 } else { read.ahead_after(pending, sample_rate * u64::from(transport.speed)) };
-            transport.command(event, live, ahead)
+            let result = transport.command(event, live, ahead);
+            #[cfg(test)]
+            if matches!(result, ActionResult::RecordingStarted(_) | ActionResult::RecordingStopped { .. })
+                && let Some(hook) = press_hook.as_mut()
+            {
+                hook(PressHookAt::AfterRecordAction);
+            }
+            result
         });
         self.faulted |= report.faulted || self.transport.timeline_fault.is_some();
         self.converter_follows_starts();
@@ -731,13 +744,11 @@ impl Audio {
         self.shared.metro.count_in_left.store(left, Ordering::Relaxed);
     }
 
-    /// Tests: run the press hook installed for `at` (the closure decides whether it acts again).
+    /// Tests: run the press hook at `at` (the closure decides whether it acts there).
     #[cfg(test)]
     fn run_press_hook(&mut self, at: PressHookAt) {
-        if let Some((point, hook)) = &mut self.press_hook
-            && *point == at
-        {
-            hook();
+        if let Some(hook) = &mut self.press_hook {
+            hook(at);
         }
     }
 

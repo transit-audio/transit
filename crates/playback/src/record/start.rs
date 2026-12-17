@@ -226,6 +226,10 @@ pub struct Control {
 /// Sole mutable publisher, kept in the Main-anchored Audio owner.
 pub struct Publisher {
     shared: Arc<Shared>,
+    /// Tests: runs in [`Publisher::mark_press_lost`] between its ticket check and its store
+    /// (review delta3 item 4: Main acting in that gap).
+    #[cfg(test)]
+    pub(crate) lost_hook: std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 /// Writer/control observer for one take. Cloning is control work only.
@@ -259,7 +263,14 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         lead_press_output: AtomicU64::new(NO_FRAME),
         press_lost: AtomicBool::new(false),
     });
-    (Control { shared: Arc::clone(&shared), next: 0 }, Publisher { shared })
+    (
+        Control { shared: Arc::clone(&shared), next: 0 },
+        Publisher {
+            shared,
+            #[cfg(test)]
+            lost_hook: std::sync::Mutex::new(None),
+        },
+    )
 }
 
 impl Control {
@@ -465,6 +476,12 @@ impl Publisher {
     /// then ([`Reader::press_lost`] reads it for the same ticket, whatever its stage).
     pub fn mark_press_lost(&self, ticket: Ticket) {
         if ticket.engine == self.shared.engine && self.shared.state.load(Ordering::Acquire) & !FLAGS == ticket.sequence {
+            #[cfg(test)]
+            if let Ok(mut hook) = self.lost_hook.lock()
+                && let Some(hook) = hook.as_mut()
+            {
+                hook();
+            }
             self.shared.press_lost.store(true, Ordering::Release);
         }
     }

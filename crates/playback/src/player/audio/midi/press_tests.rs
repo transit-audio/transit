@@ -291,27 +291,43 @@ fn a_press_with_no_controller_activity_after_it_snapshots_the_live_table_as_befo
 /// `at` it waits there, once, while `main` runs here (Main publishing between two of the
 /// callback's steps).
 fn render_with_main_at<T>(rig: &mut Rig, at: PressHookAt, main: impl FnOnce(&mut Control<Command, ActionResult>) -> T) -> T {
+    let mut main = Some(main);
+    let mut out = None;
+    render_with_main_steps(rig, &[at], |_, control, _| out = main.take().map(|main| main(control)));
+    out.expect("the callback reached the hook")
+}
+
+/// One callback rendered on another thread while this thread plays Main: the callback waits at each
+/// of `points` in turn (the first time it reaches each, in order), while `main(step, ..)` runs here
+/// with the player's control and the MIDI capture's control side (Main acting between two of the
+/// callback's steps, possibly several times in one callback).
+fn render_with_main_steps(
+    rig: &mut Rig,
+    points: &[PressHookAt],
+    mut main: impl FnMut(usize, &mut Control<Command, ActionResult>, &mut crate::midi_capture::Capture),
+) {
     let (reached, wait_reached) = std::sync::mpsc::sync_channel(1);
-    let (resume, wait_resume) = std::sync::mpsc::sync_channel(1);
-    let mut armed = true;
-    let hook = move || {
-        if std::mem::take(&mut armed) {
+    let (resume, wait_resume) = std::sync::mpsc::sync_channel::<()>(1);
+    let mut plan: std::collections::VecDeque<PressHookAt> = points.iter().copied().collect();
+    let hook = move |at: PressHookAt| {
+        if plan.front() == Some(&at) {
+            plan.pop_front();
             reached.send(()).unwrap();
             wait_resume.recv().unwrap();
         }
     };
-    rig.audio.press_hook = Some((at, Box::new(hook)));
-    let Rig { audio, control, .. } = rig;
-    let out = std::thread::scope(|s| {
+    rig.audio.press_hook = Some(Box::new(hook));
+    let Rig { audio, control, capture, .. } = rig;
+    std::thread::scope(|s| {
         let callback = s.spawn(|| fill(audio, &mut [0.0; 512]));
-        wait_reached.recv().expect("the callback reached the hook");
-        let out = main(control);
-        resume.send(()).unwrap();
+        for step in 0..points.len() {
+            wait_reached.recv_timeout(std::time::Duration::from_secs(20)).unwrap_or_else(|_| panic!("the callback reached hook point {step}"));
+            main(step, control, capture);
+            resume.send(()).unwrap();
+        }
         callback.join().unwrap();
-        out
     });
     rig.audio.press_hook = None;
-    out
 }
 
 /// A pressed punch's ticket published from `start` with its press at output frame `press`; with
@@ -402,4 +418,151 @@ fn a_press_published_inside_a_callbacks_look_keeps_the_controllers_state_at_the_
     let wheel = |value| Message::Control { cc: 1, value };
     assert_eq!(entries, vec![wheel(10)], "the wheel at the press, once");
     assert_eq!(events, vec![(150, true, wheel(90))], "the later value once, timed");
+}
+
+/// Review delta3 item 1 ("a latched pass can end before its first replay"): while playing, a note
+/// played after a controller's press is serviced into the ring (no ticket yet); in the next
+/// callback Main publishes the pressed ticket and queues its Record after the callback's look and
+/// before its lanes; the lanes latch the Record; still inside that lane loop Main sees the latch
+/// and punches out, and the loop applies the record-off too. Correct: the note played after the
+/// press is replayed into the pass as press lead, or the pass says MIDI may be missing.
+#[test]
+#[ignore = "review delta3 item 1: a pass latched and ended in one lane loop never gets a look; the note is neither replayed nor reported: captured [], press_lost false"]
+fn a_pass_latched_and_ended_in_one_lane_loop_still_replays_the_note_played_after_its_press() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    let press_at = rig.audio.transport.timeline.next_output() + 100;
+    rig.send(press_at + 50, 0, false);
+    rig.render(256);
+    rig.capture.begin_pass(&[1]);
+    let host_ns = host(&rig, press_at);
+    let mut reader = None;
+    render_with_main_steps(&mut rig, &[PressHookAt::BeforeLanes, PressHookAt::AfterRecordAction], |step, control, _| {
+        if step == 0 {
+            reader = Some(publish_press(&mut start, host_ns, Some(control)));
+        } else {
+            let status = reader.as_ref().unwrap().status();
+            assert!(matches!(status, start::Status::Started(_)), "Main sees the latch: {status:?}");
+            control.send_action(Command::Recording(false), true).unwrap();
+        }
+    });
+    let reader = reader.unwrap();
+    assert!(!rig.audio.transport.recording && rig.audio.transport.pass.is_none(), "the pass latched and ended in that one callback");
+    rig.render(256);
+    rig.capture.poll();
+    let got: Vec<(u64, bool)> = rig.capture.events().iter().map(|e| (e.frame, e.press)).collect();
+    let lost = reader.press_lost();
+    assert!(got == vec![(press_at + 50, true)] || lost, "the note replayed as press lead, or the loss reported: captured {got:?}, press_lost {lost}");
+}
+
+/// Review delta3 item 2 ("consecutive punches can miss the snapshot"): pass A records with the mod
+/// wheel held at 10; its record-off is applied and, still inside that lane loop, Main finishes A
+/// and prepares pass B (its capture begun, so its snapshot is armed again) with a press, while
+/// playback continues. Correct: B's capture start copies the wheel at 10 into B's snapshot, as it
+/// does when B is published after the callback's next look (the control case, `interleaved` false).
+#[test]
+#[ignore = "review delta3 item 2: the capture never saw a stop between A and B, so B's snapshot is never copied: B snapshot [] vs [Control { cc: 1, value: 10 }] (the uninterleaved case passes)"]
+fn consecutive_punches_each_snapshot_the_controllers_held_at_their_start() {
+    let mut results = Vec::new();
+    for interleaved in [false, true] {
+        let mut rig = Rig::new(48_000);
+        let (mut start, publisher) = start::pair(EngineEpoch(1));
+        rig.audio.transport.record_start = publisher;
+        rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+        rig.render(256);
+        let at = rig.audio.transport.timeline.next_output() + 20;
+        controller(&mut rig, at, 0, 1, 10);
+        rig.render(256);
+        rig.capture.begin_pass(&[1]);
+        let a = start.prepare().unwrap();
+        rig.control.send_action(Command::Record { ticket: a.ticket(), from: None, end: None, looped: None, count_in: None }, true).unwrap();
+        rig.render(256);
+        assert!(matches!(a.status(), start::Status::Started(_)) && rig.audio.transport.recording, "A records");
+        rig.capture.poll();
+        let wheel = Message::Control { cc: 1, value: 10 };
+        assert_eq!(rig.capture.snapshot().iter().map(|e| e.message).collect::<Vec<_>>(), vec![wheel], "A's snapshot holds the wheel");
+        rig.control.send_action(Command::Recording(false), true).unwrap();
+        let press_b = host(&rig, rig.audio.transport.timeline.next_output() + 300);
+        let mut b = None;
+        let mut prepare_b = |capture: &mut crate::midi_capture::Capture| {
+            capture.begin_pass(&[1]);
+            b = Some(start.prepare_pressed(start::Press { host_ns: press_b, fallback: None }).unwrap());
+        };
+        if interleaved {
+            render_with_main_steps(&mut rig, &[PressHookAt::AfterRecordAction], |_, _, capture| prepare_b(capture));
+        } else {
+            rig.render(256);
+            prepare_b(&mut rig.capture);
+        }
+        assert!(!rig.audio.transport.recording, "A ended");
+        rig.render(256);
+        rig.render(256);
+        rig.capture.poll();
+        results.push((interleaved, rig.capture.snapshot().iter().map(|e| e.message).collect::<Vec<_>>()));
+    }
+    let wheel = vec![Message::Control { cc: 1, value: 10 }];
+    assert_eq!(results, vec![(false, wheel.clone()), (true, wheel)], "B's snapshot holds the wheel at B's start, interleaved or not");
+}
+
+/// Review delta3 items 4 and 5 ("a stale loss mark and a note replayed into the next pass"): A's
+/// press is pending with the ring overrun by events after it (an eligible eviction) and its kept
+/// events all predating B; the callback's first look at A begins its replay and, in
+/// `mark_press_lost`, has checked A's ticket but not yet stored; Main then cancels A (its take
+/// file failed), begins B's MIDI capture on the same track and publishes B's pressed ticket.
+/// Correct: B's capture holds nothing from before B's press, and B does not say MIDI may be
+/// missing (none of B's was lost).
+#[test]
+#[ignore = "review delta3 items 4 and 5: A's stale replay lands in B's cleared capture as press lead and B inherits A's loss mark: 1024 events before B's press, press_lost true"]
+fn a_cancelled_press_replay_never_reaches_the_next_pass_or_marks_it_lost() {
+    let mut rig = Rig::new(48_000);
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    rig.audio.transport.record_start = publisher;
+    rig.control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    rig.render(256);
+    let press_a = rig.audio.transport.timeline.next_output() + 100;
+    let mut sequence = 0;
+    for _ in 0..press::RECENT.div_ceil(action_lane::CALLBACK_NOTES) + 2 {
+        let base = rig.audio.transport.timeline.next_output() + 300;
+        for k in 0..action_lane::CALLBACK_NOTES as u64 {
+            rig.send(base + k, sequence, false);
+            sequence += 1;
+        }
+        rig.render(256);
+        while rig.lane.reclaim().is_some() {}
+    }
+    assert!(sequence as usize > press::RECENT, "the ring evicted events that arrived after A's press");
+    let press_b_frame = rig.audio.transport.timeline.next_output() + 1_000;
+    let press_b = host(&rig, press_b_frame);
+    rig.capture.begin_pass(&[1]);
+    let _a = start.prepare_pressed(start::Press { host_ns: host(&rig, press_a), fallback: None }).unwrap();
+    let (reached, wait_reached) = std::sync::mpsc::sync_channel(1);
+    let (resume, wait_resume) = std::sync::mpsc::sync_channel::<()>(1);
+    let mut armed = true;
+    *rig.audio.transport.record_start.lost_hook.lock().unwrap() = Some(Box::new(move || {
+        if std::mem::take(&mut armed) {
+            reached.send(()).unwrap();
+            wait_resume.recv().unwrap();
+        }
+    }));
+    let Rig { audio, capture, .. } = &mut rig;
+    let b = std::thread::scope(|s| {
+        let callback = s.spawn(|| fill(audio, &mut [0.0; 512]));
+        wait_reached.recv_timeout(std::time::Duration::from_secs(20)).expect("A's replay reached its loss mark");
+        start.cancel();
+        capture.begin_pass(&[1]);
+        let b = start.prepare_pressed(start::Press { host_ns: press_b, fallback: None }).unwrap();
+        resume.send(()).unwrap();
+        callback.join().unwrap();
+        b
+    });
+    *rig.audio.transport.record_start.lost_hook.lock().unwrap() = None;
+    rig.render(256);
+    rig.capture.poll();
+    let early = rig.capture.events().iter().filter(|e| e.frame < press_b_frame).count();
+    let marked = rig.capture.events().iter().filter(|e| e.frame < press_b_frame && e.press).count();
+    let lost = b.press_lost();
+    assert_eq!((early, marked, lost), (0, 0, false), "B's capture holds nothing from before B's press, and B lost nothing");
 }
