@@ -138,10 +138,11 @@ fn undo(t: &mut T) {
 
 /// B3: the mixer fader's reset (its double-click, Alt-click, Ctrl-click and Delete all call
 /// `reset_control`) on the written track during a pass joins the pass: one Undo gives back the
-/// lanes as before the pass and the fader as at its first ride, in Write, Latch and Touch.
+/// lanes as before the pass and the fader as at its first ride, in Write, Latch and Touch. (The
+/// mixer strip's M, S and R buttons send `app.run` with the track and the pressed value, which
+/// `one_undo_removes_a_whole_pass_with_its_own_controls_pressed_in_it` covers.)
 /// Negative control: `set_value` ending the merge around the reset as before: the reset splits.
 #[test]
-#[ignore = "B3: one Undo leaves the pass's points up to the reset (set_value ends the merge around it)"]
 fn the_mixer_faders_reset_during_a_pass_joins_the_pass() {
     for mode in ["write", "latch", "touch"] {
         let (mut t, m, rest, start) = pass_with(
