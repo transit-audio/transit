@@ -25,6 +25,9 @@ pub enum Reason {
     Unverified,
     /// Kept, not placed; its file is at the path.
     Unplaced(PathBuf),
+    /// Kept, not placed, its file at the path, but its last part could not be written (the disk
+    /// failed after the file began). The same class as [`Reason::Unplaced`].
+    UnplacedIncomplete(PathBuf),
     /// The MIDI press's replay ring lost events (part 7.7).
     MidiPressLost,
     /// The audio engine was interrupted while the pass began: its press MIDI or controller state
@@ -87,7 +90,7 @@ impl Reason {
             Reason::ShortenedEstimated => SHORTENED_ESTIMATED,
             Reason::Lost => LOST,
             Reason::Unverified => UNVERIFIED,
-            Reason::Unplaced(_) => UNPLACED,
+            Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) => UNPLACED,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
             Reason::MidiPressInterrupted => MIDI_PRESS_INTERRUPTED,
             Reason::RecoveredLead(_) => ENDED_EARLY,
@@ -107,6 +110,7 @@ impl Reason {
             Reason::Lost => o::LOST.to_string(),
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
+            Reason::UnplacedIncomplete(path) => o::unplaced_incomplete_text(path),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
             Reason::RecoveredLead(text) | Reason::LeadOnly(text) => text.clone(),
