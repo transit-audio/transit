@@ -893,7 +893,8 @@ impl StudioApp {
             self.telemetry.approximate_takes += 1;
             let tracks = self.clip_track_names(&pass.audio);
             self.record_start_outcome(format!("Estimated on {} from the audio device's timing", tracks.join(", ")));
-            let opening = self.input_opening();
+            // Keyed by the session too: a replaced session reuses track ids on the same opening.
+            let opening = self.input_opening().map(|opening| (opening, self.admission.reset_generation));
             if opening.is_none() || self.estimated_said.0 != opening {
                 self.estimated_said = (opening, Vec::new());
             }

@@ -313,10 +313,12 @@ pub struct StudioApp {
     /// The journals of finished passes, oldest first, each until a durable save holds its clips
     /// (K13; the invariant is on `hold_journal`).
     pub(crate) held_journals: Vec<host::PlacedJournal>,
-    /// The input opening ([`transit_playback::record::Recorder::opening`]) and the tracks on which
-    /// an estimated start was said on it: said once per opened input on each track, recorded every
-    /// time.
-    estimated_said: (Option<u64>, Vec<TrackId>),
+    /// The input opening ([`transit_playback::record::Recorder::opening`]) with the session it was
+    /// said in (the admission's reset generation: an input held open across a session replacement
+    /// keeps its opening while the new session's track ids start again), and the tracks on which
+    /// an estimated start was said there: said once per opened input on each track of a session,
+    /// recorded every time.
+    estimated_said: (Option<(u64, u64)>, Vec<TrackId>),
     /// Since when the started audio pass's input placement has been pending, and whether the
     /// pending notice is shown (design commit 14: said after 300 ms, gone when decided).
     placement_pending_since: Option<(std::time::Instant, bool)>,
