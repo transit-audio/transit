@@ -98,6 +98,39 @@ pub fn writing_unavailable(tracks: &[String]) -> String {
     )
 }
 
+/// The refusal as a notice (`crate::notice`): one event per track and pass, said on the status
+/// line; not a recording outcome, so a pass's recording report leaves it out.
+pub const UNAVAILABLE: crate::notice::Class = crate::notice::Class {
+    id: crate::notice::ClassId("automation.unavailable-while-recording"),
+    tier: crate::notice::Tier::Routine,
+    kind: crate::notice::Kind::Fact,
+    headline: "Automation writing unavailable during recording",
+    rank: 4,
+    plural: "tracks",
+};
+
+impl crate::Engine {
+    /// Say [`writing_unavailable`] of each of `tracks` (by the names they have now) for the pass
+    /// `pass` (a pass without an identity gets an ordinal of its own), one event per track: said
+    /// again in the same pass it is the same event.
+    pub fn say_writing_unavailable(&mut self, pass: Option<transit_model::PassId>, tracks: &[transit_model::TrackId]) {
+        use crate::notice::{Occurrence, Subject};
+        let occurrence = match pass {
+            Some(p) => Occurrence::Pass(p),
+            None => {
+                self.local_passes += 1;
+                Occurrence::LocalPass(self.local_passes)
+            }
+        };
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        for &id in tracks {
+            let Some(name) = self.session().track(id).map(|t| t.name.clone()) else { continue };
+            let text = writing_unavailable(std::slice::from_ref(&name));
+            self.notices.say(UNAVAILABLE, occurrence, Subject::Track { id, name }, text, at);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "shifted_writing_tests.rs"]
 mod tests;
