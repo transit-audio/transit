@@ -13,6 +13,12 @@
 //!
 //! Every shape is crossed with the original's kinds (capture, host, common), magnitudes (2.1, 3.1,
 //! 20.1 ms), rates and the rotating block and cadence variants.
+//!
+//! With the original population it is the REALISTIC PLACEMENT QUALIFICATION population (the
+//! maintainer's ruling of 2026-12-16): a case is generated only if its stream is one a running
+//! device can produce ([`Case::stream_valid`]: every block ends by its callback, host stamps
+//! strictly increase, backend stamps never decrease). Backward-timestamp streams are robustness
+//! fixtures (`displaced_witness.rs`), never part of this population.
 use super::contract::PLACEMENT_FROM_OBSERVATIONS;
 use super::displaced::{Blocks, Cadence, Case, Shift};
 use super::displaced_sweep::{KINDS, Latch, MAGNITUDES, RATES, Tally, first_displaced, latch};
@@ -43,19 +49,22 @@ pub(super) const FAMILIES: [Family; 4] = [Family::GenerationStart, Family::CutAf
 /// Estimated or Unplaced, measured by the census.
 const GENERATION_START_FAILURES: usize = 0;
 
+/// The case counts are those of the generator correction (b076i: only device-producible streams,
+/// [`Case::stream_valid`]); before it 1,516, 606, 808, 1,570 (256 frames), 1,562, 633, 844, 1,672
+/// (1,024) and 1,620, 648, 864, 1,728 (4,096), with no failure either way.
 const WIDENED_FAILURES: [(u64, Family, usize, usize, usize); 12] = [
-    (256, Family::GenerationStart, 1_516, 0, 0),
-    (256, Family::CutAfter, 606, 0, 0),
-    (256, Family::DeclaredAfter, 808, 0, 0),
-    (256, Family::SparsePairs, 1_570, 0, 0),
-    (1_024, Family::GenerationStart, 1_562, GENERATION_START_FAILURES, GENERATION_START_FAILURES),
-    (1_024, Family::CutAfter, 633, 0, 0),
-    (1_024, Family::DeclaredAfter, 844, 0, 0),
-    (1_024, Family::SparsePairs, 1_672, 0, 0),
-    (4_096, Family::GenerationStart, 1_620, GENERATION_START_FAILURES, GENERATION_START_FAILURES),
-    (4_096, Family::CutAfter, 648, 0, 0),
-    (4_096, Family::DeclaredAfter, 864, 0, 0),
-    (4_096, Family::SparsePairs, 1_728, 0, 0),
+    (256, Family::GenerationStart, 874, 0, 0),
+    (256, Family::CutAfter, 300, 0, 0),
+    (256, Family::DeclaredAfter, 400, 0, 0),
+    (256, Family::SparsePairs, 688, 0, 0),
+    (1_024, Family::GenerationStart, 1_180, GENERATION_START_FAILURES, GENERATION_START_FAILURES),
+    (1_024, Family::CutAfter, 453, 0, 0),
+    (1_024, Family::DeclaredAfter, 604, 0, 0),
+    (1_024, Family::SparsePairs, 1_076, 0, 0),
+    (4_096, Family::GenerationStart, 1_350, GENERATION_START_FAILURES, GENERATION_START_FAILURES),
+    (4_096, Family::CutAfter, 540, 0, 0),
+    (4_096, Family::DeclaredAfter, 720, 0, 0),
+    (4_096, Family::SparsePairs, 1_296, 0, 0),
 ];
 
 /// One widened case.
@@ -78,7 +87,7 @@ pub(super) fn widened(period: u64, family: Family) -> Vec<Widened> {
         variant += 1;
     };
     let mut push = |case: Case, what: String, valid_through: u64| {
-        if case.direction_valid(valid_through) {
+        if case.direction_valid(valid_through) && case.stream_valid(valid_through) {
             all.push(Widened { case, what });
         }
     };

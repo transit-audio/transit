@@ -1,20 +1,27 @@
 //! THE QUALIFICATION MEASUREMENT of the three outcomes (design note b076e, section f; the
 //! maintainer's ruling of 2026-12-16: "Measure and report the magnitude and frequency of estimated
-//! placement errors"): every generated start (the original 15,123 and the widened 14,071), judged
-//! by the S-D oracle, counted by outcome, with the error of every Estimated start against the
-//! generator's truth. It PRINTS the tables and PINS the counts; an Exact the oracle rejects fails it.
+//! placement errors") over the REALISTIC PLACEMENT QUALIFICATION population: every generated start
+//! (the original 15,123 and the widened 9,481, which admits only streams a running device can
+//! produce: `Case::stream_valid`), judged by the S-D oracle, counted by outcome, with the error of
+//! every Estimated start against the generator's truth. It PRINTS the tables and PINS the counts;
+//! an Exact the oracle rejects fails it. Backward-timestamp streams are not counted here: they are
+//! the robustness fixtures of `displaced_witness.rs`.
 use super::displaced_sweep::{Tally, generated};
 use super::displaced_widened::{FAMILIES, widened};
 
-/// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED at the build of
-/// the three outcomes with the own-block ruling (3 ms plus 1 ns; b076f-scratch r2-census.log).
+/// Outcome counts per (population, period): (Exact, Estimated, Unplaced), MEASURED with the
+/// generator correction (b076i; as b076h-scratch item2-census.log). Before it the widened
+/// population also held streams no device produces (host stamps stepping backward, backend capture
+/// times stepping backward, blocks ending after their callback): 275 / 668 / 3,557 at 256 frames,
+/// 314 / 690 / 3,707 at 1,024 and 396 / 746 / 3,718 at 4,096, every Estimated start beyond 5 ms
+/// among them.
 const PINNED: [(&str, u64, [usize; 3]); 6] = [
     ("original", 256, [18, 223, 4_637]),
-    ("widened", 256, [275, 668, 3_557]),
+    ("widened", 256, [150, 423, 1_689]),
     ("original", 1_024, [18, 252, 4_764]),
-    ("widened", 1_024, [314, 690, 3_707]),
+    ("widened", 1_024, [222, 498, 2_593]),
     ("original", 4_096, [19, 120, 5_072]),
-    ("widened", 4_096, [396, 746, 3_718]),
+    ("widened", 4_096, [333, 557, 3_016]),
 ];
 
 /// The oracle's passing classes of an Exact and an Unplaced start ("estimated" is its own).

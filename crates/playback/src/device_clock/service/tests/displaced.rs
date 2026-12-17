@@ -305,6 +305,27 @@ impl Case {
         };
         (due, stamp)
     }
+    /// Whether the first `callbacks` callbacks are a stream a running device can produce (the
+    /// generator correction the maintainer approved on 2026-12-16 for the REALISTIC PLACEMENT
+    /// QUALIFICATION population): every frame of each block, not only its first, captured no later
+    /// than the backend callback that delivered it; host stamps strictly increasing (a monotonic
+    /// clock read in each callback); both backend stamps never decreasing. Streams a driver may
+    /// report against these are robustness fixtures, not qualification (`displaced_witness.rs`).
+    pub(super) fn stream_valid(&self, callbacks: u64) -> bool {
+        let mut previous: Option<Stamp> = None;
+        (0..callbacks).all(|k| {
+            let (_, s) = self.stamp(k);
+            let duration = i64::try_from(u128::from(self.frames(k)) * NS / u128::from(self.rate)).unwrap_or(i64::MAX);
+            let ok = s.backend_frame_ns.saturating_add(duration) <= s.backend_callback_ns
+                && previous.is_none_or(|p| {
+                    s.host_callback_ns > p.host_callback_ns
+                        && s.backend_callback_ns >= p.backend_callback_ns
+                        && s.backend_frame_ns >= p.backend_frame_ns
+                });
+            previous = Some(s);
+            ok
+        })
+    }
     /// Whether every callback before `callbacks` keeps its capture stamp at or before its callback
     /// stamp (an input stamp sequence a backend can report).
     pub(super) fn direction_valid(&self, callbacks: u64) -> bool {

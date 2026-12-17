@@ -180,6 +180,7 @@ const ESTIMATED_LINE: &str = "recording start Estimated from the audio input's o
 /// [`cadences`]: "Estimated", or "Unplaced: <the reader's reason>".
 fn robust(name: &str, case: &Case, pinned: [&str; 4]) {
     write_out(name, case, 18);
+    assert!(!case.stream_valid(18), "{name}: outside the realistic placement qualification population");
     let mut classes = Vec::new();
     for cadence in cadences() {
         let run = recorded(name, case, &cadence);
@@ -325,25 +326,10 @@ fn the_smallest_20_ms_witness_decision_traced() {
     assert!(classes[3..].iter().all(|&c| c == Class::Failed), "{classes:?}");
 }
 
-/// Whether `case`'s first `callbacks` callbacks are a stream a running device can report: host
-/// stamps strictly increasing (a monotonic clock read in each callback), both backend stamps never
-/// decreasing, and every block's frames ending (capture stamp plus the block's nominal duration) no
-/// later than the backend callback that delivered them.
-fn monotonic(case: &Case, callbacks: u64) -> bool {
-    let mut previous: Option<(u64, i64, i64)> = None;
-    (0..callbacks).all(|k| {
-        let (_, s) = case.stamp(k);
-        let duration = (case.frames(k) * 1_000_000_000 / case.rate) as i64;
-        let ok = s.backend_frame_ns + duration <= s.backend_callback_ns
-            && previous.is_none_or(|(h, cb, cap)| s.host_callback_ns > h && s.backend_callback_ns >= cb && s.backend_frame_ns >= cap);
-        previous = Some((s.host_callback_ns, s.backend_callback_ns, s.backend_frame_ns));
-        ok
-    })
-}
-
 /// b076h item 1, the POSSIBLE variant: every 20.1 ms generation-start case of the widened generator
-/// that is a monotonic stream through the start's decision (see [`monotonic`]), recorded, with its
-/// outcome and error printed. Measures; asserts only that the subset is not empty.
+/// that is a device-producible stream through the start's decision and the stamps' return
+/// ([`Case::stream_valid`]), recorded, with its outcome and error printed. Measures; asserts only
+/// that the subset is not empty.
 #[test]
 fn the_monotonic_20_ms_generation_start_streams_measured() {
     let mut rows = Vec::new();
@@ -356,7 +342,7 @@ fn the_monotonic_20_ms_generation_start_streams_measured() {
             let shift = w.case.shifts[0];
             let returned = shift.from + shift.len;
             // Monotonic through everything delivered, and through the return of the stamps.
-            if !monotonic(&w.case, run.stream.delivered.max(returned + 1)) {
+            if !w.case.stream_valid(run.stream.delivered.max(returned + 1)) {
                 continue;
             }
             let decided_at = run.stream.shadow.decided.map(|(_, at)| at);
