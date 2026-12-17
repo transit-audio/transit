@@ -8,7 +8,7 @@
 use super::*;
 
 /// One callback of one block: ridden, rendered at `pos`, everything rendered presented, released.
-fn step(m: &mut Real, t: &mut T, n: usize, pos: i64, vol: f32) {
+pub(super) fn step(m: &mut Real, t: &mut T, n: usize, pos: i64, vol: f32) {
     m.ride(t, vol, None);
     m.render(t, n, pos);
     m.present(m.k);
@@ -101,12 +101,12 @@ fn an_idle_restart_leaves_the_same_curve_as_no_restart() {
 }
 
 /// The lane's original curve and its curve now: equal at every position of `(lo, hi)`.
-fn same_inside(t: &T, m: &Real, before: &transit_model::AutomationLane, lo: i64, hi: i64) -> Vec<(i64, f32, f32)> {
+pub(super) fn same_inside(t: &T, m: &Real, before: &transit_model::AutomationLane, lo: i64, hi: i64) -> Vec<(i64, f32, f32)> {
     let now = t.app.engine.session().track(m.w).unwrap().lane(&AutoParam::Volume).cloned().unwrap();
     (lo + 1..hi).map(|at| (at, before.value_at(at, OLD), now.value_at(at, OLD))).filter(|x| (x.1 - x.2).abs() > 1e-4).collect()
 }
 
-fn lane_now(t: &T, m: &Real) -> transit_model::AutomationLane {
+pub(super) fn lane_now(t: &T, m: &Real) -> transit_model::AutomationLane {
     t.app.engine.session().track(m.w).unwrap().lane(&AutoParam::Volume).cloned().unwrap()
 }
 
@@ -144,7 +144,7 @@ fn pass(mode: &str, cut: &str, old: i64) -> (T, Real, transit_model::AutomationL
 }
 
 /// The written points below 2,000.
-fn shown(l: &transit_model::AutomationLane) -> Vec<(i64, f32)> {
+pub(super) fn shown(l: &transit_model::AutomationLane) -> Vec<(i64, f32)> {
     l.points.iter().map(|p| (p.at, p.value)).filter(|p| p.0 < 2_000).collect()
 }
 

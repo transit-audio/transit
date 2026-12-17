@@ -213,7 +213,10 @@ pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &
     app.auto.skipped.remove(&key);
     // A Write-mode bridge (a segment's Start after its End): the run begins at the End's point, so
     // the command clears the gap between them and the curve there is the line between the two.
+    // The End's point must still be where it was written: an edit that moved it since (a clip edit
+    // the automation follows, a hand edit) leaves no bridge.
     let bridged = if from.is_none() { app.auto.stamps.take_bridge(&key, pos) } else { None };
+    let bridged = bridged.filter(|e| lane.points(t).iter().any(|p| p.0 == *e));
     if from.is_none() && bridged.is_none() {
         // A run begins: the curve before it stays as it was.
         ok &= guard(app, id, lane, pos.saturating_sub(1));

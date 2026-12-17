@@ -347,3 +347,6 @@ mod property;
 
 #[path = "stamps_r12_tests.rs"]
 mod r12;
+
+#[path = "stamps_r15_tests.rs"]
+mod r15;

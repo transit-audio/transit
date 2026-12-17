@@ -214,11 +214,11 @@ pub(crate) struct Stamps {
     groups: HashMap<Key, Group>,
     /// Per lane: the points its current run wrote (b.5 item 4).
     points: HashMap<Key, Written>,
-    /// Write-mode bridging (the maintainer's ruling of 2026-12-17): per lane, the play and position
-    /// of the point its last segment End wrote (a timing discontinuity's, [`WriteStamp::segment`]),
-    /// until the lane's next Start; and, per lane, that position once the Start reopening the
+    /// Write-mode bridging (the maintainer's ruling of 2026-12-17): per lane, the play, the tempo map
+    /// the mix rendered it under and the position of the point its last segment End wrote (a timing discontinuity's, [`WriteStamp::segment`]),
+    /// until the lane's next End or Start report of any kind, or a tempo edit; and, per lane, that position once the Start reopening the
     /// segment in Write mode bridges the gap (taken by the Start's point, [`Stamps::take_bridge`]).
-    bridge_end: HashMap<Key, (u64, Samples)>,
+    bridge_end: HashMap<Key, (u64, u64, Samples)>,
     bridge: HashMap<Key, Samples>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
     /// ring's dropped count is `seam_dropped`.
@@ -496,6 +496,11 @@ pub(super) fn follow_tempo(app: &mut StudioApp) {
     let m = Arc::new(s.tempo.clone());
     app.auto.stamps.maps.insert(m.fingerprint(), Arc::clone(&m));
     app.auto.stamps.run_map = Some(m);
+    // A Write-mode bridge is never carried through the edit (the maintainer's ruling: the bridge
+    // is interpolation between confirmed values only where nothing moved positions between them):
+    // a gap open across a tempo edit keeps the existing curve, as in Touch and Latch.
+    app.auto.stamps.bridge_end.clear();
+    app.auto.stamps.bridge.clear();
     let conv = transit_engine::retime::Conversion::new(&old, &s.tempo, s.sample_rate);
     let bars = |k: &Key| s.track(k.0).is_some_and(|t| t.ticks_timebase);
     for (k, at) in app.auto.last.iter_mut().chain(app.auto.skipped.iter_mut()) {
@@ -690,6 +695,11 @@ fn report(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
         app.auto.stamps.gliding.remove(&key);
         return;
     }
+    // A Write-mode bridge joins a segment End only to the very next End or Start of its lane: any
+    // other boundary between them (a jump's or a loop wrap's, heard or not, written or not) means
+    // the timeline was not traversed from the End to that Start, so the End is taken by every
+    // boundary report, before anything below can return.
+    let bridge_from = if matches!(x.kind, StampKind::End | StampKind::Start) { app.auto.stamps.bridge_end.remove(&key) } else { None };
     // End, Start and GlideEnd write the value in force, as far as the glide had taken it.
     let st = &app.auto.stamps;
     let (Some(v), true) = (st.in_force.get(&key).copied(), st.trusted.contains(&key)) else { return };
@@ -715,9 +725,7 @@ fn report(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
             }
             // A segment End's point is where a Write-mode bridge would start (no other End is).
             if ends && x.segment {
-                app.auto.stamps.bridge_end.insert(key.clone(), (x.app.play, at));
-            } else {
-                app.auto.stamps.bridge_end.remove(&key);
+                app.auto.stamps.bridge_end.insert(key.clone(), (x.app.play, x.map, at));
             }
             close(app, &key);
         }
@@ -725,14 +733,15 @@ fn report(app: &mut StudioApp, x: WriteStamp, key: Key, lane: Lane) {
             // After a jump, or at the lane's first read of audio played since Play: a run begins.
             forget_run(app, &key);
             // Write mode only (the maintainer's ruling of 2026-12-17): a segment Start after a
-            // segment End of the same play bridges the gap between them: its point is written
+            // segment End of the same play, rendered under the same tempo map (a tempo edit between
+            // them moved positions), bridges the gap between them: its point is written
             // with the End's point as the run's previous one, so everything between them is
             // replaced by the straight line between the two confirmed values, and no guard
             // restores the old curve there. Touch and Latch keep the existing curve in the gap.
-            let end = app.auto.stamps.bridge_end.remove(&key);
             if x.segment
-                && let Some((play, e)) = end
+                && let Some((play, map, e)) = bridge_from
                 && play == x.app.play
+                && map == x.map
                 && e < at
                 && t.mixer.automation_mode == transit_model::AutomationMode::Write
             {

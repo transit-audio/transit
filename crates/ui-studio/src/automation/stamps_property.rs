@@ -262,15 +262,23 @@ pub(super) fn judge(m: &Real, t: &T, s: &Scenario, truth: &[App], lane: StampLan
     // is not written from confirmation: its gap's applications are judged as not written (the (H)
     // account is unchanged), and its curve must be that line (no point inside it).
     let write = t.app.engine.session().track(m.w).is_some_and(|x| x.mixer.automation_mode == transit_model::AutomationMode::Write);
+    // A bridge only where the play ran on from the End to the Start: no jump (a Locate, a loop
+    // wrap) and no tempo edit between their reads (the maintainer's ruling: nothing moved
+    // positions between the two confirmed values).
+    let ran_on = |ke: i64, ks: i64| {
+        m.blocks.windows(2).filter(|w| w[1].k0 > ke && w[1].k0 <= ks).all(|w| w[1].pos == w[0].pos + w[0].n as i64 && w[1].s.tempo == w[0].s.tempo)
+    };
     let mut bridges: Vec<(i64, i64)> = Vec::new();
     let mut end = None;
     for x in m.got.iter().filter(|x| write && x.track == m.w && x.lane == lane && x.segment && !x.unheard) {
-        let at = usize::try_from(x.app.r).ok().filter(|&r| r < len).and_then(|r| m.position(t, truth[r].k));
+        let k = usize::try_from(x.app.r).ok().filter(|&r| r < len).map(|r| truth[r].k);
+        let at = k.and_then(|k| m.position(t, k)).zip(k);
         match x.kind {
             StampKind::End => end = at,
             StampKind::Start => {
-                if let (Some(e), Some(s)) = (end.take(), at)
+                if let (Some((e, ke)), Some((s, ks))) = (end.take(), at)
                     && e < s
+                    && ran_on(ke, ks)
                 {
                     bridges.push((e, s));
                 }
