@@ -106,11 +106,12 @@ fn a_failing_plan_write_in_a_mixed_punch_loses_neither_its_audio_lead_nor_its_mi
     assert!(!p.report.contains("what you played from the Record press"), "the whole-take sentence is gone: {}", p.report);
 }
 
-/// The audio outcome said once: on this degraded rig its approximate alignment, once, and no
-/// dropped lead. (A mixed pass's report names its MIDI clips, not its audio ones: the existing
-/// report, `report_midi_pass` replacing `report_takes`'s sentence.) The estimate, at most once: on
-/// this rig the MIDI press has no output clock to map it, so its mapping is truly missing.
+/// The audio outcome said once: its clip named once beside the MIDI clip (a mixed pass's report
+/// names both: N7), on this degraded rig its approximate alignment, once, and no dropped lead. The
+/// estimate, at most once: on this rig the MIDI press has no output clock to map it, so its mapping
+/// is truly missing.
 fn audio_said_once_and_kept(p: &Placed) {
+    assert_eq!(p.report.matches("Recorded 1 clip").count(), 1, "the audio clip named once beside the MIDI clip: {}", p.report);
     assert_eq!(p.report.matches("approximate alignment").count(), 1, "the audio outcome said once: {}", p.report);
     assert!(!p.report.contains("not kept"), "nothing of the audio lead was dropped: {}", p.report);
     assert!(p.report.matches("estimated").count() <= 1, "an estimate at most once: {}", p.report);
@@ -163,8 +164,8 @@ fn a_mixed_punchs_midi_is_kept_and_placed_when_its_take_writer_fails() {
     wait(&mut r, "the host ends the pass on the writer's failure", |r| r.t.app.take_plan.is_none());
     let p = placed(&r, latch);
     midi_kept_and_placed(&p);
-    // The failure is the input trouble's to say: the status line ends with it, once (the pass's
-    // report, a mixed pass's MIDI sentence, does not carry the writer's problem: task line).
+    assert_eq!(p.report.matches("Recorded 1 clip").count(), 1, "the audio clip named once beside the MIDI clip: {}", p.report);
+    // The failure is the input trouble's to say: the status line ends with it, once.
     let status = r.t.app.status.shown().to_string();
     assert_eq!(status.matches("test seam").count(), 1, "the writer's failure said once: {status}");
     assert!(status.starts_with("Recording stopped:"), "{status}");

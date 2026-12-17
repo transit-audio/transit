@@ -735,8 +735,11 @@ impl StudioApp {
         });
         let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
         let mut placed = Vec::new();
+        // The audio sentence names its clips (not a loop pass's bare take count, which the MIDI
+        // sentence says again with its tracks).
+        let mut audio_named = false;
         if audio {
-            self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
+            audio_named = self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);
             placed.extend(pass.audio.iter().copied());
             if let Some(p) = problem {
                 log::warn!("recording: {p}");
@@ -748,7 +751,17 @@ impl StudioApp {
                 transit_engine::io::MidiOutcome::Placed(ids) => ids.clone(),
                 transit_engine::io::MidiOutcome::Empty | transit_engine::io::MidiOutcome::Refused => Vec::new(),
             };
-            self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
+            // The MIDI part is its own sentence after the audio one when that names its clips (a
+            // mixed pass names both its audio and its MIDI clips, N7).
+            if audio_named {
+                let mut midi_report = String::new();
+                self.report_midi_pass(&mut midi_report, &plan, midi, &events, &ids, pass.midi_takes);
+                if !midi_report.is_empty() {
+                    report = append_note(&report, ". ", &midi_report);
+                }
+            } else {
+                self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
+            }
             placed.extend(ids);
         }
         if let Some(why) = &pass.refused {
@@ -1101,7 +1114,8 @@ impl StudioApp {
     }
 
     /// The report after the audio of a pass placed `ids` as `takes` takes (B.7), written to
-    /// `report`; the clips are selected.
+    /// `report`; the clips are selected. True when the report names the placed clips (false for a
+    /// pass cut into laps, whose report is its take count).
     fn report_takes(
         &mut self,
         report: &mut String,
@@ -1109,20 +1123,20 @@ impl StudioApp {
         ids: &[transit_model::ClipId],
         new_take: &[TrackId],
         takes: usize,
-    ) {
+    ) -> bool {
         // The pass's takes: the distinct laps its new clips came from, across every track (B.7).
         let passes = takes;
         // Cut into laps: loop recording, or a take that ran past the end of the loop it cycled over (#567).
         if plan.pass.is_some() || (plan.cycle.is_some() && passes > 1) {
             self.show_new_takes(ids);
             *report = if passes > 0 { format!("Recorded {}", counted(passes, "take")) } else { "Loop-recorded 0 takes".into() };
-            return;
+            return false;
         }
         let s = self.engine.session_arc();
         let placed: Vec<(TrackId, &transit_model::Clip)> = ids.iter().filter_map(|id| s.find_clip(*id)).collect();
         let Some(longest) = placed.iter().map(|(_, c)| c.length).max() else {
             *report = "No audio clips placed".into();
-            return;
+            return true;
         };
         let mut names: Vec<String> = Vec::new();
         for (t, _) in &placed {
@@ -1145,6 +1159,7 @@ impl StudioApp {
         if let Some((t, _)) = placed.first() {
             self.ui.focus_track = Some(*t);
         }
+        true
     }
 }
 
