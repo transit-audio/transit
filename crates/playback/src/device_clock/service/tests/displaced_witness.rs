@@ -11,7 +11,7 @@ use super::displaced::Case;
 use super::displaced_stream::{Outcome, RESOLVE_NS, Stream, record};
 use super::displaced_widened::{Family, widened};
 use crate::device_clock::Observation;
-use crate::record::start::observed::{Class, Decision, History, trace};
+use crate::record::start::observed::{Class, Decision, History, Short, trace};
 
 /// The generated case named `what` at `period` (the generator is deterministic: its description
 /// and period are its seed).
@@ -235,4 +235,68 @@ fn the_monotonic_20_ms_generation_start_streams_measured() {
     }
     println!("monotonic 20 ms: {} streams", rows.len());
     assert!(!rows.is_empty());
+}
+
+/// A history of `blocks` (frames, then host callback, backend callback and backend capture in ms),
+/// every stamp a backend estimate, the decision of a start at host time `t_ms` after all of them
+/// were drained (the deadline far away), traced.
+fn decide_on(rate: u32, blocks: &[(u32, i64, i64, i64)], t_ms: u64) -> Decision {
+    let key = crate::device_clock::ClockKey { generation: 77, domain: 77, direction: crate::device_clock::Direction::Input };
+    let ms = |ms: i64| ms * 1_000_000;
+    let mut history = History::new(key, rate);
+    let mut first = 0;
+    trace::start(0);
+    for &(frames, host, callback, capture) in blocks {
+        history.push(Observation {
+            key,
+            first_frame: first,
+            frames,
+            nominal_rate: rate,
+            stamp: crate::device_clock::Stamp {
+                host_callback_ns: ms(host) as u64,
+                backend_callback_ns: ms(callback),
+                backend_frame_ns: ms(capture),
+                quality: crate::device_clock::Quality::BackendEstimate,
+                offset_uncertainty_ns: None,
+                discontinuity: false,
+            },
+        });
+        first += u64::from(frames);
+    }
+    let now = ms(blocks.last().expect("blocks").1) as u64;
+    let decision = history.decide(t_ms * 1_000_000, Some(now), now + 1_000_000_000);
+    for line in trace::take() {
+        println!("trace short: {line}");
+    }
+    decision
+}
+
+/// The review of 749dc9e9..6832b15c, item 1: Exact from three observations right after an opening.
+/// The design's Exact span is "every entry from max(F̂ - 1 s of nominal frames, the scope's first
+/// frame) to the frontier" (design note b076e section b): the second is clipped at the scope's
+/// beginning, so three agreeing observations of a fresh generation place a start Exact. 48 kHz,
+/// 5,760-frame callbacks stamped (1120, 0, -120), (1240, 120, 0), (1360, 240, 120) ms: every paired
+/// capture time says frame 0 at 1000 ms; the start at 1010 ms is Exact at frame 480.
+#[test]
+fn three_agreeing_observations_after_an_opening_place_exact() {
+    let decision = decide_on(48_000, &[(5_760, 1_120, 0, -120), (5_760, 1_240, 120, 0), (5_760, 1_360, 240, 120)], 1_010);
+    assert!(matches!(decision, Decision::Exact { frame: 480, n: 3, .. }), "{decision:?}");
+}
+
+/// The review of 749dc9e9..6832b15c, item 5: an outcome the excursion removal changed OUTSIDE the
+/// contract rows and the census. 8 kHz, callbacks of 512, 4,096, 512 and 512 frames stamped
+/// (1064, 0, -64), (1576, 512, -7), (1640, 576, 512), (1704, 640, 573) ms: capture phases 0, -7, 0
+/// and -3 ms against frame 0 at 1000 ms (taken as the truth: blocks 0 and 2 agree on it). The start
+/// at 1010 ms (frame 80 on that line) was Unplaced with the excursion judgment and is Estimated
+/// without it (traced): the placement's even support is block 0 alone (the window stops the
+/// after side), so the start is placed at frame 80, on the truth; the level around block 0 (the even
+/// median of all four, -1.5 ms) puts its own block 1.5 ms off (within 3 ms); the sliding medians
+/// span exactly 2 ms; Exact is refused for Range (the capture phases span 7 ms).
+#[test]
+fn the_excursion_removal_row_outside_the_contract_rows_is_estimated() {
+    let decision = decide_on(8_000, &[(512, 1_064, 0, -64), (4_096, 1_576, 512, -7), (512, 1_640, 576, 512), (512, 1_704, 640, 573)], 1_010);
+    let Decision::Estimated { frame, why, .. } = decision else { panic!("{decision:?}") };
+    let error = frame as i64 - 80;
+    println!("excursion-removal row: Estimated {frame} ({why:?}), truth 80, error {error} frames ({:.3} ms)", error as f64 / 8.0);
+    assert_eq!((frame, why), (80, Short::Range));
 }

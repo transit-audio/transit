@@ -98,7 +98,7 @@ pub(crate) use place::{Basis, Ordinal, Placement, Start};
 #[cfg(test)]
 pub(crate) use compare::{Group, Outcome, Split};
 #[cfg(test)]
-pub(crate) use decide::{Capacity, Cause, Decision, Verdict};
+pub(crate) use decide::{Capacity, Cause, Decision, Short, Verdict};
 #[cfg(test)]
 pub(crate) use history::{Admission, Entry};
 #[cfg(test)]
