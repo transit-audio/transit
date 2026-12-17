@@ -134,6 +134,12 @@ pub struct Recording {
     /// older build wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub punch_in: bool,
+    /// Why the pass cannot be placed whatever the session holds (#846): the recorder could not
+    /// place its start on the audio its take files hold. Set at Stop; every placement of the pass,
+    /// recovery included, keeps it not placed with this reason. `None` for a placeable pass and in
+    /// a plan an older build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unplaced: Option<String>,
 }
 
 impl Recording {
@@ -152,6 +158,7 @@ impl Recording {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            unplaced: None,
         }
     }
 }
@@ -418,6 +425,12 @@ fn place(
         let midi = if midi.is_some() || plan.midi_journal.is_some() { MidiOutcome::Refused } else { MidiOutcome::Empty };
         return unreadable_kept(e, &why, midi);
     }
+    // The recorder could not place the pass's start on its audio (#846): kept whole, not placed,
+    // at every placement (live Stop and recovery alike), never placed at a start it refused.
+    if let Some(why) = &plan.unplaced {
+        let journal = midi.as_ref().and_then(|m| m.plan.midi_journal.clone()).or_else(|| plan.midi_journal.clone());
+        return keep_pass(e, plan, audio, why.clone(), journal.as_deref());
+    }
     let members = members_of(plan, &audio);
     let audio = audio.into_iter().zip(members).map(|((t, path), m)| (t, TakeInput::File(path, m))).collect();
     match place_core(e, plan, audio, how, midi, Some(pass)) {
@@ -548,11 +561,11 @@ fn place_core(
 const AUDIO_TRACK_GONE: &str = "an audio track it was recorded on was deleted";
 
 /// Keep a pass whole without trying to place it (#25): crash recovery whose MIDI journal cannot be
-/// used never places the audio alone, and live Stop keeps a pass whose audio start could not be
-/// placed on its take files (#846). As a refused pass: nothing placed, its supplied take files
+/// used never places the audio alone, and a pass whose plan is marked unplaced is never placed
+/// (#846). As a refused pass: nothing placed, its supplied take files
 /// kept as sources and listed as unplaced takes with `why`, `journal` (when given) listed and never
 /// touched, in one "Record" step.
-pub fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, why: String, journal: Option<&Path>) -> PassPlaced {
+pub(crate) fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, why: String, journal: Option<&Path>) -> PassPlaced {
     let pass = plan.pass_id;
     if let Some(why) = pass.and_then(|p| inconsistent_listing(e.session(), plan, p)) {
         return unreadable_kept(e, &why, MidiOutcome::Refused);

@@ -898,10 +898,10 @@ mod recording;
 mod save_media;
 pub use recording::{
     KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, frozen_refusal,
-    inconsistent_listing, input_refusal, keep_pass, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take,
-    plan_takes, plan_takes_with, takes_end,
+    inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
+    plan_takes_with, takes_end,
 };
-pub(crate) use recording::{KeptSource, place_kept_core, unreadable_kept};
+pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, unreadable_kept};
 
 #[cfg(test)]
 mod one_sample_tests;

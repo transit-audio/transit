@@ -231,6 +231,7 @@ impl StudioApp {
             // A pass with nothing to play punches in while playing, at its latch: its take starts
             // with the player's controller state there (ADR 0069 section 4.3, S2).
             punch_in: play.is_none(),
+            unplaced: None,
         });
     }
 
@@ -585,7 +586,10 @@ impl StudioApp {
             count_in: Some(count_in.or(self.sim_count_in_plan).map_or(0, |c| c.frames)),
             pass_id,
             punch_in: false,
+            unplaced: None,
         });
+        // The mark travels with the pass: Stop and any later recovery keep it not placed (#846).
+        plan.unplaced = unplaced;
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
             .is_some()
@@ -649,10 +653,7 @@ impl StudioApp {
             wrap: self.take_cycle,
             held: &held,
         });
-        let pass = match unplaced {
-            Some(why) => transit_engine::io::keep_pass(&mut self.engine, &plan, takes, why, plan.midi_journal.as_deref()),
-            None => transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass),
-        };
+        let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
         let mut placed = Vec::new();
         if audio {
             self.report_takes(&mut report, &plan, &pass.audio, &new_take, pass.audio_takes);

@@ -1009,6 +1009,7 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            unplaced: None,
         }
     }
     fn two_notes(t: TrackId) -> Vec<RecEvent> {

@@ -32,6 +32,7 @@ fn plan(end: Samples) -> Recording {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        unplaced: None,
     }
 }
 

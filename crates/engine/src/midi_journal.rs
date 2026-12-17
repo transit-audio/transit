@@ -525,6 +525,7 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         count_in: h.count_in,
         pass_id: None,
         punch_in: h.punch_in,
+        unplaced: None,
     };
     let held = journal.snapshot.clone();
     Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held })
@@ -598,6 +599,7 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            unplaced: None,
         };
         let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         Header::new(latch, &plan, None, tracks)
@@ -819,6 +821,7 @@ mod tests {
             count_in: None,
             pass_id: None,
             punch_in: false,
+            unplaced: None,
         };
         let latch = Latch { output_frame: 10_000, position: 96_000, device_rate: 48_000, session_rate: 48_000 };
         let header = Header::new(latch, &plan, loop_range, vec![t]);
