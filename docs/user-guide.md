@@ -66,7 +66,8 @@ header under 46 points, hovering the name lists the mode too. A group's mode is 
 its members'.
 
 **Recording and writing automation on the same track (a limitation of this release).** When transit
-moves a take so it lines up with what you heard through plug-in delay, it does not write automation
+moves a take so it lines up with what you heard through plug-in delay, or a hardware synth's return by
+its External Instrument latency (see Recording a hardware synth), it does not write automation
 on that track while it records: record the take first, then write the ride in a separate pass.
 Record always starts. If the track is writing automation when you press it (Write mode, a control
 you hold, or a Latch that is still writing), the writing stops there, what was already written
@@ -2150,6 +2151,18 @@ device are kept, as lanes and mappings with no assigned parameter, so they can b
 replacement device's parameter later. Nothing plays from them, and an unassigned MIDI mapping does
 not take over its controller, until you assign them.
 From the release that retires the first stage 2 device, replacing or removing a plug-in also leaves its automation lanes and the mappings to its former parameters explicitly unassigned. Flatten keeps retained unassigned lanes and their curves; it removes the plug-in automation it rendered into audio. Retained mappings appear as unassigned in MIDI Mappings and in the macro's target list, with the former device and parameter names, and can be assigned to a new parameter.
+
+## Recording a hardware synth
+
+Record the External Instrument's return on an armed audio track (its input set to the instrument's
+**Return**). With the instrument's latency on its card (measured with **Measure**, or set by hand), the
+take is placed by that latency, so a note on bar 2 lands on the bar 2 line, where the rest of the mix
+already plays it. A measurement taken at this rate, buffer and input timing places it without comment;
+a latency set by hand or measured at other settings places it too, and the status line says the
+timing is estimated and why. With no latency on the card the take is placed as before. An input on
+another device than the output has no round trip to place it by: the take is placed as before and a
+notice on it says so. Automation is not written on that track while it records (see Recording and
+writing automation on the same track): write it after the take.
 
 ## Tuning a hardware synth
 
