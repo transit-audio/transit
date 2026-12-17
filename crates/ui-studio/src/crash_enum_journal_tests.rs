@@ -150,18 +150,20 @@ pub(crate) fn ids() -> (TrackId, TrackId) {
 /// journal `journal` in the recording folder, and the plan `plan`, which names Keys as the pass's
 /// armed MIDI track (as this build's host writes it at preparation).
 pub(crate) fn recover_with(tag: &str, kind: Plan, journal: &[u8], take: Option<&[u8]>) -> Recovered {
-    recover_inner(tag, kind, journal, take, true, |_, _, _| {})
+    recover_inner(tag, kind, journal, take, true, false, |_, _, _| {})
 }
 
 /// [`recover_with`], the plan naming Keys as its armed MIDI track when `tracks` (else naming none, as
-/// a plan an older build wrote), then `after` given the leftover and the journal's path before the
-/// folder goes.
+/// a plan an older build wrote), Vox deleted from the session before the crash when `gone` (a
+/// destination deleted while the pass recorded), then `after` given the leftover and the journal's
+/// path before the folder goes.
 fn recover_inner(
     tag: &str,
     kind: Plan,
     journal: &[u8],
     take: Option<&[u8]>,
     tracks: bool,
+    gone: bool,
     after: impl FnOnce(&mut Engine, &transit_engine::autosave::Leftover, &Path),
 ) -> Recovered {
     let dir = transit_test_support::TestDir::new(&format!("crash-enum-journal-{tag}"));
@@ -183,6 +185,9 @@ fn recover_inner(
         t.press_frames = Some(LEAD);
         t.press_lead = vec![LeadPiece { at: LATCH - LEAD as i64, len: LEAD as i64 }];
         takes.push(t);
+    }
+    if gone {
+        e.execute("track.delete", &json!({"tracks": [vox.0]})).unwrap();
     }
     let pass = if kind == Plan::OtherPass { OTHER_PASS } else { PASS };
     let plan = (kind != Plan::Missing).then(|| Recording {
@@ -436,7 +441,7 @@ fn a_found_journal_with_no_readable_header_beside_a_plan_naming_no_midi_track_sa
     for kept in [0, ends[0] / 2, ends[0] - 2] {
         for take in [None, Some(full.as_slice())] {
             let tag = format!("unnamed-{kept}-{}", take.is_some());
-            let r = recover_inner(&tag, Plan::Found, &whole[..kept], take, false, |_, _, _| {});
+            let r = recover_inner(&tag, Plan::Found, &whole[..kept], take, false, false, |_, _, _| {});
             let ctx = format!("{tag}: {r:?}");
             let journal_line = format!("A recording could not be placed automatically. Its file was kept at {}.", r.journal);
             assert_eq!(r.said, vec![journal_line, transit_engine::autosave::MIDI_NOT_RECOVERED.to_string()], "said once, unnamed: {ctx}");
@@ -450,6 +455,31 @@ fn a_found_journal_with_no_readable_header_beside_a_plan_naming_no_midi_track_sa
             );
         }
     }
+}
+
+/// Review delta2 section 2 (D: a refusal never swallows a prepared loss notice): R1's case (a
+/// start-from-stop pass expecting MIDI, its journal found with no readable header) whose audio
+/// track was deleted while it recorded: the pass is refused and kept, and the MIDI loss is still said
+/// once, with its notice on Keys; the journal stays listed. Base: the refusal suppressed both.
+#[test]
+fn a_refused_pass_whose_journal_cannot_be_read_still_says_no_midi_was_recovered() {
+    let probe = transit_test_support::TestDir::new("crash-enum-journal-refused-r1-probe");
+    std::fs::create_dir_all(&*probe).unwrap();
+    let (keys, vox) = ids();
+    let (whole, ends) = journal_bytes(&probe, keys, PASS, TRANSPORT);
+    let decision = PressDecision { flags: flags::FINALIZED, lead_frames: LEAD, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME };
+    let calls = writes(vox, &decision, &SCRIPT);
+    let full = prefix(&calls, calls.len(), None);
+    let r = recover_inner("refused-r1", Plan::Found, &whole[..ends[0] / 2], Some(&full), true, true, |_, _, _| {});
+    let ctx = format!("{r:?}");
+    assert!(r.refused.is_some() && r.audio.is_empty(), "the pass is refused: {ctx}");
+    let said = r.said.iter().filter(|m| m.as_str() == transit_engine::autosave::MIDI_NOT_RECOVERED).count();
+    let keys_notice = format!("{}: Keys", transit_engine::recording_notice::MIDI_UNRECOVERED.id.0);
+    assert_eq!((said, r.notices.iter().filter(|n| **n == keys_notice).count()), (1, 1), "the MIDI loss said and noticed once: {ctx}");
+    assert!(
+        r.unplaced.iter().any(|u| u.contains(&format!("{:?}", transit_engine::autosave::DISCOVERED_UNREADABLE_JOURNAL))),
+        "the journal listed: {ctx}"
+    );
 }
 
 /// The path `p` as recovery shows it: canonical, without Windows' verbatim prefix.
@@ -489,7 +519,7 @@ fn a_journal_whose_header_names_another_pass_or_another_latch_refuses_its_pass_w
         for audio in [None, Some(take.as_slice())] {
             let tag = format!("{tag}-{}", if audio.is_some() { "mixed" } else { "midi" });
             let mut after = None;
-            let r = recover_inner(&tag, kind, &whole, audio, true, |_, left, jpath| {
+            let r = recover_inner(&tag, kind, &whole, audio, true, false, |_, left, jpath| {
                 transit_engine::autosave::discard(left);
                 after = std::fs::read(jpath).ok();
             });
@@ -543,7 +573,7 @@ fn a_journal_beside_another_passs_plan_or_none_is_kept_and_listed_for_discovery_
         {
             let tag = format!("unnamed-{kind:?}-{}", bytes.len());
             let mut reopened = None;
-            let r = recover_inner(&tag, kind, bytes, None, true, |e, left, jpath| {
+            let r = recover_inner(&tag, kind, bytes, None, true, false, |e, left, jpath| {
                 let song = jpath.parent().unwrap().parent().unwrap().parent().unwrap().parent().unwrap().join("Song");
                 std::fs::create_dir_all(&song).unwrap();
                 let saved = song.join("Song.transit");
@@ -590,7 +620,7 @@ fn the_recovery_report_names_a_found_recordings_full_path_once() {
     let unplaced = "A recording could not be placed automatically. Its file was kept at ";
     for (tag, bytes, readable) in [("report", &whole[..], true), ("report-torn", &whole[..5], false)] {
         let mut status = String::new();
-        let r = recover_inner(tag, Plan::Missing, bytes, None, true, |_, left, _| {
+        let r = recover_inner(tag, Plan::Missing, bytes, None, true, false, |_, left, _| {
             let mut app = crate::StudioApp::new(Engine::default(), None, crate::Services::default());
             app.autosave_dir = left.dir.parent().map(Path::to_path_buf);
             app.recover(left);

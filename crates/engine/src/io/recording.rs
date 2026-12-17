@@ -504,6 +504,9 @@ struct Failed {
     why: String,
     midi: bool,
     journal: Option<PathBuf>,
+    /// The loss notices the MIDI side prepared (its press's loss on each armed track, an estimate):
+    /// a refusal still says them (review delta2 D: a refusal never swallows a prepared loss).
+    notices: Vec<crate::recording_notice::Said>,
 }
 
 /// Place a pass, or refuse it with today's refusal when it cannot be placed whole (live Stop and
@@ -531,8 +534,12 @@ fn place(
     let mut placed = match place_core(e, plan, audio, how, midi, Some(pass), recovered) {
         Ok(placed) => placed,
         Err(failed) => {
-            let Failed { staged, start, why, midi, journal } = *failed;
-            refuse(e, staged, Refusal { midi, journal: journal.as_deref(), start, why, pass })
+            let Failed { staged, start, why, midi, journal, notices } = *failed;
+            let mut refused = refuse(e, staged, Refusal { midi, journal: journal.as_deref(), start, why, pass });
+            // What the MIDI side lost is said with the refusal, in the log as a placed pass says it.
+            crate::recording_notice::log_texts(&notices).into_iter().for_each(|n| e.warn(n));
+            refused.notices = notices;
+            refused
         }
     };
     crate::take_origin::list_unplaced(e, unplaced, pass.or(plan.pass_id));
@@ -607,6 +614,8 @@ fn place_core(
     let empty_notices = midi.as_ref().filter(|m| m.is_empty()).map(|m| m.notices().to_vec()).unwrap_or_default();
     let midi = midi.filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
+    // Said whether the pass is placed or refused (a refusal never swallows a prepared loss).
+    let midi_notices = midi.as_ref().map_or(empty_notices, |m| m.notices().to_vec());
     // The take files become sources first: a placed pass and a refused one keep them alike. The
     // whole pass is one "Record" step against the history as it is now.
     let start = e.checkpoint();
@@ -621,7 +630,7 @@ fn place_core(
         });
     let numbers = match checked {
         Ok(numbers) => numbers,
-        Err(why) => return Err(Box::new(Failed { staged, start, why, midi: midi.is_some(), journal })),
+        Err(why) => return Err(Box::new(Failed { staged, start, why, midi: midi.is_some(), journal, notices: midi_notices })),
     };
     // Whatever can still fail is committed against this point; a failure puts the document and
     // its history back as they were here (not every engine field: see `Checkpoint`).
@@ -630,13 +639,12 @@ fn place_core(
     // emits no lap notices; file diagnostics may already have been said during preparation.
     let midi_said = midi.as_ref().map(|m| m.said().to_vec()).unwrap_or_default();
     let midi_built = midi.is_some();
-    let midi_notices = midi.as_ref().map_or(empty_notices, |m| m.notices().to_vec());
     let (ids, laps, said) = match place_audio(e, &staged, &numbers) {
         Ok(placed) => placed,
         Err(why) => {
             e.roll_back(point);
             e.journal.truncate(journal_len);
-            return Err(Box::new(Failed { staged, start, why, midi: midi.is_some(), journal }));
+            return Err(Box::new(Failed { staged, start, why, midi: midi.is_some(), journal, notices: midi_notices }));
         }
     };
     if let Placement::Folded { .. } = how {
@@ -655,7 +663,7 @@ fn place_core(
         Some(Err(why)) => {
             e.roll_back(point);
             e.journal.truncate(journal_len);
-            return Err(Box::new(Failed { staged, start, why, midi: true, journal }));
+            return Err(Box::new(Failed { staged, start, why, midi: true, journal, notices: midi_notices }));
         }
     };
     // A placed pass is no longer kept but not placed: every entry of its identity goes, by tag.

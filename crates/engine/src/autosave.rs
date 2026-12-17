@@ -636,9 +636,11 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // Placed as Stop places it: material under the take stays as the previous take (#25).
     let placed = crate::io::place_recovered_pass(e, &plan, takes, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
     crate::orphan_takes::keep(e, orphans, pass_id);
-    if midi_unread && placed.refused.is_none() {
-        // Once for the pass; a notice on each armed MIDI track the plan names. A plan naming none
-        // (an older build's) leaves the tracks unknown: said without a name, never guessed.
+    if midi_unread {
+        // Once for the pass, placed or refused (a refusal never swallows a loss already known,
+        // review delta2 D: retrying the kept pass cannot recover this MIDI); a notice on each armed
+        // MIDI track the plan names. A plan naming none (an older build's) leaves the tracks
+        // unknown: said without a name, never guessed.
         e.warn(MIDI_NOT_RECOVERED.to_string());
         let said: Vec<_> =
             plan.midi_tracks.iter().map(|&t| crate::recording_notice::Said::new(t, crate::recording_notice::Reason::MidiUnrecovered)).collect();

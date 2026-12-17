@@ -79,3 +79,40 @@ fn a_pass_refused_by_its_midi_leaves_no_copy_or_trim_in_the_journal() {
     assert_eq!(placed.refused.as_deref(), Some("the MIDI clip could not be placed on M"));
     assert_eq!(e.journal.len(), logged, "nothing of the abandoned placement logged: {:?}", &e.journal[logged.min(e.journal.len())..]);
 }
+
+/// Review delta2 section 1 (D: a refusal never swallows a prepared loss notice): a mixed pass whose
+/// press lost MIDI on Keys (the replay ring evicted it), refused because its audio track was deleted
+/// while it recorded, still says the loss on Keys, once: when Keys' only surviving event is a release
+/// (the MIDI side builds no clip) and when Keys built a clip. Base: the refusal returned no notices.
+#[test]
+fn a_refused_pass_still_says_the_midi_press_loss_it_prepared() {
+    use crate::recording_notice::MIDI_PRESS_LOST;
+    use crate::take_placement::{LeadPiece, PassPress, Shifts, TrackShift};
+    for keys_built in [false, true] {
+        let dir = transit_test_support::TestDir::new(&format!("refusal-boundary-press-loss-{keys_built}"));
+        let mut e = Engine::default();
+        let (a, keys) = (track(&mut e, "A", "audio"), track(&mut e, "Keys", "midi"));
+        let fa = take(&dir, a, 1, L);
+        e.execute("track.delete", &json!({"tracks": [a.0]})).unwrap();
+        let press = PassPress { press_lost: true, ..PassPress::new(vec![LeadPiece { at: -1_000, len: 1_000 }]) };
+        let p = Recording { press: Some(press), ..plan(0, None, L) };
+        let events = if keys_built {
+            notes(keys, &[0], L / 2)
+        } else {
+            vec![RecEvent { track: keys, channel: 0, offset: L / 2, msg: Msg::NoteOff { pitch: 60, velocity: 0 } }]
+        };
+        let shifts = [TrackShift { track: keys, shift: 0 }];
+        let from = e.notices().mark();
+        let placed = place_pass(
+            &mut e,
+            &p,
+            vec![fa],
+            true,
+            Some(MidiPass { shifts: Shifts(&shifts), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+        );
+        assert!(placed.refused.is_some(), "keys built {keys_built}: refused");
+        let lost: Vec<String> =
+            e.notices().since(from).filter(|ev| ev.class.id == MIDI_PRESS_LOST.id).map(|ev| ev.subject.name().to_string()).collect();
+        assert_eq!(lost, vec!["Keys".to_string()], "keys built {keys_built}: the prepared loss said once on Keys");
+    }
+}
