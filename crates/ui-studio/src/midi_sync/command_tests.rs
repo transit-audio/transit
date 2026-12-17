@@ -299,3 +299,43 @@ fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     assert!(app.run("midi.sync_output", json!({"port": p("Out"), "clock": false})).is_ok(), "Clock is available");
     assert!(app.run("midi.sync_input", json!({"port": p("In"), "mode": "off"})).is_ok());
 }
+
+/// The rig-build counterpart of the test above: a Transport and Clock preference chosen through the
+/// command and saved is followed after a restart. The saved preferences are restored into a fresh
+/// app on a fresh Player (the stored preferences set from their saved JSON, as the tests above
+/// restore them); the app's own frame loop hands the restored source over, the follow view reaches
+/// `following` with Transport and Clock for that input, and the followed port is opened.
+#[cfg(feature = "clock-follow-rig")]
+#[test]
+fn a_restored_transport_and_clock_is_followed_after_a_restart() {
+    use super::app_sync_tests::{Rig, port_json_of};
+    use transit_midi_io::fake::Fake;
+    use transit_model::midi_sync::SyncMode;
+    assert!(transit_model::midi_sync::RIG_BUILD, "the rig feature turns on the model's rig build");
+    // Before the restart: chosen through the command, as the Follow row does.
+    let saved = {
+        let fake = Fake::default();
+        let drum = fake.add_input("Drum");
+        let mut r = Rig::new(fake, "rig-follow-restore-before");
+        r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+        r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+        assert_eq!(r.app.ui.midi_sync.requested_source().map(|i| i.mode), Some(SyncMode::TransportAndClock));
+        assert!(r.app.ui.midi_sync.following_on(), "a new choice is followed");
+        serde_json::to_value(&r.app.ui.midi_sync).unwrap()
+    };
+    // After the restart: a fresh app and Player, the same device, the saved preferences restored.
+    let fake = Fake::default();
+    fake.add_input("Drum");
+    let mut r = Rig::new(fake, "rig-follow-restore-after");
+    r.app.ui.midi_sync = serde_json::from_value(saved.clone()).unwrap();
+    r.until("the restored source is followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    let view = r.app.follow_view(&r.app.sync_world());
+    assert_eq!(view.mode, SyncMode::TransportAndClock, "restored {saved}");
+    assert_eq!(view.source.as_ref().map(|s| s.name.as_str()), Some("Drum"));
+    assert!(view.following && view.effective(), "restored {saved}");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    // The command reply agrees.
+    let state = r.run("midi.sync", json!({})).unwrap();
+    assert_eq!(state["follow"]["state"], "following");
+    assert_eq!((state["follow"]["mode"].clone(), state["follow"]["effective"].clone()), (json!("transport_and_clock"), json!(true)));
+}

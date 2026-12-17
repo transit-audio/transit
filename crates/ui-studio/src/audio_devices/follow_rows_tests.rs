@@ -125,6 +125,38 @@ fn a_follow_click_chooses_the_source_and_its_caption_line_and_ext_follow() {
     assert!(!t.app.ui.midi_sync.following_on(), "re-choosing the displayed mode keeps following off");
 }
 
+/// The rig-build counterpart of the two tests above: the Follow row offers a third segment,
+/// Transport and Clock (the drawn track is exactly as wide as the three segments' texts with their
+/// padding, which two segments are not), and a click on it chooses Transport and Clock for that
+/// port, followed, through the same `midi.sync_input` path.
+#[cfg(feature = "clock-follow-rig")]
+#[test]
+fn a_rig_builds_follow_row_offers_transport_and_clock_and_a_click_on_it_chooses_it() {
+    use crate::widgets::segmented::{PADDING, SEGMENT_PAD};
+    use transit_model::midi_sync::SyncMode;
+    assert!(transit_model::midi_sync::clock_follow_available(), "a rig build offers Transport and Clock");
+    let mut t = midi(json!({}), &["Drum"]);
+    let drum = all(&t, "sync_follow")[0].1;
+    let painter = egui::Painter::new(t.ctx.clone(), egui::LayerId::background(), egui::Rect::EVERYTHING);
+    let natural = |s: &str| crate::widgets::role_size(&painter, &crate::tokens::VALUE, s).x + 2.0 * SEGMENT_PAD;
+    let [off, transport, clock] = ["Off", "Transport", "Transport and Clock"].map(natural);
+    let width = drum[2] - drum[0];
+    assert!((width - (off + transport + clock + 2.0 * PADDING)).abs() < 1.0, "three segments: track {width}, segments {off} {transport} {clock}");
+    assert!((width - (off + transport + 2.0 * PADDING)).abs() > clock / 2.0, "not two segments: track {width}");
+    // The third segment's center: the track's right edge less its padding and half the segment.
+    t.click((drum[2] - PADDING - clock / 2.0, (drum[1] + drum[3]) / 2.0));
+    assert_eq!(t.app.midi_sync.error, None, "the click's command was refused");
+    assert_eq!(
+        t.app.ui.midi_sync.requested_source().map(|i| (i.port.name.clone(), i.mode)),
+        Some(("Drum".into(), SyncMode::TransportAndClock))
+    );
+    assert!(t.app.ui.midi_sync.following_on(), "a new choice is followed");
+    // The Transport segment still chooses Transport (the second of three).
+    let drum = all(&t, "sync_follow")[0].1;
+    t.click((drum[0] + PADDING + off + transport / 2.0, (drum[1] + drum[3]) / 2.0));
+    assert_eq!(t.app.ui.midi_sync.requested_source().map(|i| i.mode), Some(SyncMode::Transport));
+}
+
 #[test]
 fn an_ambiguous_request_shows_the_warning_card_and_each_rows_caption() {
     let t = midi(
