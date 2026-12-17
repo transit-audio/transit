@@ -353,6 +353,7 @@ mod displaced_rig_tests;
 mod displaced_stream;
 mod displaced_sweep;
 mod displaced_widened;
+mod displaced_witness;
 mod observed_compare;
 mod observed_decide;
 mod observed_duty;
