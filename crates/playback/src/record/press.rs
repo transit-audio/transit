@@ -163,8 +163,19 @@ impl Lead {
         };
         // A cancelled or superseded start is not placed: the writer's next pass stops.
         let start::Status::Started(point) = reader.status() else { return Decision::Later };
+        // Read before the first frame: a block admitted before the capture closed published its
+        // frame before releasing its admission, so a closed capture with no frame took none.
+        let closed = shared.quiescent();
         let arm = shared.first_frame.load(Ordering::Acquire);
         if arm == u64::MAX {
+            if closed {
+                // The capture closed (Stop, a lost or reset input) before any block after the arm:
+                // no frame of this take will come, so there is no lead to wait for. The take starts
+                // at its latch with what it has, nothing: no take is kept, as for any pass that
+                // captured nothing.
+                self.decided = true;
+                return Decision::Start(latch);
+            }
             // Nothing captured since the arm yet: where the FIFO begins decides the split.
             return Decision::Later;
         }
