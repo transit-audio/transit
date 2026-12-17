@@ -573,6 +573,15 @@ pub struct ClockReport {
     pub map: Option<ClockMap>,
     pub publication: PublicationCounts,
     pub fitting: FitCounts,
+    /// Whether the clock has settled, for readers that show or gate on it (the External
+    /// Instrument's Measure, its card): judged on the clock worker with hysteresis (settled after
+    /// a map with no invalidation for [`service::SETTLE_QUIET_NS`]; unsettled on an invalidation,
+    /// or with no map for [`service::SETTLE_GAP_NS`]), so a steady device gives one answer while
+    /// single fits come and go. Not placement evidence: a placement reads `map` and `fitting`,
+    /// which this does not change.
+    pub settled: bool,
+    /// Host time at which the worker judged `settled` (0 for a report not from the service).
+    pub settled_at_ns: u64,
 }
 
 /// Unique per stream incarnation, including failed opens. This is control-thread work.
@@ -616,7 +625,14 @@ impl ClockReader {
         }
         let now = now();
         let map = reader.fitter.map().filter(|map| now.is_some_and(|now| map.valid(map.key, now).is_ok()));
-        ClockReport { map, publication: reader.observations.counts(), fitting: reader.fitter.counts() }
+        // Without the service there is no history to judge by: settled means a map now.
+        ClockReport {
+            map,
+            publication: reader.observations.counts(),
+            fitting: reader.fitter.counts(),
+            settled: map.is_some(),
+            settled_at_ns: now.unwrap_or(0),
+        }
     }
 }
 

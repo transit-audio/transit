@@ -393,7 +393,7 @@ fn card_body(
             return c;
         }
         if let Some(e) = &ext {
-            crate::external_instrument::card(app, ui, &pc, lane, t, e, r, title.max.y, menu, &mut c);
+            crate::external_card::card(app, ui, &pc, lane, t, e, r, title.max.y, menu, &mut c);
             return c;
         }
     }
@@ -907,6 +907,7 @@ mod tests {
             track: drums,
             slot: SourceSlot::Instrument,
             plugin: "clap:x.drums".into(),
+            plugin_name: String::new(),
             output: OutputKey { index: 1, id: Some(2), name: "Kick".into(), channels: 1 },
             parked: false,
         });

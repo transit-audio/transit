@@ -3,6 +3,9 @@
 //! Mac, or Alt-drag copies; clip drags snap to the visible grid, Shift bypasses it); dragging an edge trims it (the dragged edge snaps to the visible grid, Shift bypasses it); clicking empty timeline sets the
 //! cursor, and dragging across empty lane space draws a marquee that selects the clips it touches (`marquee`, Logic's convention; Shift adds, Ctrl/Cmd toggles). A drag of a selected clip previews and moves the whole selection (`drag_ghosts`). Every edit goes through engine commands (see `actions`).
 
+#[cfg(test)]
+mod clip_lock_tests;
+mod clip_locks;
 mod clips;
 mod copy_drag;
 mod drag_ghosts;
@@ -21,6 +24,7 @@ mod recording_preview;
 mod take_lanes;
 pub(crate) mod track_height;
 mod tracks;
+pub(crate) use clip_locks::LockGlyph;
 pub(crate) use clips::*;
 use take_lanes::takes;
 pub(crate) use take_lanes::takes_shown;
@@ -296,6 +300,11 @@ pub struct Layout {
     pub drag_blocker: Option<crate::widgets::hatch::HatchLayout>,
     /// The open mark on the clip the audio editor shows (ADR 0067 decision 8), as drawn.
     pub open_mark: Option<R4>,
+    /// The lock glyph of each locked clip that shows one, as drawn (#841).
+    pub clip_locks: Vec<LockGlyph>,
+    /// The timeline's widget, which the keyboard focuses to open the clip menu (#841).
+    #[serde(skip)]
+    pub timeline_id: Option<egui::Id>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
     pub fades: Vec<crate::fades::Paint>,
     /// The edge between the track headers and the timeline: its hit band, and its line while it
@@ -541,6 +550,7 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     }
     group_summaries(app, ui, &s, map, tl, &mut layout);
     crate::keys::lane_hints(app, ui, tl, &layout.tracks);
+    layout.timeline_id = Some(ui.id().with("timeline"));
     timeline_input(app, ui, &s, map, tl, &rows, &geo, &layout);
     takes(app, ui, &s, map, tl, list, &rows, &geo, &layout);
     let vscroll = app.arrange.vscroll;
@@ -715,6 +725,13 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
             }
         }
     }
+    // A locked clip's glyph says which lock it holds (#841).
+    if app.arrange.gesture.is_none()
+        && let Some(pos) = resp.hover_pos()
+        && let Some(g) = layout.clip_locks.iter().find(|g| pos.x >= g.rect[0] && pos.x <= g.rect[2] && pos.y >= g.rect[1] && pos.y <= g.rect[3])
+    {
+        resp.clone().on_hover_text(g.tip);
+    }
     if app.arrange.gesture.is_none()
         && let Some(pos) = resp.hover_pos()
         && let Some((_, _, DragKind::Loop, _, _)) = hit(layout, pos).0
@@ -847,7 +864,16 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
     crate::fades::click_menu(app, ui);
     // The fade shapes are checkable rows: the menu has checks when the click was on a fade.
     let on_fade = app.arrange.menu_target.is_some_and(|(c, side)| side.is_some() && s.find_clip(c).is_some());
-    crate::chrome::context_menu(&resp, on_fade).show(|ui| {
+    // Shift+F10 on the focused timeline opens the clip menu for the selection, at the first
+    // selected clip shown (#841); with no clip shown selected, the lane's menu at the timeline's
+    // bottom left.
+    let first = layout.clips.iter().find(|c| s.edit.selected_clips.contains(&ClipId(c.id)));
+    let at = first.map_or(tl.left_bottom(), |c| pos2(c.rect[0].max(tl.min.x), c.rect[3].min(tl.max.y)));
+    let menu = crate::chrome::context_menu(&resp, on_fade).keyboard_at(&resp, at);
+    if menu.opened_by_keyboard() {
+        app.arrange.menu_target = first.map(|c| (ClipId(c.id), None));
+    }
+    menu.show(|ui| {
         // A clip's menu holds clip actions only (Ableton's and Logic's clip menus hold no track
         // creation); the "Add ... Track" rows are the empty lane's menu (#728).
         let on_clip = app.arrange.menu_target.is_some_and(|(c, _)| s.find_clip(c).is_some());
@@ -906,6 +932,8 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
                 let _ = app.run("clip.split_to_mono", json!({}));
                 ui.close();
             }
+            ui.separator();
+            clip_locks::menu_rows(app, ui);
         }
         ui.separator();
         crate::edit_tools::context_menu_items(app, ui);

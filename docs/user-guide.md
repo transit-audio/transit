@@ -104,8 +104,14 @@ session.
 
 ## Locked clips
 
-**Clip > Time Lock/Unlock** (Ctrl+Alt+L) and **Clip > Edit Lock/Unlock** (Cmd+L) protect a clip.
-Yes means the operation is allowed:
+Right-click a clip in the arrangement and choose **Lock Position** (a time lock) or **Lock
+Editing** (an edit lock); the same rows read **Unlock Position** and **Unlock Editing** while every
+selected clip holds that lock. They act on the selected clips: a right-click on a clip outside the
+selection selects it first, and a selection where only some clips hold the lock reads Lock and
+locks them all. Each is one undo step, and neither has a keyboard shortcut. With the arrangement
+focused, Shift+F10 opens the same menu for the selection. A locked clip shows a lock before its
+name; hovering it says which lock it holds (on a clip too narrow for both, the name keeps the
+room). Yes means the operation is allowed:
 
 | Operation | Time lock | Edit lock |
 |---|---|---|
@@ -1013,7 +1019,9 @@ A hardware insert or External Instrument measurement remembers the input it came
 is used only while that input is open; through another input, or one a figure from an older build
 cannot name, the card says **Measure again** and the insert counts no latency, as an unmeasured
 one does. A result waiting for **Keep** is dropped when the device, its input or the rate changes. Paths and measurements are saved on this
-machine in ui.json, never in the session.
+machine in ui.json, never in the session. So **Keep** is not an undo step, and Undo does not bring back a
+measurement that Keep replaced; on an External Instrument's card the manual latency, MIDI Out and
+Return are edits of the session, and each is one undo step.
 
 A measurement also remembers the rate the audio device ran at and how transit timed its input. On a
 device whose input and output run together (native ASIO, JACK) at 1x, transit lines the input up with

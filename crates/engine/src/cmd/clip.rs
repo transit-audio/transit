@@ -7,13 +7,13 @@ use transit_model::{ClipContent, ClipLoop};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("clip.edit_lock", "Edit Lock/Unlock", ["Clip"], Some("Cmd+L"), "{clips?}", has_selection, |e, p| flag(
+        cmd!("clip.edit_lock", "Edit Lock/Unlock", ["Clip"], None, "{clips?}", has_selection, |e, p| flag(
             e,
             p,
             |c| c.edit_locked,
             |c, v| c.edit_locked = v
         )),
-        cmd!("clip.time_lock", "Time Lock/Unlock", ["Clip"], Some("Ctrl+Alt+L"), "{clips?}", has_selection, |e, p| flag(
+        cmd!("clip.time_lock", "Time Lock/Unlock", ["Clip"], None, "{clips?}", has_selection, |e, p| flag(
             e,
             p,
             |c| c.time_locked,
@@ -582,6 +582,16 @@ fn quantize_to_grid(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use serde_json::json;
     use transit_model::{ClipId, TrackId};
+
+    /// No key runs the two lock commands (#841: Ctrl+L is Loop Selection and Ctrl+Alt+L the
+    /// Devices pane; the app locks from the clip's right-click menu), so the catalog, which the
+    /// shortcuts listing reads, claims none for them.
+    #[test]
+    fn the_lock_commands_claim_no_shortcut() {
+        for id in ["clip.time_lock", "clip.edit_lock"] {
+            assert_eq!(crate::cmd::find_command(id).expect(id).shortcut, None, "{id}");
+        }
+    }
 
     #[test]
     fn elastic_warp_renders_and_remove_warp_restores() {

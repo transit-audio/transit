@@ -29,7 +29,7 @@ fn engine() -> (Engine, TrackId, TrackId, transit_model::BusId) {
     let ret = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return"));
     s.track_mut(ret).unwrap().mixer.input = Route::Bus(b);
     let mut e = Engine::new(s);
-    e.set_plugin_outputs(drums, PLUGIN, outputs());
+    e.set_plugin_outputs(drums, PLUGIN, "Multi Out", outputs());
     (e, drums, ret, b)
 }
 
@@ -119,7 +119,7 @@ fn refusals_come_before_any_change_with_their_reason() {
     frozen.track_mut(drums).unwrap().freeze =
         Some(transit_model::Frozen { source: transit_model::SourceId(9), start: 0, length: 1, hash: 0, revision: 0, latency: 0 });
     let mut fe = Engine::new(frozen);
-    fe.set_plugin_outputs(drums, PLUGIN, outputs());
+    fe.set_plugin_outputs(drums, PLUGIN, "Multi Out", outputs());
     refused(&mut fe, "track.input", p(ret, drums, json!(2)), "Drums has no extra outputs: it is frozen");
     let mut ext = e.session().clone();
     ext.track_mut(drums).unwrap().instrument = Some(Insert::external("In 1-2"));
@@ -357,4 +357,19 @@ fn an_imported_parked_receiver_names_no_track_here() {
     let tip = e.session().audio_route_tip(e.session().track_index(r).unwrap()).unwrap();
     assert_eq!(tip, "The track Snare came from is not in this session");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #838: a route made from the table saves the display name the host reported with the outputs,
+/// by `track.input` and by `track.new_from_output(s)`, so a replaced instrument is named by it.
+#[test]
+fn a_route_saves_the_name_the_host_reported() {
+    let (mut e, drums, ret, _) = engine();
+    take(&mut e, ret, drums, 2);
+    let made = e.execute("track.new_from_output", &json!({"track": drums.0, "output": 3})).unwrap()["track"].as_u64().unwrap();
+    for id in [ret, TrackId(made)] {
+        assert_eq!(e.session().track(id).unwrap().audio_from.as_ref().unwrap().plugin_name, "Multi Out");
+    }
+    e.session_mut().track_mut(drums).unwrap().instrument = Some(Insert::new("clap:other"));
+    let tip = e.session().audio_route_tip(e.session().track_index(ret).unwrap()).unwrap();
+    assert_eq!(tip, "Drums no longer holds Multi Out; put it back or pick another input");
 }

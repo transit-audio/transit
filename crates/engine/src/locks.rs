@@ -525,7 +525,8 @@ pub(crate) fn same(a: &Clip, b: &Clip, scope: Scope) -> bool {
 /// - It runs on the document as asked (the copy every edit makes). When that changed no
 ///   edit-locked clip, that is the result, and nothing more is copied or run.
 /// - Otherwise it runs again on a fresh copy of the document as it was before, with those
-///   edit-locked clips held out of their playlists (put back unchanged after):
+///   edit-locked clips held out of their playlists (put back unchanged after, where their starts
+///   place them among the edited clips):
 ///   - when the other clips come out differently in the two runs, the edit was one made across
 ///     them together (a heal of a free piece with an edit-locked one, transients found in the mix
 ///     of a track): applying it to part of them would give a different result from the one asked
@@ -544,32 +545,33 @@ pub(crate) fn sparing(e: &mut Engine, verb: &str, edit: impl Fn(&mut Session) ->
     }
     let held_ids: HashSet<ClipId> = kept.iter().map(|(_, c)| *c).collect();
     let mut held = (*before).clone();
+    // Each playlist that held some: its clips as they were, and the ones held out.
     let mut out = Vec::new();
     for t in &mut held.tracks {
         for (i, p) in t.playlists.iter_mut().enumerate() {
-            let mut k = 0;
-            while k < p.clips.len() {
-                if held_ids.contains(&p.clips[k].id) {
-                    out.push((t.id, i, k, p.clips.remove(k)));
-                } else {
-                    k += 1;
-                }
+            if p.clips.iter().any(|c| held_ids.contains(&c.id)) {
+                let was = p.clips.clone();
+                let (kept, rest): (Vec<Clip>, Vec<Clip>) = p.clips.drain(..).partition(|c| held_ids.contains(&c.id));
+                p.clips = rest;
+                out.push((t.id, i, was, kept));
             }
         }
     }
     let n = edit(&mut held)?;
-    // Back where they were, in their layer order; the edit may have moved clips ahead of them, so
-    // each playlist is put back in time order.
-    let mut touched = Vec::new();
-    for (t, i, k, c) in out.into_iter().rev() {
-        if let Some(p) = held.track_mut(t).and_then(|t| t.playlists.get_mut(i)) {
-            p.clips.insert(k.min(p.clips.len()), c);
-            touched.push((t, i));
+    // Back unchanged. A playlist whose other clips the edit left alone is as it was, in its layer
+    // order. Otherwise each goes where its start places it among the edited clips, in the
+    // playlist's order (start, then id: `Playlist::sort`), before the first clip that sorts after
+    // it; not at its old index, since the edit may have added, removed or moved clips ahead of it
+    // (#848).
+    for (t, i, was, kept) in out {
+        let Some(p) = held.track_mut(t).and_then(|t| t.playlists.get_mut(i)) else { continue };
+        if p.clips.iter().eq(was.iter().filter(|c| !held_ids.contains(&c.id))) {
+            p.clips = was;
+            continue;
         }
-    }
-    for (t, i) in touched {
-        if let Some(p) = held.track_mut(t).and_then(|t| t.playlists.get_mut(i)) {
-            p.sort();
+        for c in kept {
+            let at = p.clips.iter().position(|d| (d.start, d.id.0) > (c.start, c.id.0)).unwrap_or(p.clips.len());
+            p.clips.insert(at, c);
         }
     }
     if !others_alike(&before, e.session(), &held, &held_ids) {

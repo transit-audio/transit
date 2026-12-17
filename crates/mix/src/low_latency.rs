@@ -491,6 +491,7 @@ mod tests {
                 track: drums,
                 slot: transit_model::SourceSlot::Instrument,
                 plugin: PLUGIN.into(),
+                plugin_name: String::new(),
                 output: transit_model::OutputKey { index: 1, id: Some(2), name: "Snare".into(), channels: 2 },
                 parked: false,
             });
@@ -531,6 +532,7 @@ mod tests {
                 track: drums,
                 slot: transit_model::SourceSlot::Instrument,
                 plugin: PLUGIN.into(),
+                plugin_name: String::new(),
                 output: transit_model::OutputKey { index: 1, id: Some(2), name: "Snare".into(), channels: 2 },
                 parked: false,
             });

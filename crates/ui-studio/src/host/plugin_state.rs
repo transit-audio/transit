@@ -284,11 +284,14 @@ impl StudioApp {
         let state_changed = p.take_plugin_state_changed();
         // The outputs each live instrument declares (ADR 0068): the engine's commands and the input
         // picker read them from its table, refreshed when an instance that declares any comes or goes.
+        // With them goes the live instance's own name, the one its card shows: a route made from an
+        // output saves it, so a replaced instrument is named by it (#838).
         if p.take_plugin_outputs_changed() {
             let slots: Vec<(transit_model::TrackId, String)> =
                 self.engine.session().tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| (t.id, i.plugin.clone()))).collect();
             for (t, plugin) in slots {
-                self.engine.set_plugin_outputs(t, &plugin, p.plugin_outputs(t, transit_mix::INSTRUMENT_SLOT));
+                let name = p.live_name(t, transit_mix::INSTRUMENT_SLOT).unwrap_or_default();
+                self.engine.set_plugin_outputs(t, &plugin, name, p.plugin_outputs(t, transit_mix::INSTRUMENT_SLOT));
             }
         }
         if discard {
