@@ -676,8 +676,8 @@ the newest when you stop. Takes work the same for audio and MIDI.
   from a later autosave does not place the take a second time.
 - **A recording that cannot be placed.** A recording that would need a take number past
   4,294,967,295, or whose audio or MIDI cannot go where it was recorded (its track was deleted, or it
-  would keep the material under it on a frozen track as the previous take, and a frozen track's
-  playlist cannot be copied, or it would go on a frozen track at all: transit never unfreezes a
+  would keep the material under it on a frozen track as the previous take, and a frozen track
+  cannot gain a take lane, or it would go on a frozen track at all: transit never unfreezes a
   track or renders it again for you), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
   says "Recording kept but not placed:" and why.
@@ -784,7 +784,7 @@ five above); a `path` ending in `.opus` picks Opus on its own.
 
 Choose **Track > Bounce in Place** (Commit, **Alt+Shift+C**) to print the focused track through
 its inserts, before its fader. The print starts at bar 1 and ends two seconds after the last clip
-on the active playlist. Until prints can start before bar 1, this print (and Commit) leaves out
+on the track's playing take. Until prints can start before bar 1, this print (and Commit) leaves out
 anything a track plays in the pre-count zone before bar 1; the source keeps it. With the source set
 to Mute, Mute and deactivate, or Hide, the status line says when that part stops playing; choose
 Leave to keep it sounding. There is no notice if the source track or all its clips before bar 1
@@ -794,7 +794,7 @@ been running for a few seconds, as live play from a stop does, so a plug-in's st
 land in a print.
 
 - **Destination:** **New track** creates **\<name> bounce** directly under the source and copies its
-  volume, output and sends. **Existing track** adds the print to the active playlist of a visible,
+  volume, output and sends. **Existing track** adds the print to the playing take of a visible,
   unfrozen audio track other than the source. It overwrites material inside the printed range,
   preserving material outside it.
 - **Source:** **Leave** keeps it unchanged. **Mute** (the default) mutes it only: it stays active
