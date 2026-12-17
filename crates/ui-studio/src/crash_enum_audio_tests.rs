@@ -155,6 +155,8 @@ pub(crate) struct Recovered {
     /// The audio clips: (start, length, file offset).
     pub clips: Vec<(i64, i64, i64)>,
     pub said: Vec<String>,
+    /// The recording notices said: "<class>: <subject>".
+    pub notices: Vec<String>,
     pub missing: Vec<String>,
     pub unplaced: Vec<String>,
     pub refused: Option<String>,
@@ -204,6 +206,7 @@ pub(crate) fn recover_with(tag: &str, bytes: Option<&[u8]>, p: impl FnOnce(Track
     let out = Recovered {
         clips,
         said: r.messages_since(0).to_vec(),
+        notices: r.notices().events().map(|ev| format!("{}: {}", ev.class.id.0, ev.subject.name())).collect(),
         missing: result.missing.clone(),
         unplaced,
         refused: result.refused.clone(),
@@ -377,8 +380,11 @@ fn every_prefix_of_a_punch_take_written_from_its_press_recovers_by_its_verified_
 /// model "nothing written" as no file). Against every plan: nothing placed or refused, the file kept
 /// (still 0 bytes, never deleted); under a plan naming it, reported in `missing` once as not a take
 /// (as a cut creation header is: ruling A, it holds nothing recorded) and listed nowhere; beside no
-/// plan, named nowhere (as a cut header beside no plan). Pinned as observed: under the dropped plan
-/// (P2, the removed hold's) the lost-press sentence is still said, of a take that placed nothing.
+/// plan, named nowhere (as a cut header beside no plan). Nothing is said of it under any plan: under
+/// the dropped plan (P2, the removed hold's) the lost-press sentence ("Recording starts slightly after
+/// you pressed Record...") was once said of it, a sentence about a recording that placed nothing
+/// (the coordinator's R1, 2026-12-16): the dropped plan's sentence is said only of a take that placed
+/// a clip.
 #[test]
 fn an_existing_take_file_of_no_bytes_against_every_plan_is_kept_and_placed_nowhere() {
     for kind in PLANS {
@@ -391,8 +397,7 @@ fn an_existing_take_file_of_no_bytes_against_every_plan_is_kept_and_placed_nowhe
         let not_a_take = format!("{}: not a take transit recorded", r.path.display());
         let expected: Vec<String> = if kind == Plan::Missing { vec![] } else { vec![not_a_take] };
         assert_eq!(r.missing, expected, "reported missing as not a take exactly under a plan: {ctx}");
-        let said: &[&str] = if kind == Plan::Dropped { &[LOST] } else { &[] };
-        assert_eq!(r.said, said, "{ctx}");
+        assert!(r.said.is_empty() && r.notices.is_empty(), "nothing said of a take that placed nothing: {ctx}");
     }
 }
 

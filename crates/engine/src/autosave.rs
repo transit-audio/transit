@@ -643,7 +643,8 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     }
     // A take whose plan says its press lead was dropped (`press_dropped`, read backward-compatibly:
     // it keeps the reason for an actual lost lead, ADR 0073 amendment 2026-12-13, part 6) and whose
-    // file verifies no origin starts at its latch: part 5's "No press lead survived", once for the
+    // file verifies no origin starts at its latch, and which placed a clip (a take that placed nothing,
+    // such as a 0-byte file, is not said of): part 5's "No press lead survived", once for the
     // pass, as reconciliation says it of a file whose descriptor records a lost press (never a
     // second time beside it). A take whose file verifies its origin is not counted: its descriptor
     // says what it holds, whatever the plan says (4.3).
@@ -653,6 +654,8 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         .takes
         .iter()
         .filter(|t| t.press_dropped && !matches!(crate::take_origin::origin_of(&t.path), transit_audio_io::take_origin::Origin::Verified(_)))
+        // Only of a take that placed a clip: a sentence about a recording that placed nothing is wrong (R1, 2026-12-16).
+        .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
         .map(|t| (t.track, t.path.clone()))
         .collect();
     let lost = crate::take_placement::PRESS_LEAD_LOST_NOTE;
