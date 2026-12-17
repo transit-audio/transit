@@ -174,3 +174,22 @@ fn cr6_a_jump_end_keeps_its_own_blocks_confirmation() {
     let w = m.writes(&t, StampLane::Volume, 2_047);
     assert_eq!(w.len(), 1, "CR6: the End of application 2,047 is written: {w:?}; reports {:?}", m.trace());
 }
+
+/// The review of #614 r8 (codex-review-614-r8.md), (a), the End lost at a latency increase, as
+/// stated: one block of 64 at zero latency, presented completely; W's own latency raised to 32
+/// for the next block. The confirmed End at application 63 (source ordinal 63, output 63: given to
+/// the device before the rise) is written at 63 and the run holds its value there; the run does
+/// not end early at 31.
+#[test]
+fn a_latency_rise_keeps_the_end_presented_before_it() {
+    let mut t = T::new();
+    let mut m = Real::new(&mut t, 0, false);
+    step(&mut m, &mut t, 64, 0, -3.0);
+    m.own.store(32, Ordering::Relaxed);
+    step(&mut m, &mut t, 64, 64, -3.0);
+    m.stop(&mut t);
+    assert_eq!(m.writes(&t, StampLane::Volume, 63), vec![63], "the End at 63 is written; reports {:?}", m.trace());
+    assert!(m.writes(&t, StampLane::Volume, 31).is_empty(), "no End at 31; reports {:?}", m.trace());
+    let held = m.value(&t, &AutoParam::Volume, 50);
+    assert!(held.is_some_and(|v| v != OLD), "the run's value, not the old curve, at 50: {held:?}");
+}

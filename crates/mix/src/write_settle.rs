@@ -355,7 +355,16 @@ impl StampWriter {
                 _ => k0,
             };
             let at = |k: i64, a: i64| p.before.filter(|x| k < x.0).map_or(a, |x| x.1);
-            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| (from - 1, from - 1 + at(from - 1, a)));
+            // The cut End at the run's last presented read: below `from`, or, where the stage
+            // stepped back to reads the old mapping already presented (a latency rise: `from` is
+            // the new block's first read, below the frontier's), below the frontier's read (review
+            // of #614 r8, (a): those reads were heard; the run does not end early).
+            // (With an idle restart taken in the run the onset arms above keep their own End.)
+            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| {
+                let top = if p.before.is_none() { frontier.saturating_sub(a) } else { from };
+                let k = from.max(top) - 1;
+                (k, k + at(k, a))
+            });
             open = Some((from, end, if r == Reach::Unrouted { Reason::Unrouted } else { Reason::Unsettled }));
             p.before = None;
         } else if ok && p.open && p.prev_ok {

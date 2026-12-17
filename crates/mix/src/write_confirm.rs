@@ -292,6 +292,10 @@ struct Unsure {
     track: TrackId,
     from: i64,
     to: i64,
+    /// The presentation frontier when it opened: an occurrence below it was given to the device
+    /// already and is never unproven (review of #614 r8, (a): a latency rise re-reads source
+    /// ordinals whose earlier occurrences were presented).
+    presented: i64,
 }
 
 /// A discarded interval of output ordinals of one play.
@@ -440,7 +444,7 @@ impl Confirm {
     /// table's room, every report of the play from the presentation frontier on is unproven.
     pub(super) fn open(&mut self, track: TrackId, from: i64) {
         if self.nu < UNSURE {
-            self.unsure[self.nu] = Unsure { play: self.play, track, from, to: i64::MAX };
+            self.unsure[self.nu] = Unsure { play: self.play, track, from, to: i64::MAX, presented: self.presented };
             self.nu += 1;
         } else if self.muted.is_none() {
             self.muted = Some((self.play, self.presented));
@@ -462,7 +466,11 @@ impl Confirm {
         // Bound now to the block that read `k` (for the Start, the block just rendered), and named
         // by that block's application there (unbound: its source ordinal stands in, as for a report
         // made without a block; such a cut publishes nothing).
-        let found = self.evidence_reading(self.play, track, k).and_then(|e| Some((e, usize::try_from(k - e.k0.get()).ok()?)));
+        // The block whose output holds `q` (a source ordinal read twice, after a latency rise, has
+        // two applications: the cut names the one at `q`); else the newest reading `k`.
+        let at_q =
+            self.evidence.iter().filter(|e| e.play == self.play && e.track == track && e.reads(k) && e.covers(q)).max_by_key(|e| e.seq).copied();
+        let found = at_q.or_else(|| self.evidence_reading(self.play, track, k)).and_then(|e| Some((e, usize::try_from(k - e.k0.get()).ok()?)));
         let bind = found.map(|(e, i)| (e.seq, i));
         let x = found.map_or(x, |(e, i)| e.name(x, i));
         self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind, shaken: false })
@@ -499,7 +507,7 @@ impl Confirm {
     /// unproven.
     fn unproven(&self, play: u64, track: TrackId, k: i64, q: i64) -> bool {
         self.muted.is_some_and(|(p, from)| p == play && q >= from)
-            || self.unsure[..self.nu].iter().any(|u| u.play == play && u.track == track && k >= u.from && k < u.to)
+            || self.unsure[..self.nu].iter().any(|u| u.play == play && u.track == track && k >= u.from && k < u.to && q >= u.presented)
     }
 
     /// Where the next block's evidence will be kept ([`Confirm::note`]): its slot and generation;
