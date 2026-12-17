@@ -1,5 +1,13 @@
 use super::*;
 
+/// The status line's sentences of a recording pass.
+mod sentences;
+use sentences::refused_report;
+pub(crate) use sentences::{
+    HALF_SPEED_WHILE_RECORDING, PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER, append_note, before_count_in_note, counted, events_lost,
+    record_speed_refusal, refused_start_note,
+};
+
 impl StudioApp {
     /// Adapted from `SoundApp::start_recording`: without Cycle, recording starts at the cursor
     /// (with pre-roll when it is on) and runs until Stop; it does not punch into the selection,
@@ -1381,86 +1389,6 @@ impl StudioApp {
     }
 }
 
-/// What the pass's report says FIRST of a refused recording start (the placement design's option
-/// (b)), in the landed refused-pass shape (the recording-start merge ruling of 2026-12-17, one
-/// outcome, one report): that the recording was kept but not placed, in the refusal's own words;
-/// with MIDI of the same pass placed, that it is the AUDIO that was not placed; nothing captured,
-/// or what could not be kept. Each kept file's path follows once, as its recording notice, and
-/// every warning prepared for the pass after that.
-pub(crate) fn refused_start_note(u: &transit_playback::record::Unplaced, midi_placed: bool) -> String {
-    let mut note = match (u.kept.is_empty(), midi_placed) {
-        (false, false) => format!("{}.", transit_engine::takes::pass::refused_note(&u.reason)),
-        (false, true) => format!("Audio kept but not placed: {}. The MIDI was placed.", u.reason),
-        (true, false) => format!("Recording not placed: {}.", u.reason),
-        (true, true) => format!("Audio not placed: {}. The MIDI was placed.", u.reason),
-    };
-    if u.kept.is_empty() && u.lost.is_empty() {
-        note.push_str(" No audio had been captured for the take.");
-    }
-    for (_, why) in &u.lost {
-        note.push_str(&format!(" Captured audio could not be kept: {why}."));
-    }
-    note
-}
-
-/// `report` with `note` after it: its final period dropped and `separator` between them, or the
-/// note alone when there is no report yet.
-pub(crate) fn append_note(report: &str, separator: &str, note: &str) -> String {
-    if report.is_empty() { note.to_string() } else { format!("{}{separator}{note}", report.trim_end_matches('.')) }
-}
-
-/// What the status line says when Record is pressed while the transport plays at `speed`, not 1x.
-pub(crate) fn record_speed_refusal(speed: f32) -> String {
-    let at = if (speed - 0.5).abs() < f32::EPSILON { "half speed".to_string() } else { format!("{speed}x speed") };
-    format!("Cannot record at {at}: recording runs at normal speed only. Press Stop, then Record.")
-}
-
-/// `n` of `noun`, singular for one: "1 note", "2 notes".
-pub(crate) fn counted(n: usize, noun: &str) -> String {
-    transit_model::counted(n, noun)
-}
-
-/// What the status line says about `n` MIDI events lost to a full capture queue: the whole sentence
-/// start (`leading`, "3 MIDI events were lost") or the tail after a recording summary ("3 events lost").
-pub(crate) fn events_lost(n: u64, leading: bool) -> String {
-    match (leading, n == 1) {
-        (true, true) => "1 MIDI event was lost".into(),
-        (true, false) => format!("{n} MIDI events were lost"),
-        (false, true) => "1 event lost".into(),
-        (false, false) => format!("{n} events lost"),
-    }
-}
-
-/// What the status line adds when `n` notes were played before the count-in started (before the
-/// latch without a count-in): they are not in the take.
-/// The report of a refused pass (R2: a refusal adds to the report and never replaces it): the
-/// refusal, then every warning already prepared for the pass, in order.
-fn refused_report(why: &str, warnings: &[String]) -> String {
-    let mut report = format!("{}.", transit_engine::takes::pass::refused_note(why));
-    for warning in warnings {
-        report = format!("{report} {warning}");
-    }
-    report
-}
-
-pub(crate) fn before_count_in_note(n: usize) -> String {
-    if n == 1 {
-        "1 note played before recording began was not recorded".into()
-    } else {
-        format!("{n} notes played before recording began were not recorded")
-    }
-}
-
-/// What the status line says when Half-Speed Playback is asked for while a recording is pending
-/// or under way.
-/// The status line while a started audio take's placement waits for the input's timing (design
-/// "record start observed placement" v2, the message texts: plain, no glyph).
-pub(crate) const PLACEMENT_PENDING: &str = "Recording: waiting for the audio input's timing to place the audio take.";
-/// How long a placement is pending before [`PLACEMENT_PENDING`] is said (host time; to be
-/// qualified with the design's constants).
-pub(crate) const PLACEMENT_PENDING_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
-pub(crate) const HALF_SPEED_WHILE_RECORDING: &str = "Half-Speed Playback is not available while recording: recording runs at normal speed only.";
-
 /// Where the engine's messages and its count of short last laps stood before a placement.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LapMark {
@@ -1543,25 +1471,4 @@ fn rec_event(offset: Samples, e: &transit_playback::midi_capture::CapturedEvent)
         Message::Control14 { .. } => return None,
     };
     Some(transit_engine::midi_take::RecEvent { track: e.track, channel: e.channel, offset, msg })
-}
-
-#[cfg(test)]
-mod plural_tests {
-    use super::*;
-
-    #[test]
-    fn counts_in_the_status_line_are_singular_for_one() {
-        assert_eq!(counted(0, "note"), "0 notes");
-        assert_eq!(counted(1, "note"), "1 note");
-        assert_eq!(counted(2, "note"), "2 notes");
-        assert_eq!(counted(1, "take"), "1 take");
-    }
-
-    #[test]
-    fn lost_events_read_right_for_one_and_many() {
-        assert_eq!(events_lost(1, true), "1 MIDI event was lost");
-        assert_eq!(events_lost(3, true), "3 MIDI events were lost");
-        assert_eq!(events_lost(1, false), "1 event lost");
-        assert_eq!(events_lost(3, false), "3 events lost");
-    }
 }
