@@ -767,6 +767,18 @@ impl StudioApp {
                 if !midi_report.is_empty() {
                     report = append_note(&report, ". ", &midi_report);
                 }
+            } else if audio && !pass.audio.is_empty() {
+                // A loop pass's audio sentence is its bare take count: a mixed one is one sentence
+                // naming its audio tracks, then its MIDI part, never the count sentence twice
+                // ("Recorded 2 takes on Vox and 2 takes (3 notes) on Keys", review delta2 C).
+                let mut midi_report = String::new();
+                self.report_midi_pass(&mut midi_report, &plan, midi, &events, &ids, pass.midi_takes);
+                report = format!("{report} on {}", self.track_names_of(&pass.audio).join(", "));
+                if let Some(rest) = midi_report.strip_prefix("Recorded ") {
+                    report = format!("{report} and {rest}");
+                } else if !midi_report.is_empty() {
+                    report = append_note(&report, "; ", &midi_report);
+                }
             } else {
                 self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
             }
@@ -1065,6 +1077,22 @@ impl StudioApp {
         if let Some((t, _)) = ids.first().and_then(|id| s.find_clip(*id)) {
             self.ui.focus_track = Some(t);
         }
+    }
+
+    /// The names of the tracks the clips `ids` are on (on any playlist: a take of an earlier lap
+    /// lives on one that is not the active one), each once, in the order of `ids`.
+    fn track_names_of(&self, ids: &[transit_model::ClipId]) -> Vec<String> {
+        let s = self.engine.session_arc();
+        let mut names: Vec<String> = Vec::new();
+        for id in ids {
+            let track = s.tracks.iter().find(|t| t.playlists.iter().flat_map(|p| p.clips.iter()).any(|c| c.id == *id));
+            if let Some(t) = track
+                && !names.contains(&t.name)
+            {
+                names.push(t.name.clone());
+            }
+        }
+        names
     }
 
     /// After cycle recording, open the take lanes of each track where `ids` (just recorded) made

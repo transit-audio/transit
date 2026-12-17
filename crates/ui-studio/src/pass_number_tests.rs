@@ -713,6 +713,23 @@ fn an_audio_track_deleted_while_recording_refuses_the_whole_live_pass() {
     assert_eq!((plan.takes.len(), plan.midi_placed, left.midi_placed), (2, false, false));
 }
 
+/// Review delta2 section 1 (C): a mixed loop pass, two laps on Vox and on the MIDI track, names its
+/// audio and its MIDI tracks in one sentence, the count sentence not said twice. Base: the MIDI
+/// report replaced the audio one, so Vox went unnamed.
+#[test]
+fn a_mixed_loop_pass_report_names_its_audio_and_its_midi_tracks() {
+    let root = folder("mixed-loop-report");
+    let (mut app, m) = app_with(&root, "midi");
+    let vox = audio_track(&mut app, "Vox");
+    let keys = app.engine.session().track(m).unwrap().name.clone();
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("Vox_01.wav");
+    with_audio(&mut app, vox, &file);
+    app.stop_play();
+    assert_eq!(app.status.to_string(), format!("Recorded 2 takes on Vox and 2 takes (2 notes) on {keys}"));
+}
+
 /// A pass whose only take is shorter than one lap is still one take: "Recorded 1 take", never
 /// "Loop-recorded 0 takes" and never a plural.
 #[test]
