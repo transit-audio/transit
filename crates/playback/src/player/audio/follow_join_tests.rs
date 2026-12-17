@@ -15,7 +15,7 @@ use transit_time::TempoMap;
 
 /// The device conditions every case runs under: (nominal rate, callback frames, true rate,
 /// presentation source).
-const DEVICES: [(u32, usize, f64, Presentation); 3] =
+pub(super) const DEVICES: [(u32, usize, f64, Presentation); 3] =
     [(48_000, 256, 48_000.0, Presentation::Map), (44_100, 128, 45_115.0, Presentation::Map), (44_100, 128, 45_115.0, Presentation::Entry)];
 
 /// The bound on a click's presentation against its master beat once settled: 2 ms (the click's
@@ -42,7 +42,7 @@ fn master(bpm: f64, seconds: f64, start_s: f64, events: &[(f64, Ev)]) -> Vec<(u6
     out
 }
 
-fn run_on(device: (u32, usize, f64, Presentation)) -> Run {
+pub(super) fn run_on(device: (u32, usize, f64, Presentation)) -> Run {
     let (rate, callback, actual, clock) = device;
     let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
     s.edit.click = true;
@@ -53,14 +53,14 @@ fn run_on(device: (u32, usize, f64, Presentation)) -> Run {
 }
 
 /// Renders until the next callback's first frame is presented at or after `to`.
-fn until(run: &mut Run, script: &[(u64, Ev)], to: u64) {
+pub(super) fn until(run: &mut Run, script: &[(u64, Ev)], to: u64) {
     while run.presented_at(run.next_frame()) < to {
         run.block(script, false);
     }
 }
 
 /// Click onsets (output frames) from output frame `from` on.
-fn onsets(left: &[f32], from: usize) -> Vec<usize> {
+pub(super) fn onsets(left: &[f32], from: usize) -> Vec<usize> {
     let (threshold, quiet) = (0.02f32, 400usize);
     let (mut out, mut below) = (Vec::new(), quiet);
     for (f, x) in left.iter().enumerate().skip(from) {
