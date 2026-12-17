@@ -719,7 +719,8 @@ impl StampWriter {
             #[cfg(test)]
             general::note(t, st, &at, delta, main_after(&at));
             self.lanes(&at, t, (delta, main_after(&at)), (st.cont.src.history(), st.cont.offset), due, glide, map, &mut st.stamp_run);
-            self.buses.note_writing(i, t.id, SourceOrd::at_stage(at.ordinal, delta).get());
+            // The segment rule: the block's first APPLICATION (render ordinal at the stage).
+            self.buses.note_writing(i, t.id, at.ordinal.get());
         }
         // Each VCA through its steady members, then each writing strip's path decides its unproven
         // stretches (every strip's edge is known now).

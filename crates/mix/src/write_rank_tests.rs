@@ -61,7 +61,9 @@ fn a_cut_at_an_applied_sample_carries_the_new_value() {
 /// application it names, not by its source ordinal. Block C reads source ordinals from 100 (applied
 /// from render ordinal 100) and holds an Applied at `k` 130 (`r` 130); block D rereads from 110
 /// after a stage offset increase (applied from 300) and holds an Applied at `k` 120 (`r` 310). The
-/// stretch's cut End at `k` 125, made from D (`r` 315), leaves after both applications.
+/// stretch's cut End at `k` 125, made from D (`r` 315), leaves after both applications. (Restated
+/// for the segment rule: a cut is named by its APPLICATION, so the fixture passes `r` 315 where it
+/// passed the source ordinal 125; the published End is the same.)
 /// Red at 1fbb2240: keyed by source ordinal, the End goes before C's Applied at 130.
 /// Negative control: the source-ordinal key restored in `insert_at_source`.
 #[test]
@@ -74,7 +76,7 @@ fn a_stretch_cut_takes_its_place_by_application_not_by_source_ordinal() {
     w.confirm.note(confirm::Evidence { r0: 300, ..evidence(110, 2_000, 9, 11) });
     let d = WriteStamp::new(StampKind::Applied, 9, TrackId(1), StampLane::Volume, 2_010, SourceOrd::new(120));
     assert!(w.confirm.hold(d.of_application(0, 310, EvRef { slot: 1, generation: 2 })));
-    assert!(w.confirm.hold_cut(TrackId(1), 125, 125, false));
+    assert!(w.confirm.hold_cut(TrackId(1), 315, 125, false));
     w.confirm.rendered_to(174);
     w.confirm.presented_to(174);
     w.release();

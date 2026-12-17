@@ -16,17 +16,19 @@
 //! of 2026-12-14).
 //!
 //! While a Player confirms presentation, a writing track whose path is not steady this block, or
-//! whose delay after the stage (`D_after`) differs from its last block's, opens an unproven stretch
-//! of its source ordinals ([`confirm`]): from its first read whose output had not been presented
-//! when the path changed (`k = P - D_after(old)`, `P` the presentation frontier) or this block's
-//! first read, and never below the first read of the track's current run (the reads before it were
-//! made under an earlier delay). A real End is cut at the read before it, the run is broken, and one omission is
-//! counted (by reason). The stretch closes at the first block that renders wholly on a steady path
-//! (the block before it ended steady, and nothing changed in it): a real Start is cut at its first
-//! read. Reports inside are delivered unheard, so the stretch keeps its previous automation.
-//! One change opens nothing (the coordinator's carve-out of 2026-12-16): the strip's output edge
-//! restarting from an idle line at a longer delay, when the delay after the stage grew by exactly
-//! that much ([`StampWriter::settle`] states the condition and what stays unproven).
+//! whose delay to Main output (`d`) differs from its last block's, closes its write segment (the
+//! segment rule, the maintainer's ruling of 2026-12-17): an unproven stretch of its APPLICATIONS
+//! (render ordinals at the stage, never source ordinals) opens ([`confirm`]) from its first
+//! application whose output had not been presented when the path changed (`r = P - d(old)`, `P`
+//! the presentation frontier) or this block's first, and never below the segment's first. A real
+//! End is cut at the application before it, the run is broken, and one omission is counted (by
+//! reason). The stretch closes at the first block that renders wholly on a steady path (the block
+//! before it ended steady, and nothing changed in it): a real Start is cut at its first
+//! application. Reports inside are delivered unheard, so the stretch keeps its previous automation.
+//! One change is a zero-length break with no boundary at all (the coordinator's carve-out of
+//! 2026-12-16): the strip's output edge restarting from an empty line at a longer delay, when the
+//! delay grew by exactly that much ([`StampWriter::settle`] states the condition and what stays a
+//! real break).
 //!
 //! Real-time safety: the path table is made with each plan on the control thread (one entry per
 //! track of its session, in [`BusRuns`]); the audio thread only rewrites entries. The work per block
@@ -72,19 +74,19 @@ pub(crate) struct Path {
     pub(super) edge: Edge,
     pub(super) delta: usize,
     pub(super) members: u8,
-    /// This block: the strip wrote, its first read.
+    /// This block: the strip wrote, its first APPLICATION (render ordinal at the stage).
     k0: Option<i64>,
     /// The play the fields below belong to.
     play: u64,
     /// The output edge's delay the block before.
     eff: Option<usize>,
-    /// The delay after the stage the block before, and whether its path ended steady.
+    /// The delay from the stage to Main output the block before (`q = r + d` for its
+    /// applications), and whether its path ended steady.
     last_after: Option<i64>,
     prev_ok: bool,
-    /// The first read of the track's current run in the play: its first written read, then the
-    /// first read of each stretch's close. Every read from here on was made under `last_after`
-    /// (a change of the delay after the stage opens a stretch), and every read before it lies in a
-    /// stretch already opened or was presented when that stretch opened (review B1).
+    /// The first APPLICATION of the track's current segment in the play: its first written one,
+    /// then the first of each segment opened since. Every application from here on was made under
+    /// `last_after`, but for those below a zero-length break (`restarted`).
     start: Option<i64>,
     /// An unproven stretch is open.
     open: bool,
@@ -93,9 +95,11 @@ pub(crate) struct Path {
     restart: Option<usize>,
     /// The strip's own latency the block before (an idle restart is taken only while it holds).
     own: Option<usize>,
-    /// An idle restart taken as steady in the current run: its first read and the delay after the
-    /// stage before it. The reads of the run below that read were made under that delay.
-    before: Option<(i64, i64)>,
+    /// A zero-length break (an empty line's restart) in the current segment: its first application
+    /// `c` and the delay before it. Kept only while the applications below `c` may still be
+    /// unpresented (`P - d < c`), so a discontinuity then closes the segment at the last
+    /// application confirmed heard under the delay each was made with.
+    restarted: Option<(i64, i64)>,
     /// This block: the history the strip's live delay lines hold (how long an application stays
     /// resident in them; 0 when idle).
     store: usize,
@@ -274,15 +278,17 @@ impl StampWriter {
     /// by [`StampWriter::settle`]).
     pub(super) fn settle_strips(&mut self, s: &Session, after: i64) {
         for i in 0..self.buses.2.len() {
-            let Path { id, k0, restart, start, edge, .. } = self.buses.2[i];
+            let Path { id, k0, restart, start, edge, delta, .. } = self.buses.2[i];
             if k0.is_none() && start.is_none() {
                 continue;
             }
             let held = i64::try_from(storage(&self.buses.2, s, i)).unwrap_or(i64::MAX);
             self.buses.2[i].horizon = self.buses.2[i].horizon.max(held);
             let (r, moved) = reach(&self.buses.2, s, i, true);
-            if let Some(k0) = k0 {
-                self.settle(i, id, (r, moved, restart), k0, after);
+            if let Some(r0) = k0 {
+                // The strip's delay to Main output is Main's arrival less its fader offset.
+                let d = after.saturating_sub(i64::try_from(delta).unwrap_or(i64::MAX));
+                self.settle(i, id, (r, moved, restart), r0, d);
             } else if self.confirm.on && edge != Edge::Absent && (r == Reach::Moving || moved) {
                 self.storage_moved(i);
             }
@@ -315,66 +321,70 @@ impl StampWriter {
         self.settle(i, t.id, (r, false, None), k0, after);
     }
 
-    /// One writing track's block: `r` where its path stands at the block's end, whether it moved
-    /// during the block, and its own edge's idle restart (by how much its delay grew).
+    /// One writing track's block (the segment rule): `r` where its path stands at the block's end,
+    /// whether it moved during the block, its own edge's idle restart (by how much its delay grew);
+    /// `r0` the block's first APPLICATION (render ordinal at the stage) and `d` the delay from the
+    /// stage to Main output (`q = r + d`). Everything is counted in applications, never in source
+    /// ordinals (a latency rise makes the stage read earlier source ordinals again).
     ///
-    /// The idle restart (the coordinator's carve-out from C3, 2026-12-16): the output edge's line
-    /// was idle before this block (nothing of an earlier block resident in it), the tap started at
-    /// its new delay with no crossfade, and the delay after the stage grew by exactly the edge's
-    /// growth (no other term on the path changed). Every application is then heard once, the ones
-    /// before at the old delay and the ones from this block at the new one: nothing is unproven,
-    /// and no stretch opens. What stays unproven: a live line's delay change (a crossfade, signal
-    /// in flight), a restart whose growth differs from the delay after the stage's (another term
-    /// moved), a restart with no earlier block to compare with, a second restart in one run, and a
-    /// change of the strip's own latency.
-    fn settle(&mut self, i: usize, id: TrackId, (r, moved, restart): (Reach, bool, Option<usize>), k0: i64, after: i64) {
+    /// - A latency change or storage movement closes the segment at the last application confirmed
+    ///   heard before it (the newest `r` with `r + d(r) < P`, `d(r)` the delay it was made under,
+    ///   never below the segment's first) and opens the next at the first application wholly after
+    ///   the path is steady again (the first block steady with the block before it steady): the gap
+    ///   is announced once.
+    /// - A restart of an EMPTY line (the coordinator's carve-out from C3, 2026-12-16: nothing of an
+    ///   earlier block resident; the tap starts at its new delay with no crossfade; the delay grew by
+    ///   exactly the edge's growth; the strip's own latency held) is a ZERO-length break: no
+    ///   application is missing, so it writes no boundary at all (a break with no gap needs none);
+    ///   only `(c, d_before)` is kept while the applications below `c` may still be unpresented.
+    ///   What stays a real break: a live line's change, a restart whose growth differs from the
+    ///   delay's, a restart with no earlier block, a second restart while the first is kept, and a
+    ///   change of the strip's own latency.
+    fn settle(&mut self, i: usize, id: TrackId, (r, moved, restart): (Reach, bool, Option<usize>), r0: i64, d: i64) {
         if !self.confirm.on {
             return;
         }
         let frontier = self.confirm.frontier();
         let Some(p) = self.buses.path(i, id) else { return };
-        let absorbed = restart.is_some_and(|j| p.before.is_none() && p.last_after.is_some_and(|a| after - a == i64::try_from(j).unwrap_or(i64::MAX)));
-        let changed = moved || (restart.is_some() && !absorbed) || p.last_after.is_some_and(|a| a != after && !absorbed);
+        // Every application below the break is presented or discarded by now: nothing to keep.
+        if p.restarted.is_some_and(|(c, _)| p.last_after.is_some_and(|a| frontier.saturating_sub(a) >= c)) {
+            p.restarted = None;
+        }
+        let zero = restart.is_some_and(|j| p.restarted.is_none() && p.last_after.is_some_and(|a| d - a == i64::try_from(j).unwrap_or(i64::MAX)));
+        let changed = moved || (restart.is_some() && !zero) || p.last_after.is_some_and(|a| a != d && !zero);
         let ok = r == Reach::Steady && !changed;
-        // (open: from, the cut End's read and output ordinal; close: the Start's).
+        // (open: from, the closing End's application and output ordinal; close: the Start's).
         let mut open = None;
         let mut close = None;
         if !ok && !p.open {
             p.open = true;
-            // `P - D_after` holds for the reads of the current run only (they were made under
-            // `last_after`): the stretch never starts below the run's first read. Below an idle
-            // restart taken in the run, the reads were made under the delay before it.
-            let from = match (p.start, p.last_after, p.before) {
-                (Some(b), Some(_), Some((k1, a0))) if frontier.saturating_sub(a0) < k1 => frontier.saturating_sub(a0).max(b),
-                (Some(_), Some(a), Some((k1, _))) => k0.min(frontier.saturating_sub(a)).max(k1),
-                (Some(b), Some(a), None) => k0.min(frontier.saturating_sub(a)).max(b),
-                _ => k0,
+            // The last application confirmed heard is the one below `from`: under the current delay
+            // `a`, `P - a`; below a kept zero-length break at `c`, those were made under `a0`.
+            let from = match (p.start, p.last_after) {
+                (Some(b), Some(a)) => {
+                    let heard = match p.restarted {
+                        Some((c, a0)) if frontier.saturating_sub(a) < c => c.min(frontier.saturating_sub(a0)),
+                        _ => frontier.saturating_sub(a),
+                    };
+                    r0.min(heard).max(b)
+                }
+                _ => r0,
             };
-            let at = |k: i64, a: i64| p.before.filter(|x| k < x.0).map_or(a, |x| x.1);
-            // The cut End at the run's last presented read: below `from`, or, where the stage
-            // stepped back to reads the old mapping already presented (a latency rise: `from` is
-            // the new block's first read, below the frontier's), below the frontier's read (review
-            // of #614 r8, (a): those reads were heard; the run does not end early).
-            // (With an idle restart taken in the run the onset arms above keep their own End.)
-            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| {
-                let top = if p.before.is_none() { frontier.saturating_sub(a) } else { from };
-                let k = from.max(top) - 1;
-                (k, k + at(k, a))
-            });
+            let at = |x: i64, a: i64| p.restarted.filter(|z| x < z.0).map_or(a, |z| z.1);
+            let end = p.start.filter(|b| from > *b).and(p.last_after).map(|a| (from - 1, from - 1 + at(from - 1, a)));
             open = Some((from, end, if r == Reach::Unrouted { Reason::Unrouted } else { Reason::Unsettled }));
-            p.before = None;
+            p.restarted = None;
         } else if ok && p.open && p.prev_ok {
             p.open = false;
-            p.start = Some(k0);
-            p.before = None;
-            close = Some((k0, k0.saturating_add(after)));
-        }
-        if absorbed && !p.open && close.is_none() {
-            p.before = p.last_after.map(|a| (k0, a));
+            p.start = Some(r0);
+            p.restarted = None;
+            close = Some((r0, r0.saturating_add(d)));
+        } else if zero && ok && !p.open {
+            p.restarted = p.last_after.map(|a| (r0, a));
         }
         p.prev_ok = r == Reach::Steady;
-        p.last_after = Some(after);
-        p.start.get_or_insert(k0);
+        p.last_after = Some(d);
+        p.start.get_or_insert(r0);
         // S2': the storage moved (an edge on the path moved, or the delay after the stage changed
         // other than by an idle restart): discarded audio still in it is announced once.
         if r == Reach::Moving || changed {

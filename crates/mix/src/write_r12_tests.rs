@@ -21,7 +21,6 @@ fn render_n(rig: &mut PlanRig, k: i64, n: usize) {
 /// (The same order appears without A or a Locate in the r11 item 2 fixture of ui-studio: Applied 64
 /// at output 96, then End 63, after an idle restart and an own-latency rise.)
 #[test]
-#[ignore = "r11 item 3 CONFIRMED at a3ade465: B publishes (Applied 64, q 96, heard, run 1) then (End 63, q 63, heard, run 1): the End lands behind its run's newest read"]
 fn r11_3_a_later_stretch_never_ends_a_run_behind_an_application_released() {
     let mut s = Session::default();
     s.edit.delay_compensation = true;

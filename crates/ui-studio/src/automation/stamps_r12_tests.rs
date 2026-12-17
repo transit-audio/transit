@@ -46,7 +46,6 @@ fn r11_1_a_held_cut_start_and_the_floor_start_write_one_point() {
 /// nominal output 128 is presented but the new tap has zero gain there, and its old-tap occurrence
 /// (output 160) is discarded: it was never heard, so it is not written.
 #[test]
-#[ignore = "r11 item 2 CONFIRMED at a3ade465: application 128 (source 32, output 128) published heard (Start, Applied, End) and written at position 32"]
 fn r11_2_an_application_heard_only_through_a_zero_gain_tap_is_not_written() {
     let mut t = T::new();
     let mut m = Real::new(&mut t, 0, false);
@@ -61,6 +60,44 @@ fn r11_2_an_application_heard_only_through_a_zero_gain_tap_is_not_written() {
     m.stop(&mut t);
     let w = m.writes(&t, StampLane::Volume, 128);
     assert!(w.is_empty(), "r11 item 2: application 128 (source 32) never heard, yet written at {w:?}; reports {:?}", m.trace());
+}
+
+/// The segment rule's zero-length break adds nothing a musician can see or hear: the same Write
+/// ride (blocks of 64, W at no latency, an old point at -10 dB at 400) played once with no latency
+/// change and once with Main's padding rising 0 to 512 at render ordinal 320 (W's line was idle,
+/// so it restarts at 512 from silence: an empty line's restart). The ride holds its value from
+/// block 15 on, so the later Stop (whose last presented application differs with the padding)
+/// changes nothing below 960. Below 960 the two passes leave the identical lane: the same points
+/// after the pass's thinning, the same value at every sample, and no boundary report at the
+/// restart (no End or Start: a break with no gap writes none).
+/// Negative control (by hand): the restart taken as a real break (`zero` false in `settle`): the
+/// padded pass's lane has the End/Start pair and the old curve's guard around it.
+#[test]
+fn an_idle_restart_leaves_the_same_curve_as_no_restart() {
+    let ride = |padded: bool| {
+        let mut t = T::new();
+        let mut m = Real::with_mode(&mut t, 0, false, "write", &[(400, -10.0)]);
+        for j in 0..30i64 {
+            if padded && j == 5 {
+                m.other.store(512, Ordering::Relaxed);
+            }
+            let vol = if j < 15 { -1.0 - (j % 7) as f32 } else { -3.0 };
+            step(&mut m, &mut t, 64, 64 * j, vol);
+        }
+        m.stop(&mut t);
+        let tr = m.trace();
+        (lane_now(&t, &m), tr)
+    };
+    let (plain, _) = ride(false);
+    let (padded, tr) = ride(true);
+    let lim = 960;
+    let pts = |l: &transit_model::AutomationLane| l.points.iter().map(|p| (p.at, p.value)).filter(|p| p.0 < lim).collect::<Vec<_>>();
+    assert_eq!(pts(&padded), pts(&plain), "the points below {lim}");
+    let diff: Vec<(i64, f32, f32)> =
+        (0..lim).map(|at| (at, plain.value_at(at, OLD), padded.value_at(at, OLD))).filter(|x| x.1.to_bits() != x.2.to_bits()).collect();
+    assert!(diff.is_empty(), "the value at every sample below {lim}: first {:?}", diff.first());
+    let boundaries: Vec<_> = tr.iter().filter(|x| matches!(x.0, StampKind::End | StampKind::Start) && !x.5 && x.3 > 0 && x.3 < lim).collect();
+    assert!(boundaries.is_empty(), "no boundary at the restart: {boundaries:?}");
 }
 
 /// The lane's original curve and its curve now: equal at every position of `(lo, hi)`.

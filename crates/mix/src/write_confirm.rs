@@ -177,10 +177,9 @@ impl Evidence {
         self.lanes.iter().position(|l| *l == Some(lane)).map_or(0, |p| self.cut[p][usize::from(start)])
     }
 
-    /// Whether its reads cover source ordinal `k`.
-    fn reads(&self, k: i64) -> bool {
-        let k0 = self.k0.get();
-        k >= k0 && k < k0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
+    /// Whether it applied application `r` (render ordinal at the stage).
+    fn applies(&self, r: i64) -> bool {
+        r >= self.r0 && r < self.r0.saturating_add(i64::try_from(self.frames).unwrap_or(i64::MAX))
     }
 
     /// Whether the reads go on without a boundary from sample `i` to the block's next sample (`i`
@@ -301,8 +300,8 @@ pub(super) enum Reason {
     Unrouted,
 }
 
-/// A stretch `[from, to)` of a track's source ordinals in a play whose presentation could not be
-/// established (`to` is `i64::MAX` while it is open).
+/// A stretch `[from, to)` of a track's APPLICATIONS (render ordinals at the stage: the segment rule)
+/// in a play whose presentation could not be established (`to` is `i64::MAX` while it is open).
 #[derive(Clone, Copy, Default)]
 struct Unsure {
     play: u64,
@@ -486,18 +485,21 @@ impl Confirm {
         }
     }
 
-    /// The cut End before an unproven stretch, at source ordinal `k` (output ordinal `q`).
-    pub(super) fn hold_cut(&mut self, track: TrackId, k: i64, q: i64, start: bool) -> bool {
-        let x = WriteStamp::new(if start { StampKind::Start } else { StampKind::End }, 0, track, StampLane::Volume, 0, SourceOrd::new(k));
+    /// A segment's cut at application `r` (output ordinal `q`): an End (the last application
+    /// confirmed heard before a discontinuity) or a Start (the first wholly after it).
+    pub(super) fn hold_cut(&mut self, track: TrackId, r: i64, q: i64, start: bool) -> bool {
+        let x = WriteStamp::new(if start { StampKind::Start } else { StampKind::End }, 0, track, StampLane::Volume, 0, SourceOrd::new(r));
+        let x = x.of_application(x.app.play, r, EvRef::NONE);
         let mark = if start { Mark::UnsureStart } else { Mark::UnsureEnd };
-        // Bound now to the block that read `k` (for the Start, the block just rendered), and named
-        // by that block's application there (unbound: its source ordinal stands in, as for a report
-        // made without a block; such a cut publishes nothing).
-        // The block whose output holds `q` (a source ordinal read twice, after a latency rise, has
-        // two applications: the cut names the one at `q`); else the newest reading `k`.
-        let at_q =
-            self.evidence.iter().filter(|e| e.play == self.play && e.track == track && e.reads(k) && e.covers(q)).max_by_key(|e| e.seq).copied();
-        let found = at_q.or_else(|| self.evidence_reading(self.play, track, k)).and_then(|e| Some((e, usize::try_from(k - e.k0.get()).ok()?)));
+        // Bound now to the block that applied `r` (one block per application), and named by it
+        // (unbound: such a cut publishes nothing).
+        let found = self
+            .evidence
+            .iter()
+            .filter(|e| e.play == self.play && e.track == track && e.applies(r))
+            .max_by_key(|e| e.seq)
+            .copied()
+            .and_then(|e| Some((e, usize::try_from(r - e.r0).ok()?)));
         let bind = found.map(|(e, i)| (e.seq, i));
         let x = found.map_or(x, |(e, i)| e.name(x, i));
         self.insert_at_source(Held { x, play: self.play, q, order: q, mark, void: false, bind })
@@ -527,11 +529,11 @@ impl Confirm {
         self.presented
     }
 
-    /// Whether the report of `track` at source ordinal `k` (output ordinal `q`) of `play` is
+    /// Whether the report of `track` at application `r` (output ordinal `q`) of `play` is
     /// unproven.
-    fn unproven(&self, play: u64, track: TrackId, k: i64, q: i64) -> bool {
+    fn unproven(&self, play: u64, track: TrackId, r: i64, q: i64) -> bool {
         self.muted.is_some_and(|(p, from)| p == play && q >= from)
-            || self.unsure[..self.nu].iter().any(|u| u.play == play && u.track == track && k >= u.from && k < u.to && q >= u.presented)
+            || self.unsure[..self.nu].iter().any(|u| u.play == play && u.track == track && r >= u.from && r < u.to && q >= u.presented)
     }
 
     /// Where the next block's evidence will be kept ([`Confirm::note`]): its slot and generation;
@@ -730,12 +732,7 @@ impl Confirm {
     /// poisoned, or its read lies in an unproven stretch of its track.
     fn blocked(&self, play: u64, x: &WriteStamp) -> bool {
         let q = x.output.get();
-        self.discarded(play, q) || self.poisoned(play, q) || self.unproven(play, x.track, x.ordinal.get(), q)
-    }
-
-    /// The newest kept evidence of `track` in `play` reading source ordinal `k`.
-    fn evidence_reading(&self, play: u64, track: TrackId, k: i64) -> Option<Evidence> {
-        self.evidence.iter().filter(|e| e.play == play && e.track == track && e.reads(k)).max_by_key(|e| e.seq).copied()
+        self.discarded(play, q) || self.poisoned(play, q) || self.unproven(play, x.track, x.app.r, q)
     }
 
     /// Whether the writer itself already reported the boundary the cut `h` of `kind` would make
@@ -823,7 +820,7 @@ impl StampWriter {
             // Poisoned (a discard the table could not hold): never presented, as a discard.
             let poisoned = h.void || self.confirm.poisoned(h.play, h.q);
             let gone = poisoned || self.confirm.discarded(h.play, h.q);
-            let unsure = h.mark == Mark::Report && h.x.kind != StampKind::Stopped && self.confirm.unproven(h.play, h.x.track, h.x.ordinal.get(), h.q);
+            let unsure = h.mark == Mark::Report && h.x.kind != StampKind::Stopped && self.confirm.unproven(h.play, h.x.track, h.x.app.r, h.q);
             if !(gone || unsure || h.play < self.confirm.play || h.q < self.confirm.presented) {
                 break;
             }
