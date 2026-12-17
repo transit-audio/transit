@@ -96,3 +96,57 @@ fn a_start_inside_a_clip_enters_it_at_the_followed_tempos_elapsed_time() {
     let want = render(&heard, 0, 100_000, None);
     assert_eq!(first_difference(&entered, &want), None, "entered at 180 against 120: (frame, heard, expected)");
 }
+
+/// A disk-streamed clip while following (ADR 0035 rings; the streaming thread faked: one pump after
+/// every block, about its 5 ms interval at 256 frames). Placed at its bar from a Start before it:
+/// cued ahead by the block's musical span, it plays the memory clip's samples bit-exact. Entered in
+/// its middle by a Start or Continue (no host prime: the callback owns the followed transport and
+/// the entry depends on the followed tempo): PINNED, not fixed: the entering block finds no ring and
+/// plays that block of the clip as silence (counted as a disk underrun); from the next block on the
+/// clip plays exactly the memory clip's samples at their place. Late by the streamer's latency, never
+/// shifted, never other content.
+#[test]
+fn a_streamed_clip_plays_on_its_bar_and_an_entry_in_its_middle_is_one_block_late_while_following() {
+    use crate::disk_tests::{content, fake_source};
+    let data = content(400_000);
+    let with = |audio: Arc<SourceAudio>| {
+        let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        s.pool.insert(SOURCE, audio);
+        let id = s.new_clip_id();
+        s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "c", SOURCE, 0, BAR, 2 * BAR));
+        s
+    };
+    let memory = with(Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: data.clone() })));
+    let span = BLOCK as i64 * 3 / 2;
+    let streamed = |from: Samples, frames: usize| {
+        let disk = fake_source(&data, 96_000);
+        let s = with(Arc::new(SourceAudio::disk(Arc::clone(&disk))));
+        crate::render_pool::mark_audio_thread();
+        let mut rig = Rig::new();
+        assert_eq!(rig.publish(&s), Adoption::Adopted);
+        rig.eng.render_active(-10_000_000, BLOCK, &mut rig.out);
+        let (mut out, mut pos) = (Vec::new(), from);
+        while out.len() < frames {
+            rig.eng.follow_span = Some(span);
+            rig.eng.render_active(pos, BLOCK, &mut rig.out);
+            out.extend_from_slice(&rig.out[0][..BLOCK]);
+            pos += span;
+            disk.pump();
+        }
+        crate::render_pool::unmark_audio_thread();
+        out.truncate(frames);
+        (out, disk.underruns())
+    };
+    let (placed, underruns) = streamed(0, 120_000);
+    let want = render(&memory, 0, 120_000, Some(span));
+    assert!(want[64_000] != 0.0, "the reference is silent at the bar");
+    assert_eq!(first_difference(&placed, &want), None, "a streamed clip at its bar: (frame, heard, expected)");
+    assert_eq!(underruns, 0, "a streamed clip at its bar underran");
+    let (entered, underruns) = streamed(BAR + 48_000, 60_000);
+    let want = render(&memory, BAR + 48_000, 60_000, Some(span));
+    assert!(want[..BLOCK].iter().all(|x| *x != 0.0), "the reference does not sound from the entry");
+    assert!(entered[..BLOCK].iter().all(|x| *x == 0.0), "the entering block was not silent: the pin is stale");
+    assert_eq!(first_difference(&entered[BLOCK..], &want[BLOCK..]), None, "after the entering block: (frame - BLOCK, heard, expected)");
+    assert_eq!(underruns, 1, "one underrun: the entering block");
+}
