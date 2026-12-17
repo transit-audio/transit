@@ -17,6 +17,10 @@ std::thread_local! {
     /// host time is frame-derived, `base + output_frame / device rate`, instead of the real clock,
     /// so external MIDI stamps follow the frames rendered, not how fast the test thread runs.
     pub(in crate::player) static FRAME_CLOCK_BASE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Test seam (clock follow, rig run 8): the device's TRUE host nanoseconds per output frame
+    /// for [`FRAME_CLOCK_BASE`] and [`FRAME_PRESENTATION`] (a device running fast or slow against
+    /// host time); `None`: exactly its nominal rate.
+    pub(in crate::player) static FRAME_NS: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -41,6 +45,9 @@ std::thread_local! {
 #[cfg(test)]
 pub(in crate::player) fn frame_clock_now(output_frame: u64, device_rate: u32) -> Option<u64> {
     let base = FRAME_CLOCK_BASE.get()?;
+    if let Some(per) = FRAME_NS.get() {
+        return Some(base.saturating_add((output_frame as f64 * per) as u64));
+    }
     let ns = u128::from(output_frame) * 1_000_000_000 / u128::from(device_rate.max(1));
     Some(base.saturating_add(u64::try_from(ns).unwrap_or(u64::MAX)))
 }

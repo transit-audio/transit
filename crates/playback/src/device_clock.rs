@@ -329,6 +329,10 @@ impl ClockMap {
     pub fn estimated_rate(&self) -> f64 {
         1e9 / self.ns_per_frame
     }
+    /// The fitted host nanoseconds per frame.
+    pub fn ns_per_frame(&self) -> f64 {
+        self.ns_per_frame
+    }
     /// The fitted host time per frame, in femtoseconds (10^-15 s), rounded; 0 when it is not a
     /// finite positive number. A few float operations: callback safe.
     pub fn femtoseconds_per_frame(&self) -> u64 {

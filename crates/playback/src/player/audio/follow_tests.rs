@@ -83,6 +83,10 @@ pub(super) struct Run {
     next: usize,
     /// Heap use of the callbacks measured ([`Run::block`] with `measure`).
     heap: Vec<transit_rt::testing::AllocStats>,
+    /// The device's rate: output frame `f` is presented at `BASE + f / device_rate`.
+    device_rate: u32,
+    /// Output frames per callback.
+    pub(super) callback: usize,
 }
 
 /// Host time presenting output frame `f`.
@@ -103,7 +107,13 @@ impl Run {
 
     /// [`Run::new`] playing `s` (its own click setting).
     pub(super) fn with_session(clock: Presentation, s: Session) -> Self {
-        let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(s));
+        Self::with_device(clock, s, 48_000)
+    }
+
+    /// [`Run::with_session`] on a device running at `device_rate` Hz (the render rate stays
+    /// 48 kHz; the converter runs between them).
+    pub(super) fn with_device(clock: Presentation, s: Session, device_rate: u32) -> Self {
+        let (mut control, mut audio, _shared) = fixture_session(device_rate, Arc::new(s));
         control.service(&mut make);
         let slot = Arc::new(FollowSlot::default());
         audio.set_follow(Some(Arc::clone(&slot)));
@@ -114,7 +124,7 @@ impl Run {
         // host time on the same line (the device path's fallback when its clock never fits).
         external::FRAME_PRESENTATION.set((clock == Presentation::Map).then_some(BASE));
         external::FRAME_CLOCK_BASE.set((clock == Presentation::Entry).then_some(BASE));
-        Self { audio, control, source, readout, slot, left: Vec::new(), seq: 0, ordinal: 0, next: 0, heap: Vec::new() }
+        Self { audio, control, source, readout, slot, left: Vec::new(), seq: 0, ordinal: 0, next: 0, heap: Vec::new(), device_rate, callback: BLOCK }
     }
 
     fn push(&mut self, ev: Ev, at: u64) {
@@ -137,6 +147,11 @@ impl Run {
         }
     }
 
+    /// Host time presenting output frame `f` at the device's rate.
+    pub(super) fn presented_at(&self, f: u64) -> u64 {
+        BASE + (f as f64 * external::FRAME_NS.get().unwrap_or(1e9 / f64::from(self.device_rate))) as u64
+    }
+
     /// The output frame the next callback starts with.
     pub(super) fn next_frame(&self) -> u64 {
         self.audio.transport.timeline.next_output()
@@ -145,7 +160,7 @@ impl Run {
     /// Feeds what arrived before the next callback runs, then runs it (`measure`: under the
     /// allocation counter).
     pub(super) fn block(&mut self, script: &[(u64, Ev)], measure: bool) {
-        let now = presented(self.next_frame()).saturating_sub(LATENCY);
+        let now = self.presented_at(self.next_frame()).saturating_sub(LATENCY);
         while let Some(&(at, ev)) = script.get(self.next).filter(|(at, _)| *at <= now) {
             self.push(ev, at);
             self.next += 1;
@@ -153,7 +168,7 @@ impl Run {
         // One worker pass: everything offered so far is in the lanes (the port's horizon).
         self.source.begin(self.seq + 1);
         self.source.apply();
-        let mut out = [0.0f32; BLOCK * 2];
+        let mut out = vec![0.0f32; self.callback * 2];
         let mut fill = || self.audio.fill(&mut out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
         if measure {
             let ((), heap) = transit_rt::testing::measure(fill);

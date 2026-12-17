@@ -410,6 +410,68 @@ pub(in crate::player) struct Follow {
     pub(in crate::player) retained: Option<f64>,
     /// Where the musical playhead is while following plays (none: not playing by following).
     playhead: Option<Playhead>,
+    /// The device's measured host time per output frame (rig run 8): the base rate's clock.
+    pub(in crate::player) device: DeviceRate,
+}
+
+/// The device's host nanoseconds per output frame as measured at the callback's entries (rig
+/// finding, run 8, 2026-12-17: a device opened at 44.1 kHz delivered about 2.3 percent more frames
+/// per host second than nominal; with the nominal rate as the base, the correction sat at its
+/// 1 percent cap and the followed position ran ahead of the master without bound). The Clocks are
+/// stamped in host time, so the followed rate per render frame needs the frames' host duration, not
+/// the nominal one. Two anchors, the older one 10 to 20 seconds back once warm (from 1 second
+/// before that): callback-entry jitter of a few milliseconds is then well under 0.1 percent. An
+/// entry off the anchor's line by more than [`DeviceRate::JUMP`] (a stall, a device restart, a
+/// frame count that went back) starts over and keeps the last estimate.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::player) struct DeviceRate {
+    older: Option<(u64, u64)>,
+    newer: Option<(u64, u64)>,
+    estimate: Option<f64>,
+}
+
+impl DeviceRate {
+    /// The shortest span measured, and the span after which the newer anchor becomes the older,
+    /// in seconds of nominal frames.
+    const FIRST_S: f64 = 1.0;
+    const ROTATE_S: f64 = 10.0;
+    /// The largest departure from nominal believed (beyond it, nominal stands).
+    const PLAUSIBLE: f64 = 0.05;
+    /// An entry this far off the older anchor's line (as a share of the span) starts over.
+    const JUMP: f64 = 0.10;
+
+    /// A callback entry at host time `now` for output frame `frame`, `nominal` ns per frame.
+    pub(in crate::player) fn observe(&mut self, now: u64, frame: u64, nominal: f64) {
+        let Some((t0, f0)) = self.older else {
+            (self.older, self.newer) = (Some((now, frame)), Some((now, frame)));
+            return;
+        };
+        let (Some(df), Some(dt)) = (frame.checked_sub(f0).filter(|d| *d > 0), now.checked_sub(t0)) else {
+            (self.older, self.newer) = (Some((now, frame)), Some((now, frame)));
+            return;
+        };
+        let (df, dt) = (df as f64, dt as f64);
+        if (dt - df * nominal).abs() > Self::JUMP * df * nominal {
+            (self.older, self.newer) = (Some((now, frame)), Some((now, frame)));
+            return;
+        }
+        if df * nominal >= Self::FIRST_S * 1e9 {
+            let per = dt / df;
+            if (per / nominal - 1.0).abs() <= Self::PLAUSIBLE {
+                self.estimate = Some(per);
+            }
+        }
+        if let Some((_, f1)) = self.newer
+            && (frame.saturating_sub(f1) as f64) * nominal >= Self::ROTATE_S * 1e9
+        {
+            (self.older, self.newer) = (self.newer, Some((now, frame)));
+        }
+    }
+
+    /// The measured ns per output frame, or `nominal` before one is established.
+    pub(in crate::player) fn ns_per_frame(&self, nominal: f64) -> f64 {
+        self.estimate.unwrap_or(nominal)
+    }
 }
 
 /// What the callback does with this block.
@@ -668,7 +730,7 @@ impl Audio {
     fn follow_presentation(&self) -> (Option<u64>, Presentation) {
         let state = &self.transport;
         let next = state.timeline.next_output();
-        let ns_per_output = 1e9 / f64::from(self.device_rate.max(1));
+        let ns_per_output = self.follow.device.ns_per_frame(1e9 / f64::from(self.device_rate.max(1)));
         let (base, source) = match state.presented(next) {
             Some(base) => (base, Presentation::Map),
             None => match self.follow.entry {
@@ -691,6 +753,9 @@ impl Audio {
         #[cfg(test)]
         let now = external::frame_clock_now(first, self.device_rate).or(now);
         self.follow.entry = now.map(|now| (now, first));
+        if let Some(now) = now {
+            self.follow.device.observe(now, first, 1e9 / f64::from(self.device_rate.max(1)));
+        }
     }
 
     /// The follow step at a block boundary of `frames` (the render path, before the mix): starts or
@@ -703,7 +768,16 @@ impl Audio {
         }
         let (t, presentation) = self.follow_presentation();
         self.follow.presentation = presentation;
-        let ns_per_frame = 1e9 / f64::from(self.sample_rate.max(1));
+        // A render frame's host duration: the device's output frame's (the map's fitted line while
+        // the presentation is on it; else as measured at the callback's entries; nominal until
+        // either is known) times the output frames per render frame (rig run 8: never the nominal
+        // render rate alone, which the correction cannot make up beyond its 1 percent cap).
+        let nominal = 1e9 / f64::from(self.device_rate.max(1));
+        let ns_per_output = match (presentation, self.transport.clock_map) {
+            (Presentation::Map, Some(map)) if (map.ns_per_frame() / nominal - 1.0).abs() <= DeviceRate::PLAUSIBLE => map.ns_per_frame(),
+            _ => self.follow.device.ns_per_frame(nominal),
+        };
+        let ns_per_frame = ns_per_output * f64::from(self.device_rate.max(1)) / f64::from(self.sample_rate.max(1));
         let playing = self.transport.playing;
         let (step, first) = {
             let session = self.plans.engine().session();

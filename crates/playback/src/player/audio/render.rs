@@ -282,6 +282,12 @@ impl Audio {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(base) = external::FRAME_PRESENTATION.get() {
+            #[cfg(test)]
+            let map = match external::FRAME_NS.get() {
+                Some(per) => crate::device_clock::ClockMap::linear_ns_for_test(self.transport.clock_key, base, per),
+                None => crate::device_clock::ClockMap::linear_for_test(self.transport.clock_key, base, self.device_rate),
+            };
+            #[cfg(not(test))]
             let map = crate::device_clock::ClockMap::linear_for_test(self.transport.clock_key, base, self.device_rate);
             self.transport.clock_now = map.frame_to_host(self.transport.clock_key, self.transport.timeline.next_output(), 0).ok();
             self.transport.clock_map = Some(map);
