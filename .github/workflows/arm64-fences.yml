@@ -1,6 +1,7 @@
-# A one-off weak-memory control (ADR 0073 S5, landing condition 4): the three test-only ordering
-# mutations of the input history and the record-start press, each run clean and then mutated on
-# the macOS arm64 runner (on x86 the loads stay in order, so the mutations cannot bite there).
+# A one-off weak-memory control (ADR 0073 S5, landing condition 4): the five test-only ordering
+# mutations of the input history, the record-start press and option B's keyed checks, each run clean
+# and then mutated on the macOS arm64 runner (on x86 the loads stay in order, so the first three
+# cannot bite there; the two keyed-check mutations, store-load pairs, bite on x86 as well).
 # It runs ONLY when a branch named gate/arm64-fences* is pushed: never on main, pull requests or
 # tags. Each clean run must pass with nonzero observed race counts; the mutated build runs three
 # times and each run must fail on its intended assertion (bites means three of three). The mutations are cfg values (`transit_history_mutation`), never in a
@@ -43,6 +44,18 @@ jobs:
             # the reads whose recheck met a later ticket's preparation: the window the fence guards
             races: '; ([0-9]+) reads met a superseding preparation'
             intended: "a Reader's press paired with another ticket's"
+          # Option B's keyed checks (store-then-load pairs, Dekker): Main's store weakened to a release
+          # store with no fence. These bite on x86 too (store-load reordering), and must on arm64.
+          - mutation: consume_fence
+            filter: 'midi_capture::fence_tests::k1_a_push_is_seen_by_the_drain_or_its_check_sees_the_consumption'
+            exact: '--exact'
+            races: '; ([0-9]+) rounds saw both'
+            intended: 'K1: a push neither side saw'
+          - mutation: begun_fence
+            filter: 'midi_capture::fence_tests::k2_a_push_is_seen_by_the_drain_or_its_check_sees_the_later_capture'
+            exact: '--exact'
+            races: '; ([0-9]+) rounds saw both'
+            intended: 'K2: a push neither side saw'
     env:
       MUTATION: ${{ matrix.mutation }}
       FILTER: ${{ matrix.filter }}
