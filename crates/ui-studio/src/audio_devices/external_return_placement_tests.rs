@@ -256,6 +256,118 @@ fn only_an_external_instruments_return_is_shifted_and_a_mixed_pass_keeps_the_ord
     assert_eq!(mixed.other, Some(zero.onset + C), "the ordinary take beside it keeps today's placement");
 }
 
+/// What the automation refusal's seam said for "Take" through one punched pass in Write mode, and
+/// what the pass wrote (see [`refusal_pass`]).
+struct Refusal {
+    /// The seam's answer at each step from the Record press to Stop, consecutive repeats once.
+    outlooks: Vec<transit_engine::shifted_writing::ShiftOutlook>,
+    /// The notice-only lookback the seam gave at the press.
+    lookback: transit_time::Samples,
+    /// Volume points on "Take" at the press and at Stop.
+    points: (usize, usize),
+    /// Every status text said during the pass.
+    said: Vec<String>,
+    /// The refusal's events in the notice log after Stop.
+    unavailable: usize,
+}
+
+/// A punch in on the fly on "Take" (on "In 1") in Write mode, its fader ridden through the pass;
+/// with `manual_ms`, "Synth" is an External Instrument returning on "In 1" with that latency, else
+/// "In 1" is no return. With `resume`, a take-safe locate halfway through resumes the pass.
+fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool) -> Refusal {
+    use transit_engine::shifted_writing::ShiftOutlook;
+    let driver = scarlett_driver();
+    let again = driver.clone();
+    let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
+    let dir = transit_test_support::TestDir::new(&format!("external-return-refusal-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    t.app.autosave_dir = Some(dir.join("Autosave"));
+    let synth = new_track(&mut t, "instrument", "Synth", None);
+    if let Some(ms) = manual_ms {
+        let p = json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1", "manual_ms": ms});
+        t.app.run("instrument.external", p).unwrap();
+    }
+    let take = new_track(&mut t, "audio", "Take", Some("stereo"));
+    t.app.run("track.input", json!({"tracks": [take.0], "input": "In 1"})).unwrap();
+    t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
+    t.app.set_automation_mode(take, transit_model::AutomationMode::Write).unwrap();
+    let mut gain = -12.0f32;
+    let run = |t: &mut T, n: u32, ride: bool, gain: &mut f32| {
+        for _ in 0..n {
+            let data = [0.0f32; 512];
+            let format = ab::Format::new(48_000, 2, ab::SampleFormat::F32);
+            assert!(driver.pump_capture(256, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 2 }));
+            let mut out = [0.0f32; 512];
+            driver.pump_render(256, ab::Stamp::INVALID, &mut ab::fake::SliceSink { data: &mut out, channels: 2 });
+            if ride {
+                *gain -= 0.5;
+                t.app.set_value_merged(crate::fine::Target::Fader(take), *gain, None).unwrap();
+            }
+            t.frames(1);
+        }
+    };
+    run(&mut t, IDLE - 6, false, &mut gain);
+    t.app.run("transport.play", json!({"from": 0})).unwrap();
+    run(&mut t, 6, true, &mut gain);
+    let points = |t: &T| t.app.engine.session().track(take).unwrap().lane(&transit_model::AutoParam::Volume).map_or(0, |l| l.points.len());
+    let before = points(&t);
+    t.app.run("transport.record", json!({})).unwrap();
+    let lookback = t.app.shifted_take(take).press_lead;
+    let mut outlooks: Vec<ShiftOutlook> = Vec::new();
+    let mut said: Vec<String> = Vec::new();
+    for i in 0..40 {
+        if resume && i == 20 {
+            t.app.run("transport.locate", json!({"at": 96_000})).unwrap();
+        }
+        let now = t.app.shifted_take(take).outlook;
+        if outlooks.last() != Some(&now) {
+            outlooks.push(now);
+        }
+        let text = t.app.status.last_text();
+        if !text.is_empty() && said.last() != Some(&text) {
+            said.push(text);
+        }
+        run(&mut t, 1, true, &mut gain);
+    }
+    let after = points(&t);
+    t.app.run("transport.stop", json!({})).unwrap();
+    run(&mut t, 15, false, &mut gain);
+    let unavailable = t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::shifted_writing::UNAVAILABLE.id).count();
+    Refusal { outlooks, lookback, points: (before, after), said, unavailable }
+}
+
+/// The automation refusal (ADR 0073 refusal amendment; the maintainer's ruling of 2026-12-14) is
+/// active for the take activation shifts: a take recording an External Instrument's return reports
+/// "may be shifted" from its press (before `T` is known), then its latched shift; the notice-only
+/// lookback is the instrument's `C`; the Write-mode ride writes nothing on it during the take and
+/// the notice names the track; a resumed pass (a take-safe locate) reports "may be shifted" again
+/// from its own preparation. Negative control: the same pass on an input no External Instrument
+/// returns on is known unshifted, and Write writes.
+#[test]
+fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_too() {
+    use transit_engine::shifted_writing::ShiftOutlook::{KnownZero, Latched, Possible};
+    let ret = refusal_pass("ret", Some(LATENCY_MS), false);
+    assert_eq!(ret.outlooks.first(), Some(&Possible), "may be shifted from the press: {:?}", ret.outlooks);
+    assert_eq!(ret.outlooks.last(), Some(&Latched(C)), "then the latched shift (T = 0): {:?}", ret.outlooks);
+    assert!(!ret.outlooks.contains(&KnownZero), "never unrestricted during the take: {:?}", ret.outlooks);
+    assert_eq!(ret.lookback, C, "the notice-only lookback is the instrument's C");
+    assert_eq!(ret.points.1, ret.points.0, "nothing written on the return's track during the take");
+    let notice = "Automation writing is unavailable on Take during latency-compensated recording.";
+    assert!(ret.said.iter().any(|s| s.starts_with(notice)), "the refusal is said, naming the track: {:?}", ret.said);
+    assert_eq!(ret.unavailable, 1, "one notice event for the track and pass");
+    let resumed = refusal_pass("resumed", Some(LATENCY_MS), true);
+    let possible = resumed.outlooks.iter().filter(|o| **o == Possible).count();
+    assert_eq!(possible, 2, "the resumed pass may be shifted from its own preparation: {:?}", resumed.outlooks);
+    assert_eq!(resumed.outlooks.last(), Some(&Latched(C)), "and is latched again: {:?}", resumed.outlooks);
+    assert_eq!(resumed.points.1, resumed.points.0, "nothing written across the resume");
+    let plain = refusal_pass("plain", None, false);
+    assert_eq!(plain.outlooks, vec![KnownZero], "an ordinary take is known unshifted");
+    assert_eq!(plain.lookback, 0);
+    assert!(plain.points.1 > plain.points.0, "Write writes beside an ordinary take ({:?})", plain.points);
+    assert!(!plain.said.iter().any(|s| s.starts_with(notice)), "and nothing is refused: {:?}", plain.said);
+    assert_eq!(plain.unavailable, 0);
+}
+
 /// A punch in on the fly: the return recorded from the press lands on the note too, its press
 /// lead walked back by the same shift; a manual figure says its timing is estimated, naming the
 /// track and the instrument. Negative control: the press lead walked back by 0 leaves the lead a

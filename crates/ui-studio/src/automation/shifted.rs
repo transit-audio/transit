@@ -3,23 +3,25 @@
 //! [`transit_engine::shifted_writing`]; issue #829 tracks writing there for real).
 //!
 //! [`StudioApp::shifted_take`] is the one seam: what a recording track's take would be placed with.
-//! Activation (ADR 0073 S6) supplies it; before S6 every take is placed with no shift, so it answers
-//! [`ShiftOutlook::KnownZero`] and nothing is refused in practice. Tests set a double.
+//! Activation (ADR 0073 S6) supplies it ([`StudioApp::placement_outlook`]): a take recording an
+//! External Instrument's return may be shifted from its preparation on; every other take is placed
+//! with no shift and answers [`ShiftOutlook::KnownZero`]. Tests set a double.
 
 use super::*;
-use transit_engine::shifted_writing::{self as rule, ShiftOutlook, ShiftedTake};
+#[cfg(doc)]
+use transit_engine::shifted_writing::ShiftOutlook;
+use transit_engine::shifted_writing::{self as rule, ShiftedTake};
 
 impl StudioApp {
     /// THE seam (S6 supplies it): the shift outlook of the take `t` would record and the length of
-    /// the notice-only lookback before its press (not retained input). Before activation every
-    /// take is placed with no shift and the lookback is 0.
+    /// the notice-only lookback before its press (not retained input). A take no activated
+    /// reference can shift answers `KnownZero` with a lookback of 0.
     pub(crate) fn shifted_take(&self, t: TrackId) -> ShiftedTake {
         #[cfg(test)]
         if let Some(x) = self.auto.shift_double.get(&t) {
             return *x;
         }
-        let _ = t;
-        ShiftedTake { outlook: ShiftOutlook::KnownZero, press_lead: 0 }
+        self.placement_outlook(t)
     }
 
     /// Tests: the take of `t` is placed with `take` (the seam's double).
@@ -138,7 +140,8 @@ impl StudioApp {
 
     /// Says that automation writing is unavailable on `tracks` during this recording, and how to
     /// resolve it, on the status line (the same text shown again is not restarted); the first time
-    /// for a track in this pass it is also logged.
+    /// for a track in this pass it is also logged and said in the notice log, one event per track
+    /// and pass ([`transit_engine::shifted_writing::UNAVAILABLE`]).
     pub(crate) fn shift_notice(&mut self, tracks: &[TrackId]) -> String {
         let s = self.engine.session_arc();
         let names: Vec<String> = tracks.iter().filter_map(|t| s.track(*t)).map(|t| t.name.clone()).collect();
@@ -146,6 +149,7 @@ impl StudioApp {
         let text = rule::writing_unavailable(&names);
         let fresh: Vec<TrackId> = tracks.iter().copied().filter(|t| !self.auto.shift_said.contains(t)).collect();
         if !fresh.is_empty() {
+            self.engine.say_writing_unavailable(self.pass_id, &fresh);
             self.auto.shift_said.extend(fresh);
             log::info!("recording: {text}");
             #[cfg(test)]

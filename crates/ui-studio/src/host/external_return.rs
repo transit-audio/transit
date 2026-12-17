@@ -88,6 +88,26 @@ impl StudioApp {
         }
     }
 
+    /// What the automation refusal's seam reports for `t` ([`StudioApp::shifted_take`]; ADR 0073
+    /// refusal amendment, S6's requirement): a take of the pass now prepared that records an
+    /// External Instrument's return may be shifted from its preparation on (fresh or resumed: both
+    /// prepare it here) until its shift is latched, then it is placed with that shift; every other
+    /// take is placed with no shift. The notice-only lookback before the press is the instrument's
+    /// `C`, the largest shift the take can be given (`max(0, C − T)` with `T` not known yet): a
+    /// write that ended within it lies where the take's material may be placed.
+    pub(crate) fn placement_outlook(&self, t: TrackId) -> transit_engine::shifted_writing::ShiftedTake {
+        use transit_engine::shifted_writing::{ShiftOutlook, ShiftedTake};
+        let Some(ret) = self.external_return.iter().find(|r| r.track == t) else { return ShiftedTake::default() };
+        let latched = self
+            .take_plan
+            .as_ref()
+            .filter(|plan| plan.pass_id == self.pass_id)
+            .and_then(|plan| plan.takes.iter().find(|take| take.track == t))
+            .and_then(|take| take.placement)
+            .and_then(|p| p.shift);
+        ShiftedTake { outlook: latched.map_or(ShiftOutlook::Possible, ShiftOutlook::Latched), press_lead: ret.latency }
+    }
+
     /// `T` in session samples, once the latch is placed (see the module docs).
     fn latch_round_trip(&self) -> Option<Samples> {
         let r = self.recorder.as_ref()?;
