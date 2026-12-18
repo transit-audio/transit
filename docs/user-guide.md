@@ -1026,6 +1026,39 @@ Meters, the metronome's visual pulse and the MIDI Monitor still run slightly ahe
 and a punch in on the fly starts its take where the audio is rendered, up to the same delay after
 the drawn playhead.
 
+### Recording timing
+
+The metronome is delayed with the music. When plug-ins report latency, transit renders ahead and
+delays every track so they all reach your interface together; the click (and the count-in click)
+goes through the same delay, so you hear each click on the beat of the music you hear. Hardware
+following transit's MIDI clock plays with both.
+
+What you record lands where you played it against that click and music:
+
+- **Monitoring through transit** (Input Monitoring, Monitor Armed, an amp simulator or a software
+  instrument on the track): you hear yourself through the same delay as the click and the music,
+  and the take is placed as you heard it.
+- **Monitoring off**, direct monitoring on your interface, or an acoustic instrument in the room:
+  you play to the click and the music as they reach you, which is later than transit rendered
+  them, so transit moves the take back by that delay. A MIDI track playing an external hardware
+  synth is placed the same way.
+- **A hardware synth's return** through an External Instrument is placed by the instrument's
+  latency (see Recording a hardware synth).
+
+Takes recorded before this release stay where they are. With no latent plug-in in the session
+nothing is delayed and nothing moves.
+
+**With Delay Compensation off**, tracks are no longer delayed to line up: the click goes through
+the master inserts only, so it lines up with tracks that have no latent plug-ins, and tracks with
+latent plug-ins sound later than it. Takes recorded with monitoring off are moved back by the
+master inserts' delay alone. Hardware following transit's MIDI clock is not delayed by the master
+inserts: with a latent plug-in on the master (a lookahead limiter, for example) the hardware plays
+ahead of the click by that plug-in's delay when you hear it from its own outputs, and lines up
+again when you monitor it back through transit.
+
+The metronome's visual pulse and the step lights still follow the rendered position, so with
+latent plug-ins they flash slightly before the click you hear.
+
 ### Input and output paths
 
 **Audio > Audio Devices > I/O paths** names channels of the open devices as paths ("In 1",
