@@ -445,3 +445,85 @@ fn a_held_program_never_goes_out_after_a_newer_program_from_playback() {
     let bank = |cc: u8| wire[..eight].iter().rev().find(|m| m[0] == 0xB0 && m[1] == cc).map(|m| m[2]);
     assert_eq!((bank(0), bank(32)), (Some(4), Some(5)), "program 8 on its own bank");
 }
+
+/// Drives `s` from `from` (render position) for `blocks` blocks through `External` into `wire`, the
+/// worker passing at each block's host time, then once a second later; `rendered` runs on.
+fn drive(external: &mut External, wire: &mut Wire, s: &Session, from: i64, blocks: usize, rendered: &mut u64) {
+    let mut pos = from;
+    for _ in 0..blocks {
+        external.block(s, block(true, pos, *rendered));
+        wire.pass(H0 + *rendered * NS);
+        pos += BLOCK as i64;
+        *rendered += BLOCK as u64;
+    }
+    wire.pass(H0 + *rendered * NS + 1_000_000_000);
+}
+
+/// Two tracks on one port and channel. Track A (output offset +50 ms) writes CC 0 = 3 then program
+/// 7 exactly at the play position, behind more controller history than one block reads, so the
+/// reading finishes a few blocks after the jump; track B (no offset) selects bank 4/5 and program 8
+/// half a millisecond after A's program is due on the device (this harness runs a sample a
+/// microsecond, so a block is 0.512 ms): after the reading finished, before anything A pushed in a
+/// later block is due. On the device, program 8 is the patch from then on: program 7 never reaches
+/// the wire after it.
+#[test]
+fn a_program_from_playback_is_never_followed_on_the_wire_by_an_earlier_jumps_program() {
+    let mut s = Session::default();
+    let at = 960;
+    let synth = port("Synth");
+    let mut ctrls = long_history();
+    ctrls.push(cc(at, 0, 0, 3));
+    ctrls.push(CtrlEvent { tick: at, channel: 0, kind: CtrlKind::Program, value: 7 });
+    let a = add_track(&mut s, &synth, 0, ctrls, Vec::new());
+    if let MidiOutput::External { offset_ms, .. } = &mut s.track_mut(a).unwrap().midi_output {
+        *offset_ms = 50.0;
+    }
+    // 50.5 ms of host time after the jump: 50,500 samples, 2,020 ticks.
+    let eight = at + 2_020;
+    let later = vec![cc(eight, 0, 0, 4), cc(eight, 0, 32, 5), CtrlEvent { tick: eight, channel: 0, kind: CtrlKind::Program, value: 8 }];
+    let b = add_track(&mut s, &synth, 0, later, vec![note(64, 0, eight + 40, 240)]);
+    let (mut wire, out) = Wire::new("Synth", &[(a.0, MidiOutChannel::Channel(0), 50_000_000), (b.0, MidiOutChannel::Channel(0), 0)]);
+    let mut external = External::new(out);
+    let mut rendered = 0;
+    drive(&mut external, &mut wire, &s, at * TICK, 110, &mut rendered);
+    let received = wire.received();
+    let programs: Vec<u8> = received.iter().filter(|m| m[0] == 0xC0).map(|m| m[1]).collect();
+    assert!(programs.contains(&8), "program 8 reaches the wire: {programs:?}");
+    assert_eq!(programs.last(), Some(&8), "nothing selects program 7 after program 8: {programs:?}");
+}
+
+/// A loop whose start writes CC 0 = 3 then program 7 (bank 1/2 latched before it, more controller
+/// history before the loop than one block reads); inside the lap the clip selects bank 1/2 and
+/// program 7 again, so at the end of each lap program 7 of bank 1 sounds. At the quiet wrap the
+/// device must get program 7 after CC 0 = 3 (the receiver selects bank 3's patch only on the program
+/// change): through `External` into the real worker, whose quiet comparison skips what the device
+/// has.
+#[test]
+fn a_quiet_wrap_onto_a_bank_msb_and_program_sends_the_program() {
+    let mut s = Session::default();
+    // Whole blocks: the loop starts at block 25 (tick 512) and is 40 blocks long.
+    let (start, end) = (25 * BLOCK as i64, 65 * BLOCK as i64);
+    let l = start / TICK;
+    let program = |tick: i64, value: i32| CtrlEvent { tick, channel: 0, kind: CtrlKind::Program, value };
+    let mut ctrls = vec![cc(0, 0, 0, 1), cc(0, 0, 32, 2), program(0, 3)];
+    ctrls.extend((0..9_000).map(|k| cc(1 + k % 500, 0, 74, (k % 128) as i32)));
+    ctrls.extend([cc(l, 0, 0, 3), program(l, 7), cc(l + 200, 0, 0, 1), cc(l + 200, 0, 32, 2), program(l + 200, 7)]);
+    let t = add_track(&mut s, &port("Synth"), 0, ctrls, vec![note(64, 0, l + 300, 40)]);
+    let (mut wire, out) = Wire::new("Synth", &[(t.0, MidiOutChannel::Channel(0), 0)]);
+    let mut external = External::new(out);
+    let mut rendered = 0;
+    let blocks = ((end - start) / BLOCK as i64) as usize;
+    drive(&mut external, &mut wire, &s, start, blocks, &mut rendered);
+    let before = wire.received().len();
+    external.mark_wrap(end);
+    drive(&mut external, &mut wire, &s, start, blocks, &mut rendered);
+    let lap = wire.received()[before..].to_vec();
+    let msb = lap.iter().position(|m| m[..] == [0xB0, 0, 3]).expect("the wrap's CC 0 = 3 reaches the wire");
+    let seven = lap.iter().skip(msb).position(|m| m[..] == [0xC0, 7]);
+    let reselect = lap.iter().position(|m| m[..] == [0xB0, 0, 1]);
+    assert!(
+        seven.is_some_and(|p| reselect.is_none_or(|r| msb + p < r)),
+        "program 7 follows CC 0 = 3 at the wrap, before the lap selects bank 1 again: {:?}",
+        &lap[..lap.len().min(12)]
+    );
+}
