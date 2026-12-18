@@ -40,6 +40,12 @@ pub(crate) const RESYNC_SUSPENDED: &str = "Sending to {} is suspended: this devi
 pub(crate) const RENDER_REFUSED: &str = "Switch off EXT to render in real time: transit must run on its own transport.";
 /// The hover pane's last line.
 pub(crate) const PANE_SETUP: &str = "Set up in Audio Devices > MIDI";
+/// Clock Lost (slice 6): the hover pane's state line, and the status line's Note when it happens.
+pub(crate) const CLOCK_LOST_STATE: &str = "Clock lost: no clock came from this device for a beat, so transit stopped.";
+#[cfg_attr(not(feature = "clock-follow-rig"), allow(dead_code))]
+pub(crate) const CLOCK_LOST_NOTE: &str = "Clock lost: no clock from the sync source for a beat, so transit stopped.";
+/// Item 10.2's what-to-do line once the device's position is lost (item 5.9 b).
+pub(crate) const TODO_POSITION_LOST: &str = "Stop the device and start it again.";
 
 /// The source generation and what it was taken for, between frames.
 #[derive(Default, Debug)]
@@ -65,6 +71,10 @@ pub(crate) struct Tracker {
     /// Clock follow (rig builds): the status line shows "Waiting for clock" (item 5.2).
     #[cfg(feature = "clock-follow-rig")]
     pub(crate) clock_wait: bool,
+    /// Clock follow (rig builds, slice 6): the callback stopped followed playback of the current
+    /// generation at Clock Lost, and nothing has started it since.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) lost: bool,
 }
 
 /// An input mode's name in texts (`<mode>`).
@@ -92,6 +102,8 @@ pub(crate) struct FollowView {
     pub route: Option<&'static str>,
     /// The display names of the outputs served with Transport.
     pub served: Vec<String>,
+    /// Clock Lost (slice 6, rig builds): followed playback stopped for lack of clock.
+    pub clock_lost: bool,
 }
 
 impl FollowView {
@@ -147,7 +159,7 @@ impl FollowView {
             "unavailable" => look(false, false, false),
             "off" => look(false, false, !self.connected),
             "missing" => look(true, true, true),
-            "following" if self.route == Some("ignored") => look(true, true, false),
+            "following" if self.route == Some("ignored") || self.clock_lost => look(true, true, false),
             _ => look(true, false, false),
         }
     }
@@ -196,6 +208,7 @@ impl FollowView {
                 "On, but this device's Transport buttons switch is off, so its Start, Stop, Continue and Song Position are ignored.".into(),
                 Some("Turn on Transport buttons for this device."),
             ),
+            "following" if self.clock_lost => (true, "Clock lost", true, CLOCK_LOST_STATE.into(), Some(TODO_POSITION_LOST)),
             _ if self.served.is_empty() => (false, "Following transport", true, on.into(), None),
             _ => (false, "Following and sending", true, on.into(), None),
         };
@@ -208,6 +221,10 @@ impl FollowView {
             lines.push(("Outputs", self.served.join(", ")));
         }
         lines.push(("State", state));
+        // Item 10.2's Device row (Transport and Clock): Position lost after Clock Lost.
+        if self.clock_lost {
+            lines.push(("Device", "Position lost".to_owned()));
+        }
         Pane { warning, title, rows: lines, todo }
     }
 }
@@ -316,6 +333,10 @@ impl StudioApp {
             following: prefs.following_on(),
             route,
             served: view,
+            #[cfg(feature = "clock-follow-rig")]
+            clock_lost: state == "following" && self.midi_sync.follow.lost,
+            #[cfg(not(feature = "clock-follow-rig"))]
+            clock_lost: false,
         }
     }
 

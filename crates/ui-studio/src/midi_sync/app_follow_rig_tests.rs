@@ -16,7 +16,7 @@ use transit_midi_io::fake::Fake;
 
 /// A rig build with the callback following (`clock-follow-rig` on this crate, which turns it on in
 /// playback and model); otherwise says so.
-fn rig_build() -> bool {
+pub(super) fn rig_build() -> bool {
     if !transit_model::midi_sync::RIG_BUILD || !cfg!(feature = "clock-follow-rig") {
         eprintln!("not a rig build with the following callback: nothing to check");
         return false;
@@ -661,7 +661,7 @@ fn a_master_start_with_no_clock_shows_waiting_for_clock_until_its_clock_or_a_sto
 /// 48 kHz) at bars 1, 3 and 5 of the 120 BPM session, followed at 120; the master's Stop half way
 /// into bar 1. From 0.1 s after the Stop the output is silent for every block after it (several
 /// hundred).
-fn follow_with_clips(name: &str) -> (Rig, PortKey) {
+pub(super) fn follow_with_clips(name: &str) -> (Rig, PortKey) {
     let mut engine = transit_engine::Engine::default();
     engine.execute("track.new", &json!({})).unwrap();
     let track = engine.session().tracks.last().unwrap().id;
@@ -693,7 +693,7 @@ fn follow_with_clips(name: &str) -> (Rig, PortKey) {
 }
 
 /// The output after `from` (frames): the frames whose sample is not zero.
-fn sounding(out: &[f32], from: usize) -> Vec<usize> {
+pub(super) fn sounding(out: &[f32], from: usize) -> Vec<usize> {
     (from..out.len()).filter(|&f| out[f] != 0.0).collect()
 }
 

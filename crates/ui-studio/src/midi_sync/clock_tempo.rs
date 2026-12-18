@@ -80,6 +80,16 @@ impl StudioApp {
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
         });
+        // Clock Lost (slice 6): the callback stopped followed playback of this generation for lack
+        // of clock; said once on the status line as it happens (the EXT pane keeps saying it).
+        #[cfg(feature = "clock-follow-rig")]
+        {
+            let lost = wanted.is_some() && self.player.as_ref().and_then(transit_playback::Player::follow_clock_lost) == Some(generation);
+            if lost && !self.midi_sync.follow.lost {
+                self.status.set(super::follow::CLOCK_LOST_NOTE);
+            }
+            self.midi_sync.follow.lost = lost;
+        }
         // A read that overlapped a publication returns nothing: the last state of this generation
         // stays shown. The tracked tempo is logged once a second by the rig's log line (playback).
         let kept = self.midi_sync.follow.clock.filter(|s| wanted.is_some() && s.generation == generation);

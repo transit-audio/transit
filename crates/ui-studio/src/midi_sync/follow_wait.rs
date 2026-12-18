@@ -22,6 +22,8 @@ pub(crate) const NOT_SEEN_STARTING: &str =
     "The device is sending clock but transit has not seen it start. Start the device; if it is already playing, stop it and start it again.";
 /// Item 5.1's refusal of Half speed and Scrub while following (item 5.7).
 pub(crate) const SPEED_REFUSED: &str = "Half speed and scrub are not available while following an external clock.";
+/// Item 5.9 b's Note: the master was known to be running, but its position was lost (Clock Lost).
+pub(crate) const POSITION_LOST: &str = "transit lost the device's position. Stop the device and start it again.";
 /// Item 5.1's Note when the source stops being effective while transit waits.
 pub(crate) const SOURCE_CHANGED: &str = "Stopped waiting: the sync source changed.";
 
@@ -38,7 +40,8 @@ impl StudioApp {
     /// The master is known to be running (item 5.8): the follower's published state for this
     /// generation has a running master with a running anchor.
     pub(crate) fn master_known_running(&self) -> bool {
-        self.midi_sync.follow.clock.is_some_and(|s| s.transport == Observed::Running && s.master_position.anchor.is_some())
+        !self.midi_sync.follow.lost
+            && self.midi_sync.follow.clock.is_some_and(|s| s.transport == Observed::Running && s.master_position.anchor.is_some())
     }
 
     /// ADR 0043 item 5.2 (with 10.3): the master's Start or Continue was received and waits for its
@@ -79,7 +82,9 @@ impl StudioApp {
                     (None, _) => {
                         self.midi_sync.follow.wait = Some(Wait::External);
                         self.show_state();
-                        if self.midi_sync.follow.clock.is_some_and(|s| s.clock.estimated) {
+                        if self.midi_sync.follow.lost {
+                            self.status.set(POSITION_LOST);
+                        } else if self.midi_sync.follow.clock.is_some_and(|s| s.clock.estimated) {
                             self.status.set(NOT_SEEN_STARTING);
                         }
                         return true;
