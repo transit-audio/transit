@@ -1,7 +1,7 @@
 //! Native clock fitting independent of UI/editor/factory progress. Only Copy
 //! snapshots cross to audio; a stalled reader cannot stall fitting or its peer.
-use super::{ClockReader, ClockReport, HostOrigin};
-use crate::record::start::{self, mapping};
+use super::{ClockReader, ClockReport, Direction, HostOrigin};
+use crate::record::start::{self, mapping, observed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -113,6 +113,10 @@ struct Pump {
     state: Arc<State>,
     placements: rtrb::Consumer<mapping::Mapping>,
     placement: Option<mapping::Mapping>,
+    /// The input generation's observation history for recording placement: made in `prepare` for
+    /// an input lane (the control thread, before the device starts: its ring is the only
+    /// allocation), fed every drained observation, a pending start pinned before each drain.
+    history: Option<Box<observed::History>>,
     settle: Settle,
 }
 
@@ -122,14 +126,29 @@ impl Pump {
             return false;
         }
         let now = now();
-        let mut report = self.reader.poll_with(|| now);
-        self.settle.judge(&mut report, now);
-        // Main can replace a cancelled take; this fixed queue bounds all work.
+        // Main can replace a cancelled take; this fixed queue bounds all work. Taken before the
+        // drain so a start already Started is pinned before the first drain that serves it.
         for _ in 0..8 {
             let Ok(placement) = self.placements.pop() else { break };
             self.placement = Some(placement);
         }
-        if self.placement.as_mut().is_some_and(|placement| placement.service_counted(report.map, now, Some(report.fitting.invalidations()))) {
+        if let Some(history) = self.history.as_deref_mut() {
+            match self.placement.as_ref().and_then(mapping::Mapping::pin_floor) {
+                Some(floor) => history.pin(floor),
+                None => history.unpin(),
+            }
+        }
+        let history = &mut self.history;
+        let mut report = self.reader.poll_each(
+            || now,
+            |observation| {
+                if let Some(history) = history.as_deref_mut() {
+                    history.push(observation);
+                }
+            },
+        );
+        self.settle.judge(&mut report, now);
+        if self.placement.as_mut().is_some_and(|placement| placement.service(self.history.as_deref(), now)) {
             self.placement = None;
         }
         self.ui.write(report);
@@ -153,6 +172,8 @@ impl Drop for Pump {
 
 fn prepare(reader: ClockReader) -> (Pump, SnapshotReader, SnapshotReader, rtrb::Producer<mapping::Mapping>) {
     let origin = reader.inner.origin;
+    let key = reader.key();
+    let history = (key.direction == Direction::Input).then(|| Box::new(observed::History::for_lane(key)));
     let empty = ClockReport { map: None, publication: Default::default(), fitting: Default::default(), settled: false, settled_at_ns: 0 };
     let state = Arc::new(State { stop: AtomicBool::new(false), finished: Arc::new(AtomicBool::new(false)) });
     let (ui_send, ui_receive) = triple_buffer::triple_buffer(&empty);
@@ -166,6 +187,7 @@ fn prepare(reader: ClockReader) -> (Pump, SnapshotReader, SnapshotReader, rtrb::
             state: Arc::clone(&state),
             placements: receive_placements,
             placement: None,
+            history,
             settle: Settle::default(),
         },
         SnapshotReader { receive: ui_receive, state: Arc::clone(&state), origin },

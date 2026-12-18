@@ -81,6 +81,43 @@ impl Engine {
         }
     }
 
+    /// Run a plain document command (`run`) while a held gesture is open (an automation pass,
+    /// [`Engine::hold_merge`]), as its own undo step that does not end the gesture. A snapshot
+    /// history cannot keep the step on top of the gesture's without splitting it, so the step is
+    /// placed BELOW it: the command's step restores the document from before the gesture, and the
+    /// gesture's step restores the document now with the gesture's own changes taken out
+    /// (`revert(now, before the command, before the gesture)`: the gesture's own changes are
+    /// what differs between the last two, since every earlier command was taken out of the
+    /// gesture's base the same way). Undo then takes the whole gesture first, then the
+    /// command. With no gesture step open (nothing merged yet, or no hold) this is `run` alone.
+    /// Returns the command's result and whether its step was placed below the gesture's.
+    pub fn execute_beside_merge(
+        &mut self,
+        run: impl FnOnce(&mut Engine) -> Result<Value>,
+        revert: impl FnOnce(&transit_model::Session, &transit_model::Session, &transit_model::Session) -> transit_model::Session,
+    ) -> Result<(Value, bool)> {
+        let open = self.merge_key.clone().filter(|k| self.merge_hold.as_ref() == Some(k));
+        let (pushes, len) = (self.undo_pushes, self.undo.len());
+        let r = run(self)?;
+        let Some(key) = open else { return Ok((r, false)) };
+        let mut placed = false;
+        if self.undo_pushes == pushes + 1 && self.undo.len() >= 2 {
+            let (Some(own), Some(gesture)) = (self.undo.pop(), self.undo.pop()) else { return Ok((r, false)) };
+            let gesture_before = Arc::new(revert(&self.doc, &own.doc, &gesture.doc));
+            self.undo.push(crate::HistoryEntry { doc: gesture.doc, ..own });
+            self.undo.push(crate::HistoryEntry { doc: gesture_before, ..gesture });
+            placed = true;
+        }
+        // The gesture goes on (its next step merges into its own entry, still the newest) when the
+        // command's step was placed below it or the command left the history as it was. A command
+        // that moved the history under the gesture (an Undo or a Redo) ends it, as any document
+        // change did before: what the gesture does next is a new step.
+        if placed || (self.undo_pushes == pushes && self.undo.len() == len) {
+            self.merge_key = Some(key);
+        }
+        Ok((r, placed))
+    }
+
     /// End a gesture started with `execute_merged`.
     pub fn end_merge(&mut self) {
         self.merge_key = None;

@@ -65,6 +65,24 @@ Off and Read show only on a header 46 points or taller, while the lanes are open
 header under 46 points, hovering the name lists the mode too. A group's mode is its own bus's, not
 its members'.
 
+A ride on Volume, the trim lane or Mute is written where you heard it: transit waits until the
+audio carrying each move has reached the output, and writes only moves that were heard. Moves whose
+audio a Stop or a Locate cut off before it was heard are not written, and the automation there
+stays as it was. Where transit cannot prove a move was heard, it keeps the earlier automation in
+that stretch, ends the written ride cleanly on both sides of it, and says so once per pass on the
+status line:
+
+- while the signal path to Main changes (a plug-in changes its latency, delay compensation is
+  switched, a route changes), from the first move not yet heard until the path has settled again;
+- on a track whose output does not reach Main (no output, a direct hardware output, or a bus that
+  nothing reads): rides on such a track are not written at all;
+- when the audio device missed a callback or the write buffers were full.
+
+Two limits of this release: with delay compensation off, a track routed through an aux whose
+plug-ins add latency is judged by the master chain's latency alone, so around a Stop or a Locate up
+to that aux's latency of moves that were never heard can still be written; and a VCA with no active
+member writes its ride where you moved it, since nothing audible follows it.
+
 **Recording and writing automation on the same track (a limitation of this release).** When transit
 moves a take so it lines up with what you heard through plug-in delay, or a hardware synth's return by
 its External Instrument latency (see Recording a hardware synth), it does not write automation

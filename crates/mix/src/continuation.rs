@@ -216,6 +216,10 @@ pub(crate) struct Continuation {
     /// A ticks-timebase track's continued clips (two sound inside a crossfade; at most [`ENTRIES`]).
     pub(crate) entries: [Option<Entry>; ENTRIES],
     pub(crate) suppressed: Suppression,
+    /// The strip's own history of its source positions (ADR 0058 #614, P.4 and P.7). Kept by
+    /// [`Continuation::clear`] (the jump it makes is a piece the next block pushes); cleared at Stop
+    /// and panic.
+    pub(crate) src: crate::read_pos::Source,
 }
 
 impl Continuation {
@@ -248,6 +252,9 @@ impl Continuation {
         if was == at {
             return;
         }
+        // The strip's lanes move to the new map: its history is cleared (ADR 0058 #614, P.7); its reads
+        // then run on in beats, and the interface moves the lane's run (P.8).
+        self.src.re_anchored();
         let delta = at.saturating_sub(was);
         for e in self.entries.iter_mut().flatten() {
             e.start = e.start.saturating_add(delta);

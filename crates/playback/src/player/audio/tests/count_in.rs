@@ -21,6 +21,7 @@ pub(super) fn track_clock(audio: &mut Audio, rate: u32, frame: u64) {
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }

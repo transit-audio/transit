@@ -9,12 +9,12 @@ block 35: transport.stop
 block 36: w plan(takes 1, journal true, placed true) journals [8] wavs 1
 block 37: w  journals [8] wavs 1
 block 38: w  journals [] wavs 1
-status Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (3 notes) on Keys. Recorded with approximate alignment: the audio device clock did not validate. Timing estimated on Take: placed by Synth's latency set by hand
+status Recording start estimated from the audio device's timing. Track: Take. Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (3 notes) on Keys
 output ch1 0x2912 3x256 4x256 5x256 6x256 7x256 8x256 9x256 10x256 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x160 0x2400 36x256 37x256 38x256 39x256 40x256 41x160
 output ch2 0x2912 3x256 4x256 5x256 6x256 7x256 8x256 9x256 10x256 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x160 0x2400 36x256 37x256 38x256 39x256 40x256 41x160
 track Bed Audio active playlist 0
 track Take Audio active playlist 0
-  p0 audio at 0 len 6160 off 240 name Take_01: bytes 51316 fnv e2ad200dc5d0bf92 ch1 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256 | ch2 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256
+  p0 audio at 0 len 6400 off 0 name Take_01: bytes 51316 fnv e2ad200dc5d0bf92 ch1 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256 | ch2 11x256 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256
 track Synth Instrument active playlist 0
 track Keys Midi active playlist 0
   p0 midi at 0 len 6400 name Keys_01

@@ -143,6 +143,7 @@ fn stamp(clock: Clock, block: u32, output: bool) -> ab::Stamp {
         backend_frame_ns: frame,
         quality: ab::Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     }
 }
 
@@ -659,6 +660,9 @@ fn placement_matches_the_baseline() {
     let first_lines: Vec<&str> = failures.iter().filter_map(|f| f.lines().next()).collect();
     assert!(failures.is_empty(), "{} fixture(s) differ from the base:\n{}\n\n{}", failures.len(), first_lines.join("\n"), failures.join("\n\n"));
 }
+
+#[path = "existing_curve_tests.rs"]
+mod existing_curve_tests;
 
 /// The press lead through the host, on this rig (ADR 0073 rules 3.12 and 3.13; the S5 lane's tests).
 #[path = "press_host_tests.rs"]

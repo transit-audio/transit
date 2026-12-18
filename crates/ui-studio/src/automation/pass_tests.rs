@@ -267,11 +267,17 @@ fn leaving_write_through_the_ui_mid_pass_is_still_one_undo_step() {
     assert_eq!(t.undo_len(), before + 1, "pass, mode change and thinning are one step: {:?}", t.app.engine.undo_history());
 }
 
+/// #847 (restated from "the thin as its own labeled step", which the narrow undo scope gives up):
+/// an unrelated edit made during a pass (a rename) is its own undo step placed below the pass, and
+/// the pass stays one step with its thinning folded in ("Write Automation"): one Undo removes the
+/// whole pass (the rename stays), the next Undo takes the rename.
 #[test]
-fn an_unrelated_edit_before_stop_leaves_the_thin_as_its_own_labeled_step() {
+fn an_unrelated_edit_during_a_pass_is_its_own_step_below_the_thinned_pass() {
     let mut t = T::new();
     let a = write_mode(&mut t);
     let before = t.undo_len();
+    let points0 = t.points(a, &AutoParam::Volume).len();
+    let name0 = t.app.engine.session().track(a).unwrap().name.clone();
     t.key("Space");
     ramp(&mut t, a, 120);
     let dense = t.points(a, &AutoParam::Volume).len();
@@ -279,11 +285,14 @@ fn an_unrelated_edit_before_stop_leaves_the_thin_as_its_own_labeled_step() {
     t.key("Space");
     t.frames(3);
     let h = t.app.engine.undo_history();
-    assert_eq!(h.len(), before + 3, "pass, rename, thin: {h:?}");
-    assert!(h.last().unwrap().contains("Thin"), "the thin step is labeled: {h:?}");
-    assert!(t.app.status.contains("own step"), "{}", t.app.status);
+    assert_eq!(h.len(), before + 2, "rename, then the pass with its thinning: {h:?}");
+    assert_eq!(h[h.len() - 2..], ["Rename Track".to_string(), "Write Automation".to_string()], "{h:?}");
+    assert!(t.points(a, &AutoParam::Volume).len() < dense / 3, "thinned");
     t.app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(t.points(a, &AutoParam::Volume).len(), dense, "undoing the thin restores the dense pass");
+    assert_eq!(t.points(a, &AutoParam::Volume).len(), points0, "one Undo removes the whole pass");
+    assert_eq!(t.app.engine.session().track(a).unwrap().name, "Lead", "the rename stays");
+    t.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(t.app.engine.session().track(a).unwrap().name, name0, "the next Undo takes the rename");
 }
 
 #[test]
@@ -591,4 +600,51 @@ fn holding_a_control_on_a_touch_track_tells_the_engine_until_release() {
     t.input("ui.drag", json!({"x": x, "y": y, "to_x": x - 40.0, "to_y": y, "steps": 60}));
     assert!(touched(&t).is_empty(), "Read: nothing held");
     t.frames(40);
+}
+
+// ---- Review 2 of #614 A1, related defect: a hold no move follows is closed ----
+
+/// A Write pass over old automation with the fader still: the hold runs to where the pass stopped,
+/// so the pass replaces everything it ran over (Write's rule). Before the fix the hold was dropped
+/// at Stop and the old points after the pass's first point stayed.
+///
+/// Negative control: in `pass::finish`, skip `close_holds`.
+#[test]
+fn a_still_write_pass_replaces_the_old_automation_up_to_stop() {
+    let mut t = T::new();
+    let a = write_mode(&mut t);
+    for at in [20_000_i64, 30_000] {
+        set_point(&mut t, a, at, -20.0);
+    }
+    t.key("Space");
+    t.frames(30);
+    t.key("Space");
+    t.frames(3);
+    let pts = t.points(a, &AutoParam::Volume);
+    // Curve protection (#614): the lane's first and last points are the guards beside what the pass
+    // wrote, holding the old curve (-20 dB) at the adjacent samples.
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    assert_eq!((first.1, last.1), (-20.0, -20.0), "the guards hold the old curve: {pts:?}");
+    let written = &pts[1..pts.len() - 1];
+    assert_eq!((written[0].0, written[written.len() - 1].0), (first.0 + 1, last.0 - 1), "the guards are adjacent: {pts:?}");
+    assert!(written.iter().all(|p| p.1 == 0.0), "the old points under the hold are replaced: {pts:?}");
+    assert!(written.last().is_some_and(|p| p.0 > 30_000), "the hold's end is written: {pts:?}");
+}
+
+/// The same across a loop wrap: the hold of the lap before the wrap is closed where it ran to, so
+/// the old points in that lap are replaced. Before the fix the jump dropped the hold.
+///
+/// Negative control: in `write_pass`, skip `close_holds` at a jump.
+#[test]
+fn a_still_write_pass_replaces_the_old_automation_up_to_a_loop_wrap() {
+    let mut t = T::new();
+    let a = write_mode(&mut t);
+    t.app.run("transport.loop", json!({"start": 0, "end": 40_000, "enabled": true})).unwrap();
+    set_point(&mut t, a, 30_000, -20.0);
+    t.key("Space");
+    // A lap is 50 frames of 800 samples; stop in the second lap before it reaches 30,000 again.
+    t.frames(30);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(!pts.contains(&(30_000, -20.0)), "the old point in the first lap is replaced: {pts:?}");
+    t.key("Space");
 }

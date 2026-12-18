@@ -125,6 +125,7 @@ fn stamp(clock: Clock, block: u32, output: bool) -> ab::Stamp {
         backend_frame_ns: frame,
         quality: ab::Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     }
 }
 

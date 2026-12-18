@@ -393,6 +393,7 @@ impl Pacer {
             backend_frame_ns: offset(due),
             quality,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         };
         let tick = Tick { position: self.position, stamp };
         self.blocks += 1;

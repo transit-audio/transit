@@ -198,6 +198,9 @@ pub(super) fn control(app: &mut StudioApp, ui: &Ui, resp: &egui::Response, t: Ta
         }
         if resp.drag_stopped() && app.mixer.gesture.is_some_and(|g| g.target == t) {
             app.mixer.gesture = None;
+            if let Target::Fader(id) = t {
+                crate::automation::grab::end(app, id);
+            }
         }
     }
     if resp.hovered() && app.mixer.gesture.is_none() {
@@ -247,5 +250,10 @@ pub(crate) fn begin_drag(app: &mut StudioApp, t: Target, height: f32) -> bool {
         Target::Send(..) => db_to_k(v),
     });
     app.mixer.gesture = Some(MixGesture { target: t, raw, height });
+    // A Volume fader's drag in Touch or Latch is a grab (the grab rule): its origin is what
+    // the stage applies where it takes over, not the value shown at the heard playhead.
+    if let Target::Fader(id) = t {
+        crate::automation::grab::begin(app, id, fader_db(raw));
+    }
     true
 }

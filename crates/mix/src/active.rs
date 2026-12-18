@@ -90,11 +90,20 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
         }
     }
     new.edges = old.edges;
+    // What the strip executed goes on with it (#614 observation), by swapping the allocations.
+    std::mem::swap(&mut new.obs_route, &mut old.obs_route);
+    std::mem::swap(&mut new.obs_proc, &mut old.obs_proc);
     // A press or release can come with new tables (an edit in the same publish): the held and
     // returning parameters go on (#188).
     new.touch = old.touch;
     // A monitoring switch in the same publish ramps from where the old strip's gate was (#730).
     new.monitor = old.monitor;
+    // A relative grab's origin goes on through the gesture, including across a delayed snapshot's
+    // adoption (ADR 0058 grab rule, as amended): a fresh state would take a second origin from the
+    // lane further on.
+    new.grab = old.grab;
+    // And the write pass's run (ADR 0073 rule 3.10 as amended, item 5): an adoption is no cut.
+    new.stamp_run = old.stamp_run;
     // The delays before keyed inserts continue from the old lines' history, insert by insert.
     for k in new.key_in.iter_mut() {
         if let Some(o) = old.key_in.iter().find(|o| o.slot == k.slot) {
@@ -327,6 +336,10 @@ impl MixEngine {
         // The session's group indexes and resolved fader lanes go with it (ADR 0058 G1), so the
         // displaced table returns in the envelope and is freed off the audio thread.
         std::mem::swap(&mut active.gain_indexes, &mut plan.gain_indexes);
+        // The write stamps' Master and VCA storage likewise.
+        if let Some(w) = self.stamps.as_mut() {
+            w.adopt_buses(&mut plan.bus_runs);
+        }
         fault_point(4);
         // An instrument on a track that became inactive keeps no pending events (F10).
         MixEngine::void_silent_instruments(active);
@@ -348,6 +361,10 @@ impl MixEngine {
         env.state = EnvelopeState::Returned { replaced };
         if structural {
             self.heard.structural();
+        }
+        // A write pass step's snapshot reports where its named lanes took effect (#614, P.8).
+        if let Some(w) = self.stamps.as_mut() {
+            w.adopted(active.session.write_serial);
         }
         Adoption::Adopted
     }
@@ -457,6 +474,12 @@ impl MixEngine {
         // The sub-block's number: the delay elements observe themselves against it (ADR 0072
         // definition 4).
         let sub = self.heard.next_sub();
+        // The render ordinal of the block's first sample; a jump starts a new piece (#614, P.4).
+        let ordinal = self.history.begin(pos, frames, !self.monitor_only);
+        if offset == 0 {
+            // The host block's first sample, for the heard record's ordinal (ADR 0072 rule 2.12).
+            self.heard.first(ordinal, pos, !self.monitor_only);
+        }
         let Some(plan) = self.plan.as_deref_mut().filter(|p| !p.faulted) else {
             self.events.next_frame = self.events.next_frame.saturating_add(frames as u64);
             for o in out.iter_mut() {
@@ -539,6 +562,8 @@ impl MixEngine {
             marker: self.marker.as_deref(),
             aligned: self.input_aligned,
             gains: gain_indexes,
+            history: &self.history,
+            ordinal,
         };
         let mark = |phase: Phase, strip: Option<u32>| {
             if let Some(m) = live_in.marker {
@@ -809,6 +834,23 @@ impl MixEngine {
                     *d = *v;
                 }
             }
+        }
+        // A write pass's named lanes report their read positions (#614, P.8): where a step's value
+        // took effect, where the reads jump, and where they ended at a stop, from the quantities
+        // this block's stages used.
+        if let Some(w) = self.stamps.as_mut() {
+            let at = crate::write_stamp::ReportAt {
+                session: s,
+                busses,
+                history: &self.history,
+                ordinal: crate::stamp_ord::AppliedOrd::new(ordinal),
+                pos,
+                frames,
+                stopped: self.monitor_only,
+                latency: heard_latency,
+                main_arrival,
+            };
+            w.report(at, p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()));
         }
     }
 }

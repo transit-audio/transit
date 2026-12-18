@@ -82,7 +82,7 @@ impl CaptureStamper {
         let frame = relative_ns(packet.qpc_100ns, self.origin_qpc, self.origin_ns).saturating_sub(round_trip);
         let (callback, frame, host) = self.last.hold(callback, frame, host_ns, true);
         let (quality, offset_uncertainty_ns) = quality_of(self.calibration);
-        Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns }
+        Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns, discontinuity: false }
     }
 
     fn invalid(&mut self) -> Stamp {

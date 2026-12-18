@@ -44,6 +44,15 @@ pub(super) fn press_lead(r: &Rig) -> PressLead {
     r.t.app.recorder.as_ref().expect("the pass is still recording").press_lead()
 }
 
+/// Whether the take writer (a thread) has settled the pass's press lead: its decision published
+/// and, when it keeps a lead, the lead written. The writer publishes the decision, then writes the
+/// lead's history part, then marks the lead written (`press::Lead::begin`), so a read of
+/// [`press_lead`] between them still says None.
+pub(super) fn lead_settled(r: &Rig) -> bool {
+    let recorder = r.t.app.recorder.as_ref().expect("the pass is still recording");
+    recorder.press_decision().is_some_and(|d| d.lead_frames == 0 || matches!(recorder.press_lead(), PressLead::Written { .. }))
+}
+
 /// Whether the host's plan in memory names a press lead in every take.
 fn planned(r: &Rig) -> bool {
     r.t.app.take_plan.as_ref().is_some_and(|p| !p.takes.is_empty() && p.takes.iter().all(|t| !t.press_lead.is_empty()))

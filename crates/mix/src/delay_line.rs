@@ -170,16 +170,43 @@ pub(crate) struct EdgeTap {
     pub(crate) sub: u64,
 }
 
+/// What one step of an edge's tap executed (#614 design a.6, the edge term): the read it returned,
+/// `(from, to, done)`, taken inside [`EdgeTap::step`] before the final crossfade block resets the
+/// tap, with the delay asked for and how the tap came to read it. Observation only: the render
+/// reads `(from, to, done)` exactly as before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    /// Samples into the crossfade (`XFADE`: none in progress).
+    pub(crate) done: usize,
+    /// The delay asked for, clamped to the line: `to` differs while a longer delay waits for history.
+    pub(crate) want: usize,
+    /// The delay asked for was beyond the line's capacity.
+    pub(crate) clamped: bool,
+    /// The tap's first step (it had never stepped): a birth, not a movement.
+    pub(crate) first: bool,
+    /// The tap had stepped before, but not in the sub-block before this one.
+    pub(crate) resumed: bool,
+    /// The tap had stepped before and started again at its delay: its line was idle or turned
+    /// fresh, or it switched lines.
+    pub(crate) restarted: bool,
+    /// It switched between the pre- and the post-fader line.
+    pub(crate) switched: bool,
+}
+
 impl EdgeTap {
     /// This sub-block's read for target delay `d` on `line` (written this sub-block, `sub`):
-    /// (from, to, done). Sets `changed` when the tap reads at a delay other than the one it last
-    /// read at, reads clamped (`d` beyond the line's capacity), switches between the pre- and the
-    /// post-fader line, steps for the first time, or steps after a sub-block in which it did not
-    /// (ADR 0072 definition 4 (a)).
-    pub(crate) fn step(&mut self, d: usize, pre: bool, line: &DelayLine, frames: usize, sub: u64, changed: &mut bool) -> (usize, usize, usize) {
+    /// (from, to, done) and how it was reached ([`Read`]). Sets `changed` when the tap reads at a
+    /// delay other than the one it last read at, reads clamped (`d` beyond the line's capacity),
+    /// switches between the pre- and the post-fader line, steps for the first time, or steps after
+    /// a sub-block in which it did not (ADR 0072 definition 4 (a)).
+    pub(crate) fn step(&mut self, d: usize, pre: bool, line: &DelayLine, frames: usize, sub: u64, changed: &mut bool) -> Read {
         let clamped = d > line.len;
         let d = d.min(line.len);
         let (was, was_pre, resumed) = (self.eff, self.pre, !self.init || self.sub.wrapping_add(1) != sub);
+        let first = !self.init;
+        let restarted = self.init && (self.pre != pre || line.fresh || !line.live);
         if !self.init || self.pre != pre || line.fresh || !line.live {
             *self = EdgeTap { eff: d, from: d, left: 0, pre, init: true, sub };
         }
@@ -190,7 +217,17 @@ impl EdgeTap {
             self.left = XFADE;
         }
         *changed |= clamped || resumed || was_pre != pre || was != self.eff;
-        let r = (self.from, self.eff, XFADE - self.left.min(XFADE));
+        let r = Read {
+            from: self.from,
+            to: self.eff,
+            done: XFADE - self.left.min(XFADE),
+            want: d,
+            clamped,
+            first,
+            resumed: resumed && !first,
+            restarted,
+            switched: !first && was_pre != pre,
+        };
         self.left = self.left.saturating_sub(frames);
         if self.left == 0 {
             self.from = self.eff;

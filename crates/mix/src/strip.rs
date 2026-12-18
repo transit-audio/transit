@@ -52,6 +52,10 @@ pub(crate) struct LiveInput<'a> {
     /// The plan's group indexes and resolved fader lanes (ADR 0058 G1), from the same plan as the
     /// session the strip renders with.
     pub(crate) gains: &'a Arc<crate::compile::GainIndexes>,
+    /// The mix's source positions and the render ordinal of the block's first sample (ADR 0058,
+    /// amendment 2026-12-10, #614): a stage reads its lanes `Δ` samples of ordinal behind.
+    pub(crate) history: &'a crate::read_pos::History,
+    pub(crate) ordinal: i64,
 }
 
 pub(crate) struct StripRender<'a> {
@@ -88,9 +92,14 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     // (ADR 0066 section 2: the render position plus its offset, 0 but after a tempo re-anchor).
     let transport = transport_at(block.s, block.pos, !block.live.monitor_only, block.live.recording);
     let block = &StripRender { pos: strip.cont.material(block.pos), ..*block };
+    // The strip's source positions take this block's material position at its ordinal (#614, P.4).
+    if !block.live.monitor_only {
+        strip.cont.src.note(block.live.ordinal, block.pos);
+    }
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
     process_strip_fader(t, strip, block);
+    crate::write_observe::processed(t, strip, block.live.sub, block.live.ordinal);
 }
 
 /// Whether audio track `t` hears its live input this block instead of its clips: Input Monitoring,
@@ -457,8 +466,23 @@ fn push_band_meters(tap: &crate::scope::ScopeTap, plugin: &dyn transit_dsp::Plug
     }
 }
 
+/// The fader stage's offset `Δ_f = in + L` (ADR 0058, amendment 2026-12-10, #614, P.5): the latency
+/// the strip's audio carries when it reaches the fader this block, its input's arrival (an aux's or
+/// a group's bus) plus the strip's own latency as its inserts applied it. 0 with delay compensation
+/// off (limit L1) and while stopped.
+pub(crate) fn fader_offset(t: &Track, strip: &Strip, busses: &BusTable, s: &Session, stopped: bool) -> usize {
+    if stopped || !s.edit.delay_compensation {
+        return 0;
+    }
+    let arrival = match &t.mixer.input {
+        Route::Bus(b) if is_aux(t) => busses.bus(*b).map_or(0, |x| x.arrival),
+        _ => 0,
+    };
+    arrival.saturating_add(strip.latency)
+}
+
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
-    let StripRender { s, pos, frames, any_solo, live, .. } = *block;
+    let StripRender { s, busses, pos, frames, any_solo, live, .. } = *block;
     let gains: &crate::compile::GainIndexes = live.gains;
     let track = usize::from(strip.track);
     // Solo (ADR 0058 decision 6, amended for #658 and #818): heard when soloed, solo-safe, inside an
@@ -487,12 +511,24 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let open = !(t.mixer.mute || soloed_out || vca.is_some_and(|v| v.mixer.mute));
     let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
     strip.gains.nc = crate::hand::control_samples(s.sample_rate.hz());
+    // The fader stage and its Mute lane read at the position the audio reaching them came from,
+    // `Δ_f` samples of render ordinal behind (#614, P.4 to P.6); the hand gate is live state and
+    // is not offset (P.10).
+    let delta = fader_offset(t, strip, busses, s, live.monitor_only);
+    // A copy of the strip's own source positions (the render below borrows the strip).
+    let src = strip.cont.src;
+    let reads = crate::read_pos::Reads::new(src.history(), live.ordinal, pos, delta, live.monitor_only);
+    #[cfg(test)]
+    let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
     let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
-    let gate = crate::gate::GateRun::new(hand, lane, n, pos, frames, live.monitor_only);
+    let gate = crate::gate::GateRun::new(hand, lane, n, reads.at(0), frames, live.monitor_only);
+    let gate = if reads.straight(frames) { gate } else { gate.across_pieces() };
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
     // change of its target glides over 20 ms before the gate (decision 7).
-    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
-    render_level(level, strip, pos, frames, live, s.sample_rate.hz(), |g, buf| g.apply_in_place(buf, frames));
+    // A relative grab takes its origin from the Volume in force here (ADR 0058 P.8 and P.11).
+    let grabbed = crate::fader::grabbed(t, gains, gains.track(track), &strip.touch, reads.at(0), live.ordinal, &mut strip.grab);
+    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate, grabbed);
+    render_level(level, strip, reads, frames, live, s.sample_rate.hz(), |g, buf| g.apply_in_place(buf, frames));
 }
 
 /// Renders a level stage (a track's fader or the master's) with its hand ramp, writing through
@@ -500,7 +536,7 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
 fn render_level(
     mut level: crate::fader::Level<'_>,
     strip: &mut Strip,
-    pos: Samples,
+    reads: crate::read_pos::Reads<'_>,
     frames: usize,
     live: &LiveInput<'_>,
     rate: u32,
@@ -514,9 +550,11 @@ fn render_level(
     let li = frames.saturating_sub(1);
     let touch = level.touch_at(li);
     let Strip { buf, level: curve, gate, .. } = &mut *strip;
-    let (t, exact) = level.render(pos, frames, live.monitor_only, run, curve, gate, |g| apply(g, buf));
-    let last = if live.monitor_only { pos } else { pos.saturating_add(li as i64) };
+    let (t, exact) = level.render(reads, frames, run, curve, gate, |g| apply(g, buf));
+    // The hand state keeps the stage's last read position (P.10: G4's detection compares there).
+    let last = reads.at(li);
     strip.ramps.fader.rendered(snapshot, frames, last, t, exact, touch);
+    strip.ramps.fader_last = run;
     strip.touch.rendered(frames);
 }
 
@@ -571,7 +609,10 @@ pub(crate) fn process_master(
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
     // cap and the in-place rule, written into the main mix, with its hand ramp (decision 7).
     let level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
-    render_level(level, strip, pos, frames, live, rate, |g, buf| g.apply_into(buf, main, frames));
+    // The master's level stage reads at the render position until installment A2 offsets it (#614).
+    let reads = crate::read_pos::Reads::plain(pos, live.monitor_only);
+    render_level(level, strip, reads, frames, live, rate, |g, buf| g.apply_into(buf, main, frames));
+    crate::write_observe::processed(t, strip, live.sub, live.ordinal);
 }
 
 /// Below this magnitude (about -120 dBFS) a sample counts as silence for insert suspension.

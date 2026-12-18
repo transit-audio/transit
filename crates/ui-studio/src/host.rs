@@ -78,6 +78,8 @@ mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
 #[cfg(test)]
+pub(crate) use recording::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER};
+#[cfg(test)]
 mod render_phase_tests;
 #[cfg(test)]
 mod render_settle_tests;
@@ -330,10 +332,8 @@ pub(crate) fn refusal_text(outcome: transit_playback::action_lane::Outcome, resu
     }
 }
 
-/// Admission is separate from callback application. Storage is reused every frame,
-/// including idle frames, so terminal results always return admission credits.
-/// Said once at Stop when the audio take started without a validated device clock.
-const APPROXIMATE_TAKE: &str = "Recorded with approximate alignment: the audio device clock did not validate";
+// Admission is separate from callback application. Storage is reused every frame,
+// including idle frames, so terminal results always return admission credits.
 
 /// A finished pass's MIDI journal, kept until a durable save has the clips (see
 /// [`StudioApp::hold_journal`] for the invariant).

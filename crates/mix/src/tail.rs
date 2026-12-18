@@ -68,7 +68,7 @@ impl TailCtx<'_, '_> {
                 st,
                 material,
                 frames,
-                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub },
+                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub, ordinal: live_in.ordinal },
             );
             status.note_capacity(need, st);
         }
@@ -129,7 +129,7 @@ impl TailCtx<'_, '_> {
                 st,
                 material,
                 frames,
-                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub },
+                MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains, sub: live_in.sub, ordinal: live_in.ordinal },
             );
             status.note_capacity(need, st);
         }
@@ -291,10 +291,12 @@ pub(super) fn fold_latency(
                     note_insert_latency(t, st, material, duplex, aligned);
                 });
                 lmax_m = lmax_m.saturating_add(st.latency);
+                st.master_chain = st.latency;
             } else {
                 let mut m = 0;
                 guarded(st, |st| m = crate::strip::master_chain_latency(t, st, duplex, aligned));
                 heard_m = heard_m.saturating_add(m);
+                st.master_chain = m;
             }
         }
     }

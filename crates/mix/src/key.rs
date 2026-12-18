@@ -50,12 +50,20 @@ pub(crate) struct KeySpec {
 pub(crate) struct KeyLine {
     line: DelayLine,
     tap: EdgeTap,
+    /// What the tap executed in the line's last run (`None`: it did not step, the line idle;
+    /// #614 observation, read by nothing that decides).
+    seen: Option<crate::delay_line::Read>,
 }
 
 impl KeyLine {
     /// A line for `ch` channels holding delays up to `cap` samples, in blocks up to `block`.
     pub(crate) fn new(ch: usize, cap: usize, block: usize) -> Self {
-        KeyLine { line: DelayLine::with_capacity(ch, cap, block), tap: EdgeTap::default() }
+        KeyLine { line: DelayLine::with_capacity(ch, cap, block), tap: EdgeTap::default(), seen: None }
+    }
+
+    /// What the tap executed in the line's last run (#614 observation): `None` when it did not step.
+    pub(crate) fn executed(&self) -> Option<crate::delay_line::Read> {
+        self.seen
     }
 
     /// The longest delay the line holds.
@@ -70,11 +78,14 @@ impl KeyLine {
     pub(crate) fn apply(&mut self, want: usize, buf: &mut [Vec<f32>], scratch: &mut [Vec<f32>], frames: usize, sub: u64, heard: &mut StripHeard) {
         if want == 0 && self.tap.holds() == 0 {
             self.line.idle();
+            self.seen = None;
             return;
         }
         heard.changed |= self.line.write(buf, frames, sub);
         heard.gap |= self.line.gap;
-        let (from, to, done) = self.tap.step(want, false, &self.line, frames, sub, &mut heard.changed);
+        let read = self.tap.step(want, false, &self.line, frames, sub, &mut heard.changed);
+        self.seen = Some(read);
+        let (from, to, done) = (read.from, read.to, read.done);
         heard.key_lines = heard.key_lines.saturating_add(self.tap.holds());
         if from == 0 && to == 0 {
             return;
@@ -90,6 +101,7 @@ impl KeyLine {
     /// The line was not run this block: its history has a gap.
     pub(crate) fn idle(&mut self) {
         self.line.idle();
+        self.seen = None;
     }
 
     /// Takes over `old`'s history (a plan that keeps the strip). The new line's first step is
@@ -102,7 +114,8 @@ impl KeyLine {
     /// Test seam (issue #210, #742): the line's history, its write position and its read.
     #[cfg(feature = "testing")]
     pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
-        let KeyLine { line, tap } = self;
+        // `seen` is the write observation (#614): it changes no audio.
+        let KeyLine { line, tap, seen: _ } = self;
         crate::fingerprint::line_record(line, w);
         crate::fingerprint::edge_record(tap, w);
     }
@@ -256,7 +269,7 @@ impl KeyBank {
                 spec: e.spec,
                 lent: false,
                 buf: Vec::new(),
-                line: KeyLine { line: DelayLine::placeholder(), tap: EdgeTap::default() },
+                line: KeyLine { line: DelayLine::placeholder(), tap: EdgeTap::default(), seen: None },
                 scratch: Vec::new(),
                 want: e.want,
                 pending: 0,

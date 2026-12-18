@@ -55,6 +55,11 @@ impl StripHeard {
 pub(crate) struct Term(Option<usize>);
 
 impl Term {
+    /// The figure last counted (`None`: never), read by the #614 observation.
+    pub(crate) fn last(&self) -> Option<usize> {
+        self.0
+    }
+
     /// Observes the figure the strip's sum counts for this term: one compare and one store. A
     /// figure other than the last, or the first, is a change. Adds the larger of the last and the
     /// current figure to the strip's terms, and returns `fig`.
@@ -86,6 +91,13 @@ pub struct HeardBlock {
     pub latency: usize,
     /// Delay compensation was on in the block's last sub-block.
     pub compensated: bool,
+    /// The render ordinal of the block's first sample (ADR 0058 P.4's `k`; ADR 0072 rule 2.12 and
+    /// section 4.2): the Player names the ordinal of the heard sample from it.
+    pub ordinal: i64,
+    /// The render position of the block's first sample.
+    pub position: i64,
+    /// The block played: it rendered with the transport moving, so its samples were counted.
+    pub playing: bool,
 }
 
 /// One sub-block's gather over the strips and key lines.
@@ -143,6 +155,14 @@ impl EngineHeard {
     /// A host block starts.
     pub(crate) fn begin_block(&mut self) {
         self.block = HeardBlock::default();
+    }
+
+    /// The host block's first sub-block starts at render ordinal `ordinal` and render position
+    /// `position`, playing or not (ADR 0072 rule 2.12 with ADR 0058 P.4).
+    pub(crate) fn first(&mut self, ordinal: i64, position: i64, playing: bool) {
+        self.block.ordinal = ordinal;
+        self.block.position = position;
+        self.block.playing = playing;
     }
 
     /// A sub-block rendered with the active plan ends: the strips' gather, its `A` (one compare
@@ -213,6 +233,10 @@ mod tests {
         two.add((false, true, 2));
         e.end_sub(HeardSum { changed: false, gap: false, gaps: 0, s: 7 }, 5, true);
         e.end_sub(two, 5, true);
-        assert_eq!(e.block(), HeardBlock { changed: true, gap: true, gaps: 2, s: 7, latency: 5, compensated: true }, "two strips resumed: two gaps");
+        assert_eq!(
+            e.block(),
+            HeardBlock { changed: true, gap: true, gaps: 2, s: 7, latency: 5, compensated: true, ..HeardBlock::default() },
+            "two strips resumed: two gaps"
+        );
     }
 }

@@ -6,7 +6,7 @@ block 20: transport.record
 block 21: w plan(takes 1, journal false, placed false) journals [] wavs 1
 block 45: transport.stop
 block 46: w  journals [] wavs 1
-status Recorded 1 clip (0.1 s) on Take. Recorded with approximate alignment: the audio device clock did not validate
+status Recording start estimated from the audio device's timing. Track: Take. Recorded 1 clip (0.1 s) on Take
 output ch1 0x15360
 output ch2 0x15360
 track Bed Audio active playlist 0

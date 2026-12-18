@@ -25,6 +25,9 @@ pub(crate) struct Heard {
     pub(crate) playing: bool,
     /// The record's stream generation (rule 2.11): a hold never carries into another one.
     pub(crate) generation: u64,
+    /// The render ordinal of the heard sample (rule 2.12 and section 4.2), `None` when it was not
+    /// played: a write pass's floor is this position with this ordinal, from one record.
+    pub(crate) ordinal: Option<i64>,
 }
 
 /// The Output latency line's figures (section 5.1), from the newest record.
@@ -46,6 +49,10 @@ pub(crate) struct Latency {
 pub(crate) struct HeardView {
     pub(crate) shown: Option<Heard>,
     pub(crate) latency: Option<Latency>,
+    /// Test seam: the record the host shows with no Player open (a write pass's floor in the
+    /// automation tests).
+    #[cfg(test)]
+    pub(crate) seam: Option<Heard>,
 }
 
 /// Rule 2.13: one record converted. With the map of its plan, the heard tick (`samples_f_to_ticks_f`
@@ -63,6 +70,7 @@ pub(crate) fn convert(record: &HeardRecord, map: Option<&TempoMap>, doc: &TempoM
         approximate: approximate || record.approximate,
         playing: record.playing,
         generation: record.generation,
+        ordinal: record.ordinal,
     };
     match map {
         Some(map) if map == doc => made(time, false),
@@ -80,6 +88,12 @@ impl StudioApp {
     /// is no record and nothing is kept.
     pub(crate) fn refresh_heard(&mut self) {
         let Some((reading, provenance)) = self.player.as_ref().and_then(|p| p.heard_reading().map(|r| (r, p.output_provenance))) else {
+            #[cfg(test)]
+            if let Some(h) = self.heard.seam {
+                self.heard.shown = Some(h);
+                self.publish_heard();
+                return;
+            }
             self.heard = HeardView::default();
             self.publish_heard();
             return;
@@ -92,7 +106,8 @@ impl StudioApp {
             compensation: reading.compensation,
             approximate: shown.approximate,
         };
-        self.heard = HeardView { shown: Some(shown), latency: Some(latency) };
+        self.heard.shown = Some(shown);
+        self.heard.latency = Some(latency);
         self.publish_heard();
     }
 
@@ -113,6 +128,18 @@ impl StudioApp {
     /// 2.14); while stopped, the cursor, as [`StudioApp::position`].
     pub fn heard_position(&self) -> Samples {
         if self.engine.transport.playing { self.engine.transport.playhead() } else { self.cursor() }
+    }
+
+    /// A write pass's floor (ADR 0072 section 4.2): the heard position where the pass begins and the
+    /// render ordinal of its heard sample, both from the one record shown (so they name the same
+    /// sample), floored at the session start. Without a heard position (stopped, the step a start
+    /// straddles, no Player) the drawn playhead with no ordinal: the pass then floors at the first
+    /// sample rendered since Play (ordinal 0), as before the heard position.
+    pub(crate) fn pass_floor(&self) -> (Samples, Option<i64>) {
+        match self.heard.shown.filter(|h| self.engine.transport.playing && h.playing) {
+            Some(h) => (h.position.max(0), h.ordinal),
+            None => (self.heard_position().max(0), None),
+        }
     }
 
     /// Min:Secs (rule 2.13): the heard position under the record's own map while the heard

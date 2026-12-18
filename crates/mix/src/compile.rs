@@ -261,6 +261,8 @@ pub struct PlanCompiler {
     faulted: Option<Vec<SlotBinding>>,
     /// Routing loops the last compiled session was loaded with (logged when they change).
     loops: Vec<RouteCycle>,
+    /// The write path table's identities across plans (#614): the last table's only.
+    write_paths: crate::write_paths::PathInterner,
     /// This machine's I/O paths: output routes by name become sinks, input names resolve here.
     io: Arc<IoMap>,
     /// The External Instrument tracks whose MIDI port the playback layer reports missing: they
@@ -334,6 +336,12 @@ struct BuiltPlan {
     moves: Vec<CellMove>,
     attach: Vec<Attach>,
     shadow: Shadow,
+}
+
+/// The render order's strip rows of `s` (track indexes), as [`render_rows`] makes them.
+#[cfg(test)]
+pub(crate) fn render_order_rows(s: &Session) -> Vec<usize> {
+    render_rows(s).rows
 }
 
 /// The strip index of each track in render order (see below), the end of each phase-1 layer (a
@@ -430,6 +438,7 @@ impl PlanCompiler {
             closing: false,
             faulted: None,
             loops: Vec::new(),
+            write_paths: crate::write_paths::PathInterner::default(),
             io: Arc::new(IoMap::default()),
             no_port: Arc::from(Vec::new()),
             scopes: Arc::new(ScopeHub::default()),
@@ -746,6 +755,11 @@ impl PlanCompiler {
         let id = PlanIdentity { generation: next, base, target: self.target };
         let mut description = self.describe(&session, need, mode);
         let loops = std::mem::take(&mut description.order.loops);
+        let write_paths = {
+            let sinks = &description.desc.sinks;
+            let sink = |n: &str| sinks.iter().find(|x| x.name.eq_ignore_ascii_case(n)).map(|x| x.name.clone());
+            crate::write_paths::build(&session, &description.order.rows, &sink, &description.desc.keys, &mut self.write_paths)
+        };
         // A session loaded with a routing loop: say so once, not on every plan.
         if loops != self.loops {
             log_loops(&session, &loops);
@@ -758,9 +772,11 @@ impl PlanCompiler {
         {
             let ownership = crate::midi_own::Ownerships::prepare(&session);
             let continuation = crate::continuation::Continuations::prepare(&session);
+            let bus_runs = crate::write_stamp::BusRuns::prepare(&session).with_paths(write_paths);
             let plan = PreparedPlan {
                 id,
                 session,
+                bus_runs,
                 tables: None,
                 moves: Box::new([]),
                 attach: Box::new([]),
@@ -792,9 +808,11 @@ impl PlanCompiler {
         let tracks = tables.tracks.clone();
         let ownership = crate::midi_own::Ownerships::prepare(&session);
         let continuation = crate::continuation::Continuations::prepare(&session);
+        let bus_runs = crate::write_stamp::BusRuns::prepare(&session).with_paths(write_paths);
         let plan = PreparedPlan {
             id,
             session,
+            bus_runs,
             src_claimed: vec![false; self.active.cells].into_boxed_slice(),
             dst_claimed: vec![false; tables.cells.len()].into_boxed_slice(),
             tables: Some(tables),

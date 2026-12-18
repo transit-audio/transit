@@ -10,7 +10,8 @@
 
 use super::*;
 use crate::heard::{
-    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, Lead, PlanRing, Shown, position_among, walk_back,
+    Boundary, Compensation, CompensationRing, Decision, HeardPublication, HeardRecord, Interval, Lead, OrdinalRing, PlanRing, Shown, position_among,
+    walk_back,
 };
 use crate::timeline_map::{SEGMENTS, Segment};
 
@@ -20,6 +21,8 @@ const MERGED: usize = 2 * SEGMENTS;
 /// The heard position's state of one stream generation (a new `Audio` starts a new one, rule 2.11).
 pub(super) struct AudioHeard {
     ring: CompensationRing,
+    /// The render ordinal by output frame, for the record's ordinal (rule 2.12, section 4.2).
+    ordinals: OrdinalRing,
     interval: Interval,
     shown: Shown,
     plans: PlanRing,
@@ -34,6 +37,15 @@ pub(super) struct AudioHeard {
     /// The key of the block rendered last (tests).
     #[cfg(test)]
     pub(super) last_key: u64,
+    /// Every block rendered (tests): `(key, frames, ordinal, position, playing, epoch)` in a fixed
+    /// ring of 256 indexed by `blocks_seen` (no allocation on the audio thread); `epoch` is the
+    /// transport epoch the renderer set in `log_epoch` before the block.
+    #[cfg(test)]
+    pub(super) blocks_log: [(u64, usize, i64, i64, bool, u64); 256],
+    #[cfg(test)]
+    pub(super) blocks_seen: usize,
+    #[cfg(test)]
+    pub(super) log_epoch: u64,
 }
 
 impl AudioHeard {
@@ -44,6 +56,7 @@ impl AudioHeard {
         plans.re_anchor(0, 0, plan, None);
         AudioHeard {
             ring: CompensationRing::default(),
+            ordinals: OrdinalRing::default(),
             interval: Interval::new(transit_mix::EDGE_CROSSFADE, max_block),
             shown: Shown::default(),
             plans,
@@ -54,6 +67,12 @@ impl AudioHeard {
             computed: 0,
             #[cfg(test)]
             last_key: 0,
+            #[cfg(test)]
+            blocks_log: [(0, 0, 0, 0, false, 0); 256],
+            #[cfg(test)]
+            blocks_seen: 0,
+            #[cfg(test)]
+            log_epoch: 0,
         }
     }
 
@@ -69,6 +88,10 @@ impl AudioHeard {
         #[cfg(test)]
         {
             self.last_key = key;
+            if let Some(slot) = self.blocks_log.get_mut(self.blocks_seen % 256) {
+                *slot = (key, frames, report.ordinal, report.position, report.playing, self.log_epoch);
+            }
+            self.blocks_seen += 1;
         }
         let mut approximate = self.interval.report_gaps(frames, report.changed, report.gaps, report.s);
         // With delay compensation off no single heard position exists (rule 2.16): approximate,
@@ -78,6 +101,7 @@ impl AudioHeard {
             approximate.unknown = true;
         }
         self.ring.append(Compensation::new(key, report.latency as u64, approximate));
+        self.ordinals.rendered(key, frames, report.ordinal, report.position, report.playing);
     }
 
     /// A Start or a running Locate was applied at output frame `frame` with `position` (rule 2.6).
@@ -171,6 +195,7 @@ impl Transport {
                 h.record.plan = h.plans.plan_at(b.frame).map_or(plan, |(p, _)| p);
             }
         }
+        h.record.ordinal = h.ordinals.ordinal_at(h.record.frame, h.record.position.sample);
         h.record.playing = self.playing;
         h.record.approximate = approximate;
         h.record.generation = key.generation;
@@ -188,3 +213,7 @@ mod heard_tests;
 #[cfg(test)]
 #[path = "heard_session_tests.rs"]
 mod heard_session_tests;
+
+#[cfg(test)]
+#[path = "heard_ordinal_tests.rs"]
+mod heard_ordinal_tests;

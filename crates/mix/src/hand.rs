@@ -83,6 +83,11 @@ impl Ramp {
         self.n == 0
     }
 
+    /// True when the ramp starts at the block's first sample.
+    pub(crate) fn starts(self) -> bool {
+        self.n > 0 && self.k0 == 0
+    }
+
     /// The samples from the block's first during which the ramp runs, its last sample (where it
     /// lands on the target) included.
     pub(crate) fn running_for(self) -> usize {
@@ -133,6 +138,12 @@ impl RampRun {
     #[inline]
     pub(crate) fn at(self, i: usize, t: f64) -> f64 {
         smooth(self.from, t, self.ramp.frac(i))
+    }
+
+    /// `H` at the sample before the block (the ramp's start value when it starts here) for the
+    /// target `t`.
+    pub(crate) fn before(self, t: f64) -> f64 {
+        if self.ramp.n == 0 { t } else { smooth(self.from, t, Some(f64::from(self.ramp.k0) / f64::from(self.ramp.n))) }
     }
 }
 
@@ -395,6 +406,9 @@ impl SendRamps {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct HandRamps {
     pub(crate) fader: HandRamp,
+    /// The fader stage's ramp over its last block (the write stamps report where a glide stood and
+    /// where it landed, #614 P.8).
+    pub(crate) fader_last: RampRun,
     pub(crate) trim: HandRamp,
     pub(crate) out: [RowRamp; 2],
     pub(crate) sends: [SendRamps; SEND_SLOTS],

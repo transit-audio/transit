@@ -602,6 +602,46 @@ impl Engine {
         }
     }
 
+    /// Runtime state (ADR 0058, amendment 2026-12-10, P.8): a write pass step names the lanes it is
+    /// writing on each listed track (`Mixer::writing`; every track not listed names none) and gives
+    /// the snapshot the step's number (`Session::write_serial`), so the mix reports where each named
+    /// lane's new value took effect. Not a document edit, as for [`Engine::set_touched`]: no undo
+    /// step, no journal entry, not dirty, no new revision; the new document pointer reaches the
+    /// audio thread with the next publish.
+    pub fn set_writing(&mut self, serial: u64, names: &[(TrackId, Vec<transit_model::AutoParam>)]) {
+        let named = |id: TrackId| names.iter().find(|(t, _)| *t == id).map_or(&[][..], |(_, ps)| ps.as_slice());
+        if self.doc.write_serial == serial && self.doc.tracks.iter().all(|t| t.mixer.writing == named(t.id)) {
+            return;
+        }
+        let doc = Arc::make_mut(&mut self.doc);
+        doc.write_serial = serial;
+        for t in &mut doc.tracks {
+            let ps = named(t.id);
+            if t.mixer.writing != ps {
+                t.mixer.writing = ps.to_vec();
+            }
+        }
+    }
+
+    /// The running write pass's floor (`Session::write_floor`: the render ordinal of the heard sample
+    /// where the pass began, ADR 0072 section 4.2), runtime state like [`Engine::set_writing`]: no
+    /// undo step, not dirty.
+    pub fn set_write_floor(&mut self, floor: i64) {
+        if self.doc.write_floor != floor {
+            Arc::make_mut(&mut self.doc).write_floor = floor;
+        }
+    }
+
+    /// A relative grab of `track`'s Volume control begins (`Some`) or ends (`None`) (ADR 0058 P.8
+    /// and P.11, the grab rule): runtime state like [`Engine::set_writing`], no undo step, not dirty.
+    pub fn set_grab(&mut self, track: TrackId, grab: Option<transit_model::Grab>) {
+        if self.doc.track(track).is_some_and(|t| t.mixer.grab != grab)
+            && let Some(t) = Arc::make_mut(&mut self.doc).track_mut(track)
+        {
+            t.mixer.grab = grab;
+        }
+    }
+
     /// Like `session_mut`, for `edit.zoom` only and without bumping `revision`.
     pub fn zoom_mut(&mut self) -> &mut ZoomState {
         self.dirty = true;
@@ -829,7 +869,11 @@ impl Engine {
         }
         let differs = |t: &transit_model::Track| {
             from.track(t.id).is_some_and(|f| {
-                f.mixer.record_arm != t.mixer.record_arm || f.mixer.input_monitor != t.mixer.input_monitor || f.mixer.touched != t.mixer.touched
+                f.mixer.record_arm != t.mixer.record_arm
+                    || f.mixer.input_monitor != t.mixer.input_monitor
+                    || f.mixer.touched != t.mixer.touched
+                    || f.mixer.writing != t.mixer.writing
+                    || f.mixer.grab != t.mixer.grab
             })
         };
         if self.doc.tracks.iter().any(differs) {
@@ -838,8 +882,19 @@ impl Engine {
                     t.mixer.record_arm = f.mixer.record_arm;
                     t.mixer.input_monitor = f.mixer.input_monitor;
                     t.mixer.touched.clone_from(&f.mixer.touched);
+                    t.mixer.writing.clone_from(&f.mixer.writing);
+                    t.mixer.grab = f.mixer.grab;
                 }
             }
+        }
+        // A write pass's step number is runtime state too (ADR 0058, amendment 2026-12-10, P.8).
+        if self.doc.write_serial != from.write_serial {
+            Arc::make_mut(&mut self.doc).write_serial = from.write_serial;
+        }
+        // So are a relative grab (above) and a pass's floor (ADR 0072 section 4.2): an undo or redo
+        // never brings back another gesture's grab or another pass's floor (review, B2).
+        if self.doc.write_floor != from.write_floor {
+            Arc::make_mut(&mut self.doc).write_floor = from.write_floor;
         }
     }
 
@@ -1279,6 +1334,8 @@ mod locked_destination_tests;
 #[cfg(test)]
 mod loop_edit_tests;
 #[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod pre_count_tests;
 #[cfg(test)]
 mod refused_effects_tests;
@@ -1296,143 +1353,10 @@ mod tests_pre_count_output;
 mod tests_zone_selection;
 #[cfg(test)]
 mod trim_floor_tests;
-#[cfg(test)]
-mod merge_tests {
-    use super::*;
-
-    #[test]
-    fn merged_gesture_is_one_undo_step() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        for db in [-1.0, -2.0, -3.0, -4.0] {
-            e.execute_merged("mix.volume", &json!({"track": t.0, "db": db}), "fader").unwrap();
-        }
-        e.end_merge();
-        assert_eq!(e.undo_history().len(), 1);
-        e.undo();
-        assert_eq!(e.session().track(t).unwrap().mixer.volume_db, 0.0);
-    }
-
-    #[test]
-    fn squash_undo_folds_the_last_steps_into_one_labeled_step() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        e.execute("mix.pan", &json!({"track": t.0, "pan": 0.5})).unwrap();
-        for db in [-1.0, -2.0, -3.0] {
-            e.execute("mix.volume", &json!({"track": t.0, "db": db})).unwrap();
-        }
-        assert_eq!(e.undo_history().len(), 4);
-        e.execute("edit.squash_undo", &json!({"n": 3, "label": "Take"})).unwrap();
-        assert_eq!((e.undo_history().len(), e.undo_label()), (2, Some("Take")));
-        assert_eq!(e.journal.last().map(|j| j.0.as_str()), Some("edit.squash_undo"));
-        e.undo();
-        let m = &e.session().track(t).unwrap().mixer;
-        assert_eq!((m.volume_db, m.pan.clone()), (0.0, vec![0.5]));
-        assert!(e.redo_label() == Some("Take"));
-        e.redo();
-        assert_eq!(e.session().track(t).unwrap().mixer.volume_db, -3.0);
-        e.undo();
-        e.execute("mix.pan", &json!({"track": t.0, "pan": 0.1})).unwrap();
-        assert!(!e.can_redo(), "squashing or editing clears redo");
-    }
-
-    #[test]
-    fn squash_undo_clears_redo_and_rejects_bad_counts() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        assert!(e.squash_undo(1, "x").is_err());
-        e.execute("mix.volume", &json!({"track": t.0, "db": -1.0})).unwrap();
-        e.execute("mix.volume", &json!({"track": t.0, "db": -2.0})).unwrap();
-        e.undo();
-        assert!(e.can_redo());
-        assert!(e.squash_undo(0, "x").is_err());
-        assert!(e.squash_undo(2, "x").is_err());
-        assert!(e.execute("edit.squash_undo", &json!({"n": 9, "label": "x"})).is_err());
-        assert!(e.can_redo(), "a rejected squash changes nothing");
-        e.squash_undo(1, "Solo").unwrap();
-        assert_eq!((e.undo_label(), e.can_redo()), (Some("Solo"), false));
-    }
-
-    #[test]
-    fn a_held_merge_joins_other_gestures_into_its_step() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        e.hold_merge(Some("pass"));
-        for db in [-1.0, -2.0, -3.0] {
-            e.execute_merged("mix.volume", &json!({"track": t.0, "db": db}), "fader").unwrap();
-            e.execute_merged("mix.pan", &json!({"track": t.0, "pan": db / 4.0}), "pan").unwrap();
-        }
-        assert_eq!(e.undo_history().len(), 1);
-        e.hold_merge(None);
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -6.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), 2);
-    }
-
-    #[test]
-    fn only_a_change_to_the_document_ends_a_gesture() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -1.0}), "fader").unwrap();
-        e.execute("transport.stop", &json!({})).unwrap();
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -2.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), 1);
-        e.execute("mix.mute", &json!({"track": t.0})).unwrap();
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -3.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), 3);
-    }
-}
 
 #[cfg(test)]
 #[path = "plugin_dirty_tests.rs"]
 mod plugin_dirty_tests;
 
 #[cfg(test)]
-mod dirty_tests {
-    use super::*;
-
-    #[test]
-    fn selecting_locating_and_zooming_leave_the_session_clean() {
-        let mut e = crate::demo::demo_engine();
-        for (id, p) in [
-            ("edit.select", json!({"tracks": ["Kick"], "start": 0, "end": 48_000})),
-            ("edit.select_none", json!({})),
-            ("transport.locate", json!({"at": 96_000})),
-            ("view.zoom_in", json!({})),
-            ("view.scroll", json!({"to": 48_000})),
-        ] {
-            e.execute(id, &p).unwrap();
-            assert!(!e.is_dirty(), "{id}");
-        }
-        e.execute("mix.mute", &json!({"track": "Kick"})).unwrap();
-        assert!(e.is_dirty());
-        e.undo();
-        assert!(!e.is_dirty());
-    }
-
-    /// #188: holding a control is runtime state. No undo step, not dirty, no journal entry, a
-    /// running gesture goes on, and undo keeps what is held now.
-    #[test]
-    fn a_held_control_is_runtime_state() {
-        use transit_model::AutoParam;
-        let mut e = crate::demo::demo_engine();
-        let t = e.session().tracks[0].id;
-        e.execute_merged("mix.volume", &json!({"tracks": [t.0], "db": -3.0}), "fader").unwrap();
-        let (undo, journal, rev) = (e.undo_history().len(), e.journal.len(), e.revision);
-        let before = e.session_arc();
-        e.set_touched(&[(t, vec![AutoParam::Volume])]);
-        assert!(!Arc::ptr_eq(&before, &e.session_arc()), "a new document pointer, so the next publish carries it");
-        assert_eq!(e.session().track(t).unwrap().mixer.touched, vec![AutoParam::Volume]);
-        assert_eq!((e.undo_history().len(), e.journal.len(), e.revision), (undo, journal, rev));
-        e.execute_merged("mix.volume", &json!({"tracks": [t.0], "db": -4.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), undo, "the drag is still one step");
-        e.mark_clean();
-        e.set_touched(&[(t, Vec::new())]);
-        assert!(!e.is_dirty(), "holding is not an edit");
-        e.set_touched(&[(t, vec![AutoParam::Volume])]);
-        e.undo();
-        assert_eq!(e.session().track(t).unwrap().mixer.touched, vec![AutoParam::Volume], "undo keeps what is held now");
-        let same = e.session_arc();
-        e.set_touched(&[(t, vec![AutoParam::Volume])]);
-        assert!(Arc::ptr_eq(&same, &e.session_arc()), "no change, no copy");
-    }
-}
+mod dirty_tests;

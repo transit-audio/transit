@@ -34,6 +34,12 @@ pub(crate) fn unplaced_text(path: &Path) -> String {
     format!("{UNPLACED_LEAD}{}.", path.display())
 }
 
+/// [`unplaced_text`] for a kept file whose last part could not be written (the disk failed after
+/// it began): one statement for the one file, its path once.
+pub(crate) fn unplaced_incomplete_text(path: &Path) -> String {
+    format!("{UNPLACED_LEAD}{}, but incomplete: the last part could not be written.", path.display())
+}
+
 /// How [`unplaced_text`] begins (ADR 0073 amendment 2026-12-13, part 5, "No trustworthy destination").
 pub(crate) const UNPLACED_LEAD: &str = "A recording could not be placed automatically. Its file was kept at ";
 

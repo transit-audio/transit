@@ -451,3 +451,61 @@ fn two_strips_resuming_in_one_block_are_told_from_one() {
     r.append(Compensation::new(256, 100, b));
     assert_eq!(r.entries().len(), 2, "the count moved: a new entry");
 }
+
+/// The ordinals ring's removal of a discarded block's run (ADR 0072 rule 2.12 with section 4.2; the
+/// review of step 1 asked for it to be observable): forty Locates in a row, each serviced while a
+/// rendered block that wraps to the loop start (a run of its own) is pending, so each restart
+/// discards that run. Removed with its block, the ring holds exactly one run per real start (the
+/// first play and each restart: 41, within its 64), and the first restart's run is still there for
+/// a frame a reader may still ask about; every restart's frames, also those keyed at or after the
+/// discarded block's, name the restart's ordinals. Negative control (run 2026-12-13): not removing
+/// the discarded runs (`rendered` without its removal loop): 81 runs are appended and the ring,
+/// full, holds 64 (17 evicted, the first restarts among them) instead of 41.
+#[test]
+fn discarded_runs_leave_the_ordinals_ring_with_its_starts() {
+    const N: i64 = 512;
+    let mut ring = OrdinalRing::default();
+    let (mut key, mut ord, mut pos) = (0u64, 0i64, 10_000i64);
+    let mut restarts = Vec::new();
+    for c in 0..40i64 {
+        // A played block continuing the run (the first one starts it).
+        ring.rendered(key, N as usize, ord, pos, true);
+        key += N as u64;
+        ord += N;
+        // The block that wraps to the loop start, rendered (its samples counted) but never presented.
+        let pending = key;
+        ring.rendered(pending, N as usize, ord, 0, true);
+        ord += N;
+        // A Locate restarts the converter 200 frames before the pending block's key.
+        let (rk, lp) = (pending - 200, 100_000 * (c + 1));
+        ring.rendered(rk, N as usize, ord, lp, true);
+        restarts.push((rk, pending, ord, lp));
+        key = rk + N as u64;
+        ord += N;
+        pos = lp + N;
+    }
+    assert_eq!(ring.len(), 41, "one run per real start: the first play and each restart");
+    for (rk, pending, o, lp) in &restarts {
+        for f in [*rk, *rk + 10, *pending, *pending + 10] {
+            let d = i64::try_from(f - rk).unwrap();
+            assert_eq!(ring.ordinal_at(f, lp + d), Some(o + d), "frame {f} of the restart at {rk}");
+        }
+    }
+}
+
+/// The ordinals ring at capacity (review of the A1/H2 integration, N2): once runs were evicted, a
+/// frame older than every kept run names no ordinal, never the oldest kept run's. Seventy runs, each
+/// a block wrapping to position 0 (a run of its own), evict six; frame 100 (the second run's
+/// first frame, position 0) must name nothing, though the oldest kept run also starts at position 0.
+/// Negative control: the held-boundary branch answering for a frame before every kept run (the
+/// code before the fix): it names the oldest kept run's ordinal, 600.
+#[test]
+fn a_frame_of_an_evicted_run_names_no_ordinal() {
+    let mut ring = OrdinalRing::default();
+    for j in 0..70i64 {
+        ring.rendered(u64::try_from(j * 100).unwrap(), 100, j * 100, 0, true);
+    }
+    assert_eq!(ring.len(), ORDINAL_RUNS);
+    assert_eq!(ring.ordinal_at(100, 0), None, "an evicted run's frame");
+    assert_eq!(ring.ordinal_at(6_950, 50), Some(6_950), "a kept run's frame");
+}
