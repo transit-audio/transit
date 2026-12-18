@@ -53,6 +53,27 @@ enum Measured {
     Stale,
     /// At this rate and buffer, its term provenance the other one (another converter alignment).
     OtherAlignment,
+    /// At this rate and buffer, kept through Keep although unsteady: the review's eight latencies
+    /// (seven of 1,000 frames, one of 1,136), whose spread of 48.08 frames is stored rounded to 48.
+    Unsteady,
+}
+
+/// The review's eight latencies: a spread above 1 ms at 48 kHz that rounds to exactly 1 ms.
+const UNSTEADY: [u64; 8] = [1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_000, 1_136];
+
+/// What the card's Measure keeps of [`UNSTEADY`]: (stored spread, judged unsteady).
+fn unsteady_kept() -> (u32, bool) {
+    let summary = transit_playback::onset::summarize(&UNSTEADY).unwrap();
+    let m = transit_playback::external_probe::Measured {
+        frames: u32::try_from(C).unwrap(),
+        spread: summary.std_dev,
+        found: 8,
+        sent: 8,
+        latencies: UNSTEADY.to_vec(),
+        backlog: None,
+        term: false,
+    };
+    crate::external_measure::kept_spread(&m, 48_000)
 }
 
 /// What a pass sets up besides the armed "Take" on "In 1".
@@ -70,6 +91,14 @@ struct Setup {
     other: bool,
     /// Record while already playing (a punch in on the fly) instead of from stop.
     punch: bool,
+    /// The duplex input's capture and render run on callbacks of their own (native WASAPI's two
+    /// loops): the strip's reader keeps a block of slack behind the newest capture block.
+    independent: bool,
+    /// The External Instrument's return as its command spells it (None: "In 1", the track's input).
+    ret: Option<&'static str>,
+    /// A second External Instrument "Synth 2" after "Synth" in track order, returning on the same
+    /// input with this manual latency.
+    second_ms: Option<f32>,
 }
 
 fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
@@ -143,24 +172,30 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
         let installed = transit_playback::device_clock::stepped::install(&c);
         (c, installed)
     });
-    let driver = scarlett_driver();
+    let driver = if setup.independent { scarlett_driver().with_independent_callbacks() } else { scarlett_driver() };
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
     let dir = transit_test_support::TestDir::new(&format!("external-return-placement-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     t.app.autosave_dir = Some(dir.join("Autosave"));
     let synth = new_track(&mut t, "instrument", "Synth", None);
+    let ret = setup.ret.unwrap_or("In 1");
     if let Some(ms) = setup.manual_ms {
         t.app
             .run(
                 "instrument.external",
-                json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1", "manual_ms": ms}),
+                json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": ret, "manual_ms": ms}),
             )
             .unwrap();
     } else if setup.measured.is_some() || setup.unmeasured {
         t.app
             .run("instrument.external", json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1"}))
             .unwrap();
+    }
+    if let Some(ms) = setup.second_ms {
+        let second = new_track(&mut t, "instrument", "Synth 2", None);
+        let p = json!({"track": second.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 2, "return": "In 1", "manual_ms": ms});
+        t.app.run("instrument.external", p).unwrap();
     }
     let take = new_track(&mut t, "audio", "Take", Some("stereo"));
     t.app.run("track.input", json!({"tracks": [take.0], "input": "In 1"})).unwrap();
@@ -237,13 +272,14 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
             rate: 48_000,
             buffer: if kind == Measured::Stale { 128 } else { running },
             frames: u32::try_from(C).unwrap(),
-            spread_frames: 10,
+            spread_frames: if kind == Measured::Unsteady { unsteady_kept().0 } else { 10 },
             notes: 8,
             measured_at: 1,
             input_device: String::new(),
             input_ports: Vec::new(),
             device_rate: 48_000,
             normalized_frames: (current != (kind == Measured::OtherAlignment)).then_some(u32::try_from(C).unwrap()),
+            unsteady: kind == Measured::Unsteady && unsteady_kept().1,
         };
         assert!(t.app.engine.store_external_latency(m), "the measurement is stored for the open input");
     }
@@ -310,6 +346,24 @@ fn an_external_return_with_a_round_trip_lands_on_the_note_and_never_after_its_ca
     assert_eq!(below.onset, zero.onset + 48, "C below T: at its mapped capture position, as today");
 }
 
+/// The strip's reader of an input whose capture and render run on callbacks of their own keeps
+/// one 256-frame block of slack behind the newest capture block's beginning (the monitor ring's
+/// unpaired alignment), so the frame it reads at the latch is a block earlier than the duplex
+/// ordinal: `T` is that block. The note is where the strip reads the zero-latency onset: the zero
+/// pass's onset plus that `T`. Negative control: `T` taken to the newest capture block's beginning
+/// (the ordinal) lands the take one block early.
+#[test]
+fn a_return_through_independent_capture_and_render_callbacks_lands_on_the_note() {
+    const SLACK: i64 = 256;
+    let g = onset_frame();
+    let setup = |ms: f32| Setup { manual_ms: Some(ms), independent: true, ..Setup::default() };
+    let zero = pass("i-zero", Clock::Degraded, setup(0.0), g);
+    let his = pass("i-his", Clock::Degraded, setup(LATENCY_MS), g + C as u64);
+    assert_eq!(his.onset, zero.onset + SLACK, "on the note the strip plays ({} off)", his.onset - zero.onset - SLACK);
+    assert!(his.status.contains("Timing estimated on Take: placed by Synth's latency set by hand"), "{}", his.status);
+    assert!(!his.status.contains("round trip estimated"), "the reader's position was known: {}", his.status);
+}
+
 /// Which takes: the same input recorded while "Synth" holds no External Instrument is an ordinary
 /// take, placed as today (`C` late in this rig); in a mixed pass the ordinary track armed beside
 /// the return keeps today's placement while the return lands on the note. Negative control: a
@@ -343,7 +397,7 @@ struct Refusal {
 /// A punch in on the fly on "Take" (on "In 1") in Write mode, its fader ridden through the pass;
 /// with `manual_ms`, "Synth" is an External Instrument returning on "In 1" with that latency, else
 /// "In 1" is no return. With `resume`, a take-safe locate halfway through resumes the pass.
-fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool) -> Refusal {
+fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str) -> Refusal {
     use transit_engine::shifted_writing::ShiftOutlook;
     let driver = scarlett_driver();
     let again = driver.clone();
@@ -353,7 +407,7 @@ fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool) -> Refusal {
     t.app.autosave_dir = Some(dir.join("Autosave"));
     let synth = new_track(&mut t, "instrument", "Synth", None);
     if let Some(ms) = manual_ms {
-        let p = json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1", "manual_ms": ms});
+        let p = json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": ret, "manual_ms": ms});
         t.app.run("instrument.external", p).unwrap();
     }
     let take = new_track(&mut t, "audio", "Take", Some("stereo"));
@@ -424,7 +478,7 @@ fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool) -> Refusal {
 #[test]
 fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_too() {
     use transit_engine::shifted_writing::ShiftOutlook::{KnownZero, Latched, Possible};
-    let ret = refusal_pass("ret", Some(LATENCY_MS), false);
+    let ret = refusal_pass("ret", Some(LATENCY_MS), false, "In 1");
     assert_eq!(ret.outlooks.first(), Some(&Possible), "may be shifted from the press: {:?}", ret.outlooks);
     assert_eq!(ret.outlooks.last(), Some(&Latched(C)), "then the latched shift (T = 0): {:?}", ret.outlooks);
     assert!(!ret.outlooks.contains(&KnownZero), "never unrestricted during the take: {:?}", ret.outlooks);
@@ -433,12 +487,12 @@ fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_to
     let notice = "Automation writing is unavailable on Take during latency-compensated recording.";
     assert!(ret.said.iter().any(|s| s.starts_with(notice)), "the refusal is said, naming the track: {:?}", ret.said);
     assert_eq!(ret.unavailable, 1, "one notice event for the track and pass");
-    let resumed = refusal_pass("resumed", Some(LATENCY_MS), true);
+    let resumed = refusal_pass("resumed", Some(LATENCY_MS), true, "In 1");
     let possible = resumed.outlooks.iter().filter(|o| **o == Possible).count();
     assert_eq!(possible, 2, "the resumed pass may be shifted from its own preparation: {:?}", resumed.outlooks);
     assert_eq!(resumed.outlooks.last(), Some(&Latched(C)), "and is latched again: {:?}", resumed.outlooks);
     assert_eq!(resumed.points.1, resumed.points.0, "nothing written across the resume");
-    let plain = refusal_pass("plain", None, false);
+    let plain = refusal_pass("plain", None, false, "In 1");
     assert_eq!(plain.outlooks, vec![KnownZero], "an ordinary take is known unshifted");
     assert_eq!(plain.lookback, 0);
     assert!(plain.points.1 > plain.points.0, "Write writes beside an ordinary take ({:?})", plain.points);
@@ -493,4 +547,47 @@ fn a_measured_return_lands_on_the_note_said_only_when_its_figure_is_not_current(
     assert_eq!(none.onset, zero.onset + C, "no latency known: today's placement, the capture position");
     assert!(!none.status.contains("Timing estimated") && !none.status.contains("latency"), "nothing claimed: {}", none.status);
     assert_eq!(none.notices, Vec::new(), "no recording notice");
+}
+
+/// A return named in another case than the track's input ("in 1" against "In 1": one path, as the
+/// I/O map resolves both) is recognized: placed on the note, and automation writing on its track is
+/// refused from the press. Negative control: recognition by spelling leaves it 1,094 late.
+#[test]
+fn a_return_spelled_in_another_case_is_recognized_shifted_and_its_automation_refused() {
+    use transit_engine::shifted_writing::ShiftOutlook::{KnownZero, Possible};
+    let g = onset_frame();
+    let zero = pass("c-zero", Clock::Degraded, Setup { manual_ms: Some(0.0), ..Setup::default() }, g);
+    let his = pass("c-his", Clock::Degraded, Setup { manual_ms: Some(LATENCY_MS), ret: Some("in 1"), ..Setup::default() }, g + C as u64);
+    assert_eq!(his.onset, zero.onset, "on the note ({} off)", his.onset - zero.onset);
+    let refused = refusal_pass("c-refused", Some(LATENCY_MS), false, "in 1");
+    assert_eq!(refused.outlooks.first(), Some(&Possible), "may be shifted from the press: {:?}", refused.outlooks);
+    assert!(!refused.outlooks.contains(&KnownZero), "never unrestricted: {:?}", refused.outlooks);
+    assert_eq!(refused.points.1, refused.points.0, "nothing written on the return's track");
+}
+
+/// A measurement kept through Keep because its notes were unsteady is placed by and said estimated
+/// for that reason, though its stored spread (48.08 frames rounded to 48) reads exactly 1 ms.
+/// Negative control: judging by the rounded spread says nothing.
+#[test]
+fn a_kept_unsteady_measurement_is_estimated_where_its_rounded_spread_reads_steady() {
+    assert_eq!(unsteady_kept(), (48, true), "the review's spread rounds to 48 and needed Keep");
+    let g = onset_frame();
+    let zero = pass("u-zero", Clock::Degraded, Setup { manual_ms: Some(0.0), ..Setup::default() }, g);
+    let kept = pass("u-kept", Clock::Degraded, Setup { measured: Some(Measured::Unsteady), ..Setup::default() }, g + C as u64);
+    assert_eq!(kept.onset, zero.onset, "placed by it, on the note");
+    assert!(kept.status.contains("Timing estimated on Take: placed by Synth's latency measured unsteady"), "{}", kept.status);
+}
+
+/// Two External Instruments returning on one input with different latencies: which one's MIDI plays
+/// into the take is not known at the press, so the first by track order places it ("Synth", 22.8
+/// ms) and its timing is said estimated, naming why. Control: alone, "Synth"'s figure says only
+/// its own source.
+#[test]
+fn two_external_instruments_on_one_return_place_by_the_first_and_say_it_is_estimated() {
+    let g = onset_frame();
+    let zero = pass("two-zero", Clock::Degraded, Setup { manual_ms: Some(0.0), ..Setup::default() }, g);
+    let two = pass("two", Clock::Degraded, Setup { manual_ms: Some(LATENCY_MS), second_ms: Some(10.0), ..Setup::default() }, g + C as u64);
+    assert_eq!(two.onset, zero.onset, "placed by the first instrument's latency ({} off)", two.onset - zero.onset);
+    let said = "Timing estimated on Take: placed by Synth's latency set by hand (the first of 2 External Instruments returning on In 1)";
+    assert!(two.status.contains(said), "{}", two.status);
 }

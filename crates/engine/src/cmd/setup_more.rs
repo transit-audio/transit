@@ -581,6 +581,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 0,
             normalized_frames: None,
+            unsteady: false,
         });
         assert!(e.execute("setup.io_map", &json!({"action": "set", "map": external})).is_err(), "nor an External Instrument figure");
         assert_eq!((e.io_map().clone(), e.io_revision()), before, "the table is left as it was");
@@ -610,6 +611,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 0,
             normalized_frames: None,
+            unsteady: false,
         };
         assert!(!e.store_external_latency(named));
         assert!(e.io_map().external_latency.is_empty());

@@ -21,4 +21,4 @@ track Keys Midi active playlist 0
     ctrl Cc(1) at 41 = 40
     ctrl Cc(1) at 41 = 41
 unplaced 0
-said []
+said ["Timing estimated on Take: placed by Synth's latency set by hand"]

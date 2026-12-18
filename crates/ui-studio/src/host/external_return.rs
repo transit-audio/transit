@@ -44,6 +44,11 @@ pub(crate) struct ExternalReturn {
     pub(crate) unshifted: bool,
 }
 
+/// Why a take is estimated when the strip's read position at the latch was not known, so the
+/// round trip was taken to the newest capture block's beginning (it may be short by the reader's
+/// backlog).
+const ROUND_TRIP_ESTIMATED: &str = "less an interface round trip estimated from the input's newest block";
+
 /// A measured figure's spread above which the card itself called it unsteady (ADR 0020, 1.0 ms).
 const STEADY_MS: f64 = 1.0;
 
@@ -54,28 +59,50 @@ impl StudioApp {
         let reports = self.external_reports();
         let alignment = self.player.as_ref().map(transit_playback::Player::input_alignment).unwrap_or_default();
         let s = self.engine.session();
+        let io = self.engine.io_map();
+        // An input as the I/O map resolves it (case-insensitively, as the strip does): the
+        // resolved path, never the spelling a command kept.
+        let path_of = |name: &str| io.input_path(name).map(|p| p.name.clone());
+        let order = |t: TrackId| s.tracks.iter().position(|k| k.id == t).unwrap_or(usize::MAX);
         let rate = s.sample_rate.hz();
         let running = self.device_rate();
         let mut out = Vec::new();
         for &track in tracks {
             let Some(transit_model::Route::Hardware(input)) = s.track(track).map(|t| &t.mixer.input) else { continue };
-            let found = reports.iter().filter(|r| r.state == transit_mix::ExternalState::Ready && &r.ret == input).find_map(|r| {
-                let t = s.track(r.track).filter(|t| !t.inactive && t.freeze.is_none())?;
-                let c = if alignment == transit_model::Alignment::Valid { r.aligned_latency } else { r.latency };
-                let c = c?;
-                (c > 0).then(|| (t.name.clone(), Samples::from(c), r.source.clone()))
-            });
-            let Some((instrument, latency, source)) = found else { continue };
-            let estimated = match source {
+            let Some(input) = path_of(input) else { continue };
+            let mut found: Vec<_> = reports
+                .iter()
+                .filter(|r| r.state == transit_mix::ExternalState::Ready && path_of(&r.ret).as_ref() == Some(&input))
+                .filter_map(|r| {
+                    let t = s.track(r.track).filter(|t| !t.inactive && t.freeze.is_none())?;
+                    let c = if alignment == transit_model::Alignment::Valid { r.aligned_latency } else { r.latency };
+                    let c = c?;
+                    (c > 0).then(|| (order(r.track), t.name.clone(), Samples::from(c), r.source.clone()))
+                })
+                .collect();
+            // Several External Instruments returning on one input: which one's MIDI plays into
+            // this take is not known at the press, so the first by track order places it and its
+            // timing is estimated (the rule recorded with the amendment's build).
+            found.sort_by_key(|f| f.0);
+            let several = found.len();
+            let Some((_, instrument, latency, source)) = found.into_iter().next() else { continue };
+            let why = match source {
                 Some(ExternalSource::Manual) => Some("set by hand".to_string()),
                 Some(ExternalSource::Stale(m)) => Some(format!("measured at {} kHz / {}", khz(m.rate), m.buffer)),
                 Some(ExternalSource::Measured(m)) if m.hint(running, transit_model::hint_alignment(alignment, rate, running)).is_some() => {
                     Some("measured under another converter alignment".to_string())
                 }
-                Some(ExternalSource::Measured(m)) if f64::from(m.spread_frames) * 1000.0 > STEADY_MS * f64::from(m.rate.max(1)) => {
+                // The measurement's own judgment (made on the unrounded spread); a figure stored
+                // before it was kept is judged by its stored spread.
+                Some(ExternalSource::Measured(m)) if m.unsteady || f64::from(m.spread_frames) * 1000.0 > STEADY_MS * f64::from(m.rate.max(1)) => {
                     Some("measured unsteady".to_string())
                 }
                 _ => None,
+            };
+            let estimated = match (why, several > 1) {
+                (why, false) => why,
+                (None, true) => Some(format!("(the first of {several} External Instruments returning on {input})")),
+                (Some(why), true) => Some(format!("{why} (the first of {several} External Instruments returning on {input})")),
             };
             out.push(ExternalReturn { track, instrument, latency, estimated, unshifted: false });
         }
@@ -112,13 +139,20 @@ impl StudioApp {
         ShiftedTake { outlook: latched.map_or(ShiftOutlook::Possible, ShiftOutlook::Latched), press_lead: ret.latency }
     }
 
-    /// `T` in session samples, once the latch is placed (see the module docs).
-    fn latch_round_trip(&self) -> Option<Samples> {
+    /// `T` in session samples once the latch is placed (see the module docs), and whether it was
+    /// measured to the strip's own read position (false: the newest capture block's beginning
+    /// stood in, so the take's timing is estimated).
+    fn latch_round_trip(&self) -> Option<(Samples, bool)> {
+        #[cfg(test)]
+        if let Some(t) = self.test_round_trip {
+            return t;
+        }
         let r = self.recorder.as_ref()?;
-        let frames = r.latch_round_trip()?;
+        let trip = r.latch_round_trip()?;
+        let frames = trip.frames;
         let (session, device) = (u64::from(self.engine.session().sample_rate.hz()), u64::from(r.sample_rate));
         let t = if device == 0 || device == session { frames } else { (frames * session + device / 2) / device };
-        Samples::try_from(t).ok()
+        Samples::try_from(t).ok().map(|t| (t, trip.exact))
     }
 
     /// Writes each External Instrument return's latched shift into `plan` once the latch is placed,
@@ -138,12 +172,17 @@ impl StudioApp {
             if take.placement.is_some_and(|p| p.shift.is_some()) {
                 continue;
             }
-            let shift = t.map_or(0, |t| transit_engine::take_placement::external_return_shift(ret.latency, t));
+            let shift = t.map_or(0, |(t, _)| transit_engine::take_placement::external_return_shift(ret.latency, t));
+            if t.is_some_and(|(_, exact)| !exact) && ret.estimated.is_none() {
+                ret.estimated = Some(ROUND_TRIP_ESTIMATED.to_string());
+            }
             if t.is_none() {
                 log::warn!("recording: the return of {} is placed as captured: the input's round trip is not known", ret.instrument);
                 ret.unshifted = true;
             }
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
+            // The figure's source travels with the plan, so recovery says what the pass says.
+            take.estimated = ret.estimated.as_ref().map(|why| format!("{}'s latency {why}", ret.instrument));
             changed = true;
         }
         changed
@@ -173,24 +212,27 @@ impl StudioApp {
     /// the instrument and why. A return placed as today (`C` not above `T`) makes no claim. A
     /// return placed without its instrument's latency because `T` never became known is said as a
     /// notice on its track (it leads the pass's report with the other recording outcomes).
-    pub(super) fn external_return_notes(&mut self, plan: &transit_engine::io::Recording) -> Vec<String> {
+    pub(super) fn external_return_notes(&mut self, plan: &transit_engine::io::Recording, placed: &[transit_model::ClipId]) -> Vec<String> {
         use transit_engine::recording_notice::{Reason, Said};
+        // Only of a take that placed a clip (as recovery says it): a pass stopped before anything
+        // was recorded has no take to be late.
+        let s = self.engine.session();
+        let placed_on = |track: TrackId| placed.iter().any(|c| s.find_clip(*c).is_some_and(|(t, _)| t == track));
         let unshifted: Vec<Said> = self
             .external_return
             .iter()
-            .filter(|r| r.unshifted && plan.takes.iter().any(|t| t.track == r.track))
+            .filter(|r| r.unshifted && plan.takes.iter().any(|t| t.track == r.track) && placed_on(r.track))
             .map(|r| Said::new(r.track, Reason::LatencyNotApplied(separate_device_note(&r.instrument))))
             .collect();
         self.engine.say_recording_outcomes(plan.pass_id, &unshifted);
         let s = self.engine.session();
-        let shifted = |track: TrackId| plan.takes.iter().any(|t| t.track == track && t.placement.and_then(|p| p.shift).is_some_and(|s| s > 0));
-        self.external_return
+        plan.takes
             .iter()
-            .filter(|r| shifted(r.track))
-            .filter_map(|r| {
-                let why = r.estimated.as_deref()?;
-                let track = s.track(r.track).map_or("", |t| t.name.as_str());
-                Some(format!("Timing estimated on {track}: placed by {}'s latency {why}", r.instrument))
+            .filter(|t| t.placement.and_then(|p| p.shift).is_some_and(|s| s > 0) && self.external_return.iter().any(|r| r.track == t.track))
+            .filter_map(|t| {
+                let source = t.estimated.as_deref()?;
+                let track = s.track(t.track).map_or("", |k| k.name.as_str());
+                Some(transit_engine::take_placement::estimated_note(track, source))
             })
             .collect()
     }

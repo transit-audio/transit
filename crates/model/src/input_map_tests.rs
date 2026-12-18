@@ -235,6 +235,7 @@ fn an_external_instrument_figure_applies_only_through_its_input() {
         input_ports: Vec::new(),
         device_rate: 0,
         normalized_frames: None,
+        unsteady: false,
     };
     let mut out = IoMap::for_device("JACK", "Headset", 0, 2);
     out.set_external_latency(fig);

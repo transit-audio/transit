@@ -280,6 +280,11 @@ pub struct StudioApp {
     /// them when the writer wrote its lead.
     #[cfg(test)]
     pub(crate) test_press_lead: Option<transit_playback::record::press::PressLead>,
+    /// The input's round trip `T` the host reads in place of the recorder's: `Some(None)` never
+    /// known (as for an input opened on another device than the output, so an External
+    /// Instrument's return keeps its shift unknown until Stop), `Some(Some((T, exact)))` known.
+    #[cfg(test)]
+    pub(crate) test_round_trip: Option<Option<(transit_time::Samples, bool)>>,
     /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
     #[cfg(test)]
     finished_test_unplaced: Option<String>,
@@ -532,6 +537,8 @@ impl StudioApp {
             finished_test_takes: None,
             #[cfg(test)]
             test_press_lead: None,
+            #[cfg(test)]
+            test_round_trip: None,
             #[cfg(test)]
             finished_test_unplaced: None,
             #[cfg(test)]

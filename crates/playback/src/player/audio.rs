@@ -228,6 +228,8 @@ struct Basis {
     host_ns: u64,
     /// The input frame chosen from the duplex stream's own position, when there is one.
     input_frame: Option<u64>,
+    /// The input frame the strip reads with that output block (the monitor reader's position).
+    read_frame: Option<u64>,
     approximate: bool,
 }
 

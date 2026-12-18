@@ -561,6 +561,22 @@ fn record(reference: Reference, pass: Pass, clock: Clock) -> String {
         format!("output ch1 {}\noutput ch2 {}\n", output_runs(&r.out[0]), output_runs(&r.out[1]))
     };
     if let Pass::Crash(_) = pass {
+        // The input's placement at the latch is made by the device clock's service thread: host
+        // frames only (no more input) until it is, so what the host wrote from it (an External
+        // Instrument return's shift) never depends on that thread's timing. A pass killed before
+        // its latch has nothing to wait for.
+        let placed = |r: &Rig| r.t.app.recorder.as_ref().is_none_or(|rec| rec.applied_start().is_none() || rec.latch_round_trip().is_some());
+        transit_rt::testing::stall::until("the latch's input placement is made", || {
+            let done = placed(&r);
+            if !done {
+                r.t.frames(1);
+            }
+            done
+        });
+        if r.t.app.recorder.as_ref().is_some_and(|rec| rec.applied_start().is_some()) {
+            // One more frame: the host writes what it read from the placement.
+            r.t.frames(1);
+        }
         // The process dies here. The take writer ends through a join once it has written all the
         // input delivered so far, with no final header; the autosave writer ends with what it
         // wrote; nothing of the pass is finalized. Recovery then reads exactly what was captured.
@@ -647,6 +663,9 @@ fn placement_matches_the_baseline() {
 /// The press lead through the host, on this rig (ADR 0073 rules 3.12 and 3.13; the S5 lane's tests).
 #[path = "press_host_tests.rs"]
 mod press_host_tests;
+#[cfg(test)]
+#[path = "press_return_host_tests.rs"]
+mod press_return_host_tests;
 
 /// N7 through the host, on this rig.
 #[path = "press_midi_host_tests.rs"]

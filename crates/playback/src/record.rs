@@ -328,6 +328,16 @@ pub struct Recorder {
     seen: (u64, Instant),
 }
 
+/// The interface round trip `T` of a latched pass ([`Recorder::latch_round_trip`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundTrip {
+    /// Input device frames from the frame the strip read at the latch to the frame placed there.
+    pub frames: u64,
+    /// Measured to the strip's own read position; false when the newest capture block's
+    /// beginning stood in for it (the figure may be short by the reader's backlog).
+    pub exact: bool,
+}
+
 /// The input callbacks: device samples arrive as `f32` chunks from the adapter's preallocated
 /// scratch (so the callback never allocates), then feed the monitor ring and, while armed, the
 /// capture.
@@ -366,7 +376,7 @@ fn capture_callbacks(
                     probe.record(samples, channels, position.map(|p| p + offset as u64));
                 }
                 let feed = |at: usize, frames: &[f32]| {
-                    mon.push(frames);
+                    mon.push_at(first_frame.checked_add(at as u64), frames);
                     // The input's history first, so a take that sees a block in the capture FIFO
                     // finds it committed in the history too (the handoff, ADR 0073 rule 3.13).
                     if let Some(frame) = first_frame.checked_add(at as u64) {
@@ -549,6 +559,9 @@ impl Recorder {
         }
         let (callback_clock, clock) = crate::device_clock::stream_clock(crate::device_clock::Direction::Input, format.rate)
             .map_err(|error| ab::OpenError::Other(error.into()))?;
+        if let Some(progress) = &progress {
+            monitor.set_progress(progress.clone());
+        }
         let (capture, on_error) = capture_callbacks(&shared, &monitor, callback_clock, progress, loop_probe, tap);
         let (stream, achieved) = backend.open_capture(endpoint, request, capture, on_error)?;
         let input_identity = stream.opened_capture().unwrap_or_else(|| ab::CaptureEndpoint { id: endpoint.id.clone(), name: endpoint.name.clone() });
@@ -706,14 +719,23 @@ impl Recorder {
 
     /// The interface round trip today's placement already removes (ADR 0073 amendment 2026-12-16,
     /// `T`), in input device frames, once the latch is placed: the input frame placed at the latch
-    /// (captured when the latch's output frame was presented) less the input frame the plan reads
-    /// while it renders that output frame (the duplex ordinal the audio thread published with the
-    /// latch). None before the latch is placed, and without a duplex ordinal (an input on another
-    /// device), where the mapping gives no such pair.
-    pub fn latch_round_trip(&self) -> Option<u64> {
+    /// (captured when the latch's output frame was presented) less the input frame the strip reads
+    /// while it renders that output frame (the monitor reader's own position, published with the
+    /// latch), whatever backlog that reader keeps (an unpaired device keeps a block more than the
+    /// newest capture block's beginning). None before the latch is placed, and without a duplex
+    /// input (an input on another device), where the mapping gives no such pair.
+    ///
+    /// When the reader's position was not known at the latch (no read yet, or a read about to
+    /// realign), the newest capture block's beginning stands in: [`RoundTrip::exact`] is false
+    /// and the figure may be short by the reader's backlog.
+    pub fn latch_round_trip(&self) -> Option<RoundTrip> {
         let placed = self.latch_input.as_ref()?.frame()?;
-        let read = self.record_start.as_ref()?.fallback()?.input_frame?;
-        Some(placed.saturating_sub(read))
+        let start = self.record_start.as_ref()?;
+        let (read, exact) = match start.strip_frame() {
+            Some(read) => (read, true),
+            None => (start.fallback()?.input_frame?, false),
+        };
+        Some(RoundTrip { frames: placed.saturating_sub(read), exact })
     }
 
     /// Why this pass's takes hold their audio but cannot be placed (#846): the start lies before

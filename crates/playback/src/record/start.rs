@@ -156,6 +156,11 @@ struct Shared {
     /// `u64::MAX` until the stream has delivered a block, and always for a separate input device.
     input_next: AtomicU64,
     input_block: AtomicU64,
+    /// The input device frame the monitor's reader (the strip) reads next, published by the ring
+    /// after each read (`NO_FRAME`: not known, a read is about to realign, or no ring publishes).
+    read_next: AtomicU64,
+    /// The strip's read frame the audio thread published with the latch (`NO_FRAME`: none).
+    read_frame: AtomicU64,
     /// Input frame the audio thread chose for the origin without a host-time map (`NO_FRAME`: none).
     fallback_frame: AtomicU64,
     /// The take is placed by the degraded policy rather than a validated clock map.
@@ -223,6 +228,12 @@ impl InputProgress {
         self.shared.input_block.store(block_frames, Ordering::Relaxed);
         self.shared.input_next.store(next_frame, Ordering::Release);
     }
+
+    /// The input device frame the monitor's reader reads next (None: not known now). One store;
+    /// callable from the audio thread (the ring publishes it after each read).
+    pub(crate) fn publish_read(&self, frame: Option<u64>) {
+        self.shared.read_next.store(frame.unwrap_or(NO_FRAME), Ordering::Release);
+    }
 }
 
 /// Main-side ticket issuer. Keep one issuer for the lifetime of the audio runtime.
@@ -271,6 +282,8 @@ pub fn pair(engine: EngineEpoch) -> (Control, Publisher) {
         audio: AtomicBool::new(false),
         input_next: AtomicU64::new(NO_FRAME),
         input_block: AtomicU64::new(0),
+        read_next: AtomicU64::new(NO_FRAME),
+        read_frame: AtomicU64::new(NO_FRAME),
         fallback_frame: AtomicU64::new(NO_FRAME),
         approximate: AtomicBool::new(false),
         press_ns: AtomicU64::new(NO_FRAME),
@@ -421,11 +434,27 @@ impl Publisher {
     /// and whether the placement is approximate. Started is published from any non-terminal stage
     /// of the ticket (a count-in or a clock wait ends in it).
     pub fn start_placed(&mut self, ticket: Ticket, point: Point, input_frame: Option<u64>, approximate: bool) -> bool {
+        self.start_placed_reading(ticket, point, input_frame, None, approximate)
+    }
+
+    /// As [`Publisher::start_placed`], also publishing the input frame the strip reads while it
+    /// renders the latch's output frame (`read_frame`, from [`Publisher::strip_input_frame`]): with
+    /// the input frame placed at the latch it gives the round trip the placement removes (ADR 0073
+    /// amendment 2026-12-16, `T`).
+    pub fn start_placed_reading(
+        &mut self,
+        ticket: Ticket,
+        point: Point,
+        input_frame: Option<u64>,
+        read_frame: Option<u64>,
+        approximate: bool,
+    ) -> bool {
         if point.position.denominator == 0 || point.position.fraction >= point.position.denominator {
             return false;
         }
         let Some(current) = self.live(ticket) else { return false };
         self.shared.fallback_frame.store(input_frame.unwrap_or(NO_FRAME), Ordering::Release);
+        self.shared.read_frame.store(read_frame.unwrap_or(NO_FRAME), Ordering::Release);
         self.shared.approximate.store(approximate, Ordering::Release);
         self.shared.host_ns.store(point.host_ns, Ordering::Release);
         self.shared.output_frame.store(point.output_frame, Ordering::Release);
@@ -536,6 +565,16 @@ impl Publisher {
     /// Does this pass record audio input (so the take needs the input aligned to the output)?
     pub fn audio_pass(&self) -> bool {
         self.shared.audio.load(Ordering::Relaxed)
+    }
+
+    /// The input frame the monitor's reader (the strip) reads next: the frame the plan renders
+    /// with the output block about to render, whatever backlog the reader keeps (an unpaired
+    /// device keeps a block more than the newest capture block's beginning). `None` when no ring
+    /// publishes one (an input on another device), before its first read, and while a read is
+    /// about to realign it.
+    pub fn strip_input_frame(&self) -> Option<u64> {
+        let next = self.shared.read_next.load(Ordering::Acquire);
+        (next != NO_FRAME).then_some(next)
     }
 
     /// The input frame that coincides with the output block about to render when the
@@ -710,6 +749,18 @@ impl Reader {
         let frame = self.shared.fallback_frame.load(Ordering::Acquire);
         let approximate = self.shared.approximate.load(Ordering::Acquire);
         (self.shared.state.load(Ordering::Acquire) == before).then_some(Fallback { input_frame: (frame != NO_FRAME).then_some(frame), approximate })
+    }
+
+    /// The input frame the strip read while rendering the latch's output frame, published with
+    /// the latch ([`Publisher::start_placed_reading`]), validated against a concurrent rearm; None
+    /// when it was not known then.
+    pub fn strip_frame(&self) -> Option<u64> {
+        let before = self.shared.state.load(Ordering::Acquire);
+        if before != self.ticket.sequence | STARTED {
+            return None;
+        }
+        let frame = self.shared.read_frame.load(Ordering::Acquire);
+        (self.shared.state.load(Ordering::Acquire) == before && frame != NO_FRAME).then_some(frame)
     }
 
     /// At most two state reads. An intervening rearm discards the payload.

@@ -873,7 +873,7 @@ impl StudioApp {
             report = append_note(&report, ". ", APPROXIMATE_TAKE);
         }
         if audio && pass.refused.is_none() {
-            for note in self.external_return_notes(&plan) {
+            for note in self.external_return_notes(&plan, &pass.audio) {
                 log::info!("recording: {note}");
                 report = append_note(&report, ". ", &note);
             }
