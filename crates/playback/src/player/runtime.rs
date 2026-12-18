@@ -133,8 +133,8 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn low_latency_bypasses(&self) -> std::collections::BTreeSet<u64> {
         self.control.sessions.bridge.low_latency_bypasses()
     }
-    pub fn own_latency(&self, track: &transit_model::Track) -> usize {
-        self.control.sessions.bridge.own_latency(track)
+    pub fn own_latency(&self, session: &transit_model::Session, track: transit_model::TrackId) -> usize {
+        self.control.sessions.bridge.own_latency(session, track)
     }
 
     pub fn update_session(&mut self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {

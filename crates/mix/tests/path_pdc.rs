@@ -784,3 +784,35 @@ fn moving_an_insert_keeps_the_chain_latency() {
     assert_aligned("after the move", &moved);
     assert_eq!(render(&moved).1, latency, "the chain's latency does not depend on its order");
 }
+
+/// ADR 0073 rule 3.1: an audio track monitored through transit is MONITORED under `Auto` when its
+/// own path to Main holds a running reported latency. Its path is the whole route the plan
+/// compensates: its strip, the group it feeds and the master chain. The case: "Vox" with nothing
+/// on its own strip, out to a group whose aux carries 1,024, so the plan's `A` is 1,024; Vox's
+/// path holds 1,024 (counting its strip alone gave 0: `Auto` resolved HEARD and the take, sung to
+/// what was monitored, would land 1,024 early). Controls: a dry track straight to Main holds 0;
+/// the aux's own path holds its 1,024; a master insert is on every path.
+#[test]
+fn a_tracks_own_path_to_main_is_its_whole_route() {
+    let mut s = session();
+    let vox = impulse_track(&mut s, "Vox");
+    let dry = impulse_track(&mut s, "Dry");
+    let g = bus(&mut s, "Group");
+    let group = aux(&mut s, "Group", g, vec![delay(1_024)], Route::Main);
+    s.track_mut(vox).unwrap().mixer.output = Route::Bus(g);
+    let path = |s: &Session| {
+        let mut compiler = PlanCompiler::new(target(), PlanLimits::default());
+        let mut make = |spec: &InstanceSpec, _: transit_mix::SlotGen| instance(s, spec).map(|plugin| NewInstance { plugin, refused_state: false });
+        let mut env = compiler.compile(Arc::new(s.clone()), compiler.active(), PlanGeneration::from_raw(1), &mut make).unwrap();
+        let mut mix = MixEngine::realtime(target());
+        assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted);
+        compiler.reclaim(env);
+        [vox, dry, group].map(|t| compiler.own_latency(s, t))
+    };
+    assert_eq!(render(&s).1, 1_024, "the plan's compensation A");
+    assert_eq!(path(&s), [1_024, 0, 1_024], "Vox through the group; Dry straight to Main; the group's aux");
+    let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Master"));
+    s.track_mut(master).unwrap().mixer.inserts[0] = Some(delay(64));
+    assert_eq!(render(&s).1, 1_088, "the plan's compensation with the master insert");
+    assert_eq!(path(&s), [1_088, 64, 1_088], "the master chain is on every path to the ears");
+}

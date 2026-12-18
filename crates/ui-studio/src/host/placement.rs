@@ -13,9 +13,12 @@
 //! through a hosted instrument the track routes to (a question for the record, see the step's
 //! notes), so it keeps today's placement.
 //!
-//! **The own path** is the track's own strip: its instrument, MIDI effect chain and running
-//! inserts as the active plan counts them, and its hardware inserts. A bus or the master chain on
-//! its way to Main is not counted.
+//! **The own path** to Main is the track's whole route as the active plan runs it: its strip
+//! (instrument, MIDI effect chain, running inserts, hardware inserts), every bus aux and group it
+//! feeds, and the master chain, the longest such route counted. A track monitored through a latent
+//! group is MONITORED like one monitored through its own latent insert: what the performer hears
+//! of themselves passes through both. (`D_L` itself is Main's compensation `A` of the whole plan,
+//! whatever the route.)
 //!
 //! **Shifts.** MONITORED: 0 (rule 2.2). HEARD: `D_L`, the compensation entry containing the
 //! latch's output frame ([`transit_playback::record::start::HeardDelay`]), from the latch on; a
@@ -84,7 +87,7 @@ impl StudioApp {
                     Placement::Monitored => Some(Reference::Monitored),
                     Placement::Auto => {
                         let monitored = t.mixer.input_monitor || (t.mixer.record_arm && self.ui.monitor_armed);
-                        let own = self.player.as_ref().map_or(0, |p| p.own_latency(t));
+                        let own = self.player.as_ref().map_or(0, |p| p.own_latency(self.engine.session(), t.id));
                         Some(if monitored && own > 0 { Reference::Monitored } else { Reference::Heard })
                     }
                 }

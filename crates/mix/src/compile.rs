@@ -188,6 +188,29 @@ impl Shadow {
             .fold(midi, |a, (_, sl)| a.saturating_add(sl.raw_latency.load(std::sync::atomic::Ordering::Acquire)))
     }
 
+    /// Each instrument and insert slot's reported latency in this plan, an External Instrument's
+    /// latency (with live input), and each running MIDI effect chain's: what the plan's
+    /// compensation was built from (as `build` collects it).
+    fn raw_latencies(&self, live_input: bool) -> SlotLatencies {
+        let mut raw: SlotLatencies = self
+            .slots
+            .iter()
+            .filter(|(_, sl)| matches!(sl.kind, CellKind::Insert | CellKind::Instrument))
+            .map(|(k, sl)| (*k, sl.raw_latency.load(std::sync::atomic::Ordering::Acquire)))
+            .collect();
+        if let Some(d) = &self.desc {
+            for (track, spec) in &d.external {
+                raw.insert((*track, INSTRUMENT_SLOT), if live_input && !spec.src.is_empty() { spec.latency as usize } else { 0 });
+            }
+            for (track, figures) in &d.midi {
+                if self.slots.iter().any(|((t, _), sl)| t == track && sl.kind == CellKind::Instrument) {
+                    raw.insert((*track, crate::MIDI_CHAIN_SLOT), crate::midi_fx::latency::sum(figures));
+                }
+            }
+        }
+        raw
+    }
+
     /// The live strip of `track` a new strip of this shape takes over (its index), if any.
     fn movable_strip(&self, track: TrackId, ch: u16, layout: u16) -> Option<(usize, &ShadowStrip)> {
         self.strips.iter().enumerate().find(|(_, x)| x.track == track && x.ch == ch && x.layout == layout && x.generation != SlotGen::VACANT)
@@ -417,15 +440,17 @@ impl PlanCompiler {
         self.active.desc.as_ref().map(|d| d.bypass.clone()).unwrap_or_default()
     }
 
-    /// The latency on `track`'s own strip in the active plan (ADR 0073 rule 3.1's own path, step
-    /// S2): its MIDI effect chain, instrument and running inserts as reported now (Low Latency's
-    /// bypassed slots left out), and its hardware inserts. A bus or the master chain on its way to
-    /// Main is not counted.
+    /// The latency on `track`'s own path to Main in the active plan (ADR 0073 rule 3.1, step S2):
+    /// the longest running route from the track to Main and through the master chain, or to an
+    /// output path, as Low Latency walks it: its own strip (MIDI effect chain, instrument, running
+    /// inserts, hardware inserts), every bus aux and group it feeds, and the master chain, each at
+    /// the latency its slots report now, Low Latency's bypassed slots left out. `s` is the session
+    /// the plan was compiled from. 0 for a track the session does not hold.
     #[must_use]
-    pub fn own_latency(&self, track: &Track) -> usize {
+    pub fn own_latency(&self, s: &Session, track: TrackId) -> usize {
         let bypass = self.low_latency_bypasses();
-        let hardware = if self.live_input { crate::hardware::latency_of(track, &self.io, self.target.sample_rate) } else { 0 };
-        self.active.track_latency(track, &bypass, false).saturating_add(hardware)
+        let target = RenderTarget { in_channels: if self.live_input { self.target.in_channels } else { 0 }, ..self.target };
+        crate::low_latency::route_latency(s, &self.io, target, &self.active.raw_latencies(self.live_input), &bypass, track)
     }
 
     /// A compiler for an engine made with [`MixEngine::realtime`]`(target)`.

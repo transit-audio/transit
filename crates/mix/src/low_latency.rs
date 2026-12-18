@@ -117,6 +117,26 @@ pub fn low_latency_bypass(
     selected
 }
 
+/// The longest live route from `track` to a terminal (Main, which counts the master chain, or an
+/// output path), the track's own cost included, by the walk [`low_latency_bypass`] uses, with the
+/// `selected` slots left out (ADR 0073 rule 3.1's own path to Main). 0 for a track the session
+/// does not hold or whose route reaches no terminal.
+pub(crate) fn route_latency(
+    s: &Session,
+    io: &transit_model::IoMap,
+    target: RenderTarget,
+    raw: &SlotLatencies,
+    selected: &BTreeSet<u64>,
+    track: TrackId,
+) -> usize {
+    let Some((i, t)) = s.tracks.iter().enumerate().find(|(_, t)| t.id == track) else { return 0 };
+    let graph = Paths::new(s, io, target, true);
+    let own = graph.costs(s, io, target, raw, selected, false);
+    let (_, suffix) = graph.walk(&own, &graph.heads(s, raw), &graph.seeds);
+    let node = if t.kind == TrackKind::Master { graph.main } else { i };
+    suffix.get(node).copied().flatten().unwrap_or(0)
+}
+
 fn hardware_cost(t: &Track, io: &transit_model::IoMap, target: RenderTarget, sinks: &[SinkSpec]) -> usize {
     hardware::specs_of(t, io, sinks, target.in_channels, target.sample_rate)
         .iter()
