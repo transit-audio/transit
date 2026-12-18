@@ -5,7 +5,7 @@
 //! is the command's error. The Audio Devices rows run these same commands.
 
 use super::*;
-use transit_model::midi_sync::{SyncChange, SyncRefusal, SyncSwitch};
+use transit_model::midi_sync::{OutputWire, SyncChange, SyncRefusal, SyncSwitch};
 
 /// The commands, in the catalog's order.
 pub(crate) const IDS: [&str; 5] = ["midi.sync", "midi.sync_output", "midi.sync_input", "midi.sync_follow", "midi.sync_resync"];
@@ -47,6 +47,15 @@ fn delay_param(id: &str, p: &Value) -> Result<Option<f32>, String> {
         None => Ok(None),
         // Never refused for its size: the transaction clamps it (installment 1b ruling 3).
         Some(v) => v.as_f64().map(|v| Some(v as f32)).ok_or_else(|| bad(id, "`delay_ms` must be a number")),
+    }
+}
+
+fn wire_param(id: &str, p: &Value) -> Result<Option<OutputWire>, String> {
+    match p.get("wire").map(Value::as_str) {
+        None => Ok(None),
+        Some(Some("din")) => Ok(Some(OutputWire::Din)),
+        Some(Some("usb")) => Ok(Some(OutputWire::Usb)),
+        Some(_) => Err(bad(id, "`wire` must be din or usb")),
     }
 }
 
@@ -149,6 +158,7 @@ impl StudioApp {
             }
         }
         let delay = delay_param(ID, p)?;
+        let wire = wire_param(ID, p)?;
         let world = self.sync_world();
         let known = world.outputs.iter().flatten().any(|c| c.same_port(&port)) || self.ui.midi_sync.output(&port).is_some();
         if !known {
@@ -159,7 +169,10 @@ impl StudioApp {
         let mut changes: Vec<SyncChange> =
             switches.into_iter().map(|(switch, on)| SyncChange::OutputSwitch { port: port.clone(), switch, on }).collect();
         if let Some(ms) = delay {
-            changes.push(SyncChange::OutputDelay { port, ms });
+            changes.push(SyncChange::OutputDelay { port: port.clone(), ms });
+        }
+        if let Some(wire) = wire {
+            changes.push(SyncChange::OutputWire { port, wire });
         }
         self.sync_transact(&changes)
     }

@@ -289,6 +289,9 @@ pub struct StudioApp {
     /// Instrument's return keeps its shift unknown until Stop), `Some(Some((T, exact)))` known.
     #[cfg(test)]
     pub(crate) test_round_trip: Option<Option<(transit_time::Samples, bool)>>,
+    /// The lines the External Instrument return's recognition and placement logged.
+    #[cfg(test)]
+    pub(crate) external_return_log: Vec<String>,
     /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
     #[cfg(test)]
     finished_test_unplaced: Option<String>,
@@ -425,6 +428,8 @@ pub struct StudioApp {
     loop_seen: Option<Range>,
     record_hint: Option<(f64, String)>,
     midi_transport: midi_transport::State,
+    /// Notes the MIDI output withheld, said once per track and port per playing run (ADR 0071 C2).
+    withheld: host::output_notice::Withheld,
     /// Sending sync to MIDI devices (ADR 0043 section 5): the interface's state between frames.
     midi_sync: midi_sync::State,
     /// The positions the host owns (ADR 0062 section 9, B11).
@@ -566,6 +571,8 @@ impl StudioApp {
             #[cfg(test)]
             test_round_trip: None,
             #[cfg(test)]
+            external_return_log: Vec::new(),
+            #[cfg(test)]
             finished_test_unplaced: None,
             #[cfg(test)]
             finished_test_midi: None,
@@ -640,6 +647,7 @@ impl StudioApp {
             loop_seen: None,
             record_hint: None,
             midi_transport: midi_transport::State::default(),
+            withheld: host::output_notice::Withheld::default(),
             midi_sync: midi_sync::State::default(),
             positions: host::Positions::default(),
             quit_requested: false,
