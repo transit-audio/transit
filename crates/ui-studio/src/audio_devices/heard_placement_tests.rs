@@ -69,7 +69,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     let driver = scarlett_driver();
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
-    t.app.placement.test_apply = apply;
+    t.app.placement.test_apply = Some(apply);
     let dir = transit_test_support::TestDir::new(&format!("heard-placement-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     t.app.autosave_dir = Some(dir.join("Autosave"));

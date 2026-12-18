@@ -55,9 +55,10 @@ pub(crate) struct PassPlacement {
     /// With the switch on: the pass's HEARD MIDI tracks (an external destination): placed by each
     /// event's arrival less `D_L` (amendment 2026-12-12, Part 1.1).
     heard_midi: Vec<TrackId>,
-    /// Tests: the switch on for this app (the test seam).
+    /// Tests: the switch for this app when set, on or off whatever [`APPLY_HEARD_SHIFTS`] says (the
+    /// test seam), so a fixture's switch-off control stays a real control once the constant is on.
     #[cfg(test)]
-    pub(crate) test_apply: bool,
+    pub(crate) test_apply: Option<bool>,
     /// Tests: `D_L` is held back from the host while set, as when its publication follows the
     /// pass's first journal update (the pending path of rule 3.12).
     #[cfg(test)]
@@ -68,8 +69,8 @@ impl StudioApp {
     /// THE SWITCH ([`APPLY_HEARD_SHIFTS`]), or a test's seam.
     pub(crate) fn heard_shifts_applied(&self) -> bool {
         #[cfg(test)]
-        if self.placement.test_apply {
-            return true;
+        if let Some(apply) = self.placement.test_apply {
+            return apply;
         }
         APPLY_HEARD_SHIFTS
     }

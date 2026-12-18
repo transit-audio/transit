@@ -57,7 +57,7 @@ pub(super) fn heard_rig(tag: &str, apply: bool) -> (StudioApp, TrackId, transit_
     let dir = transit_test_support::TestDir::new(&format!("heard-punch-{tag}"));
     let mut app = app();
     app.autosave_dir = Some(dir.join("Autosave"));
-    app.placement.test_apply = apply;
+    app.placement.test_apply = Some(apply);
     let bed = TrackId(app.run("track.new", json!({"kind": "audio", "name": "Bed"})).unwrap()["tracks"][0].as_u64().unwrap());
     {
         let s = app.engine.session_mut();

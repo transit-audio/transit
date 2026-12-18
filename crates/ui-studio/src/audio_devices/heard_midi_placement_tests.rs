@@ -55,7 +55,7 @@ fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
     let driver = scarlett_driver();
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
-    t.app.placement.test_apply = apply;
+    t.app.placement.test_apply = Some(apply);
     t.app.placement.test_withhold_heard = late;
     let dir = transit_test_support::TestDir::new(&format!("heard-midi-placement-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
