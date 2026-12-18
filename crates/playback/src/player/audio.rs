@@ -254,6 +254,10 @@ pub(super) struct Audio {
     /// represent restarts the converter, [`Transport::re_anchor`]).
     #[cfg(test)]
     restarts: u64,
+    /// Test seam: the next fill fails after it rendered (a fault the callback reports), so what it
+    /// rendered was never presented.
+    #[cfg(test)]
+    fail_next_fill: bool,
     /// Tests: a closure the callback runs at each point of its press path ([`PressHookAt`]),
     /// standing in for Main acting between two of the callback's steps (kept, never dropped in it;
     /// the closure decides at which points it acts).
@@ -423,6 +427,8 @@ impl Audio {
                 #[cfg(test)]
                 restarts: 0,
                 #[cfg(test)]
+                fail_next_fill: false,
+                #[cfg(test)]
                 press_hook: None,
                 ext_probe: None,
                 render_tap: None,
@@ -590,6 +596,13 @@ impl Audio {
     }
     fn consumed(&mut self, frames: usize) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
+        // The frames just given to the device are presented, whatever happens to the rest of the
+        // block (#614, confirmed writes): the frontier is the render ordinal after the last one.
+        if frames > 0 && self.transport.playing && self.pending > 0 {
+            let step = u64::from(self.sample_rate) * u64::from(self.transport.speed);
+            let block = self.plans.engine().heard_block().ordinal;
+            self.plans.write_presented_to(block.saturating_add(self.read.last_consumed(step)).saturating_add(1));
+        }
         self.transport.consumed(frames, &self.shared)?;
         if self.transport.playing
             && !self.transport.loop_engaged
@@ -639,6 +652,8 @@ impl Audio {
         {
             self.restarts += 1;
         }
+        // What was rendered past the presentation frontier is never presented (#614).
+        self.plans.write_discard_unpresented();
         self.pending = 0;
         self.read.reset();
         self.history.reset();

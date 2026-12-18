@@ -203,6 +203,8 @@ pub(super) fn track_header(
     }
     if resp.drag_started() {
         app.arrange.gesture = Some(Gesture::Volume { track: t.id, start_db: db });
+        // In Touch or Latch the drag is a grab (the grab rule, `automation::grab`).
+        crate::automation::grab::begin(app, t.id, db);
     }
     if resp.dragged()
         && let Some(Gesture::Volume { track, start_db }) = app.arrange.gesture.clone()
@@ -214,8 +216,10 @@ pub(super) fn track_header(
         let _ = app.execute_ui_merged("mix.volume", &json!({"tracks": [t.id.0], "db": target}), &crate::mixer::fader_key(t.id));
         crate::automation::note_pass_edit(app);
     }
-    if resp.drag_stopped() {
-        app.arrange.gesture = None;
+    if resp.drag_stopped()
+        && let Some(Gesture::Volume { track, .. }) = app.arrange.gesture.take()
+    {
+        crate::automation::grab::end(app, track);
     }
     if crate::widgets::reset_click(&resp) {
         let _ = app.run("mix.volume", json!({"tracks": [t.id.0], "db": 0.0}));

@@ -21,6 +21,15 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
 }
 /// [`fixture_session`] on stream generation `generation` (a device change or reopen).
 pub(super) fn fixture_generation(device_rate: u32, session: Arc<Session>, generation: u64) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+    fixture_rates(device_rate, 48_000, session, generation)
+}
+/// [`fixture_generation`] with the mix rendering at `render_rate` (the session rate).
+pub(super) fn fixture_rates(
+    device_rate: u32,
+    render_rate: u32,
+    session: Arc<Session>,
+    generation: u64,
+) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
         position_map: std::sync::atomic::AtomicU64::new(0),
@@ -35,7 +44,7 @@ pub(super) fn fixture_generation(device_rate: u32, session: Arc<Session>, genera
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
     });
-    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
+    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: render_rate, max_block: 512, out_channels: 0, in_channels: 0 };
     let key = ClockKey { generation, domain: 1, direction: Direction::Output };
     let (mut control, audio) = pair(target, PlanLimits::default(), key, device_rate, Arc::clone(&shared)).unwrap();
     control.request(session, None).unwrap();
@@ -1453,6 +1462,8 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
     assert!(moved(false) > 0, "a bare MIDI-out track still moves with the delayed mix");
 }
 
+mod confirm_paths;
+mod confirm_play;
 mod converter;
 mod count_in;
 pub(super) mod fakes;
@@ -1466,3 +1477,4 @@ mod press_copy;
 mod preview;
 mod record_off;
 mod speed;
+mod write_play;

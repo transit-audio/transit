@@ -131,8 +131,16 @@ impl StudioApp {
 
     /// Set a control to `v` as one undo step of its own (a reset, or a typed value).
     pub fn set_value(&mut self, t: Target, v: f32) -> Result<Value, String> {
-        self.engine.end_merge();
         self.mixer.wheel = None;
+        if let Target::Fader(id) = t
+            && crate::automation::passing(self)
+        {
+            // #847: during a write pass a Volume reset or typed value is the header's command:
+            // `run` routes it, so on a written track it joins the pass's undo step and on another
+            // track it is its own step below the pass's.
+            return self.run("mix.volume", json!({"tracks": [id.0], "db": v}));
+        }
+        self.engine.end_merge();
         self.mixer.serial += 1;
         let r = self.set_value_merged(t, v, Some(&format!("set:{}", self.mixer.serial)));
         self.engine.end_merge();

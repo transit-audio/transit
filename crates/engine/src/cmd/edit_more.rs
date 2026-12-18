@@ -864,26 +864,28 @@ fn trim_glide(e: &mut Engine, p: &Value, glide: bool, pan_only: bool, id: &str) 
             let cur = super::mix::current_value(tr, &param);
             let (lo, hi, _) = param.range();
             let l = tr.lane_mut(&param);
-            let before = l.value_at(r.start - 1, cur);
-            let after = l.value_at(r.end, cur);
-            let from = l.value_at(r.start, cur);
+            // The anchors are the lane's guards (`AutomationLane::guard`, the construction the write
+            // pass's curve protection shares).
+            let before = l.guard(r.start - 1, cur);
+            let after = l.guard(r.end, cur);
+            let from = l.guard(r.start, cur);
             if glide {
                 l.clear_range(r.start, r.end.saturating_add(2));
                 if r.start > 0 {
-                    l.set_point(r.start - 1, before);
+                    l.set_point(before.at, before.value);
                 }
-                l.set_point(r.start, from);
+                l.set_point(from.at, from.value);
                 l.set_point(r.end, cur);
-                l.set_point(r.end.saturating_add(1), after);
+                l.set_point(r.end.saturating_add(1), after.value);
             } else {
-                let delta = cur - from;
-                let last = l.value_at(r.end - 1, cur);
+                let delta = cur - from.value;
+                let last = l.guard(r.end - 1, cur);
                 if r.start > 0 {
-                    l.set_point(r.start - 1, before);
+                    l.set_point(before.at, before.value);
                 }
-                l.set_point(r.start, from);
-                l.set_point(r.end - 1, last);
-                l.set_point(r.end, after);
+                l.set_point(from.at, from.value);
+                l.set_point(last.at, last.value);
+                l.set_point(after.at, after.value);
                 for pt in l.points.iter_mut().filter(|pt| pt.at >= r.start && pt.at < r.end) {
                     pt.value = (pt.value + delta).clamp(lo, hi);
                 }

@@ -368,6 +368,17 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         rendered: _,
         touch,
         monitor,
+        // A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11): live hand state.
+        grab,
+        // The write pass reports' run: written by the report after the render, never read by it.
+        stamp_run: _,
+        // A master's chain figure for the write reports: written by the latency fold, read by the
+        // report after the render.
+        master_chain: _,
+        // What the strip executed, for confirmed writes (#614 observation): written by the render,
+        // never read by it.
+        obs_route: _,
+        obs_proc: _,
     } = st;
     // The clip-effect chains, sorted by clip id: the table holds nothing else.
     let ClipFxTable(chains) = clip_fx;
@@ -446,6 +457,11 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             ramps.record(w);
             touch.record(w);
             monitor.record(w);
+            let crate::fader::GrabState { id, origin, ordinal, at } = grab;
+            w.u64(*id);
+            w.f64(*origin);
+            w.i64(*ordinal);
+            w.i64(*at);
             for (_, fx) in chains {
                 let ClipFx { eq: _, comp: _, eq_on, comp_on, gain_db, lazy, sr: _, ch: _ } = fx;
                 w.bool(*eq_on);

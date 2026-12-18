@@ -162,6 +162,7 @@ fn a_natural_end_shows_the_cursor_at_once() {
                     approximate: false,
                     generation: 1,
                     output_delay_ns: Some(1_000_000),
+                    ordinal: None,
                 };
                 r.app.player.as_ref().unwrap().script_heard_for_test(HeardPublication { record, ..HeardPublication::none() }, None);
             }
@@ -233,6 +234,7 @@ fn a_map_the_book_no_longer_keeps_holds_the_playhead_through_a_player() {
             approximate: false,
             generation: 1,
             output_delay_ns: Some(1_000_000),
+            ordinal: None,
         };
         r.app.player.as_ref().unwrap().script_heard_for_test(HeardPublication { record, ..HeardPublication::none() }, None);
     };

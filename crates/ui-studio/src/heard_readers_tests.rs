@@ -96,6 +96,7 @@ impl Rig {
             approximate: false,
             generation: 1,
             output_delay_ns: Some(5_000_000),
+            ordinal: None,
         };
         p.script_heard_for_test(HeardPublication { record, ..HeardPublication::none() }, None);
     }
@@ -323,12 +324,16 @@ fn every_other_reader_keeps_the_render_position() {
     assert_eq!((status["position"].as_i64(), status["heard_position"].as_i64()), (Some(render), Some(HEARD)), "transport.status");
     let inspect = r.app.inspect(&r.ctx);
     assert_eq!((inspect["position"].as_i64(), inspect["heard_position"].as_i64()), (Some(render), Some(HEARD)), "the app state");
-    // The write pass writes at its step positions on the render position (ADR 0058 owns them).
+    // The write pass writes the lanes not stamped yet at its step positions on the render position
+    // (ADR 0058 owns them; ADR 0072 section 3: "the write pass's step positions for lanes not stamped
+    // yet"). With a Player open, installment A1 stamps Volume at the mix's reports instead, so the
+    // pass writes a pan held in Write here.
     let t = r.instrument;
     r.app.set_automation_mode(t, transit_model::AutomationMode::Write).unwrap();
+    r.app.auto.stamps.seam_touch.push((t, crate::automation::Lane::Pan));
     crate::automation::write_pass(&mut r.app, false, 0.0);
     let track = r.app.engine.session().track(t).unwrap().clone();
-    let lane = track.lane(&transit_model::AutoParam::Volume).expect("the pass wrote the volume lane");
+    let lane = track.lane(&transit_model::AutoParam::Pan(0)).expect("the pass wrote the pan lane");
     assert!(lane.points.iter().any(|p| p.at == render), "a point at the render position: {:?}", lane.points);
     assert!(lane.points.iter().all(|p| p.at != HEARD), "none at the heard position");
 }

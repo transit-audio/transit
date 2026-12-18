@@ -232,6 +232,13 @@ impl HwSlot {
         self.live = false;
     }
 
+    /// The slot's identity and its last counted round trip (#614 observation), exact: the sink its
+    /// send path resolved to (`u64::MAX`: none), its measured figures (plain, aligned) and the count.
+    pub(crate) fn term(&self) -> (u64, [u32; 2], Option<usize>) {
+        let s = &self.spec;
+        (s.sink.map_or(u64::MAX, u64::from), [s.latency, s.aligned_latency], self.counted.last())
+    }
+
     /// Run the slot on the strip's `buf` with this block's live `input` (planar, device channels):
     /// keep the signal for the send and replace it with the return. False (and `buf` untouched)
     /// when the slot is inactive.

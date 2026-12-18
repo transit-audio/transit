@@ -4351,6 +4351,7 @@ version = "0.7.6"
 dependencies = [
  "log",
  "rayon",
+ "rtrb",
  "serde_json",
  "transit-au-host",
  "transit-audio-io",
