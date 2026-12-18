@@ -23,6 +23,9 @@ fn crashed(with_return: bool) -> (Vec<(i64, i64, i64)>, usize) {
     let other = new_track(&mut r.t, "audio", "Other", None);
     r.t.app.run("track.input", json!({"tracks": [other.0], "input": "In 2"})).unwrap();
     r.t.app.run("mix.record_arm", json!({"tracks": [other.0], "value": true})).unwrap();
+    // As monitored: its shift is 0 from its preparation (unmonitored on Auto it would be HEARD, its
+    // shift `D_L` latched only after the start).
+    r.t.app.run("mix.placement", json!({"track": other.0, "value": "monitored"})).unwrap();
     if !with_return {
         r.t.app.run("mix.record_arm", json!({"tracks": [r.take.0], "value": false})).unwrap();
     }

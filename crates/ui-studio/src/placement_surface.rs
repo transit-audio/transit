@@ -6,9 +6,9 @@
 //! would latch). In arrange headers (full and compact) and mixer strips.
 //!
 //! **Shown only while the heard shift is applied** ([`StudioApp::heard_shifts_applied`], THE
-//! SWITCH of `host::placement`). With it off, every take but an External Instrument's return is
-//! placed as today, as monitored, so a menu offering As heard or an `H` badge would claim a placement
-//! transit does not make. The command stays (a script can store the setting; it decides nothing until then).
+//! SWITCH of `host::placement`, on). With it off, every take but an External Instrument's return
+//! would be placed as monitored, so a menu offering As heard or an `H` badge would claim a
+//! placement transit does not make. The command does not depend on it (it stores the setting).
 
 use crate::StudioApp;
 use crate::theme::TOKENS;

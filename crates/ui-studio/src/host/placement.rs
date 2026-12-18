@@ -26,26 +26,28 @@
 //! latch's output frame ([`transit_playback::record::start::HeardDelay`]), from the latch on; a
 //! crash before it is written recovers with 0 and says so (rule 3.12).
 //!
-//! **THE SWITCH gates only the HEARD shift.** [`APPLY_HEARD_SHIFTS`] is off: the references and
-//! `D_L` are resolved and logged (S2: observation, not applied), and no take is given `D_L`: a
-//! HEARD take keeps today's placement, its MIDI shift 0 and its press walk 0, and the automation
-//! refusal's seam answers it as a take placed with no shift. The switch does NOT gate an External
+//! **THE SWITCH gates only the HEARD shift.** [`APPLY_HEARD_SHIFTS`] is on: a HEARD take is given
+//! `D_L` (audio placement, its MIDI shift and arrival timing, its press walk), and the automation
+//! refusal's seam answers it as possibly shifted until the shift is latched. With it off the
+//! references and `D_L` are only resolved and logged (S2: observation, not applied) and a HEARD
+//! take keeps the placement it had before. The switch does NOT gate an External
 //! Instrument's return (SENT, [`super::external_return`]): that shift is applied whether the switch
 //! is on or off, and this module never overwrites what that preparation wrote. A hardware insert's
 //! return IS behind the switch (whether it should be is the activation's question). With the switch on a
-//! MONITORED take also records its reference with a shift of 0 (placement unchanged). The landing
-//! that turns it on is the one that carries the compensated click in the same push (ADR 0073
-//! section 6): a take played to today's early click would land `D_L` early without it. Tests turn
-//! it on per fixture through [`PassPlacement::test_apply`].
+//! MONITORED take also records its reference with a shift of 0 (placement unchanged). It is on
+//! together with the compensated click (ADR 0073 section 6): without the click on the heard
+//! position a take played to the click would land `D_L` early. Tests can force it on or off per
+//! fixture through [`PassPlacement::test_apply`].
 
 use super::*;
 use crate::host::lifecycle::TransportPhase;
 use transit_engine::take_placement::{Reference, ResolvedPlacement};
 use transit_playback::record::start::HeardDelay;
 
-/// Whether a HEARD take is given its shift `D_L`. Off until the activation landing (see the module
-/// docs: it gates the HEARD shift only); read only through [`StudioApp::heard_shifts_applied`].
-pub(crate) const APPLY_HEARD_SHIFTS: bool = false;
+/// Whether a HEARD take is given its shift `D_L`. On since the activation, which carries the
+/// compensated click (see the module docs: it gates the HEARD shift only); read only through
+/// [`StudioApp::heard_shifts_applied`].
+pub(crate) const APPLY_HEARD_SHIFTS: bool = true;
 
 /// The pass's heard delay, and the test seam.
 #[derive(Debug, Default)]

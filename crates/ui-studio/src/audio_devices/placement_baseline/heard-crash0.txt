@@ -11,4 +11,4 @@ track Bed Audio active playlist 0
 track Take Audio active playlist 0
 track Keys Midi active playlist 0
 unplaced 0
-said []
+said ["This take's timing was recovered without its plug-in delay."]

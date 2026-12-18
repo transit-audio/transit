@@ -14,6 +14,9 @@ use super::*;
 use transit_engine::autosave::TestGate;
 use transit_playback::record::press::PressLead;
 
+/// The rig's heard delay `D_L` for its HEARD Take: Bed's five 10 ms lookahead compressors at 48 kHz.
+pub(super) const HEARD_DELAY: i64 = 2_400;
+
 /// Host frames per input block while a wait polls the writer's and the autosaver's threads.
 const FRAMES_PER_BLOCK: usize = 100;
 
@@ -138,7 +141,9 @@ fn a_pressed_punch_take_completes_on_the_exact_path_its_plan_matching_its_descri
     assert!(!messages.iter().any(|m| m.contains("estimated")), "the take agrees with its plan: nothing estimated is said: {messages:?}");
     let clips: Vec<_> = r.t.app.engine.session().track(r.take).unwrap().playlists[0].clips.iter().map(|c| (c.start, c.length)).collect();
     assert_eq!(clips.len(), 1, "one take clip: {clips:?}");
-    assert_eq!(clips[0].0, origin.latch - i64::try_from(frames).unwrap(), "placed from its press: {clips:?}");
+    // The Take is HEARD (unmonitored, Bed's five 480-sample lookahead compressors give `A` = 2,400):
+    // its press lead is walked back by `D_L` = 2,400 too.
+    assert_eq!(clips[0].0, origin.latch - i64::try_from(frames).unwrap() - HEARD_DELAY, "placed from its press, less D_L: {clips:?}");
 }
 
 /// Part 6: an autosave failure never drops the lead nor marks it dropped (`press_dropped`); the

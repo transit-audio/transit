@@ -419,9 +419,11 @@ fn an_unplaced_return_start_claims_no_shift() {
 }
 
 /// Which takes: the same input recorded while "Synth" holds no External Instrument is an ordinary
-/// take, placed as today (`C` late in this rig); in a mixed pass the ordinary track armed beside
-/// the return keeps today's placement while the return lands on the note. Negative control: a
-/// shift applied to every armed take moves the ordinary one too.
+/// take, placed as today (`C` late in this rig: no plug-in delay, so its HEARD shift `D_L` is 0);
+/// in a mixed pass the ordinary track armed beside the return is not a return: unmonitored, it is
+/// HEARD and moved back by `D_L`, the plan's compensation `A`, which here is the instrument's `C`
+/// (the only latency in the session), so it lands on the note too, by its own rule. Negative
+/// control: a shift applied to every armed take moves the ordinary one too.
 #[test]
 fn only_an_external_instruments_return_is_shifted_and_a_mixed_pass_keeps_the_ordinary_take() {
     let g = onset_frame();
@@ -430,7 +432,8 @@ fn only_an_external_instruments_return_is_shifted_and_a_mixed_pass_keeps_the_ord
     assert_eq!(plain.onset, zero.onset + C, "no External Instrument: an ordinary take, today's placement");
     let mixed = pass("w-mixed", Clock::Degraded, Setup { manual_ms: Some(LATENCY_MS), other: true, ..Setup::default() }, g + C as u64);
     assert_eq!(mixed.onset, zero.onset, "the return lands on the note");
-    assert_eq!(mixed.other, Some(zero.onset + C), "the ordinary take beside it keeps today's placement");
+    assert_eq!(mixed.compensation, u32::try_from(C).unwrap(), "the plan's compensation A is the instrument's C");
+    assert_eq!(mixed.other, Some(zero.onset), "the ordinary take beside it is HEARD: moved back by D_L = A = C");
 }
 
 /// What the automation refusal's seam said for "Take" through one punched pass in Write mode, and
@@ -453,10 +456,11 @@ struct Refusal {
 /// on `ret` with that latency, else "In 1" is no return. With `resume`, a take-safe locate halfway
 /// through resumes the pass.
 fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str) -> Refusal {
-    refusal_pass_on(tag, manual_ms, resume, ret, ("stereo", Input::In1))
+    refusal_pass_on(tag, manual_ms, resume, ret, ("stereo", Input::In1), None)
 }
 
-fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, take: (&str, Input)) -> Refusal {
+/// [`refusal_pass`] on `take`, with "Take"'s recording timing set to `placement` when given.
+fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, take: (&str, Input), placement: Option<&str>) -> Refusal {
     use transit_engine::shifted_writing::ShiftOutlook;
     let driver = scarlett_driver();
     let again = driver.clone();
@@ -472,6 +476,9 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
     let (format, input) = take;
     let take = new_track(&mut t, "audio", "Take", Some(format));
     set_input(&mut t, take, input);
+    if let Some(value) = placement {
+        t.app.run("mix.placement", json!({"track": take.0, "value": value})).unwrap();
+    }
     t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
     t.app.set_automation_mode(take, transit_model::AutomationMode::Write).unwrap();
     let mut gain = -12.0f32;
@@ -560,7 +567,9 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
 /// lookback is the instrument's `C`; the Write-mode ride writes nothing on it during the take and
 /// the notice names the track; a resumed pass (a take-safe locate) reports "may be shifted" again
 /// from its own preparation. Negative control: the same pass on an input no External Instrument
-/// returns on is known unshifted, and Write writes.
+/// returns on, recorded As monitored, is known unshifted, and Write writes. On Auto that take is
+/// HEARD (unmonitored): it may be shifted until `D_L` is latched, which in this rig (no plug-in
+/// delay) is 0, and its notice lookback is the compensation at the press, 0.
 #[test]
 fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_too() {
     use transit_engine::shifted_writing::ShiftOutlook::{KnownZero, Latched, Possible};
@@ -578,8 +587,11 @@ fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_to
     assert_eq!(possible, 2, "the resumed pass may be shifted from its own preparation: {:?}", resumed.outlooks);
     assert_eq!(resumed.outlooks.last(), Some(&Latched(C)), "and is latched again: {:?}", resumed.outlooks);
     assert_eq!(resumed.points.1, resumed.points.0, "nothing written across the resume");
-    let plain = refusal_pass("plain", None, false, "In 1");
-    assert_eq!(plain.outlooks, vec![KnownZero], "an ordinary take is known unshifted");
+    let heard = refusal_pass("plain-heard", None, false, "In 1");
+    assert_eq!(heard.outlooks, vec![Possible, Latched(0)], "an unmonitored take on Auto is HEARD: possible, then D_L = 0");
+    assert_eq!(heard.lookback, 0, "no compensation at the press");
+    let plain = refusal_pass_on("plain", None, false, "In 1", ("stereo", Input::In1), Some("monitored"));
+    assert_eq!(plain.outlooks, vec![KnownZero], "a take As monitored is known unshifted");
     assert_eq!(plain.lookback, 0);
     assert!(plain.points.1 > plain.points.0, "Write writes beside an ordinary take ({:?})", plain.points);
     assert!(!plain.said.iter().any(|s| s.starts_with(notice)), "and nothing is refused: {:?}", plain.said);
@@ -696,7 +708,7 @@ fn a_mono_take_left_on_its_default_input_records_the_return_and_lands_on_the_not
     assert_eq!(his.onset, zero.onset, "on the note ({} late)", his.onset - zero.onset);
     let placed = "recording: Take placed by Synth's latency: C 1094 frames (22.8 ms), T 0 frames (0.0 ms, ";
     assert!(his.log.iter().any(|l| l.starts_with(placed) && l.ends_with("shift 1094 frames (22.8 ms)")), "the placement is logged: {:?}", his.log);
-    let refused = refusal_pass_on("d-refused", Some(LATENCY_MS), false, "In 1", ("mono", Input::Default));
+    let refused = refusal_pass_on("d-refused", Some(LATENCY_MS), false, "In 1", ("mono", Input::Default), None);
     assert_eq!(refused.outlooks.first(), Some(&Possible), "may be shifted from the press: {:?}", refused.outlooks);
     assert_eq!(refused.outlooks.last(), Some(&Latched(C)), "then the latched shift: {:?}", refused.outlooks);
     assert!(!refused.outlooks.contains(&KnownZero), "never unrestricted: {:?}", refused.outlooks);
@@ -707,7 +719,8 @@ fn a_mono_take_left_on_its_default_input_records_the_return_and_lands_on_the_not
 /// Which takes, by the device channels a take records (as the take planner resolves its input)
 /// against the Return's: a mono take on "In 1" explicitly (as before) and a mono take on the left
 /// side of a stereo Return "In 1-2" record that instrument's return and land on the note; a mono
-/// take on "In 2" with the Return on "In 1" is an ordinary take (`C` late here, the onset is on
+/// take on "In 2" with the Return on "In 1" is an ordinary take (HEARD, moved back by `D_L` = `A`
+/// = `C` here, so on the note by its own rule and not by the instrument's; the onset is on
 /// both channels) and the log says why; a stereo take on "In 1-2" over a mono Return "In 1" records
 /// the return and another input: placed by the instrument, its timing said estimated. Controls
 /// (run by hand): recognition by path name leaves the stereo-Return row `C` late; recognition of
@@ -723,7 +736,7 @@ fn a_take_is_a_return_when_the_channels_it_records_are_the_returns() {
     let left = pass("r-left", Clock::Degraded, Setup { input: Input::Named("In 1"), ret: Some("In 1-2"), ..his }, at);
     assert_eq!(left.onset, zero.onset, "a mono take on one side of a stereo Return: on the note ({} off)", left.onset - zero.onset);
     let apart = pass("r-apart", Clock::Degraded, Setup { input: Input::Named("In 2"), ..his }, at);
-    assert_eq!(apart.onset, zero.onset + C, "\"In 2\" against a Return on \"In 1\": an ordinary take");
+    assert_eq!(apart.onset, zero.onset, "\"In 2\" against a Return on \"In 1\": an ordinary take, HEARD, moved back by D_L = A = C");
     let why = "recording: Take is recorded as an ordinary take, not an External Instrument's return: channels differ: it records input 2 and Synth's Return In 1 is input 1";
     assert!(apart.log.iter().any(|l| l == why), "the log says why: {:?}", apart.log);
     assert!(!apart.status.contains("Timing estimated"), "nothing claimed: {}", apart.status);

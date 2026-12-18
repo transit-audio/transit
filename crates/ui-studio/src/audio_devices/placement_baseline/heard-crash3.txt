@@ -11,7 +11,7 @@ leftovers 1
 recovered refused false missing 0
 track Bed Audio active playlist 0
 track Take Audio active playlist 0
-  p0 audio at 0 len 768 off 0 name Take_01: bytes 6260 fnv 52aaea2a552f952c ch1 11x256 12x256 13x256 | ch2 11x256 12x256 13x256
+  p0 audio at -2400 len 768 off 0 name Take_01: bytes 6260 fnv 52aaea2a552f952c ch1 11x256 12x256 13x256 | ch2 11x256 12x256 13x256
 track Keys Midi active playlist 0
   p0 midi at 0 len 15013 name Keys_recovered
     note 60 at 4 len 76 vel 100/64
@@ -20,4 +20,4 @@ track Keys Midi active playlist 0
     ctrl Cc(1) at 41 = 40
     ctrl Cc(1) at 41 = 41
 unplaced 0
-said []
+said ["The take on Take contains only 0.02 s of material placed before the record start. It was kept at -0:00.050."]

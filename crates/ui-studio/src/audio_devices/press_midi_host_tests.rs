@@ -534,8 +534,8 @@ fn a_punch_crashed_before_its_latch_says_the_one_notice() {
 /// The recording-start merge's ruling (1) through the host (ADR 0076 with ADR 0073 rule 3.13): on
 /// the validated rig the observed start is Exact, and the Record press sits on the latch's own
 /// line. A mixed punch (Take and Keys armed): a note played between the press and the latch lands
-/// at its place, and the audio take's lead begins at the press frame, the same timeline sample the
-/// MIDI clip starts from. Nothing estimated is said. CONTROL: the press left unpublished on the
+/// at its place, and the audio take's lead begins at the press frame (less the HEARD Take's `D_L`),
+/// the timeline sample the MIDI clip starts from less `D_L`. Nothing estimated is said. CONTROL: the press left unpublished on the
 /// observed arms (the merge before the ruling) loses the audio lead (`PRESS_LOST`): the audio clip
 /// starts at the latch while the MIDI clip starts at the press, and this test fails.
 #[test]
@@ -590,9 +590,12 @@ fn an_exact_punch_places_midi_played_before_its_latch_and_the_audio_lead_from_th
         "an Exact start: nothing estimated is said: {status} {messages:?}"
     );
     assert_eq!(audio.len(), 1, "one audio clip: {status}");
-    assert_eq!(audio[0].start, latch.position.sample - i64::try_from(frames).unwrap(), "the audio take begins at the press frame");
+    // The audio Take is HEARD: placed from the press less `D_L` (2,400, Bed's compressors). "Keys" is
+    // a MIDI track with no external destination: not shifted (left at today's placement).
+    let d_l = super::press_host_tests::HEARD_DELAY;
+    assert_eq!(audio[0].start, latch.position.sample - i64::try_from(frames).unwrap() - d_l, "the audio take begins at the press frame less D_L");
     assert_eq!(midi.len(), 1, "one MIDI clip: {status}");
-    assert_eq!(audio[0].start, midi[0].start, "the audio lead and the MIDI clip begin at the same press");
+    assert_eq!(audio[0].start, midi[0].start - d_l, "the audio lead and the MIDI clip begin at the same press, the audio less D_L");
     let transit_model::ClipContent::Midi { sequence } = &midi[0].content else { panic!("a MIDI clip") };
     assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
     // At its place: 200 samples before the latch, on the 25-sample tick grid (120 BPM, 48 kHz).

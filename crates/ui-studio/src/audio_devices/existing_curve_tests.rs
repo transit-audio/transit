@@ -8,6 +8,11 @@
 //! equal to the independent reference (`curve_tests::reference`) at every sample, after the pass's
 //! thinning.
 //! Negative control: no guard (the old ramp from 3,743 on follows the End's value instead).
+//!
+//! The Take is recorded As monitored: on Auto, unmonitored, it is HEARD, and automation writing on
+//! a take that may be shifted is refused (ADR 0073 refusal amendment), so no ride would be written.
+//! As monitored its shift is 0 and the ride's geometry (its fader reaching Main 2,400 later) is the
+//! same.
 use super::*;
 use crate::automation_tests::curve_tests::{assert_outside_matches, measure_deviation, reference};
 use transit_model::AutoParam;
@@ -21,6 +26,7 @@ fn an_existing_curve_beyond_the_end_keeps_its_old_automation_on_the_heard_geomet
     }
     let lane = |r: &Rig| r.t.app.engine.session().track(r.take).unwrap().lane(&AutoParam::Volume).cloned().unwrap();
     let original = lane(&r);
+    r.cmd("mix.placement", json!({"track": r.take.0, "value": "monitored"}));
     r.cmd("mix.automation_mode", json!({"tracks": [r.take.0], "mode": "write"}));
     r.cmd("transport.record", json!({}));
     for k in 0..25 {
