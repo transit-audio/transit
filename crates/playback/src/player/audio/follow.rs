@@ -62,8 +62,30 @@ pub struct MasterPosition {
     pub start_seq: Option<u64>,
     /// The `seq` of the Continue that set the origin (none: no Continue did).
     pub continue_seq: Option<u64>,
-    /// The running anchor's identity (a new one at every origin).
+    /// The running anchor's identity: one per running count (a Start or a Continue begins one; a
+    /// running Song Position continues it, Pattern mode).
     pub anchor: Option<u64>,
+    /// The newest Song Position received on this opening: its `seq` and its address (Clock ticks
+    /// from the master's song zero). Carried, never applied in Pattern mode (ruling (i)).
+    pub song_position: Option<(u64, u64)>,
+}
+
+/// The master's running count as the callback follows it in Pattern mode (the follower's, from
+/// the received unit): its identity (the anchor of the Start or Continue that began it), its
+/// origin tick and that instruction's `seq`, and the Clocks it counted before the current
+/// reference's origin. A running Song Position replaces the unit's reference (the master's
+/// position) but not this count: transit's arrangement position is transit's (the coordinator's
+/// ruling (i): in Pattern mode a Song Position neither relocates nor stops transit), so the count
+/// runs on across it, continuous to the Clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    pub anchor: u64,
+    pub origin: u64,
+    pub start_seq: Option<u64>,
+    pub continue_seq: Option<u64>,
+    /// Clocks of this count before the current reference's origin (0 until a running Song
+    /// Position).
+    pub offset: u64,
 }
 
 /// One publication of the followed source to the callback.
@@ -81,23 +103,43 @@ impl FollowSnapshot {
     /// readout has them, with the newest pulse's host time taken from the unit's renderer read
     /// (`phase`, the newest stamped RUNNING Clock of the current reference) rather than
     /// `state.clock.newest_ns`, which also counts Clocks received while the master is stopped.
+    /// With `run`, the master position and the count are the running count's (Pattern mode: a
+    /// running Song Position does not begin a new one); `song_position` is the newest received.
     #[must_use]
-    pub fn of(state: &crate::player::follow::publish::FollowState, phase: Option<crate::player::follow::received::Phase>) -> Self {
+    pub fn of(
+        state: &crate::player::follow::publish::FollowState,
+        phase: Option<crate::player::follow::received::Phase>,
+        run: Option<Run>,
+        song_position: Option<(u64, u64)>,
+    ) -> Self {
         use crate::player::follow::received::Observed;
+        let m = &state.master_position;
+        let master = match run {
+            Some(r) => {
+                MasterPosition { origin: Some(r.origin), start_seq: r.start_seq, continue_seq: r.continue_seq, anchor: Some(r.anchor), song_position }
+            }
+            None => MasterPosition {
+                origin: m.origin.map(|o| o.tick),
+                start_seq: m.start_seq,
+                continue_seq: m.continue_seq,
+                anchor: m.anchor,
+                song_position,
+            },
+        };
+        let offset = run.map_or(0, |r| r.offset);
         Self {
             generation: state.generation,
-            clock: ClockDomain { ticks: state.clock.ticks, newest_ns: phase.map(|p| p.stamp_ns), period_ns: state.clock.period_ns },
+            clock: ClockDomain {
+                ticks: state.clock.ticks.map(|t| t.saturating_add(offset)),
+                newest_ns: phase.map(|p| p.stamp_ns),
+                period_ns: state.clock.period_ns,
+            },
             transport: match state.transport {
                 Observed::Running => MasterTransport::Running,
                 Observed::StartPending | Observed::ContinuePending => MasterTransport::Pending,
                 Observed::Stopped => MasterTransport::Stopped,
             },
-            master: MasterPosition {
-                origin: state.master_position.origin.map(|o| o.tick),
-                start_seq: state.master_position.start_seq,
-                continue_seq: state.master_position.continue_seq,
-                anchor: state.master_position.anchor,
-            },
+            master,
         }
     }
 
@@ -112,7 +154,7 @@ impl FollowSnapshot {
     }
 }
 
-const WORDS: usize = 9;
+const WORDS: usize = 11;
 const TRIES: usize = 16;
 const PRESENT: u64 = 1 << 63;
 
@@ -131,7 +173,8 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         | u64::from(m.origin.is_some()) << 5
         | u64::from(m.start_seq.is_some()) << 6
         | u64::from(m.anchor.is_some()) << 7
-        | u64::from(m.continue_seq.is_some()) << 8;
+        | u64::from(m.continue_seq.is_some()) << 8
+        | u64::from(m.song_position.is_some()) << 9;
     [
         flags,
         s.generation,
@@ -142,6 +185,8 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         m.start_seq.unwrap_or(0),
         m.anchor.unwrap_or(0),
         m.continue_seq.unwrap_or(0),
+        m.song_position.map_or(0, |p| p.0),
+        m.song_position.map_or(0, |p| p.1),
     ]
 }
 
@@ -165,6 +210,7 @@ fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
             start_seq: bit(6).then_some(w[6]),
             continue_seq: bit(8).then_some(w[8]),
             anchor: bit(7).then_some(w[7]),
+            song_position: bit(9).then_some((w[9], w[10])),
         },
     })
 }

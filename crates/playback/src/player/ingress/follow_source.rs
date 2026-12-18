@@ -22,7 +22,7 @@
 //! follower, and the unit does constant work per input.
 
 #[cfg(feature = "clock-follow-rig")]
-use crate::player::audio::follow::{FollowSlot, FollowSnapshot};
+use crate::player::audio::follow::{FollowSlot, FollowSnapshot, Run};
 #[cfg(test)]
 use crate::player::follow::publish::MasterPosition;
 use crate::player::follow::publish::{FollowState, Readout};
@@ -50,6 +50,21 @@ enum Item {
     Instruction(Input),
 }
 
+/// The running count the callback follows (Pattern mode): begun by a Start or a Continue at its
+/// first Clock (identity: that anchor), continued across a running Song Position, which gives the
+/// unit's reference a new origin and anchor (`via`) while the Clocks before it stay counted
+/// (`offset`). See `audio::follow::Run`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "clock-follow-rig"), allow(dead_code))]
+struct Count {
+    id: u64,
+    via: u64,
+    origin: u64,
+    start_seq: Option<u64>,
+    continue_seq: Option<u64>,
+    offset: u64,
+}
+
 /// The followed source's follower on the ingress worker.
 pub(crate) struct FollowSource {
     pub(super) config: FollowConfig,
@@ -60,6 +75,11 @@ pub(crate) struct FollowSource {
     horizon: u64,
     /// The ordinal of the last Clock taken from the lane (0: none yet).
     ordinal: u64,
+    /// The running count the callback follows (Pattern mode; see [`Count`]).
+    run: Option<Count>,
+    /// The newest Song Position received: its `seq` and address (Clock ticks).
+    #[cfg_attr(not(feature = "clock-follow-rig"), allow(dead_code))]
+    song_position: Option<(u64, u64)>,
     /// The `seq` of a Start whose first Clock has not come yet.
     start_seq: Option<u64>,
     /// The same for a Continue.
@@ -84,6 +104,8 @@ impl FollowSource {
             waiting: Vec::with_capacity(SYNC_CAPACITY + TRANSPORT_CAPACITY),
             horizon: 0,
             ordinal: 0,
+            run: None,
+            song_position: None,
             start_seq: None,
             continue_seq: None,
             state: FollowState::opened(config.generation, config.input),
@@ -168,13 +190,22 @@ impl FollowSource {
             self.readout.publish(&self.state);
             #[cfg(feature = "clock-follow-rig")]
             if let Some(slot) = &self.slot {
-                slot.publish(&FollowSnapshot::of(&self.state, self.received.phase()));
+                slot.publish(&FollowSnapshot::of(&self.state, self.received.phase(), self.run(), self.song_position));
             }
         }
     }
 
+    /// The running count the callback follows: published while the unit's anchor is the one the
+    /// count is at (none while no usable anchor exists: stopped, a stall, a break).
+    #[cfg(feature = "clock-follow-rig")]
+    fn run(&self) -> Option<Run> {
+        let r = self.run.filter(|r| self.received.anchor() == Some(r.via))?;
+        Some(Run { anchor: r.id, origin: r.origin, start_seq: r.start_seq, continue_seq: r.continue_seq, offset: r.offset })
+    }
+
     fn step(&mut self, seq: u64, item: Item) {
         let anchor = self.received.anchor();
+        let before = self.received.reference();
         match item {
             Item::Clock(ordinal, stamp) => {
                 let _ = self.received.apply(Input::Clock { stamp_ns: stamp, receipt_ns: stamp });
@@ -187,9 +218,22 @@ impl FollowSource {
                 clock.shown_ns = self.shown.clock(ordinal, stamp, self.received.estimate());
                 // A new origin was taken at this Clock: it counts from the Start or the Continue
                 // waiting for it, or from neither (a running Song Position).
-                if self.received.anchor().is_some() && self.received.anchor() != anchor {
-                    self.state.master_position.start_seq = self.start_seq.take();
-                    self.state.master_position.continue_seq = self.continue_seq.take();
+                if let Some(new) = self.received.anchor().filter(|a| Some(*a) != anchor)
+                    && self.run.is_none_or(|r| r.via != new)
+                {
+                    let (start_seq, continue_seq) = (self.start_seq.take(), self.continue_seq.take());
+                    self.state.master_position.start_seq = start_seq;
+                    self.state.master_position.continue_seq = continue_seq;
+                    let origin = self.received.reference().map_or(0, |r| r.origin.tick);
+                    // A running Song Position (no Start or Continue waited for this Clock) whose
+                    // count was usable up to it: the same count runs on from the Clocks it had.
+                    match (self.run.as_mut().filter(|r| Some(r.via) == anchor), before) {
+                        (Some(run), Some(b)) if start_seq.is_none() && continue_seq.is_none() => {
+                            run.via = new;
+                            run.offset = run.offset.saturating_add(b.clocks);
+                        }
+                        _ => self.run = Some(Count { id: new, via: new, origin, start_seq, continue_seq, offset: 0 }),
+                    }
                 }
             }
             Item::Instruction(input) => {
@@ -203,6 +247,9 @@ impl FollowSource {
                     Input::Stop => (self.start_seq, self.continue_seq) = (None, None),
                     Input::SongPosition(_) if running => (self.start_seq, self.continue_seq) = (None, None),
                     _ => {}
+                }
+                if let Input::SongPosition(p) = input {
+                    self.song_position = Some((seq, u64::from(p) * crate::player::follow::received::TICKS_PER_SIXTEENTH));
                 }
                 if self.received.observed() != Observed::Running {
                     self.state.master_position.start_seq = None;

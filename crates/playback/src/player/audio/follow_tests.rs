@@ -28,6 +28,8 @@ pub(super) enum Ev {
     Start,
     Stop,
     Continue,
+    /// A Song Position (F2) at this sixteenth.
+    SongPosition(u16),
 }
 
 /// The script: half a second of Clocks while stopped, the Start 1 ms before a Clock, `beats120`
@@ -143,6 +145,11 @@ impl Run {
                     _ => 0xfc,
                 };
                 self.source.transport(&TransportEnvelope { bytes, len: 1, seq, host_arrival_ns: at });
+            }
+            Ev::SongPosition(p) => {
+                let mut bytes = [0; 13];
+                bytes[..3].copy_from_slice(&[0xf2, (p & 0x7f) as u8, (p >> 7 & 0x7f) as u8]);
+                self.source.transport(&TransportEnvelope { bytes, len: 3, seq, host_arrival_ns: at });
             }
         }
     }
