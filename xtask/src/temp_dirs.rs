@@ -22,7 +22,8 @@ pub const ALLOWED: &[(&str, usize)] = &[
     ("apps/transit/src/config.rs", 1),
     ("crates/engine/src/cmd/file.rs", 1),
     ("crates/ui-studio/src/finish.rs", 2),
-    ("crates/ui-studio/src/host/recording.rs", 2),
+    ("crates/ui-studio/src/host/recording.rs", 1),
+    ("crates/ui-studio/src/host/recording/journal.rs", 1),
     ("crates/ui-studio/src/session_folder.rs", 2),
 ];
 
