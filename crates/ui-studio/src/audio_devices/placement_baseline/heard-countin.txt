@@ -12,7 +12,7 @@ block 406: transport.stop
 block 407: w plan(takes 1, journal true, placed true) journals [10] wavs 1
 block 408: w  journals [10] wavs 1
 block 409: w  journals [] wavs 1
-status Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (4 notes) on Keys. Recorded with approximate alignment: the audio device clock did not validate
+status Recording start estimated from the audio device's timing. Track: Take. Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (4 notes) on Keys
 output not compared: transcendental gains (fader dB or click)
 track Bed Audio active playlist 0
 track Take Audio active playlist 0

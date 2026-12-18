@@ -16,7 +16,14 @@ const PERIOD: usize = 64;
 const DELAY: usize = 100;
 
 fn stamp(ns: u64) -> ab::Stamp {
-    ab::Stamp { host_callback_ns: ns, backend_callback_ns: 0, backend_frame_ns: 0, quality: ab::Quality::Arrival, offset_uncertainty_ns: None }
+    ab::Stamp {
+        host_callback_ns: ns,
+        backend_callback_ns: 0,
+        backend_frame_ns: 0,
+        quality: ab::Quality::Arrival,
+        offset_uncertainty_ns: None,
+        discontinuity: false,
+    }
 }
 
 #[test]

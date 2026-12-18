@@ -13,6 +13,7 @@
 use super::*;
 use std::path::PathBuf;
 use transit_audio_backend as ab;
+use transit_engine::shifted_writing::ShiftOutlook;
 use transit_model::TrackId;
 
 /// Blocks before the Record press, and from the press to the block whose input carries the hit in
@@ -59,6 +60,8 @@ enum Setup {
 struct Landing {
     compensation: u32,
     onset: i64,
+    /// What the automation refusal's seam said for Take, from the press on, each change once.
+    outlooks: Vec<ShiftOutlook>,
 }
 
 /// One pass of `setup` with the switch `apply`; the hit captured at device frame `onset_frame`.
@@ -88,7 +91,14 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
     let mut block = 0u32;
     let mut compensation = 0;
-    let mut run = |t: &mut T, n: u32, compensation: &mut u32| {
+    let mut outlooks: Vec<ShiftOutlook> = Vec::new();
+    let note = |t: &T, outlooks: &mut Vec<ShiftOutlook>| {
+        let now = t.app.shifted_take(take).outlook;
+        if outlooks.last() != Some(&now) {
+            outlooks.push(now);
+        }
+    };
+    let mut run = |t: &mut T, n: u32, compensation: &mut u32, outlooks: &mut Vec<ShiftOutlook>| {
         for _ in 0..n {
             let first = u64::from(block) * 256;
             let mut data = [0.0f32; 512];
@@ -110,13 +120,27 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
             block += 1;
             t.frames(1);
             *compensation = (*compensation).max(t.app.engine.path_latency.engine);
+            if t.app.record_engaged() {
+                note(t, outlooks);
+            }
         }
     };
-    run(&mut t, IDLE, &mut compensation);
+    let mut idle = Vec::new();
+    run(&mut t, IDLE, &mut compensation, &mut idle);
     t.app.run("transport.record", json!({})).unwrap();
-    run(&mut t, 40, &mut compensation);
+    note(&t, &mut outlooks);
+    run(&mut t, 40, &mut compensation, &mut outlooks);
+    if apply {
+        // The heard delay reaches the plan on the host once the audio thread published it: waited
+        // for itself, never assumed after a number of blocks.
+        transit_rt::testing::stall::until("the heard shift is latched into the plan", || {
+            t.frames(1);
+            t.app.take_plan.as_ref().is_some_and(|p| p.takes.iter().all(|k| k.placement.is_some_and(|p| p.shift.is_some())))
+        });
+        note(&t, &mut outlooks);
+    }
     t.app.run("transport.stop", json!({})).unwrap();
-    run(&mut t, 15, &mut compensation);
+    run(&mut t, 15, &mut compensation, &mut idle);
     let folder = dir.join("Autosave").join(transit_engine::io::sanitize_name(&t.app.engine.session().name));
     let s = t.app.engine.session();
     let clips: Vec<_> = s.track(take).unwrap().playlists.iter().flat_map(|p| p.clips.iter()).collect();
@@ -127,7 +151,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     let path = if path.is_absolute() { path } else { folder.join(path) };
     let (_, buffer) = transit_audio_io::decode(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
     let at = buffer.channels[0].iter().position(|x| x.abs() > 0.25).unwrap_or_else(|| panic!("the hit is in the take: {tag}"));
-    Landing { compensation, onset: c.start + i64::try_from(at).unwrap() - offset }
+    Landing { compensation, onset: c.start + i64::try_from(at).unwrap() - offset, outlooks }
 }
 
 /// The hit played on the beat heard, monitoring off, a 20 ms plug-in on another track: it lands
@@ -143,6 +167,12 @@ fn a_heard_take_played_to_the_presented_beat_lands_on_it() {
     assert_eq!(u64::from(heard.compensation), A, "the plug-in sets A = 960");
     assert_eq!(heard.onset, dry.onset, "on the beat heard ({} late)", heard.onset - dry.onset);
     assert_eq!(control.onset - dry.onset, 960, "control: the shift forced to zero lands it A late");
+    // The automation refusal's seam: a HEARD take may be shifted from the press until D_L is
+    // latched, then is placed with it (the switch on); with the switch off it is placed with no
+    // shift and nothing is refused.
+    assert_eq!(heard.outlooks, vec![ShiftOutlook::Possible, ShiftOutlook::Latched(960)], "switch on");
+    assert_eq!(control.outlooks, vec![ShiftOutlook::KnownZero], "switch off");
+    assert_eq!(dry.outlooks, vec![ShiftOutlook::Possible, ShiftOutlook::Latched(0)], "no plug-in: D_L = 0, nothing refused once latched");
 }
 
 /// MONITORED (the armed track monitored through its own latent plug-in): shift 0, so the take lands

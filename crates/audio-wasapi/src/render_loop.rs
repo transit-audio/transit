@@ -187,7 +187,7 @@ impl Stamper {
         let frame = callback.saturating_add(queued).saturating_add(self.latency_ns);
         let (callback, frame, host) = self.last.hold(callback, frame, host_ns, false);
         let (quality, offset_uncertainty_ns) = quality_of(self.calibration);
-        Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns }
+        Stamp { host_callback_ns: host, backend_callback_ns: callback, backend_frame_ns: frame, quality, offset_uncertainty_ns, discontinuity: false }
     }
 }
 

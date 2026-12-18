@@ -243,7 +243,7 @@ pub(crate) fn recovered_lead_said(said: &[String], placed: i64, rate: u32, frame
 /// once (review N6: ruling A requires the listing, so a sentence alone no longer passes); with no
 /// plan, listed for discovery with its reason. (The listed entry's path is matched by the file's
 /// name: the entry is shown with `Debug`, which doubles a Windows path's separators.)
-fn named(r: &Recovered, kind: Plan) -> bool {
+pub(crate) fn named(r: &Recovered, kind: Plan) -> bool {
     let p = r.path.display().to_string();
     let file = r.path.file_name().unwrap().to_string_lossy().into_owned();
     let said = r.said.iter().filter(|s| s.contains(&p)).count();
@@ -253,7 +253,7 @@ fn named(r: &Recovered, kind: Plan) -> bool {
 }
 
 /// The recovered file's samples, decoded, against what the writer wrote for its first `frames`.
-fn samples_hold(r: &Recovered, frames: u64) -> bool {
+pub(crate) fn samples_hold(r: &Recovered, frames: u64) -> bool {
     let Some(bytes) = &r.after else { return false };
     let Ok((_, d)) = transit_audio_io::decode(bytes, Some("wav")) else { return false };
     d.channels.len() == CHANNELS
@@ -405,7 +405,7 @@ fn an_existing_take_file_of_no_bytes_against_every_plan_is_kept_and_placed_nowhe
 /// the file at exactly `LEAD - 1`, `LEAD` and `LEAD + 1` frames, the prefixes ADR 0073 part 2.7
 /// names ("`0 < F = L` gives the entire surviving lead. At `F = L + 1` the first post-latch file
 /// frame is retained exactly once").
-const BOUNDARY: [Step; 8] =
+pub(crate) const BOUNDARY: [Step; 8] =
     [Step::Publish, Step::Audio(744), Step::Audio(255), Step::Audio(1), Step::Audio(1), Step::Header, Step::Audio(599), Step::Header];
 
 /// Group 1 across the latch: every prefix of [`BOUNDARY`] against every plan, and at F = L - 1,

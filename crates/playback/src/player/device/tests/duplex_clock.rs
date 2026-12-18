@@ -86,6 +86,7 @@ fn a_native_duplex_open_gives_both_streams_clocks_in_one_host_origin() {
             backend_frame_ns: frame,
             quality: ab::Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         }
     };
     let (out, inp) = pump_duplex(&fake, &player, &mut recorder, &clock, stamp);
@@ -127,6 +128,7 @@ fn a_calibrated_duplex_pair_fits_measured_clocks_and_maps_output_frames_to_input
             backend_frame_ns: frame,
             quality: ab::Quality::Measured,
             offset_uncertainty_ns: Some(BOUND_NS),
+            discontinuity: false,
         }
     };
     let (out, inp) = pump_duplex(&fake, &player, &mut recorder, &clock, stamp);

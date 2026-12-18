@@ -412,6 +412,9 @@ fn a_jump_an_xrun_and_a_quantum_change_each_invalidate_exactly_the_next_stamp() 
     let qualities: Vec<Quality> = seen.blocks.lock().unwrap().iter().filter(|b| b.0 == "capture").map(|b| b.3.quality).collect();
     use Quality::{BackendEstimate as Ok, Invalid};
     assert_eq!(qualities, [Ok, Ok, Invalid, Ok, Invalid, Ok, Invalid, Ok]);
+    // Only the position jump declares a break of acquisition; an xrun and a new quantum alone do not.
+    let declared: Vec<bool> = seen.blocks.lock().unwrap().iter().filter(|b| b.0 == "capture").map(|b| b.3.discontinuity).collect();
+    assert_eq!(declared, [false, false, true, false, false, false, false, false]);
     assert_eq!(render.stats().unwrap().position_jumps, 1, "the skipped stretch; a new quantum is not a jump");
     assert_eq!(capture.stats().unwrap().overloads, 1);
 }

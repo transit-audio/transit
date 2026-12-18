@@ -559,6 +559,11 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     }
     let (mut s, mut missing) = open_left(&left.dir, left.origin.as_deref(), true)?;
     let mut plan = plan_of(&left.dir);
+    // A refused start's kept files are listed, never placed: they are not the plan's takes, and a
+    // take whose start was refused is skipped below (option (b)).
+    if let Some(p) = &plan {
+        crate::io::list_left_refused(&mut s, p.takes.iter().map(|t| t.path.as_path()));
+    }
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
@@ -653,9 +658,45 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     }
     // A take whose placement was latched but whose shift was not written recovers with 0 and is
     // said (ADR 0073 rule 3.12); a plan or journal written before the shifts existed says nothing.
+    // An External Instrument's return (reference SENT on this line, the amendment of 2026-12-16)
+    // says it in the amendment's terms, a notice on its track, for a take that placed a clip.
     let midi_missing = pass.as_ref().is_some_and(|p| crate::take_placement::Shifts(&p.shifts).any_missing(p.events.iter().map(|ev| &ev.track)));
-    if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing) || midi_missing) {
+    let sent = |t: &crate::io::Take| t.placement.and_then(|p| p.reference) == Some(crate::take_placement::Reference::Sent);
+    if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing && !sent(t)) || midi_missing) {
         e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
+    }
+    let returns: Vec<crate::recording_notice::Said> = plan
+        .takes
+        .iter()
+        .filter(|t| t.shift().missing && sent(t))
+        .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
+        .map(|t| {
+            let reason = crate::recording_notice::Reason::LatencyNotApplied(crate::take_placement::RETURN_RECOVERED_NOTE.to_string());
+            crate::recording_notice::Said::new(t.track, reason).of_file(&t.path)
+        })
+        .collect();
+    if placed.refused.is_none() && !returns.is_empty() {
+        e.warn(crate::take_placement::RETURN_RECOVERED_NOTE.to_string());
+        e.say_recording_outcomes(pass_id, &returns);
+    }
+    // A take placed by a figure that leaves its timing estimated (its shift written, above 0)
+    // says so as the live pass said it, naming the track and the figure's source (section 3 of
+    // the amendment of 2026-12-16; the source travels with the plan's take, section 7).
+    if placed.refused.is_none() {
+        let estimated: Vec<String> = plan
+            .takes
+            .iter()
+            .filter(|t| !t.shift().missing && t.shift().samples > 0)
+            .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
+            .filter_map(|t| {
+                let source = t.estimated.as_deref()?;
+                let track = e.session().track(t.track).map_or("", |k| k.name.as_str());
+                Some(crate::take_placement::estimated_note(track, source))
+            })
+            .collect();
+        for note in estimated {
+            e.warn(note);
+        }
     }
     // A take whose plan says its press lead was dropped (`press_dropped`, read backward-compatibly:
     // it keeps the reason for an actual lost lead, ADR 0073 amendment 2026-12-13, part 6) and whose
@@ -835,6 +876,11 @@ fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mu
     let folders = take_folders(left);
     let mut takes = Vec::new();
     for (i, t) in plan.takes.iter().enumerate() {
+        // Its start was refused: the take holds no frame, and its captured audio is the kept file,
+        // listed and never placed.
+        if crate::io::start_refused(&t.path) {
+            continue;
+        }
         if member_listed(i) {
             takes.push((t.track, t.path.clone()));
             continue;

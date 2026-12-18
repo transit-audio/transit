@@ -285,6 +285,10 @@ pub(crate) fn set_together(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]
     if changed.is_empty() {
         return;
     }
+    // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4).
+    if changed.iter().any(|(id, _)| app.refuse_shifted_param(t, slot, id)) {
+        return;
+    }
     app.builtin_editor.gesture = true;
     let merge = format!("{merge}:{}:{slot}", t.0);
     for (id, v) in changed {
@@ -303,6 +307,10 @@ pub(crate) fn set_together(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]
 /// Writes several parameters as one undo step (a route made or removed).
 pub(crate) fn set_many(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]) {
     let (t, slot) = dev.key;
+    // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4).
+    if values.iter().any(|(id, _)| app.refuse_shifted_param(t, slot, id)) {
+        return;
+    }
     app.engine.end_merge();
     let merge = format!("macro_osc_route:{}:{slot}", t.0);
     for (id, v) in values {

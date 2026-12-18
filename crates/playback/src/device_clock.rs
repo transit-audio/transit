@@ -292,27 +292,12 @@ impl ClockMap {
         self.frame_window(frame)?;
         Ok(frame)
     }
-    /// The device frame at `host_ns` by this map's line, without its validity time or frame
-    /// window: a placement whose current map is gone falls back to the last one it saw (#587).
-    pub fn project_frame(&self, key: ClockKey, host_ns: u64) -> Result<u64, Unavailable> {
-        if key != self.key {
-            return Err(Unavailable::WrongClock);
-        }
-        self.frame_at(host_ns)
-    }
     fn frame_at(&self, host_ns: u64) -> Result<u64, Unavailable> {
         let delta = i128::from(host_ns) - i128::from(self.host_origin);
         if delta.abs() > MAX_LOCAL_SPAN {
             return Err(Unavailable::Arithmetic);
         }
         checked_round(self.frame_origin, (delta as f64 - self.offset) / self.ns_per_frame)
-    }
-    /// Whether `host_ns` falls after the frames this valid map covers, its bounded projection
-    /// included: a stream that keeps running will observe it, so a placement waits for a later map
-    /// rather than projecting further (#429: at a 2048-frame period a recording start lies more than
-    /// the 100 ms projection past the input's last observation).
-    pub fn is_ahead(&self, key: ClockKey, host_ns: u64, now: u64) -> bool {
-        self.valid(key, now).is_ok() && self.frame_at(host_ns).is_ok_and(|frame| frame > self.last_frame)
     }
     /// The supported device-frame range, including the bounded future projection.
     /// Historical coverage follows the retained observation span (normally at least
@@ -616,12 +601,19 @@ impl ClockReader {
     }
 
     fn poll_with(&mut self, now: impl FnOnce() -> Option<u64>) -> ClockReport {
+        self.poll_each(now, |_| {})
+    }
+
+    /// [`Self::poll_with`], handing each drained observation to `each` after the fitter has seen
+    /// it (the clock worker's recording-placement tap). Same bound: at most `OBSERVATIONS`.
+    pub(crate) fn poll_each(&mut self, now: impl FnOnce() -> Option<u64>, mut each: impl FnMut(Observation)) -> ClockReport {
         let reader = &mut self.inner;
         for _ in 0..OBSERVATIONS {
             let Some(observation) = reader.observations.pop() else {
                 break;
             };
             let _ = reader.fitter.observe(observation);
+            each(observation);
         }
         let now = now();
         let map = reader.fitter.map().filter(|map| now.is_some_and(|now| map.valid(map.key, now).is_ok()));

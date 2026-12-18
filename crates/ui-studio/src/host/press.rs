@@ -75,25 +75,36 @@ impl StudioApp {
         }
     }
 
-    /// Each audio take's press lead pieces into `plan`, every take walked back by its own latched
-    /// shift (ADR 0073 rule 3.13's one start rule; 0 for every take while the placement switch is
-    /// off). False while there are none yet, or a take's shift is not latched yet.
-    fn plan_press_pieces(&self, plan: &mut transit_engine::io::Recording) -> bool {
-        if plan.takes.iter().any(|t| t.placement.is_some_and(|p| p.shift.is_none())) {
-            return false;
-        }
-        let shifts: Vec<u64> = plan.takes.iter().map(|t| self.take_shift_frames(plan, t.track)).collect();
+    /// Each audio take's press lead pieces into `plan`, every take walked back by its own shift (an
+    /// External Instrument's return, ADR 0073 amendment 2026-12-16; a HEARD take's `D_L` with the
+    /// heard switch on; 0 for every other take). A take gets its pieces as soon as its OWN shift is
+    /// known (an ordinary take's is 0 from its preparation): a take whose shift is not latched yet waits alone and never holds back
+    /// another take's recovery. Returns (whether a take's pieces changed, whether every take has
+    /// them); neither before the writer kept its lead and the latch carried its history.
+    fn plan_press_pieces(&self, plan: &mut transit_engine::io::Recording) -> (bool, bool) {
+        let shifts: Vec<Option<u64>> =
+            plan.takes.iter().map(|t| (!t.placement.is_some_and(|p| p.shift.is_none())).then(|| self.take_shift_frames(plan, t.track))).collect();
+        let (mut changed, mut all) = (false, true);
         let mut made: Vec<(u64, Vec<LeadPiece>)> = Vec::new();
         for (take, shift) in plan.takes.iter_mut().zip(shifts) {
-            if let Some((_, pieces)) = made.iter().find(|(s, _)| *s == shift) {
-                take.press_lead.clone_from(pieces);
+            let Some(shift) = shift else {
+                all = false;
                 continue;
+            };
+            let pieces = match made.iter().find(|(s, _)| *s == shift) {
+                Some((_, pieces)) => pieces.clone(),
+                None => {
+                    let Some(pieces) = self.press_pieces(shift) else { return (changed, false) };
+                    made.push((shift, pieces.clone()));
+                    pieces
+                }
+            };
+            if take.press_lead != pieces {
+                take.press_lead = pieces;
+                changed = true;
             }
-            let Some(pieces) = self.press_pieces(shift) else { return false };
-            take.press_lead.clone_from(&pieces);
-            made.push((shift, pieces));
         }
-        true
+        (changed, all)
     }
 
     /// The press lead's pieces, once the writer kept it and the latch carried its history, walked
@@ -142,13 +153,10 @@ impl StudioApp {
             return;
         }
         let Some(mut plan) = self.take_plan.take() else { return };
-        let planned = self.plan_press_pieces(&mut plan);
+        let (changed, planned) = self.plan_press_pieces(&mut plan);
         self.take_plan = Some(plan);
-        if !planned {
-            return;
-        }
-        self.press_pass.planned = true;
-        if let Some(root) = self.autosave_dir.clone() {
+        self.press_pass.planned = planned;
+        if changed && let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
         }
     }

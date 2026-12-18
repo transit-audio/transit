@@ -21,38 +21,47 @@
 //! latch's output frame ([`transit_playback::record::start::HeardDelay`]), from the latch on; a
 //! crash before it is written recovers with 0 and says so (rule 3.12).
 //!
-//! **THE SWITCH.** [`APPLY_PLACEMENT_SHIFTS`] is off: the references and `D_L` are resolved and
-//! logged (S2: observation, not applied) and every take keeps today's placement, every MIDI shift
-//! 0, every press walk 0. The landing that turns it on is the one that carries the compensated
-//! click in the same push (ADR 0073 section 6): a take played to today's early click would land
-//! `D_L` early without it. Tests turn it on per fixture through [`PassPlacement::test_apply`].
+//! **THE SWITCH gates only the HEARD shift.** [`APPLY_HEARD_SHIFTS`] is off: the references and
+//! `D_L` are resolved and logged (S2: observation, not applied), and no take is given `D_L`: a
+//! HEARD take keeps today's placement, its MIDI shift 0 and its press walk 0, and the automation
+//! refusal's seam answers it as a take placed with no shift. The switch does NOT gate an External
+//! Instrument's return (SENT, [`super::external_return`]): that shift is applied whether the switch
+//! is on or off, and this module never overwrites what that preparation wrote. With the switch on a
+//! MONITORED take also records its reference with a shift of 0 (placement unchanged). The landing
+//! that turns it on is the one that carries the compensated click in the same push (ADR 0073
+//! section 6): a take played to today's early click would land `D_L` early without it. Tests turn
+//! it on per fixture through [`PassPlacement::test_apply`].
 
 use super::*;
 use transit_engine::take_placement::{Reference, ResolvedPlacement};
 use transit_playback::record::start::HeardDelay;
 
-/// Whether the resolved shifts are applied to placement. Off until the activation landing (see the
-/// module docs); read only through [`StudioApp::placement_shifts_applied`].
-pub(crate) const APPLY_PLACEMENT_SHIFTS: bool = false;
+/// Whether a HEARD take is given its shift `D_L`. Off until the activation landing (see the module
+/// docs: it gates the HEARD shift only); read only through [`StudioApp::heard_shifts_applied`].
+pub(crate) const APPLY_HEARD_SHIFTS: bool = false;
 
 /// The pass's heard delay, and the test seam.
 #[derive(Debug, Default)]
 pub(crate) struct PassPlacement {
     /// `D_L`, once the start published it.
     heard: Option<HeardDelay>,
+    /// With the switch on: the pass's HEARD tracks, and the compensation in force when the pass was
+    /// prepared (the largest shift such a take can be given: the refusal's notice lookback).
+    heard_tracks: Vec<TrackId>,
+    heard_lookback: Samples,
     /// Tests: the switch on for this app (the test seam).
     #[cfg(test)]
     pub(crate) test_apply: bool,
 }
 
 impl StudioApp {
-    /// THE SWITCH ([`APPLY_PLACEMENT_SHIFTS`]), or a test's seam.
-    pub(crate) fn placement_shifts_applied(&self) -> bool {
+    /// THE SWITCH ([`APPLY_HEARD_SHIFTS`]), or a test's seam.
+    pub(crate) fn heard_shifts_applied(&self) -> bool {
         #[cfg(test)]
         if self.placement.test_apply {
             return true;
         }
-        APPLY_PLACEMENT_SHIFTS
+        APPLY_HEARD_SHIFTS
     }
 
     /// The reference a take of track `t` is placed by (see the module docs); `None` when this step
@@ -98,8 +107,10 @@ impl StudioApp {
         })
     }
 
-    /// At preparation: every armed track's reference, logged; with the switch on, each audio take's
-    /// placement carries it, a HEARD take's shift still to latch (rule 3.12).
+    /// At preparation: every armed track's reference, logged; with the switch on, each HEARD or
+    /// MONITORED audio take's placement carries it, a HEARD take's shift still to latch (rule 3.12).
+    /// A SENT or unresolved take is left as prepared (an External Instrument's return keeps what its
+    /// own preparation wrote, switch on or off).
     pub(super) fn resolve_pass_references(&mut self, takes: &mut [transit_engine::io::Take], midi: &[TrackId]) {
         let s = self.engine.session_arc();
         let tracks: Vec<(TrackId, Option<Reference>)> =
@@ -108,17 +119,25 @@ impl StudioApp {
             let name = s.track(*id).map_or("", |t| t.name.as_str());
             log::info!("recording: {name} records {} (ADR 0073 rule 3.1)", r.map_or("as today", reference_name));
         }
-        let applied = self.placement_shifts_applied();
-        if applied {
-            for take in takes.iter_mut() {
-                take.placement = Some(match tracks.iter().find(|(id, _)| *id == take.track).and_then(|(_, r)| *r) {
-                    Some(Reference::Heard) => ResolvedPlacement { reference: Some(Reference::Heard), shift: None },
-                    Some(Reference::Monitored) => ResolvedPlacement { reference: Some(Reference::Monitored), shift: Some(0) },
-                    _ => ResolvedPlacement::ZERO,
-                });
+        self.placement.heard = None;
+        self.placement.heard_tracks.clear();
+        if !self.heard_shifts_applied() {
+            return;
+        }
+        for take in takes.iter_mut() {
+            if take.placement.is_some_and(|p| p.reference == Some(Reference::Sent)) {
+                continue;
+            }
+            match tracks.iter().find(|(id, _)| *id == take.track).and_then(|(_, r)| *r) {
+                Some(Reference::Heard) => {
+                    take.placement = Some(ResolvedPlacement { reference: Some(Reference::Heard), shift: None });
+                    self.placement.heard_tracks.push(take.track);
+                }
+                Some(Reference::Monitored) => take.placement = Some(ResolvedPlacement { reference: Some(Reference::Monitored), shift: Some(0) }),
+                _ => {}
             }
         }
-        self.placement.heard = None;
+        self.placement.heard_lookback = self.heard.latency.map_or(0, |l| Samples::try_from(l.compensation).unwrap_or(0));
     }
 
     /// `D_L` of the pass under way, once the start published it.
@@ -143,7 +162,7 @@ impl StudioApp {
     /// it, or 0 when `finished` and it never was. True when anything changed.
     pub(super) fn latch_heard_shifts(&mut self, plan: &mut transit_engine::io::Recording, finished: bool) -> bool {
         let d = self.pass_heard_delay();
-        if !self.placement_shifts_applied() || (d.is_none() && !finished) {
+        if !self.heard_shifts_applied() || (d.is_none() && !finished) {
             return false;
         }
         let shift = d.map_or(0, |d| Samples::try_from(d.latency).unwrap_or(0));
@@ -168,7 +187,31 @@ impl StudioApp {
         }
     }
 
-    /// The take's latched shift in `plan`, in output-device frames, for the walk of its press lead.
+    /// What the automation refusal's seam reports for a HEARD take of `t` (switch on): it may be
+    /// shifted from its preparation until `D_L` is latched, then it is placed with that shift; the
+    /// notice lookback is the compensation in force when the pass was prepared. None for a track
+    /// that records no HEARD take (or with the switch off).
+    pub(super) fn heard_outlook(&self, t: TrackId) -> Option<transit_engine::shifted_writing::ShiftedTake> {
+        use transit_engine::shifted_writing::{ShiftOutlook, ShiftedTake};
+        if !self.heard_shifts_applied() || !self.placement.heard_tracks.contains(&t) {
+            return None;
+        }
+        let latched = self
+            .take_plan
+            .as_ref()
+            .filter(|plan| plan.pass_id == self.pass_id)
+            .and_then(|plan| plan.takes.iter().find(|take| take.track == t))
+            .and_then(|take| take.placement)
+            .and_then(|p| p.shift);
+        Some(ShiftedTake {
+            outlook: latched.map_or(ShiftOutlook::Possible, ShiftOutlook::Latched),
+            press_lead: latched.unwrap_or(self.placement.heard_lookback),
+        })
+    }
+
+    /// A take's shift in `plan`, whatever its reference (HEARD's `D_L`, an External Instrument
+    /// return's `max(0, C − T)`, 0 otherwise), in output-device frames, for the walk of its press
+    /// lead.
     pub(super) fn take_shift_frames(&self, plan: &transit_engine::io::Recording, track: TrackId) -> u64 {
         let shift = plan.takes.iter().find(|t| t.track == track).and_then(|t| t.placement).and_then(|p| p.shift).unwrap_or(0);
         let device = self.recorder.as_ref().map_or(0, |r| u64::from(r.sample_rate));

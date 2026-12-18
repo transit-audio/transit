@@ -53,6 +53,7 @@ fn stamp(ns: u64) -> ab::Stamp {
         backend_frame_ns: ns as i64,
         quality: ab::Quality::Arrival,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     }
 }
 

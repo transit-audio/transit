@@ -27,6 +27,7 @@ fn offer(observer: &mut Observer) -> u64 {
             backend_frame_ns: host as i64,
             quality: Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     ));
     host
@@ -165,6 +166,7 @@ fn an_unread_valid_snapshot_is_replaced_by_new_invalid_observations() {
             backend_frame_ns: 0,
             quality: Quality::Invalid,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     ));
     assert!(pump.step(|| Some(now + 5_000_000)));
@@ -274,6 +276,7 @@ fn callbacks_slower_than_four_worker_periods_still_get_recent_maps() {
                     backend_frame_ns: callback_at as i64,
                     quality: Quality::BackendEstimate,
                     offset_uncertainty_ns: None,
+                    discontinuity: false,
                 }
             ));
         }
@@ -333,6 +336,34 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
     assert!(audio.poll_with(|| Some(now)).map.is_none());
 }
 
+mod contract;
+mod contract_counterexamples;
+mod contract_displaced;
+mod contract_dropouts;
+mod contract_duplex;
+mod contract_excursion;
+mod contract_observed;
+mod contract_pending;
+mod contract_pinning;
+mod contract_startup;
+mod contract_three_outcomes;
+mod displaced;
+mod displaced_census;
+mod displaced_rig_tests;
+mod displaced_stream;
+mod displaced_sweep;
+mod displaced_widened;
+mod displaced_witness;
+mod observed_compare;
+mod observed_decide;
+mod observed_duty;
+mod observed_feed;
+mod observed_history;
+mod observed_intervals;
+mod observed_trace;
+mod output_unchanged;
+mod placement_isolation;
+
 /// The Measure again flicker (External Instrument card, Focusrite USB ASIO at 64 frames): a steady
 /// device must give every UI frame the same answer. The fitter rejects single fits when bunched
 /// arrivals put a callback more than 2 ms off the line, and its map comes and goes with them; that
@@ -374,7 +405,14 @@ fn settled_goes_on_an_invalid_stamp_on_silence_and_on_stop() {
     assert!(ui.poll_with(|| Some(now)).settled, "a fitted steady stream is settled");
     assert!(observer.record(
         240,
-        Stamp { host_callback_ns: now + 1, backend_callback_ns: 0, backend_frame_ns: 0, quality: Quality::Invalid, offset_uncertainty_ns: None },
+        Stamp {
+            host_callback_ns: now + 1,
+            backend_callback_ns: 0,
+            backend_frame_ns: 0,
+            quality: Quality::Invalid,
+            offset_uncertainty_ns: None,
+            discontinuity: false
+        },
     ));
     assert!(pump.step(|| Some(now + 1)));
     assert!(!ui.poll_with(|| Some(now + 1)).settled, "an invalid stamp unsettles at once");

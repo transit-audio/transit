@@ -5,44 +5,40 @@
 //! waits for Main (ADR 0073 amendment 2026-12-13, part 6). Never a refusal where recording worked
 //! before.
 use super::*;
-use crate::device_clock;
 use transit_audio_backend as ab;
 
 // The late-latch fixture lives beside the writer (`record::late_latch`, also built for other
 // crates' tests with `test-hooks`); these tests run the same functions.
 pub(super) use crate::record::late_latch::{BLOCK, RATE, frames, gate, pumped};
-use crate::record::late_latch::{history_then_writer, input_key};
+use crate::record::late_latch::{clean_history, history_then_writer, input_key};
 
 fn point() -> start::Point {
     crate::record::late_latch::point(0)
 }
 
-/// A degraded duplex start (no validated clock): the latch at its ordinal `latch`, the press at its
-/// committed fallback `press` read from `generation`.
+/// A degraded duplex start (no timing of its own): the latch at its ordinal `latch`, which the
+/// clock worker's history holds delivered, the press at its committed fallback `press` read from
+/// `generation`.
 pub(super) fn degraded_start(latch: u64, press: Option<start::PressFallback>) -> (start::Reader, start::mapping::InputStart) {
+    let key = input_key();
     let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(73));
     let reader = control.prepare_pressed(start::Press { host_ns: 1, fallback: press }).unwrap();
-    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), input_key());
+    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
+    let origin = latch / BLOCK * BLOCK;
+    control.input_progress().publish(origin + BLOCK, BLOCK);
     assert!(publisher.start_placed(reader.ticket(), point(), Some(latch), true));
-    assert!(mapping.service(None, None));
+    let (history, _) = clean_history(key, origin + 2 * BLOCK);
+    assert!(mapping.service(Some(&history), None));
     (reader, input_start)
 }
 
-/// A start on a validated input clock (a linear map): the latch and the press at those input
+/// A start on the input's observed timing (a clean line): the latch and the press at those input
 /// frames, so nothing marks the take approximate but the press lead's own rules.
 pub(super) fn clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart) {
-    let key = input_key();
-    let map = device_clock::ClockMap::linear_for_test(key, 1_000_000_000, RATE as u32);
-    let now = 1_000_000_000;
-    let host = |frame: u64| map.frame_to_host(key, frame, now).unwrap();
-    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(74));
-    let reader = control.prepare_pressed(start::Press { host_ns: host(press), fallback: None }).unwrap();
-    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let point = start::Point { host_ns: host(latch), ..point() };
-    assert!(publisher.start(reader.ticket(), point));
-    assert!(mapping.service(Some(map), Some(now)));
+    let (reader, input_start, mut mapping, history, now) = late_clocked_start(latch, press);
+    assert!(mapping.service(Some(&history), Some(now)));
     assert_eq!(input_start.frame(), Ok(Some(latch)));
-    assert!(!approximate(&reader), "a validated start");
+    assert!(!approximate(&reader), "an Exact start");
     (reader, input_start)
 }
 
@@ -110,7 +106,7 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
     let arm = 40 * BLOCK;
     // The latch 2,000 frames after the arm, placed only once 4 s + 1,000 frames of input passed.
     let latch = arm + 2_000;
-    let (reader, input_start, mut mapping, map, now) = late_clocked_start(latch, arm - 500);
+    let (reader, input_start, mut mapping, observed, now) = late_clocked_start(latch, arm - 500);
     let (path, mut takes) = take("press-buffer-full");
     let mut gate = gate(&reader, input_start);
     let held = 4 * RATE + 1_000;
@@ -119,7 +115,7 @@ fn a_latch_placed_after_the_buffer_let_go_of_the_leads_start_keeps_what_it_holds
         history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(arm + held)).unwrap();
     }
     assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
-    assert!(mapping.service(Some(map), Some(now)));
+    assert!(mapping.service(Some(&observed), Some(now)));
     for first in (arm + held..end).step_by(BLOCK as usize) {
         history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(end)).unwrap();
     }
@@ -222,8 +218,8 @@ fn a_late_latch_with_nothing_before_it_still_held_loses_the_press_and_keeps_the_
     assert!(l.approximate);
 }
 
-/// [`clocked_start`] whose input mapping is serviced later, by the caller (`mapping.service(map, now)`).
-fn late_clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, device_clock::ClockMap, u64) {
+/// [`clocked_start`] whose input mapping is serviced later, by the caller (`mapping.service(history, now)`).
+fn late_clocked_start(latch: u64, press: u64) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, start::observed::History, u64) {
     crate::record::late_latch::late_clocked_start(latch, press, 0)
 }
 
@@ -320,6 +316,61 @@ fn an_unstamped_controller_arrival_is_not_a_press_at_host_time_zero() {
     assert_eq!(r.press(Some(0)), r.press(None), "it is the press admission gives");
 }
 
+/// A punch in on the fly latched on its input clock, then ended with NO input block admitted after
+/// the arm (independently scheduled input and output: the output latched, then Stop, or the input
+/// went away, before the next input callback). No frame of the take will ever come, so the press
+/// lead cannot wait for one: Stop returns, nothing was recorded (no take, no file, no lead), and
+/// no problem is claimed. `stop`: None is Stop; Some(error) is the input's stream error first (a
+/// lost device, which the host then stops; a reset request, which closes capture itself). Bounded
+/// by the harness's stall guard, never by a sleep.
+fn stop_after_a_latched_punch_without_input(name: &str, error: Option<ab::StreamError>) -> Takes {
+    let (fake, mut recorder) = pumped(40, 0);
+    let arm = 40 * BLOCK;
+    let (latch, press) = (arm + 300, arm - 500);
+    let (reader, input_start) = clocked_start(latch, press);
+    let path = transit_test_support::TestDir::file(name, "wav");
+    let _ = std::fs::remove_file(&path);
+    let origin = press::PassOrigin { pass: transit_model::PassId::from_bits(0x5a), session_rate: RATE as u32 };
+    recorder.arm_with(vec![(TrackId(1), vec![0], path.to_path_buf())], Some(gate(&reader, input_start)), Some(origin)).unwrap();
+    if let Some(error) = error {
+        assert!(fake.inject_error(ab::Direction::Input, error), "the input's error callback ran");
+        transit_mix::unmark_audio_thread();
+    }
+    // Stop closes the capture first (`Recorder::finish`), then joins the writer: the join returns
+    // once the writer has ended, so the writer ending is what the stall guard bounds. On a writer
+    // that never ends the recorder is leaked, never dropped (its drop would join it).
+    recorder.shared.stop_capture();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        transit_rt::testing::stall::until_every(std::time::Duration::from_millis(10), "the take writer ending after Stop", || {
+            recorder.writer.as_ref().is_none_or(|(w, _)| w.is_finished())
+        });
+    }));
+    if ended.is_err() {
+        std::mem::forget(recorder);
+        panic!("writer did not finish: Stop would wait forever for a first input block after capture closed ({name})");
+    }
+    let takes = recorder.finish();
+    assert_eq!(recorder.press_lead(), press::PressLead::None, "no lead: nothing of the take was captured");
+    assert!(!path.exists(), "no file for a take that captured nothing");
+    takes
+}
+
+/// The review of the recording-start merge, finding 1 (Stop freezing after a latched punch): Stop
+/// before the input's first block after the latch ends the pass, nothing recorded.
+#[test]
+fn stop_after_a_latched_punch_before_any_input_block_returns_with_nothing_recorded() {
+    assert_eq!(stop_after_a_latched_punch_without_input("press-stop-no-input", None), (Vec::new(), None));
+}
+
+/// The same wait's sibling: the input lost (or reset by its driver) between the latch and its
+/// first block: Stop returns, nothing recorded.
+#[test]
+fn an_input_lost_between_a_punchs_latch_and_its_first_block_does_not_hang_stop() {
+    for (name, error) in [("press-lost-device", ab::StreamError::DeviceNotAvailable), ("press-reset-input", ab::StreamError::ResetRequested)] {
+        assert_eq!(stop_after_a_latched_punch_without_input(name, Some(error)), (Vec::new(), None), "{name}");
+    }
+}
+
 /// Stereo frame-index input: channel 1 is [`frames`], channel 2 its negation, interleaved.
 fn stereo(range: std::ops::Range<u64>) -> Vec<f32> {
     range.flat_map(|f| [f as f32 / 1e6, -(f as f32 / 1e6)]).collect()
@@ -366,7 +417,7 @@ fn the_history_to_fifo_split_is_exact_at_every_callback_and_pop_size() {
                 let _ = std::fs::remove_file(&path);
                 let mut takes = vec![TakeWriter::create(TrackId(1), vec![0, 1], path.to_path_buf(), RATE as u32).unwrap()];
                 let history = start::History::new(2, RATE as usize * 4).with_early_cap(RATE / 10);
-                let mut gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() };
+                let mut gate = WriterStart::new(reader.clone(), history, input_start);
                 for chunk in fifo.chunks(pop * 2) {
                     gate.write(&recorder.shared, &mut takes, chunk, 2).unwrap();
                 }

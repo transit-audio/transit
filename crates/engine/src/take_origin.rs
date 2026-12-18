@@ -34,6 +34,12 @@ pub(crate) fn unplaced_text(path: &Path) -> String {
     format!("{UNPLACED_LEAD}{}.", path.display())
 }
 
+/// [`unplaced_text`] for a kept file whose last part could not be written (the disk failed after
+/// it began): one statement for the one file, its path once.
+pub(crate) fn unplaced_incomplete_text(path: &Path) -> String {
+    format!("{UNPLACED_LEAD}{}, but incomplete: the last part could not be written.", path.display())
+}
+
 /// How [`unplaced_text`] begins (ADR 0073 amendment 2026-12-13, part 5, "No trustworthy destination").
 pub(crate) const UNPLACED_LEAD: &str = "A recording could not be placed automatically. Its file was kept at ";
 
@@ -114,7 +120,11 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
         && plan.start == o.latch
         && !take.press_dropped
         && rates;
-    let press_lead = if agree { take.press_lead.clone() } else { vec![LeadPiece { at: o.latch.saturating_sub(lead), len: lead }] };
+    // Without agreeing pieces the lead is placed linearly from the verified latch, less the take's
+    // shift (4.4: `latch − s − Q(L)`), so it runs on into the take's origin as the pieces would.
+    let shift = take.shift().samples;
+    let press_lead =
+        if agree { take.press_lead.clone() } else { vec![LeadPiece { at: o.latch.saturating_sub(shift).saturating_sub(lead), len: lead }] };
     let shortened = has(flags::SHORTENED);
     let note = match (shortened, agree) {
         (true, false) => Some(SHORTENED_ESTIMATED),
@@ -135,9 +145,22 @@ fn verified(plan: &Recording, member: usize, take: &Take, o: &TakeOrigin, sessio
 /// 2026-12-13): the take file at `path` verifies a press lead of `L > 0` frames and holds
 /// `file_frames` = `F` frames, `0 < F <= L`. `Some(true)` when it ends at the latch (`F = L`),
 /// `Some(false)` before it; `None` otherwise (rule 3.3's notice applies as before).
-pub(crate) fn verified_lead_end(path: &Path, file_frames: u64) -> Option<bool> {
+///
+/// A take placed with a shift `s` (session samples at `session_rate`) has its punch point at the
+/// frame placed at the latch, `s` after its lead: a file ending inside the shift's stretch also
+/// ended before the punch point (`Q(F) < Q(L) + s`), and at it when `Q(F) = Q(L) + s`. At `s` = 0
+/// this is the rule above.
+pub(crate) fn verified_lead_end(path: &Path, file_frames: u64, shift: Samples, session_rate: u32) -> Option<bool> {
     let Origin::Verified(o) = origin_of(path) else { return None };
-    (o.lead_frames > 0 && file_frames > 0 && file_frames <= o.lead_frames).then_some(file_frames == o.lead_frames)
+    if o.lead_frames == 0 || file_frames == 0 {
+        return None;
+    }
+    let shift = shift.max(0);
+    if shift == 0 {
+        return (file_frames <= o.lead_frames).then_some(file_frames == o.lead_frames);
+    }
+    let (f, punch) = (q(file_frames, o.file_rate, session_rate), q(o.lead_frames, o.file_rate, session_rate).saturating_add(shift));
+    (f <= punch).then_some(f == punch)
 }
 
 /// How far into a take file its origin is read: its header, `tlpl` included, is far shorter.
