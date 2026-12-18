@@ -292,12 +292,18 @@ pub struct Take {
     /// match them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_frames: Option<u64>,
+    /// The source of the figure the take's shift was placed by, when that figure leaves its timing
+    /// estimated (ADR 0073 amendment 2026-12-16, sections 3 and 7): what follows "placed by" in
+    /// the pass's sentence, such as "Synth's latency set by hand". Written with the latched shift,
+    /// so recovery says what the live pass said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated: Option<String>,
 }
 
 impl Take {
     /// A take with no placement recorded: placed as a plan written before ADR 0073 is.
     pub fn new(track: TrackId, path: PathBuf, channels: usize) -> Take {
-        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false, press_frames: None }
+        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false, press_frames: None, estimated: None }
     }
 
     /// The shift this take is placed with ([`crate::take_placement::shift_of`]).

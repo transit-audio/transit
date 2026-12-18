@@ -674,6 +674,25 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         e.warn(crate::take_placement::RETURN_RECOVERED_NOTE.to_string());
         e.say_recording_outcomes(pass_id, &returns);
     }
+    // A take placed by a figure that leaves its timing estimated (its shift written, above 0)
+    // says so as the live pass said it, naming the track and the figure's source (section 3 of
+    // the amendment of 2026-12-16; the source travels with the plan's take, section 7).
+    if placed.refused.is_none() {
+        let estimated: Vec<String> = plan
+            .takes
+            .iter()
+            .filter(|t| !t.shift().missing && t.shift().samples > 0)
+            .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
+            .filter_map(|t| {
+                let source = t.estimated.as_deref()?;
+                let track = e.session().track(t.track).map_or("", |k| k.name.as_str());
+                Some(crate::take_placement::estimated_note(track, source))
+            })
+            .collect();
+        for note in estimated {
+            e.warn(note);
+        }
+    }
     // A take whose plan says its press lead was dropped (`press_dropped`, read backward-compatibly:
     // it keeps the reason for an actual lost lead, ADR 0073 amendment 2026-12-13, part 6) and whose
     // file verifies no origin starts at its latch, and which placed a clip (a take that placed nothing,

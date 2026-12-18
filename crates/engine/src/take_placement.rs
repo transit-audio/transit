@@ -145,8 +145,14 @@ pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without i
 /// What a crash-recovered External Instrument return says when its shift was not written (rule
 /// 3.12 in the terms of the amendment of 2026-12-16): a notice on its track, in place of
 /// [`MISSING_SHIFT_NOTE`].
-pub const RETURN_RECOVERED_NOTE: &str =
-    "Recovered without the External Instrument's latency applied, so this take sits late by about that latency. Its file is kept.";
+pub const RETURN_RECOVERED_NOTE: &str = "Recovered without the External Instrument's latency applied, so this take may sit late. Its file is kept.";
+
+/// The sentence a take placed by a figure that leaves its timing estimated says, live and at
+/// recovery alike (ADR 0073 amendment 2026-12-16, section 3): `track` the take's track, `source`
+/// the figure's source ([`crate::io::Take::estimated`], such as "Synth's latency set by hand").
+pub fn estimated_note(track: &str, source: &str) -> String {
+    format!("Timing estimated on {track}: placed by {source}")
+}
 
 /// The shift a take is placed with: none for a plan written before S1 (`None`, as today), the
 /// latched one, or 0 and missing. A negative or absent shift is never applied.
