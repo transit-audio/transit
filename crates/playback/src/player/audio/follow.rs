@@ -226,7 +226,7 @@ pub struct FollowSlot {
     rendered: [AtomicU64; RENDERED],
 }
 
-const RENDERED: usize = 10;
+const RENDERED: usize = 11;
 
 /// Why the callback did what it did at its last block while a source was followed (the rig's
 /// log reads it: the first thing to look at when playback does not follow).
@@ -249,6 +249,8 @@ pub enum Why {
     Started,
     Playing,
     Stopped,
+    /// Followed playback stopped because no Clock arrived for a beat (Clock Lost, slice 6).
+    ClockLost,
 }
 
 impl Why {
@@ -257,10 +259,20 @@ impl Why {
     }
 
     fn of(code: u64) -> Self {
-        [Self::Off, Self::Waiting, Self::NoPresentation, Self::NoTarget, Self::Implausible, Self::Started, Self::Playing, Self::Stopped]
-            .get(usize::try_from(code).unwrap_or(0))
-            .copied()
-            .unwrap_or_default()
+        [
+            Self::Off,
+            Self::Waiting,
+            Self::NoPresentation,
+            Self::NoTarget,
+            Self::Implausible,
+            Self::Started,
+            Self::Playing,
+            Self::Stopped,
+            Self::ClockLost,
+        ]
+        .get(usize::try_from(code).unwrap_or(0))
+        .copied()
+        .unwrap_or_default()
     }
 }
 
@@ -298,6 +310,10 @@ pub struct Rendered {
     pub presentation: Presentation,
     /// The last block's presentation time minus the newest pulse's stamp (ns; 0 without both).
     pub since_pulse_ns: i64,
+    /// Clock Lost (slice 6): followed playback of this source generation stopped because no Clock
+    /// arrived for a beat, and nothing has started it since (the musician is told; see
+    /// `Follow::lost`).
+    pub clock_lost: Option<u64>,
 }
 
 impl FollowSlot {
@@ -339,6 +355,7 @@ impl FollowSlot {
             r.why.code(),
             presentation,
             r.since_pulse_ns as u64,
+            r.clock_lost.map_or(0, |g| g.wrapping_add(1)),
         ];
         for (slot, word) in self.rendered.iter().zip(words) {
             slot.store(word, Ordering::Relaxed);
@@ -365,6 +382,7 @@ impl FollowSlot {
             why: Why::of(w[7]),
             presentation,
             since_pulse_ns: w[9] as i64,
+            clock_lost: w[10].checked_sub(1),
         }
     }
 
@@ -515,6 +533,9 @@ pub(in crate::player) struct Follow {
     age_ns: f64,
     cap: Option<f64>,
     pub(in crate::player) held: u64,
+    /// Clock Lost (slice 6): the source generation whose followed playback stopped for lack of
+    /// Clocks, until the next start or another source.
+    pub(in crate::player) lost: Option<u64>,
 }
 
 /// The bound's allowance past the next unreceived Clock: half a tick (the coordinator's ruling (A)).
@@ -623,6 +644,7 @@ impl Follow {
             Ok(None) => {
                 self.adopted = None;
                 self.primed = None;
+                self.lost = None;
             }
             Ok(Some(s)) => {
                 if self.adopted != Some(s) {
@@ -630,6 +652,7 @@ impl Follow {
                     self.fresh = true;
                 }
                 if self.primed != Some(s.generation) {
+                    self.lost = None;
                     // Following begins, or a new source (generation) replaced the one followed: a
                     // master already running is never joined by itself; its anchor counts as
                     // consumed, so only a local Play joins it (slice 4) until a new Start. Nothing
@@ -663,7 +686,7 @@ impl Follow {
         if let Some(why) = match step {
             Step::Off => Some(Why::Off),
             Step::Start(_) => Some(Why::Started),
-            Step::Stop => Some(Why::Stopped),
+            Step::Stop => (self.why != Why::ClockLost).then_some(Why::Stopped),
             Step::Play(_) => Some(Why::Playing),
             Step::Idle => None,
         } {
@@ -691,6 +714,20 @@ impl Follow {
                 self.stops += 1;
                 self.why = Why::Waiting;
                 return Step::Idle;
+            }
+            if Self::silent(&s, t) {
+                // CLOCK LOST (slice 6; the maintainer's follower model, 2026-12-16: "sudden loss of
+                // clock -> nothing to schedule against - immediate stop"; Transport and Clock's
+                // default Stop): no Clock for a beat while following plays. Transit stops at this
+                // boundary, keeps its own position (where it stopped: the master's is unknown) and
+                // says so; nothing restarts it but the master's next Start or Continue, or a join
+                // once the master is known to be running again.
+                self.arrangement = Arrangement::Idle;
+                self.retained = Some(q - self.shift);
+                self.stops += 1;
+                self.lost = Some(s.generation);
+                self.why = Why::ClockLost;
+                return Step::Stop;
             }
             if s.transport != MasterTransport::Running || Self::key(&s) != self.consumed {
                 // The master's Stop (or a new Start's origin): stop at once. Idempotent: a second
@@ -723,7 +760,10 @@ impl Follow {
         // running when following began, or stopped by transit's own Stop) only by a local Play,
         // which joins it (ADR 0043 item 5.8). A Play with no running master is dropped here.
         let join = std::mem::take(&mut self.join);
-        let startable = s.transport == MasterTransport::Running && target.is_some() && key.is_some() && (key != self.consumed || join);
+        // A join needs the master's Clocks arriving: after a Clock Lost the count that was running
+        // is not joined until Clocks return (and the follower still holds its anchor).
+        let joinable = join && !Self::silent(&s, t);
+        let startable = s.transport == MasterTransport::Running && target.is_some() && key.is_some() && (key != self.consumed || joinable);
         if !startable {
             self.why = Why::Waiting;
             return Step::Idle;
@@ -747,6 +787,7 @@ impl Follow {
         self.consumed = Self::key(&s);
         self.fresh = false;
         self.starts += 1;
+        self.lost = None;
         self.rate(&s, q, base, Some(t), ns_per_frame);
         // On phase the start renders past its target; with the cycle engaged that position wraps
         // into the cycle, counted from the target (ADR 0043 follow amendment 5.2).
@@ -759,6 +800,19 @@ impl Follow {
         self.arrangement = Arrangement::Playing { q, base };
         self.playhead = Some(Playhead { from, offset: 0, q: p, v: self.v_seg, next: 0, prev: None });
         Step::Start(from)
+    }
+
+    /// No Clock for longer than the expiry (one beat, [`EXPIRY_TICKS`] periods) at the block's
+    /// presentation `t`: the master's clock is lost. Judged in the callback, against the newest
+    /// running Clock's stamp, so it holds whatever the worker's schedule; never without a
+    /// presentation time, a stamp or a period.
+    ///
+    /// [`EXPIRY_TICKS`]: crate::player::follow::received::EXPIRY_TICKS
+    fn silent(s: &FollowSnapshot, t: Option<u64>) -> bool {
+        let (Some(t), Some(stamp), Some(period)) = (t, s.clock.newest_ns, s.clock.period_ns.filter(|p| p.is_finite() && *p > 0.0)) else {
+            return false;
+        };
+        t > stamp && (t - stamp) as f64 > crate::player::follow::received::EXPIRY_TICKS as f64 * period
     }
 
     /// A running anchor's target: the start position (Clock ticks from the top) and the position
@@ -944,6 +998,7 @@ impl Follow {
                 why: self.why,
                 presentation: self.presentation,
                 since_pulse_ns: self.since_pulse_ns,
+                clock_lost: self.lost,
             });
         }
     }

@@ -294,10 +294,12 @@ const BOUND_MS: f64 = 2.0;
 /// The bound on the change of the mean error over 250 beats at a steady tempo, in ms.
 const DRIFT_MS: f64 = 0.5;
 
-/// Clocks stop arriving: playback runs on at the last rate (no expiry, nothing stops it) until the
-/// master's Stop, which stops at once; a second Stop changes nothing (no rewind).
+/// Clocks stop arriving (CHANGED EXPECTATION, slice 6: it ran on at the last rate until a Stop):
+/// playback stops at Clock Lost, one beat after the last Clock (the expiry) and within two blocks
+/// of it, at the rate it had (the rate never moves with no Clock); the master's two Stops after it
+/// change nothing (no rewind, no second stop).
 #[test]
-fn clock_silence_runs_on_until_a_stop_and_a_second_stop_changes_nothing() {
+fn clock_silence_stops_at_clock_lost_and_the_masters_stops_after_change_nothing() {
     for clock in [Presentation::Map, Presentation::Entry] {
         silence_then_stops(clock);
     }
@@ -316,20 +318,23 @@ fn silence_then_stops(clock: Presentation) {
     }
     assert!(run.audio.transport.playing);
     let rate = run.audio.follow.v_seg;
-    while presented(run.next_frame()) < stop {
-        run.block(&script, false);
-        assert!(run.audio.transport.playing, "playback stopped while the clock was silent");
+    let expiry = silent_from + (24.0 * P120) as u64;
+    let block_ns = (BLOCK as f64 * 1e9 / RATE) as u64;
+    while run.audio.transport.playing {
+        let shown = presented(run.next_frame());
         assert!((run.audio.follow.v_seg - rate).abs() < 1e-15, "the rate moved with no Clock");
-    }
-    while presented(run.next_frame()) < stop + LATENCY + 100_000_000 {
         run.block(&script, false);
+        assert!(shown < expiry + 2 * block_ns, "Clock Lost did not stop playback within two blocks of the expiry");
+        if !run.audio.transport.playing {
+            assert!(shown + 2 * block_ns > expiry, "stopped before the expiry (one beat without a Clock)");
+        }
     }
-    assert!(!run.audio.transport.playing, "the master's Stop did not stop the silent run");
+    assert_eq!(run.slot.rendered().clock_lost, Some(1), "the callback did not report Clock Lost");
     let parked = run.audio.transport.render_position;
     while presented(run.next_frame()) < stop + 1_000_000_000 {
         run.block(&script, false);
     }
-    assert_eq!((run.audio.transport.playing, run.audio.transport.render_position), (false, parked), "the second Stop moved the transport");
+    assert_eq!((run.audio.transport.playing, run.audio.transport.render_position), (false, parked), "a Stop after Clock Lost moved the transport");
     assert_eq!((run.audio.follow.starts, run.audio.follow.stops), (1, 1));
 }
 

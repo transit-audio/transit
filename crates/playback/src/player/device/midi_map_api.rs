@@ -80,6 +80,15 @@ impl Player {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::followed_clock))
     }
 
+    /// Clock follow (rig builds, slice 6): the source generation whose followed playback stopped at
+    /// Clock Lost (no Clock for a beat while playing), until the next start or another source;
+    /// `None` without MIDI, while busy, or when nothing was lost.
+    #[cfg(feature = "clock-follow-rig")]
+    #[must_use]
+    pub fn follow_clock_lost(&self) -> Option<u64> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::follow_clock_lost))
+    }
+
     /// An explicit Resync of a sync output (ADR 0043 section 5) for the fault identity (`worker`,
     /// `count`) read from the worker's published record, and its admission outcome (ADR 0043
     /// amendment 2026-12-07 (2), item 4, check 10): admitted means left in the worker's mailbox,

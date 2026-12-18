@@ -396,6 +396,13 @@ impl Native {
         self.worker.followed()
     }
 
+    /// Clock follow (rig builds, slice 6): the source generation whose followed playback the
+    /// callback stopped at Clock Lost, until a start or another source.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) fn follow_clock_lost(&self) -> Option<u64> {
+        self.worker.follow_slot().and_then(|s| s.rendered().clock_lost)
+    }
+
     /// The input port of the attached opening `id` (`None`: closed, lost or unknown).
     pub(crate) fn input_port(&self, id: u64) -> Option<PortKey> {
         self.inputs.iter().find(|i| !i.closed && !i.lost && i.attached.as_ref().is_some_and(|(open, _)| *open == id)).map(|i| i.key.clone())
