@@ -265,8 +265,29 @@ fn a_latch_jump_chases_the_port_of_the_track_that_jumped() {
     assert_eq!(ext_block(&mut chase, &s, &mut [], 2 * BEAT), [(a, vec![0xC0, 1]), (b, vec![0xC0, 2])]);
     assert!(!chase.pending());
     // A recording latch made track B's events jump to beat 6: its port alone is chased there.
-    chase.start_track(s.track(b).unwrap(), 6 * BEAT);
+    chase.start_track(&s, s.track(b).unwrap(), 6 * BEAT);
     assert_eq!(ext_block(&mut chase, &s, &mut [], 6 * BEAT), [(b, vec![0xC0, 4])]);
+}
+
+/// A recording latch's jump chases its port like a locate: only the channels where a track playing
+/// there has controller history start pending. Track A (channel 1) holds 20,000 controller writes
+/// before the position, so the port's reading spans blocks; track B (channel 2, same port) writes
+/// nothing. After the latch block channel 2 is not held up (its notes play), while channel 1 waits
+/// on the reading. Base failure: the latch marked every channel of the port pending.
+#[test]
+fn a_latch_jump_holds_up_only_the_channels_with_controller_history() {
+    let mut s = Session::default();
+    let a = ext_track(&mut s, "Synth");
+    let b = ext_track_on(&mut s, "Synth", MidiOutChannel::Channel(1));
+    add_clip(&mut s, a, 0, 16 * BEAT, (0..20_000).map(|k| ctrl(k % 3_000, 0, CtrlKind::Cc(74), (k % 128) as i32)).collect());
+    add_clip(&mut s, b, 0, 16 * BEAT, Vec::new());
+    let key = port_key(&s.track(a).unwrap().midi_output).unwrap();
+    let mut chase = ExternalChase::new();
+    chase.start_track(&s, s.track(a).unwrap(), 6 * BEAT);
+    let first = ext_block(&mut chase, &s, &mut [], 6 * BEAT);
+    assert!(first.is_empty(), "the reading spans blocks: {first:?}");
+    assert!(chase.continuing(key, 0), "channel 1 waits on the reading");
+    assert!(!chase.continuing(key, 1), "channel 2, with nothing written, is not held up");
 }
 
 #[test]

@@ -991,11 +991,20 @@ impl ExternalChase {
     }
 
     /// The clip events of `t` alone jumped to `at` (a recording latch cleared its time offset, ADR
-    /// 0066 sections 5 and 7): the port it plays to is chased from `at` again, as at a locate.
-    pub fn start_track(&mut self, t: &Track, at: Samples) {
-        if let Some(key) = reaches(t) {
-            // The port's other tracks are read again too: every channel may have something.
-            self.add(key, Jump::Locate, at, u32::MAX, u16::MAX);
+    /// 0066 sections 5 and 7): the port it plays to is chased from `at` again, as at a locate, on
+    /// the channels where a track of `s` playing there has controller history (as [`Self::start`],
+    /// within what is left of [`HISTORY_LOOKS`] at `at`).
+    pub fn start_track(&mut self, s: &Session, t: &Track, at: Samples) {
+        let Some(key) = reaches(t) else { return };
+        let mut looks = self.looks(at);
+        // The port's other tracks are read again too.
+        let mut history = 0;
+        for other in s.tracks.iter().filter(|o| std::ptr::eq(*o, t) || reaches(o) == Some(key)) {
+            history |= self::history(other, &mut looks);
+        }
+        self.spend(at, looks);
+        if history != 0 {
+            self.add(key, Jump::Locate, at, u32::MAX, history);
         }
     }
 

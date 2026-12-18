@@ -289,7 +289,7 @@ impl External {
             if self.jumped.len() < self.jumped.capacity() {
                 self.jumped.push(track.id.0);
             }
-            self.chase.start_track(track, block.position);
+            self.chase.start_track(session, track, block.position);
             let host = block.host_for(track.external_instrument().is_some());
             if let Some(h) = self.held.iter_mut().find(|h| h.track == track.id.0) {
                 for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
