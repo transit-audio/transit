@@ -13,6 +13,8 @@ use transit_engine::Engine;
 
 #[path = "gates_audit_tests.rs"]
 mod audit_tests;
+#[path = "gates_heard_punch_tests.rs"]
+mod heard_punch_tests;
 #[path = "gates_journal_tests.rs"]
 mod journal_tests;
 #[path = "gates_low_latency_tests.rs"]
