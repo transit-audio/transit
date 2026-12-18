@@ -121,6 +121,18 @@ impl Player {
     /// session tempo map's tempo at the stopped position ([`crate::player::midi_out::sync::idle_tempo`]),
     /// handed to the output worker when it changed; the worker latches it at the next idle tick.
     /// Without MIDI, or busy, it does nothing (the next frame hands it over again).
+    /// The wire rate of each named MIDI output (a port not named is DIN), for the controller
+    /// chase's estimate of when a synth's restored state has reached it (ADR 0071 C2). An unchanged
+    /// list is not sent again, so the host hands it over every frame; without MIDI or while busy
+    /// it does nothing (the next frame hands it over again).
+    pub fn configure_midi_wire_rates(&self, rates: Vec<(transit_model::MidiOutPort, crate::player::midi_out::WireRate)>) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.wire_rates(rates);
+        }
+    }
+
     pub fn idle_tempo_midi_sync(&self, bpm: f64) {
         if let Ok(mut midi) = self.midi.try_borrow_mut()
             && let Some(m) = midi.as_mut()

@@ -150,6 +150,33 @@ impl InputSync {
     }
 }
 
+/// How a MIDI output's device is connected, for the estimate of when the synth state the
+/// controller chase restores has reached it (ADR 0071 C2). Per machine, set by the musician: the
+/// backend cannot tell a USB MIDI port from a DIN interface's port. Stored as `"din"` or `"usb"`;
+/// anything else reads as DIN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputWire {
+    /// A 5-pin MIDI cable, or a DIN interface: the slowest link, assumed when nothing is said.
+    #[default]
+    Din,
+    /// The device itself is connected by USB.
+    Usb,
+}
+
+impl OutputWire {
+    fn is_din(&self) -> bool {
+        *self == OutputWire::Din
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OutputWire {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(if value.as_str() == Some("usb") { OutputWire::Usb } else { OutputWire::Din })
+    }
+}
+
 /// One output port's stored sync preferences. Clock and Transport are off by default; Song
 /// Position on locate defaults on and acts only with Transport; Idle clock defaults on and acts
 /// only with Clock, and an explicit false is kept across Clock off and on (ADR 0043 sections 5
@@ -164,6 +191,10 @@ pub struct OutputSync {
     pub idle_clock: bool,
     /// Positive: sync is sent later. Never borrows a track's offset or changes note stamps.
     pub output_delay_ms: f32,
+    /// How the device is connected (DIN unless set; DIN is not written, so a file without it is
+    /// written back as stored).
+    #[serde(skip_serializing_if = "OutputWire::is_din")]
+    pub wire: OutputWire,
 }
 
 impl Default for OutputSync {
@@ -174,7 +205,7 @@ impl Default for OutputSync {
 
 impl OutputSync {
     fn new(port: SyncPort) -> Self {
-        Self { port, clock: false, transport: false, song_position: true, idle_clock: true, output_delay_ms: 0.0 }
+        Self { port, clock: false, transport: false, song_position: true, idle_clock: true, output_delay_ms: 0.0, wire: OutputWire::Din }
     }
 
     /// The output delay, finite and within range.
@@ -184,7 +215,7 @@ impl OutputSync {
     }
 
     fn is_default(&self) -> bool {
-        !self.clock && !self.transport && self.song_position && self.idle_clock && self.output_delay_ms == 0.0
+        !self.clock && !self.transport && self.song_position && self.idle_clock && self.output_delay_ms == 0.0 && self.wire == OutputWire::Din
     }
 }
 
@@ -204,6 +235,7 @@ pub enum SyncChange {
     InputDelay { port: SyncPort, ms: f32 },
     OutputSwitch { port: SyncPort, switch: SyncSwitch, on: bool },
     OutputDelay { port: SyncPort, ms: f32 },
+    OutputWire { port: SyncPort, wire: OutputWire },
 }
 
 /// Why a sync-settings transaction was refused; every preference is unchanged.
@@ -518,6 +550,13 @@ impl SyncPrefs {
         self.sending_switches(port)
     }
 
+    /// The outputs set to a wire other than DIN, by their first stored entries (a port not listed
+    /// is DIN): for the controller chase's restoration estimate (ADR 0071 C2).
+    #[must_use]
+    pub fn wire_rates(&self) -> Vec<(crate::MidiOutPort, OutputWire)> {
+        self.output_ports().filter(|o| o.wire != OutputWire::Din).map(|o| (o.port.out_port(), o.wire)).collect()
+    }
+
     /// The outputs configured sending (effective Transport or Clock) whose device the `connected`
     /// ports do not list, by their first stored entries: the hosted sender keeps an output
     /// reconnect's hold only for these (ADR 0043 section 6; amendment 2026-12-09, item 8), so a port
@@ -675,6 +714,7 @@ impl SyncPrefs {
                 }
             }
             SyncChange::OutputDelay { port, ms } => self.output_mut(port).output_delay_ms = sane_delay(*ms),
+            SyncChange::OutputWire { port, wire } => self.output_mut(port).wire = *wire,
         }
     }
 }

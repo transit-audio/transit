@@ -291,3 +291,28 @@ fn with_nothing_restored_nothing_is_reordered_or_held_back() {
     assert_eq!(wire, events.iter().map(|e| e.message().to_vec()).collect::<Vec<_>>());
     assert_eq!(counts(&s), (0, 0, 0));
 }
+
+/// The host hands the wire rates over every frame: an unchanged list is not sent to the worker
+/// again, a changed one is (counted in the control queue before the worker starts).
+#[test]
+fn an_unchanged_wire_rate_list_is_not_sent_again() {
+    let (mut out, _playback, _echo) = Out::new();
+    let synth = MidiOutPort { backend: "fake".into(), name: "Synth".into(), ordinal: 0, id: String::new() };
+    let usb = vec![(synth.clone(), WireRate::Fast)];
+    out.wire_rates(usb.clone());
+    out.wire_rates(usb.clone());
+    out.wire_rates(Vec::new());
+    out.wire_rates(Vec::new());
+    out.wire_rates(usb);
+    let sent: Vec<usize> = out
+        .receive
+        .as_ref()
+        .unwrap()
+        .try_iter()
+        .filter_map(|c| match c {
+            Control::WireRates(r) => Some(r.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [1, 0, 1], "each change once");
+}

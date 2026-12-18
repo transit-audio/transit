@@ -418,6 +418,12 @@ impl Native {
         self.out.sync_idle_tempo(bpm);
     }
 
+    /// The wire rate of each named output port (the rest DIN), for the controller chase's
+    /// restoration estimate; an unchanged list is not sent again.
+    pub(super) fn wire_rates(&mut self, rates: Vec<(MidiOutPort, midi_out::WireRate)>) {
+        self.out.wire_rates(rates);
+    }
+
     pub(super) fn sync_stopped_taken(&self, reset_generation: u64, revision: u64) -> bool {
         self.out.sync_stopped_taken(reset_generation, revision)
     }

@@ -74,3 +74,28 @@ fn a_note_withheld_on_a_din_port_is_said_once_naming_the_port_and_the_track() {
     r.steps(16);
     assert_eq!(notices(&r), 1, "said once per run");
 }
+
+/// The same session with the port set to USB through `midi.sync_output`: the 20-byte restore takes
+/// about 0.4 ms at the assumed USB rate, within the bound, so the note plays (late within the
+/// bound, said nowhere). Control: with the rates not pushed to the Player, the port stays DIN and
+/// the note is withheld.
+#[test]
+fn on_a_port_set_to_usb_the_same_note_plays() {
+    let fake = Fake::default();
+    let synth = fake.add_output("Synth");
+    let mut r = Rig::new(fake, "withheld-notice-usb");
+    let at = bass(&mut r, &synth);
+    r.until("the port is listed", |r| r.view().outputs.iter().any(|o| o.connected));
+    let reply = r.run("midi.sync_output", json!({"port": super::app_sync_tests::port_json_of(&synth), "wire": "usb"})).unwrap();
+    assert_eq!(reply["outputs"][0]["wire"], json!("usb"), "{reply}");
+    r.run("transport.play", json!({})).unwrap();
+    r.until("playing", |r| r.app.is_playing());
+    r.steps(4);
+    r.run("transport.locate", json!({"at": at})).unwrap();
+    let on = vec![0x90, 48, 100];
+    r.until("the note sent or withheld", |r| r.bytes(&synth).contains(&on) || withheld(r) > 0);
+    assert_eq!(withheld(&r), 0, "nothing withheld on a USB port");
+    assert!(r.bytes(&synth).contains(&on), "the note went out");
+    r.steps(4);
+    assert_eq!(notices(&r), 0, "late within the bound says nothing");
+}

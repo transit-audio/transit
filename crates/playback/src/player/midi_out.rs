@@ -378,6 +378,8 @@ pub struct Out {
     sync_stopped_last: Option<(u64, u64)>,
     /// The idle tempo last handed to the worker.
     sync_idle_last: Option<f64>,
+    /// The wire rates last handed to the worker ([`Out::wire_rates`]).
+    wire_last: Option<Vec<(MidiOutPort, WireRate)>>,
     error: Option<String>,
     monitor: Option<Tap>,
 }
@@ -416,6 +418,7 @@ impl Out {
                 sync_last: None,
                 sync_stopped_last: None,
                 sync_idle_last: None,
+                wire_last: None,
                 error: None,
                 monitor: None,
             },
@@ -536,10 +539,18 @@ impl Out {
     }
 
     /// The wire rate of each named port, for the restoration estimate ([`WireRate`]); a port not
-    /// named is DIN. Control side, non-blocking (full: kept as it was, the error says so).
+    /// named is DIN. A list equal to the last one handed over sends nothing, so the host may hand
+    /// it every frame. Control side, non-blocking (full: kept as it was, the error says so, and the
+    /// next call tries again).
     pub fn wire_rates(&mut self, rates: Vec<(MidiOutPort, WireRate)>) {
-        match self.control.try_send(Control::WireRates(rates)) {
-            Ok(()) => self.wake(),
+        if self.wire_last.as_ref() == Some(&rates) {
+            return;
+        }
+        match self.control.try_send(Control::WireRates(rates.clone())) {
+            Ok(()) => {
+                self.wire_last = Some(rates);
+                self.wake();
+            }
             Err(_) => self.error = Some("MIDI output control queue is full".into()),
         }
     }

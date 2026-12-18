@@ -44,6 +44,11 @@ name = "Delay"
 text = "Sends this device's sync later (positive) or earlier (negative), -500 to 500 ms. Does not move notes."
 
 [[entry]]
+id = "transport.sync_out_wire"
+name = "DIN / USB"
+text = "DIN: a 5-pin MIDI cable or a DIN interface. USB: the device is connected by USB. This sets how fast transit assumes messages reach it."
+
+[[entry]]
 id = "transport.sync_resync"
 name = "Resync"
 text = "After a sync fault, sends this device transit's position again and resumes sending when transit can. While transit is stopped it does not start the device; the device starts with transit's next start."
