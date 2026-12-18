@@ -610,3 +610,13 @@ url = "https://github.com/transit-audio/transit/compare/c338b7040fd74d9e60ddaa39
 bullets = [
   "An External Instrument's recording now lands on the beat on a new audio track left on its default input, and on a mono track set to one side of a stereo return.",
 ]
+
+[[entries]]
+id = "landing-03730e07"
+kind = "landing"
+date = 2026-12-18T22:05:11Z
+url = "https://github.com/transit-audio/transit/compare/9470594d5febb4b2729e84d8dbe0a6987d8e7c64...03730e07933d0959c7f343ff6c36ce189353e387"
+bullets = [
+  "Jumping or starting playback now restores each hardware synth's controllers, pedals, bank and program before the first note, so playing from the middle of a song sounds right (#791).",
+  "A note that cannot get its synth state in time is skipped and reported on the status line instead of sounding wrong; set each MIDI output to DIN or USB in Audio Devices > MIDI so transit knows how fast it can talk to the synth.",
+]
