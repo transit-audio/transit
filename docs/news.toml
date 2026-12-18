@@ -591,3 +591,13 @@ bullets = [
   "A recording whose start cannot be placed is kept, never thrown away, and the report says so first.",
   "Punch in on the fly keeps what you played from the moment you pressed Record, audio and MIDI on the same line.",
 ]
+
+[[entries]]
+id = "landing-377e66e3"
+kind = "landing"
+date = 2026-12-18T06:32:08Z
+url = "https://github.com/transit-audio/transit/compare/1c69515071c9d77333691be3c3280c8e424d6ccd...377e66e3d7a82865b6358aaa1e43b38db0d01748"
+bullets = [
+  "A hardware synth recorded through an External Instrument track now lands on the beat (#851).",
+  "Automation is not written on that track while it records: write it after the take (#801).",
+]
