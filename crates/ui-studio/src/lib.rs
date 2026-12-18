@@ -288,6 +288,9 @@ pub struct StudioApp {
     /// Instrument's return keeps its shift unknown until Stop), `Some(Some((T, exact)))` known.
     #[cfg(test)]
     pub(crate) test_round_trip: Option<Option<(transit_time::Samples, bool)>>,
+    /// The lines the External Instrument return's recognition and placement logged.
+    #[cfg(test)]
+    pub(crate) external_return_log: Vec<String>,
     /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
     #[cfg(test)]
     finished_test_unplaced: Option<String>,
@@ -562,6 +565,8 @@ impl StudioApp {
             test_press_lead: None,
             #[cfg(test)]
             test_round_trip: None,
+            #[cfg(test)]
+            external_return_log: Vec::new(),
             #[cfg(test)]
             finished_test_unplaced: None,
             #[cfg(test)]

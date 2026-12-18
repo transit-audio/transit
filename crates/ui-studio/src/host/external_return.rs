@@ -165,7 +165,7 @@ impl StudioApp {
         let (found, skipped) = self.external_returns(records);
         self.external_return = found;
         for line in skipped {
-            log::info!("{line}");
+            self.external_return_said(line);
         }
         for take in takes.iter_mut().filter(|t| self.external_return.iter().any(|r| r.track == t.track)) {
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
@@ -220,6 +220,8 @@ impl StudioApp {
             return false;
         }
         let mut changed = false;
+        let rate = self.engine.session().sample_rate.hz();
+        let mut lines = Vec::new();
         for take in plan.takes.iter_mut() {
             let Some(ret) = self.external_return.iter_mut().find(|r| r.track == take.track) else { continue };
             if take.placement.is_some_and(|p| p.shift.is_some()) {
@@ -234,11 +236,33 @@ impl StudioApp {
                 ret.unshifted = true;
             }
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
+            if let Some((t, exact)) = t {
+                let track = self.engine.session().track(take.track).map_or_else(String::new, |k| k.name.clone());
+                let ms = |f: Samples| ms_at(f, rate);
+                let how = if exact { "exact" } else { "estimated" };
+                let (c, instrument) = (ret.latency, ret.instrument.clone());
+                lines.push(format!(
+                    "recording: {track} placed by {instrument}'s latency: C {c} frames ({}), T {t} frames ({}, {how}), shift {shift} frames ({})",
+                    ms(c),
+                    ms(t),
+                    ms(shift)
+                ));
+            }
             // The figure's source travels with the plan, so recovery says what the pass says.
             take.estimated = ret.estimated.as_ref().map(|why| format!("{}'s latency {why}", ret.instrument));
             changed = true;
         }
+        for line in lines {
+            self.external_return_said(line);
+        }
         changed
+    }
+
+    /// One line of the return's recognition or placement, in the log (and kept for the tests).
+    fn external_return_said(&mut self, line: String) {
+        log::info!("{line}");
+        #[cfg(test)]
+        self.external_return_log.push(line);
     }
 
     /// Every frame while recording: the latched shifts into the plan, then an autosave.
@@ -334,6 +358,11 @@ fn channels_text<C: Copy + TryInto<usize>>(channels: &[C]) -> String {
         [a, b] if b == a + 1 => format!("inputs {}-{}", a + 1, b + 1),
         _ => format!("inputs {}", v.iter().map(|c| (c + 1).to_string()).collect::<Vec<_>>().join(", ")),
     }
+}
+
+/// `frames` at `rate` in milliseconds, one decimal.
+fn ms_at(frames: Samples, rate: u32) -> String {
+    format!("{:.1} ms", f64::from(i32::try_from(frames).unwrap_or(i32::MAX)) * 1000.0 / f64::from(rate.max(1)))
 }
 
 fn khz(rate: u32) -> String {
