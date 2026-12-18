@@ -69,6 +69,18 @@ pub(in crate::player) struct External {
     /// Samples played since this path was made: the clock of the clip events' ownership window
     /// (ADR 0066 section 3).
     played: u64,
+    /// The controller chase of every port (ADR 0071 C2): pushed at a jump's block start, after the
+    /// jump's release and before the block's own events, and continued at the next blocks' starts
+    /// within its per-block allowance.
+    chase: transit_mix::ExternalChase,
+    /// The tracks whose clip events a recording latch made jump this block (at most
+    /// [`MAX_DESTINATIONS`], allocated up front).
+    jumped: Vec<u64>,
+    /// A re-anchor since the last block: a chase still continuing restarts at the next block.
+    re_anchored: bool,
+    /// The loop end of a wrap the transport just made: the next block's jump is that wrap when the
+    /// block before ended there, else a locate past the loop end.
+    wrap_next: Option<Samples>,
 }
 
 /// One track's clip notes on its external destination: the note-ons sent and not yet ended, per
@@ -135,7 +147,19 @@ impl Block {
 
 impl External {
     pub(in crate::player) fn new(out: Producer) -> Self {
-        Self { out, was_playing: false, next: None, anchor: None, held: Vec::with_capacity(MAX_DESTINATIONS), plan: None, played: 0 }
+        Self {
+            out,
+            was_playing: false,
+            next: None,
+            anchor: None,
+            held: Vec::with_capacity(MAX_DESTINATIONS),
+            plan: None,
+            played: 0,
+            chase: transit_mix::ExternalChase::new(),
+            jumped: Vec::with_capacity(MAX_DESTINATIONS),
+            re_anchored: false,
+            wrap_next: None,
+        }
     }
 
     /// At callback entry: the host time now and the output frame about to be filled.
@@ -177,11 +201,20 @@ impl External {
         });
     }
 
+    /// The transport wrapped its loop at `end`: the next block's jump is a wrap, whose chase the
+    /// output thread sends quietly (ADR 0071 C2: what a port already has is not sent again).
+    pub(in crate::player) fn mark_wrap(&mut self, end: Samples) {
+        self.wrap_next = Some(end);
+    }
+
     /// Inside an adoption that re-anchored the transport (ADR 0066 rule 1.1): the next block starts
     /// at `at` and continues the clips, so it is no jump (nothing is released or chased there).
     pub(in crate::player) fn continue_at(&mut self, at: Samples) {
         if self.was_playing {
             self.next = Some(at);
+            // The tempo map (and a samples-timebase track's time offset) changed under a chase
+            // that may still be continuing: its jump position is stale.
+            self.re_anchored = true;
         }
     }
 
@@ -206,9 +239,12 @@ impl External {
             if self.was_playing {
                 self.out.push(OutEvent { kind: Kind::Stop, at_ns: at(0), ..OutEvent::default() });
             }
-            // Stop ends every playback note at the output thread.
+            // Stop ends every playback note at the output thread, and retires a pending chase.
             self.held.clear();
             own.clear();
+            self.chase.retire();
+            self.re_anchored = false;
+            self.wrap_next = None;
             self.was_playing = false;
             self.next = None;
             return;
@@ -226,28 +262,93 @@ impl External {
         let frame = self.played;
         self.played = self.played.saturating_add(block.frames as u64);
         let chase = jump || !self.was_playing;
-        // As the mix counts it: an inactive track's solo solos nothing (ADR 0058 decision 6).
-        let any_solo = session.tracks.iter().any(|t| t.mixer.solo && !t.inactive);
+        let re_anchored = std::mem::take(&mut self.re_anchored);
+        let wrap = jump && self.wrap_next.take().is_some_and(|end| self.next == Some(end));
+        self.wrap_next = None;
+        if chase {
+            // ADR 0071 C2: every port is chased from the jump's position (a jump while a chase
+            // continues restarts it). From Stop nothing sounds yet, so it goes out at once; a wrap's
+            // is quiet about what each port has.
+            let kind = if !self.was_playing {
+                transit_mix::Jump::Start
+            } else if wrap {
+                transit_mix::Jump::Wrap
+            } else {
+                transit_mix::Jump::Locate
+            };
+            self.chase.start(session, kind, block.position);
+        } else if re_anchored {
+            // A re-anchor while a chase continues: the rest is chased from where playback is now.
+            self.chase.restart(block.position);
+        }
+        // A recording latch moved a samples-timebase track's clip events back to their stored place
+        // (ADR 0066 sections 5 and 7): what the track holds ends now, then its port is chased and
+        // what sounds there started again, as at a jump, for this track alone.
+        self.jumped.clear();
         for track in &session.tracks {
             if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
                 continue;
             }
+            let Some(owned) = own.of(track.id) else { continue };
+            if !owned.take_jumped() {
+                continue;
+            }
+            if self.jumped.len() < self.jumped.capacity() {
+                self.jumped.push(track.id.0);
+            }
+            self.chase.start_track(track, block.position);
             let host = block.host_for(track.external_instrument().is_some());
-            // ADR 0058 decision 6 as amended 2026-12-13 (#818): a mute beats solo, and the mutes that
-            // reach a hardware track are its own, a muted group (or a group on a muted VCA) around it at any depth (the mix closes
-            // that group's strip; here there is no strip, so the walk asks) and its VCA's. A track inside
-            // a soloed group, or on a soloed VCA, plays: their Solo is their members'. The walks allocate nothing.
-            let muted = track.mixer.mute || session.inside_muted_folder(track) || session.vca_of(track).is_some_and(|v| v.mixer.mute);
-            let silent = muted
-                || (any_solo && !track.mixer.solo && !track.mixer.solo_safe && !session.inside_soloed_folder(track) && !session.on_soloed_vca(track));
-            let (out, held) = (&mut self.out, &mut self.held);
+            if let Some(h) = self.held.iter_mut().find(|h| h.track == track.id.0) {
+                for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
+                    for (key, open) in (0u8..).zip(keys.iter_mut()) {
+                        while *open > 0 {
+                            *open -= 1;
+                            let bytes = [0x80 | channel, key, 64];
+                            self.out.push(OutEvent { kind: Kind::Message, track: track.id.0, at_ns: at_from(host, 0), bytes, len: 3, delay_ns: 0 });
+                        }
+                    }
+                }
+            }
+        }
+        // The chase goes after the jump's release and before the block's own events, at the
+        // landing stamp of the track it travels with (a start's at once), so at equal deadlines the
+        // output thread sends it ahead of the first note that depends on it.
+        if self.chase.pending() {
+            let out = &mut self.out;
+            self.chase.block(session, own, block.position, block.frames, |track, jump, restore| {
+                let at_ns = if jump == transit_mix::Jump::Start { 0 } else { at_from(block.host_for(track.external_instrument().is_some()), 0) };
+                let quiet = jump == transit_mix::Jump::Wrap;
+                let event = match restore {
+                    transit_mix::Restore::Message(m) => {
+                        OutEvent { kind: Kind::Restore { quiet }, track: track.id.0, at_ns, bytes: m.bytes, len: m.len, delay_ns: 0 }
+                    }
+                    transit_mix::Restore::Patch { channel, group } => OutEvent {
+                        kind: Kind::RestorePatch { quiet, group },
+                        track: track.id.0,
+                        at_ns,
+                        bytes: [0xB0 | (channel & 0x0F), 0, 0],
+                        len: 3,
+                        delay_ns: 0,
+                    },
+                };
+                out.push(event)
+            });
+        }
+        let any_solo = transit_mix::any_solo(session);
+        for (index, track) in (0u32..).zip(&session.tracks) {
+            if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
+                continue;
+            }
+            let host = block.host_for(track.external_instrument().is_some());
+            // ADR 0058 decision 6 as amended 2026-12-13 (#818), one rule with the chase's.
+            let silent = transit_mix::external_silent(session, track, any_solo);
+            let (out, held, pending) = (&mut self.out, &mut self.held, &mut self.chase);
+            // A kind playback sends is not chased after it (ADR 0071 C2).
+            let port = transit_mix::port_key(&track.midi_output);
             let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
             let owned = own.of(track.id).unwrap_or(&mut none);
-            // A recording latch moved a samples-timebase track's clip events back to their stored
-            // place (ADR 0066 sections 5 and 7): what the track holds ends now and what sounds there
-            // is chased, as at a jump, for this track alone.
-            let jumped = owned.take_jumped();
+            let jumped = self.jumped.contains(&track.id.0);
             // A latch on a track whose cursors were in force: only the notes it no longer sounds end
             // (their offs were owed and the walk without cursors will not send them); the rest,
             // a held pad included, keep sounding.
@@ -256,17 +357,6 @@ impl External {
                 && let Some(h) = slot.and_then(|i| held.get_mut(i))
             {
                 release_unsounded(out, h, session, track, owned, &block);
-            }
-            if jumped && let Some(h) = slot.and_then(|i| held.get_mut(i)) {
-                for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
-                    for (key, open) in (0u8..).zip(keys.iter_mut()) {
-                        while *open > 0 {
-                            *open -= 1;
-                            let bytes = [0x80 | channel, key, 64];
-                            out.push(OutEvent { kind: Kind::Message, track: track.id.0, at_ns: at_from(host, 0), bytes, len: 3, delay_ns: 0 });
-                        }
-                    }
-                }
             }
             transit_mix::external_midi_events_owned(session, track, owned, block.position, block.frames, frame, chase || jumped, |event| {
                 // A muted track still ends its notes.
@@ -284,6 +374,15 @@ impl External {
                 let (status, key) = (event.bytes[0], usize::from(event.bytes[1] & 0x7F));
                 let channel = usize::from(status & 0x0F);
                 match status & 0xF0 {
+                    // A note whose channel's chase continues in a later block cannot have its state
+                    // in time (ADR 0071 C2): withheld and reported, so its note-off is not sent.
+                    0x90 if event.bytes[2] > 0 && port.is_some_and(|key| pending.continuing(key, status & 0x0F)) => {
+                        let reading = port.is_some_and(|key| pending.reading(key));
+                        out.push(OutEvent { kind: Kind::Withheld { reading }, ..message });
+                    }
+                    // A program on a channel whose chased bank has not gone yet goes later, from the
+                    // chase, behind that bank: never on another bank (ADR 0071 C2).
+                    0xC0 if port.is_some_and(|key| pending.hold_program(key, status & 0x0F, event.bytes[1], index)) => {}
                     0x90 => {
                         if out.push(message) {
                             slot = slot.or_else(|| held_slot(held, track));
@@ -308,7 +407,11 @@ impl External {
                         }
                     },
                     _ => {
-                        out.push(message);
+                        if out.push(message)
+                            && let Some(port) = port
+                        {
+                            pending.played(port, event.message());
+                        }
                     }
                 }
             });
@@ -370,6 +473,14 @@ mod edit_tests;
 #[cfg(test)]
 #[path = "external_solo_tests.rs"]
 mod solo_tests;
+
+#[cfg(test)]
+#[path = "external_oracle_tests.rs"]
+mod oracle_tests;
+
+#[cfg(test)]
+#[path = "external_chase_tests.rs"]
+mod chase_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

@@ -450,6 +450,7 @@ impl StudioApp {
                 ..transit_engine::io::Take::new(*track, path.clone(), inputs.len())
             })
             .collect();
+        let records: Vec<_> = plan.iter().map(|(track, inputs, _)| (*track, inputs.clone())).collect();
         if let Some(player) = &self.player {
             // The take files of a punch carry the pass's identity; each take's member index is its
             // place in `plan`, the order the recovery plan lists them in.
@@ -464,7 +465,7 @@ impl StudioApp {
             r.arm(plan)?;
         }
         // An External Instrument's return is placed by its latency (ADR 0073 amendment 2026-12-16).
-        self.prepare_external_returns(&mut takes);
+        self.prepare_external_returns(&mut takes, &records);
         Ok(takes)
     }
 

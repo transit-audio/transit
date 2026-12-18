@@ -621,3 +621,25 @@ fn the_default_build_still_refuses_transport_and_clock() {
         assert_eq!(p, before);
     }
 }
+
+/// The output's wire (ADR 0071 C2): an older `ui.json` entry without one loads as DIN, `"usb"`
+/// loads as USB, anything else as DIN; a USB entry is kept (not a default) and listed in the wire
+/// rates, a DIN one is not.
+#[test]
+fn an_outputs_wire_loads_din_unless_usb_and_only_usb_is_listed() {
+    let read: SyncPrefs = serde_json::from_value(json!({"outputs": [
+        {"port": {"backend": "fake", "name": "Old"}, "transport": true},
+        {"port": {"backend": "fake", "name": "Fast"}, "wire": "usb"},
+        {"port": {"backend": "fake", "name": "Odd"}, "wire": "fiber"},
+    ]}))
+    .unwrap();
+    let wires: Vec<OutputWire> = read.outputs.iter().map(|o| o.wire).collect();
+    assert_eq!(wires, [OutputWire::Din, OutputWire::Usb, OutputWire::Din]);
+    assert_eq!(read.wire_rates(), [(port("Fast").out_port(), OutputWire::Usb)]);
+    let mut p = SyncPrefs::default();
+    p.transact(&[SyncChange::OutputWire { port: port("Fast"), wire: OutputWire::Usb }], true).unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap()["outputs"][0]["wire"], json!("usb"), "a USB entry is saved");
+    p.transact(&[SyncChange::OutputWire { port: port("Fast"), wire: OutputWire::Din }], true).unwrap();
+    assert!(p.outputs.is_empty(), "back at its defaults, the entry goes");
+    assert!(p.wire_rates().is_empty());
+}

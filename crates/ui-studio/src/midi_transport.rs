@@ -249,6 +249,10 @@ impl StudioApp {
         // Idle clock's tempo: the session tempo at the published stopped position (where Continue
         // resumes); the output worker latches a change at its next idle tick.
         player.idle_tempo_midi_sync(self.sync_idle_tempo());
+        // The controller chase's restoration estimate (ADR 0071 C2): each output's wire, the rest
+        // DIN; the Player sends only a changed list.
+        let rates = self.ui.midi_sync.wire_rates().into_iter().map(|(port, wire)| (port, wire_rate(wire))).collect();
+        player.configure_midi_wire_rates(rates);
         let (lost, events) = player.take_midi_buttons();
         #[cfg(test)]
         let events = [events, std::mem::take(&mut self.test_midi_buttons)].concat();
@@ -572,6 +576,15 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
         }
     }
     drawn
+}
+
+/// The output worker's rate for a stored wire: DIN, or the fast (USB) rate, whose figure is
+/// assumed until measured ([`transit_playback::player::midi_out::FAST_BYTE_NS`]).
+fn wire_rate(wire: transit_model::midi_sync::OutputWire) -> transit_playback::player::midi_out::WireRate {
+    match wire {
+        transit_model::midi_sync::OutputWire::Din => transit_playback::player::midi_out::WireRate::Din,
+        transit_model::midi_sync::OutputWire::Usb => transit_playback::player::midi_out::WireRate::Fast,
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,11 @@
 //! An External Instrument's return recorded on an audio track is placed by the instrument's latency
 //! (ADR 0073 amendment 2026-12-16, rule 2.3 as amended).
 //!
-//! **Which takes.** At preparation, an armed audio take whose input path is the return of an
-//! External Instrument in the session whose strip would count a nonzero latency `C` now: the
+//! **Which takes.** At preparation, an armed audio take that records the device channels of an
+//! External Instrument's return (all of them or some, as the take planner resolves its input: a
+//! track left on its default input records channels `0..width`; a take that also records channels
+//! outside the return is placed by it, its timing estimated) in the session whose strip would count
+//! a nonzero latency `C` now: the
 //! instrument's MIDI port is usable, its return resolves on the open device, live input is open, a
 //! latency is set (manual, measured, or stale), and its track is neither inactive nor frozen. The
 //! same input recorded with no External Instrument naming it is an ordinary take. Identified once,
@@ -53,39 +56,74 @@ const ROUND_TRIP_ESTIMATED: &str = "less an interface round trip estimated from 
 const STEADY_MS: f64 = 1.0;
 
 impl StudioApp {
-    /// The armed audio tracks of `tracks` recording an External Instrument's return, with `C` and
-    /// the figure's outcome, as the strips would count them now.
-    pub(super) fn external_returns(&self, tracks: &[TrackId]) -> Vec<ExternalReturn> {
+    /// The armed audio takes of `takes` recording an External Instrument's return, with `C` and the
+    /// figure's outcome, as the strips would count them now; and, while the session holds an
+    /// External Instrument, why each other take is not one (for the log). Each take comes with the
+    /// device channels it records as the take planner resolved them
+    /// ([`transit_engine::io::plan_takes_with`]: the default input is channels `0..width`), so
+    /// recognition reads exactly what the take records ([`return_meets`]).
+    pub(super) fn external_returns(&self, takes: &[(TrackId, Vec<usize>)]) -> (Vec<ExternalReturn>, Vec<String>) {
         let reports = self.external_reports();
         let alignment = self.player.as_ref().map(transit_playback::Player::input_alignment).unwrap_or_default();
         let s = self.engine.session();
         let io = self.engine.io_map();
-        // An input as the I/O map resolves it (case-insensitively, as the strip does): the
-        // resolved path, never the spelling a command kept.
-        let path_of = |name: &str| io.input_path(name).map(|p| p.name.clone());
+        // A Return's device channels and path name as the mix resolves them (it calls an External
+        // Instrument Ready only when its Return is an available input path; case-insensitive).
+        let return_of = |name: &str| io.available_input(name).map(|p| (p.channels.clone(), p.name.clone()));
         let order = |t: TrackId| s.tracks.iter().position(|k| k.id == t).unwrap_or(usize::MAX);
+        let name_of = |t: TrackId| s.track(t).map_or_else(String::new, |k| k.name.clone());
         let rate = s.sample_rate.hz();
         let running = self.device_rate();
         let mut out = Vec::new();
-        for &track in tracks {
-            let Some(transit_model::Route::Hardware(input)) = s.track(track).map(|t| &t.mixer.input) else { continue };
-            let Some(input) = path_of(input) else { continue };
-            let mut found: Vec<_> = reports
-                .iter()
-                .filter(|r| r.state == transit_mix::ExternalState::Ready && path_of(&r.ret).as_ref() == Some(&input))
-                .filter_map(|r| {
-                    let t = s.track(r.track).filter(|t| !t.inactive && t.freeze.is_none())?;
-                    let c = if alignment == transit_model::Alignment::Valid { r.aligned_latency } else { r.latency };
-                    let c = c?;
-                    (c > 0).then(|| (order(r.track), t.name.clone(), Samples::from(c), r.source.clone()))
-                })
-                .collect();
+        let mut skipped = Vec::new();
+        for (track, records) in takes {
+            let track = *track;
+            let mut why_not: Vec<String> = Vec::new();
+            let mut found = Vec::new();
+            for r in &reports {
+                let instrument = name_of(r.track);
+                let Some((ret, input)) = return_of(&r.ret) else {
+                    why_not.push(format!("{instrument}'s Return {} is not an available input", r.ret));
+                    continue;
+                };
+                let meets = return_meets(records, &ret);
+                if meets == Meets::Outside {
+                    why_not.push(format!(
+                        "channels differ: it records {} and {instrument}'s Return {input} is {}",
+                        channels_text(records),
+                        channels_text(&ret)
+                    ));
+                    continue;
+                }
+                if r.state != transit_mix::ExternalState::Ready {
+                    why_not.push(format!("{instrument} is not ready ({:?})", r.state));
+                    continue;
+                }
+                let Some(t) = s.track(r.track).filter(|t| !t.inactive && t.freeze.is_none()) else {
+                    why_not.push(format!("{instrument} is inactive or frozen"));
+                    continue;
+                };
+                let c = if alignment == transit_model::Alignment::Valid { r.aligned_latency } else { r.latency };
+                match c.filter(|&c| c > 0) {
+                    Some(c) => found.push((order(r.track), t.name.clone(), Samples::from(c), r.source.clone(), input, meets)),
+                    None => why_not.push(format!("no latency known for {instrument}")),
+                }
+            }
             // Several External Instruments returning on one input: which one's MIDI plays into
             // this take is not known at the press, so the first by track order places it and its
             // timing is estimated (the rule recorded with the amendment's build).
             found.sort_by_key(|f| f.0);
             let several = found.len();
-            let Some((_, instrument, latency, source)) = found.into_iter().next() else { continue };
+            let Some((_, instrument, latency, source, input, meets)) = found.into_iter().next() else {
+                if !why_not.is_empty() {
+                    skipped.push(format!(
+                        "recording: {} is recorded as an ordinary take, not an External Instrument's return: {}",
+                        name_of(track),
+                        why_not.join("; ")
+                    ));
+                }
+                continue;
+            };
             let why = match source {
                 Some(ExternalSource::Manual) => Some("set by hand".to_string()),
                 Some(ExternalSource::Stale(m)) => Some(format!("measured at {} kHz / {}", khz(m.rate), m.buffer)),
@@ -99,21 +137,36 @@ impl StudioApp {
                 }
                 _ => None,
             };
-            let estimated = match (why, several > 1) {
-                (why, false) => why,
-                (None, true) => Some(format!("(the first of {several} External Instruments returning on {input})")),
-                (Some(why), true) => Some(format!("{why} (the first of {several} External Instruments returning on {input})")),
+            // A take that records the Return and other inputs besides: placed by the instrument it
+            // records, but whether the other channels carry the same source cannot be known, so its
+            // timing is estimated.
+            let mut notes = Vec::new();
+            if several > 1 {
+                notes.push(format!("the first of {several} External Instruments returning on {input}"));
+            }
+            if meets == Meets::Wider {
+                notes.push(format!("the take also records inputs outside {input}"));
+            }
+            let notes = notes.join("; ");
+            let estimated = match (why, notes.is_empty()) {
+                (why, true) => why,
+                (None, false) => Some(format!("({notes})")),
+                (Some(why), false) => Some(format!("{why} ({notes})")),
             };
             out.push(ExternalReturn { track, instrument, latency, estimated, unshifted: false });
         }
-        out
+        (out, skipped)
     }
 
     /// At preparation: the External Instrument returns among `takes` get their reference and a
     /// shift still to latch (rule 3.12: a crash before it recovers with 0, said).
-    pub(super) fn prepare_external_returns(&mut self, takes: &mut [transit_engine::io::Take]) {
-        let tracks: Vec<TrackId> = takes.iter().map(|t| t.track).collect();
-        self.external_return = self.external_returns(&tracks);
+    /// `records` is each take's device channels as the planner resolved them.
+    pub(super) fn prepare_external_returns(&mut self, takes: &mut [transit_engine::io::Take], records: &[(TrackId, Vec<usize>)]) {
+        let (found, skipped) = self.external_returns(records);
+        self.external_return = found;
+        for line in skipped {
+            self.external_return_said(line);
+        }
         for take in takes.iter_mut().filter(|t| self.external_return.iter().any(|r| r.track == t.track)) {
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
         }
@@ -167,6 +220,8 @@ impl StudioApp {
             return false;
         }
         let mut changed = false;
+        let rate = self.engine.session().sample_rate.hz();
+        let mut lines = Vec::new();
         for take in plan.takes.iter_mut() {
             let Some(ret) = self.external_return.iter_mut().find(|r| r.track == take.track) else { continue };
             if take.placement.is_some_and(|p| p.shift.is_some()) {
@@ -181,11 +236,33 @@ impl StudioApp {
                 ret.unshifted = true;
             }
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
+            if let Some((t, exact)) = t {
+                let track = self.engine.session().track(take.track).map_or_else(String::new, |k| k.name.clone());
+                let ms = |f: Samples| ms_at(f, rate);
+                let how = if exact { "exact" } else { "estimated" };
+                let (c, instrument) = (ret.latency, ret.instrument.clone());
+                lines.push(format!(
+                    "recording: {track} placed by {instrument}'s latency: C {c} frames ({}), T {t} frames ({}, {how}), shift {shift} frames ({})",
+                    ms(c),
+                    ms(t),
+                    ms(shift)
+                ));
+            }
             // The figure's source travels with the plan, so recovery says what the pass says.
             take.estimated = ret.estimated.as_ref().map(|why| format!("{}'s latency {why}", ret.instrument));
             changed = true;
         }
+        for line in lines {
+            self.external_return_said(line);
+        }
         changed
+    }
+
+    /// One line of the return's recognition or placement, in the log (and kept for the tests).
+    fn external_return_said(&mut self, line: String) {
+        log::info!("{line}");
+        #[cfg(test)]
+        self.external_return_log.push(line);
     }
 
     /// Every frame while recording: the latched shifts into the plan, then an autosave.
@@ -244,6 +321,48 @@ pub(crate) fn separate_device_note(instrument: &str) -> String {
     format!(
         "Placed without {instrument}'s latency because the input and output are different devices, so this take may sit late by up to that latency. Its file is kept."
     )
+}
+
+/// How the device channels a take records (`records`, as the take planner resolved them;
+/// `usize::MAX` is a silent channel) meet an External Instrument's Return channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Meets {
+    /// Every channel recorded is the Return's: the Return whole or a part of it (a mono track on
+    /// one side of a stereo Return).
+    Return,
+    /// The Return's channels and others besides (a stereo track over a mono Return).
+    Wider,
+    /// No channel of the Return.
+    Outside,
+}
+
+/// [`Meets`] for a take recording `records` and a Return on `ret`.
+pub(crate) fn return_meets(records: &[usize], ret: &[u16]) -> Meets {
+    let heard: Vec<usize> = records.iter().copied().filter(|&c| c != usize::MAX).collect();
+    let on_return = |c: &usize| ret.iter().any(|&r| usize::from(r) == *c);
+    match (heard.iter().any(on_return), heard.iter().all(on_return)) {
+        (false, _) => Meets::Outside,
+        (true, true) => Meets::Return,
+        (true, false) => Meets::Wider,
+    }
+}
+
+/// Device channels as a musician counts them ("1", "1-2", "1, 3"), silent ones left out.
+fn channels_text<C: Copy + TryInto<usize>>(channels: &[C]) -> String {
+    let mut v: Vec<usize> = channels.iter().filter_map(|&c| c.try_into().ok()).filter(|&c| c != usize::MAX).collect();
+    v.sort_unstable();
+    v.dedup();
+    match v[..] {
+        [] => "no channel".into(),
+        [a] => format!("input {}", a + 1),
+        [a, b] if b == a + 1 => format!("inputs {}-{}", a + 1, b + 1),
+        _ => format!("inputs {}", v.iter().map(|c| (c + 1).to_string()).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// `frames` at `rate` in milliseconds, one decimal.
+fn ms_at(frames: Samples, rate: u32) -> String {
+    format!("{:.1} ms", f64::from(i32::try_from(frames).unwrap_or(i32::MAX)) * 1000.0 / f64::from(rate.max(1)))
 }
 
 fn khz(rate: u32) -> String {

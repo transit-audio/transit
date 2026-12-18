@@ -103,6 +103,16 @@ impl OutputView {
                         out.dropped,
                         out.unsent
                     );
+                    // The controller chase (ADR 0071 C2): notes sent late within the bound while the
+                    // synth's state was restored, and notes withheld beyond it.
+                    if out.restore_late > 0 || out.withheld > 0 {
+                        detail.push_str(&format!(
+                            "\nRestoring synth state: {} late (max {:.1} ms) · {} withheld",
+                            out.restore_late,
+                            out.max_restore_late_ns as f64 / 1e6,
+                            out.withheld
+                        ));
+                    }
                     if let Some(error) = out.error {
                         detail.push_str(&format!("\nLast MIDI output error: {error}"));
                     }

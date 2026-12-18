@@ -460,6 +460,7 @@ impl StudioApp {
                     "clock": o.entry.clock,
                     "idle_clock": o.entry.idle_clock,
                     "delay_ms": o.entry.output_delay_ms(),
+                    "wire": if o.entry.wire == transit_model::midi_sync::OutputWire::Usb { "usb" } else { "din" },
                     "effective": {"transport": o.effective.transport, "song_position": o.effective.song_position, "clock": o.effective.clock, "idle_clock": o.effective.idle_clock},
                     "sending": o.sending,
                     "served": o.served,
@@ -596,6 +597,8 @@ mod app_idle_tempo_tests;
 mod app_record_sweep_tests;
 #[cfg(test)]
 mod app_sync_tests;
+#[cfg(test)]
+mod app_withheld_tests;
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]

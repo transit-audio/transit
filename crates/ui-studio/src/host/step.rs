@@ -44,10 +44,11 @@ impl StudioApp {
         self.end_recording_at_lap_limit();
     }
 
-    /// H3: output trouble, input trouble and loss, a pending reopen.
+    /// H3: output trouble, input trouble and loss, notes the MIDI output withheld, a pending reopen.
     pub(crate) fn step_host_devices(&mut self) {
         self.watch_output();
         self.watch_input();
+        self.watch_midi_withheld();
         self.step_reopen();
     }
 

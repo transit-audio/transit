@@ -468,6 +468,12 @@ impl MidiOwnership {
         std::mem::take(&mut self.jumped)
     }
 
+    /// Tests of the chase (ADR 0071 C2): an ownership holding cursors, at a time offset.
+    #[cfg(test)]
+    pub(crate) fn for_chase_tests(holding: bool, time_offset: Samples) -> Self {
+        Self { holding, time_offset, ..Self::default() }
+    }
+
     /// Where the external output reads the track's clip events for a block at render position
     /// `pos` (ADR 0066 section 2).
     #[must_use]
@@ -1065,6 +1071,14 @@ impl ExternalOwnership<'static> {
     #[must_use]
     pub fn none() -> Self {
         ExternalOwnership(&mut [])
+    }
+}
+
+#[cfg(test)]
+impl<'a> ExternalOwnership<'a> {
+    /// Tests: these tracks' ownerships, sorted by track.
+    pub(crate) fn for_chase_tests(of: &'a mut [(TrackId, MidiOwnership)]) -> Self {
+        ExternalOwnership(of)
     }
 }
 

@@ -152,6 +152,7 @@ struct Scheduler {
     worker: Worker,
     clock: MidiClock,
     playback: Producer,
+    echo: Producer,
 }
 
 impl Scheduler {
@@ -159,13 +160,23 @@ impl Scheduler {
         let fake = Fake::default();
         let key = fake.add_output("Synth OUT");
         let (playback, receive_playback) = test_ring(QUEUE);
-        let (_echo, receive_echo) = test_ring(QUEUE);
+        let (echo, receive_echo) = test_ring(QUEUE);
         let (_control, receive) = mpsc::sync_channel(1);
         let mut worker = Worker::new(fake.io(), HostOrigin::default(), receive, receive_playback, receive_echo, Arc::default(), Arc::default());
         let clock = MidiClock::new(0);
         worker.clock = Some(clock.clone());
         worker.set_destinations(destinations(&key));
-        Self { fake, key, worker, clock, playback }
+        Self { fake, key, worker, clock, playback, echo }
+    }
+
+    /// What the worker holds as last successfully sent to the port `key`.
+    fn state(&self, key: &PortKey) -> Option<&transit_mix::SentState> {
+        self.worker.ports.iter().find(|p| p.key == *key).map(|p| &p.sent)
+    }
+
+    /// Whether the worker holds `message` as the value last sent to the port `key`.
+    fn holds(&self, key: &PortKey, message: &[u8]) -> bool {
+        self.state(key).is_some_and(|s| s.holds(message))
     }
 
     /// One pass of the thread's loop at host time `now`: drain the ring, send what is due. What
@@ -712,3 +723,12 @@ fn the_monitor_lists_a_sent_clock_only_with_clock_pulses_shown() {
     assert!(events.iter().all(|e| e.dir == Dir::Out));
     assert_eq!(s.fake.sent(&s.key).iter().filter(|m| m.as_slice() == [0xF8]).count(), 3, "the port gets every Clock");
 }
+
+#[path = "sent_tests.rs"]
+mod sent_tests;
+
+#[path = "chase_wire_tests.rs"]
+mod chase_wire_tests;
+
+#[path = "chase_order_tests.rs"]
+mod chase_order_tests;
