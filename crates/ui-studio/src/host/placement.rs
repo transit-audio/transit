@@ -49,6 +49,9 @@ pub(crate) struct PassPlacement {
     /// prepared (the largest shift such a take can be given: the refusal's notice lookback).
     heard_tracks: Vec<TrackId>,
     heard_lookback: Samples,
+    /// With the switch on: the pass's HEARD MIDI tracks (an external destination): placed by each
+    /// event's arrival less `D_L` (amendment 2026-12-12, Part 1.1).
+    heard_midi: Vec<TrackId>,
     /// Tests: the switch on for this app (the test seam).
     #[cfg(test)]
     pub(crate) test_apply: bool,
@@ -121,9 +124,11 @@ impl StudioApp {
         }
         self.placement.heard = None;
         self.placement.heard_tracks.clear();
+        self.placement.heard_midi.clear();
         if !self.heard_shifts_applied() {
             return;
         }
+        self.placement.heard_midi = midi.iter().copied().filter(|id| tracks.iter().any(|(t, r)| t == id && *r == Some(Reference::Heard))).collect();
         for take in takes.iter_mut() {
             if take.placement.is_some_and(|p| p.reference == Some(Reference::Sent)) {
                 continue;
@@ -140,10 +145,16 @@ impl StudioApp {
         self.placement.heard_lookback = self.heard.latency.map_or(0, |l| Samples::try_from(l.compensation).unwrap_or(0));
     }
 
-    /// `D_L` of the pass under way, once the start published it.
-    fn pass_heard_delay(&mut self) -> Option<HeardDelay> {
+    /// `D_L` of the pass under way, once the start published it (the audio pass's start, else a
+    /// MIDI-only pass's own).
+    pub(crate) fn pass_heard_delay(&mut self) -> Option<HeardDelay> {
         if self.placement.heard.is_none() {
-            let d = self.admission.pass_reader.as_ref().and_then(transit_playback::record::start::Reader::heard_delay)?;
+            let d = self
+                .admission
+                .pass_reader
+                .as_ref()
+                .and_then(transit_playback::record::start::Reader::heard_delay)
+                .or_else(|| self.player.as_ref().and_then(transit_playback::Player::midi_recording_reader).and_then(|r| r.heard_delay()))?;
             log::info!(
                 "recording: heard delay at the latch {} samples{} (ADR 0073 definition 1.3)",
                 d.latency,
@@ -187,13 +198,43 @@ impl StudioApp {
         }
     }
 
+    /// The HEARD MIDI tracks of the pass (switch on): their events are placed by arrival.
+    pub(super) fn heard_midi_tracks(&self) -> &[TrackId] {
+        &self.placement.heard_midi
+    }
+
+    /// Whether a MIDI journal's header may be written now: no HEARD MIDI track, or `D_L` known
+    /// (rule 3.12: the header carries the latched shifts before any event record).
+    pub(super) fn heard_midi_ready(&mut self) -> bool {
+        self.placement.heard_midi.is_empty() || self.pass_heard_delay().is_some()
+    }
+
+    /// Track `track`'s MIDI shift: `D_L` for a HEARD MIDI track once known (0 when it never was,
+    /// said in the log), 0 for every other track.
+    pub(super) fn midi_shift(&self, track: TrackId) -> Samples {
+        if !self.placement.heard_midi.contains(&track) {
+            return 0;
+        }
+        self.placement.heard.map_or(0, |d| Samples::try_from(d.latency).unwrap_or(0))
+    }
+
     /// What the automation refusal's seam reports for a HEARD take of `t` (switch on): it may be
     /// shifted from its preparation until `D_L` is latched, then it is placed with that shift; the
     /// notice lookback is the compensation in force when the pass was prepared. None for a track
     /// that records no HEARD take (or with the switch off).
     pub(super) fn heard_outlook(&self, t: TrackId) -> Option<transit_engine::shifted_writing::ShiftedTake> {
         use transit_engine::shifted_writing::{ShiftOutlook, ShiftedTake};
-        if !self.heard_shifts_applied() || !self.placement.heard_tracks.contains(&t) {
+        if !self.heard_shifts_applied() {
+            return None;
+        }
+        if self.placement.heard_midi.contains(&t) && !self.placement.heard_tracks.contains(&t) {
+            let latched = self.placement.heard.map(|d| Samples::try_from(d.latency).unwrap_or(0));
+            return Some(ShiftedTake {
+                outlook: latched.map_or(ShiftOutlook::Possible, ShiftOutlook::Latched),
+                press_lead: latched.unwrap_or(self.placement.heard_lookback),
+            });
+        }
+        if !self.placement.heard_tracks.contains(&t) {
             return None;
         }
         let latched = self

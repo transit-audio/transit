@@ -675,7 +675,9 @@ impl StudioApp {
         // Each take from its origin on (ADR 0073 rule 3.3), as crash recovery's end counts it.
         let files =
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
-        let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
+        // A HEARD MIDI track's events at their arrival (ADR 0073 amendment 2026-12-12, Part 1.1).
+        let arrival = self.heard_midi_tracks().to_vec();
+        let played = midi.as_ref().and_then(|m| m.timed_by(rate, &arrival).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
@@ -683,7 +685,7 @@ impl StudioApp {
         let mut events: Vec<_> = midi
             .as_ref()
             .map(|m| {
-                m.timed(rate)
+                m.timed_by(rate, &arrival)
                     .iter()
                     .filter(|(offset, e)| super::press::kept_before_latch(plan.press.is_some(), *offset, e))
                     .filter_map(|(offset, e)| rec_event(*offset, e))
@@ -705,12 +707,13 @@ impl StudioApp {
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
-        // Each armed MIDI track's shift, 0 until activation, as the journal header writes them
+        // Each armed MIDI track's latched shift (`D_L` for a HEARD track with the switch on, else 0),
+        // as the journal header writes them
         // (ADR 0073 rule 3.12): placement reads the same shifts, and the press's loss is said of
         // every armed track, also one that built no clip (review finding 1).
         let shifts: Vec<transit_engine::take_placement::TrackShift> = midi
             .as_ref()
-            .map(|m| m.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: 0 }).collect())
+            .map(|m| m.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: self.midi_shift(track) }).collect())
             .unwrap_or_default();
         let midi_pass = midi.as_ref().map(|_| transit_engine::io::MidiPass {
             shifts: transit_engine::take_placement::Shifts(&shifts),
