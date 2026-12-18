@@ -461,6 +461,20 @@ fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str) -> R
         }
         run(&mut t, 1, true, &mut gain);
     }
+    // The input's placement at the latch (which gives `T`) is made by the device clock's service
+    // thread: host frames only until it is, then the seam's last answer, so the outcome never
+    // depends on that thread's timing.
+    if manual_ms.is_some() {
+        transit_rt::testing::stall::until("the latch's input placement is made", || {
+            t.frames(1);
+            t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+        });
+        t.frames(1);
+        let now = t.app.shifted_take(take).outlook;
+        if outlooks.last() != Some(&now) {
+            outlooks.push(now);
+        }
+    }
     let after = points(&t);
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, false, &mut gain);
