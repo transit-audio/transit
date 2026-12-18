@@ -333,3 +333,97 @@ fn the_recovered_pass_end_counts_the_journal_as_captured() {
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 }
+
+/// The scene's journal rewritten as an activated HEARD pass writes it when `D_L` is not known at
+/// its first update: the header names the MIDI track `pending` (no shift, placed by arrival), its
+/// events follow, and the [`crate::midi_journal::Latched`] line with `latched`'s shift only when it
+/// arrived before the crash.
+fn rewrite_pending(s: &Scene, latched: Option<Samples>) {
+    use crate::midi_journal::{Latched, Reading, Writer, read_journal};
+    let Reading::Complete(j) = read_journal(&s.journal) else { panic!("a complete journal") };
+    let header = j.header.with_arrival(vec![s.midi]).with_pending(vec![s.midi]);
+    std::fs::remove_file(&s.journal).unwrap();
+    let mut w = Writer::new(s.journal.clone());
+    w.append(&header, &j.records[..2], 2).unwrap();
+    assert_eq!(w.pending(), &[s.midi], "the written header waits for its line");
+    if let Some(shift) = latched {
+        let line = Latched { latched: vec![TrackShift { track: s.midi, shift }], press: Vec::new() };
+        w.latch(&header, &line).unwrap();
+        w.latch(&header, &line).unwrap();
+        assert!(w.pending().is_empty());
+    }
+    w.append(&header, &j.records[2..], 4).unwrap();
+    w.flush().unwrap();
+}
+
+/// Item 4 of the journal window (rule 3.12): a HEARD track whose `D_L` was not known when the header
+/// was written is `pending`; its one latched line, appended when `D_L` arrives (between events), puts
+/// its shift beside the header's: recovery places it at 2,400 exactly as a header written with the
+/// shift does, and says nothing. Without the line (a crash before `D_L`) it recovers at its arrival
+/// with 0 and says the missing-shift note once. The line is written once (a second `latch` is a
+/// no-op). Control: the missing-shift check by the header's shifts alone (an empty `shifts` reads as
+/// a pre-S1 journal) says nothing for the unlatched pass.
+#[test]
+fn a_pending_heard_track_takes_its_latched_line_or_recovers_unshifted_and_said() {
+    for (tag, latched) in [("latched", Some(2_400)), ("unlatched", None)] {
+        let s = scene(&format!("pending-{tag}"), None);
+        rewrite_pending(&s, latched);
+        let text = std::fs::read_to_string(&s.journal).unwrap();
+        assert_eq!(text.lines().filter(|l| l.contains("\"latched\"")).count(), usize::from(latched.is_some()), "{text}");
+        let pass = crate::midi_journal::read_pass(&s.journal, Vec::new()).unwrap();
+        let want: Vec<TrackShift> = latched.map(|x| vec![TrackShift { track: s.midi, shift: x }]).unwrap_or_default();
+        assert_eq!(pass.shifts, want, "{tag}: the line joins the header's shifts");
+        assert_eq!(pass.unlatched, if latched.is_some() { Vec::new() } else { vec![s.midi] }, "{tag}");
+        let p = plan(&s, Some(0));
+        let w = Autosaver::new(s.root.clone());
+        w.write(s.e.session_arc(), None, Some(p));
+        drop(w);
+        let mut left = leftovers(&s.root);
+        let mut r = Engine::default();
+        let rec = recover(&mut r, &left.remove(0)).unwrap();
+        assert!(rec.refused.is_none(), "{rec:?}");
+        let notes = if latched.is_some() { "midi 48000 [(60, -40, 20), (64, 304, 80)]" } else { "midi 48000 [(60, 56, 20), (64, 400, 80)]" };
+        let seen = seen(&r, s.audio, s.midi);
+        assert!(seen.contains(&notes.to_string()), "{tag}: {seen:?}");
+        let said = r.messages_since(0).iter().filter(|m| *m == crate::take_placement::MISSING_SHIFT_NOTE).count();
+        assert_eq!(said, usize::from(latched.is_none()), "{tag}: the missing-shift note");
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+}
+
+/// The latched line joins the header's press: the pending track's own press pieces replace the
+/// pass's for it; a line for a track the header does not hold pending changes nothing; a header
+/// written before `pending` existed (no field) reads back with none, and the field is absent from a
+/// header without it.
+#[test]
+fn a_latched_line_joins_the_press_pieces_and_an_older_header_reads_back() {
+    use crate::midi_journal::{Header, Latch, Latched, Reading, Writer, read_journal};
+    use crate::take_placement::{LeadPiece, PassPress, TrackPieces};
+    let s = scene("pending-press", None);
+    let (keys, other) = (s.midi, TrackId(999));
+    let latch = Latch { output_frame: 0, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
+    let mut plan = Recording { count_in: Some(0), ..Recording::new(48_000) };
+    plan.press = Some(PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]));
+    let old = Header::new(latch, &plan, None, vec![keys]);
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("pending"), "{text}");
+    assert!(serde_json::from_str::<Header>(&text).unwrap().pending.is_empty(), "an older header reads back");
+    let header = old.with_arrival(vec![keys]).with_pending(vec![keys]);
+    std::fs::remove_file(&s.journal).unwrap();
+    let mut w = Writer::new(s.journal.clone());
+    w.append(&header, &[], 0).unwrap();
+    let walked = vec![LeadPiece { at: 44_600, len: 1_000 }];
+    let line = Latched {
+        latched: vec![TrackShift { track: keys, shift: 2_400 }, TrackShift { track: other, shift: 7 }],
+        press: vec![TrackPieces { track: keys, pieces: walked.clone() }, TrackPieces { track: other, pieces: walked.clone() }],
+    };
+    w.latch(&header, &line).unwrap();
+    w.flush().unwrap();
+    let Reading::Complete(j) = read_journal(&s.journal) else { panic!("a complete journal") };
+    assert!(j.header.pending.is_empty());
+    assert_eq!(j.header.shifts, vec![TrackShift { track: keys, shift: 2_400 }], "the line's other track is not taken");
+    let press = j.header.press.unwrap();
+    assert_eq!(press.pieces_of(keys), walked.as_slice());
+    assert_eq!(press.pieces_of(other), &[LeadPiece { at: 47_000, len: 1_000 }], "the pass's pieces for any other track");
+    let _ = std::fs::remove_dir_all(&s.dir);
+}

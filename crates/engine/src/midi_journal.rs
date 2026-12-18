@@ -83,6 +83,39 @@ pub struct Header {
     /// lookahead is inferred for a record without one. Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrival: Vec<TrackId>,
+    /// HEARD tracks whose shift was not yet known when the header was written (ADR 0073 rule 3.12):
+    /// absent from `shifts`, their shift and press pieces follow in one [`Latched`] line when the
+    /// heard delay arrives. A track still listed after reading has no such line: it recovers at its
+    /// arrival with shift 0 and says [`crate::take_placement::MISSING_SHIFT_NOTE`]. Empty in every
+    /// other header. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<TrackId>,
+}
+
+/// The shifts and press pieces of a header's `pending` tracks, written as one line once the heard
+/// delay is known (`{"latched":[..],"press":[..]}`). Read back, it joins the header: each track's
+/// shift into `shifts`, its pieces into the press's `shifted`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Latched {
+    pub latched: Vec<crate::take_placement::TrackShift>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub press: Vec<crate::take_placement::TrackPieces>,
+}
+
+impl Header {
+    /// Join a [`Latched`] line: each still-pending track's shift and press pieces become the
+    /// header's own, and the track leaves `pending`. A track not pending is left as it is.
+    fn join(&mut self, line: Latched) {
+        for s in line.latched {
+            let Some(at) = self.pending.iter().position(|t| *t == s.track) else { continue };
+            self.pending.remove(at);
+            self.shifts.push(s);
+            if let (Some(press), Some(pieces)) = (self.press.as_mut(), line.press.iter().find(|p| p.track == s.track)) {
+                press.shifted.retain(|p| p.track != s.track);
+                press.shifted.push(pieces.clone());
+            }
+        }
+    }
 }
 
 /// The device and session side of a [`Header`].
@@ -115,7 +148,13 @@ impl Header {
             pass_id: plan.pass_id,
             latch_id: None,
             arrival: Vec::new(),
+            pending: Vec::new(),
         }
+    }
+
+    /// The header with the HEARD tracks whose shift is not known yet (see [`Header::pending`]).
+    pub fn with_pending(self, pending: Vec<TrackId>) -> Header {
+        Header { pending, ..self }
     }
 
     /// The header with the transport identity of its latch (part 7).
@@ -212,11 +251,39 @@ pub struct Writer {
     held: bool,
     flushed: Instant,
     failed: bool,
+    /// The written header's `pending` tracks; cleared once their [`Latched`] line is written.
+    pending: Vec<TrackId>,
 }
 
 impl Writer {
     pub fn new(path: PathBuf) -> Writer {
-        Writer { path, file: None, consumed: 0, marks: 0, held: false, flushed: Instant::now(), failed: false }
+        Writer { path, file: None, consumed: 0, marks: 0, held: false, flushed: Instant::now(), failed: false, pending: Vec::new() }
+    }
+
+    /// Whether the written header still waits for its pending tracks' [`Latched`] line.
+    pub fn pending(&self) -> &[TrackId] {
+        &self.pending
+    }
+
+    /// Write the [`Latched`] line of the written header's pending tracks, once, and flush it (it
+    /// decides where those tracks' events land). Nothing when the header had no pending track or
+    /// the line was written. A failure is returned once, as with [`Writer::append`].
+    pub fn latch(&mut self, header: &Header, line: &Latched) -> std::io::Result<()> {
+        if self.failed {
+            return Ok(());
+        }
+        let written = self.write_lines(header, &[] as &[Latched]).and_then(|()| {
+            if self.pending.is_empty() {
+                return Ok(());
+            }
+            self.pending.clear();
+            self.write_lines(header, std::slice::from_ref(line))?;
+            self.flush()
+        });
+        if written.is_err() {
+            self.failed = true;
+        }
+        written
     }
 
     pub fn path(&self) -> &Path {
@@ -319,6 +386,7 @@ impl Writer {
             line(&mut file, header)?;
             file.flush()?;
             self.file = Some(file);
+            self.pending.clone_from(&header.pending);
         }
         let Some(file) = self.file.as_mut() else { return Ok(()) };
         lines.iter().try_for_each(|r| line(file, r))
@@ -438,6 +506,8 @@ fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
             out.overruns.push(m.overrun);
         } else if let Ok(s) = serde_json::from_slice::<SnapshotLine>(body) {
             out.snapshot.extend(s.snapshot);
+        } else if let (Some(h), Ok(l)) = (out.header.as_mut(), serde_json::from_slice::<Latched>(body)) {
+            h.join(l);
         } else {
             out.end = End::Malformed(format!("{shown}: line {n} is not a MIDI journal record"));
             return out;
@@ -555,9 +625,19 @@ pub struct JournalPass {
     pub held: Vec<Held>,
     /// Each armed track's placement shift, from the header (ADR 0073 rule 3.12).
     pub shifts: Vec<crate::take_placement::TrackShift>,
+    /// HEARD tracks whose shift never followed the header (its `pending` left after reading): placed
+    /// at their arrival with shift 0, recovered without their delay (rule 3.12).
+    pub unlatched: Vec<TrackId>,
 }
 
 impl JournalPass {
+    /// A track of the pass recovered without its shift: one the header lacks, or one whose latched
+    /// line never followed it, among the tracks that have events.
+    pub fn any_missing_shift(&self) -> bool {
+        let tracks = || self.events.iter().map(|ev| &ev.track);
+        crate::take_placement::Shifts(&self.shifts).any_missing(tracks()) || tracks().any(|t| self.unlatched.contains(t))
+    }
+
     /// The pass's MIDI side, for [`crate::io::place_pass`].
     pub fn midi(&self) -> crate::io::MidiPass<'_> {
         crate::io::MidiPass {
@@ -611,7 +691,7 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         unplaced: None,
     };
     let held = journal.snapshot.clone();
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone() })
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone(), unlatched: h.pending.clone() })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips

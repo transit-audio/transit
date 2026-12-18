@@ -660,7 +660,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // said (ADR 0073 rule 3.12); a plan or journal written before the shifts existed says nothing.
     // An External Instrument's return (reference SENT on this line, the amendment of 2026-12-16)
     // says it in the amendment's terms, a notice on its track, for a take that placed a clip.
-    let midi_missing = pass.as_ref().is_some_and(|p| crate::take_placement::Shifts(&p.shifts).any_missing(p.events.iter().map(|ev| &ev.track)));
+    let midi_missing = pass.as_ref().is_some_and(crate::midi_journal::JournalPass::any_missing_shift);
     let sent = |t: &crate::io::Take| t.placement.and_then(|p| p.reference) == Some(crate::take_placement::Reference::Sent);
     if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing && !sent(t)) || midi_missing) {
         e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
