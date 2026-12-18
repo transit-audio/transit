@@ -561,6 +561,8 @@ mod app_record_sweep_tests;
 #[cfg(test)]
 mod app_sync_tests;
 #[cfg(test)]
+mod app_withheld_tests;
+#[cfg(test)]
 mod command_tests;
 #[cfg(test)]
 mod follow_tests;

@@ -30,6 +30,8 @@ pub mod midi_take;
 mod midi_undo;
 pub mod notice;
 pub(crate) mod orphan_takes;
+/// MIDI output outcomes said to the musician as notices (ADR 0071 C2: withheld notes).
+pub mod output_notice;
 pub mod path_latency;
 mod plugin_hosts;
 pub mod presets;

@@ -422,6 +422,8 @@ pub struct StudioApp {
     loop_seen: Option<Range>,
     record_hint: Option<(f64, String)>,
     midi_transport: midi_transport::State,
+    /// Notes the MIDI output withheld, said once per track and port per playing run (ADR 0071 C2).
+    withheld: host::output_notice::Withheld,
     /// Sending sync to MIDI devices (ADR 0043 section 5): the interface's state between frames.
     midi_sync: midi_sync::State,
     /// The positions the host owns (ADR 0062 section 9, B11).
@@ -636,6 +638,7 @@ impl StudioApp {
             loop_seen: None,
             record_hint: None,
             midi_transport: midi_transport::State::default(),
+            withheld: host::output_notice::Withheld::default(),
             midi_sync: midi_sync::State::default(),
             positions: host::Positions::default(),
             quit_requested: false,

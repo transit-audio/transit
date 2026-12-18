@@ -52,6 +52,7 @@ mod low_latency_wait_tests;
 mod midi_capture_order_tests;
 #[cfg(test)]
 mod natural_end_retained_tests;
+pub(crate) mod output_notice;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
