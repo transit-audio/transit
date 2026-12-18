@@ -169,16 +169,24 @@ fn follow_recording_with_keys(name: &str) -> (Rig, PortKey, PortKey, transit_mod
     (r, drum, keys, transit_model::TrackId(t))
 }
 
+/// How the master's part of a [`notes_loop`] ends: Clocks run on, they stop at Clock `n` (a cable
+/// pulled: no Clock from `n` on), or the device's Stop at Clock `n` (its Clocks run on).
+#[derive(Clone, Copy, PartialEq)]
+enum Master {
+    Runs,
+    ClockStopsAt(u64),
+    StopAt(u64),
+}
+
 /// The host frame loop beside the callback for `steps` steps with the master's Clock at `bpm` on
 /// `drum`: its Start just before Clock 24 (so Clock `24 + n` is the master's position `n` Clocks
 /// from the top), each `(clock, bytes)` of `keys_at` delivered on `keys` at the same host time as
 /// that Clock, and `act(n, rig)` run when Clock `n` is due (transport commands). The trace: (Clocks
-/// sent, playing, recording, the latch's saved sample) after every step.
+/// due, playing, recording, the latch's saved sample) after every step.
 fn notes_loop(
     r: &mut Rig,
     (drum, keys): (&PortKey, &PortKey),
-    steps: usize,
-    bpm: f64,
+    (steps, bpm, master): (usize, f64, Master),
     keys_at: &[(u64, [u8; 3])],
     act: &mut dyn FnMut(u64, &mut Rig),
 ) -> Vec<Seen> {
@@ -194,7 +202,12 @@ fn notes_loop(
             if clocks == 24 {
                 assert!(drum_in.deliver_at(0, next as u64 - 1_000_000, &[START]));
             }
-            assert!(drum_in.deliver_at(0, next as u64, &[0xf8]));
+            if master == Master::StopAt(clocks) {
+                assert!(drum_in.deliver_at(0, next as u64 - 1_000_000, &[STOP]));
+            }
+            if !matches!(master, Master::ClockStopsAt(n) if clocks >= n) {
+                assert!(drum_in.deliver_at(0, next as u64, &[0xf8]));
+            }
             for (_, bytes) in keys_at.iter().filter(|(c, _)| *c == clocks) {
                 assert!(r.fake.input_port(keys).unwrap().deliver_at(0, next as u64, bytes), "Keys is not open");
             }
@@ -261,7 +274,7 @@ fn midi_notes_recorded_while_following_land_on_the_masters_beats() {
         keys_at.push((c, [0x90, key, 100]));
         keys_at.push((c + 12, [0x80, key, 0]));
     }
-    let seen = notes_loop(&mut r, (&drum, &keys), 1_400, 150.0, &keys_at, &mut |n, r| match n {
+    let seen = notes_loop(&mut r, (&drum, &keys), (1_400, 150.0, Master::Runs), &keys_at, &mut |n, r| match n {
         100 => {
             r.run("transport.record", json!({})).unwrap();
         }
@@ -286,4 +299,74 @@ fn midi_notes_recorded_while_following_land_on_the_masters_beats() {
             want.1
         );
     }
+}
+
+/// The MIDI clips placed on track `t`: (start, end) in saved samples.
+fn clip_spans(r: &Rig, t: transit_model::TrackId) -> Vec<(i64, i64)> {
+    let s = r.app.engine.session_arc();
+    s.track(t).unwrap().clips().iter().filter(|c| matches!(c.content, transit_model::ClipContent::Midi { .. })).map(|c| (c.start, c.end())).collect()
+}
+
+/// How far the MIDI clip's end and the live draw may be from where transit stopped or plays: a few
+/// steps' frames at the followed rate (a step is one block; the host observes once per step).
+const REACH_BOUND: i64 = 2_500;
+
+/// B3, F4 and F5: a take recorded while following at 150 BPM against the 120 BPM session, ended by
+/// the master (`master`, from Clock 400): a punch at Clock 100, notes on the downbeats of bars 3
+/// and 4 (Clocks 216 and 312). While it records, the live draw reaches where the published playhead
+/// is (B3). After the master ends it: transit stopped, the pass is finished (no recording, nothing
+/// latched or waiting), the take is kept and placed (its notes on the master's beats) and the MIDI
+/// clip ends where transit stopped (B3), not at the elapsed time from the latch.
+fn a_take_ended_by_the_master(name: &str, master: Master) {
+    let (mut r, drum, keys, t) = follow_recording_with_keys(name);
+    let downbeats = [216u64, 312];
+    let mut keys_at: Vec<(u64, [u8; 3])> = Vec::new();
+    for (i, &c) in downbeats.iter().enumerate() {
+        keys_at.push((c, [0x90, 60 + i as u8, 100]));
+        keys_at.push((c + 12, [0x80, 60 + i as u8, 0]));
+    }
+    let mut live: Option<(i64, i64)> = None;
+    let seen = notes_loop(&mut r, (&drum, &keys), (1_400, 150.0, master), &keys_at, &mut |n, r| match n {
+        100 => {
+            r.run("transport.record", json!({})).unwrap();
+        }
+        350 => live = r.app.midi_live.as_ref().map(|m| (m.end, r.app.player.as_ref().unwrap().position())),
+        _ => {}
+    });
+    span(&seen, 130, 400, "the punch records while following plays", &|s| s.1 && s.2);
+    span(&seen, 460, 600, "the master ended the take: stopped, the pass finished, nothing latched", &|s| !s.1 && !s.2 && !s.3 && s.5.is_none());
+    let (drawn, playhead) = live.expect("no live draw while recording");
+    eprintln!("live draw to {drawn}, the playhead at {playhead}");
+    assert!((drawn - playhead).abs() <= REACH_BOUND, "the live draw reaches {drawn}, the followed playhead is at {playhead}");
+    r.until("the take is placed", |r| !placed_starts(r, t).is_empty());
+    let placed = placed_starts(&r, t);
+    let expected: Vec<(u8, i64)> =
+        downbeats.iter().enumerate().map(|(i, &c)| (60 + i as u8, (c as i64 - 24) * CLOCK_SAMPLES + LEAD_AT_150)).collect();
+    assert_eq!(placed.len(), expected.len(), "the take is kept whole: placed {placed:?}, expected {expected:?}");
+    for (got, want) in placed.iter().zip(&expected) {
+        assert!(got.0 == want.0 && (got.1 - want.1).abs() <= NOTE_BOUND, "placed {placed:?}, the master's beats {expected:?}");
+    }
+    let stopped = r.app.player.as_ref().unwrap().position();
+    let clips = clip_spans(&r, t);
+    eprintln!("clips {clips:?}; transit stopped at {stopped}");
+    assert_eq!(clips.len(), 1, "one MIDI clip: {clips:?}");
+    assert!((clips[0].1 - stopped).abs() <= REACH_BOUND, "the MIDI clip ends at {}, transit stopped at {stopped}", clips[0].1);
+}
+
+/// F4: Clock Lost (no Clock from the master's Clock 400) ends the take cleanly.
+#[test]
+fn clock_lost_ends_a_take_recorded_while_following() {
+    if !rig_build() {
+        return;
+    }
+    a_take_ended_by_the_master("rig-follow-record-lost", Master::ClockStopsAt(400));
+}
+
+/// F5: the device's Stop (at the master's Clock 400) ends the take cleanly.
+#[test]
+fn the_devices_stop_ends_a_take_recorded_while_following() {
+    if !rig_build() {
+        return;
+    }
+    a_take_ended_by_the_master("rig-follow-record-device-stop", Master::StopAt(400));
 }

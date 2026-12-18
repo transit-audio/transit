@@ -544,6 +544,11 @@ impl StudioApp {
             return Some(RecordClock { start: self.record_start, reach: self.engine.transport.position.saturating_add(self.sim_laps) });
         };
         let latch = self.pass_latch()?;
+        // Clock follow (rig builds, S7 B3): the reach is the followed playhead, not elapsed time (no laps, B6).
+        #[cfg(feature = "clock-follow-rig")]
+        if self.following_clock() {
+            return Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.max(p.position()) });
+        }
         let since = p.samples_since(latch, self.engine.session().sample_rate.hz())?;
         Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.saturating_add(since.max(0)) })
     }
