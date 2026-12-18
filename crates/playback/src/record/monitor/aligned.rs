@@ -235,7 +235,7 @@ impl InputRing {
         // The ordinary read, should the next one be one, continues from exactly here.
         reader.units = next - done as i64 * den;
         reader.den = den;
-        self.retired_frames.store(reader.retired_input(), Ordering::Release);
+        self.retire(reader);
         self.counters.underrun.fetch_add(silent, Ordering::Relaxed);
     }
 }

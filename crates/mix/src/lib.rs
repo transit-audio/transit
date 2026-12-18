@@ -106,6 +106,8 @@ mod frozen_state_tests;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod grab_adoption_tests;
 mod graph;
 #[cfg(test)]
 mod grid_end_tests;
@@ -184,6 +186,7 @@ mod plan_render_tests;
 #[cfg(test)]
 mod plan_tests;
 mod rack;
+mod read_pos;
 mod render_pool;
 /// ADR 0068 installment M3: the routed outputs handed to the instrument.
 #[cfg(test)]
@@ -204,6 +207,7 @@ pub use sampler_link::{check_sampler_patch, silent_sampler_zones};
 mod sched_seam;
 mod scope;
 mod sink;
+mod stamp_ord;
 mod strip;
 mod strip_pool;
 mod tail;
@@ -213,6 +217,16 @@ mod tests;
 mod touch;
 #[cfg(test)]
 mod touch_tests;
+mod write_observe;
+#[cfg(test)]
+mod write_observe_tests;
+/// The independent write oracle (#614, design j.1): reachable only with the `oracle` feature, for
+/// the interface's real-writer property; not an API.
+#[cfg(any(test, feature = "oracle"))]
+#[doc(hidden)]
+pub mod write_oracle;
+mod write_paths;
+mod write_stamp;
 
 use automation::{apply_params, transport_at};
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
@@ -282,10 +296,12 @@ pub use sched_seam::Mute;
 pub use scope::{INSTRUMENT_UID, LiveReading, SCOPE_FRAMES, ScopeHub, ScopeTap};
 use sink::Sink;
 pub use sink::{MAX_SINK_CHANNELS, SinkPlan, SinkSpec, plan_sinks, unresolved_routes};
+pub use stamp_ord::{AppliedOrd, OutputOrd, SourceOrd};
 use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_master, process_strip};
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
 use touch::TouchRamps;
+pub use write_stamp::{AppId, EvRef, Stage, StampKind, StampLane, WRITE_STAMPS, WriteOmissions, WriteStamp, WriteStamps};
 
 /// Default (stereo) main mix width. The actual width is [`main_channels`].
 pub const MAIN_CHANNELS: usize = 2;
@@ -783,6 +799,21 @@ struct Strip {
     touch: TouchRamps,
     /// An audio track's ramp between its live input and its clips (#730, [`monitor_gate`]).
     monitor: MonitorGate,
+    /// A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11, the grab rule).
+    grab: crate::fader::GrabState,
+    /// The write pass reports' run (ADR 0073 rule 3.10 as amended, item 5): carried across
+    /// adoptions with the strip.
+    stamp_run: write_stamp::StripRun,
+    /// A master's inserts' latency this block as Main is delayed by them (its `latency` with delay
+    /// compensation on, the chain's figure `M` counts with it off; ADR 0072 rule 2.16): the delay
+    /// after the level stage of every master before it (#614, `D_after`). 0 for every other strip.
+    master_chain: usize,
+    /// What the strip's routing and its processing executed, for confirmed writes across paths
+    /// (#614 design a.6, a.8): made with the strip on the control thread, written by the render,
+    /// read by nothing that decides yet. The routing part stays in the table while the strip is
+    /// away (with the lines and taps), the processing part moves with the strip.
+    obs_route: Box<write_observe::RouteObs>,
+    obs_proc: Box<write_observe::ProcObs>,
 }
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
@@ -875,6 +906,11 @@ impl Strip {
             rendered: strip_pool::Stamp::default(),
             touch: TouchRamps::default(),
             monitor: MonitorGate::default(),
+            grab: crate::fader::GrabState::default(),
+            stamp_run: write_stamp::StripRun::default(),
+            master_chain: 0,
+            obs_route: Box::default(),
+            obs_proc: Box::default(),
         }
     }
 }
@@ -946,6 +982,11 @@ pub struct MixEngine {
     /// The heard position's observation (ADR 0072): the sub-block counter and the host block's
     /// report ([`MixEngine::heard_block`]).
     heard: heard::EngineHeard,
+    /// The render ordinal and the source positions' pieces (ADR 0058, amendment 2026-12-10, #614):
+    /// where each stage reads its lanes behind the latency before it.
+    history: read_pos::History,
+    /// The write stamp ring's producer, once [`MixEngine::write_stamps`] made it (#614, P.8).
+    stamps: Option<write_stamp::StampWriter>,
     /// Test seam (issue #210): the next serial block's muted strips ([`MixEngine::mute_next_block`]).
     #[cfg(feature = "testing")]
     mutes: sched_seam::Mutes,
@@ -1000,6 +1041,8 @@ impl MixEngine {
             strip_deadline: None,
             block_deadline: None,
             heard: heard::EngineHeard::default(),
+            history: read_pos::History::default(),
+            stamps: None,
             #[cfg(feature = "testing")]
             mutes: sched_seam::Mutes::default(),
         }
@@ -1069,12 +1112,24 @@ impl MixEngine {
         }
     }
 
-    /// Stop or panic: releases every instrument event source, live and clip (every open note's
-    /// off and held pedal's up go to the plug-in), then resets all plugin state. Plug-in hosts
+    /// The end of playback (a Stop, a count-in entered while playing, the end of the range):
+    /// releases every instrument event source, live and clip (every open note's off and held
+    /// pedal's up go to the plug-in), then resets all plugin state. Plug-in hosts
     /// keep those releases through their reset. For a locate or loop wrap during playback use
     /// [`MixEngine::set_transport_epoch`] and the position jump in [`MixEngine::render_active`]
     /// instead, which release only what the clips play (see the `events` module).
     pub fn reset(&mut self) {
+        // The render ordinal starts again at 0 and no source position is kept (#614, P.4).
+        self.history.clear();
+        // The play ends here, not at a later stopped block (#614, P.8): its runs end at their last
+        // reads and the Stopped report follows, so a Play applied in the same callback, with no
+        // stopped block between, begins a new write.
+        if let Some(w) = self.stamps.as_mut() {
+            w.stopped();
+            // The delay lines are cleared and the render ordinals begin again: what was not
+            // presented of the play never will be (#614, confirmed writes).
+            w.end_play();
+        }
         if let Some(plan) = self.plan.as_deref_mut() {
             render_pool::panic_checkpoint(&mut plan.tables.strips, self.pool.as_ref());
         }

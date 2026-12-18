@@ -241,6 +241,14 @@ pub fn result_text(m: &Measured, rate: u32) -> String {
     format!("{:.1} ms ({} frames), spread {:.1} ms, {} of {NOTES} notes", ms(f64::from(m.frames), rate), m.frames, m.spread_ms(rate), m.found)
 }
 
+/// What a stored measurement keeps of its spread: the spread rounded to whole frames (what the
+/// card shows) and the measurement's own judgment, made on the unrounded spread, that its notes
+/// were unsteady (above 1 ms: stored only through Keep). A figure is judged by that flag, never by
+/// the rounded spread (48.08 frames at 48 kHz rounds to 48, exactly 1 ms, yet needed Keep).
+pub(crate) fn kept_spread(m: &transit_playback::external_probe::Measured, rate: u32) -> (u32, bool) {
+    (m.spread.round() as u32, m.needs_keep(rate))
+}
+
 /// Decision 7's warning for a spread above 1 ms.
 #[must_use]
 pub fn spread_text(spread_ms: f64) -> String {
@@ -490,7 +498,7 @@ impl StudioApp {
                     rate: r.rate,
                     buffer: r.buffer,
                     frames: m.frames,
-                    spread_frames: m.spread.round() as u32,
+                    spread_frames: kept_spread(&m, r.rate).0,
                     notes: m.found,
                     measured_at: now_secs(),
                     input_device: r.input_device.clone(),
@@ -499,6 +507,7 @@ impl StudioApp {
                     // Term provenance (#709, rule 5): the figure without the term of the pair it
                     // ran at, beside the measured C, when the term was in force for the whole run.
                     normalized_frames: m.term.then(|| m.frames.saturating_sub(transit_model::converter_term(r.rate, r.device_rate.unwrap_or(0)))),
+                    unsteady: kept_spread(&m, r.rate).1,
                 };
                 let said = result_text(&m, r.rate);
                 if m.needs_keep(r.rate) {
@@ -664,6 +673,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 0,
             normalized_frames: None,
+            unsteady: false,
         }
     }
 

@@ -101,6 +101,14 @@ impl StudioApp {
     /// Set a control (dB, or balance for a knob) as part of a merged gesture: `key` is the
     /// gesture's merge key, by default the control's own drag key.
     pub fn set_value_merged(&mut self, t: Target, v: f32, key: Option<&str>) -> Result<Value, String> {
+        // A drag step of a held control on a writing track beside a take that may be shifted is
+        // refused before it changes anything (ADR 0073 Part 4 as amended for v0.8.0); a value
+        // that is no touch (a wheel notch, a typed value, a reset, a MIDI Learn move) is not
+        // written in Touch or Latch, so it moves the control as it does today (review task line 5).
+        let (track, _) = crate::automation::Lane::of_target(t);
+        if self.mixer.gesture.is_some_and(|g| g.target == t) && self.refuse_shifted_write(track, None) {
+            return Err(self.status.last_text());
+        }
         let r = self.set_value_keyed(t, v, key);
         // The touched control's own commands belong to a running pass.
         crate::automation::note_pass_edit(self);
@@ -131,8 +139,16 @@ impl StudioApp {
 
     /// Set a control to `v` as one undo step of its own (a reset, or a typed value).
     pub fn set_value(&mut self, t: Target, v: f32) -> Result<Value, String> {
-        self.engine.end_merge();
         self.mixer.wheel = None;
+        if let Target::Fader(id) = t
+            && crate::automation::passing(self)
+        {
+            // #847: during a write pass a Volume reset or typed value is the header's command:
+            // `run` routes it, so on a written track it joins the pass's undo step and on another
+            // track it is its own step below the pass's.
+            return self.run("mix.volume", json!({"tracks": [id.0], "db": v}));
+        }
+        self.engine.end_merge();
         self.mixer.serial += 1;
         let r = self.set_value_merged(t, v, Some(&format!("set:{}", self.mixer.serial)));
         self.engine.end_merge();

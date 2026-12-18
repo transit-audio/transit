@@ -236,6 +236,18 @@ impl AutomationLane {
         crate::gain_lane::gain_value_at(&self.points, at, self.param.steps()).unwrap_or(f64::from(default))
     }
 
+    /// The guard point an edit sets at `at` to keep this lane's curve there as the lane has it: the
+    /// point holding [`Self::value_at`] (the lane's evaluator, rounded once to the stored `f32`). The
+    /// one construction of every edit that protects the curve beside what it changes: the automation
+    /// trim's anchors and the write pass's curve protection (#614) set exactly this point. A stored
+    /// `f32` cannot always hold an interpolated value exactly, so beyond a guard the curve can differ
+    /// from the original line by the guard's rounding (an established format limit); stepped lanes
+    /// and the original points themselves are kept exactly.
+    #[must_use]
+    pub fn guard(&self, at: Samples, default: f32) -> AutomationPoint {
+        AutomationPoint { at, value: self.value_at(at, default) }
+    }
+
     /// Insert or replace a breakpoint.
     pub fn set_point(&mut self, at: Samples, value: f32) {
         let (lo, hi, _) = self.param.range();

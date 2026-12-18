@@ -248,6 +248,13 @@ pub struct InputRing {
     losses: AtomicU64,
     /// How the last read was made ([`InputRing::alignment`]): one Relaxed store per read.
     alignment: AtomicU8,
+    /// The input device frame of the ring's first accepted frame, so the reader's position is a
+    /// device frame (`u64::MAX`: no push has named its frame). Re-based at every push that names
+    /// one, so a capture loss moves it with the device's count.
+    origin: AtomicU64,
+    /// Where the reader's position is published for the record start's latch (the duplex
+    /// input's progress handle; none for an input on another device). Set once, before sharing.
+    progress: std::sync::OnceLock<super::start::InputProgress>,
 }
 
 impl InputRing {
@@ -308,6 +315,8 @@ impl InputRing {
             counters: MonitorCounters::default(),
             losses: AtomicU64::new(0),
             alignment: AtomicU8::new(aligned::NONE),
+            origin: AtomicU64::new(u64::MAX),
+            progress: std::sync::OnceLock::new(),
         })
     }
 
@@ -320,6 +329,33 @@ impl InputRing {
     /// Control thread, before the ring is shared: the input carries System Audio from `channel`.
     pub(crate) fn set_system_channel(&self, channel: usize) {
         self.system_channel.store(channel, Ordering::Relaxed);
+    }
+
+    /// Control thread, before the ring is shared: publish the reader's position (as an input
+    /// device frame) through `progress` after every read, for the record start's latch.
+    pub(crate) fn set_progress(&self, progress: super::start::InputProgress) {
+        let _ = self.progress.set(progress);
+    }
+
+    /// [`Self::push`], the first of `samples`' frames being input device frame `frame`: the
+    /// reader's position is then published as a device frame. Capture callback only.
+    pub(crate) fn push_at(&self, frame: Option<u64>, samples: &[f32]) {
+        if let Some(frame) = frame {
+            self.origin.store(frame.wrapping_sub(self.accepted_frames.load(Ordering::Acquire)), Ordering::Release);
+        }
+        self.push(samples);
+    }
+
+    /// After a read (or a clear): the reader's retired count, and its position as a device frame
+    /// for the record start's latch. One or two stores; audio thread safe.
+    fn retire(&self, reader: &MonitorReader) {
+        let retired = reader.retired_input();
+        self.retired_frames.store(retired, Ordering::Release);
+        if let Some(progress) = self.progress.get() {
+            let origin = self.origin.load(Ordering::Acquire);
+            let pending = self.align_pending.load(Ordering::Acquire);
+            progress.publish_read((origin != u64::MAX && !pending).then(|| origin.wrapping_add(retired)));
+        }
     }
 
     /// Each call supplies complete interleaved frames. A trailing partial frame is
@@ -371,7 +407,7 @@ impl InputRing {
             let overrun = self.overrun_pending.swap(false, Ordering::AcqRel);
             self.counters.discarded.fetch_add(reader.clear() as u64, Ordering::Relaxed);
             self.counters.recoveries.fetch_add(u64::from(overrun), Ordering::Relaxed);
-            self.retired_frames.store(reader.retired_input(), Ordering::Release);
+            self.retire(&reader);
         } else {
             self.clear_pending.store(true, Ordering::Release);
         }
@@ -382,6 +418,10 @@ impl InputRing {
     /// [`Self::clear_monitor`] calls it. One atomic store: safe on the audio thread.
     pub fn align_on_next_read(&self) {
         self.align_pending.store(true, Ordering::Release);
+        // The next read moves the reader: its position is not known until then.
+        if let Some(progress) = self.progress.get() {
+            progress.publish_read(None);
+        }
     }
 
     /// Fill `out` (planar, at `session_rate`) with up to `frames` frames, converting from the
@@ -446,7 +486,7 @@ impl InputRing {
             self.counters.discarded.fetch_add(reader.align(keep) as u64, Ordering::Relaxed);
         }
         let written = reader.render(out, frames, num, den);
-        self.retired_frames.store(reader.retired_input(), Ordering::Release);
+        self.retire(reader);
         self.counters.underrun.fetch_add((frames - written) as u64, Ordering::Relaxed);
     }
 

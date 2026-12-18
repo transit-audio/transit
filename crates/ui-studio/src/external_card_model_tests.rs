@@ -28,6 +28,7 @@ fn record(rate: u32, buffer: u32, frames: u32) -> ExternalLatency {
         input_ports: Vec::new(),
         device_rate: 0,
         normalized_frames: None,
+        unsteady: false,
     }
 }
 

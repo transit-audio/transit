@@ -102,6 +102,10 @@ struct Job {
     task: u64,
     /// What the last render of this cell was for.
     rendered: Stamp,
+    /// A copy of the mix's source positions, refreshed when their version changes (at a jump, a Stop
+    /// or a panic), and the block's render ordinal (#614, P.4).
+    history: crate::read_pos::History,
+    ordinal: i64,
 }
 
 /// What a job's render was for: the block generation, and on the graph path the graph
@@ -137,6 +141,8 @@ impl Job {
             graph: 0,
             task: 0,
             rendered: Stamp::default(),
+            history: crate::read_pos::History::default(),
+            ordinal: 0,
         }
     }
 
@@ -166,6 +172,8 @@ impl Job {
             graph,
             task,
             rendered,
+            history,
+            ordinal,
         } = self;
         if let Some(s) = session.as_deref()
             && let Some(gains) = gains.as_ref()
@@ -187,6 +195,8 @@ impl Job {
                 marker,
                 aligned: *aligned,
                 gains,
+                history,
+                ordinal: *ordinal,
             };
             let block = StripRender { s, busses, live: &live, pos: *pos, frames: *frames, any_solo: *any_solo, keys };
             guarded(strip, |st| process_strip(t, st, &block));
@@ -204,6 +214,7 @@ fn swap_routing(a: &mut Strip, b: &mut Strip) {
     std::mem::swap(&mut a.tap_pre, &mut b.tap_pre);
     std::mem::swap(&mut a.outbuf, &mut b.outbuf);
     std::mem::swap(&mut a.edges, &mut b.edges);
+    std::mem::swap(&mut a.obs_route, &mut b.obs_route);
     std::mem::swap(&mut a.sink_routes, &mut b.sink_routes);
     std::mem::swap(&mut a.meter, &mut b.meter);
     std::mem::swap(&mut a.pdc_out, &mut b.pdc_out);
@@ -1040,6 +1051,10 @@ impl StripPool {
             job.sub = b.live.sub;
             job.duplex = !b.live.input.is_empty();
             job.aligned = b.live.aligned;
+            if job.history.version() != b.live.history.version() {
+                job.history = *b.live.history;
+            }
+            job.ordinal = b.live.ordinal;
             job.graph = 0;
             job.task = 0;
         });

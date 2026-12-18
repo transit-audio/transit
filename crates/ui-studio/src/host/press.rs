@@ -75,13 +75,49 @@ impl StudioApp {
         }
     }
 
-    /// The press lead's pieces, once the writer kept it and the latch carried its history.
-    fn press_pieces(&self) -> Option<Vec<LeadPiece>> {
+    /// Each audio take's press lead pieces into `plan`, every take walked back by its own shift (an
+    /// External Instrument's return, ADR 0073 amendment 2026-12-16; 0 for every other take). A take
+    /// gets its pieces as soon as its OWN shift is known (an ordinary take's is 0 from its
+    /// preparation): a return whose shift is not latched yet waits alone and never holds back
+    /// another take's recovery. Returns (whether a take's pieces changed, whether every take has
+    /// them); neither before the writer kept its lead and the latch carried its history.
+    fn plan_press_pieces(&self, plan: &mut transit_engine::io::Recording) -> (bool, bool) {
+        let shifts: Vec<Option<u64>> = plan
+            .takes
+            .iter()
+            .map(|t| (!t.placement.is_some_and(|p| p.shift.is_none())).then(|| self.external_return_shift_frames(plan, t.track)))
+            .collect();
+        let (mut changed, mut all) = (false, true);
+        let mut made: Vec<(u64, Vec<LeadPiece>)> = Vec::new();
+        for (take, shift) in plan.takes.iter_mut().zip(shifts) {
+            let Some(shift) = shift else {
+                all = false;
+                continue;
+            };
+            let pieces = match made.iter().find(|(s, _)| *s == shift) {
+                Some((_, pieces)) => pieces.clone(),
+                None => {
+                    let Some(pieces) = self.press_pieces(shift) else { return (changed, false) };
+                    made.push((shift, pieces.clone()));
+                    pieces
+                }
+            };
+            if take.press_lead != pieces {
+                take.press_lead = pieces;
+                changed = true;
+            }
+        }
+        (changed, all)
+    }
+
+    /// The press lead's pieces, once the writer kept it and the latch carried its history, walked
+    /// back by `shift` output frames.
+    fn press_pieces(&self, shift: u64) -> Option<Vec<LeadPiece>> {
         let r = self.recorder.as_ref()?;
         let PressLead::Written { frames } = r.press_lead() else { return None };
         let point = r.applied_start()?;
         let history = r.start_reader()?.press_history()?;
-        let pieces = transit_playback::timeline_map::press::lead_pieces(&history.segments, point.output_frame, point.position.sample, frames, 0);
+        let pieces = transit_playback::timeline_map::press::lead_pieces(&history.segments, point.output_frame, point.position.sample, frames, shift);
         if pieces.approximate {
             log::warn!("recording: part of the press lead lies beyond the transport history kept; it is placed linearly and the take is approximate");
             r.mark_press_approximate();
@@ -116,15 +152,14 @@ impl StudioApp {
                 }
             }
         }
-        if self.press_pass.planned || self.take_plan.is_none() {
+        if self.press_pass.planned {
             return;
         }
-        let Some(pieces) = self.press_pieces() else { return };
-        if let Some(plan) = self.take_plan.as_mut() {
-            plan.takes.iter_mut().for_each(|t| t.press_lead.clone_from(&pieces));
-        }
-        self.press_pass.planned = true;
-        if let Some(root) = self.autosave_dir.clone() {
+        let Some(mut plan) = self.take_plan.take() else { return };
+        let (changed, planned) = self.plan_press_pieces(&mut plan);
+        self.take_plan = Some(plan);
+        self.press_pass.planned = planned;
+        if changed && let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
         }
     }
@@ -138,10 +173,8 @@ impl StudioApp {
         let lead = lead.or(self.test_press_lead);
         match lead {
             Some(PressLead::Written { .. }) => {
-                if plan.takes.iter().any(|t| t.press_lead.is_empty())
-                    && let Some(pieces) = self.press_pieces()
-                {
-                    plan.takes.iter_mut().for_each(|t| t.press_lead.clone_from(&pieces));
+                if plan.takes.iter().any(|t| t.press_lead.is_empty()) {
+                    self.plan_press_pieces(plan);
                 }
             }
             _ => plan.takes.iter_mut().for_each(|t| t.press_lead.clear()),

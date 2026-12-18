@@ -30,7 +30,9 @@ pub(crate) fn strip_bytes(ch: usize, block: usize, cap: usize, inserts: usize, c
     let meter = mul(ch, StripMeter::CHANNEL_BYTES)?;
     // The strip's hand ramps (ADR 0058 G4), allocated with it.
     let ramps = size_of::<crate::hand::HandRamps>();
-    [scratch, curves, delays, slots, entries, meter, ramps, size_of::<Strip>()].into_iter().try_fold(bufs, add)
+    // What the strip executed, for confirmed writes (#614 observation), allocated with it.
+    let observed = crate::write_observe::BYTES;
+    [scratch, curves, delays, slots, entries, meter, ramps, observed, size_of::<Strip>()].into_iter().try_fold(bufs, add)
 }
 
 /// Checks every limit and the prepared bytes, with each strip's delay capacity from `cap_of`
@@ -143,6 +145,9 @@ pub(super) fn measure(
     bytes = add(bytes, super::gain_index::bytes(s)?)?;
     // Each track's resolved fader lanes, and the shared header the active plan holds them in (G1).
     bytes = add(bytes, super::gain_index::track_bytes(s)?)?;
+    // The write path table (#614 design d.1) at most, computed without allocating.
+    bytes =
+        add(bytes, crate::write_paths::bytes(s).ok_or(CompileError::ResourceLimit { what: "prepared_bytes", need: usize::MAX, limit: usize::MAX })?)?;
     over("cells", cells, usize::from(u16::MAX))?;
     over("prepared_bytes", bytes, l.prepared_bytes)
 }

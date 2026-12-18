@@ -142,6 +142,18 @@ pub const PRESS_ORIGIN_NOTES: [&str; 5] = [
 /// What a crash-recovered take says when its shift was not written (rule 3.12).
 pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without its plug-in delay.";
 
+/// What a crash-recovered External Instrument return says when its shift was not written (rule
+/// 3.12 in the terms of the amendment of 2026-12-16): a notice on its track, in place of
+/// [`MISSING_SHIFT_NOTE`].
+pub const RETURN_RECOVERED_NOTE: &str = "Recovered without the External Instrument's latency applied, so this take may sit late. Its file is kept.";
+
+/// The sentence a take placed by a figure that leaves its timing estimated says, live and at
+/// recovery alike (ADR 0073 amendment 2026-12-16, section 3): `track` the take's track, `source`
+/// the figure's source ([`crate::io::Take::estimated`], such as "Synth's latency set by hand").
+pub fn estimated_note(track: &str, source: &str) -> String {
+    format!("Timing estimated on {track}: placed by {source}")
+}
+
 /// The shift a take is placed with: none for a plan written before S1 (`None`, as today), the
 /// latched one, or 0 and missing. A negative or absent shift is never applied.
 pub fn shift_of(placement: Option<&ResolvedPlacement>) -> Shift {
@@ -149,6 +161,26 @@ pub fn shift_of(placement: Option<&ResolvedPlacement>) -> Shift {
         None => Shift::default(),
         Some(ResolvedPlacement { shift: Some(s), .. }) => Shift { samples: (*s).max(0), missing: false },
         Some(ResolvedPlacement { shift: None, .. }) => Shift { samples: 0, missing: true },
+    }
+}
+
+/// An External Instrument's return (ADR 0073 amendment 2026-12-16, rule 2.3 as amended): the
+/// shift `s = max(0, C − T)`, `c` the latency `C` the instrument's strip counts and the mix
+/// compensates, `t` the interface round trip `T` today's position already removes, both in session
+/// samples. A returned sample the strip reads at render frame `R` then lands at `R − C`, or at
+/// today's `R − T` when `C` is not above `T`: never before it was captured.
+pub fn external_return_shift(c: Samples, t: Samples) -> Samples {
+    c.max(0).saturating_sub(t.max(0)).max(0)
+}
+
+/// The shift a take's input punch-monitoring gate compares by (rule 3.11 as amended 2026-12-16):
+/// for an External Instrument's return placed with `s` > 0 its latency `C` (the input read at
+/// render frame `R` belongs to `R − C`), otherwise the take's shift. `external`: the take's `C`
+/// when it is such a return.
+pub fn input_gate_shift(shift: Samples, external: Option<Samples>) -> Samples {
+    match external {
+        Some(c) if shift > 0 => c.max(0),
+        _ => shift.max(0),
     }
 }
 

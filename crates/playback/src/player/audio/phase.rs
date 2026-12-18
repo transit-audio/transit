@@ -110,6 +110,12 @@ impl Phase {
         Ok(())
     }
 
+    /// The render frame at or before the output frame given out last at `step` (one step before the
+    /// next one; negative: a frame of an earlier block).
+    pub(super) fn last_consumed(self, step: u64) -> i64 {
+        self.units.saturating_sub(i64::try_from(step).unwrap_or(i64::MAX)).div_euclid(self.denominator)
+    }
+
     /// The render frame at or before the next output frame (negative: a frame of an earlier block,
     /// which [`History`] keeps).
     pub(super) fn index(self) -> isize {

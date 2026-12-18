@@ -509,6 +509,10 @@ pub struct Control {
     /// The render measurement mailbox's one consumer (#174, the tail measurement), taken before the engine went to the
     /// audio side; control-side only (the lock is never touched by the callback).
     measurement: Option<std::sync::Mutex<transit_rt::worker_set::queue::MeasurementReader>>,
+    /// The live engine's write stamps (ADR 0058, amendment 2026-12-10, P.8): the consumer of the
+    /// ring the audio thread reports into, taken before the engine went to the audio side;
+    /// control-side only (the lock is never touched by the callback).
+    write_stamps: std::sync::Mutex<transit_mix::WriteStamps>,
 }
 
 /// Borrowed by audio, anchored by control until quiescence. The caller owns transport and
@@ -556,6 +560,10 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
     }
     let strip_faults = mix.strip_faults();
     let measurement = mix.render_measurement_reader().map(std::sync::Mutex::new);
+    let write_stamps = std::sync::Mutex::new(mix.write_stamps());
+    // This engine's presentation is confirmed by the Player's callback: its write reports are held
+    // until the fill that rendered them succeeded (ADR 0058 P.8, #614).
+    mix.confirm_write_stamps(true);
     (
         Control {
             compiler: PlanCompiler::new(target, limits),
@@ -577,6 +585,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
             counters: Arc::clone(&counters),
             strip_faults,
             measurement,
+            write_stamps,
         },
         Audio { port: audio_port, mix, buffers, status_tx, counters, deferred_age: 0, maximum_age: 0, coordinates: None },
     )
@@ -795,6 +804,31 @@ impl Control {
     /// Copies and acknowledges the render measurement response, if one has arrived.
     pub fn read_render_measurement(&self) -> Option<transit_rt::worker_set::queue::Measurement> {
         self.measurement.as_ref().and_then(|m| m.lock().ok().and_then(|mut r| r.read()))
+    }
+
+    /// Moves the write stamps the live engine has reported since the last call into `out`, oldest
+    /// first (ADR 0058 P.8). Control or interface side; never waits for the audio side.
+    pub fn take_write_stamps(&self, out: &mut Vec<transit_mix::WriteStamp>) {
+        if let Ok(mut r) = self.write_stamps.lock() {
+            r.drain(out);
+        }
+    }
+
+    /// The write stamps this engine dropped because its ring was full (limit L9; never reset).
+    pub fn write_stamps_dropped(&self) -> u64 {
+        self.write_stamps.lock().map_or(0, |r| r.dropped())
+    }
+
+    /// The write reports this engine omitted because their presentation could not be established
+    /// (#614; never reset).
+    pub fn write_stamps_omitted(&self) -> u64 {
+        self.write_stamps.lock().map_or(0, |r| r.omitted())
+    }
+
+    /// The write reports this engine omitted, by reason (#614: unconfirmed, a path that changed or
+    /// had not settled, an output that does not reach Main; never reset).
+    pub fn write_stamps_omissions(&self) -> transit_mix::WriteOmissions {
+        self.write_stamps.lock().map_or_else(|_| transit_mix::WriteOmissions::default(), |r| r.omissions())
     }
 
     /// The ids of the tracks whose strips a render worker has held past
@@ -1057,6 +1091,22 @@ impl Audio {
     }
     pub fn faulted(&self) -> bool {
         self.mix.faulted() || self.counters.faulted.load(Ordering::Acquire)
+    }
+    /// Output render ordinals below `end` of the current play were given to the device (#614).
+    pub fn write_presented_to(&mut self, end: i64) {
+        self.mix.presented_to(end);
+    }
+    /// The converter restarts: what was rendered past the presentation frontier is discarded (#614).
+    pub fn write_discard_unpresented(&mut self) {
+        self.mix.discard_unpresented();
+    }
+    /// The callback's fill succeeded: the write reports it rendered are published (#614).
+    pub fn release_write_stamps(&mut self) {
+        self.mix.release_write_stamps();
+    }
+    /// The callback's fill failed: the write reports it rendered are omitted and counted (#614).
+    pub fn write_fill_failed(&mut self) {
+        self.mix.write_fill_failed();
     }
     pub fn set_processing(&mut self, monitor_only: bool, recording: bool, editors_open: bool) {
         self.mix.monitor_only = monitor_only;

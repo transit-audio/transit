@@ -321,7 +321,7 @@ fn a_mixed_punchs_midi_journal_reaches_the_disk_while_the_audio_is_undecided() {
 /// its lead.
 #[test]
 fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_decides() {
-    use super::press_host_tests::{press_lead, pump, wait};
+    use super::press_host_tests::{lead_settled, press_lead, pump, wait};
     use transit_mix::{Message, NoteId};
     let mut r = rig(Reference::Heard, true, Clock::Degraded, "press-midi-journal-first");
     r.t.app.test_watch = Some(crate::host::testing::WatchClock::default());
@@ -350,7 +350,7 @@ fn a_mixed_punchs_midi_journal_is_on_disk_with_its_identity_whatever_the_audio_d
     let frames: Vec<u64> = read.records.iter().map(|rec| rec.frame).collect();
     assert_eq!(frames, vec![latch.output_frame - 100, latch.output_frame + 50], "the records on disk");
     // The audio decides (input reaches its writer); the journal on disk says the same.
-    wait(&mut r, "the audio writer decides", |r| r.t.app.recorder.as_ref().unwrap().press_decision().is_some());
+    wait(&mut r, "the audio writer decides and settles its lead", lead_settled);
     assert!(matches!(press_lead(&r), transit_playback::record::press::PressLead::Written { .. }), "{:?}", press_lead(&r));
     let again = transit_engine::midi_journal::read(&path).expect("the journal reads from disk");
     assert_eq!((again.header.pass_id, again.header.latch_id), (read.header.pass_id, read.header.latch_id), "the identity unchanged");
@@ -529,4 +529,73 @@ fn a_punch_crashed_after_its_latch_with_no_notes_before_its_journal_says_the_one
 #[test]
 fn a_punch_crashed_before_its_latch_says_the_one_notice() {
     a_punch_crashed_before_its_journal("press-midi-never-latched", false, false);
+}
+
+/// The recording-start merge's ruling (1) through the host (ADR 0076 with ADR 0073 rule 3.13): on
+/// the validated rig the observed start is Exact, and the Record press sits on the latch's own
+/// line. A mixed punch (Take and Keys armed): a note played between the press and the latch lands
+/// at its place, and the audio take's lead begins at the press frame, the same timeline sample the
+/// MIDI clip starts from. Nothing estimated is said. CONTROL: the press left unpublished on the
+/// observed arms (the merge before the ruling) loses the audio lead (`PRESS_LOST`): the audio clip
+/// starts at the latch while the MIDI clip starts at the press, and this test fails.
+#[test]
+fn an_exact_punch_places_midi_played_before_its_latch_and_the_audio_lead_from_the_press() {
+    use transit_mix::{Message, NoteId};
+    use transit_playback::record::press::PressLead;
+    let mut r = rig(Reference::Heard, true, Clock::Validated, "press-observed-exact");
+    r.run(30);
+    r.cmd("transport.play", json!({"from": 0}));
+    r.run(10);
+    r.cmd("transport.record", json!({}));
+    let mut latch = None;
+    for _ in 0..20 {
+        r.run(1);
+        latch = r.t.app.player.as_ref().unwrap().midi_recording_latch();
+        if latch.is_some() {
+            break;
+        }
+    }
+    let latch = latch.expect("the pass latched within 20 blocks");
+    // Played between the press and the latch: the note-on 200 frames before the latch, its
+    // note-off 300 after (the capture replays it as the press's).
+    let player = r.t.app.player.as_ref().unwrap();
+    player.inject_midi_capture(keys_event(&r, latch.output_frame - 200, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }, true));
+    player.inject_midi_capture(keys_event(&r, latch.output_frame + 300, Message::NoteOff { key: 60, velocity: 0, id: NoteId::NONE }, false));
+    for _ in 0..10 {
+        r.run(1);
+    }
+    // The take writer is a thread: it decides the lead on its own schedule once input reached it.
+    // Wait for that decision itself (the shared stall guard only ends a hung wait), then read it:
+    // the approximate mark, the lead and the start are all the writer's.
+    transit_rt::testing::stall::until("the take writer settles the press lead", || super::press_host_tests::lead_settled(&r));
+    let recorder = r.t.app.recorder.as_ref().expect("the pass is recording");
+    assert!(!recorder.start_approximate(), "the validated rig's start is not approximate");
+    let audio_latch = recorder.applied_start().expect("the audio take's start was applied");
+    assert_eq!(audio_latch.position.sample, latch.position.sample, "one latch for the pass");
+    let lead = recorder.press_lead();
+    let said = r.t.app.engine.message_pushes();
+    r.cmd("transport.stop", json!({}));
+    r.run(15);
+    let status = r.t.app.status.to_string();
+    let messages = r.t.app.engine.messages_since(said).to_vec();
+    let session = r.t.app.engine.session();
+    let audio: Vec<_> = session.track(r.take).unwrap().playlists.iter().flat_map(|p| p.clips.clone()).collect();
+    let midi: Vec<_> = session.track(r.keys.unwrap()).unwrap().playlists.iter().flat_map(|p| p.clips.clone()).collect();
+    let PressLead::Written { frames } = lead else { panic!("the audio press lead is written, not lost: {lead:?} ({status})") };
+    // The stepped host clock makes the press-to-latch distance exact: 304 frames (the latch at
+    // timeline sample 2,560, the press at 2,256); it reaches back past the note.
+    assert_eq!(frames, 304, "the lead from the press on the latch's line");
+    assert!(
+        !status.contains("estimated") && !messages.iter().any(|m| m.contains("estimated")),
+        "an Exact start: nothing estimated is said: {status} {messages:?}"
+    );
+    assert_eq!(audio.len(), 1, "one audio clip: {status}");
+    assert_eq!(audio[0].start, latch.position.sample - i64::try_from(frames).unwrap(), "the audio take begins at the press frame");
+    assert_eq!(midi.len(), 1, "one MIDI clip: {status}");
+    assert_eq!(audio[0].start, midi[0].start, "the audio lead and the MIDI clip begin at the same press");
+    let transit_model::ClipContent::Midi { sequence } = &midi[0].content else { panic!("a MIDI clip") };
+    assert_eq!(sequence.notes.len(), 1, "the note played between the press and the latch is placed");
+    // At its place: 200 samples before the latch, on the 25-sample tick grid (120 BPM, 48 kHz).
+    let at = latch.position.sample - 200 - midi[0].start;
+    assert_eq!(sequence.notes[0].start, (at + 12) / 25, "the note lands 200 samples before the latch");
 }

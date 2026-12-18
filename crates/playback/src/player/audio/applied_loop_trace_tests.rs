@@ -122,6 +122,7 @@ fn clock_through_on(audio: &mut Audio, frame: u64, line: Line) {
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }

@@ -400,7 +400,11 @@ fn an_unclocked_duplex_start_is_placed_within_one_block_of_its_latch_at_a_conver
         // The input frames that coincide with the block about to render lie within one block
         // before NEXT; those that coincide with the latch lie `lead` later.
         assert!((NEXT + lead - BLOCK..=NEXT + lead).contains(&frame), "{rate}: input frame {frame} for a lead of {lead}");
-        assert!(mapping.service(None, None));
+        // The clock worker's history holds the input's blocks delivered from the originating one
+        // (NEXT - BLOCK) through the ordinal's: the ordinal passes the history check.
+        let key = ClockKey { generation: 9, domain: 9, direction: Direction::Input };
+        let history = crate::record::start::observed::History::clean_for_test(key, rate, BLOCK as u32, 1_000_000_000, NEXT + 32 * BLOCK);
+        assert!(mapping.service(Some(&history), None));
         assert_eq!(input_start.frame(), Ok(Some(frame)), "{rate}");
         if rate == 48_000 {
             assert_eq!(frame, NEXT - BLOCK, "equal rates: as before");

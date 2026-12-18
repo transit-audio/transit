@@ -136,10 +136,14 @@ fn recovery_places_a_take_as_completion_does() {
 
 /// A placement latched without its shift (a crash between the two writes) recovers with 0 and
 /// says so; a plan without placement (written before S1) says nothing. Negative control:
-/// `shift_of` treating a missing shift as present says nothing.
+/// `shift_of` treating a missing shift as present says nothing. An External Instrument's return
+/// (reference SENT, the amendment of 2026-12-16) says it in the amendment's terms instead: one
+/// notice on its track ("Vox"), never the plug-in-delay sentence; the other takes never say it.
 #[test]
 fn a_take_recovered_without_its_shift_is_placed_at_zero_and_said() {
-    for (tag, placement) in [("missing", Some(ResolvedPlacement { reference: None, shift: None })), ("older", None)] {
+    use crate::take_placement::{RETURN_RECOVERED_NOTE, Reference};
+    let sent = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
+    for (tag, placement) in [("missing", Some(ResolvedPlacement { reference: None, shift: None })), ("older", None), ("sent", sent)] {
         let s = scene(&format!("unlatched-{tag}"), None);
         let mut p = plan(&s, None);
         p.takes[0].placement = placement;
@@ -152,6 +156,20 @@ fn a_take_recovered_without_its_shift_is_placed_at_zero_and_said() {
         assert!(seen(&r, s.audio, s.midi).contains(&"audio 48000 4800 0".to_string()));
         let said = r.messages_since(0).iter().any(|m| m == crate::take_placement::MISSING_SHIFT_NOTE);
         assert_eq!(said, tag == "missing", "{tag}");
+        let returns: Vec<(String, String)> = r
+            .notices()
+            .events()
+            .filter(|ev| ev.class.id == crate::recording_notice::LATENCY_NOT_APPLIED.id)
+            .map(|ev| (format!("{:?}", ev.subject), ev.reason.clone()))
+            .collect();
+        let want = if tag == "sent" {
+            vec![(format!("{:?}", crate::notice::Subject::Track { id: s.audio, name: "Vox".into() }), RETURN_RECOVERED_NOTE.to_string())]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(returns, want, "{tag}: the return's notice names its track, once");
+        let logged = r.messages_since(0).iter().filter(|m| *m == RETURN_RECOVERED_NOTE).count();
+        assert_eq!(logged, usize::from(tag == "sent"), "{tag}: logged once");
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 }
@@ -282,10 +300,30 @@ fn a_shifted_take_keeps_its_last_note_and_release_on_completion_and_recovery() {
     }
 }
 
+/// Round 3's L2 at the External Instrument return's shift: the recovered pass end counts the audio
+/// term as captured (the file from the latch, `len − L_p`), as it counts the journal, never placed
+/// (`len − L_p − s`): a MIDI track recorded beside the return in a loop would otherwise get its
+/// laps through an end `s` short of Stop's, and a note held at a crash just after a wrap would be
+/// carried one lap less. 4,800 at a shift of 2,400 as at none; Stop's own end is unchanged
+/// (`audio_end`, the lead-by-track test above). Red before: 2,400.
+#[test]
+fn the_recovered_pass_end_counts_a_shifted_take_as_captured() {
+    for shift in [None, Some(2_400)] {
+        let s = scene(&format!("audio-end-{}", shift.unwrap_or(0)), shift);
+        let mut p = plan(&s, shift);
+        p.midi_journal = None;
+        if let Some(t) = p.takes[0].placement.as_mut() {
+            t.reference = Some(crate::take_placement::Reference::Sent);
+        }
+        assert_eq!(crate::io::pass_end(&s.e, &p), Some(4_800), "shift {shift:?}");
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+}
+
 /// The pass end recovery finds (R1 finding 1, case (c)) counts each journaled MIDI event where it
 /// was captured, `offset + 1` unshifted, as Stop's `played` term does, so no event of the journal
-/// lies at or past it: 12,001 at a shift of 2,400 as at none; the audio term (2,400 from the take's
-/// origin) is smaller. Negative control: the term less the shift gives 9,601.
+/// lies at or past it: 12,001 at a shift of 2,400 as at none; the audio term (4,800, the file as
+/// captured, L2) is smaller. Negative control: the term less the shift gives 9,601.
 #[test]
 fn the_recovered_pass_end_counts_the_journal_as_captured() {
     for shift in [None, Some(2_400)] {

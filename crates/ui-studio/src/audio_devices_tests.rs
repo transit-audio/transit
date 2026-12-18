@@ -78,6 +78,14 @@ impl T {
     }
 
     fn frames(&mut self, n: usize) {
+        // A test body never runs on a thread a driver callback marked as the audio thread (a
+        // fake driver pumped on the test's own thread marks it): the engine's hook keeps such a
+        // thread's panics quiet, so a failing assertion would fail with no message. Refused here,
+        // said loudly (the mark taken off first, so this panic is reported).
+        if transit_mix::on_audio_thread() {
+            transit_mix::unmark_audio_thread();
+            panic!("the test body runs on a thread marked as the audio thread (a driver pumped on it): pump the driver on a thread of its own");
+        }
         for _ in 0..n {
             self.time += 1.0 / 60.0;
             crate::host::testing::step_watch(&self.app);

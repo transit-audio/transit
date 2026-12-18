@@ -280,6 +280,7 @@ fn stage_send(t: &Track, src: &[Vec<f32>], fill: f32, pos: Samples, frames: usiz
             level: level.run(at, n, false, crate::hand::RampRun::NONE),
             gate: crate::gate::GateRun::new(hand, mute, n_s, at, n, false),
             strip: crate::gate::GateRun::fixed(1.0),
+            witness: None,
         };
         let pans = if src.len() == 1 {
             let lane = crate::fader::mixer_lane(t, &gains, 0, crate::fader::MixerLane::SendPan(0));

@@ -96,6 +96,7 @@ fn heard_position_without_a_presentation_map_is_approximate() {
         backend_frame_ns: 5_333_334,
         quality: crate::device_clock::Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     });
     let mut buffer = [0.0f32; 1024];
     audio.fill(&mut buffer, 2, &mut plans, &mut action_lane::callback_scope()).unwrap();
@@ -130,6 +131,7 @@ fn the_heard_position_is_continuous_when_the_map_is_acquired() {
         backend_frame_ns: 5_333_334,
         quality: crate::device_clock::Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     };
     let (mut control, mut audio, _shared) = fixture(48_000);
     callback(&mut audio, 64, 64);
@@ -393,7 +395,7 @@ fn a_start_from_stopped_and_a_quick_stop_then_play_open_no_interval() {
 fn two_strips_resuming_in_one_block_count_two_gaps_in_the_callbacks_entry() {
     use transit_mix::HeardBlock;
     let mut heard = AudioHeard::new(512, 1);
-    let steady = HeardBlock { changed: false, gap: false, gaps: 0, s: 500, latency: 960, compensated: true };
+    let steady = HeardBlock { changed: false, gap: false, gaps: 0, s: 500, latency: 960, compensated: true, ..HeardBlock::default() };
     heard.rendered(0, 512, steady);
     heard.rendered(512, 512, HeardBlock { changed: true, gap: true, gaps: 2, ..steady });
     let e = *heard.entries().last().unwrap();
@@ -444,5 +446,169 @@ fn a_discarded_block_removes_its_compensation_entry_through_the_callback() {
     assert_eq!(audio.transport.heard.last_key, restart, "the fresh block is keyed at the restart frame");
     assert!(keys.windows(2).all(|w| w[0] < w[1]), "strictly increasing: {keys:?}");
     assert!(keys.iter().all(|&k| k <= restart), "no entry of the discarded block ({pending_key}) is left: {keys:?}");
+    control.retire(audio.plans, audio.actions);
+}
+
+/// ADR 0072 rule 2.12 and section 4.2: the heard record names the render ordinal of the heard
+/// sample (ADR 0058 P.4's `k`: rendered samples since Play, counted across wraps and Locates), so a
+/// write pass can floor its reports at the heard position by ordinal. A latent path (`A` = 960) on
+/// the scripted clock (256 frames of output delay), played looped over `[10,000, 20,000)`: while the
+/// Start is held the record names ordinal 0 (the start's own sample); then each record's ordinal is
+/// the laps played times 10,000 plus its position less 10,000, though the position wraps. After a
+/// Stop the record names no ordinal, and a new Play counts from 0 again. At a converted rate (44.1
+/// kHz under 48 kHz) the ordinal is the whole samples played before the heard position.
+///
+/// Negative control: naming the newest rendered block's ordinal (not walked back to the heard
+/// sample) is ahead by `A` plus the output delay and more.
+#[test]
+fn the_heard_record_names_the_render_ordinal_of_the_heard_sample() {
+    use transit_time::Range;
+    let (session, _) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(48_000, session);
+    scripted(&mut audio, 0);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 10_000, end: None, looped: Some(Range { start: 10_000, end: 20_000 }) }, true).unwrap();
+    let (mut lap, mut last, mut checked, mut wrapped) = (0i64, 10_000i64, 0, 0);
+    for _ in 0..200 {
+        scripted(&mut audio, 0);
+        let r = audio.transport.heard.record();
+        let p = r.position.sample;
+        if p < last {
+            lap += 1;
+            wrapped += 1;
+        }
+        last = p;
+        assert_eq!(r.ordinal, Some(lap * 10_000 + p - 10_000), "position {p} in lap {lap}");
+        checked += 1;
+    }
+    assert!(wrapped >= 3 && checked == 200, "three laps or more heard ({wrapped})");
+    control.stop().unwrap();
+    for _ in 0..8 {
+        scripted(&mut audio, 0);
+    }
+    assert_eq!(audio.transport.heard.record().ordinal, None, "stopped: no sample is being played");
+    control.send_action(Command::Play { from: 5_000, end: None, looped: None }, true).unwrap();
+    for _ in 0..20 {
+        scripted(&mut audio, 0);
+        let r = audio.transport.heard.record();
+        assert_eq!(r.ordinal, Some(r.position.sample - 5_000), "after Stop and Play the count begins again");
+    }
+    control.retire(audio.plans, audio.actions);
+    // A converted rate: no presentation map, every record approximate, the ordinal still exact.
+    let (session, _) = click_session(true, false);
+    let (mut control, mut audio, _shared) = fixture_session(44_100, session);
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 3_000, end: None, looped: None }, true).unwrap();
+    let mut moved = 0;
+    for _ in 0..40 {
+        callback(&mut audio, 300, 300);
+        let r = audio.transport.heard.record();
+        assert_eq!(r.ordinal, Some(r.position.sample - 3_000), "converted rate at {:?}", r.position);
+        moved += usize::from(r.position.sample > 3_000);
+    }
+    assert!(moved > 10, "the heard position moved at the converted rate");
+    control.retire(audio.plans, audio.actions);
+}
+
+/// Section 4.2's Locate after a discarded render, the Player's half: at a converted rate (48 kHz
+/// on 44.1 kHz), a Locate serviced with a block pending restarts the converter, so the pending
+/// block's samples were rendered (their ordinals counted) but are never presented. The records
+/// after the Locate name the ordinals of the run that begins at the restart: its block's own
+/// ordinal (the discarded samples counted) plus how far the heard position lies past 20,000.
+/// Negative control (run 2026-12-13): the restart block continuing its predecessor's run when only
+/// the ordinal continues (the position check dropped): the record after the Locate names 20,000,
+/// the pre-Locate run's count, instead of the restart's 3,920. (Removing a discarded block's run
+/// matters only when that block began a run; this fixture's pending block continues one, so
+/// dropping the removal passes it: that branch mirrors the compensation ring's.)
+#[test]
+fn after_a_locate_that_discards_a_block_the_heard_ordinal_counts_on() {
+    // No latency-changing fake here: its figure is one global that another test varies per block
+    // (`a_discarded_block_removes_its_compensation_entry_through_the_callback`), and a pending
+    // block needs none.
+    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(Session::default()));
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    for _ in 0..12 {
+        callback(&mut audio, 300, 300);
+    }
+    let mut found = false;
+    for _ in 0..4_000 {
+        callback(&mut audio, 1, 1);
+        if audio.pending > 0 && audio.transport.heard.last_key > audio.transport.timeline.next_output() {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a pending block not yet presenting");
+    let discarded = audio.plans.engine().heard_block();
+    control.send_action(Command::Locate(20_000), true).unwrap();
+    callback(&mut audio, 1, 1);
+    let restart = audio.plans.engine().heard_block();
+    assert_eq!(restart.position, 20_000, "the block rendered at the restart");
+    assert!(restart.ordinal > discarded.ordinal, "the discarded block's samples were counted");
+    let mut checked = 0;
+    for _ in 0..60 {
+        callback(&mut audio, 300, 300);
+        let r = audio.transport.heard.record();
+        if r.position.sample >= 20_000 {
+            assert_eq!(r.ordinal, Some(restart.ordinal + r.position.sample - 20_000), "at {:?}", r.position);
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "the heard position passed the Locate ({checked})");
+    control.retire(audio.plans, audio.actions);
+}
+
+/// The same Locate where the pending block BEGINS a run (review of step 1: the removal of a
+/// discarded block's run, which the fixture above does not reach): looped over `[0, 9,600)` at a
+/// converted rate, the converter has rendered the block that wraps to 0 (a new run: its position
+/// does not continue its predecessor's) without presenting it when a Locate restarts it. The
+/// records after the Locate name the restart run's ordinals.
+/// Control (run 2026-12-13): `OrdinalRing::rendered` not removing runs keyed at or after the
+/// restart PASSES this test: `ordinal_at` takes the newest-appended run at or before a frame, so
+/// a stale run keyed later than the restart is never chosen over the restart's own run. The
+/// removal keeps the keys increasing for the held-boundary lookup (the next run after the frame's)
+/// and the ring's capacity; no fixture found observes it (stated in the builder's note).
+#[test]
+fn after_a_locate_that_discards_a_wrapping_block_the_heard_ordinal_counts_on() {
+    use transit_time::Range;
+    let (mut control, mut audio, _shared) = fixture_session(44_100, Arc::new(Session::default()));
+    callback(&mut audio, 64, 64);
+    control.service(&mut make);
+    control.send_action(Command::Play { from: 0, end: None, looped: Some(Range { start: 0, end: 9_600 }) }, true).unwrap();
+    for _ in 0..12 {
+        callback(&mut audio, 300, 300);
+    }
+    let mut found = false;
+    for _ in 0..40_000 {
+        callback(&mut audio, 1, 1);
+        let newest = audio.plans.engine().heard_block();
+        if audio.pending > 0 && audio.transport.heard.last_key > audio.transport.timeline.next_output() && newest.position == 0 && newest.ordinal > 0
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "a pending block that wraps to the loop start, not yet presenting");
+    control.send_action(Command::Locate(2_000), true).unwrap();
+    callback(&mut audio, 1, 1);
+    let restart = audio.plans.engine().heard_block();
+    assert_eq!(restart.position, 2_000, "the block rendered at the restart");
+    let (mut checked, mut last) = (0, 0);
+    for _ in 0..60 {
+        callback(&mut audio, 300, 300);
+        let r = audio.transport.heard.record();
+        if r.position.sample < last {
+            break; // the next wrap: a new run
+        }
+        last = r.position.sample;
+        if r.position.sample >= 2_000 {
+            assert_eq!(r.ordinal, Some(restart.ordinal + r.position.sample - 2_000), "at {:?}", r.position);
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "the heard position passed the Locate ({checked})");
     control.retire(audio.plans, audio.actions);
 }

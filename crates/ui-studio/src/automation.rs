@@ -30,9 +30,12 @@ pub(crate) mod lane_height;
 pub use lane::{Lane, device_info};
 pub use lane_height::{LANE_H, LANE_MAX, LANE_MIN};
 
+pub(crate) mod grab;
 mod pass;
+mod shifted;
+pub(crate) mod stamps;
 use pass::thin_after_pass;
-pub(crate) use pass::{note_pass_edit, passing, write_pass};
+pub(crate) use pass::{note_pass_edit, passing, run_in_pass, write_pass};
 
 use crate::StudioApp;
 use crate::arrange::{Map, R4, RowGeo, r4};
@@ -368,9 +371,28 @@ pub struct AutoState {
     /// Per written lane, the time spans the pass wrote (a locate starts a new span), and the undo
     /// counter after the pass's latest write: if it still holds at the end, the pass is the newest step.
     spans: HashMap<(TrackId, String), Vec<(Samples, Samples)>>,
+    /// The session as it stood when the running pass began: the curve every guard of its curve
+    /// protection holds (`pass::guard`).
+    origin: Option<std::sync::Arc<transit_model::Session>>,
     pass_mark: u64,
     /// What the last thinning removed, for `ui.inspect`.
     pub thinned: usize,
+    /// The tracks the recording pass records, taken when it was prepared (what `arm_recorder`
+    /// armed): the refusal beside a take that may be shifted follows these, not the live R buttons.
+    pub(crate) shift_pass: Vec<TrackId>,
+    /// The tracks of that pass already told that automation writing is unavailable on them (the
+    /// notice is said once per track and pass, [`StudioApp::shift_notice`]).
+    shift_said: Vec<TrackId>,
+    /// Tests: every notice said for the first time, in order.
+    #[cfg(test)]
+    pub(crate) shift_notices: Vec<String>,
+    /// Tests: the double of the shifted-take seam, per track ([`StudioApp::shifted_take`]).
+    #[cfg(test)]
+    shift_double: HashMap<TrackId, transit_engine::shifted_writing::ShiftedTake>,
+    /// The points waiting for the mix's report of where their values took effect (ADR 0058 P.8).
+    pub(crate) stamps: stamps::Stamps,
+    /// Relative grabs of stamped controls and their origins (the grab rule, [`grab`]).
+    pub(crate) grabs: grab::Grabs,
 }
 
 impl StudioApp {

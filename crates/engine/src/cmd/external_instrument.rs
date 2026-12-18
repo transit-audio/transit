@@ -336,6 +336,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 0,
             normalized_frames: None,
+            unsteady: false,
         };
         e.store_external_latency(m.clone());
         e.store_external_latency(m.clone());

@@ -18,6 +18,7 @@ fn record(sample: i64, plan: u64) -> HeardRecord {
         approximate: false,
         generation: 1,
         output_delay_ns: Some(5_000_000),
+        ordinal: None,
     }
 }
 

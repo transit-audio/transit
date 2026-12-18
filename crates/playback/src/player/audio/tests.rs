@@ -21,6 +21,15 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
 }
 /// [`fixture_session`] on stream generation `generation` (a device change or reopen).
 pub(super) fn fixture_generation(device_rate: u32, session: Arc<Session>, generation: u64) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+    fixture_rates(device_rate, 48_000, session, generation)
+}
+/// [`fixture_generation`] with the mix rendering at `render_rate` (the session rate).
+pub(super) fn fixture_rates(
+    device_rate: u32,
+    render_rate: u32,
+    session: Arc<Session>,
+    generation: u64,
+) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
         position_map: std::sync::atomic::AtomicU64::new(0),
@@ -35,7 +44,7 @@ pub(super) fn fixture_generation(device_rate: u32, session: Arc<Session>, genera
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
     });
-    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
+    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: render_rate, max_block: 512, out_channels: 0, in_channels: 0 };
     let key = ClockKey { generation, domain: 1, direction: Direction::Output };
     let (mut control, audio) = pair(target, PlanLimits::default(), key, device_rate, Arc::clone(&shared)).unwrap();
     control.request(session, None).unwrap();
@@ -66,6 +75,7 @@ pub(super) fn recording_clock(audio: &mut Audio, rate: u32) {
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }
@@ -1313,7 +1323,11 @@ fn an_audio_pass_on_a_duplex_device_without_a_clock_aligns_the_input_by_frame_or
     assert_eq!(point.host_ns, 0);
     // One block earlier than the newest input block's end: never a clipped start.
     assert_eq!(reader.fallback(), Some(start::Fallback { input_frame: Some(936), approximate: true }));
-    assert!(mapping.service(None, None));
+    // The clock worker's history holds the ordinal's block delivered, from its originating block
+    // (936, the newest published): the ordinal passes the history check.
+    let key = ClockKey { generation: 9, domain: 9, direction: Direction::Input };
+    let history = crate::record::start::observed::History::clean_for_test(key, 48_000, 64, 1_000_000_000, 1_256);
+    assert!(mapping.service(Some(&history), None));
     assert_eq!(input_start.frame(), Ok(Some(936)));
     control.retire(audio.plans, audio.actions);
 }
@@ -1448,6 +1462,8 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
     assert!(moved(false) > 0, "a bare MIDI-out track still moves with the delayed mix");
 }
 
+mod confirm_paths;
+mod confirm_play;
 mod converter;
 mod count_in;
 pub(super) mod fakes;
@@ -1461,3 +1477,4 @@ mod press_copy;
 mod preview;
 mod record_off;
 mod speed;
+mod write_play;

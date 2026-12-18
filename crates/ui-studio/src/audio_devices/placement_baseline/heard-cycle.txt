@@ -6,7 +6,7 @@ block 10: transport.record
 block 11: w plan(takes 1, journal false, placed false) journals [] wavs 1
 block 80: transport.stop
 block 81: w  journals [] wavs 1
-status Recorded 3 takes. Recorded with approximate alignment: the audio device clock did not validate
+status Recording start estimated from the audio device's timing. Track: Take. Recorded 3 takes
 output ch1 0x24320
 output ch2 0x24320
 track Bed Audio active playlist 0

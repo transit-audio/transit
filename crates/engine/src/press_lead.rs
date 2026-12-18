@@ -65,10 +65,15 @@ fn numbered(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples, frames: Sam
         from = from.saturating_add(p.len.max(0));
     }
     let press = &held[..];
+    let lead = crate::take_placement::press_lead(press_full);
+    // A file that ends inside the shift's stretch (its lead whole, nothing at or after the frame
+    // placed at the latch; S5-7): the stretch it holds runs on from the lead's last piece, as it
+    // would in the joined clip, never a second linear clip over the lead.
+    let stretch = if frames > lead && frames <= lead.saturating_add(shift.max(0)) { frames - lead } else { 0 };
     // A file that holds no more than its press lead (the take after it never written): the lead's
     // pieces as far as the file goes, each where it was played, in place of the linear lead-only
     // clip the short-take rule makes for a take without a press lead.
-    if pieces.is_empty() || frames <= crate::take_placement::press_lead(press_full) {
+    if pieces.is_empty() || frames <= lead || stretch > 0 {
         let mut offset = 0;
         let mut out = Vec::new();
         for (k, p) in press.iter().enumerate() {
@@ -76,6 +81,9 @@ fn numbered(pieces: Vec<Piece>, press: &[LeadPiece], shift: Samples, frames: Sam
                 out.push(Piece { offset, at: p.at, len: p.len, lap: k as i64 + extra });
             }
             offset += p.len;
+        }
+        if let Some(last) = out.last_mut() {
+            last.len += stretch;
         }
         return out;
     }
