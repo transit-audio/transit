@@ -156,6 +156,8 @@ fn a_take_recovered_without_its_shift_is_placed_at_zero_and_said() {
         assert!(seen(&r, s.audio, s.midi).contains(&"audio 48000 4800 0".to_string()));
         let said = r.messages_since(0).iter().any(|m| m == crate::take_placement::MISSING_SHIFT_NOTE);
         assert_eq!(said, tag == "missing", "{tag}");
+        let want: Vec<TrackId> = if tag == "missing" { vec![s.audio] } else { Vec::new() };
+        assert_eq!(shift_notices(&r), want, "{tag}: the missing-shift notice on the take's track, once");
         let returns: Vec<(String, String)> = r
             .notices()
             .events()
@@ -334,6 +336,22 @@ fn the_recovered_pass_end_counts_the_journal_as_captured() {
     }
 }
 
+/// The tracks the recovery's missing-shift notices name, in order (ADR 0073 rule 3.12 as a
+/// per-track notice, the S5 inventory's L3), with the record's sentence as each one's text.
+fn shift_notices(r: &Engine) -> Vec<TrackId> {
+    r.notices()
+        .events()
+        .filter(|ev| ev.class.id == crate::recording_notice::SHIFT_NOT_APPLIED.id)
+        .map(|ev| {
+            assert_eq!(ev.reason, crate::take_placement::MISSING_SHIFT_NOTE);
+            match &ev.subject {
+                crate::notice::Subject::Track { id, .. } => *id,
+                other => panic!("a track's notice: {other:?}"),
+            }
+        })
+        .collect()
+}
+
 /// The scene's journal rewritten as an activated HEARD pass writes it when `D_L` is not known at
 /// its first update: the header names the MIDI track `pending` (no shift, placed by arrival), its
 /// events follow, and the [`crate::midi_journal::Latched`] line with `latched`'s shift only when it
@@ -387,6 +405,8 @@ fn a_pending_heard_track_takes_its_latched_line_or_recovers_unshifted_and_said()
         assert!(seen.contains(&notes.to_string()), "{tag}: {seen:?}");
         let said = r.messages_since(0).iter().filter(|m| *m == crate::take_placement::MISSING_SHIFT_NOTE).count();
         assert_eq!(said, usize::from(latched.is_none()), "{tag}: the missing-shift note");
+        let want: Vec<TrackId> = if latched.is_none() { vec![s.midi] } else { Vec::new() };
+        assert_eq!(shift_notices(&r), want, "{tag}: the missing-shift notice on the MIDI track, once");
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 }

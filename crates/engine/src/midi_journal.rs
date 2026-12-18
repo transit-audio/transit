@@ -634,8 +634,20 @@ impl JournalPass {
     /// A track of the pass recovered without its shift: one the header lacks, or one whose latched
     /// line never followed it, among the tracks that have events.
     pub fn any_missing_shift(&self) -> bool {
-        let tracks = || self.events.iter().map(|ev| &ev.track);
-        crate::take_placement::Shifts(&self.shifts).any_missing(tracks()) || tracks().any(|t| self.unlatched.contains(t))
+        !self.missing_shift_tracks().is_empty()
+    }
+
+    /// The tracks [`JournalPass::any_missing_shift`] finds, each once, in the order of their first
+    /// event: each gets its own notice at recovery.
+    pub fn missing_shift_tracks(&self) -> Vec<TrackId> {
+        let shifts = crate::take_placement::Shifts(&self.shifts);
+        let mut out: Vec<TrackId> = Vec::new();
+        for t in self.events.iter().map(|ev| ev.track) {
+            if !out.contains(&t) && (shifts.of(t).missing || self.unlatched.contains(&t)) {
+                out.push(t);
+            }
+        }
+        out
     }
 
     /// The pass's MIDI side, for [`crate::io::place_pass`].

@@ -664,6 +664,23 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let sent = |t: &crate::io::Take| t.placement.and_then(|p| p.reference) == Some(crate::take_placement::Reference::Sent);
     if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing && !sent(t)) || midi_missing) {
         e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
+        // And as a notice on each such track: an audio take that placed a clip, a MIDI track with
+        // events (the S5 inventory's L3).
+        let mut unshifted: Vec<transit_model::TrackId> = plan
+            .takes
+            .iter()
+            .filter(|t| t.shift().missing && !sent(t))
+            .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
+            .map(|t| t.track)
+            .collect();
+        for t in pass.as_ref().map(crate::midi_journal::JournalPass::missing_shift_tracks).unwrap_or_default() {
+            if !unshifted.contains(&t) {
+                unshifted.push(t);
+            }
+        }
+        let said: Vec<_> =
+            unshifted.into_iter().map(|t| crate::recording_notice::Said::new(t, crate::recording_notice::Reason::ShiftNotApplied)).collect();
+        e.say_recording_outcomes(pass_id, &said);
     }
     let returns: Vec<crate::recording_notice::Said> = plan
         .takes
