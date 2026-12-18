@@ -27,7 +27,7 @@ fn build_shifted(
     wrap: Option<Range>,
     end: Samples,
     shifts: Shifts<'_>,
-    press: &[crate::take_placement::LeadPiece],
+    press: &[(TrackId, Vec<crate::take_placement::LeadPiece>)],
 ) -> (Vec<Built>, i64) {
     let (built, merged, _) = build_takes(tempo, sr, events, cut, wrap, end, None, shifts, press);
     (built.into_iter().map(|(b, _)| b).collect(), merged)

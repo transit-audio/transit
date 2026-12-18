@@ -306,7 +306,7 @@ fn build_takes(
     end: Samples,
     track_of: Option<&transit_model::Session>,
     shifts: Shifts<'_>,
-    press: &[crate::take_placement::LeadPiece],
+    press: &[(TrackId, Vec<crate::take_placement::LeadPiece>)],
 ) -> (Vec<(Built, Samples)>, i64, usize) {
     let mut tracks: Vec<TrackId> = Vec::new();
     for e in events {
@@ -320,13 +320,24 @@ fn build_takes(
     for track in tracks {
         let shift = shifts.of(track).samples;
         let mine: Vec<&RecEvent> = events.iter().filter(|e| e.track == track).collect();
-        // A punch's press lead (ADR 0073 rule 3.13): its pieces apart from the take come first.
+        // A punch's press lead (ADR 0073 rule 3.13): its pieces apart from the take come first; the
+        // track's own pieces, walked back by its own shift (shifts are per track).
+        let pieces = press.iter().find(|(t, _)| *t == track).map_or(&[][..], |(_, p)| p.as_slice());
         let (taken_track, apart) =
-            if press.is_empty() || cut.punch.is_some() { (taken(mine, cut), Vec::new()) } else { press_taken(mine, press, cut, shift) };
+            if pieces.is_empty() || cut.punch.is_some() { (taken(mine, cut), Vec::new()) } else { press_taken(mine, pieces, cut, shift) };
         // An event at or past the pass's end is not the pass's (#808), decided on its offset
         // unshifted, as what is kept, dropped or a pickup is (ADR 0073 rule 3.5).
         let taken_track = Taken { events: taken_track.events.into_iter().filter(|e| e.offset < end).collect(), ..taken_track };
-        let Taken { lead, events: mine, hidden } = shifted(taken_track, shift);
+        // The press lead's events in pieces apart from the take stay visible in their own segments:
+        // never the take's hidden lead, which is what was captured in `[0, s)` (S5-3).
+        let (lead_apart, taken_track) = if apart.is_empty() || shift <= 0 {
+            (Vec::new(), taken_track)
+        } else {
+            let (before, after): (Vec<RecEvent>, Vec<RecEvent>) = taken_track.events.into_iter().partition(|e| e.offset < 0);
+            (before.into_iter().map(|e| RecEvent { offset: e.offset.saturating_sub(shift), ..e }).collect(), Taken { events: after, ..taken_track })
+        };
+        let Taken { lead, events: mut mine, hidden } = shifted(taken_track, shift);
+        mine.splice(0..0, lead_apart);
         // Stop and the end where they are placed (`end` counts as captured: `Recording::end`).
         let (cut, placed_end) = (&Cut { stop: cut.stop.saturating_sub(shift), ..*cut }, end.saturating_sub(shift));
         let mine: Vec<&RecEvent> = mine.iter().collect();
@@ -630,7 +641,16 @@ pub fn prepare(
 ) -> PreparedMidi {
     let cut = Cut { start: plan.start, pass: plan.pass, punch: plan.punch, stop, count_in: plan.count_in };
     let end = midi_pass_end(e, plan, events, stop);
-    let (press, estimated) = press_pieces(plan.press.as_ref(), events, &cut);
+    // Each track's press pieces, by its own shift (per track because shifts are).
+    let mut estimated = false;
+    let mut press: Vec<(TrackId, Vec<crate::take_placement::LeadPiece>)> = Vec::new();
+    for e in events {
+        if !press.iter().any(|(t, _)| *t == e.track) {
+            let (pieces, linear) = press_pieces(plan.press.as_ref(), events, &cut, e.track, shifts.of(e.track).samples);
+            estimated |= linear;
+            press.push((e.track, pieces));
+        }
+    }
     let (mut built, merged) = {
         let s = e.session();
         let (takes, merged, unplayable) = build_takes(&s.tempo, s.sample_rate, events, &cut, wrap, end, Some(s), shifts, &press);
@@ -853,6 +873,9 @@ mod edges_on_main_tests;
 #[path = "midi_take_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "midi_press_shift_tests.rs"]
+mod midi_press_shift_tests;
 #[cfg(test)]
 #[path = "midi_press_tests.rs"]
 mod midi_press_tests;

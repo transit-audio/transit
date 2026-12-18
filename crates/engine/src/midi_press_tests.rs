@@ -19,7 +19,7 @@ fn off(offset: Samples, pitch: u8) -> RecEvent {
 fn built(events: &[RecEvent], cut: &Cut, wrap: Option<Range>, press: &[LeadPiece]) -> Vec<(usize, Samples, Samples, Vec<Samples>)> {
     let s = transit_model::Session::default();
     let end = events_end(events, cut.stop);
-    let (out, _, _) = build_takes(&s.tempo, s.sample_rate, events, cut, wrap, end, None, Shifts::default(), press);
+    let (out, _, _) = build_takes(&s.tempo, s.sample_rate, events, cut, wrap, end, None, Shifts::default(), &[(T, press.to_vec())]);
     out.into_iter()
         .map(|(b, _)| {
             let base = s.tempo.samples_to_ticks(b.range.start, s.sample_rate);
@@ -109,7 +109,12 @@ fn press_pieces_that_disagree_with_their_length_place_the_press_events_linearly_
         unplaced: None,
     };
     // Claims 1,000 samples; its pieces total 1,100: not the lead they describe.
-    let bad = PassPress { pieces: vec![LeadPiece { at: 95_000, len: 1_000 }, LeadPiece { at: 48_000, len: 100 }], len: 1_000, press_lost: false };
+    let bad = PassPress {
+        pieces: vec![LeadPiece { at: 95_000, len: 1_000 }, LeadPiece { at: 48_000, len: 100 }],
+        len: 1_000,
+        press_lost: false,
+        shifted: Vec::new(),
+    };
     assert!(bad.pieces().is_empty(), "disagreeing pieces are not used");
     let mut placed = |press: Option<PassPress>| {
         let prepared = prepare(&mut e, &plan(press), &events, &[], 4_800, None, Shifts::default());
@@ -138,7 +143,7 @@ fn a_press_that_lost_midi_says_so_once_whatever_its_timing() {
         (count(crate::take_origin::PRESS_LOST), count(crate::take_origin::ESTIMATED))
     };
     let good = PassPress::new(vec![LeadPiece { at: 47_000, len: 1_000 }]);
-    let bad = PassPress { pieces: vec![LeadPiece { at: 47_000, len: 900 }], len: 1_000, press_lost: false };
+    let bad = PassPress { pieces: vec![LeadPiece { at: 47_000, len: 900 }], len: 1_000, press_lost: false, shifted: Vec::new() };
     assert_eq!(said(PassPress { press_lost: true, ..good.clone() }), (1, 0), "the loss alone, once; the timing is not estimated");
     assert_eq!(said(PassPress { press_lost: true, ..bad.clone() }), (1, 1), "both reasons, once each");
     assert_eq!(said(good.clone()), (0, 0), "no loss, nothing said");
@@ -203,7 +208,7 @@ fn the_midi_sides_estimate_and_loss_are_one_notice_per_midi_track() {
         .into_iter()
         .map(|(track, ev)| RecEvent { track, ..ev })
         .collect();
-    let press = PassPress { pieces: vec![LeadPiece { at: 47_000, len: 900 }], len: 1_000, press_lost: true };
+    let press = PassPress { pieces: vec![LeadPiece { at: 47_000, len: 900 }], len: 1_000, press_lost: true, shifted: Vec::new() };
     let plan = Recording { start: 48_000, count_in: Some(0), punch_in: true, press: Some(press), ..Recording::new(48_000) };
     let prepared = prepare(&mut e, &plan, &events, &[], 4_800, None, Shifts::default());
     let count = |text: &str| prepared.said.iter().filter(|s| *s == text).count();

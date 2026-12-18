@@ -76,18 +76,40 @@ pub struct PassPress {
     /// timing's quality. Older plans and journals read it as false.
     #[serde(default)]
     pub press_lost: bool,
+    /// Each track with a nonzero shift: the lead's pieces walked back by that track's own shift
+    /// (rule 3.13; per track because shifts are per track). `pieces` is the walk at shift 0, for
+    /// every other track. Absent from a plan or header without such a track.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifted: Vec<TrackPieces>,
+}
+
+/// One MIDI track's press pieces walked back by its own shift (rule 3.13).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrackPieces {
+    pub track: TrackId,
+    pub pieces: Vec<LeadPiece>,
 }
 
 impl PassPress {
     /// From pieces in lead order: their total is the lead's length.
     pub fn new(pieces: Vec<LeadPiece>) -> PassPress {
         let len = press_lead(&pieces);
-        PassPress { pieces, len, press_lost: false }
+        PassPress { pieces, len, press_lost: false, shifted: Vec::new() }
     }
 
     /// The pieces, when they describe the lead they claim to (their total is `len`).
     pub fn pieces(&self) -> &[LeadPiece] {
         if press_lead(&self.pieces) == self.len { &self.pieces } else { &[] }
+    }
+
+    /// Track `track`'s pieces: its own walk by its shift when the pass has one for it, else the
+    /// pass's; empty when they do not describe the lead they claim to.
+    pub fn pieces_of(&self, track: TrackId) -> &[LeadPiece] {
+        match self.shifted.iter().find(|t| t.track == track) {
+            Some(t) if press_lead(&t.pieces) == self.len => &t.pieces,
+            Some(_) => &[],
+            None => self.pieces(),
+        }
     }
 }
 
