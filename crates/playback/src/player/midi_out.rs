@@ -41,6 +41,39 @@ const CLAMP_CAP_NS: u64 = 2_000_000_000;
 pub const MAX_DESTINATIONS: usize = 256;
 /// Slots in the control queue to the output thread.
 const CONTROL: usize = 64;
+/// The most a note may sound late at the synth because its channel's state is still being restored
+/// (ADR 0071 C2; the maintainer's first-note rulings 1 and 2: "a correctly sounding note within a
+/// bounded delay", 6 ms "a provisional prototype threshold", to be settled by listening to 3, 6 and
+/// 10 ms). Measured as heard lateness: the estimated instant the channel's last restoration byte has
+/// left the port ([`WireRate`]) minus the note's deadline. Beyond it the note is withheld.
+pub const RESTORE_BOUND_NS: u64 = 6_000_000;
+
+/// How fast a port's bytes leave, for the estimate of when a restoration has reached the synth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireRate {
+    /// A 5-pin DIN link (and any interface that drives one): 31.25 kbaud, ten bits a byte, 320 us.
+    /// The default: no port is assumed faster than it.
+    #[default]
+    Din,
+    /// A synth on its own USB MIDI connection: [`FAST_BYTE_NS`] a byte, an ASSUMED figure until the
+    /// standalone hardware probe measures a real one.
+    Fast,
+}
+
+/// ASSUMED, not measured: a USB full-speed MIDI class device carries at most 16 event packets (one
+/// three-byte message each) per 1 ms frame, about 62.5 us a message, taken as 21 us a byte.
+pub const FAST_BYTE_NS: u64 = 21_000;
+
+impl WireRate {
+    /// The time one byte takes to leave a port of this rate.
+    #[must_use]
+    pub const fn byte_ns(self) -> u64 {
+        match self {
+            WireRate::Din => 320_000,
+            WireRate::Fast => FAST_BYTE_NS,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -62,6 +95,10 @@ pub enum Kind {
     /// as its messages ([`transit_mix::BankProgram::messages`]); with `quiet`, decided against
     /// what the port was last sent at the group's send time.
     RestorePatch { quiet: bool, group: transit_mix::BankProgram },
+    /// A note-on for `track` (in `bytes`) the audio side did not push: its channel's chase was still
+    /// continuing in later blocks, beyond the bound ([`RESTORE_BOUND_NS`]). Reported, never sent; its
+    /// note-off is not pushed either.
+    Withheld,
 }
 
 impl Kind {
@@ -69,7 +106,7 @@ impl Kind {
     /// release or Stop marker.
     #[must_use]
     pub fn for_track(self) -> bool {
-        matches!(self, Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. })
+        matches!(self, Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld)
     }
 }
 
@@ -122,6 +159,13 @@ struct Counters {
     stale_echo: AtomicU64,
     /// Echo route revocations so far; the echo route generation is this plus 1 (never 0).
     echo_revocations: AtomicU64,
+    /// Note-ons not sent because their channel's restoration would have reached the synth more than
+    /// [`RESTORE_BOUND_NS`] after them (their note-offs are not sent either).
+    withheld: AtomicU64,
+    /// Note-ons sent late within the bound, behind their channel's restoration.
+    restore_late: AtomicU64,
+    /// The largest such lateness, ns.
+    max_restore_late_ns: AtomicU64,
 }
 
 /// The producing end of a ring: the audio thread's, or the ingress worker's for echo.
@@ -238,6 +282,14 @@ pub struct OutputStatus {
     pub audio_thread_sends: u64,
     /// Echo events dropped by route generation (a note-on that lost the race with a release).
     pub stale_echo: u64,
+    /// Note-ons withheld because restoring their synth's state would have made them later than
+    /// [`RESTORE_BOUND_NS`] (ADR 0071 C2); their note-offs are not sent either.
+    pub withheld: u64,
+    /// The tracks and ports (as the session names them) with a withheld note since the last Stop.
+    pub withheld_on: Vec<(TrackId, String)>,
+    /// Note-ons sent late within the bound behind their channel's restoration, and the most late.
+    pub restore_late: u64,
+    pub max_restore_late_ns: u64,
     pub error: Option<String>,
 }
 
@@ -264,6 +316,8 @@ enum Control {
     /// End everything this track holds and drop its scheduled playback, then Sustain off and All
     /// Notes Off on its used channels (an External Instrument Measure that stopped early).
     ReleaseTrack(TrackId),
+    /// The wire rate of each named port (a port not named is [`WireRate::Din`]).
+    WireRates(Vec<(MidiOutPort, WireRate)>),
     /// The hosted transport sender's outputs ([`sync_host`]; the rest of its control is retained in
     /// [`Shared::mail`], never refused).
     /// The served sync outputs, and the configured sending outputs whose device is not connected.
@@ -292,7 +346,7 @@ struct Shared {
     stalled: AtomicBool,
     /// Ports, tracks, error, and the MIDI Monitor's output port names indexed by the port id its
     /// events carry (#91): one lock for the whole snapshot.
-    status: Mutex<(Vec<PortInfo>, Vec<TrackOutput>, Option<String>, Vec<String>)>,
+    status: Mutex<(Vec<PortInfo>, Vec<TrackOutput>, Option<String>, Vec<String>, Vec<(TrackId, String)>)>,
     /// The hosted transport sender's state ([`sync_host`]).
     sync: Mutex<sync_host::SyncStatus>,
     /// This output worker's instance, unique in the process: it scopes the sender's guard request
@@ -481,6 +535,15 @@ impl Out {
         self.wake();
     }
 
+    /// The wire rate of each named port, for the restoration estimate ([`WireRate`]); a port not
+    /// named is DIN. Control side, non-blocking (full: kept as it was, the error says so).
+    pub fn wire_rates(&mut self, rates: Vec<(MidiOutPort, WireRate)>) {
+        match self.control.try_send(Control::WireRates(rates)) {
+            Ok(()) => self.wake(),
+            Err(_) => self.error = Some("MIDI output control queue is full".into()),
+        }
+    }
+
     /// All notes off on every open destination, now. Never skipped: with the control queue full
     /// it stays pending and the thread honors it as soon as it drains.
     pub fn panic(&self) {
@@ -499,7 +562,7 @@ impl Out {
 
     #[must_use]
     pub fn status(&self) -> OutputStatus {
-        let (ports, tracks, error, _) = self.shared.status.lock().map(|s| s.clone()).unwrap_or_else(|p| p.into_inner().clone());
+        let (ports, tracks, error, _, withheld_on) = self.shared.status.lock().map(|s| s.clone()).unwrap_or_else(|p| p.into_inner().clone());
         let c = &self.counters;
         OutputStatus {
             ports,
@@ -512,6 +575,10 @@ impl Out {
             unsent: c.unsent.load(Ordering::Relaxed),
             audio_thread_sends: c.audio_thread_sends.load(Ordering::Relaxed),
             stale_echo: c.stale_echo.load(Ordering::Relaxed),
+            withheld: c.withheld.load(Ordering::Relaxed),
+            withheld_on,
+            restore_late: c.restore_late.load(Ordering::Relaxed),
+            max_restore_late_ns: c.max_restore_late_ns.load(Ordering::Relaxed),
             error: error.or_else(|| self.error.clone()),
         }
     }
@@ -584,6 +651,13 @@ struct Port {
     /// wraps): recorded after each successful send in this thread's send order, whatever sent it,
     /// and cleared when the device's state becomes unknown (Stop, the port lost or opened again).
     sent: transit_mix::SentState,
+    /// How fast this port's bytes leave ([`WireRate`]).
+    rate: WireRate,
+    /// The estimated instant every byte sent so far has left the port.
+    wire_free: u64,
+    /// Per channel, the estimated instant the latest restoration message sent there has left the
+    /// port: a note-on due before it waits for it, within [`RESTORE_BOUND_NS`].
+    ready: [u64; 16],
 }
 
 /// A destination's held state, per origin: the open note-ons per channel and key (an off closes
@@ -617,6 +691,9 @@ struct Track {
     last: u64,
     /// The oldest echo route generation still accepted: raised by an echo release.
     echo_floor: u64,
+    /// Playback note-ons withheld (beyond [`RESTORE_BOUND_NS`]) per channel and key whose note-off
+    /// has not come yet: that note-off is dropped. Cleared with what playback holds.
+    withheld: [[u8; 128]; 16],
 }
 
 struct Worker {
@@ -649,8 +726,13 @@ struct Worker {
     clock: Option<stepped::MidiClock>,
     /// The hosted transport sender (ADR 0043 section 5, installment 1d).
     sync: sync_host::SyncHost,
+    /// The wire rate of each port named by control ([`Control::WireRates`]).
+    rates: Vec<(MidiOutPort, WireRate)>,
+    /// (track, port index) with a withheld note since the last Stop, one entry each.
+    withheld_on: Vec<(u64, usize)>,
 }
 
+mod restore;
 pub mod sync;
 pub mod sync_host;
 mod sync_link;

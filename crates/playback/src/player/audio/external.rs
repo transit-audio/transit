@@ -367,6 +367,11 @@ impl External {
                 let (status, key) = (event.bytes[0], usize::from(event.bytes[1] & 0x7F));
                 let channel = usize::from(status & 0x0F);
                 match status & 0xF0 {
+                    // A note whose channel's chase continues in a later block cannot have its state
+                    // in time (ADR 0071 C2): withheld and reported, so its note-off is not sent.
+                    0x90 if event.bytes[2] > 0 && port.is_some_and(|key| pending.continuing(key, status & 0x0F)) => {
+                        out.push(OutEvent { kind: Kind::Withheld, ..message });
+                    }
                     0x90 => {
                         if out.push(message) {
                             slot = slot.or_else(|| held_slot(held, track));

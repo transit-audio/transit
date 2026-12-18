@@ -44,6 +44,9 @@ impl Wire {
                 })
                 .collect(),
         );
+        // This harness checks order and state, not time on the wire (`chase_wire_tests` does): its port
+        // takes the fast rate, so the stage 2 bound never withholds an attack the oracle requires.
+        worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
         (Self { fake, key, worker, clock }, playback)
     }
 

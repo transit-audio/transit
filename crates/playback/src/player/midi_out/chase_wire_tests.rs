@@ -63,10 +63,10 @@ pub(in crate::player) fn note_on(track: u64, at_ns: u64, channel: u8, key: u8) -
 
 const B: u64 = 1_000 * MS;
 
-/// The first and the last note-on's lateness, in ns, on one DIN port whose driver call returns once
-/// the bytes have left: a chase of `channels` channels of `content` and a note on each channel, all
-/// due at one instant.
-fn din_lateness(channels: u8, content: Content) -> (u64, u64, usize) {
+/// On one DIN port whose driver call returns once the bytes have left: a chase of `channels` channels
+/// of `content` and a note on each channel, all due at one instant. The lateness of each note-on that
+/// went out (when it started, ns) and the number withheld.
+fn din_lateness(channels: u8, content: Content) -> (Vec<u64>, u64) {
     let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
     s.clock.send_takes("Synth OUT", DIN_BYTE_NS);
     for e in burst(1, B, channels, content).into_iter().chain((0..channels).map(|c| note_on(1, B, c, 60))) {
@@ -75,23 +75,28 @@ fn din_lateness(channels: u8, content: Content) -> (u64, u64, usize) {
     s.at(B);
     let sent = s.clock.sent_to("Synth OUT");
     let ons: Vec<u64> = sent.iter().filter(|(_, m)| m[0] & 0xF0 == 0x90).map(|(t, _)| t - B).collect();
-    assert_eq!(ons.len(), usize::from(channels), "every note went out");
-    (ons[0], ons[ons.len() - 1], sent.len())
+    (ons, counts(&s).2)
 }
 
-/// Stage 1 as built: the chase goes out kind by kind across the port's channels, then the notes, so
-/// the first note on every channel waits behind the whole burst. Measured on the stepped clock: the
-/// first note-on starts after exactly the burst's bytes at 320 us (its own 0.96 ms follows): 1, 4 and
-/// 16 channels of 8 bytes 2.56, 10.24, 40.96 ms; of 20 bytes 6.4, 25.6, 102.4 ms.
+/// Stage 1 sent the chase kind by kind across the port's channels, then the notes: every channel's
+/// first note waited behind the whole burst (1, 4, 16 channels of 8 bytes 2.56, 10.24, 40.96 ms;
+/// of 20 bytes 6.4, 25.6, 102.4 ms; measured at the commit before the bound). Stage 2: channel by
+/// channel, each note right behind its own channel's state, played when it starts within 6 ms,
+/// else withheld: of 8-byte channels the first plays 2.56 ms late and the second would start at
+/// 6.08 ms; a 20-byte channel takes 6.4 ms, so none of those plays on DIN.
 #[test]
-fn on_a_din_port_the_first_dependent_note_waits_behind_the_whole_burst() {
-    for (content, figures) in [(Content::Small, [2_560_000, 10_240_000, 40_960_000]), (Content::Full, [6_400_000, 25_600_000, 102_400_000])] {
-        for (channels, want) in [1u8, 4, 16].into_iter().zip(figures) {
-            let (first, last, _) = din_lateness(channels, content);
-            assert_eq!(first, want, "{channels} channels of {} bytes", content.bytes());
-            assert_eq!(last, want + (u64::from(channels) - 1) * 960_000, "the last note behind the others");
-            eprintln!("stage 1, DIN, {channels:>2} channels x {:>2} bytes: first note +{first} ns, last +{last} ns", content.bytes());
-        }
+fn on_a_din_port_a_note_plays_within_the_bound_behind_its_own_channel_or_is_withheld() {
+    for (content, channels, played, withheld) in [
+        (Content::Small, 1u8, vec![2_560_000], 0),
+        (Content::Small, 4, vec![2_560_000], 3),
+        (Content::Small, 16, vec![2_560_000], 15),
+        (Content::Full, 1, vec![], 1),
+        (Content::Full, 4, vec![], 4),
+        (Content::Full, 16, vec![], 16),
+    ] {
+        let got = din_lateness(channels, content);
+        eprintln!("stage 2, DIN, {channels:>2} channels x {:>2} bytes: played at {:?} ns, {} withheld", content.bytes(), got.0, got.1);
+        assert_eq!(got, (played, withheld), "{channels} channels of {} bytes", content.bytes());
     }
 }
 
@@ -193,7 +198,96 @@ fn another_ports_clock_and_notes_wait_for_a_blocking_burst_and_not_for_one_that_
     // The Clock due inside the burst goes out when the batch ends (1 ns of the grid's rounding); the
     // next one keeps the sender's shortest catch-up interval after it (half a period, 10.42 ms).
     let mut want = vec![0; late.len()];
-    (want[10], want[11]) = (19_440_001, 9_023_335);
+    (want[10], want[11]) = (15_600_001, 5_183_335);
     assert_eq!(late, want);
-    assert_eq!(drum_blocking, 24_440_000);
+    assert_eq!(drum_blocking, 20_600_000);
+}
+
+/// A note-off on `channel` for `track` at `at_ns`.
+fn note_off(track: u64, at_ns: u64, channel: u8, key: u8) -> OutEvent {
+    message(track, at_ns, [0x80 | channel, key, 64])
+}
+
+/// The worker's (restore_late, max_restore_late_ns, withheld) counters.
+fn counts(s: &Scheduler) -> (u64, u64, u64) {
+    let c = &s.worker.counters;
+    (c.restore_late.load(Ordering::Relaxed), c.max_restore_late_ns.load(Ordering::Relaxed), c.withheld.load(Ordering::Relaxed))
+}
+
+/// Stage 2, the order: four small channels (8 bytes each) restored on a DIN port, only channel 3 with
+/// a note due now (the others' notes 50 ms later). Channel 3's state goes first and its note right
+/// behind it, 2.56 ms late within the bound, not behind the whole 10.24 ms burst; inside each channel
+/// the chase's order holds.
+#[test]
+fn the_channel_whose_note_is_due_first_is_restored_first_and_its_note_follows_it() {
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let notes = [note_on(1, B, 3, 60), note_on(1, B + 50 * MS, 0, 60), note_on(1, B + 50 * MS, 1, 60), note_on(1, B + 50 * MS, 2, 60)];
+    for e in burst(1, B, 4, Content::Small).into_iter().chain(notes) {
+        assert!(s.playback.push(e));
+    }
+    let wire = s.at(B);
+    let channel_3 = [vec![0xB3, 64, 127], vec![0xC3, 5], vec![0xB3, 74, 90], vec![0x93, 60, 100]];
+    assert_eq!(wire[..4], channel_3, "channel 4's state, then its note: {wire:?}");
+    assert_eq!(wire.len(), 4 + 3 * 3, "then the other channels' state");
+    assert_eq!(counts(&s), (1, 2_560_000, 0));
+    let wire = s.at(B + 50 * MS);
+    assert_eq!(wire.len(), 16, "the later notes on time: {wire:?}");
+    assert_eq!(counts(&s).2, 0);
+}
+
+/// Stage 2, the bound: a full channel (20 bytes, 6.4 ms on DIN) and a three-note chord due at once.
+/// The state cannot have left within 6 ms: the whole chord is withheld, the state still goes out,
+/// the chord's note-offs are dropped (no note-off for a note never sent), the track and port are
+/// reported once, and the channel's next note plays on time.
+#[test]
+fn beyond_the_bound_a_chord_is_withheld_whole_with_its_note_offs_and_reported_once() {
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let chord = [60, 64, 67];
+    for e in burst(1, B, 1, Content::Full).into_iter().chain(chord.map(|k| note_on(1, B, 0, k))).chain(chord.map(|k| note_off(1, B + 100 * MS, 0, k)))
+    {
+        assert!(s.playback.push(e));
+    }
+    let wire = s.at(B);
+    assert_eq!(wire.len(), 7, "the state, no note: {wire:?}");
+    assert!(wire.iter().all(|m| m[0] & 0xF0 != 0x90));
+    assert_eq!(counts(&s), (0, 0, 3));
+    assert!(s.playback.push(note_on(1, B + 200 * MS, 0, 62)));
+    assert!(s.playback.push(note_off(1, B + 300 * MS, 0, 62)));
+    let wire = s.at(B + 300 * MS);
+    assert_eq!(wire[7..], [vec![0x90, 62, 100], vec![0x80, 62, 64]], "the offs of the withheld chord dropped; the next note plays");
+    assert_eq!(counts(&s).2, 3);
+    assert_eq!(s.worker.withheld_on, [(1, 0)], "one report for the track and its port");
+}
+
+/// The same chord at a Fast port's assumed rate (21 us a byte): four full channels (80 bytes) leave
+/// in 1.68 ms, so every chord plays, late within the bound. A withheld note's report clears at Stop.
+#[test]
+fn at_the_assumed_fast_rate_four_full_channels_play_late_within_the_bound() {
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let port = port_of(&s.key);
+    s.worker.rates = vec![(port, WireRate::Fast)];
+    s.worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
+    for e in burst(1, B, 4, Content::Full).into_iter().chain((0..4).map(|c| note_on(1, B, c, 60))) {
+        assert!(s.playback.push(e));
+    }
+    let wire = s.at(B);
+    assert_eq!(wire.iter().filter(|m| m[0] & 0xF0 == 0x90).count(), 4);
+    let (late, max, withheld) = counts(&s);
+    assert_eq!((late, withheld), (4, 0));
+    // The last channel's note starts behind 80 bytes of state and three earlier notes.
+    assert_eq!(max, (80 + 9) * FAST_BYTE_NS);
+}
+
+/// With nothing restored, a batch is never reordered and no note is held back, even when the port's
+/// wire is busy (a dense chord on DIN): what main sends.
+#[test]
+fn with_nothing_restored_nothing_is_reordered_or_held_back() {
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let events: Vec<OutEvent> = (0..16).map(|c| note_on(1, B, c, 60)).chain([message(1, B, [0xB0, 74, 3])]).collect();
+    for e in &events {
+        assert!(s.playback.push(*e));
+    }
+    let wire = s.at(B);
+    assert_eq!(wire, events.iter().map(|e| e.message().to_vec()).collect::<Vec<_>>());
+    assert_eq!(counts(&s), (0, 0, 0));
 }

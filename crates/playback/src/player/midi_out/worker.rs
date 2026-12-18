@@ -45,6 +45,8 @@ impl Worker {
             #[cfg(any(test, feature = "test-hooks"))]
             clock: None,
             sync: sync_host::SyncHost::new(reset_fence),
+            rates: Vec::new(),
+            withheld_on: Vec::with_capacity(MAX_DESTINATIONS),
         }
     }
 
@@ -136,6 +138,15 @@ impl Worker {
                 Ok(Control::ReleaseEcho { track, generation }) => self.release_echo(track.0, generation),
                 Ok(Control::ReleaseTrack(track)) => self.release_track_now(track.0),
                 Ok(Control::SyncOutputs(outputs, absent)) => self.sync_outputs(outputs, absent),
+                Ok(Control::WireRates(rates)) => {
+                    self.rates = rates;
+                    for i in 0..self.ports.len() {
+                        let rate = self.ports.get(i).map(|p| self.rate_of(&p.key));
+                        if let (Some(p), Some(rate)) = (self.ports.get_mut(i), rate) {
+                            p.rate = rate;
+                        }
+                    }
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.shared.stop.store(true, Ordering::Release);
@@ -238,7 +249,7 @@ impl Worker {
                 continue;
             }
             let port = self.port_index(&d.port);
-            kept.push(Track { destination: d, port, held: Held::default(), used: 0, last: 0, echo_floor: 0 });
+            kept.push(Track { destination: d, port, held: Held::default(), used: 0, last: 0, echo_floor: 0, withheld: [[0; 128]; 16] });
         }
         self.tracks = kept;
         // Close ports no destination and no sync output uses any more.
@@ -268,8 +279,15 @@ impl Worker {
         }
         // A port of another backend (a session from another OS) is kept and stays missing.
         let state = if foreign { DestinationState::Missing } else { DestinationState::Pending };
-        self.ports.push(Port { key, label: label(port), handle: None, state, used: 0, foreign, sent: transit_mix::SentState::new() });
+        let rate = self.rate_of(&key);
+        let sent = transit_mix::SentState::new();
+        self.ports.push(Port { key, label: label(port), handle: None, state, used: 0, foreign, sent, rate, wire_free: 0, ready: [0; 16] });
         self.ports.len() - 1
+    }
+
+    /// The wire rate control named for the port `key` ([`Control::WireRates`]); DIN when none.
+    fn rate_of(&self, key: &PortKey) -> WireRate {
+        self.rates.iter().find(|(p, _)| p.name == key.name && p.ordinal == key.ordinal && p.id == key.id).map_or(WireRate::Din, |r| r.1)
     }
 
     /// Opens every used port without a handle. With `retry_failed` false, a port that failed to
@@ -299,6 +317,7 @@ impl Worker {
                     port.state = DestinationState::Connected;
                     // What the device held before is unknown now (its reset above is not recorded).
                     port.sent.clear();
+                    port.ready = [0; 16];
                 }
                 Err(transit_midi_io::MidiIoError::PortNotFound(_)) => port.state = DestinationState::Missing,
                 Err(error) => port.state = DestinationState::Failed(error.to_string()),
@@ -365,6 +384,7 @@ impl Worker {
             p.state = DestinationState::Missing;
             // Nothing is known of a device that is gone, or of what it holds when it comes back.
             p.sent.clear();
+            p.ready = [0; 16];
         }
         for track in self.tracks.iter_mut().filter(|t| t.port == port) {
             track.held = Held::default();
@@ -383,7 +403,12 @@ impl Worker {
                     self.tracks.iter_mut().for_each(|t| t.last = 0);
                     // What was sent is known only since Stop (ADR 0071 C2): a wrap compares with what
                     // went out after the next start.
-                    self.ports.iter_mut().for_each(|p| p.sent.clear());
+                    self.ports.iter_mut().for_each(|p| {
+                        p.sent.clear();
+                        p.ready = [0; 16];
+                    });
+                    self.withheld_on.clear();
+                    self.dirty = true;
                 }
                 Kind::Release => {
                     // One release per destination at the wrap instant plus that destination's
@@ -405,7 +430,7 @@ impl Worker {
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
-                Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } => {
+                Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld => {
                     let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else { continue };
                     let at = if event.at_ns == 0 { now } else { event.at_ns };
                     // Per track, deadlines never go backwards (see `Track::last`); with equal
@@ -446,7 +471,8 @@ impl Worker {
         if due == 0 {
             return;
         }
-        let batch: Vec<Pending> = self.pending.drain(..due).collect();
+        let mut batch: Vec<Pending> = self.pending.drain(..due).collect();
+        self.order_restoration(&mut batch);
         for p in batch {
             let late = now.saturating_sub(p.deadline);
             if p.origin == Origin::Playback && late > LATE_NS {
@@ -461,9 +487,14 @@ impl Worker {
                         self.put_track(i, track);
                     }
                 }
-                Kind::Message => self.deliver(i, p.origin, p.event),
+                Kind::Message => {
+                    if p.origin == Origin::Echo || !self.held_back(i, p.deadline, p.event.message()) {
+                        self.deliver(i, p.origin, p.event);
+                    }
+                }
                 Kind::Restore { quiet } => self.restore(i, p.event, quiet),
                 Kind::RestorePatch { quiet, group } => self.restore_patch(i, p.event, quiet, group),
+                Kind::Withheld => self.withhold(i),
                 Kind::Stop => {}
             }
         }
@@ -548,6 +579,18 @@ impl Worker {
             return;
         }
         self.deliver(i, Origin::Playback, OutEvent { kind: Kind::Message, ..event });
+        self.restored(i, event.bytes[0]);
+    }
+
+    /// A restoration message went out on track `i`'s port, on the channel of `status`: that
+    /// channel's state is in force once the port's bytes so far have left.
+    fn restored(&mut self, i: usize, status: u8) {
+        let Some(port) = self.tracks.get(i).map(|t| t.port) else { return };
+        if let Some(p) = self.ports.get_mut(port)
+            && let Some(ready) = p.ready.get_mut(usize::from(status & 0x0F))
+        {
+            *ready = p.wire_free;
+        }
     }
 
     /// The chase's bank and program group for track `i`: its messages, decided once at the group's
@@ -558,6 +601,7 @@ impl Worker {
         let sent = quiet.then(|| self.ports.get(track.port).map(|p| p.sent.patch(channel))).flatten();
         for (bytes, len) in group.messages(channel, sent.as_ref()).into_iter().flatten() {
             self.deliver(i, Origin::Playback, OutEvent { kind: Kind::Message, bytes, len, ..event });
+            self.restored(i, channel);
         }
     }
 
@@ -567,6 +611,7 @@ impl Worker {
             // Never: this thread is not an audio thread. Counted so tests can prove it.
             self.counters.audio_thread_sends.fetch_add(1, Ordering::Relaxed);
         }
+        let now = self.now();
         let Some(p) = self.ports.get_mut(port) else { return false };
         let Some(handle) = p.handle.as_mut() else {
             self.counters.unsent.fetch_add(1, Ordering::Relaxed);
@@ -580,6 +625,8 @@ impl Worker {
                     p.used |= 1 << (status & 0x0F);
                     p.sent.record(message);
                 }
+                // The bytes queue behind what the port is still putting on the wire.
+                p.wire_free = p.wire_free.max(now).saturating_add(p.rate.byte_ns().saturating_mul(message.len() as u64));
                 self.counters.sent.fetch_add(1, Ordering::Relaxed);
                 #[cfg(any(test, feature = "test-hooks"))]
                 if let Some(clock) = &self.clock {
@@ -625,6 +672,10 @@ impl Worker {
             }
             track.held.notes[i] = [[0; 128]; 16];
             track.held.sustain[i] = 0;
+            if o == Origin::Playback {
+                // A withheld note's off belongs to what ends here: none is owed any more.
+                track.withheld = [[0; 128]; 16];
+            }
         }
         if all_off {
             for channel in 0..16u8 {
@@ -681,6 +732,11 @@ impl Worker {
             .collect();
         let mut status = self.shared.status.lock().unwrap_or_else(PoisonError::into_inner);
         let labels = self.ports.iter().map(|p| p.label.clone()).collect();
-        *status = (ports, tracks, self.error.clone(), labels);
+        let withheld_on = self
+            .withheld_on
+            .iter()
+            .map(|&(track, port)| (TrackId(track), self.ports.get(port).map(|p| p.label.clone()).unwrap_or_default()))
+            .collect();
+        *status = (ports, tracks, self.error.clone(), labels, withheld_on);
     }
 }
