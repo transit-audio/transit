@@ -561,6 +561,10 @@ impl Recorder {
         // The duplex input ordinal is eligible only where the backend guarantees that each device
         // cycle's capture precedes its render (ASIO, JACK): a paired input whose capture and render
         // loops are separate (paired WASAPI) publishes no input position, so its starts carry none.
+        // The strip reader's own position is published for every duplex input all the same: an
+        // External Instrument's round trip `T` is measured to it (ADR 0073 amendment 2026-12-16),
+        // and it is no input ordinal (it never places a start).
+        let reader_progress = progress.clone();
         let progress = progress.filter(|_| backend.capture_precedes_render(endpoint));
         let device_channels = usize::from(format.channels).max(1);
         // System Audio rides on this input as two more channels (see `crate::system_audio`): the
@@ -582,7 +586,7 @@ impl Recorder {
         }
         let (callback_clock, clock) = crate::device_clock::stream_clock(crate::device_clock::Direction::Input, format.rate)
             .map_err(|error| ab::OpenError::Other(error.into()))?;
-        if let Some(progress) = &progress {
+        if let Some(progress) = &reader_progress {
             monitor.set_progress(progress.clone());
         }
         let (capture, on_error) = capture_callbacks(&shared, &monitor, callback_clock, progress, loop_probe, tap);
