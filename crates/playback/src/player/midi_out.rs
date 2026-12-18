@@ -666,6 +666,9 @@ struct Pending {
     /// Scheduled again once behind a restoration: never again (withheld if still waiting).
     waited: bool,
     seq: u64,
+    /// `seq` when first scheduled, kept when scheduled again behind a restoration: the order events
+    /// arrived from the rings in.
+    arrival: u64,
     origin: Origin,
     event: OutEvent,
 }

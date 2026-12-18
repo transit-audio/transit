@@ -166,3 +166,31 @@ fn a_note_arriving_while_its_track_waits_keeps_its_own_deadline_for_the_bound() 
     let wire: Vec<Vec<u8>> = s.clock.sent_to("Synth OUT").into_iter().map(|(_, m)| m).collect();
     assert_eq!(unended(&wire), []);
 }
+
+/// A shared channel: a bare MIDI track ("A", stamped with the mix's 22 ms delay compensation, as
+/// `External` stamps a bare destination) holds the program the jump restores; an External Instrument
+/// track ("B", not compensated) plays the note at the jump on the same port and channel. The
+/// restoration is stamped 22 ms after the note, but belongs to the same jump: the note may not
+/// leave before it. Beyond the bound it is withheld and reported, never played on the old patch.
+#[test]
+fn a_note_waits_for_a_compensated_tracks_restoration_of_the_same_jump_or_is_withheld() {
+    let mut s = Scheduler::new(|key| {
+        let instrument = Destination { device: true, ..destination(2, key, MidiOutChannel::AsRecorded, 0) };
+        vec![destination(1, key, MidiOutChannel::AsRecorded, 0), instrument]
+    });
+    for e in [patch(1, B + 22 * MS, 0, 5), note_on(2, B, 0, 60), note_off(2, B + 200 * MS, 0, 60)] {
+        assert!(s.playback.push(e));
+    }
+    for t in (0..=200).map(|ms| B + ms * MS) {
+        s.at(t);
+    }
+    let wire = s.clock.sent_to("Synth OUT");
+    let program = wire.iter().position(|(_, m)| m[0] == 0xC0).expect("the program went out");
+    if let Some(on) = wire.iter().position(|(_, m)| m[0] == 0x90) {
+        assert!(program < on, "the note left before its channel's program: {wire:?}");
+    }
+    let c = &s.worker.counters;
+    assert_eq!(c.withheld.load(Ordering::Relaxed), 1, "22 ms is beyond the bound: withheld: {wire:?}");
+    assert_eq!(s.worker.withheld_on.len(), 1, "the track and port reported");
+    assert_eq!(unended(&wire.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>()), []);
+}

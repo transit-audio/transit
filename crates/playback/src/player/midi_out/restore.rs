@@ -126,11 +126,15 @@ impl Worker {
 
     /// The outstanding restoration of track `i`'s playback note-on `p`: the latest deadline of a
     /// restoration message still to go on its port and channel (later in this pass, `rest`, or
-    /// scheduled), of the same jump or an earlier one (stamped no later than the note), that will
-    /// send something. The one definition with the pass's order ([`Self::order_restoration`]): a
-    /// restoration sorted ahead of the note has gone by the time the note is reached, so only one
-    /// due later (another track's output offset, or a deadline after the note's) is found here; one
-    /// already sent is the port's `ready` ([`Self::held_back`]). `None` when nothing is outstanding.
+    /// scheduled), of the same jump or an earlier one, that will send something. "The same jump or
+    /// an earlier one" is arrival order (`Pending::arrival`): a jump's restoration is pushed ahead of
+    /// the notes of its blocks, and a later jump's after them. Not the stamps: a bare MIDI track's
+    /// are moved by the mix's delay compensation and an External Instrument's are not, so a
+    /// restoration of the same jump can be stamped after the note it must precede. The one
+    /// definition with the pass's order ([`Self::order_restoration`]): a restoration sorted ahead of
+    /// the note has gone by the time the note is reached, so only one due later (another track's
+    /// output offset, or a deadline after the note's) is found here; one already sent is the port's
+    /// `ready` ([`Self::held_back`]). `None` when nothing is outstanding.
     pub(super) fn restoration_ahead(&self, i: usize, p: &Pending, rest: &std::collections::VecDeque<Pending>) -> Option<u64> {
         if !note_on(p.event.message()) {
             return None;
@@ -140,7 +144,7 @@ impl Worker {
         let port_of = |track: u64| self.tracks.iter().find(|t| t.destination.track.0 == track).map(|t| t.port);
         rest.iter()
             .chain(&self.pending)
-            .filter(|q| restoring(q) && q.event.bytes[0] & 0x0F == channel && q.event.at_ns <= p.event.at_ns)
+            .filter(|q| restoring(q) && q.event.bytes[0] & 0x0F == channel && q.arrival < p.arrival)
             .filter(|q| port_of(q.event.track) == Some(port) && self.would_send(q, port))
             .map(|q| q.deadline)
             .max()

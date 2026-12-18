@@ -449,7 +449,7 @@ impl Worker {
                     let due = at.saturating_add_signed(track.destination.offset_ns).max(track.last.min(now.saturating_add(CLAMP_CAP_NS)));
                     track.last = due;
                     let deadline = due.max(track.hold);
-                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, origin: Origin::Playback, event });
+                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, arrival: 0, origin: Origin::Playback, event });
                 }
             }
         }
@@ -466,7 +466,7 @@ impl Worker {
     }
 
     fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
-        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, origin, event });
+        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, arrival: 0, origin, event });
     }
 
     /// Schedules `pending` at its `deadline`, after everything already scheduled there.
@@ -478,6 +478,9 @@ impl Worker {
         }
         self.seq += 1;
         pending.seq = self.seq;
+        if pending.arrival == 0 {
+            pending.arrival = self.seq;
+        }
         // Sorted by (deadline, seq): equal instants keep arrival order (offs before ons).
         let at = self.pending.partition_point(|p| (p.deadline, p.seq) <= (deadline, pending.seq));
         self.pending.insert(at, pending);
