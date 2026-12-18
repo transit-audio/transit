@@ -76,6 +76,18 @@ fn unsteady_kept() -> (u32, bool) {
     crate::external_measure::kept_spread(&m, 48_000)
 }
 
+/// The armed "Take"'s input.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Input {
+    /// "In 1", picked explicitly.
+    #[default]
+    In1,
+    /// Left as a new track has it: no route stored, shown "In 1" (or "In 1-2" when stereo).
+    Default,
+    /// The path or label named.
+    Named(&'static str),
+}
+
 /// What a pass sets up besides the armed "Take" on "In 1".
 #[derive(Clone, Copy, Default)]
 struct Setup {
@@ -101,6 +113,20 @@ struct Setup {
     second_ms: Option<f32>,
     /// The start is expected not to be placed: no clip is looked for (the onset reads 0).
     unplaced: bool,
+    /// "Take"'s input.
+    input: Input,
+    /// "Take" is a mono track (else stereo).
+    mono: bool,
+}
+
+/// Sets `take`'s input as `input` says (nothing for the default).
+fn set_input(t: &mut T, take: TrackId, input: Input) {
+    let name = match input {
+        Input::In1 => "In 1",
+        Input::Default => return,
+        Input::Named(name) => name,
+    };
+    t.app.run("track.input", json!({"tracks": [take.0], "input": name})).unwrap();
 }
 
 fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
@@ -141,6 +167,8 @@ struct Landing {
     status: String,
     /// The recording outcomes said as notices: (class id, track, reason).
     notices: Vec<(String, String, String)>,
+    /// The lines the return's recognition and placement logged.
+    log: Vec<String>,
 }
 
 fn onset_of(t: &T, folder: &std::path::Path, track: TrackId, tag: &str) -> i64 {
@@ -207,8 +235,8 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
         let p = json!({"track": second.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 2, "return": "In 1", "manual_ms": ms});
         t.app.run("instrument.external", p).unwrap();
     }
-    let take = new_track(&mut t, "audio", "Take", Some("stereo"));
-    t.app.run("track.input", json!({"tracks": [take.0], "input": "In 1"})).unwrap();
+    let take = new_track(&mut t, "audio", "Take", Some(if setup.mono { "mono" } else { "stereo" }));
+    set_input(&mut t, take, setup.input);
     let mut armed = vec![take.0];
     let other = setup.other.then(|| {
         let o = new_track(&mut t, "audio", "Other", None);
@@ -314,7 +342,7 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
             (e.class.id.0.to_string(), subject, e.reason.clone())
         })
         .collect();
-    Landing { compensation, onset, other, status: t.app.status.last_text(), notices }
+    Landing { compensation, onset, other, status: t.app.status.last_text(), notices, log: t.app.external_return_log.clone() }
 }
 
 fn onset_frame() -> u64 {
@@ -420,10 +448,15 @@ struct Refusal {
     unavailable: usize,
 }
 
-/// A punch in on the fly on "Take" (on "In 1") in Write mode, its fader ridden through the pass;
-/// with `manual_ms`, "Synth" is an External Instrument returning on "In 1" with that latency, else
-/// "In 1" is no return. With `resume`, a take-safe locate halfway through resumes the pass.
+/// A punch in on the fly on "Take" (stereo on "In 1", or `take` as (format, input)) in Write mode,
+/// its fader ridden through the pass; with `manual_ms`, "Synth" is an External Instrument returning
+/// on `ret` with that latency, else "In 1" is no return. With `resume`, a take-safe locate halfway
+/// through resumes the pass.
 fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str) -> Refusal {
+    refusal_pass_on(tag, manual_ms, resume, ret, ("stereo", Input::In1))
+}
+
+fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, take: (&str, Input)) -> Refusal {
     use transit_engine::shifted_writing::ShiftOutlook;
     let driver = scarlett_driver();
     let again = driver.clone();
@@ -436,8 +469,9 @@ fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str) -> R
         let p = json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": ret, "manual_ms": ms});
         t.app.run("instrument.external", p).unwrap();
     }
-    let take = new_track(&mut t, "audio", "Take", Some("stereo"));
-    t.app.run("track.input", json!({"tracks": [take.0], "input": "In 1"})).unwrap();
+    let (format, input) = take;
+    let take = new_track(&mut t, "audio", "Take", Some(format));
+    set_input(&mut t, take, input);
     t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
     t.app.set_automation_mode(take, transit_model::AutomationMode::Write).unwrap();
     let mut gain = -12.0f32;
@@ -644,4 +678,57 @@ fn two_external_instruments_on_one_return_place_by_the_first_and_say_it_is_estim
     assert_eq!(two.onset, zero.onset, "placed by the first instrument's latency ({} off)", two.onset - zero.onset);
     let said = "Timing estimated on Take: placed by Synth's latency set by hand (the first of 2 External Instruments returning on In 1)";
     assert!(two.status.contains(said), "{}", two.status);
+}
+
+/// The maintainer's session of 2026-12-18: a new mono audio track left on its default input (no
+/// route stored, its dropdown reading "In 1") records device channel 1, the Return "In 1": its take
+/// lands on the note, exactly, the refusal seam answers "may be shifted" then the latched shift, and
+/// automation writing on it is refused. On main it landed `C` late (the take not recognized).
+#[test]
+fn a_mono_take_left_on_its_default_input_records_the_return_and_lands_on_the_note() {
+    use transit_engine::shifted_writing::ShiftOutlook::{KnownZero, Latched, Possible};
+    let g = onset_frame();
+    let zero = pass("d-zero", Clock::Degraded, Setup { manual_ms: Some(0.0), ..Setup::default() }, g);
+    let default = Setup { input: Input::Default, mono: true, ..Setup::default() };
+    let zero_default = pass("d-zero-default", Clock::Degraded, Setup { manual_ms: Some(0.0), ..default }, g);
+    assert_eq!(zero_default.onset, zero.onset, "the default input captures the note where \"In 1\" does");
+    let his = pass("d-his", Clock::Degraded, Setup { manual_ms: Some(LATENCY_MS), ..default }, g + C as u64);
+    assert_eq!(his.onset, zero.onset, "on the note ({} late)", his.onset - zero.onset);
+    let placed = "recording: Take placed by Synth's latency: C 1094 frames (22.8 ms), T 0 frames (0.0 ms, ";
+    assert!(his.log.iter().any(|l| l.starts_with(placed) && l.ends_with("shift 1094 frames (22.8 ms)")), "the placement is logged: {:?}", his.log);
+    let refused = refusal_pass_on("d-refused", Some(LATENCY_MS), false, "In 1", ("mono", Input::Default));
+    assert_eq!(refused.outlooks.first(), Some(&Possible), "may be shifted from the press: {:?}", refused.outlooks);
+    assert_eq!(refused.outlooks.last(), Some(&Latched(C)), "then the latched shift: {:?}", refused.outlooks);
+    assert!(!refused.outlooks.contains(&KnownZero), "never unrestricted: {:?}", refused.outlooks);
+    assert_eq!(refused.points.1, refused.points.0, "nothing written on the return's track");
+    assert_eq!(refused.unavailable, 1, "the refusal is said once");
+}
+
+/// Which takes, by the device channels a take records (as the take planner resolves its input)
+/// against the Return's: a mono take on "In 1" explicitly (as before) and a mono take on the left
+/// side of a stereo Return "In 1-2" record that instrument's return and land on the note; a mono
+/// take on "In 2" with the Return on "In 1" is an ordinary take (`C` late here, the onset is on
+/// both channels) and the log says why; a stereo take on "In 1-2" over a mono Return "In 1" records
+/// the return and another input: placed by the instrument, its timing said estimated. Controls
+/// (run by hand): recognition by path name leaves the stereo-Return row `C` late; recognition of
+/// `Route::Hardware` inputs only leaves the default-input fixture `C` late.
+#[test]
+fn a_take_is_a_return_when_the_channels_it_records_are_the_returns() {
+    let g = onset_frame();
+    let zero = pass("r-zero", Clock::Degraded, Setup { manual_ms: Some(0.0), ..Setup::default() }, g);
+    let at = g + C as u64;
+    let his = Setup { manual_ms: Some(LATENCY_MS), mono: true, ..Setup::default() };
+    let explicit = pass("r-explicit", Clock::Degraded, Setup { input: Input::Named("In 1"), ..his }, at);
+    assert_eq!(explicit.onset, zero.onset, "explicit \"In 1\": on the note ({} off)", explicit.onset - zero.onset);
+    let left = pass("r-left", Clock::Degraded, Setup { input: Input::Named("In 1"), ret: Some("In 1-2"), ..his }, at);
+    assert_eq!(left.onset, zero.onset, "a mono take on one side of a stereo Return: on the note ({} off)", left.onset - zero.onset);
+    let apart = pass("r-apart", Clock::Degraded, Setup { input: Input::Named("In 2"), ..his }, at);
+    assert_eq!(apart.onset, zero.onset + C, "\"In 2\" against a Return on \"In 1\": an ordinary take");
+    let why = "recording: Take is recorded as an ordinary take, not an External Instrument's return: channels differ: it records input 2 and Synth's Return In 1 is input 1";
+    assert!(apart.log.iter().any(|l| l == why), "the log says why: {:?}", apart.log);
+    assert!(!apart.status.contains("Timing estimated"), "nothing claimed: {}", apart.status);
+    let wide = pass("r-wide", Clock::Degraded, Setup { manual_ms: Some(LATENCY_MS), input: Input::Named("In 1-2"), ..Setup::default() }, at);
+    assert_eq!(wide.onset, zero.onset, "a stereo take over a mono Return: placed by the instrument ({} off)", wide.onset - zero.onset);
+    let said = "Timing estimated on Take: placed by Synth's latency set by hand (the take also records inputs outside In 1)";
+    assert!(wide.status.contains(said), "{}", wide.status);
 }
