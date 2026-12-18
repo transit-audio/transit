@@ -538,6 +538,7 @@ impl Native {
 
     pub(crate) fn take_buttons(&mut self) -> (bool, Vec<ButtonEvent>) {
         let (mut lost, events) = self.worker.take_transport();
+        #[cfg(feature = "clock-follow-rig")]
         if lost {
             // A loss stops the transport (V5), so the log names which lane overflowed.
             log::warn!("MIDI transport: the worker's transport ring overflowed");
@@ -549,6 +550,7 @@ impl Native {
         for input in &self.inputs {
             if let Some((_, boundary)) = &input.attached {
                 let input_lost = boundary.take_transport_loss();
+                #[cfg(feature = "clock-follow-rig")]
                 if input_lost {
                     log::warn!("MIDI transport: the transport lane of input {} overflowed", input.key.name);
                 }
