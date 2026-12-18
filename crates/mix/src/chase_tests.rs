@@ -388,6 +388,34 @@ fn a_kind_playback_sends_is_not_chased_after_it_and_a_program_cancels_the_group(
 }
 
 #[test]
+fn a_channel_is_continuing_only_while_its_own_restoration_waits_for_a_later_block() {
+    // Fifteen channels of 19 controllers (285 messages) and a program alone on channel 16: one
+    // block's allowance sends channel 16's program and part of the controllers. Channel 16 has
+    // nothing left (its notes may go); the others do, until the continuation has sent theirs.
+    let mut s = Session::default();
+    let a = ext_track_on(&mut s, "A", MidiOutChannel::AsRecorded);
+    let mut ctrls = vec![ctrl(0, 15, CtrlKind::Program, 4)];
+    for channel in 0..15u8 {
+        for cc in [1u8, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 90] {
+            ctrls.push(ctrl(0, channel, CtrlKind::Cc(cc), 5));
+        }
+    }
+    add_clip(&mut s, a, 0, 16 * BEAT, ctrls);
+    let key = port_key(&s.track(a).unwrap().midi_output).unwrap();
+    let mut chase = ExternalChase::new();
+    chase.start(&s, Jump::Locate, BEAT);
+    assert!((0..16).all(|c| chase.continuing(key, c)), "before its first turn every channel waits");
+    let first = messages(ext_block(&mut chase, &s, &mut [], BEAT));
+    assert_eq!(first.len(), CHASE_PER_BLOCK);
+    assert!(!chase.continuing(key, 15), "channel 16's program went out");
+    assert!((0..15).all(|c| chase.continuing(key, c)));
+    assert!(!chase.continuing(key.wrapping_add(1), 0), "another port has no chase");
+    let _ = ext_block(&mut chase, &s, &mut [], BEAT + 512);
+    assert!(!chase.pending());
+    assert!((0..16).all(|c| !chase.continuing(key, c)));
+}
+
+#[test]
 fn a_chase_pushes_at_most_the_allowance_per_block_and_never_splits_a_group() {
     // Sixteen channels of pedals and patches: 4 pedals each, then a three-message group each.
     let mut s = Session::default();

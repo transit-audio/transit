@@ -598,11 +598,14 @@ struct PortChase {
     landing_program: u16,
     cursor: [u8; 16],
     sent: [Sent; 16],
+    /// Per destination channel, a bit: something is still to be pushed there in a later block
+    /// (every channel until the port's first turn).
+    left: u16,
 }
 
 impl PortChase {
     fn new(key: u64, jump: Jump, at: Samples) -> Self {
-        Self { key, jump, at, landing_program: 0, cursor: [0; 16], sent: [[0; 3]; 16] }
+        Self { key, jump, at, landing_program: 0, cursor: [0; 16], sent: [[0; 3]; 16], left: u16::MAX }
     }
 
     /// The block at the jump position, before anything of this chase went out.
@@ -709,6 +712,14 @@ impl ExternalChase {
         !self.ports.is_empty()
     }
 
+    /// Whether the chase of the port `key` still has something to push on zero-based destination
+    /// `channel` in a later block: a note there cannot have its state in force in time (ADR 0071 C2;
+    /// a continuation follows at least [`CHASE_PER_BLOCK`] messages), so the caller withholds it.
+    #[must_use]
+    pub fn continuing(&self, key: u64, channel: u8) -> bool {
+        self.ports.iter().any(|p| p.key == key && p.left & (1 << (channel & 15)) != 0)
+    }
+
     /// Playback pushed `message` to the port `key` ([`port_key`]): a pending chase skips its kind on
     /// that channel from now on (a bank select or a program cancels the whole group).
     pub fn played(&mut self, key: u64, message: &[u8]) {
@@ -782,6 +793,7 @@ impl ExternalChase {
                     emit(t, jump, restore);
                 }
             });
+            port.left = left_channels(&self.table, &port);
             if port.done() {
                 self.ports.remove(i);
             } else {
@@ -836,6 +848,32 @@ impl ExternalChase {
             merge_banks_at_program(s, t, Destination::of(t), shift, offset, port.at, index, &mut self.last, &mut self.table);
         }
     }
+}
+
+/// The destination channels of `port` with something still to push from their cursors, against the
+/// port's values `table` (as [`step`] would find them).
+fn left_channels(table: &[Write], port: &PortChase) -> u16 {
+    let mut left = 0;
+    for channel in 0..16 {
+        let (Some(&cursor), Some(sent)) = (port.cursor.get(channel), port.sent.get(channel)) else { continue };
+        let values = table.get(channel * IDS..(channel + 1) * IDS).unwrap_or(&[]);
+        let mut at = usize::from(cursor);
+        while let Some(&id) = ORDER.get(at) {
+            let pending = if at == GROUP {
+                let (group, _) = bank_and_program_group(values, port.landing_program & (1 << channel) != 0);
+                at += 3;
+                group.sends(None).iter().any(Option::is_some) && ![0, 32, PROGRAM].iter().any(|&id| has(sent, id))
+            } else {
+                at += 1;
+                values.get(usize::from(id)).is_some_and(|w| w.is_set()) && !has(sent, usize::from(id))
+            };
+            if pending {
+                left |= 1 << channel;
+                break;
+            }
+        }
+    }
+    left
 }
 
 /// One port's chase from its cursors, kind by kind across its 16 destination channels (a channel's
