@@ -25,6 +25,9 @@ pub enum Reason {
     Unverified,
     /// Kept, not placed; its file is at the path.
     Unplaced(PathBuf),
+    /// Kept, not placed, its file at the path, but its last part could not be written (the disk
+    /// failed after the file began). The same class as [`Reason::Unplaced`].
+    UnplacedIncomplete(PathBuf),
     /// The MIDI press's replay ring lost events (part 7.7).
     MidiPressLost,
     /// The audio engine was interrupted while the pass began: its press MIDI or controller state
@@ -39,6 +42,14 @@ pub enum Reason {
     /// Crash recovery recovered no MIDI of a pass started from stop whose journal could not be
     /// read (the coordinator's R1): the notice on each armed MIDI track.
     MidiUnrecovered,
+    /// An External Instrument's return placed without the instrument's latency (ADR 0073
+    /// amendment 2026-12-16): recovered before its shift was written, or recorded through an input
+    /// on another device than the output. Its words, with why.
+    LatencyNotApplied(String),
+    /// The audio take's recording start was placed by an estimate from the audio device's timing
+    /// (ADR 0076 draft: Estimated, or the duplex ordinal's fallback): said once per opened input
+    /// on each track, every outcome logged.
+    StartEstimated,
 }
 
 const fn class(id: &'static str, headline: &'static str, rank: u8) -> Class {
@@ -57,8 +68,10 @@ pub const UNVERIFIED: Class = class("recording.unverified", "Recording start not
 pub const ENDED_EARLY: Class = class("recording.ended-early", "Recording ended before the punch point", 1);
 pub const LEAD_ONLY: Class = class("recording.lead-only", "Recording holds only what was played before the start", 3);
 pub const MIDI_UNRECOVERED: Class = class("recording.midi-not-recovered", "No MIDI was recovered", 1);
+pub const LATENCY_NOT_APPLIED: Class = class("recording.latency-not-applied", "Recording placed without the instrument's latency", 3);
+pub const START_ESTIMATED: Class = class("recording.start-estimated", "Recording start estimated", 3);
 /// Every recording class.
-pub const CLASSES: [Class; 11] = [
+pub const CLASSES: [Class; 13] = [
     LOST,
     MIDI_PRESS_LOST,
     MIDI_PRESS_INTERRUPTED,
@@ -70,6 +83,8 @@ pub const CLASSES: [Class; 11] = [
     ESTIMATED,
     UNVERIFIED,
     LEAD_ONLY,
+    LATENCY_NOT_APPLIED,
+    START_ESTIMATED,
 ];
 
 impl Reason {
@@ -81,12 +96,14 @@ impl Reason {
             Reason::ShortenedEstimated => SHORTENED_ESTIMATED,
             Reason::Lost => LOST,
             Reason::Unverified => UNVERIFIED,
-            Reason::Unplaced(_) => UNPLACED,
+            Reason::Unplaced(_) | Reason::UnplacedIncomplete(_) => UNPLACED,
             Reason::MidiPressLost => MIDI_PRESS_LOST,
             Reason::MidiPressInterrupted => MIDI_PRESS_INTERRUPTED,
             Reason::RecoveredLead(_) => ENDED_EARLY,
             Reason::LeadOnly(_) => LEAD_ONLY,
             Reason::MidiUnrecovered => MIDI_UNRECOVERED,
+            Reason::LatencyNotApplied(_) => LATENCY_NOT_APPLIED,
+            Reason::StartEstimated => START_ESTIMATED,
         }
     }
 
@@ -100,10 +117,12 @@ impl Reason {
             Reason::Lost => o::LOST.to_string(),
             Reason::Unverified => o::UNVERIFIED.to_string(),
             Reason::Unplaced(path) => o::unplaced_text(path),
+            Reason::UnplacedIncomplete(path) => o::unplaced_incomplete_text(path),
             Reason::MidiPressLost => o::PRESS_LOST.to_string(),
             Reason::MidiPressInterrupted => crate::take_placement::PRESS_INTERRUPTED_NOTE.to_string(),
-            Reason::RecoveredLead(text) | Reason::LeadOnly(text) => text.clone(),
+            Reason::RecoveredLead(text) | Reason::LeadOnly(text) | Reason::LatencyNotApplied(text) => text.clone(),
             Reason::MidiUnrecovered => crate::autosave::MIDI_NOT_RECOVERED.to_string(),
+            Reason::StartEstimated => START_ESTIMATED_TEXT.to_string(),
         }
     }
 
@@ -142,6 +161,9 @@ impl Said {
         Said { file: Some(path.to_path_buf()), ..self }
     }
 }
+
+/// [`Reason::StartEstimated`]'s sentence.
+pub const START_ESTIMATED_TEXT: &str = "Recording start estimated from the audio device's timing.";
 
 /// What an outcome on a track that no longer exists, with no file to name it by, is said of.
 pub const DELETED_TRACK: &str = "a deleted track";

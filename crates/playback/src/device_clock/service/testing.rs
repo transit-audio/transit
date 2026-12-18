@@ -34,6 +34,7 @@ pub fn steady_asio_stream(service_ns: u64, jitter_ns: u64, seed: u64, seconds: u
                 backend_frame_ns: due as i64 + 2_900_000,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             }
         })
         .collect()

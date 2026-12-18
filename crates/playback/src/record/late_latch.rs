@@ -5,7 +5,7 @@
 //! fixture). Playback's own tests (`record/tests/press_writer.rs`) run the same function.
 //!
 //! The fixture: a recorder on the scripted fake backend, its real capture callback fed with the
-//! input; a start on a validated input clock whose mapping is serviced only after the writer's
+//! input; a start on the input's observed timing whose mapping is serviced only after the writer's
 //! bounded pre-start buffer let go of the lead's first frames; every block committed to the input's
 //! history before the writer receives it, as the capture callback orders them.
 // A test fixture (never in a product build): a broken precondition fails the test that called it.
@@ -59,7 +59,7 @@ pub(in crate::record) fn pumped(armed_at: u64, after: u64) -> (ab::fake::FakeBac
 /// The writer's start gate of a mono take on `reader`.
 pub(in crate::record) fn gate(reader: &start::Reader, input_start: start::mapping::InputStart) -> WriterStart {
     let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
-    WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None, lead: press::Lead::default() }
+    WriterStart::new(reader.clone(), history, input_start)
 }
 
 /// The writer's input as production delivers it: the block `range` (frame-index samples) is
@@ -78,25 +78,38 @@ pub(in crate::record) fn history_then_writer(
     gate.write(&recorder.shared, takes, &block, 1)
 }
 
-/// A start on a validated input clock (a linear map) with the latch at input frame `latch` (session
-/// sample `latch_sample`) and the press at input frame `press`, whose input mapping the caller
-/// services later (`mapping.service_counted(Some(map), Some(now), None)`).
+/// The host time at which the fixture's input captured frame `frame`: its stream opened at 1 s,
+/// every frame at its nominal duration (the line [`clean_history`] observes).
+pub(in crate::record) fn host_of(frame: u64) -> u64 {
+    1_000_000_000 + u64::try_from(u128::from(frame) * 1_000_000_000 / u128::from(RATE)).expect("in range")
+}
+
+/// The clock worker's observation history of the fixture's input `key` (the line of [`host_of`],
+/// clean, in [`BLOCK`]-frame blocks) up to frame `frames`, and the host time just after its last
+/// block was delivered.
+pub(in crate::record) fn clean_history(key: device_clock::ClockKey, frames: u64) -> (start::observed::History, u64) {
+    let history = start::observed::History::clean_for_test(key, RATE as u32, BLOCK as u32, 1_000_000_000, frames);
+    (history, host_of(frames) + 5_000_000)
+}
+
+/// A start on the input's observed timing (a clean line, observed half a second past the latch)
+/// with the latch at input frame `latch` (session sample `latch_sample`) and the press at input
+/// frame `press`, whose input mapping the caller services later (`mapping.service(Some(&history),
+/// Some(now))`).
 pub(in crate::record) fn late_clocked_start(
     latch: u64,
     press: u64,
     latch_sample: i64,
-) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, device_clock::ClockMap, u64) {
+) -> (start::Reader, start::mapping::InputStart, start::mapping::Mapping, start::observed::History, u64) {
     let key = input_key();
-    let map = device_clock::ClockMap::linear_for_test(key, 1_000_000_000, RATE as u32);
-    let now = 1_000_000_000;
-    let host = |frame: u64| map.frame_to_host(key, frame, now).expect("a linear map places every frame");
+    let (history, now) = clean_history(key, latch + RATE / 2);
     let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(75));
-    let reader = control.prepare_pressed(start::Press { host_ns: host(press), fallback: None }).expect("a pressed ticket");
+    let reader = control.prepare_pressed(start::Press { host_ns: host_of(press), fallback: None }).expect("a pressed ticket");
     let (mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    let point = start::Point { host_ns: host(latch), ..point(latch_sample) };
+    let point = start::Point { host_ns: host_of(latch), ..point(latch_sample) };
     assert!(publisher.start(reader.ticket(), point));
     assert_eq!(input_start.frame(), Ok(None), "not mapped yet");
-    (reader, input_start, mapping, map, now)
+    (reader, input_start, mapping, history, now)
 }
 
 /// What a late latch left (see [`latch_with_held`]).
@@ -124,7 +137,7 @@ pub fn latch_with_held(path: &std::path::Path, track: TrackId, pass: PassId, lat
     let (_fake, recorder) = pumped(40, 4);
     let arm = 40 * BLOCK;
     let latch = arm + 2_000;
-    let (reader, input_start, mut mapping, map, now) = late_clocked_start(latch, arm - 500, latch_sample);
+    let (reader, input_start, mut mapping, observed, now) = late_clocked_start(latch, arm - 500, latch_sample);
     // A punch take of the press protocol: its descriptor reserved, finalized at the latch.
     let _ = std::fs::remove_file(path);
     let origin = press::PassOrigin { pass, session_rate: RATE as u32 };
@@ -137,7 +150,7 @@ pub fn latch_with_held(path: &std::path::Path, track: TrackId, pass: PassId, lat
         history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(arm + held)).expect("buffered");
     }
     assert_eq!(takes[0].frames, 0, "unplaced: nothing written yet");
-    assert!(mapping.service_counted(Some(map), Some(now), None));
+    assert!(mapping.service(Some(&observed), Some(now)));
     for first in (arm + held..end).step_by(BLOCK as usize) {
         let written = history_then_writer(&recorder, &mut gate, &mut takes, first..(first + BLOCK).min(end));
         assert!(written.is_ok(), "a late latch never fails the take: what the buffer holds is kept: {written:?}");

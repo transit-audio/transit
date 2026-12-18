@@ -468,6 +468,7 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
             backend_frame_ns: (t * 1e9) as i64,
             quality: ab::Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         };
         resampler.begin(&mut source, cb, callback_time(stamp, origin));
         let primed_now = resampler.primed;

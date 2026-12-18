@@ -839,7 +839,12 @@ impl StudioApp {
     ///
     /// A move that cannot be applied says why in the status line and the log, once per sweep (the
     /// first move of one), as does the first value a sweep applies; its last is logged at its end.
-    fn mapped_param_move(&mut self, track: TrackId, slot: u8, param: &str, norm: f32, key: &str) {
+    pub(crate) fn mapped_param_move(&mut self, track: TrackId, slot: u8, param: &str, norm: f32, key: &str) {
+        let slot_key = if slot == AutoParam::INSTRUMENT_SLOT { transit_mix::INSTRUMENT_SLOT } else { usize::from(slot) };
+        // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4).
+        if self.refuse_shifted_param(track, slot_key, param) {
+            return;
+        }
         let first = self.midi_learn.last_move.is_none();
         let control = Control::Plugin { slot, param: param.to_string() };
         let found = match self.plugin_device(track, slot) {
@@ -860,7 +865,6 @@ impl StudioApp {
             }
         };
         let value = device_value(info.id, p, norm);
-        let slot_key = if slot == AutoParam::INSTRUMENT_SLOT { transit_mix::INSTRUMENT_SLOT } else { usize::from(slot) };
         self.touch_param(track, slot_key, param, true);
         let r = if slot == AutoParam::INSTRUMENT_SLOT {
             self.execute_ui_merged("mix.instrument_param", &json!({"track": track.0, "param": param, "value": value}), key)

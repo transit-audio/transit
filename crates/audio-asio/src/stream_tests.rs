@@ -409,6 +409,7 @@ fn a_calibrated_input_frame_carries_the_time_of_the_output_frame_it_came_back_as
     drive(&rig, 64, 12 * 64, 12, &[]);
     assert_eq!(seen.render.lock().unwrap()[before].0.quality, ab::Quality::Invalid, "the step is not bridged");
     assert_eq!(seen.capture.lock().unwrap()[before].0.quality, ab::Quality::Invalid);
+    assert!(!seen.capture.lock().unwrap()[before].0.discontinuity, "a calibration replacement only invalidates");
     check(200, before + 1);
     // Clearing it returns to the driver's figures.
     assert!(capture.set_calibration(None));
@@ -738,6 +739,12 @@ fn a_buffer_switch_that_finds_the_last_one_still_running_is_skipped_and_counted(
     assert_eq!((stats.busy_skips, capture.stats().expect("stats").busy_skips), (1, 1), "the driver's count, both directions");
     assert_eq!(seen.render.lock().unwrap().len(), 1, "the skipped switch did nothing");
     assert!(stats.line(false).ends_with("; overloads 0, busy skips 1, position jumps 0, resets 0"), "{}", stats.line(false));
+    // The next switch runs without a position: the skip alone declares the break (a capture block
+    // was never delivered), on an invalid stamp.
+    testing::switch_time_info(0, None, None);
+    let next = seen.render.lock().unwrap()[1].0;
+    assert_eq!((next.quality, next.discontinuity), (ab::Quality::Invalid, true), "the block after a busy skip declares the break");
+    assert!(!seen.render.lock().unwrap()[0].0.discontinuity);
     drop((capture, render));
 }
 
@@ -764,6 +771,11 @@ fn overloads_resyncs_and_position_jumps_are_counted() {
     assert_eq!(qualities, [estimate, estimate, estimate, invalid, estimate, invalid, estimate], "the block after the lost one and after the resync");
     let captures: Vec<ab::Quality> = seen.capture.lock().unwrap().iter().map(|(s, _, _)| s.quality).collect();
     assert_eq!(captures, qualities, "both directions restart their fit");
+    // The lost buffer declares a break of acquisition; overloads and the resync request do not.
+    let declared: Vec<bool> = renders.iter().map(|(s, _, _)| s.discontinuity).collect();
+    assert_eq!(declared, [false, false, false, true, false, false, false], "only the block after the lost one declares");
+    let captured: Vec<bool> = seen.capture.lock().unwrap().iter().map(|(s, _, _)| s.discontinuity).collect();
+    assert_eq!(captured, declared);
     assert!(stats.line(false).contains("overloads 2, busy skips 0, position jumps 1, resets 1"), "{}", stats.line(false));
     drop((capture, render));
 }
@@ -779,6 +791,7 @@ fn a_position_that_goes_back_invalidates_the_next_stamp_and_reanchors() {
     let renders = seen.render.lock().unwrap().clone();
     let qualities: Vec<ab::Quality> = renders.iter().map(|(s, _, _)| s.quality).collect();
     assert_eq!(qualities[3], ab::Quality::Invalid, "the first block after the counter went back");
+    assert!(renders.iter().enumerate().all(|(i, (s, _, _))| s.discontinuity == (i == 3)), "the counter restart is declared, once");
     assert!(qualities.iter().enumerate().all(|(i, q)| i == 3 || *q == ab::Quality::BackendEstimate), "{qualities:?}");
     let period_ns = 64 * 1_000_000_000 / 48_000;
     assert!(near(renders[5].0.backend_callback_ns - renders[4].0.backend_callback_ns, period_ns, 1), "the new anchor maps the new counter");

@@ -270,6 +270,10 @@ pub struct ExternalLatency {
     /// `rate` on `device_rate` when the term was in force, in plan frames at `rate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalized_frames: Option<u32>,
+    /// The measurement judged its notes unsteady (a spread above 1 ms, decided on the unrounded
+    /// spread before `spread_frames` was rounded) and the musician kept it anyway (Keep).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsteady: bool,
 }
 
 impl ExternalLatency {
@@ -1240,6 +1244,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 0,
             normalized_frames: None,
+            unsteady: false,
         }
     }
 

@@ -4,6 +4,7 @@ impl StudioApp {
     /// Autosave a modified session within a second of every change, also while recording. The
     /// plugins' own state reaches the session every two minutes (`autosave`).
     pub(crate) fn autosave_changes(&mut self) {
+        self.follow_external_returns();
         self.follow_press_lead();
         self.poll_journal();
         if let Some(e) = self.autosaver.as_ref().and_then(transit_engine::autosave::Autosaver::failure) {

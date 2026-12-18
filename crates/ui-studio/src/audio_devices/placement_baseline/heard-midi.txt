@@ -9,7 +9,7 @@ block 35: transport.stop
 block 36: w plan(takes 1, journal true, placed true) journals [8] wavs 1
 block 37: w  journals [8] wavs 1
 block 38: w  journals [] wavs 1
-status Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (3 notes) on Keys. Recorded with approximate alignment: the audio device clock did not validate
+status Recording start estimated from the audio device's timing. Track: Take. Recorded 1 clip (0.1 s) on Take. Recorded 1 MIDI clip (3 notes) on Keys
 output ch1 0x12800
 output ch2 0x12800
 track Bed Audio active playlist 0

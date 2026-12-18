@@ -460,6 +460,7 @@ impl Clock {
                     backend_frame_ns: backend,
                     quality: ab::Quality::BackendEstimate,
                     offset_uncertainty_ns: None,
+                    discontinuity: false,
                 };
                 let frames = u32::try_from(values[2]).unwrap_or(u32::MAX);
                 let _ = self.fitter.observe(Observation { key: self.key, first_frame: values[3], frames, nominal_rate: self.rate, stamp });

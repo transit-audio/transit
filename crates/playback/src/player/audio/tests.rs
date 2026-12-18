@@ -75,6 +75,7 @@ pub(super) fn recording_clock(audio: &mut Audio, rate: u32) {
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }
@@ -1322,7 +1323,11 @@ fn an_audio_pass_on_a_duplex_device_without_a_clock_aligns_the_input_by_frame_or
     assert_eq!(point.host_ns, 0);
     // One block earlier than the newest input block's end: never a clipped start.
     assert_eq!(reader.fallback(), Some(start::Fallback { input_frame: Some(936), approximate: true }));
-    assert!(mapping.service(None, None));
+    // The clock worker's history holds the ordinal's block delivered, from its originating block
+    // (936, the newest published): the ordinal passes the history check.
+    let key = ClockKey { generation: 9, domain: 9, direction: Direction::Input };
+    let history = crate::record::start::observed::History::clean_for_test(key, 48_000, 64, 1_000_000_000, 1_256);
+    assert!(mapping.service(Some(&history), None));
     assert_eq!(input_start.frame(), Ok(Some(936)));
     control.retire(audio.plans, audio.actions);
 }

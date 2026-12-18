@@ -194,9 +194,85 @@ fn stop_take(tag: &str, approximate: bool) -> T {
 
 /// [`stop_take`], with `at_finish` marking the start approximate only while Stop finishes the take.
 fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
-    let take = TakeFile::new(tag);
     let mut t = T::new();
     let track = TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    take_on(&mut t, track, tag, approximate, at_finish);
+    assert_eq!(t.app.engine.session().track(track).unwrap().clips().len(), 1);
+    t
+}
+
+/// One more one-second audio take on `track`, stopped.
+/// One estimated pass on `tracks`, a take on each.
+fn takes_on(t: &mut T, tracks: &[TrackId], tag: &str) {
+    let files: Vec<TakeFile> = tracks.iter().enumerate().map(|(k, _)| TakeFile::new(&format!("{tag}-{k}"))).collect();
+    t.app.record_start = 48_000;
+    t.app.take_plan = Some(transit_engine::io::Recording { start: 48_000, rate: 48_000, ..transit_engine::io::Recording::new(48_000) });
+    t.app.finished_test_takes = Some((tracks.iter().zip(&files).map(|(&track, f)| (track, f.0.to_path_buf())).collect(), None));
+    t.app.test_approximate_start = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
+    t.app.start_play(96_000, None, None);
+    t.stop(1);
+}
+
+/// The estimated start as a recording notice (the recording-start merge ruling of 2026-12-17): said
+/// once per opened input ON EACH TRACK, through the notice model, so a track recorded for the
+/// first time on an input already opened is told, and one already told is not.
+#[test]
+fn an_estimated_start_is_said_once_per_opening_on_each_track() {
+    let mut t = T::new();
+    let mut track = || TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let (a, b) = (track(), track());
+    let said = |t: &T| t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::recording_notice::START_ESTIMATED.id).count();
+    t.app.test_input_opening = Some(7);
+    takes_on(&mut t, &[a], "per-track-1");
+    assert!(t.app.status.starts_with("Recording start estimated from the audio device's timing. Track: Audio 1. "), "{}", t.app.status);
+    assert_eq!(said(&t), 1);
+    takes_on(&mut t, &[a, b], "per-track-2");
+    assert!(
+        t.app.status.starts_with("Recording start estimated from the audio device's timing. Track: Audio 2. "),
+        "only the new track: {}",
+        t.app.status
+    );
+    assert_eq!(said(&t), 2);
+    takes_on(&mut t, &[a, b], "per-track-3");
+    assert!(!t.app.status.contains("estimated"), "both told on this opening: {}", t.app.status);
+    assert_eq!(said(&t), 2);
+    t.app.test_input_opening = Some(8);
+    takes_on(&mut t, &[a, b], "per-track-4");
+    assert!(
+        t.app.status.starts_with("Recording start estimated from the audio device's timing. Tracks: Audio 1, Audio 2. "),
+        "reopened: {}",
+        t.app.status
+    );
+    assert_eq!(said(&t), 4);
+}
+
+/// The review of the recording-start merge, finding 2: the input stays open (a held input) while
+/// the session is replaced, and the new session's track ids start again, so its first track has
+/// the id the old session's first track had. Its first estimated start IS said: what was told
+/// belongs to the old session.
+#[test]
+fn an_estimated_start_on_a_new_sessions_track_is_said_on_an_input_held_open() {
+    const NOTE: &str = "Recording start estimated from the audio device's timing. Track: Audio 1. ";
+    let mut t = T::new();
+    let track = |t: &mut T| TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    t.app.test_input_opening = Some(7);
+    let first = track(&mut t);
+    takes_on(&mut t, &[first], "new-session-1");
+    assert!(t.app.status.starts_with(NOTE), "the first session: {}", t.app.status);
+    t.app.run("session.new", json!({})).unwrap();
+    t.frames(8);
+    t.app.set_cursor(48_000, None);
+    t.frames(3);
+    let again = track(&mut t);
+    assert_eq!(again, first, "the new session's first track reuses the id");
+    assert_eq!(t.app.test_input_opening, Some(7), "the same opened input");
+    takes_on(&mut t, &[again], "new-session-2");
+    assert!(t.app.status.starts_with(NOTE), "the new session's first estimated start: {}", t.app.status);
+}
+
+fn take_on(t: &mut T, track: TrackId, tag: &str, approximate: bool, at_finish: bool) {
+    let take = TakeFile::new(tag);
     t.app.record_start = 48_000;
     t.app.take_plan = Some(transit_engine::io::Recording {
         start: 48_000,
@@ -224,15 +300,36 @@ fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
     crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.start_play(96_000, None, None);
     t.stop(1);
-    assert_eq!(t.app.engine.session().track(track).unwrap().clips().len(), 1);
-    t
+}
+
+/// Ruling R-C: the first estimated start on an opened input is said once in the take's summary;
+/// a later one on the same opened input says nothing in the status line but is recorded; opening
+/// the input again says it again. Every take's outcome is recorded. Said as a recording notice
+/// (the recording-start merge ruling of 2026-12-17), so it leads the report.
+#[test]
+fn an_estimated_start_is_said_once_per_opened_input_and_recorded_every_time() {
+    const NOTE: &str = "Recording start estimated from the audio device's timing. Track: Audio 1. ";
+    let mut t = T::new();
+    let track = TrackId(t.app.run("track.new", json!({"kind": "audio", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    t.app.test_input_opening = Some(7);
+    take_on(&mut t, track, "once-1", true, false);
+    assert!(t.app.status.starts_with(NOTE), "first: {}", t.app.status);
+    take_on(&mut t, track, "once-2", true, false);
+    assert!(t.app.status.starts_with("Recorded 1 clip") && !t.app.status.contains("estimated"), "second: {}", t.app.status);
+    take_on(&mut t, track, "once-3", false, false);
+    assert!(!t.app.status.contains("estimated"), "exact: {}", t.app.status);
+    t.app.test_input_opening = Some(8);
+    take_on(&mut t, track, "once-4", true, false);
+    assert!(t.app.status.starts_with(NOTE), "reopened: {}", t.app.status);
+    let estimated = "Estimated on Audio 1 from the audio device's timing";
+    assert_eq!(t.app.start_outcomes, [estimated, estimated, "Exact on Audio 1", estimated], "every take recorded");
+    assert_eq!(t.app.telemetry.approximate_takes, 3);
 }
 
 #[test]
-fn a_take_that_started_without_a_validated_clock_says_so_once_at_stop() {
+fn a_take_whose_start_was_estimated_says_so_once_at_stop_naming_its_track() {
     let mut t = stop_take("approximate", true);
-    assert!(t.app.status.contains("Recorded with approximate alignment: the audio device clock did not validate"), "{}", t.app.status);
-    assert!(t.app.status.starts_with("Recorded 1 clip"), "{}", t.app.status);
+    assert!(t.app.status.starts_with("Recording start estimated from the audio device's timing. Track: Audio 1. Recorded "), "{}", t.app.status);
     assert_eq!(t.app.telemetry.approximate_takes, 1);
     t.frames(60);
     assert_eq!(t.app.telemetry.approximate_takes, 1, "counted at Stop only");
@@ -241,16 +338,16 @@ fn a_take_that_started_without_a_validated_clock_says_so_once_at_stop() {
 /// #587 review B1: the take writer's finalization can place the start and mark it approximate
 /// while Stop finishes the take; Stop still says so and counts it.
 #[test]
-fn a_take_marked_approximate_while_stop_finishes_it_still_says_so() {
+fn a_take_marked_estimated_while_stop_finishes_it_still_says_so() {
     let t = stop_take_marked("approximate-at-finish", false, true);
-    assert!(t.app.status.contains("Recorded with approximate alignment"), "{}", t.app.status);
+    assert!(t.app.status.contains("Recording start estimated from the audio device's timing. Track: Audio 1"), "{}", t.app.status);
     assert_eq!(t.app.telemetry.approximate_takes, 1);
 }
 
 #[test]
-fn a_take_on_a_validated_clock_is_not_flagged() {
+fn a_take_placed_exactly_says_nothing_of_its_start() {
     let t = stop_take("validated", false);
-    assert!(!t.app.status.contains("approximate"), "{}", t.app.status);
+    assert!(!t.app.status.contains("estimated") && !t.app.status.contains("Recording start"), "{}", t.app.status);
     assert_eq!(t.app.telemetry.approximate_takes, 0);
 }
 

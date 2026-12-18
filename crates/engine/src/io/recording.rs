@@ -47,7 +47,9 @@ pub fn plan_takes_with(e: &Engine, unsaved_dir: &Path, input_channels: usize, sy
                 _ => (0..width).map(|k| k % input_channels.max(1)).collect(),
             };
             let file = |n: usize| dir.join("Audio Files").join(format!("{}_{n:02}.wav", sanitize_name(&t.name)));
-            let path = (take_no..take_no + 1_000).map(file).find(|p| !p.exists()).unwrap_or_else(|| file(take_no));
+            // Never a name whose refused start's kept file is there: one take, one kept file.
+            let free = |p: &PathBuf| !p.exists() && !super::start_refused(p);
+            let path = (take_no..take_no + 1_000).map(file).find(free).unwrap_or_else(|| file(take_no));
             (t.id, inputs, path)
         })
         .collect()
@@ -124,9 +126,10 @@ pub struct Recording {
     /// since the latch with every MIDI term AS CAPTURED, unshifted (an event's `offset + 1`, the
     /// clock of `RecEvent::offset` and of Stop), so whether an event belongs to the pass is a
     /// capture fact decided on its unshifted offset (`midi_take::build_takes`, #808), and a MIDI
-    /// track's laps run through its placed end `end - s` as its held notes end at `stop - s`. The
+    /// track's laps run through its placed end `end - s` as its held notes end at `stop - s`. Stop's
     /// audio term counts from the take's origin (`max(0, takes_end - audio_lead)`, rule 3.3), never
-    /// more than the take's capture extent, and the audio is cut at `end + audio_lead`. The shift is
+    /// more than the take's capture extent; recovery's counts the file as captured, from the latch
+    /// (round 3's L2: its shift not removed); the audio is cut at `end + audio_lead`. The shift is
     /// applied in one place, the MIDI builder; at shift 0 every term is as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Samples>,
@@ -214,7 +217,20 @@ pub fn pass_end(e: &Engine, plan: &Recording) -> Option<Samples> {
     if plan.end.is_some() {
         return plan.end;
     }
-    let audio = audio_end(e, plan, plan.takes.iter().map(|t| (t.track, t.path.as_path())));
+    // The audio term AS CAPTURED, as the journal's (round 3's L2): each file from the latch, its
+    // press lead not counted, its shift not removed. Placed, a shifted take's term would end the pass
+    // `s` short of Stop's and cut the MIDI tracks' laps short. At shift 0 it is `audio_end`.
+    let audio = plan
+        .takes
+        .iter()
+        .filter_map(|t| {
+            takes_end(e, std::iter::once(t.path.as_path())).map(|n| {
+                let lead = lead_of(plan, t.track);
+                let shift = plan.takes.iter().find(|x| x.track == t.track).map_or(0, |x| x.shift().samples);
+                crate::take_placement::take_end(n, lead.saturating_sub(shift).max(0))
+            })
+        })
+        .max();
     let midi = plan
         .midi_journal
         .as_deref()
@@ -278,12 +294,18 @@ pub struct Take {
     /// match them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_frames: Option<u64>,
+    /// The source of the figure the take's shift was placed by, when that figure leaves its timing
+    /// estimated (ADR 0073 amendment 2026-12-16, sections 3 and 7): what follows "placed by" in
+    /// the pass's sentence, such as "Synth's latency set by hand". Written with the latched shift,
+    /// so recovery says what the live pass said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated: Option<String>,
 }
 
 impl Take {
     /// A take with no placement recorded: placed as a plan written before ADR 0073 is.
     pub fn new(track: TrackId, path: PathBuf, channels: usize) -> Take {
-        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false, press_frames: None }
+        Take { track, path, channels, placement: None, press_lead: Vec::new(), press_dropped: false, press_frames: None, estimated: None }
     }
 
     /// The shift this take is placed with ([`crate::take_placement::shift_of`]).
@@ -1066,7 +1088,8 @@ fn prepare_audio(
         // counts from the take's origin (ADR 0073 rule 3.3), so the file is cut at `end + lead`.
         let frames = end.map_or(frames, |end| frames.min(end.saturating_add(lead).max(1)));
         // The line follows the piece placed: decided on the frames the pass keeps (review N-B2).
-        let lead_only = match file_frames.filter(|_| recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f)) {
+        let shift = member.and_then(|m| plan.takes.get(m)).or_else(|| plan.takes.iter().find(|t| t.track == tid)).map_or(0, |t| t.shift().samples);
+        let lead_only = match file_frames.filter(|_| recovered).and_then(|f| crate::take_origin::verified_lead_end(&path, f, shift, rate)) {
             Some(at) => LeadOnly::Recovered { at },
             None if frames <= lead => LeadOnly::Notice,
             None => LeadOnly::No,

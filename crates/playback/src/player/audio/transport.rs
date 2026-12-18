@@ -16,10 +16,13 @@ impl Transport {
             (Some(_), None) => Err(device_clock::Unavailable::Stale),
         };
         let input_frame = if audio { self.record_start.duplex_input_frame().map(|frame| frame.saturating_add(lead)) } else { None };
+        // The frame the strip itself reads with that block (its reader's own position), moved by
+        // the same lead: the round trip `T` is measured to it, never to the capture block's start.
+        let read_frame = if audio { self.record_start.strip_input_frame().map(|frame| frame.saturating_add(lead)) } else { None };
         match mapped {
-            Ok(host_ns) => Ok(Basis { host_ns, input_frame, approximate: false }),
-            Err(_) if !audio => Ok(Basis { host_ns: 0, input_frame: None, approximate: false }),
-            Err(_) if input_frame.is_some() => Ok(Basis { host_ns: 0, input_frame, approximate: true }),
+            Ok(host_ns) => Ok(Basis { host_ns, input_frame, read_frame, approximate: false }),
+            Err(_) if !audio => Ok(Basis { host_ns: 0, input_frame: None, read_frame: None, approximate: false }),
+            Err(_) if input_frame.is_some() => Ok(Basis { host_ns: 0, input_frame, read_frame, approximate: true }),
             Err(reason) => Err(reason),
         }
     }
@@ -257,7 +260,7 @@ impl Transport {
         let press_output =
             pressed.and_then(|ns| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
         self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
-        if !self.record_start.start_placed(ticket, point, basis.input_frame, basis.approximate) {
+        if !self.record_start.start_placed_reading(ticket, point, basis.input_frame, basis.read_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }
         if let Some(from) = from {

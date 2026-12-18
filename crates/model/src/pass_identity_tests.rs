@@ -64,3 +64,19 @@ fn tags_and_placed_marks_round_trip_and_default_writes_nothing() {
         assert!(Session::from_json(&damaged).is_err(), "{bad:?}");
     }
 }
+
+/// A refused start's kept audio goes beside its take under a name no take ever has (takes are
+/// `<track>_<NN>.wav`), and each take has exactly one such file.
+#[test]
+fn a_refused_starts_kept_file_sits_beside_its_take_under_a_name_no_take_has() {
+    use std::path::Path;
+    let take = Path::new("Song").join("Audio Files").join("Vox_01.wav");
+    let kept = crate::refused_start_file(&take);
+    assert_eq!(kept, Path::new("Song").join("Audio Files").join("Vox_01 unplaced.wav"));
+    assert_eq!(crate::refused_start_file(&take), kept, "one take, one file");
+    assert_ne!(crate::refused_start_file(&Path::new("Audio Files").join("Vox_02.wav")), kept);
+    let name = kept.file_name().unwrap().to_string_lossy().into_owned();
+    let stem = name.strip_suffix(".wav").unwrap();
+    let numbered = stem.rsplit_once('_').is_some_and(|(_, n)| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()));
+    assert!(!numbered, "a take's name ends in _NN; {name} does not");
+}

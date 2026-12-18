@@ -319,7 +319,10 @@ impl StudioApp {
                 // "Learn next touched parameter" takes the first changed parameter it sees.
                 self.learn_touched(t, slot, &param);
             }
-            if !unchanged {
+            // Beside a take that may be shifted the edit is taken as Read mode takes it, with no
+            // touch, so nothing is written (the maintainer's ruling 2 of 2026-12-14): the session
+            // follows the plug-in. Checked after `unchanged`, so an echo says nothing.
+            if !unchanged && !self.hosted_edit_unwritten(t, slot, &param) {
                 self.touch_param(t, slot, &param, true);
             }
             // A hosted instrument's edits go into the session like an insert's (K83), so a mapped

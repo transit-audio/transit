@@ -96,6 +96,7 @@ fn heard_position_without_a_presentation_map_is_approximate() {
         backend_frame_ns: 5_333_334,
         quality: crate::device_clock::Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     });
     let mut buffer = [0.0f32; 1024];
     audio.fill(&mut buffer, 2, &mut plans, &mut action_lane::callback_scope()).unwrap();
@@ -130,6 +131,7 @@ fn the_heard_position_is_continuous_when_the_map_is_acquired() {
         backend_frame_ns: 5_333_334,
         quality: crate::device_clock::Quality::BackendEstimate,
         offset_uncertainty_ns: None,
+        discontinuity: false,
     };
     let (mut control, mut audio, _shared) = fixture(48_000);
     callback(&mut audio, 64, 64);

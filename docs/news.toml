@@ -559,3 +559,45 @@ bullets = [
   "A take that cannot be placed still tells you everything else it lost, not just why it was refused.",
   "A recovered session says when MIDI was not recovered: a take journal cut short, or a pass kept unplaced.",
 ]
+
+[[entries]]
+id = "landing-6c96b802"
+kind = "landing"
+date = 2026-12-17T20:22:33Z
+url = "https://github.com/transit-audio/transit/compare/db7426fa69df82347fc3a0ca2bafec87fce2f448...6c96b80279ce866c612ac7ee314f223dbede9c79"
+bullets = [
+  "Automation now writes what you heard (#614). Ride a fader in Write, Touch or Latch and the points land where the sound actually changed, even behind latency-heavy plug-ins.",
+  "A whole pass is one Undo (#847): press Mute, Solo or Arm, or reset the fader while you write, and one Undo still takes the whole pass back, while a rename or another track's edit stays its own step.",
+  "When a plug-in's latency changes mid-pass, Write bridges the few milliseconds it can't be sure of with a straight line between the values you heard on either side.",
+]
+
+[[entries]]
+id = "landing-4f39af42"
+kind = "landing"
+date = 2026-12-18T01:21:44Z
+url = "https://github.com/transit-audio/transit/compare/cb38d301fe18bb8c0f619d6e63d1822605a41afd...4f39af4214e0bd0a67b568c623532da9e97f6b15"
+bullets = [
+  "Stopping right after a punch-in no longer freezes transit when the audio input had not delivered yet.",
+]
+
+[[entries]]
+id = "landing-e2b795cc"
+kind = "landing"
+date = 2026-12-18T03:32:13Z
+url = "https://github.com/transit-audio/transit/compare/8776419430a8d91764ff97a7227481d3e33243f5...e2b795cc68cd945b3e430fa7178a30dbcf92f4ec"
+lead = "Recording starts are placed from your audio interface's own timing."
+bullets = [
+  "A take's start is placed from the timing your audio interface reports, and said as exact, estimated, or kept but not placed.",
+  "A recording whose start cannot be placed is kept, never thrown away, and the report says so first.",
+  "Punch in on the fly keeps what you played from the moment you pressed Record, audio and MIDI on the same line.",
+]
+
+[[entries]]
+id = "landing-377e66e3"
+kind = "landing"
+date = 2026-12-18T06:32:08Z
+url = "https://github.com/transit-audio/transit/compare/1c69515071c9d77333691be3c3280c8e424d6ccd...377e66e3d7a82865b6358aaa1e43b38db0d01748"
+bullets = [
+  "A hardware synth recorded through an External Instrument track now lands on the beat (#851).",
+  "Automation is not written on that track while it records: write it after the take (#801).",
+]
