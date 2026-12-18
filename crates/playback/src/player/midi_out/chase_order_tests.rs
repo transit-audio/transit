@@ -123,3 +123,46 @@ fn beyond_the_bound_a_note_whose_channel_another_track_restores_later_is_withhel
     assert_eq!(s.worker.counters.withheld.load(Ordering::Relaxed), 1);
     assert_eq!(s.worker.withheld_on.len(), 1, "the track and port reported");
 }
+
+/// One DIN byte (31.25 kbaud, ten bits).
+const DIN_BYTE_NS: u64 = 320_000;
+
+/// A shared channel whose restoration (four controllers, 3.84 ms on DIN) lands 5 ms after the first
+/// dependent note (the other track's output offset): that note waits behind it; a second note on the
+/// same track and channel arrives 2 ms after the first, while the first still waits. The bound is
+/// measured from each note's own musical deadline: neither may start on the wire more than 6 ms after
+/// it (each is late within the bound or withheld), whatever the wait did to its track's later
+/// arrivals.
+#[test]
+fn a_note_arriving_while_its_track_waits_keeps_its_own_deadline_for_the_bound() {
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 5), destination(2, key, MidiOutChannel::AsRecorded, 0)]);
+    s.clock.send_takes("Synth OUT", DIN_BYTE_NS);
+    for cc in [74, 71, 1, 7] {
+        assert!(s.playback.push(restore(1, B, [0xB0, cc, 90])));
+    }
+    assert!(s.playback.push(note_on(2, B, 0, 60)));
+    s.at(B);
+    assert!(s.playback.push(note_on(2, B + 2 * MS, 0, 62)));
+    s.at(B + 2 * MS);
+    for e in [note_off(2, B + 100 * MS, 0, 60), note_off(2, B + 102 * MS, 0, 62)] {
+        assert!(s.playback.push(e));
+    }
+    s.at(B + 5 * MS);
+    for t in (10..=300).map(|ms| B + ms * MS) {
+        s.at(t);
+    }
+    let musical = |key: u8| if key == 60 { B } else { B + 2 * MS };
+    let ons: Vec<(u64, u8)> = notes(&s).into_iter().filter(|(_, m)| m[0] == 0x90).map(|(t, m)| (t, m[1])).collect();
+    for &(at, key) in &ons {
+        assert!(
+            at.saturating_sub(musical(key)) <= RESTORE_BOUND_NS,
+            "note {key} started {} ns after its own musical deadline (bound {RESTORE_BOUND_NS}): {ons:?}",
+            at.saturating_sub(musical(key))
+        );
+    }
+    let c = &s.worker.counters;
+    assert_eq!(ons.len() as u64 + c.withheld.load(Ordering::Relaxed), 2, "each note played or withheld");
+    assert!(c.max_restore_late_ns.load(Ordering::Relaxed) <= RESTORE_BOUND_NS, "a note counted late within the bound was later than it");
+    let wire: Vec<Vec<u8>> = s.clock.sent_to("Synth OUT").into_iter().map(|(_, m)| m).collect();
+    assert_eq!(unended(&wire), []);
+}

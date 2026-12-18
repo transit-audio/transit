@@ -166,7 +166,8 @@ impl Worker {
     /// incompatible routing or timing requirements"). Within [`RESTORE_BOUND_NS`] of its musical
     /// deadline it waits: scheduled again at `until`, behind the restoration, with every later
     /// message of its track (the rest of this pass, and what is scheduled up to `until`), so its
-    /// note-off cannot overtake it; the track's later arrivals queue behind it (`Track::last`).
+    /// note-off cannot overtake it; the track's later arrivals queue behind it (`Track::hold`),
+    /// each keeping its own musical deadline for the bound.
     /// Beyond the bound, when it waited once already, or when a release of its track lies between,
     /// it is withheld and reported. Returns the instant it was scheduled at (`u64::MAX` withheld).
     pub(super) fn wait_for(&mut self, i: usize, p: Pending, until: u64, rest: &mut std::collections::VecDeque<Pending>) -> u64 {
@@ -201,7 +202,7 @@ impl Worker {
             self.schedule_at(Pending { deadline: q.deadline.max(until), ..q });
         }
         if let Some(t) = self.tracks.get_mut(i) {
-            t.last = t.last.max(until);
+            t.hold = t.hold.max(until);
         }
         until
     }

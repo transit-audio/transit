@@ -198,6 +198,7 @@ impl Worker {
         {
             self.release_track(&mut t, None, true);
             t.last = 0;
+            t.hold = 0;
             self.put_track(i, t);
         }
     }
@@ -205,7 +206,7 @@ impl Worker {
     pub(super) fn panic_now(&mut self) {
         self.pending.retain(|p| p.origin == Origin::Echo);
         self.release_all(true);
-        self.tracks.iter_mut().for_each(|t| t.last = 0);
+        self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
     }
 
     /// An echo route of `track` was revoked: what it already pushed goes out first, so its
@@ -243,6 +244,7 @@ impl Worker {
                     self.release_track(&mut track, None, true);
                     self.pending.retain(|p| p.event.track != track.destination.track.0 || !p.event.kind.for_track());
                     track.last = 0;
+                    track.hold = 0;
                 }
             }
         }
@@ -251,7 +253,7 @@ impl Worker {
                 continue;
             }
             let port = self.port_index(&d.port);
-            kept.push(Track { destination: d, port, held: Held::default(), used: 0, last: 0, echo_floor: 0, withheld: [[0; 128]; 16] });
+            kept.push(Track { destination: d, port, held: Held::default(), used: 0, last: 0, hold: 0, echo_floor: 0, withheld: [[0; 128]; 16] });
         }
         self.tracks = kept;
         // Close ports no destination and no sync output uses any more.
@@ -402,7 +404,7 @@ impl Worker {
                     // Scheduled playback is audio that will not be heard: drop it, then release.
                     self.pending.retain(|p| p.origin == Origin::Echo);
                     self.release_playback_and_reset();
-                    self.tracks.iter_mut().for_each(|t| t.last = 0);
+                    self.tracks.iter_mut().for_each(|t| (t.last, t.hold) = (0, 0));
                     // What was sent is known only since Stop (ADR 0071 C2): a wrap compares with what
                     // went out after the next start.
                     self.ports.iter_mut().for_each(|p| {
@@ -430,6 +432,7 @@ impl Worker {
                         let deadline = at.saturating_add_signed(track.destination.offset_ns);
                         // The next lap is queued after the release, never before it.
                         track.last = deadline;
+                        track.hold = 0;
                         self.pending.retain(|p| !(p.origin == Origin::Playback && p.event.track == id && p.deadline >= deadline));
                         let release = OutEvent { kind: Kind::Release, track: id, ..event };
                         self.schedule(deadline, Origin::Playback, release);
@@ -441,9 +444,12 @@ impl Worker {
                     let at = if event.at_ns == 0 { now } else { event.at_ns };
                     // Per track, deadlines never go backwards (see `Track::last`); with equal
                     // deadlines the arrival order holds, so a note-off never overtakes its note-on.
-                    let deadline = at.saturating_add_signed(track.destination.offset_ns).max(track.last.min(now.saturating_add(CLAMP_CAP_NS)));
-                    track.last = deadline;
-                    self.schedule(deadline, Origin::Playback, event);
+                    // A note of the track waiting behind a restoration (`Track::hold`) holds the
+                    // later arrivals behind it, each keeping its own musical deadline for the bound.
+                    let due = at.saturating_add_signed(track.destination.offset_ns).max(track.last.min(now.saturating_add(CLAMP_CAP_NS)));
+                    track.last = due;
+                    let deadline = due.max(track.hold);
+                    self.schedule_at(Pending { deadline, due, waited: false, seq: 0, origin: Origin::Playback, event });
                 }
             }
         }

@@ -722,6 +722,11 @@ struct Track {
     /// the synth would hold the note. Events bunch at the old instant instead, for at most the
     /// drop in A. Reset by Stop, Panic and a destination change; set by a wrap or locate release.
     last: u64,
+    /// The instant a note of this track waits until behind a shared channel's restoration
+    /// ([`Worker::wait_for`]): its later arrivals are scheduled no earlier (so a note-off never
+    /// overtakes it), but keep their own musical deadline (`Pending::due`), which the bound is
+    /// measured from. Reset with `last`.
+    hold: u64,
     /// The oldest echo route generation still accepted: raised by an echo release.
     echo_floor: u64,
     /// Playback note-ons withheld (beyond [`RESTORE_BOUND_NS`]) per channel and key whose note-off
