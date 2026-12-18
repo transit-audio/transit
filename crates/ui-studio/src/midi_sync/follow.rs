@@ -35,6 +35,9 @@ pub(crate) const CAPTION_FOLLOWING: &str = "Following this device's Start, Stop,
 pub(crate) const WARNING_AMBIGUOUS: &str = "More than one input was set to follow sync, so none is followed. Choose one.";
 /// An output of the effective source's device (item 5, caption row 2; item 4, Resync check 4).
 pub(crate) const CAPTION_SUSPENDED: &str = "Sending is suspended: this device is the sync source.";
+/// A sending output while transit follows an external clock (the maintainer, 2026-12-18: sending
+/// and following at once is deferred past 0.8.0): its row's caption and EXT's hover pane line.
+pub(crate) const CAPTION_NOT_SENDING: &str = "Not sending sync while following an external clock.";
 pub(crate) const RESYNC_SUSPENDED: &str = "Sending to {} is suspended: this device is the sync source.";
 /// A real-time render refused while there is an effective source (item 6).
 pub(crate) const RENDER_REFUSED: &str = "Switch off EXT to render in real time: transit must run on its own transport.";
@@ -104,6 +107,8 @@ pub(crate) struct FollowView {
     pub served: Vec<String>,
     /// Clock Lost (slice 6, rig builds): followed playback stopped for lack of clock.
     pub clock_lost: bool,
+    /// Sending outputs are configured, and none is sent to while following a clock.
+    pub not_sending: bool,
 }
 
 impl FollowView {
@@ -219,6 +224,9 @@ impl FollowView {
         }
         if !self.served.is_empty() {
             lines.push(("Outputs", self.served.join(", ")));
+        }
+        if self.not_sending {
+            lines.push(("Sync out", CAPTION_NOT_SENDING.to_owned()));
         }
         lines.push(("State", state));
         // Item 10.2's Device row (Transport and Clock): Position lost after Clock Lost.
@@ -337,6 +345,7 @@ impl StudioApp {
             clock_lost: state == "following" && self.midi_sync.follow.lost,
             #[cfg(not(feature = "clock-follow-rig"))]
             clock_lost: false,
+            not_sending: self.sync_send_held() && self.ui.midi_sync.output_ports().any(|o| o.transport || o.clock),
         }
     }
 
@@ -355,6 +364,9 @@ impl StudioApp {
 
     /// The display names of the outputs served with Transport.
     fn sync_view_outputs_served(&self, world: &World) -> Vec<String> {
+        if self.sync_send_held() {
+            return Vec::new();
+        }
         let connected = world.outputs.clone().unwrap_or_default();
         let served = served_outputs(&self.ui.midi_sync, &connected);
         let mut ports: Vec<SyncPort> = connected.clone();

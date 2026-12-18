@@ -14,12 +14,12 @@ use transit_midi_io::PortKey;
 
 /// What one step showed: (Clock index, playing, EXT warning triangle, pane title, status line,
 /// Play pending, follow state).
-type Seen = (u64, bool, bool, &'static str, String, bool, &'static str);
+pub(super) type Seen = (u64, bool, bool, &'static str, String, bool, &'static str);
 
 /// The host frame loop for `steps` steps with the master's clock at 120 BPM on `port()`: Clock `n`
 /// is delivered only when `clock(n)`; `script(n, rig)` runs before Clock `n` and gives transport
 /// bytes due 1 ms before it. Returns what each step showed.
-fn run_loop(
+pub(super) fn run_loop(
     r: &mut Rig,
     steps: usize,
     port: &dyn Fn() -> PortKey,
