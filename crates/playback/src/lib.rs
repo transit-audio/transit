@@ -147,6 +147,12 @@ struct FollowCycle {
     /// The host's local Play requests while following (slice 4, ADR 0043 follow amendment 5.8):
     /// counted; the callback joins a running master at the first boundary after a new one.
     joins: AtomicU64,
+    /// S7, a punch-out while following: the record-off that ended a pass latched at a followed
+    /// position, applied while following played: its ticket's sequence (0: none, or a write under
+    /// way) and the FOLLOWED session sample of the frame it was applied at, the MIDI's end (the
+    /// audio's is the receipt's frame). Written by the callback only.
+    record_off_ticket: AtomicU64,
+    record_off_sample: AtomicI64,
 }
 
 #[cfg(feature = "clock-follow-rig")]
@@ -182,6 +188,26 @@ impl FollowCycle {
     /// The callback: the local Play requests made so far.
     fn joins(&self) -> u64 {
         self.joins.load(Ordering::Acquire)
+    }
+
+    /// The callback: the record-off of the pass `ticket` (its sequence, never 0) was applied at
+    /// the followed session sample `sample` (the ticket cleared, the sample, then the ticket: plain
+    /// stores, never a wait).
+    fn set_record_off(&self, ticket: u64, sample: transit_time::Samples) {
+        self.record_off_ticket.store(0, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.record_off_sample.store(sample, Ordering::Relaxed);
+        self.record_off_ticket.store(ticket, Ordering::Release);
+    }
+
+    /// Control: the followed session sample the record-off of the pass `ticket` was applied at;
+    /// `None` when the newest one published is another pass's, none is, or the read overlapped a
+    /// write.
+    fn record_off(&self, ticket: u64) -> Option<transit_time::Samples> {
+        let before = self.record_off_ticket.load(Ordering::Acquire);
+        let sample = self.record_off_sample.load(Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Acquire);
+        (ticket != 0 && before == ticket && self.record_off_ticket.load(Ordering::Relaxed) == ticket).then_some(sample)
     }
 }
 

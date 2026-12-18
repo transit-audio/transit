@@ -555,7 +555,7 @@ impl StudioApp {
 
     /// The applied latch of the pass under way (the audio take's, else the MIDI pass's: they share
     /// one), `None` before it latched or with no Player.
-    fn pass_latch(&self) -> Option<transit_playback::record::start::Point> {
+    pub(crate) fn pass_latch(&self) -> Option<transit_playback::record::start::Point> {
         let p = self.player.as_ref()?;
         self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).or_else(|| p.midi_recording_latch())
     }
@@ -742,6 +742,7 @@ impl StudioApp {
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
         let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
+        let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied);
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
         let mut report = String::new();
@@ -755,15 +756,15 @@ impl StudioApp {
                     .collect()
             })
             .unwrap_or_default();
-        // The MIDI cut and the audio cut use the one end: what was stamped at or after it lies
-        // past the punch-out (ADR 0069 section 1.5).
-        if let Some(applied) = applied {
+        // The MIDI cut and the audio cut use the one end, past which lies what was stamped at or
+        // after it (ADR 0069 section 1.5); while following, the MIDI's own (`follow_midi_cut`).
+        if let Some(applied) = midi_applied {
             events.retain(|e| e.offset < applied);
         }
         // The live controller snapshot of the pass's tracks, read at a punch edge (S2).
         let held = midi.as_ref().map(held_of).unwrap_or_default();
-        let midi_end = match applied {
-            Some(_) => end,
+        let midi_end = match midi_applied {
+            Some(m) => plan.start.saturating_add(m),
             None => tracked.map_or_else(|| self.position().max(plan.start), |c| c.reach.max(plan.start)),
         };
         let (takes, problem) = finished.unwrap_or((Vec::new(), None));
@@ -779,7 +780,7 @@ impl StudioApp {
             .unwrap_or_default();
         let midi_pass = midi.as_ref().map(|_| transit_engine::io::MidiPass {
             shifts: transit_engine::take_placement::Shifts(&shifts),
-            plan: &plan,
+            plan: midi_plan.as_ref().unwrap_or(&plan),
             events: &events,
             stop: midi_end - plan.start,
             wrap: self.take_cycle,

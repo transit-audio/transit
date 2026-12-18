@@ -370,3 +370,68 @@ fn the_devices_stop_ends_a_take_recorded_while_following() {
     }
     a_take_ended_by_the_master("rig-follow-record-device-stop", Master::StopAt(400));
 }
+
+/// A punch-out on the fly while following (the coordinator's ruling, Round 17): the MIDI's end,
+/// and which notes belong to the take, are decided at the FOLLOWED position of the record-off
+/// (where the published playhead is when Record is pressed again), not at the time elapsed since
+/// the latch. The drum machine at `bpm` against the 120 BPM session: a punch at the master's Clock
+/// 100, notes on the master's beats at Clocks 216, 312, 408 and 480 (each released 12 Clocks
+/// later), Record pressed again at Clock 500, a local Stop at Clock 560. Every note is kept on its
+/// beat (the ingress lookahead at the followed rate added, as [`LEAD_AT_150`] says) and the one
+/// MIDI clip ends where the playhead was at the record-off.
+fn a_punch_out_while_following(name: &str, bpm: f64, steps: usize) {
+    let (mut r, drum, keys, t) = follow_recording_with_keys(name);
+    let beats = [216u64, 312, 408, 480];
+    let mut keys_at: Vec<(u64, [u8; 3])> = Vec::new();
+    for (i, &c) in beats.iter().enumerate() {
+        keys_at.push((c, [0x90, 60 + i as u8, 100]));
+        keys_at.push((c + 12, [0x80, 60 + i as u8, 0]));
+    }
+    let mut out_at: Option<i64> = None;
+    let seen = notes_loop(&mut r, (&drum, &keys), (steps, bpm, Master::Runs), &keys_at, &mut |n, r| match n {
+        100 => {
+            r.run("transport.record", json!({})).unwrap();
+        }
+        500 => {
+            out_at = Some(r.app.player.as_ref().unwrap().position());
+            r.run("transport.record", json!({})).unwrap();
+        }
+        560 => {
+            r.run("transport.stop", json!({})).unwrap();
+        }
+        _ => {}
+    });
+    span(&seen, 130, 500, "the punch records while following plays", &|s| s.1 && s.2);
+    span(&seen, 510, 560, "the punch-out ended the recording, playback goes on", &|s| s.1 && !s.2);
+    r.until("the take is placed", |r| !placed_starts(r, t).is_empty());
+    let lead = (128.0 * bpm / 120.0).round() as i64;
+    let placed = placed_starts(&r, t);
+    let expected: Vec<(u8, i64)> = beats.iter().enumerate().map(|(i, &c)| (60 + i as u8, (c as i64 - 24) * CLOCK_SAMPLES + lead)).collect();
+    let out_at = out_at.expect("no punch-out");
+    let clips = clip_spans(&r, t);
+    eprintln!("punch-out at playhead {out_at}; placed {placed:?}; the master's beats {expected:?}; clips {clips:?}");
+    assert_eq!(placed.len(), expected.len(), "no note played before the punch-out is dropped: placed {placed:?}, expected {expected:?}");
+    for (got, want) in placed.iter().zip(&expected) {
+        assert!(got.0 == want.0 && (got.1 - want.1).abs() <= NOTE_BOUND, "placed {placed:?}, the master's beats {expected:?}");
+    }
+    assert_eq!(clips.len(), 1, "one MIDI clip: {clips:?}");
+    assert!((clips[0].1 - out_at).abs() <= REACH_BOUND, "the MIDI clip ends at {}, the playhead was at {out_at} at the punch-out", clips[0].1);
+}
+
+/// The master faster than the session (150 against 120): every note kept, the clip not cut short.
+#[test]
+fn a_punch_out_while_following_a_faster_master_keeps_every_note_and_ends_at_the_playhead() {
+    if !rig_build() {
+        return;
+    }
+    a_punch_out_while_following("rig-follow-punch-out-faster", 150.0, 1_400);
+}
+
+/// The master slower than the session (100 against 120): the clip does not run past the punch-out.
+#[test]
+fn a_punch_out_while_following_a_slower_master_ends_the_clip_at_the_playhead() {
+    if !rig_build() {
+        return;
+    }
+    a_punch_out_while_following("rig-follow-punch-out-slower", 100.0, 1_600);
+}

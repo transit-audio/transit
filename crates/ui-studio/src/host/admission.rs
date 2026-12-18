@@ -82,6 +82,12 @@ pub(crate) struct Admission {
     /// ended it while playback continued (ADR 0069 section 1.5): the frame the audio thread applied
     /// it at. Set only for the pass whose ticket the receipt names; the placement takes it.
     pub(crate) pass_end: Option<Samples>,
+    /// Clock follow (rig builds, S7): the same record-off's FOLLOWED position, latch-relative in
+    /// session samples, when the pass latched at a followed position and following played: the
+    /// MIDI's end and cut (the audio's stays `pass_end`). Rewritten at every receipt that sets
+    /// `pass_end`; the placement takes it only with `pass_end`.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) follow_midi_end: Option<Samples>,
     /// The application evidence reader (ADR 0043 section 5): the runtime it reads and the newest
     /// publication it applied to the ledger.
     pub(crate) evidence: lifecycle::EvidenceIntake,

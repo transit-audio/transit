@@ -18,6 +18,7 @@ pub(crate) mod clock_tempo;
 pub(crate) mod commands;
 pub(crate) mod ext;
 pub(crate) mod follow;
+pub(crate) mod follow_record;
 pub(crate) mod follow_rows;
 #[cfg(feature = "clock-follow-rig")]
 pub(crate) mod follow_wait;

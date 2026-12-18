@@ -1308,4 +1308,17 @@ impl Transport {
         self.follow_record = Some(Waiting { ticket, from: None, end: None, looped: None, deadline: u64::MAX, cause: Some(cause) });
         ActionResult::Applied
     }
+
+    /// S7, a punch-out while following: the record-off of `ticket` was just applied. When that pass
+    /// latched at a followed position (`follow_pass`) and following plays, the followed session
+    /// sample of the frame it was applied at (`follow_at`, the playhead's mapping, as the latch and
+    /// the captured MIDI's stamp read it) is published for the host: the MIDI's end and cut. The
+    /// audio's end stays the receipt's frame (audio is never stretched). Two plain stores.
+    pub(super) fn follow_record_off(&self, ticket: start::Ticket, shared: &crate::FollowCycle) {
+        if let (Some((pass, _, _)), Some(at)) = (self.follow_pass, self.follow_at)
+            && pass == ticket.sequence()
+        {
+            shared.set_record_off(pass, at);
+        }
+    }
 }

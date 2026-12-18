@@ -449,6 +449,8 @@ impl StudioApp {
                 // end (ADR 0069 section 1.5), taken before the receipt is delivered.
                 if let (true, Some(transit_playback::ActionResult::RecordingStopped { ticket, output_frame })) = (ok, r.handler_result) {
                     self.note_record_off_applied(ticket, output_frame);
+                    #[cfg(feature = "clock-follow-rig")]
+                    self.note_follow_record_off(ticket);
                 }
                 let event = self.lifecycle.receipt(runtime, r.sequence, kind);
                 // A Record's refusal after its Failed or Cancelled stage already retired it shows

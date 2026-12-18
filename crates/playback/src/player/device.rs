@@ -442,6 +442,14 @@ impl Player {
     pub fn request_follow_join(&self) {
         self.shared.follow_cycle.request_join();
     }
+    /// Clock follow (rig builds, S7): the FOLLOWED session sample at which the record-off that
+    /// ended the pass `ticket` was applied, when that pass latched at a followed position and
+    /// following played then (the MIDI's end of a punch-out while following; the audio's is the
+    /// receipt's frame). `None` otherwise. Read with that record-off's receipt.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn follow_record_off(&self, ticket: record::start::Ticket) -> Option<Samples> {
+        self.shared.follow_cycle.record_off(ticket.sequence())
+    }
     /// The click's level in dB, on top of Setup > Click/Countoff. Reaches the audio thread with
     /// one atomic store; no session change, no undo.
     pub fn set_metronome_db(&self, db: f32) {

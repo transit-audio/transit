@@ -1,0 +1,41 @@
+//! Recording while following (S7, rig builds): a punch-out on the fly. While following, a pass has
+//! two ends that say the same musical thing in their own units (the coordinator's ruling, consistent
+//! with "unstretched audio behavior is correct"): the MIDI ends, and keeps the notes played before
+//! it, at the FOLLOWED session position of the record-off (the mapping the playhead, the latch and
+//! the captured MIDI's stamp use); the audio keeps what was captured from the latch to the
+//! record-off at its real length, unstretched (the receipt's frame, ADR 0069 section 1.5, as
+//! before). With following off, and in default builds, the one end is untouched.
+
+use crate::StudioApp;
+use transit_time::Samples;
+
+impl StudioApp {
+    /// The record-off of the pass `ticket` was applied while playback continued (after
+    /// [`StudioApp::note_record_off_applied`] took its frame for the audio): its followed position,
+    /// latch-relative, when that pass latched at a followed position and following played then.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) fn note_follow_record_off(&mut self, ticket: transit_playback::record::start::Ticket) {
+        let at = self.player.as_ref().and_then(|p| p.follow_record_off(ticket));
+        let latch = self.pass_latch();
+        self.admission.follow_midi_end = match (self.admission.pass_end, at, latch) {
+            (Some(_), Some(at), Some(latch)) => Some(at.saturating_sub(latch.position.sample).max(1)),
+            _ => None,
+        };
+    }
+
+    /// The MIDI's end of a pass whose audio ends at `applied` (the record-off's frame, `None`
+    /// without a punch-out), and the plan the MIDI is placed with: while following, the record-off's
+    /// followed position and `plan` with that end; otherwise `applied` and `plan` itself (`None`).
+    #[cfg_attr(not(feature = "clock-follow-rig"), allow(clippy::unused_self, unused_variables))]
+    pub(crate) fn follow_midi_cut(
+        &mut self,
+        plan: &transit_engine::io::Recording,
+        applied: Option<Samples>,
+    ) -> (Option<Samples>, Option<transit_engine::io::Recording>) {
+        #[cfg(feature = "clock-follow-rig")]
+        if let (Some(_), Some(end)) = (applied, self.admission.follow_midi_end.take()) {
+            return (Some(end), Some(transit_engine::io::Recording { end: Some(end), ..plan.clone() }));
+        }
+        (applied, None)
+    }
+}

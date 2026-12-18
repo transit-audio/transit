@@ -771,6 +771,8 @@ impl Audio {
         // SetLoop does not engage the timeline's own loop either.
         #[cfg(feature = "clock-follow-rig")]
         let following = self.follow.active();
+        #[cfg(feature = "clock-follow-rig")]
+        let follow_shared = &self.shared.follow_cycle;
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
@@ -813,6 +815,11 @@ impl Audio {
             let ahead = if transport.discard_pending { 0 } else { read.ahead_after(pending, sample_rate * u64::from(transport.speed)) };
             let before = (transport.pass, transport.recording, transport.count_in.is_some());
             let result = transport.command(event, live, ahead);
+            // S7 (rig builds): a punch-out while following also publishes its followed position.
+            #[cfg(feature = "clock-follow-rig")]
+            if let ActionResult::RecordingStopped { ticket, .. } = result {
+                transport.follow_record_off(ticket, follow_shared);
+            }
             // T1', a look after every transition (ADR 0073 S5, review delta3 items 1 and 2): a
             // command that changed the pass, recording or count-in state (a latch, a record-off, a
             // count-in, a Stop) is followed by a press look here, before the loop takes another
