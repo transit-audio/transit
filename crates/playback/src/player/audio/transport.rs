@@ -219,6 +219,14 @@ impl Transport {
                 return Err(ActionResult::RecordingNotPlaying);
             }
             let position = timeline.position().map_err(ActionResult::Timeline)?;
+            // Clock follow (rig builds, S7): a punch while following plays latches at the followed
+            // position its frame presents, not the unit-rate timeline's (which runs on from the
+            // followed start at one session sample per frame).
+            #[cfg(feature = "clock-follow-rig")]
+            let position = match (from, self.follow_at) {
+                (None, Some(sample)) => timeline_map::Position { sample, fraction: 0, denominator: 1 },
+                _ => position,
+            };
             // The timeline plays through the frames still presenting what was rendered before and
             // reaches `from` on the frame that presents it (#724, #725).
             let requested = if from.is_some() { ahead } else { 0 };

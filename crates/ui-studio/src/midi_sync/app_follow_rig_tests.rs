@@ -99,7 +99,7 @@ fn a_followed_start_keeps_playing_through_the_host_frame_loop_and_a_local_stop_s
 
 /// One scripted message: on which input, how many ns after the Clock it precedes (negative:
 /// before it), and the byte.
-type Scripted = (PortKey, i64, u8);
+pub(super) type Scripted = (PortKey, i64, u8);
 
 /// The rig's topology (run 6): the followed master `Drum`, and the followers `Keys` and `Brute`,
 /// which receive the master's transport over DIN and are also connected over USB, so their echoes
@@ -125,7 +125,13 @@ fn rig_with_followers(name: &str, follow: bool) -> (Rig, PortKey, PortKey, PortK
 /// `drum` from the first step (none when `bpm` is 0); `script(n, rig)` gives the messages due
 /// around Clock number `n` (0-based; with no Clock, `n` counts steps) and may act on the rig. The
 /// trace: (Clocks sent, transit playing) after every step.
-fn frame_loop(r: &mut Rig, drum: &PortKey, steps: usize, bpm: f64, script: &mut dyn FnMut(u64, &mut Rig) -> Vec<Scripted>) -> Vec<(u64, bool)> {
+pub(super) fn frame_loop(
+    r: &mut Rig,
+    drum: &PortKey,
+    steps: usize,
+    bpm: f64,
+    script: &mut dyn FnMut(u64, &mut Rig) -> Vec<Scripted>,
+) -> Vec<(u64, bool)> {
     const CLOCK: u8 = 0xf8;
     let period = if bpm > 0.0 { 60e9 / (24.0 * bpm) } else { f64::INFINITY };
     let mut next = super::app_sync_tests::host(r.frames()) as f64;

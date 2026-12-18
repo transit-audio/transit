@@ -182,6 +182,10 @@ struct Transport {
     /// Waiting, no deadline) until the followed start, where it latches.
     #[cfg(feature = "clock-follow-rig")]
     follow_record: Option<Waiting>,
+    /// Clock follow (rig builds, S7): while following plays, the followed session sample the next
+    /// consumed output frame presents (the playhead's mapping); a punch latches there.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_at: Option<Samples>,
     /// How long such a start may wait, in output frames (one second).
     wait_frames: u64,
     /// The shown position while a start leads in (#725): until the output frame `until`, which
@@ -494,6 +498,8 @@ impl Audio {
                     waiting: None,
                     #[cfg(feature = "clock-follow-rig")]
                     follow_record: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_at: None,
                     wait_frames: u64::from(device_rate),
                     hold: None,
                     realign: false,
@@ -745,6 +751,8 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;
         let requested = &self.shared.speed;

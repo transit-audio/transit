@@ -979,6 +979,14 @@ impl Follow {
         }
     }
 
+    /// [`Self::shown_q`] while following plays only (none when stopped).
+    fn playing_q(&self, position: Samples) -> Option<f64> {
+        match self.arrangement {
+            Arrangement::Playing { .. } => self.shown_q(position),
+            Arrangement::Idle => None,
+        }
+    }
+
     /// The callback's diagnostics to the slot (relaxed stores).
     fn report(&self) {
         if let Some(slot) = &self.slot {
@@ -1205,12 +1213,31 @@ impl Audio {
         result
     }
 
+    /// S7 (B1): before a punch can latch (each actions service, the followed start's latch), the
+    /// followed session sample of the next consumed output frame: the playhead's mapping
+    /// ([`Self::follow_playhead`]) of the timeline position a latch takes. None unless following
+    /// plays. Bounded: one tempo map lookup.
+    pub(super) fn follow_latch_position(&mut self) {
+        self.transport.follow_at = None;
+        if !self.follow.active() || !self.transport.playing {
+            return;
+        }
+        let Ok(position) = self.transport.timeline.position() else { return };
+        let Some(q) = self.follow.playing_q(position.sample) else { return };
+        let session = self.plans.engine().session();
+        let sample = sample_of(&session.tempo, session.sample_rate, q.max(0.0));
+        if sample.is_finite() {
+            self.transport.follow_at = Some(sample.round() as Samples);
+        }
+    }
+
     /// S7: the recording latch of a Record held for the followed start, right after that start in
     /// the same block (a punch at the position the start presents). A failure (the clock not ready,
     /// a speed other than 1x) is published through the ticket's stage at once: nothing waits on.
     /// The look that follows every transition runs here too, so the pass's capture starts in this
     /// callback (T1').
     fn follow_latch(&mut self, held: Waiting) {
+        self.follow_latch_position();
         {
             let mut live = self.plans.processing();
             let state = &mut self.transport;

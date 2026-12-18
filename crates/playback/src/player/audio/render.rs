@@ -7,6 +7,8 @@ impl Audio {
         let before = (self.transport.pass, self.transport.recording, self.transport.count_in.is_some());
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
+            #[cfg(feature = "clock-follow-rig")]
+            self.follow_latch_position();
             let mut live = self.plans.processing();
             let ahead = self.read.ahead(u64::from(self.sample_rate) * u64::from(self.transport.speed));
             // A failure is published through the ticket's stage (ADR 0062 section 6).

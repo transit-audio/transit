@@ -4,7 +4,7 @@
 //! followed under Transport and Clock (the master owns transport), its Clock at 120 BPM against the
 //! 120 BPM session (a Clock is 1,000 saved samples).
 use super::app_follow_recovery_tests::run_loop;
-use super::app_follow_rig_tests::rig_build;
+use super::app_follow_rig_tests::{frame_loop, rig_build};
 use super::app_follow_tests::{START, STOP};
 use super::app_sync_tests::{Rig, port_json_of};
 use crate::host::lifecycle::TransportPhase;
@@ -86,6 +86,39 @@ fn record_from_stopped_while_following_waits_for_the_devices_start_and_latches_w
     let latch = seen.iter().find(|s| s.0 == 200).and_then(|s| s.5).expect("no latch");
     assert!((0..2_000).contains(&latch), "the pass latched at {latch}, not at the followed start (the top)");
     span(&seen, 326, 380, "the local Stop ended it", &|s| !s.1 && !s.2 && !s.3);
+}
+
+/// B1: a punch on the fly while following plays latches on the followed timeline. The drum machine
+/// at 150 BPM against the 120 BPM session: transit plays the master's bars (a Clock is 1,000 saved
+/// samples), so Record pressed at the master's Clock 250 latches where the master is then, near
+/// (250 - 25) x 1,000 saved samples, not where the elapsed time at one saved sample per frame
+/// would put it (four fifths of that).
+#[test]
+fn a_punch_while_following_latches_at_the_followed_position() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum) = follow_recording("rig-follow-record-punch");
+    let mut seen: Vec<Seen> = Vec::new();
+    let master = drum.clone();
+    frame_loop(&mut r, &drum, 900, 150.0, &mut |n, r| {
+        seen.push(seen_now(n, r));
+        match n {
+            24 => vec![(master.clone(), -1_000_000, START)],
+            250 => {
+                r.run("transport.record", json!({})).unwrap();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    });
+    span(&seen, 30, 250, "the master's Start plays", &|s| s.1 && !s.2);
+    span(&seen, 260, 400, "the punch records while following plays", &|s| s.1 && s.2);
+    let latch = seen.iter().find(|s| s.0 == 300).and_then(|s| s.5).expect("no latch");
+    let musical = (250 - 25) * 1_000;
+    let elapsed = musical * 4 / 5;
+    eprintln!("latched at {latch}; the master at {musical}; elapsed time would say {elapsed}");
+    assert!((latch - musical).abs() < 4_800, "the punch latched at {latch}, the master was at {musical} (elapsed time: {elapsed})");
 }
 
 /// The master's Stop while the pass waits changes nothing (it waits on); a local Stop cancels the
