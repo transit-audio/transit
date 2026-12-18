@@ -82,11 +82,16 @@ fn edge(plan: &Recording, built: &Built) -> Option<Samples> {
 
 /// S2: give each piece of `built` that starts at a punch edge the player's controller state there,
 /// as events at its first tick, ahead of the take's own events on that tick. `held` is the pass's
-/// live controller snapshot (S1), `events` its captured events (samples since the latch).
-pub(crate) fn entry(built: &mut [Built], plan: &Recording, events: &[RecEvent], held: &[Held]) {
+/// live controller snapshot (S1), `events` its captured events (samples since the latch), `shifts`
+/// each track's placement shift (ADR 0073 rule 3.5).
+///
+/// The edge is a placed position and an event's offset is as captured: an event is before the edge
+/// when it is PLACED before it, `o − s < edge − start` (round 3's L3). With a shift, what was played
+/// inside the shift is placed before a punch-in's latch and is the state the take enters with.
+pub(crate) fn entry(built: &mut [Built], plan: &Recording, events: &[RecEvent], held: &[Held], shifts: crate::take_placement::Shifts<'_>) {
     for b in built.iter_mut() {
         let Some(at) = edge(plan, b) else { continue };
-        let before = at.saturating_sub(plan.start);
+        let before = at.saturating_sub(plan.start).saturating_add(shifts.of(b.track).samples);
         let mut state: BTreeMap<(u8, u16), (CtrlEvent, usize)> = BTreeMap::new();
         let mut order = 0;
         let mut fold = |channel: u8, msg: Msg| {

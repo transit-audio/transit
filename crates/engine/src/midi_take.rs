@@ -660,7 +660,7 @@ pub fn prepare(
     let (merged, unplayable, ends) = merged;
     // S2 after the builder: the entry events it generates are never moved one tick early
     // (ADR 0026 amendment 2026-12-13: the move is for recorded events, never generated ones).
-    crate::punch_edges::entry(&mut built, plan, events, held);
+    crate::punch_edges::entry(&mut built, plan, events, held, shifts);
     // Said once the pass is placed, never for a refused one (#25).
     let mut said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
     if estimated {

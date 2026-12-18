@@ -238,3 +238,25 @@ fn the_lead_only_line_counts_only_the_events_before_the_pass_end() {
     let inside = [on(1_000, 60), off(2_000, 60), on(3_000, 62)];
     assert_eq!(lead_only(&inside, &c, Shifts(&shifts(5_000)), 2_500), vec![(T, -4_000, 1_000)], "(b) its span");
 }
+
+/// Round 3's L3 (ADR 0069 section 4.3, S2, at a nonzero shift): a punch-in's entry state is what
+/// was PLAYED before the edge as placed. A controller at `o` = 2,000 inside a 2,400 shift is placed
+/// at -400, before the latch: it is the state the take enters with, written at the clip's first
+/// tick (beside its own hidden event at -16). Control: comparing the captured offset with the
+/// placed edge (`o < edge − start`) leaves it out of the entry state.
+#[test]
+fn a_controller_placed_before_a_punch_in_inside_the_shift_is_its_entry_state() {
+    let cc = ev(2_000, Msg::Cc { cc: 1, value: 50 });
+    let events = [cc, on(10_000, 64), off(12_000, 64)];
+    let mut built = build_with(&events, &cut(96_000, 48_000, 0), None, 2_400);
+    let plan = crate::io::Recording { count_in: Some(0), punch_in: true, ..crate::io::Recording::new(96_000) };
+    let shifts = [TrackShift { track: T, shift: 2_400 }];
+    crate::punch_edges::entry(&mut built, &plan, &events, &[], Shifts(&shifts));
+    let ctrls: Vec<(i64, i32)> = built[0].sequence.ctrls.iter().map(|c| (c.tick, c.value)).collect();
+    assert_eq!(ctrls, vec![(-16, 50), (0, 50)], "the hidden event and the entry state at the clip's start");
+    // Unshifted, the same controller at 2,000 is after the latch: no entry state.
+    let mut plain = build_with(&events, &cut(96_000, 48_000, 0), None, 0);
+    crate::punch_edges::entry(&mut plain, &plan, &events, &[], Shifts(&[TrackShift { track: T, shift: 0 }]));
+    let ctrls: Vec<(i64, i32)> = plain[0].sequence.ctrls.iter().map(|c| (c.tick, c.value)).collect();
+    assert_eq!(ctrls, vec![(80, 50)], "unshifted: played after the latch, no entry state");
+}
