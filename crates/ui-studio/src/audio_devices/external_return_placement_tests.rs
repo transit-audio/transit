@@ -99,6 +99,8 @@ struct Setup {
     /// A second External Instrument "Synth 2" after "Synth" in track order, returning on the same
     /// input with this manual latency.
     second_ms: Option<f32>,
+    /// The start is expected not to be placed: no clip is looked for (the onset reads 0).
+    unplaced: bool,
 }
 
 fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
@@ -164,6 +166,13 @@ fn onset_of(t: &T, folder: &std::path::Path, track: TrackId, tag: &str) -> i64 {
             s.track(track).unwrap().playlists.iter().map(|p| p.clips.len()).sum::<usize>()
         )
     })
+}
+
+/// The one recording notice a degraded-clock pass says of "Take": its start was estimated from the
+/// audio device's timing (the observed start's Estimated outcome, said once per opened input).
+fn start_estimated() -> Vec<(String, String, String)> {
+    let class = transit_engine::recording_notice::START_ESTIMATED.id.0.to_string();
+    vec![(class, "Take".to_string(), transit_engine::recording_notice::START_ESTIMATED_TEXT.to_string())]
 }
 
 /// One pass on `clock`: the return's onset captured at device frame `onset_frame`.
@@ -289,7 +298,7 @@ fn pass(tag: &str, clock: Clock, setup: Setup, onset_frame: u64) -> Landing {
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, &mut compensation);
     let folder = dir.join("Autosave").join(transit_engine::io::sanitize_name(&t.app.engine.session().name));
-    let onset = onset_of(&t, &folder, take, tag);
+    let onset = if setup.unplaced { 0 } else { onset_of(&t, &folder, take, tag) };
     let other = other.map(|o| onset_of(&t, &folder, o, tag));
     let notices = t
         .app
@@ -350,19 +359,35 @@ fn an_external_return_with_a_round_trip_lands_on_the_note_and_never_after_its_ca
 /// The strip's reader of an input whose capture and render run on callbacks of their own keeps
 /// one 256-frame block of slack behind the newest capture block's beginning (the monitor ring's
 /// unpaired alignment), so the frame it reads at the latch is a block earlier than the duplex
-/// ordinal: `T` is that block. The note is where the strip reads the zero-latency onset: the zero
-/// pass's onset plus that `T`. Negative control: `T` taken to the newest capture block's beginning
-/// (the ordinal) lands the take one block early.
+/// ordinal: `T` is the validated stamps' round trip plus that block. The note is where the strip
+/// reads the zero-latency onset: the zero pass's onset plus that `T`. On validated stamps: such a
+/// device publishes no duplex ordinal, so without its own timing its start is not placed (the
+/// observed start). Negative control: `T` taken to the newest capture block's beginning (the
+/// ordinal) lands the take one block early.
 #[test]
 fn a_return_through_independent_capture_and_render_callbacks_lands_on_the_note() {
     const SLACK: i64 = 256;
     let g = onset_frame();
     let setup = |ms: f32| Setup { manual_ms: Some(ms), independent: true, ..Setup::default() };
-    let zero = pass("i-zero", Clock::Degraded, setup(0.0), g);
-    let his = pass("i-his", Clock::Degraded, setup(LATENCY_MS), g + C as u64);
-    assert_eq!(his.onset, zero.onset + SLACK, "on the note the strip plays ({} off)", his.onset - zero.onset - SLACK);
+    let zero = pass("i-zero", Clock::Validated, setup(0.0), g);
+    let his = pass("i-his", Clock::Validated, setup(LATENCY_MS), g + C as u64);
+    let t = T_VALIDATED + SLACK;
+    assert_eq!(his.onset, zero.onset + t, "on the note the strip plays ({} off): {} {:?}", his.onset - zero.onset - t, his.status, his.notices);
     assert!(his.status.contains("Timing estimated on Take: placed by Synth's latency set by hand"), "{}", his.status);
     assert!(!his.status.contains("round trip estimated"), "the reader's position was known: {}", his.status);
+}
+
+/// An Unplaced start (the observed start's refusal: independent callbacks publish no duplex ordinal,
+/// and degraded stamps give no timing of their own): the return is neither shifted nor said to be;
+/// no clip is placed, so nothing about its latency, its round trip or its device is claimed.
+#[test]
+fn an_unplaced_return_start_claims_no_shift() {
+    let setup = Setup { manual_ms: Some(LATENCY_MS), independent: true, unplaced: true, ..Setup::default() };
+    let l = pass("i-unplaced", Clock::Degraded, setup, onset_frame() + C as u64);
+    let status = l.status;
+    assert!(!status.contains("Timing estimated") && !status.contains("latency"), "nothing claimed: {status}");
+    let latency = transit_engine::recording_notice::LATENCY_NOT_APPLIED.id.0;
+    assert!(!l.notices.iter().any(|n| n.0 == latency), "no latency notice: {:?} ({status})", l.notices);
 }
 
 /// Which takes: the same input recorded while "Synth" holds no External Instrument is an ordinary
@@ -450,6 +475,18 @@ fn refusal_pass(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str) -> R
     let mut said: Vec<String> = Vec::new();
     for i in 0..40 {
         if resume && i == 20 {
+            // The first pass latched before the resume (its placement is made by the device clock's
+            // service thread, which an observed start may let wait for the input's timing): waited
+            // for, so the resumed pass's own "may be shifted" is seen apart from the first's.
+            transit_rt::testing::stall::until("the first pass's latch placement is made", || {
+                t.frames(1);
+                t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+            });
+            t.frames(1);
+            let now = t.app.shifted_take(take).outlook;
+            if outlooks.last() != Some(&now) {
+                outlooks.push(now);
+            }
             t.app.run("transport.locate", json!({"at": 96_000})).unwrap();
         }
         let now = t.app.shifted_take(take).outlook;
@@ -545,11 +582,13 @@ fn a_measured_return_lands_on_the_note_said_only_when_its_figure_is_not_current(
     assert_eq!(i64::from(current.compensation), C, "the mix counts the measured C");
     assert_eq!(current.onset, zero.onset, "a current measurement: on the note ({} off)", current.onset - zero.onset);
     assert!(!current.status.contains("Timing estimated"), "nothing said of a current measurement: {}", current.status);
-    assert_eq!(current.notices, Vec::new(), "no recording notice");
+    // The degraded clock's start is Estimated (main's observed start): its own notice, once, and
+    // no notice of the return's.
+    assert_eq!(current.notices, start_estimated(), "no recording notice of the return's");
     let stale = pass("m-stale", Clock::Degraded, Setup { measured: Some(Measured::Stale), ..Setup::default() }, at);
     assert_eq!(stale.onset, zero.onset, "a stale measurement places the take by it");
     assert!(stale.status.contains("Timing estimated on Take: placed by Synth's latency measured at 48 kHz / 128"), "{}", stale.status);
-    assert_eq!(stale.notices, Vec::new(), "the estimate is the report's sentence, no notice of its own");
+    assert_eq!(stale.notices, start_estimated(), "the estimate is the report's sentence, no notice of its own");
     let other = pass("m-other", Clock::Degraded, Setup { measured: Some(Measured::OtherAlignment), ..Setup::default() }, at);
     assert_eq!(other.onset, zero.onset, "measured under another alignment: placed by it");
     assert!(
@@ -561,7 +600,7 @@ fn a_measured_return_lands_on_the_note_said_only_when_its_figure_is_not_current(
     assert_eq!(none.compensation, 0, "no latency known: the mix counts none");
     assert_eq!(none.onset, zero.onset + C, "no latency known: today's placement, the capture position");
     assert!(!none.status.contains("Timing estimated") && !none.status.contains("latency"), "nothing claimed: {}", none.status);
-    assert_eq!(none.notices, Vec::new(), "no recording notice");
+    assert_eq!(none.notices, start_estimated(), "no recording notice of the return's");
 }
 
 /// A return named in another case than the track's input ("in 1" against "In 1": one path, as the
