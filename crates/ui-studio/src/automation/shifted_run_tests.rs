@@ -419,7 +419,11 @@ fn kept_across(row: &str, before: &[(i64, u32)], after: &[(i64, u32)], from: i64
         existing,
         "{row}: the existing points between the run's last point ({from}) and the first new one ({first})"
     );
-    assert!(first >= end, "{row}: no new point inside the refused interval (it ended at {end}): {first}");
+    // The writer opens every run with a guard one sample before its first point, holding the curve
+    // that was there (the curve before a run stays as it was): a run resumed at the interval's end
+    // puts that guard at `end - 1`, and the run's first point at `end`.
+    let guard = first == end - 1 && after.iter().any(|p| p.0 == end && !before.contains(p));
+    assert!(first >= end || guard, "{row}: no new point inside the refused interval (it ended at {end}): {first}");
 }
 
 /// The judgment of 2026-12-14 on the amendment: the run break and the held-control release happen
@@ -536,6 +540,8 @@ fn boundary_row(gap: Gap, mode: AutomationMode, name: &str, hand: Hand) {
         kept_across(&row, &before, &lane_points(&app, t, &lane), from, end);
         // Taken now, asserted after the re-grab (which takes a control and a latch again), so that a
         // run kept across the interval shows first as the points it deletes.
+        let resumed: Vec<(i64, u32)> = lane_points(&app, t, &lane).into_iter().filter(|p| !before.contains(p)).collect();
+        let row = format!("{row} (new points since the refusal: {resumed:?}; run's last point {from}, refusal ended {end})");
         let released = [
             (app.mixer.gesture.is_none(), "the mixer gesture is released"),
             (app.arrange.gesture.is_none(), "the header gesture is released"),

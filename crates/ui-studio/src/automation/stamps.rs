@@ -601,6 +601,43 @@ pub(super) fn step(app: &mut StudioApp, writes: Vec<Write>, stepping: bool) {
     app.engine.set_writing(next, &names);
 }
 
+/// Writing `key` is refused beside a take that may be shifted (ADR 0073 Part 4 as amended for
+/// v0.8.0): its run ends where it last wrote, so the lane is forgotten here as well: nothing of it
+/// is pending, named, released or grouped, and a report of it still on its way writes nothing (its
+/// lane is no longer known). The next step stops naming it to the mix; a later grab names it again.
+pub(super) fn forget_lane(app: &mut StudioApp, key: &Key) {
+    let st = &mut app.auto.stamps;
+    st.pending.retain(|p| &p.key != key);
+    st.named.remove(key);
+    st.lanes.retain(|_, (k, _)| k != key);
+    st.still.remove(key);
+    st.release_after.remove(key);
+    st.releasing.remove(key);
+    st.closing.retain(|(k, _)| k != key);
+    st.release_next.remove(key);
+    st.reclosing.retain(|k| k != key);
+    st.gliding.remove(key);
+    st.groups.remove(key);
+    st.bridge_end.remove(key);
+    st.bridge.remove(key);
+    forget_run(app, key);
+}
+
+/// [`forget_lane`] for every stamped lane of track `t` (refusal begins on it: every run of it ends).
+pub(super) fn forget_track(app: &mut StudioApp, t: TrackId) {
+    let st = &app.auto.stamps;
+    let mut keys: Vec<Key> = st.named.keys().chain(st.releasing.keys()).chain(st.lanes.values().map(|(k, _)| k)).cloned().collect();
+    keys.extend(st.pending.iter().map(|p| p.key.clone()));
+    keys.extend(st.closing.iter().map(|(k, _)| k.clone()));
+    keys.extend(st.groups.keys().chain(st.points.keys()).cloned());
+    keys.retain(|k| k.0 == t);
+    keys.sort_unstable();
+    keys.dedup();
+    for key in keys {
+        forget_lane(app, &key);
+    }
+}
+
 /// A Touch lane released at this step: it is named once more, and its report there is its run's
 /// last point. Returns true when the lane was not named (nothing to close: its run ends now).
 pub(super) fn release(app: &mut StudioApp, key: &Key) -> bool {

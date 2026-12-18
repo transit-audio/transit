@@ -185,6 +185,7 @@ impl StudioApp {
     /// once per pass when it was not said at the start.
     pub(crate) fn end_shifted_run(&mut self, t: TrackId, lane: &Lane) {
         let key = (t, lane.id());
+        super::stamps::forget_lane(self, &key);
         self.auto.last.remove(&key);
         self.auto.last_v.remove(&key);
         self.auto.skipped.remove(&key);
@@ -195,6 +196,9 @@ impl StudioApp {
         }
         if *lane == Lane::Volume && matches!(&self.arrange.gesture, Some(crate::arrange::Gesture::Volume { track, .. }) if *track == t) {
             self.arrange.gesture = None;
+        }
+        if *lane == Lane::Volume {
+            super::grab::end(self, t);
         }
         if !self.auto.shift_said.contains(&t) {
             self.shift_notice(&[t]);
@@ -215,6 +219,9 @@ impl StudioApp {
     pub(crate) fn break_shifted_runs(&mut self, t: TrackId) {
         use AutomationMode as M;
         let latched = self.auto.latched.iter().any(|k| k.0 == t);
+        // The stamped writer's memory of the track's runs too (main's write stamping): nothing of
+        // them is pending or named, and a report still on its way writes nothing.
+        super::stamps::forget_track(self, t);
         self.auto.last.retain(|k, _| k.0 != t);
         self.auto.last_v.retain(|k, _| k.0 != t);
         self.auto.skipped.retain(|k, _| k.0 != t);
@@ -233,6 +240,8 @@ impl StudioApp {
             if matches!(&self.arrange.gesture, Some(crate::arrange::Gesture::Volume { track, .. }) if *track == t) {
                 self.arrange.gesture = None;
             }
+            // A Volume drag in Touch or Latch is a grab (the grab rule): let go with the drag.
+            super::grab::end(self, t);
         }
         if (held || latched) && !self.auto.shift_said.contains(&t) {
             self.shift_notice(&[t]);
