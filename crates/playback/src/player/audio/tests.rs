@@ -30,6 +30,17 @@ pub(super) fn fixture_rates(
     session: Arc<Session>,
     generation: u64,
 ) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+    fixture_on(device_rate, render_rate, session, generation, 0, None)
+}
+/// [`fixture_rates`] on a device with `channels` outputs and the I/O map `io`.
+pub(super) fn fixture_on(
+    device_rate: u32,
+    render_rate: u32,
+    session: Arc<Session>,
+    generation: u64,
+    channels: u16,
+    io: Option<transit_model::IoMap>,
+) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
         position_map: std::sync::atomic::AtomicU64::new(0),
@@ -44,9 +55,13 @@ pub(super) fn fixture_rates(
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
     });
-    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: render_rate, max_block: 512, out_channels: 0, in_channels: 0 };
+    let target =
+        RenderTarget { device: DeviceGeneration(generation), sample_rate: render_rate, max_block: 512, out_channels: channels, in_channels: 0 };
     let key = ClockKey { generation, domain: 1, direction: Direction::Output };
     let (mut control, audio) = pair(target, PlanLimits::default(), key, device_rate, Arc::clone(&shared)).unwrap();
+    if let Some(io) = io {
+        control.sessions.set_io(Arc::new(io));
+    }
     control.request(session, None).unwrap();
     control.service(&mut make);
     (control, audio, shared)

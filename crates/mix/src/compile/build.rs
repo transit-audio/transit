@@ -100,16 +100,20 @@ impl PlanCompiler {
                 Some((t.id, l.saturating_add(hw).saturating_add(crate::external::latency_of(t, &self.io, self.target.sample_rate))))
             })
             .collect();
-        let need1 = path_need(s, &|t: &Track| planned.get(&t.id).copied().unwrap_or(0));
+        let planned_of = |t: &Track| planned.get(&t.id).copied().unwrap_or(0);
+        let need1 = path_need(s, &planned_of);
         let need = need0.max(need1);
-        if need > need0 {
+        // The click line holds Main's whole delay (#801), as planned with the instances made now.
+        let click0 = desc.click;
+        desc.click = click0.max(self.click_cap(main_need(s, need1, &planned_of), true, mode));
+        if need > need0 || desc.click > click0 {
             // Fresh instances need longer lines than measured before they existed: check again.
             let cap_of = |t: &Track, ch: usize| match self.strip_cap(t, ch, need, true, mode) {
                 (_, true) => 0,
                 (cap, false) => cap,
             };
             let key_cap = |t: &Track, ch: usize| self.strip_cap(t, ch, need, true, mode).0;
-            if let Err(e) = measure(s, &self.limits, block, &cap_of, &key_cap) {
+            if let Err(e) = measure(s, &self.limits, block, &cap_of, &key_cap, desc.click) {
                 self.release_planned(per_strip);
                 return Err(e);
             }
@@ -285,6 +289,7 @@ impl PlanCompiler {
         tables.busses = BusTable(busses);
         tables.main = vec![vec![0.0; block]; main_ch];
         tables.pre_click = vec![vec![0.0; block]; main_ch];
+        tables.click = crate::click::ClickLine::new(desc.click, f64::from(self.target.sample_rate), block);
         tables.sinks = desc.sinks.iter().map(|sp| Sink::new(sp, block)).collect();
         tables.io = Arc::clone(&self.io);
         tables.main_meter = StripMeter::prepared(main_ch, self.target.sample_rate);

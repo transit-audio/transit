@@ -94,7 +94,7 @@ fn run(case: Case) -> Trace {
     // Long enough for `laps` laps at the slowest tempo reached (and the half bar before an early
     // case's cycle).
     let frames = bar(case.bpm - 38.0) * (case.laps + 1) + if case.early { bar(case.bpm) / 2 } else { 0 };
-    let timing = Timing { block: case.block, latency: case.lead_ns, hold: None, wake: None };
+    let timing = Timing { block: case.block, latency: case.lead_ns, hold: None, wake: None, ..Timing::default() };
     run_timed(session, pattern(case.delay_ms), &script, frames, 0, timing)
 }
 
@@ -304,7 +304,7 @@ const PERIOD_NS: f64 = 20_833_333.333;
 fn window(event: Event, before: u64) -> Trace {
     let looped = Some(Range { start: 0, end: 192_000 });
     let script = [(0, Action::Play { from: 24_000, looped }), (168_000 - before, event.action())];
-    let timing = Timing { block: 128, latency: 700_000, hold: None, wake: None };
+    let timing = Timing { block: 128, latency: 700_000, hold: None, wake: None, ..Timing::default() };
     run_timed(Session::default(), pattern(WINDOW_DELAY_MS), &script, 168_000 + 96_000 * 3, 0, timing)
 }
 
@@ -420,7 +420,7 @@ fn a_stop_and_a_fresh_play_after_a_locate_in_the_window_lose_no_clock() {
             (165_760, Action::Stop),
             (165_760 + 48_000, Action::Play { from, looped }),
         ];
-        let timing = Timing { block: 128, latency: 700_000, hold: None, wake: None };
+        let timing = Timing { block: 128, latency: 700_000, hold: None, wake: None, ..Timing::default() };
         let config = PortConfig { idle_clock: false, ..pattern(WINDOW_DELAY_MS) };
         let run = |predict| run_ports(Session::default(), &[config], predict, &script, 165_760 + 48_000 * 4, 0, timing).remove(0);
         let (fixed, main) = (run(true), run(false));

@@ -134,6 +134,50 @@ impl transit_dsp::Plugin for Delaying {
     }
 }
 
+/// What `clap:test.seen` was handed, call by call: the transport and the call's frames (one test
+/// reads it, under its own lock).
+pub(in crate::player::audio) static SEEN: std::sync::Mutex<Vec<(transit_dsp::Transport, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// `clap:test.seen`: [`Delaying`] by [`LATENT`] (a latent instrument) that records the transport of
+/// each call in [`SEEN`].
+struct Seen {
+    inner: Delaying,
+    last: Option<transit_dsp::Transport>,
+}
+
+impl transit_dsp::Plugin for Seen {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.inner.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.inner.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn set_transport(&mut self, t: &transit_dsp::Transport) {
+        self.last = Some(*t);
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        if let Some(t) = self.last {
+            SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((t, frames));
+        }
+        self.inner.process(io, frames);
+    }
+    fn latency(&self) -> usize {
+        self.inner.latency()
+    }
+    fn process_status(&self) -> transit_dsp::ProcessStatus {
+        transit_dsp::ProcessStatus::Continue
+    }
+}
+
 /// Note-ons a block can hold.
 const HELD: usize = 64;
 
@@ -197,6 +241,10 @@ pub(in crate::player::audio) fn make(spec: &InstanceSpec) -> Option<NewInstance>
         "clap:test.delay" => Box::new(Delaying::new(Some(LATENT), &VARLAT2)),
         "clap:test.varlat3" => Box::new(Varlat { inner: transit_dsp::create("gain")?, figure: &VARLAT3 }),
         "clap:test.impulse" => Box::new(Impulse { inner: transit_dsp::create("gain")?, pending: [0; HELD], count: 0 }),
+        // `clap:test.delay.<n>`: a delay of exactly `n` samples that reports `n` (the click
+        // alignment matrix's paths).
+        "clap:test.seen" => Box::new(Seen { inner: Delaying::new(Some(LATENT), &VARLAT2), last: None }),
+        id if id.starts_with("clap:test.delay.") => Box::new(Delaying::new(Some(id["clap:test.delay.".len()..].parse().ok()?), &VARLAT2)),
         _ => return None,
     };
     Some(NewInstance { plugin, refused_state: false })

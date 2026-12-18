@@ -528,6 +528,14 @@ mod span_tests;
 mod loop_trace_tests;
 
 #[cfg(test)]
+#[path = "applied_click_matrix_tests.rs"]
+mod click_matrix_tests;
+
+#[cfg(test)]
+#[path = "applied_transport_seen_tests.rs"]
+mod transport_seen_tests;
+
+#[cfg(test)]
 #[path = "applied_804_tests.rs"]
 mod tests_804;
 
@@ -558,3 +566,7 @@ mod idle_start_tests;
 #[cfg(test)]
 #[path = "applied_tempo_clock_tests.rs"]
 mod tempo_clock_tests;
+
+#[cfg(test)]
+#[path = "applied_click_clock_tests.rs"]
+mod click_clock_tests;

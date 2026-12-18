@@ -270,10 +270,29 @@ fn the_track_offset_clears_at_a_locate_or_play_to_the_continuing_sample() {
 fn the_metronome_clicks_every_beat_through_a_50_to_250_sweep() {
     let mut s = Session { tempo: TempoMap::new(50.0, 4, 4).unwrap(), ..Session::default() };
     s.edit.click = true;
+    sweep(&s, 0);
+}
+
+/// #801: the same sweep in a plan whose delay compensation is `LATENT` (an empty track holding
+/// `clap:test.latent`): every beat still clicks once, in order, and the click heard at output frame
+/// `f` is the beat rendered `LATENT` frames before it, where the music of that beat is heard; a
+/// re-anchor does not move a click already on its way. Base failure: the onsets are `LATENT` (20
+/// ms) early, 16 to 83 ticks before their beats across the sweep.
+#[test]
+fn the_metronome_keeps_bar_and_beat_through_the_sweep_with_delay_compensation() {
+    let mut s = Session { tempo: TempoMap::new(50.0, 4, 4).unwrap(), ..Session::default() };
+    s.edit.click = true;
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    s.track_mut(t).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+    sweep(&s, super::super::tests::fakes::LATENT);
+}
+
+/// The sweep of the two tests above on `s`, whose plan delays Main by `compensation` frames.
+fn sweep(s: &Session, compensation: usize) {
     let sr = s.sample_rate;
     let bar3 = s.tempo.tick_to_samples(8 * 960, sr);
     let frames = 512usize;
-    let mut rig = Rig::new(&s);
+    let mut rig = Rig::new(s);
     rig.play(bar3);
     // Each callback's end: (output frames so far, the position the next frame presents, its map).
     let mut ends: Vec<(usize, Samples, TempoMap)> = Vec::new();
@@ -291,7 +310,7 @@ fn the_metronome_clicks_every_beat_through_a_50_to_250_sweep() {
         while rig.left.len() < until {
             step(&mut rig, &mut ends);
         }
-        rig.request(&at_tempo(&s, f64::from(bpm)));
+        rig.request(&at_tempo(s, f64::from(bpm)));
     }
     let until = rig.left.len() + 48_000;
     while rig.left.len() < until {
@@ -319,7 +338,7 @@ fn the_metronome_clicks_every_beat_through_a_50_to_250_sweep() {
             below += 1;
         }
     }
-    let beats: Vec<(usize, f64)> = onsets.iter().map(|&f| (f, tick_at(f) / 960.0)).collect();
+    let beats: Vec<(usize, f64)> = onsets.iter().map(|&f| (f, tick_at(f.saturating_sub(compensation)) / 960.0)).collect();
     // Ten seconds of sweep (150 BPM on average) and a second at 250 BPM: about 30 beats.
     assert!(beats.len() > 25, "{} onsets", beats.len());
     for (i, &(f, beat)) in beats.iter().enumerate() {

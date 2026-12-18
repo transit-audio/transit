@@ -183,6 +183,8 @@ pub(crate) struct PlanTables {
     pub(crate) pre_click: Vec<Vec<f32>>,
     /// The last block mixed a click into `main`, so `pre_click` holds that block's program.
     pub(crate) clicked: bool,
+    /// The metronome click on its way to Main, delayed with the music it counts (#801).
+    pub(crate) click: crate::click::ClickLine,
     pub(crate) main_fmt: ChannelFormat,
     pub(crate) main_meter: StripMeter,
     /// The output paths the session routes to, as laid out for this machine (ADR 0015).

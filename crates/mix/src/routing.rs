@@ -484,6 +484,14 @@ pub(crate) fn path_need(s: &Session, latency: &dyn Fn(&Track) -> usize) -> usize
     need.min(MAX_LATENCY)
 }
 
+/// The longest delay compensation can give Main at the output: `need` ([`path_need`]) plus the
+/// active masters' own latency (ADR 0015 section 6: L = Main's arrival + M at most). The click
+/// line holds this much (#801). Control thread.
+pub(crate) fn main_need(s: &Session, need: usize, latency: &dyn Fn(&Track) -> usize) -> usize {
+    let masters = s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive);
+    need.saturating_add(masters.fold(0usize, |a, t| a.saturating_add(latency(t)))).min(MAX_LATENCY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -33,7 +33,7 @@ const WRAP: u64 = 168_000;
 
 /// `script` on one port per entry of `configs`, as built (`predict`) or with no prediction.
 fn run(configs: &[PortConfig], script: &[(u64, Action)], frames: u64, predict: bool) -> Vec<Trace> {
-    let timing = Timing { block: 128, latency: LEAD_NS, hold: None, wake: None };
+    let timing = Timing { block: 128, latency: LEAD_NS, hold: None, wake: None, ..Timing::default() };
     run_ports(Session::default(), configs, predict, script, frames, 0, timing)
 }
 
