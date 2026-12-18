@@ -186,6 +186,12 @@ struct Transport {
     /// consumed output frame presents (the playhead's mapping); a punch latches there.
     #[cfg(feature = "clock-follow-rig")]
     follow_at: Option<Samples>,
+    /// Clock follow (rig builds, S7 B2): the pass latched at a followed position (`follow_at`): its
+    /// ticket's sequence, the latch's output frame and session sample. While that pass records and
+    /// following plays, each captured MIDI event's frame is the frame a unit-rate clock from this
+    /// latch gives its followed position ([`follow::FollowStamp`]).
+    #[cfg(feature = "clock-follow-rig")]
+    follow_pass: Option<(u64, u64, Samples)>,
     /// How long such a start may wait, in output frames (one second).
     wait_frames: u64,
     /// The shown position while a start leads in (#725): until the output frame `until`, which
@@ -500,6 +506,8 @@ impl Audio {
                     follow_record: None,
                     #[cfg(feature = "clock-follow-rig")]
                     follow_at: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_pass: None,
                     wait_frames: u64::from(device_rate),
                     hold: None,
                     realign: false,
@@ -875,6 +883,9 @@ impl Audio {
         let owner = owner_ticket.map_or(0, start::Ticket::sequence);
         #[cfg(test)]
         self.run_press_hook(PressHookAt::BeforeMidiService);
+        // S7 B2 (rig builds): while a followed pass records, captured events carry its stamp.
+        #[cfg(feature = "clock-follow-rig")]
+        let stamp = self.follow_stamp();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
@@ -883,6 +894,8 @@ impl Audio {
         let press_midi = &mut self.press_midi;
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
+        #[cfg(feature = "clock-follow-rig")]
+        let follow = &self.follow;
         // Whether this service pushed an event for `owner` (K1 after the service, review 1A).
         let mut pushed = false;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
@@ -952,6 +965,17 @@ impl Audio {
                 if let Some(hook) = press_hook.as_mut() {
                     hook(PressHookAt::BeforeCapturePush);
                 }
+                // S7 B2: at its followed position, measured from the pass's latch at the device rate.
+                #[cfg(feature = "clock-follow-rig")]
+                let event = crate::midi_capture::CapturedEvent {
+                    frame: stamp
+                        .and_then(|s| {
+                            let session = live.engine().session();
+                            s.frame(output, follow, &session.tempo, session.sample_rate)
+                        })
+                        .unwrap_or(event.frame),
+                    ..event
+                };
                 capture.push(event);
                 pushed = true;
             } else if press.is_none() && (admitted || write.is_some()) {

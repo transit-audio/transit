@@ -898,6 +898,12 @@ pub struct Processing<'a> {
 }
 
 impl Processing<'_> {
+    /// Clock follow (rig builds, S7 B2): the active engine, read only (a captured event's followed
+    /// position reads the saved tempo map).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) fn engine(&self) -> &MixEngine {
+        self.audio.engine()
+    }
     /// A recording latch: the continuation state goes (ADR 0066 section 7).
     pub fn clear_continuation(&mut self) {
         if !self.audio.faulted() {

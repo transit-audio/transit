@@ -151,3 +151,139 @@ fn a_local_stop_cancels_a_record_waiting_for_the_devices_start() {
     span(&seen, 126, 200, "the local Stop cancelled the wait", &|s| !s.1 && !s.3 && s.4 != Some("Waiting for external start"));
     span(&seen, 206, 280, "the device's Start plays, recording nothing", &|s| s.1 && !s.2 && s.5.is_none());
 }
+
+/// The rig with a keyboard: one armed MIDI track, the drum machine `Drum` followed under Transport
+/// and Clock, and `Keys`, a second input the musician plays (every input reaches the armed track).
+fn follow_recording_with_keys(name: &str) -> (Rig, PortKey, PortKey, transit_model::TrackId) {
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let keys = fake.add_input("Keys");
+    let mut r = Rig::new(fake, name);
+    r.until("the inputs are enumerated", |r| r.app.sync_world().inputs.len() >= 2);
+    let t = r.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    r.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    r.until("every input is open", |r| r.app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.open_inputs == 2));
+    (r, drum, keys, transit_model::TrackId(t))
+}
+
+/// The host frame loop beside the callback for `steps` steps with the master's Clock at `bpm` on
+/// `drum`: its Start just before Clock 24 (so Clock `24 + n` is the master's position `n` Clocks
+/// from the top), each `(clock, bytes)` of `keys_at` delivered on `keys` at the same host time as
+/// that Clock, and `act(n, rig)` run when Clock `n` is due (transport commands). The trace: (Clocks
+/// sent, playing, recording, the latch's saved sample) after every step.
+fn notes_loop(
+    r: &mut Rig,
+    (drum, keys): (&PortKey, &PortKey),
+    steps: usize,
+    bpm: f64,
+    keys_at: &[(u64, [u8; 3])],
+    act: &mut dyn FnMut(u64, &mut Rig),
+) -> Vec<Seen> {
+    let period = 60e9 / (24.0 * bpm);
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut seen = Vec::with_capacity(steps);
+    for _ in 0..steps {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        while next <= now {
+            act(clocks, r);
+            let drum_in = r.fake.input_port(drum).unwrap();
+            if clocks == 24 {
+                assert!(drum_in.deliver_at(0, next as u64 - 1_000_000, &[START]));
+            }
+            assert!(drum_in.deliver_at(0, next as u64, &[0xf8]));
+            for (_, bytes) in keys_at.iter().filter(|(c, _)| *c == clocks) {
+                assert!(r.fake.input_port(keys).unwrap().deliver_at(0, next as u64, bytes), "Keys is not open");
+            }
+            clocks += 1;
+            next += period;
+        }
+        r.settle_ingress();
+        r.step();
+        seen.push(seen_now(clocks, r));
+    }
+    seen
+}
+
+/// The note-ons placed on track `t`: (pitch, the saved session sample of the note's start).
+fn placed_starts(r: &Rig, t: transit_model::TrackId) -> Vec<(u8, i64)> {
+    let s = r.app.engine.session_arc();
+    let (tempo, sr) = (&s.tempo, s.sample_rate);
+    let track = s.track(t).unwrap();
+    let mut out: Vec<(u8, i64)> = track
+        .clips()
+        .iter()
+        .filter_map(|c| match &c.content {
+            transit_model::ClipContent::Midi { sequence } => {
+                let base = tempo.samples_to_ticks(c.start, sr);
+                Some(sequence.notes.iter().map(|n| (n.pitch, tempo.tick_to_samples(base + n.start, sr))).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    out.sort_by_key(|n| n.1);
+    out
+}
+
+/// A Clock at the 120 BPM session in saved samples (48 kHz: a beat is 24,000).
+const CLOCK_SAMPLES: i64 = 1_000;
+/// The follow bound (Round 14: the follower's phase error is under 1 ms; 2 ms at 48 kHz) plus a
+/// sample of rounding.
+const NOTE_BOUND: i64 = 97;
+/// A recorded event keeps the frame the instrument is given it at (ADR 0073 amendment A1, main's
+/// rule): its arrival plus the ingress lookahead, 128 output frames, which while following at 150
+/// against 120 BPM the followed timeline crosses at 1.25 saved samples a frame.
+const LEAD_AT_150: i64 = 160;
+
+/// B2: MIDI notes recorded while following land at the master's beats at a master tempo other than
+/// the session's. The drum machine at 150 BPM against the 120 BPM session: a punch at the master's
+/// Clock 100 (bar 1, beat 4 or so), then a note on each of the master's downbeats of bars 3 to 6
+/// (Clocks 24 + 192, 288, 384, 480), each released 12 Clocks later; a local Stop at Clock 600.
+/// Each note's placed start is the master's position at its Clock, `(clock - 24) x 1,000` saved
+/// samples, plus the ingress lookahead at the followed rate ([`LEAD_AT_150`], as main places a
+/// note: where the instrument was given it), within the follow bound; placed by elapsed time from
+/// the latch (the defect) each note lands 0.8 beat early per bar after the latch (thousands of
+/// samples).
+#[test]
+fn midi_notes_recorded_while_following_land_on_the_masters_beats() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, t) = follow_recording_with_keys("rig-follow-record-notes");
+    let downbeats = [216u64, 312, 408, 504];
+    let mut keys_at: Vec<(u64, [u8; 3])> = Vec::new();
+    for (i, &c) in downbeats.iter().enumerate() {
+        let key = 60 + i as u8;
+        keys_at.push((c, [0x90, key, 100]));
+        keys_at.push((c + 12, [0x80, key, 0]));
+    }
+    let seen = notes_loop(&mut r, (&drum, &keys), 1_400, 150.0, &keys_at, &mut |n, r| match n {
+        100 => {
+            r.run("transport.record", json!({})).unwrap();
+        }
+        600 => {
+            r.run("transport.stop", json!({})).unwrap();
+        }
+        _ => {}
+    });
+    span(&seen, 130, 600, "the punch records while following plays", &|s| s.1 && s.2);
+    r.until("the take is placed", |r| !placed_starts(r, t).is_empty());
+    let placed = placed_starts(&r, t);
+    let expected: Vec<(u8, i64)> =
+        downbeats.iter().enumerate().map(|(i, &c)| (60 + i as u8, (c as i64 - 24) * CLOCK_SAMPLES + LEAD_AT_150)).collect();
+    eprintln!("placed {placed:?}; the master's beats {expected:?}");
+    assert_eq!(placed.len(), expected.len(), "placed {placed:?}, expected {expected:?}");
+    for (got, want) in placed.iter().zip(&expected) {
+        assert!(
+            got.0 == want.0 && (got.1 - want.1).abs() <= NOTE_BOUND,
+            "note {} placed at {}, the master's beat is at {} (placed {placed:?})",
+            want.0,
+            got.1,
+            want.1
+        );
+    }
+}

@@ -462,6 +462,37 @@ fn sample_of(tempo: &transit_time::TempoMap, sr: transit_time::SampleRate, q: f6
     a + (x - k) * (tempo.tick_to_samples_f(k as i64 + 1, sr) - a)
 }
 
+/// S7 B2: the stamp of a MIDI event captured while a pass latched at a followed position records
+/// and following plays. The event's frame is the output frame a unit-rate clock running from the
+/// pass's latch gives the event's FOLLOWED session position: the latch's frame plus (the followed
+/// sample its output frame presents minus the latch's sample) at the device rate. Every reader of
+/// the frame (the take's offsets, the live draw, the MIDI journal and recovery) measures it from the
+/// latch's frame at the device rate, so each reads the followed position; a press lead (captured
+/// before the latch) keeps its own frame. Copied before a MIDI service; bounded: one tempo lookup.
+#[derive(Clone, Copy)]
+pub(in crate::player) struct FollowStamp {
+    latch_frame: u64,
+    latch_sample: Samples,
+    next_output: u64,
+    position: Samples,
+    /// Session samples per output frame (the transport's rate).
+    rate: f64,
+    device_rate: u32,
+}
+
+impl FollowStamp {
+    /// The stamped frame of an event at `output`, mapped as the published playhead is (the
+    /// unit-rate timeline position of `output`, [`Follow::shown_q`], the saved map's sample); `None`
+    /// when following does not play (the event keeps `output`).
+    pub(in crate::player) fn frame(&self, output: u64, follow: &Follow, tempo: &transit_time::TempoMap, sr: transit_time::SampleRate) -> Option<u64> {
+        let ahead = (i128::from(output) - i128::from(self.next_output)) as f64 * self.rate;
+        let q = follow.playing_q(self.position.saturating_add(ahead.round() as i64))?;
+        let sample = sample_of(tempo, sr, q.max(0.0));
+        let frame = self.latch_frame as f64 + (sample - self.latch_sample as f64) * f64::from(self.device_rate) / f64::from(sr.hz().max(1));
+        (frame.is_finite() && frame >= 0.0).then(|| frame.round() as u64)
+    }
+}
+
 /// The callback's follow state: the three domains as last adopted, kept apart, and transit's
 /// arrangement position.
 #[derive(Default)]
@@ -1229,6 +1260,22 @@ impl Audio {
         if sample.is_finite() {
             self.transport.follow_at = Some(sample.round() as Samples);
         }
+    }
+
+    /// S7 B2: the stamp for the MIDI events this service captures ([`FollowStamp`]): only while the
+    /// pass latched at a followed position records and following plays.
+    pub(super) fn follow_stamp(&self) -> Option<FollowStamp> {
+        let state = &self.transport;
+        if !self.follow.active() || !state.playing || !state.recording {
+            return None;
+        }
+        let (ticket, latch_frame, latch_sample) = state.follow_pass?;
+        if state.pass.map(start::Ticket::sequence) != Some(ticket) {
+            return None;
+        }
+        let rate = state.rate.numerator() as f64 / state.rate.denominator().max(1) as f64;
+        let position = state.timeline.position().ok()?.sample;
+        Some(FollowStamp { latch_frame, latch_sample, next_output: state.timeline.next_output(), position, rate, device_rate: self.device_rate })
     }
 
     /// S7: the recording latch of a Record held for the followed start, right after that start in

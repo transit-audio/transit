@@ -291,6 +291,14 @@ impl Transport {
         // A recording latch clears the continuation, so a take is recorded against material at
         // its stored place (ADR 0066 sections 5 and 7).
         live.clear_continuation();
+        // S7 B2: a pass latched at a followed position stamps its captured MIDI from this latch.
+        #[cfg(feature = "clock-follow-rig")]
+        {
+            self.follow_pass = match (from, self.follow_at) {
+                (None, Some(_)) => Some((ticket.sequence(), point.output_frame, point.position.sample)),
+                _ => None,
+            };
+        }
         self.recording = true;
         self.pass = Some(ticket);
         // The press path's view of this pass's press from now on (`Audio::follow_press`).
