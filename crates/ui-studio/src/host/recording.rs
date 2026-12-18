@@ -757,8 +757,7 @@ impl StudioApp {
                     .collect()
             })
             .unwrap_or_default();
-        // The MIDI cut and the audio cut use the one end, past which lies what was stamped at or
-        // after it (ADR 0069 section 1.5); while following, the MIDI's own (`follow_midi_cut`).
+        // The MIDI and audio cuts share one end (ADR 0069 section 1.5); while following, the MIDI has its own (`follow_midi_cut`).
         if let Some(applied) = midi_applied {
             events.retain(|e| e.offset < applied);
         }
