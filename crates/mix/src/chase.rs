@@ -274,7 +274,17 @@ fn scan_writes(
         let base = s.tempo.samples_to_ticks(clip.start, sr);
         let grid = grid_end(s, clip);
         let looping = midi_loop_frame(s, clip);
+        // A write at or after the limit is never kept, so in a clip that is not looped it is passed
+        // by its tick alone, without reading it or charging it: the reading of a destination with
+        // nothing written before the position is not held up by what the clip writes later. The
+        // tick bound keeps two ticks of margin over the sample bound (as playback's own window).
+        let future =
+            looping.is_none().then(|| s.tempo.samples_to_ticks(most.min(grid), sr).saturating_sub(base).saturating_sub(rtp.delay).saturating_add(2));
         while let Some(c) = sequence.ctrls.get(at.event) {
+            if future.is_some_and(|f| c.tick >= f) {
+                at.event += 1;
+                continue;
+            }
             if !take(budget, 1) {
                 return false;
             }
@@ -520,13 +530,13 @@ pub enum Restore {
 
 /// The kind (or the bank and program group) at `cursor` of one destination channel's values
 /// `table`: handed to `emit` (the writing track's index and what to send) unless unwritten or sent
-/// by playback since the jump (`sent`), within `budget`. The group goes whole or not at all, never
-/// split across blocks; playback's own bank select or program since the jump cancels the whole
-/// group, so a chased program never lands on playback's bank.
+/// by playback since the jump (`sent`), within `budget`. The group is `group`
+/// ([`PortChase::group`]); it goes whole or not at all, never split across blocks.
+#[allow(clippy::too_many_arguments)]
 fn step(
     table: &[Write],
     sent: &Sent,
-    landing_program: bool,
+    group: Option<(BankProgram, u32)>,
     channel: u8,
     cursor: &mut usize,
     budget: &mut usize,
@@ -534,12 +544,11 @@ fn step(
 ) -> Step {
     let Some(&id) = ORDER.get(*cursor) else { return Step::Done };
     if *cursor == GROUP {
-        let (group, track) = bank_and_program_group(table, landing_program);
-        let need = group.sends(None).iter().flatten().count();
-        if need == 0 || [0, 32, PROGRAM].iter().any(|&id| has(sent, id)) {
+        let Some((group, track)) = group else {
             *cursor += 3;
             return Step::Moved;
-        }
+        };
+        let need = group.sends(None).iter().flatten().count();
         if need > *budget {
             return Step::Blocked;
         }
@@ -731,11 +740,49 @@ struct PortChase {
     /// The index of a track that played to the port at the jump (`u32::MAX`: none known): the
     /// reading compares each track's port with its port, not by the key's hash.
     reference: u32,
+    /// The port's first turn has come (its values were read): `left` is exact from then on.
+    turned: bool,
+    /// Per destination channel, a program playback met while the channel's bank was still owed
+    /// ([`NO_PROGRAM`]: none), and the index of the track that played it: the chase sends it with
+    /// the bank in force ([`ExternalChase::hold_program`]).
+    held: [u8; 16],
+    held_track: [u32; 16],
 }
+
+/// No program held ([`PortChase::held`]).
+const NO_PROGRAM: u8 = u8::MAX;
 
 impl PortChase {
     fn new(key: u64, jump: Jump, at: Samples) -> Self {
-        Self { key, jump, at, landing_program: 0, cursor: [0; 16], sent: [[0; 3]; 16], left: u16::MAX, marked: false, reference: u32::MAX }
+        Self {
+            key,
+            jump,
+            at,
+            landing_program: 0,
+            cursor: [0; 16],
+            sent: [[0; 3]; 16],
+            left: u16::MAX,
+            marked: false,
+            reference: u32::MAX,
+            turned: false,
+            held: [NO_PROGRAM; 16],
+            held_track: [0; 16],
+        }
+    }
+
+    /// The bank and program group still to go on `channel` from these `values` (as [`step`] sends
+    /// it) and the track it travels with: a held program goes with the bank in force at the
+    /// position; otherwise the group in force, unless it sends nothing or playback sent a bank
+    /// select or program since the jump.
+    fn group(&self, values: &[Write], channel: usize) -> Option<(BankProgram, u32)> {
+        let landing = self.landing_program & (1 << (channel & 15)) != 0;
+        let (group, track) = bank_and_program_group(values, landing);
+        if let Some(&program) = self.held.get(channel).filter(|&&p| p != NO_PROGRAM) {
+            let held = BankProgram { selecting: group.latch, program: Some(program), latch: group.latch };
+            return Some((held, self.held_track.get(channel).copied().unwrap_or(track)));
+        }
+        let cancelled = self.sent.get(channel).is_none_or(|sent| [0, 32, PROGRAM].iter().any(|&id| has(sent, id)));
+        (group.sends(None).iter().any(Option::is_some) && !cancelled).then_some((group, track))
     }
 
     /// The block at the jump position, before anything of this chase went out.
@@ -918,6 +965,30 @@ impl ExternalChase {
         }
     }
 
+    /// Playback meets `program` of the track at index `track` on the port `key` and zero-based
+    /// `channel` while that port's chase still owes the channel's bank (its group not yet gone, and
+    /// no bank select from playback there since the jump): the chase keeps the program and sends it
+    /// with the bank in force at the position, when the port's values are read (ADR 0071 C2: a
+    /// program never lands on another bank); the caller does not push it. A later one replaces it.
+    /// False: the caller sends it as usual.
+    pub fn hold_program(&mut self, key: u64, channel: u8, program: u8, track: u32) -> bool {
+        let c = usize::from(channel & 15);
+        let Some(p) = self.ports.iter_mut().find(|p| p.key == key && p.left & (1 << c) != 0) else { return false };
+        let owed = p.cursor.get(c).is_some_and(|&k| usize::from(k) <= GROUP) && p.sent.get(c).is_some_and(|s| !has(s, 0) && !has(s, 32));
+        if owed && let (Some(h), Some(t)) = (p.held.get_mut(c), p.held_track.get_mut(c)) {
+            *h = program & 0x7F;
+            *t = track;
+        }
+        owed
+    }
+
+    /// Whether the port `key`'s values are still being read (its first turn has not come): a note
+    /// [`Self::continuing`] there waits on transit's reading of the session, not on the restoration.
+    #[must_use]
+    pub fn reading(&self, key: u64) -> bool {
+        self.ports.iter().any(|p| p.key == key && !p.turned)
+    }
+
     /// The chase of the block `pos..pos + frames` (render positions), at its start, before its own
     /// events: for each pending port in turn, the values in force at its jump position on each
     /// destination channel, kind by kind across the channels in the fixed order, at most
@@ -1004,6 +1075,7 @@ impl ExternalChase {
                 }
             });
             port.left = left_channels(&self.table, &port);
+            port.turned = true;
             if port.done() {
                 self.ports.remove(i);
             } else {
@@ -1181,9 +1253,8 @@ fn left_channels(table: &[Write], port: &PortChase) -> u16 {
         let mut at = usize::from(cursor);
         while let Some(&id) = ORDER.get(at) {
             let pending = if at == GROUP {
-                let (group, _) = bank_and_program_group(values, port.landing_program & (1 << channel) != 0);
                 at += 3;
-                group.sends(None).iter().any(Option::is_some) && ![0, 32, PROGRAM].iter().any(|&id| has(sent, id))
+                port.group(values, channel).is_some()
             } else {
                 at += 1;
                 values.get(usize::from(id)).is_some_and(|w| w.is_set()) && !has(sent, usize::from(id))
@@ -1204,15 +1275,14 @@ fn send_port(table: &[Write], port: &mut PortChase, budget: &mut usize, emit: &m
         let Some(phase) = port.cursor.iter().copied().min().map(usize::from).filter(|&c| c < KINDS) else { return false };
         for channel in 0u8..16 {
             let c = usize::from(channel);
-            let (Some(cursor), Some(sent)) = (port.cursor.get_mut(c), port.sent.get(c)) else { continue };
-            if usize::from(*cursor) != phase {
-                continue;
-            }
+            let Some(mut at) = port.cursor.get(c).map(|&k| usize::from(k)).filter(|&k| k == phase) else { continue };
             let values = table.get(c * IDS..(c + 1) * IDS).unwrap_or(&[]);
-            let mut at = usize::from(*cursor);
-            let landing_program = port.landing_program & (1 << c) != 0;
-            let step = step(values, sent, landing_program, channel, &mut at, budget, emit);
-            *cursor = u8::try_from(at).unwrap_or(u8::MAX);
+            let group = (at == GROUP).then(|| port.group(values, c)).flatten();
+            let Some(sent) = port.sent.get(c) else { continue };
+            let step = step(values, sent, group, channel, &mut at, budget, emit);
+            if let Some(cursor) = port.cursor.get_mut(c) {
+                *cursor = u8::try_from(at).unwrap_or(u8::MAX);
+            }
             if step == Step::Blocked {
                 return true;
             }
