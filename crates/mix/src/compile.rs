@@ -453,6 +453,17 @@ impl PlanCompiler {
         crate::low_latency::route_latency(s, &self.io, target, &self.active.raw_latencies(self.live_input), &bypass, track)
     }
 
+    /// The delay the active plan executes before the hardware insert at `slot` of `track` sends
+    /// (ADR 0073 rule 2.3's SENT shift for a take recording its return): the strip's input arrival
+    /// (an aux's bus arrival), its instrument and MIDI effect chain, and its running slots before
+    /// `slot`, as the plan's compensation counts them. None when the slot holds no running insert.
+    #[must_use]
+    pub fn hardware_send_delay(&self, s: &Session, track: TrackId, slot: usize) -> Option<usize> {
+        let bypass = self.low_latency_bypasses();
+        let target = RenderTarget { in_channels: if self.live_input { self.target.in_channels } else { 0 }, ..self.target };
+        crate::low_latency::send_age(s, &self.io, target, &self.active.raw_latencies(self.live_input), &bypass, track, slot)
+    }
+
     /// A compiler for an engine made with [`MixEngine::realtime`]`(target)`.
     #[must_use]
     pub fn new(target: RenderTarget, limits: PlanLimits) -> Self {

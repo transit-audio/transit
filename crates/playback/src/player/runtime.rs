@@ -136,6 +136,9 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn own_latency(&self, session: &transit_model::Session, track: transit_model::TrackId) -> usize {
         self.control.sessions.bridge.own_latency(session, track)
     }
+    pub fn hardware_send_delay(&self, session: &transit_model::Session, track: transit_model::TrackId, slot: usize) -> Option<usize> {
+        self.control.sessions.bridge.hardware_send_delay(session, track, slot)
+    }
 
     pub fn update_session(&mut self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
         self.request_session(session, false)

@@ -46,6 +46,13 @@ impl Player {
         self.owner().map(|o| o.own_latency(session, track)).unwrap_or(0)
     }
 
+    /// The delay the active plan executes before the hardware insert at `slot` of `track` sends,
+    /// in device frames ([`transit_mix::PlanCompiler::hardware_send_delay`]). None without a
+    /// runtime or a running insert there.
+    pub fn hardware_send_delay(&self, session: &transit_model::Session, track: transit_model::TrackId, slot: usize) -> Option<usize> {
+        self.owner().ok().and_then(|o| o.hardware_send_delay(session, track, slot))
+    }
+
     pub fn latest_plan_state(&self) -> Option<super::super::RequestState> {
         self.owner().ok().map(|o| o.requested_state().1)
     }

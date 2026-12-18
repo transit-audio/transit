@@ -7,8 +7,10 @@
 //! latency is MONITORED; any other audio track recording a device input is HEARD; an instrument
 //! track is MONITORED; a MIDI track with an external destination is HEARD. An audio track whose
 //! input is the return of an External Instrument or a hardware insert is SENT by route, whatever
-//! its setting: its shift is not resolved here (the External Instrument's is on its own line; the
-//! hardware insert's is not built), so it keeps today's placement. A MIDI track with no external
+//! its setting. The External Instrument's shift is resolved by its own preparation
+//! ([`super::external_return`]); a hardware insert's return is shifted here, with the switch on, by
+//! the delay the plan executes before that insert sends (rule 2.3's table: the strip's arrival,
+//! head and the slots before it). A MIDI track with no external
 //! destination is left unresolved: the record's `Auto` says HEARD, while its notes are monitored
 //! through a hosted instrument the track routes to (a question for the record, see the step's
 //! notes), so it keeps today's placement.
@@ -29,7 +31,8 @@
 //! HEARD take keeps today's placement, its MIDI shift 0 and its press walk 0, and the automation
 //! refusal's seam answers it as a take placed with no shift. The switch does NOT gate an External
 //! Instrument's return (SENT, [`super::external_return`]): that shift is applied whether the switch
-//! is on or off, and this module never overwrites what that preparation wrote. With the switch on a
+//! is on or off, and this module never overwrites what that preparation wrote. A hardware insert's
+//! return IS behind the switch (whether it should be is the activation's question). With the switch on a
 //! MONITORED take also records its reference with a shift of 0 (placement unchanged). The landing
 //! that turns it on is the one that carries the compensated click in the same push (ADR 0073
 //! section 6): a take played to today's early click would land `D_L` early without it. Tests turn
@@ -118,6 +121,26 @@ impl StudioApp {
         })
     }
 
+    /// The SENT shift of a take on `track` recording a hardware insert's return (rule 2.3's table):
+    /// the delay the active plan executes before that insert sends, in session samples. None when
+    /// the track's input is no hardware insert's return, or an External Instrument also names it
+    /// (the External Instrument wins), or no insert there runs.
+    fn hardware_return_shift(&self, track: TrackId) -> Option<Samples> {
+        let s = self.engine.session();
+        let transit_model::Route::Hardware(input) = &s.track(track)?.mixer.input else { return None };
+        if s.tracks.iter().any(|t| t.external_instrument().is_some_and(|e| &e.ret == input)) {
+            return None;
+        }
+        let (owner, slot) = s.tracks.iter().find_map(|t| {
+            t.mixer.inserts.iter().position(|i| i.as_ref().and_then(|i| i.hardware.as_ref()).is_some_and(|h| &h.ret == input)).map(|k| (t.id, k))
+        })?;
+        let frames = u64::try_from(self.player.as_ref()?.hardware_send_delay(s, owner, slot)?).ok()?;
+        let device = self.recorder.as_ref().map_or(0, |r| u64::from(r.sample_rate));
+        let session = u64::from(s.sample_rate.hz());
+        let samples = if device == 0 || session == 0 || device == session { frames } else { (frames * session + device / 2) / device };
+        Samples::try_from(samples).ok()
+    }
+
     /// At preparation: every armed track's reference, logged; with the switch on, each HEARD or
     /// MONITORED audio take's placement carries it, a HEARD take's shift still to latch (rule 3.12).
     /// A SENT or unresolved take is left as prepared (an External Instrument's return keeps what its
@@ -147,7 +170,13 @@ impl StudioApp {
                     self.placement.heard_tracks.push(take.track);
                 }
                 Some(Reference::Monitored) => take.placement = Some(ResolvedPlacement { reference: Some(Reference::Monitored), shift: Some(0) }),
-                _ => {}
+                Some(Reference::Sent) => {
+                    if let Some(shift) = self.hardware_return_shift(take.track) {
+                        log::info!("recording: a hardware insert's return, shifted by its send delay {shift} samples (ADR 0073 rule 2.3)");
+                        take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
+                    }
+                }
+                None => {}
             }
         }
         self.placement.heard_lookback = self.heard.latency.map_or(0, |l| Samples::try_from(l.compensation).unwrap_or(0));

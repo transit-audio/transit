@@ -150,6 +150,46 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
     if !s.edit.delay_compensation {
         return 0;
     }
+    let (main, other) = walk_ages(s, io, target, raw, selected, &mut |_, _, _| {});
+    let costs = Paths::new(s, io, target, true).costs(s, io, target, raw, selected, true);
+    let master = costs.last().copied().unwrap_or(0);
+    main.saturating_add(master).max(other)
+}
+
+/// The age of the audio a hardware insert at slot `slot` of `track` sends, as the plan's
+/// compensation plays it (ADR 0073 rule 2.3's SENT shift): the strip's input arrival (an aux's bus
+/// arrival, so upstream track and bus latency), its instrument and MIDI effect chain, and its
+/// running slots before `slot`, each with any keyed pre-slot delay. None when the slot holds no
+/// running insert.
+pub(crate) fn send_age(
+    s: &Session,
+    io: &transit_model::IoMap,
+    target: RenderTarget,
+    raw: &SlotLatencies,
+    selected: &BTreeSet<u64>,
+    track: TrackId,
+    slot: usize,
+) -> Option<usize> {
+    let mut age = None;
+    walk_ages(s, io, target, raw, selected, &mut |t, k, a| {
+        if t == track && k == slot {
+            age = Some(a);
+        }
+    });
+    age
+}
+
+/// The walk [`shared_latency`] counts: every live strip in render order, its arrival and its slots;
+/// `at_slot(track, k, age)` for each running insert slot with the age of the audio it reads. Returns
+/// the latest arrival at Main (before the master chain) and at an output path.
+fn walk_ages(
+    s: &Session,
+    io: &transit_model::IoMap,
+    target: RenderTarget,
+    raw: &SlotLatencies,
+    selected: &BTreeSet<u64>,
+    at_slot: &mut dyn FnMut(TrackId, usize, usize),
+) -> (usize, usize) {
     let mut graph = RouteScratch::new();
     graph.reserve(s);
     graph.layer(s);
@@ -188,6 +228,7 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
             if !ins.active || ins.bypass || selected.contains(&ins.uid.get()) {
                 continue;
             }
+            at_slot(t.id, k, arrive.saturating_add(own.min(MAX_LATENCY)));
             if ins.hardware.is_some() {
                 if target.in_channels > 0 {
                     own = own.saturating_add(hw.iter().find(|h| usize::from(h.slot) == k && h.runs()).map_or(0, |h| h.latency as usize));
@@ -226,9 +267,7 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
             other = other.max(end);
         }
     }
-    let costs = Paths::new(s, io, target, true).costs(s, io, target, raw, selected, true);
-    let master = costs.last().copied().unwrap_or(0);
-    main.saturating_add(master).max(other)
+    (main, other)
 }
 
 struct Paths {

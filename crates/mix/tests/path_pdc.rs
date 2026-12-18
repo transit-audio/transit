@@ -816,3 +816,27 @@ fn a_tracks_own_path_to_main_is_its_whole_route() {
     assert_eq!(render(&s).1, 1_088, "the plan's compensation with the master insert");
     assert_eq!(path(&s), [1_088, 64, 1_088], "the master chain is on every path to the ears");
 }
+
+/// ADR 0073 rule 2.3's SENT shift for a hardware insert's return: the delay the plan executes
+/// before the send. First on an aux fed by a track carrying 2,400 (the record's example): the aux's
+/// bus arrival, 2,400 (a slots-only sum gives 0, 2,400 short). After a 300-sample insert on the same
+/// strip: 2,700 (the slots before it count; the slot after it does not). None for an empty slot.
+#[test]
+fn a_hardware_inserts_send_delay_is_its_strips_arrival_and_the_slots_before_it() {
+    let mut s = session();
+    let src = impulse_track(&mut s, "Src");
+    s.track_mut(src).unwrap().mixer.inserts[0] = Some(delay(2_400));
+    let b = bus(&mut s, "B");
+    let first = aux(&mut s, "First", b, vec![Insert::hardware("Out 3", "In 3"), delay(50)], Route::Main);
+    let after = aux(&mut s, "After", b, vec![delay(300), Insert::hardware("Out 4", "In 4"), delay(50)], Route::Main);
+    s.track_mut(src).unwrap().mixer.output = Route::Bus(b);
+    let mut compiler = PlanCompiler::new(target(), PlanLimits::default());
+    let mut make = |spec: &InstanceSpec, _: transit_mix::SlotGen| instance(&s, spec).map(|plugin| NewInstance { plugin, refused_state: false });
+    let mut env = compiler.compile(Arc::new(s.clone()), compiler.active(), PlanGeneration::from_raw(1), &mut make).unwrap();
+    let mut mix = MixEngine::realtime(target());
+    assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted);
+    compiler.reclaim(env);
+    assert_eq!(compiler.hardware_send_delay(&s, first, 0), Some(2_400), "first on the aux: its bus arrival");
+    assert_eq!(compiler.hardware_send_delay(&s, after, 1), Some(2_700), "after a 300 insert on the aux");
+    assert_eq!(compiler.hardware_send_delay(&s, after, 3), None, "an empty slot");
+}

@@ -619,6 +619,11 @@ impl Control {
         self.compiler.own_latency(session, track)
     }
 
+    /// See [`transit_mix::PlanCompiler::hardware_send_delay`].
+    pub fn hardware_send_delay(&self, session: &Session, track: TrackId, slot: usize) -> Option<usize> {
+        self.compiler.hardware_send_delay(session, track, slot)
+    }
+
     pub fn set_io(&mut self, io: Arc<IoMap>) {
         self.io = io;
     }
