@@ -508,3 +508,96 @@ url = "https://github.com/transit-audio/transit/compare/7d8d3cdf533acde9c821bcb7
 bullets = [
   "Locked clips (#819): a move, copy, paste, import, bounce, new MIDI clip or recording that would land on a time-locked or edit-locked clip is now refused whole instead of cutting it. Nothing changes and the status line names the track, and the arrangement hatches the drop before you release. The edit lock protects a clip's content, position and playback behavior, not its name, color or rating. Cut, Copy and Delete of selected clips keep locked clips and say so. The user guide has a Locked clips section.",
 ]
+
+[[entries]]
+id = "landing-241488b0"
+kind = "landing"
+date = 2026-12-16T22:16:48Z
+url = "https://github.com/transit-audio/transit/compare/23a6e3678df926f78293b4f8aa568a592ab10a17...241488b0561fc5af15129b1a606d727d9085e7e2"
+bullets = [
+  "Latency compensation (#837): under heavy CPU load, a track whose plug-ins add latency could be left out of the mix's compensation for the first blocks of playback or right after its plug-ins changed, so other parts, monitored returns and recorded takes included, were heard and placed early by that track's latency and then jumped back. A track's plug-in latency now always counts, from the first block.",
+]
+
+[[entries]]
+id = "landing-5bfabd2f"
+kind = "landing"
+date = 2026-12-17T04:48:56Z
+url = "https://github.com/transit-audio/transit/compare/35c17380ab588b6bff5504275d3d548ae0e4063f...5bfabd2fa7152379da227f30b33deac92e5f710b"
+bullets = [
+  "⚠️ Recordings could be lost (#846): in v0.6.2 through v0.7.6, pressing Record right after arming a track could discard the take, with a misleading message telling you to check the disk. On some audio setups this could happen at any buffer size, and at large buffer sizes on any setup. Now the take is placed where the timing allows: a start up to one audio buffer early is placed, marked approximate. Otherwise the take is always kept and listed as kept but not placed, including after a crash. One gap remains: a crash within about a second of a take being kept brings it back placed at the wrong time instead of listed; the audio itself is kept.",
+]
+
+[[entries]]
+id = "landing-36af494b"
+kind = "landing"
+date = 2026-12-17T07:43:45Z
+url = "https://github.com/transit-audio/transit/compare/5be8796459a42def5a920bee5c903946935d442a...36af494bb71e3cc31bd5920badc1655e9ac7478c"
+bullets = [
+  "The External Instrument card is redesigned (#851): MIDI Out, Return, Latency and Gain sit in labeled rows, the MIDI Out and Return lists open upward and work from the keyboard, and the latency field always shows the figure in use. Measure plays test notes to your synth and times them on the return, with a level bar while it runs, and the status row says what the figure is based on and warns when the buffer or rate changed since. A latency you type by hand stays in force, with the measured figure one click away; a failed Measure's message can be dismissed and goes when you act. Measure again no longer flickers between available and unavailable on interfaces whose driver delivers buffers in bunches.",
+  "Lock clips from the arrangement (#841): right-click a clip and choose Lock Position or Lock Editing (Unlock when every selected clip already has that lock); it acts on the selected clips and is one undo step. A locked clip shows a lock before its name, and hovering it says which lock. The user guide names the right place, and the two commands no longer claim shortcuts that belong to Loop Selection and Devices.",
+  "Replaced instruments (#838): when an instrument whose extra output feeds another track is replaced, that track's input tip now names the instrument by its name instead of an internal code, and says what to do: put it back or pick another input.",
+  "Edit-locked clips (#848): Separate, Heal or a trim next to an edit-locked clip could leave a track's clips out of time order; they now stay in order. Not in any released version.",
+]
+
+[[entries]]
+id = "landing-0d7bfc4b"
+kind = "landing"
+date = 2026-12-17T13:19:01Z
+url = "https://github.com/transit-audio/transit/compare/814d38d6fe6a1626c1326e107e78e39cf8361728...0d7bfc4b54d77183eac099ef4e404cb4460bd880"
+bullets = [
+  "A hardware sequencer following transit with a negative Delay no longer drifts late after the first loop (#804).",
+]
+
+[[entries]]
+id = "landing-c91c0287"
+kind = "landing"
+date = 2026-12-17T16:44:44Z
+url = "https://github.com/transit-audio/transit/compare/cc0c5e1a1881ad28e50c4ed9809cfe074ed118ad...c91c0287bb37f2b123839404354fe27e2b8b8c9f"
+bullets = [
+  "Recording tells you what it lost (#801). When a take misses something, the notice names the tracks and says what: MIDI the input queue dropped, notes played before the count-in, controller positions it could not keep.",
+  "MIDI you play right as you press Record is kept with the take, pedal and controller positions included. When it cannot be kept, the take says so on the tracks it affects.",
+  "A take that cannot be placed still tells you everything else it lost, not just why it was refused.",
+  "A recovered session says when MIDI was not recovered: a take journal cut short, or a pass kept unplaced.",
+]
+
+[[entries]]
+id = "landing-6c96b802"
+kind = "landing"
+date = 2026-12-17T20:22:33Z
+url = "https://github.com/transit-audio/transit/compare/db7426fa69df82347fc3a0ca2bafec87fce2f448...6c96b80279ce866c612ac7ee314f223dbede9c79"
+bullets = [
+  "Automation now writes what you heard (#614). Ride a fader in Write, Touch or Latch and the points land where the sound actually changed, even behind latency-heavy plug-ins.",
+  "A whole pass is one Undo (#847): press Mute, Solo or Arm, or reset the fader while you write, and one Undo still takes the whole pass back, while a rename or another track's edit stays its own step.",
+  "When a plug-in's latency changes mid-pass, Write bridges the few milliseconds it can't be sure of with a straight line between the values you heard on either side.",
+]
+
+[[entries]]
+id = "landing-4f39af42"
+kind = "landing"
+date = 2026-12-18T01:21:44Z
+url = "https://github.com/transit-audio/transit/compare/cb38d301fe18bb8c0f619d6e63d1822605a41afd...4f39af4214e0bd0a67b568c623532da9e97f6b15"
+bullets = [
+  "Stopping right after a punch-in no longer freezes transit when the audio input had not delivered yet.",
+]
+
+[[entries]]
+id = "landing-e2b795cc"
+kind = "landing"
+date = 2026-12-18T03:32:13Z
+url = "https://github.com/transit-audio/transit/compare/8776419430a8d91764ff97a7227481d3e33243f5...e2b795cc68cd945b3e430fa7178a30dbcf92f4ec"
+lead = "Recording starts are placed from your audio interface's own timing."
+bullets = [
+  "A take's start is placed from the timing your audio interface reports, and said as exact, estimated, or kept but not placed.",
+  "A recording whose start cannot be placed is kept, never thrown away, and the report says so first.",
+  "Punch in on the fly keeps what you played from the moment you pressed Record, audio and MIDI on the same line.",
+]
+
+[[entries]]
+id = "landing-377e66e3"
+kind = "landing"
+date = 2026-12-18T06:32:08Z
+url = "https://github.com/transit-audio/transit/compare/1c69515071c9d77333691be3c3280c8e424d6ccd...377e66e3d7a82865b6358aaa1e43b38db0d01748"
+bullets = [
+  "A hardware synth recorded through an External Instrument track now lands on the beat (#851).",
+  "Automation is not written on that track while it records: write it after the take (#801).",
+]

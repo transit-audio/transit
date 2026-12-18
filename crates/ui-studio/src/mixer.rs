@@ -49,6 +49,8 @@ mod short;
 mod strip;
 
 use channel::strip;
+#[cfg(test)]
+pub(crate) use controls::begin_drag;
 use controls::{Exact, Readout, control, readout};
 pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};
@@ -404,6 +406,9 @@ pub struct DeviceCard {
     pub external_measure_text: String,
     /// Why Measure is off ("" when it can run).
     pub external_measure_blocked: String,
+    /// The External Instrument card as last drawn: its faces, its figure, its status row and
+    /// device line, its lists (`None` for any other card).
+    pub external: Option<crate::external_card::ExternalView>,
     /// The card is inside the Devices lane, drawn and hit-tested; a card scrolled out of the lane
     /// keeps only its slot, plug-in, name, bypass and rect (ADR 0057 14.7).
     pub visible: bool,

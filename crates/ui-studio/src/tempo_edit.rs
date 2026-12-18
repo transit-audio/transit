@@ -78,7 +78,8 @@ pub struct Governing {
 
 pub fn governing_tempo(app: &StudioApp) -> Governing {
     let s = app.engine.session();
-    let tick = s.tempo.samples_to_ticks(app.position().max(0), s.sample_rate);
+    // Under the drawn playhead (ADR 0072 section 3).
+    let tick = s.tempo.samples_to_ticks(app.heard_position().max(0), s.sample_rate);
     let ev = s.tempo.tempos().iter().rev().find(|e| e.tick <= tick).or(s.tempo.tempos().first()).copied();
     let (t, bpm) = ev.map_or((0, 120.0), |e| (e.tick, e.bpm));
     Governing { tick: t, bpm, bar: s.tempo.bar_beat_at_tick(t).bar }
@@ -87,7 +88,8 @@ pub fn governing_tempo(app: &StudioApp) -> Governing {
 /// The meter event in effect at the playhead: (tick, numerator, denominator).
 pub fn governing_meter(app: &StudioApp) -> (i64, u32, u32) {
     let s = app.engine.session();
-    let tick = s.tempo.samples_to_ticks(app.position().max(0), s.sample_rate);
+    // Under the drawn playhead (ADR 0072 section 3).
+    let tick = s.tempo.samples_to_ticks(app.heard_position().max(0), s.sample_rate);
     let m = s.tempo.meter_at_tick(tick);
     (m.tick, m.numerator, m.denominator)
 }

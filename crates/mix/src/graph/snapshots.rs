@@ -36,6 +36,9 @@ impl Snapshots {
     pub(crate) fn copy(&mut self, slot: usize, busses: &BusTable, frames: usize) {
         if let Some((id, dst)) = self.entries.iter_mut().find(|(i, _)| *i == slot).and_then(|(_, e)| e.as_mut()) {
             let src = busses.bus(*id);
+            // The bus's arrival goes with its audio: the aux reading it reads its lanes behind it
+            // (#614, P.5's `in`).
+            dst.arrival = src.map_or(0, |b| b.arrival);
             for (c, out) in dst.buf.iter_mut().enumerate() {
                 for (i, x) in out.iter_mut().take(frames).enumerate() {
                     *x = src.and_then(|b| b.buf.get(c)).and_then(|c| c.get(i)).copied().unwrap_or(0.0);

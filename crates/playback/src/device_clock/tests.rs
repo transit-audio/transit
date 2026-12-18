@@ -90,6 +90,7 @@ impl NeutralStamper {
             backend_frame_ns: frame.unwrap_or(0),
             quality: if valid { Quality::BackendEstimate } else { Quality::Invalid },
             offset_uncertainty_ns: None,
+            discontinuity: false,
         }
     }
 }
@@ -295,7 +296,8 @@ fn restart_a_b_a_never_reuses_old_observations_events_or_take_placement() {
                     backend_callback_ns: 0,
                     backend_frame_ns: 0,
                     quality: Quality::Measured,
-                    offset_uncertainty_ns: Some(0)
+                    offset_uncertainty_ns: Some(0),
+                    discontinuity: false
                 }
             }),
             Err(Unavailable::WrongClock)
@@ -313,8 +315,14 @@ fn restart_a_b_a_never_reuses_old_observations_events_or_take_placement() {
 fn bounded_publication_preserves_ordinal_after_overflow_and_refuses_arithmetic_wrap() {
     let k = key(5, Direction::Output);
     let (mut producer, mut consumer) = observation_lane(k, 48_000);
-    let stamp =
-        Stamp { host_callback_ns: 0, backend_callback_ns: 0, backend_frame_ns: 0, quality: Quality::Measured, offset_uncertainty_ns: Some(0) };
+    let stamp = Stamp {
+        host_callback_ns: 0,
+        backend_callback_ns: 0,
+        backend_frame_ns: 0,
+        quality: Quality::Measured,
+        offset_uncertainty_ns: Some(0),
+        discontinuity: false,
+    };
     let (_, stats) = measure(|| {
         for _ in 0..OBSERVATIONS + 3 {
             producer.record(64, stamp);
@@ -350,6 +358,7 @@ fn invalid_discontinuous_reordered_stale_and_extreme_observations_fail_explicitl
             backend_frame_ns: i as i64 * 10_000_000,
             quality: Quality::Measured,
             offset_uncertainty_ns: Some(17),
+            discontinuity: false,
         },
     };
     for i in 0..16 {
@@ -469,6 +478,7 @@ fn observation(k: ClockKey, i: u64) -> Observation {
             backend_frame_ns: i as i64 * 10_000_000,
             quality: Quality::Measured,
             offset_uncertainty_ns: Some(7),
+            discontinuity: false,
         },
     }
 }
@@ -660,6 +670,7 @@ fn a_forward_gap_restarts_the_fit_from_the_newest_points() {
             backend_frame_ns: at_ns as i64,
             quality: Quality::Measured,
             offset_uncertainty_ns: Some(7),
+            discontinuity: false,
         },
     };
     let period = 42_666_667u64;
@@ -868,6 +879,7 @@ fn calibrated_render_fit(jitter_ns: i64, pattern: impl Fn(u64) -> i64) -> Result
                 backend_frame_ns: callback + 6_000_000 + jitter,
                 quality: Quality::Measured,
                 offset_uncertainty_ns: Some(500_000),
+                discontinuity: false,
             },
         };
         match fit.observe(observation) {

@@ -13,6 +13,7 @@
 //! (the device is not duplex, or this is an offline render) or a path is unresolved.
 
 use super::{MAX_LATENCY, Session, Sink, Track, TrackId, TrackKind, sink::SinkSpec};
+use crate::heard::{StripHeard, Term};
 use transit_model::{Insert, IoMap};
 
 /// What a hardware insert slot will do on this machine.
@@ -97,14 +98,33 @@ pub(crate) fn latency_of(t: &Track, io: &IoMap, rate: u32) -> usize {
 /// the signal through dry (inactive, bypassed, no live input `duplex`, or an unresolved path).
 /// `aligned`: the block's live input was aligned with the #709 term in force.
 /// `process_strip`, `note_insert_latency` and `KeyBank::align` all read the latency here.
-pub(crate) fn slot_latency(ins: &Option<Insert>, hw: &[HwSlot], slot: usize, duplex: bool, aligned: bool) -> Option<usize> {
+/// The slot observes the figure it reports into `heard` (ADR 0072 definition 4 (c)).
+pub(crate) fn slot_latency(
+    ins: &Option<Insert>,
+    hw: &mut [HwSlot],
+    slot: usize,
+    duplex: bool,
+    aligned: bool,
+    heard: &mut StripHeard,
+) -> Option<usize> {
+    let fig = slot_figure(ins, hw, slot, duplex, aligned)?;
+    Some(hw.iter_mut().find(|h| usize::from(h.spec.slot) == slot).map_or(fig, |h| h.counted.see(fig, heard)))
+}
+
+/// The figure [`slot_latency`] reports, read WITHOUT observing it: for the block's preparation
+/// (#837, `note_chain_latency`), which reads the chain between renders. Only a render observes
+/// (and first starts the strip's sum again), so a render that misses the block never adds the
+/// slot's figure to the strip's part of `S` a second time.
+pub(crate) fn slot_figure(ins: &Option<Insert>, hw: &[HwSlot], slot: usize, duplex: bool, aligned: bool) -> Option<usize> {
     let ins = ins.as_ref().filter(|x| x.hardware.is_some())?;
     let h = hw.iter().find(|h| usize::from(h.spec.slot) == slot);
     Some(h.filter(|_| duplex && ins.active && !ins.bypass).map_or(0, |h| h.round_trip(aligned)))
 }
 
 /// The shared ordinary-track/master hardware branch. Hardware slots return their added latency
-/// (zero for dry bypass); software slots return `None`.
+/// (zero for dry bypass), observed into `heard` when given (ADR 0072 definition 4 (c): a strip
+/// whose sum counts it here; a master's is counted before it processes, `note_insert_latency`);
+/// software slots return `None`.
 pub(crate) fn run_slot(
     ins: &Option<Insert>,
     hw: &mut [HwSlot],
@@ -112,16 +132,12 @@ pub(crate) fn run_slot(
     buf: &mut [Vec<f32>],
     live: &super::LiveInput<'_>,
     frames: usize,
+    heard: Option<&mut StripHeard>,
 ) -> Option<usize> {
     let ins = ins.as_ref().filter(|x| x.hardware.is_some())?;
-    if ins.active
-        && !ins.bypass
-        && let Some(h) = hw.iter_mut().find(|h| usize::from(h.spec.slot) == slot)
-        && h.run(buf, live.input, frames, live.input_offset)
-    {
-        return Some(h.round_trip(live.aligned));
-    }
-    Some(0)
+    let Some(h) = hw.iter_mut().find(|h| usize::from(h.spec.slot) == slot) else { return Some(0) };
+    let fig = if ins.active && !ins.bypass && h.run(buf, live.input, frames, live.input_offset) { h.round_trip(live.aligned) } else { 0 };
+    Some(heard.map_or(fig, |heard| h.counted.see(fig, heard)))
 }
 
 /// The hardware inserts of `t` for a plan with `sinks`, an `in_channels`-wide device input, at `rate`.
@@ -191,12 +207,15 @@ pub(crate) struct HwSlot {
     send: Vec<Vec<f32>>,
     /// The slot ran this block (the send is summed into its sink after the strip).
     live: bool,
+    /// The figure the strip's latency sum last counted for the round trip (ADR 0072 definition 4
+    /// (c)). A slot rebuilt by a structural plan starts with none.
+    counted: Term,
 }
 
 impl HwSlot {
     pub(crate) fn new(spec: HwSpec, block: usize) -> Self {
         let send = vec![vec![0.0; block]; usize::from(spec.sink_width)];
-        HwSlot { spec, send, live: false }
+        HwSlot { spec, send, live: false, counted: Term::default() }
     }
 
     /// The frames this slot adds when it runs: its measured round trip (the term figure when the
@@ -211,6 +230,13 @@ impl HwSlot {
 
     pub(crate) fn rest(&mut self) {
         self.live = false;
+    }
+
+    /// The slot's identity and its last counted round trip (#614 observation), exact: the sink its
+    /// send path resolved to (`u64::MAX`: none), its measured figures (plain, aligned) and the count.
+    pub(crate) fn term(&self) -> (u64, [u32; 2], Option<usize>) {
+        let s = &self.spec;
+        (s.sink.map_or(u64::MAX, u64::from), [s.latency, s.aligned_latency], self.counted.last())
     }
 
     /// Run the slot on the strip's `buf` with this block's live `input` (planar, device channels):
@@ -265,7 +291,8 @@ impl HwSlot {
     /// compiler lays out from the sink's width and the block).
     #[cfg(feature = "testing")]
     pub(crate) fn record_config(&self, w: &mut transit_state_record::Writer<'_>) {
-        let HwSlot { spec, send, live: _ } = self;
+        // `counted` is the heard position's observation (ADR 0072): it changes no audio.
+        let HwSlot { spec, send, live: _, counted: _ } = self;
         let HwSpec { slot, sink, sink_width, src, latency, aligned_latency, measured } = spec;
         w.u16(*slot);
         w.present(*sink, |w, k| w.u16(k));
@@ -288,7 +315,7 @@ impl HwSlot {
     /// (`strip_state_completeness.rs`, `poisoning_an_idle_hardware_send_changes_no_output_and_no_print`).
     #[cfg(feature = "testing")]
     pub(crate) fn record_state(&self, w: &mut transit_state_record::Writer<'_>) {
-        let HwSlot { spec: _, send, live } = self;
+        let HwSlot { spec: _, send, live, counted: _ } = self;
         w.bool(*live);
         if *live {
             send.iter().for_each(|s| w.f32s(s));

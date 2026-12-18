@@ -131,6 +131,7 @@ pub(crate) fn scene() -> (Session, TrackId, [TrackId; 3]) {
             track: src,
             slot: SourceSlot::Instrument,
             plugin: PLUGIN.into(),
+            plugin_name: String::new(),
             output: OutputKey { index: k as u32 + 1, id: Some(100 + k as u32 + 1), name: NAMES[k].into(), channels: WIDTHS[k] },
             parked: false,
         });

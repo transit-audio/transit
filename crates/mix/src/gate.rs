@@ -293,6 +293,23 @@ impl<'a> GateRun<'a> {
         GateRun { hand, lane: LaneGate::new(lane, n, pos, pace), fixed, nn, i: 0 }
     }
 
+    /// The gate of a block whose read positions jump inside it (a piece boundary, #614 P.6): one
+    /// value over the block only when the lane gate cannot move (no ruling lane).
+    pub(crate) fn across_pieces(mut self) -> Self {
+        if !self.lane.lane.points.is_empty() {
+            self.fixed = None;
+        }
+        self
+    }
+
+    /// A piece boundary at the next sample (#614, P.6): the lane gate's window is counted again at
+    /// the new read position `x`, as at a block's first sample; the hand gate goes on.
+    pub(crate) fn seek(&mut self, x: Samples) {
+        if self.fixed.is_none() {
+            self.lane = LaneGate::new(self.lane.lane, self.lane.n, x, self.lane.stopped);
+        }
+    }
+
     /// `Some(value)` when the gate is one value over the whole block.
     pub(crate) fn constant(&self) -> Option<f64> {
         self.fixed

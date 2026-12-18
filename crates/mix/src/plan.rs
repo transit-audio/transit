@@ -292,6 +292,9 @@ pub struct PreparedPlan {
     /// from the plan's own session with every plan; adoption swaps them in, and the displaced ones
     /// return here.
     pub(crate) continuation: crate::continuation::Continuations,
+    /// The write stamps' state of each Master and VCA track, made from the plan's own session with
+    /// every plan; adoption swaps it in, and the displaced storage returns here.
+    pub(crate) bus_runs: crate::write_stamp::BusRuns,
 }
 
 impl PreparedPlan {

@@ -166,14 +166,25 @@ fn audio_and_midi_laps_share_numbers_and_a_dropped_short_lap_leaves_its_number_u
     let end = 2 * L + L / 16;
     let events = notes(m, &[0, 1, 2], 1_000);
     let p = plan(0, Some(L), end);
-    let placed =
-        place_pass(&mut e, &p, vec![take(&dir, a, 1, end)], true, Some(MidiPass { plan: &p, events: &events, stop: end, wrap: None, held: &[] }));
+    let placed = place_pass(
+        &mut e,
+        &p,
+        vec![take(&dir, a, 1, end)],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: end, wrap: None, held: &[] }),
+    );
     assert_eq!(numbers(&e, a), [Some(1), Some(2)], "lap 2 was too short to be a take");
     assert_eq!(numbers(&e, m), [Some(1), Some(2), Some(3)]);
     assert_eq!((placed.audio_takes, placed.midi_takes), (2, 3));
     let events = notes(m, &[0, 1], 1_000);
     let p = plan(0, Some(L), 2 * L);
-    place_pass(&mut e, &p, vec![take(&dir, a, 2, 2 * L)], true, Some(MidiPass { plan: &p, events: &events, stop: 2 * L, wrap: None, held: &[] }));
+    place_pass(
+        &mut e,
+        &p,
+        vec![take(&dir, a, 2, 2 * L)],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: 2 * L, wrap: None, held: &[] }),
+    );
     assert_eq!(numbers(&e, a), [Some(1), Some(2), Some(4), Some(5)], "3 stays unused on A");
     assert_eq!(numbers(&e, m), [Some(1), Some(2), Some(3), Some(4), Some(5)]);
 }
@@ -186,8 +197,13 @@ fn an_empty_midi_lap_keeps_the_numbers_of_the_laps_after_it() {
     let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
     let events = notes(m, &[0, 2], 1_000);
     let p = plan(0, Some(L), 3 * L);
-    let placed =
-        place_pass(&mut e, &p, vec![take(&dir, a, 1, 3 * L)], true, Some(MidiPass { plan: &p, events: &events, stop: 3 * L, wrap: None, held: &[] }));
+    let placed = place_pass(
+        &mut e,
+        &p,
+        vec![take(&dir, a, 1, 3 * L)],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: 3 * L, wrap: None, held: &[] }),
+    );
     let MidiOutcome::Placed(ids) = &placed.midi else { panic!("{:?}", placed.midi) };
     assert_eq!(of(&e, ids), [Some(1), Some(3)], "lap 1 held nothing; lap 2 is take 3, as on A");
     assert_eq!(numbers(&e, a), [Some(1), Some(2), Some(3)]);
@@ -208,8 +224,13 @@ fn a_midi_overdub_merge_is_no_pass_track() {
         }
         let events = notes(m, &[0], 1_000);
         let p = plan(0, None, L);
-        let placed =
-            place_pass(&mut e, &p, vec![take(&dir, a, 1, L)], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+        let placed = place_pass(
+            &mut e,
+            &p,
+            vec![take(&dir, a, 1, L)],
+            true,
+            Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+        );
         assert_eq!(placed.midi, MidiOutcome::Placed(vec![dest]), "merged");
         assert_eq!(of(&e, &placed.audio), [expected], "the merge's number {existing:?} does not count");
         assert_eq!(of(&e, &[dest]), [existing], "the destination keeps its number");
@@ -246,8 +267,13 @@ fn single_clips_on_different_laps_do_not_trigger_unnumbered_exception() {
     let end = L + 100;
     let events = notes(m, &[1], 10);
     let p = plan(0, Some(L), end);
-    let placed =
-        place_pass(&mut e, &p, vec![take(&dir, a, 1, end)], true, Some(MidiPass { plan: &p, events: &events, stop: end, wrap: None, held: &[] }));
+    let placed = place_pass(
+        &mut e,
+        &p,
+        vec![take(&dir, a, 1, end)],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: end, wrap: None, held: &[] }),
+    );
     let MidiOutcome::Placed(ids) = &placed.midi else { panic!("{:?}", placed.midi) };
     assert_eq!((of(&e, &placed.audio), of(&e, ids)), (vec![Some(1)], vec![Some(2)]));
 }
@@ -326,12 +352,8 @@ fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackI
     let audio = takes.join("A_01.wav");
     write_take(&audio, frames);
     let journal = takes.join("Song_1.midijournal");
-    let plan = Recording {
-        takes: vec![crate::io::Take { track: a, path: audio, channels: 1 }],
-        midi_journal: m.map(|_| journal.clone()),
-        end: None,
-        ..plan(0, pass, frames)
-    };
+    let plan =
+        Recording { takes: vec![crate::io::Take::new(a, audio, 1)], midi_journal: m.map(|_| journal.clone()), end: None, ..plan(0, pass, frames) };
     if let Some(m) = m {
         let latch = crate::midi_journal::Latch { output_frame: 10_000, position: 0, device_rate: 48_000, session_rate: 48_000 };
         let header = crate::midi_journal::Header::new(latch, &plan, None, vec![m]);
@@ -344,6 +366,9 @@ fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackI
                 channel: 0,
                 approximate: false,
                 msg: r.msg,
+                lead: 0,
+                unmapped: false,
+                press: false,
             })
             .collect();
         writer.append(&header, &records, records.len()).unwrap();
@@ -376,7 +401,13 @@ fn crash_recovery_numbers_a_pass_as_placement_does() {
     let dir = transit_test_support::TestDir::new("pass-recovery-live");
     let events = notes(m, &[0, 1], 1_000);
     let p = plan(0, Some(L), 2 * L);
-    place_pass(&mut e, &p, vec![take(&dir, a, 1, 2 * L)], true, Some(MidiPass { plan: &p, events: &events, stop: 2 * L, wrap: None, held: &[] }));
+    place_pass(
+        &mut e,
+        &p,
+        vec![take(&dir, a, 1, 2 * L)],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: 2 * L, wrap: None, held: &[] }),
+    );
     assert_eq!(numbers(&r, a), [Some(3), Some(4)], "recovered audio");
     assert_eq!(numbers(&r, m), [Some(1), Some(2), Some(3), Some(4)], "recovered MIDI");
     assert_eq!((numbers(&r, a), numbers(&r, m)), (numbers(&e, a), numbers(&e, m)), "as placement numbers it");
@@ -462,7 +493,13 @@ fn a_midi_playlist_that_cannot_be_copied_refuses_the_whole_pass() {
     let journal = dir.join("Audio Files/Song_1.midijournal");
     let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, Some(L), 2 * L) };
     let events = notes(m, &[0, 1], 1_000);
-    let placed = place_pass(&mut e, &p, vec![file.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: 2 * L, wrap: None, held: &[] }));
+    let placed = place_pass(
+        &mut e,
+        &p,
+        vec![file.clone()],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: 2 * L, wrap: None, held: &[] }),
+    );
     let why = "the playlist of M could not be copied (Track is frozen; unfreeze to edit)";
     assert_eq!(placed.refused.as_deref(), Some(why));
     assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused));
@@ -484,7 +521,13 @@ fn a_midi_clip_that_does_not_land_rolls_the_whole_pass_back() {
     let journal = dir.join("Audio Files/Song_1.midijournal");
     let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
     let events = notes(m, &[0], 1_000);
-    let placed = place_pass(&mut e, &p, vec![file.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+    let placed = place_pass(
+        &mut e,
+        &p,
+        vec![file.clone()],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+    );
     let why = "the MIDI clip could not be placed on M";
     assert_eq!(placed.refused.as_deref(), Some(why));
     assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused));

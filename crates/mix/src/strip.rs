@@ -44,6 +44,8 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) no_suspend: bool,
     /// The block's first render frame (plan mode: instrument events are due against it).
     pub(crate) frame: u64,
+    /// The sub-block's number, for the delay elements' observation (ADR 0072 definition 4).
+    pub(crate) sub: u64,
     /// [`MixEngine::input_aligned`]: the block's live input was aligned with the #709 converter
     /// term in force, so hardware inserts and External Instruments report their term figures.
     pub(crate) aligned: bool,
@@ -52,6 +54,10 @@ pub(crate) struct LiveInput<'a> {
     /// The plan's group indexes and resolved fader lanes (ADR 0058 G1), from the same plan as the
     /// session the strip renders with.
     pub(crate) gains: &'a Arc<crate::compile::GainIndexes>,
+    /// The mix's source positions and the render ordinal of the block's first sample (ADR 0058,
+    /// amendment 2026-12-10, #614): a stage reads its lanes `Δ` samples of ordinal behind.
+    pub(crate) history: &'a crate::read_pos::History,
+    pub(crate) ordinal: i64,
 }
 
 pub(crate) struct StripRender<'a> {
@@ -89,9 +95,14 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     // While following, at the block's followed tempo (`transport_of`).
     let transport = crate::automation::transport_of(block.s, block.pos, block.frames, block.live);
     let block = &StripRender { pos: strip.cont.material(block.pos), ..*block };
+    // The strip's source positions take this block's material position at its ordinal (#614, P.4).
+    if !block.live.monitor_only {
+        strip.cont.src.note(block.live.ordinal, block.pos);
+    }
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
     process_strip_fader(t, strip, block);
+    crate::write_observe::processed(t, strip, block.live.sub, block.live.ordinal);
 }
 
 /// Whether audio track `t` hears its live input this block instead of its clips: Input Monitoring,
@@ -374,6 +385,10 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     // A frozen track reports the latency of the chain its render replaces.
     // The MIDI effect chain's latency is not in it: the note readers' view is after the chain, so
     // their alignment never counts it; the strip's compensation does, below (ADR 0057, decision 7).
+    // Each latency term observes the figure this sum counts for it (ADR 0072 definition 4 (c)),
+    // and each key line its read; the strip's sums start again here.
+    strip.heard.terms = 0;
+    strip.heard.key_lines = 0;
     let mut latency = head_latency(t, strip, !live.input.is_empty(), live.aligned);
     // Every taken output arrives at the instrument slot's latency (ADR 0068 decision 2.5).
     strip.head = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
@@ -385,7 +400,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     let note_source = strip.instrument.as_ref().map(|x| x.generation);
     let mut notes_lost = 0u64;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
-        if let Some(round_trip) = hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames) {
+        if let Some(round_trip) = hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, Some(&mut strip.heard)) {
             latency = latency.saturating_add(round_trip);
             continue;
         }
@@ -404,6 +419,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             if let Some(delay) = &mut slot.note_delay {
                 delay.skip(&mut *slot.plugin);
             }
+            slot.counted.see(0, &mut strip.heard);
             continue;
         }
         if let Some(delay) = &mut slot.note_delay {
@@ -417,7 +433,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
             && let Some(k) = strip.key_in.iter_mut().find(|k| usize::from(k.slot) == i)
         {
             k.ran = true;
-            k.line.apply(k.want, &mut strip.buf, &mut k.scratch, frames);
+            k.line.apply(k.want, &mut strip.buf, &mut k.scratch, frames, live.sub, &mut strip.heard);
             latency = latency.saturating_add(k.want.min(k.line.cap()));
         }
         if let Some(delay) = &mut slot.note_delay {
@@ -427,9 +443,10 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         strip.failures.note_errors(slot, i);
         if ran && contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
+            slot.counted.see(0, &mut strip.heard);
             continue;
         }
-        latency = latency.saturating_add(slot.plugin.latency());
+        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
         let slot_gr = slot.plugin.gain_reduction_db();
         if gr == 0.0 {
             gr = slot_gr;
@@ -462,8 +479,23 @@ fn push_band_meters(tap: &crate::scope::ScopeTap, plugin: &dyn transit_dsp::Plug
     }
 }
 
+/// The fader stage's offset `Δ_f = in + L` (ADR 0058, amendment 2026-12-10, #614, P.5): the latency
+/// the strip's audio carries when it reaches the fader this block, its input's arrival (an aux's or
+/// a group's bus) plus the strip's own latency as its inserts applied it. 0 with delay compensation
+/// off (limit L1) and while stopped.
+pub(crate) fn fader_offset(t: &Track, strip: &Strip, busses: &BusTable, s: &Session, stopped: bool) -> usize {
+    if stopped || !s.edit.delay_compensation {
+        return 0;
+    }
+    let arrival = match &t.mixer.input {
+        Route::Bus(b) if is_aux(t) => busses.bus(*b).map_or(0, |x| x.arrival),
+        _ => 0,
+    };
+    arrival.saturating_add(strip.latency)
+}
+
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
-    let StripRender { s, pos, frames, any_solo, live, .. } = *block;
+    let StripRender { s, busses, pos, frames, any_solo, live, .. } = *block;
     let gains: &crate::compile::GainIndexes = live.gains;
     let track = usize::from(strip.track);
     // Solo (ADR 0058 decision 6, amended for #658 and #818): heard when soloed, solo-safe, inside an
@@ -495,12 +527,25 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // While following, every lane at its musical place (`crate::pace`); the routing reads it too.
     let pace = crate::pace::Pace::of(live.monitor_only, live.follow_span, frames);
     strip.gains.pace = pace;
+    // The fader stage and its Mute lane read at the position the audio reaching them came from,
+    // `Δ_f` samples of render ordinal behind (#614, P.4 to P.6); the hand gate is live state and
+    // is not offset (P.10). While following, at the block's musical place with no offset (`paced`).
+    let delta = fader_offset(t, strip, busses, s, live.monitor_only);
+    // A copy of the strip's own source positions (the render below borrows the strip).
+    let src = strip.cont.src;
+    let reads = crate::read_pos::Reads::new(src.history(), live.ordinal, pos, delta, live.monitor_only);
+    #[cfg(test)]
+    let reads = if crate::read_pos::PLAIN.with(std::cell::Cell::get) { crate::read_pos::Reads::plain(pos, live.monitor_only) } else { reads };
+    let reads = reads.paced(pace);
     let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
-    let gate = crate::gate::GateRun::new(hand, lane, n, pos, frames, pace);
+    let gate = crate::gate::GateRun::new(hand, lane, n, reads.at(0), frames, pace);
+    let gate = if reads.straight(frames) { gate } else { gate.across_pieces() };
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
     // change of its target glides over 20 ms before the gate (decision 7).
-    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
-    render_level(level, strip, pos, frames, live, s.sample_rate.hz(), |g, buf| g.apply_in_place(buf, frames));
+    // A relative grab takes its origin from the Volume in force here (ADR 0058 P.8 and P.11).
+    let grabbed = crate::fader::grabbed(t, gains, gains.track(track), &strip.touch, reads.at(0), live.ordinal, &mut strip.grab);
+    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate, grabbed);
+    render_level(level, strip, reads, frames, live, s.sample_rate.hz(), |g, buf| g.apply_in_place(buf, frames));
 }
 
 /// Renders a level stage (a track's fader or the master's) with its hand ramp, writing through
@@ -508,7 +553,7 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
 fn render_level(
     mut level: crate::fader::Level<'_>,
     strip: &mut Strip,
-    pos: Samples,
+    reads: crate::read_pos::Reads<'_>,
     frames: usize,
     live: &LiveInput<'_>,
     rate: u32,
@@ -522,10 +567,12 @@ fn render_level(
     let li = frames.saturating_sub(1);
     let touch = level.touch_at(li);
     let Strip { buf, level: curve, gate, .. } = &mut *strip;
-    let pace = crate::pace::Pace::of(live.monitor_only, live.follow_span, frames);
-    let (t, exact) = level.render(pos, frames, pace, run, curve, gate, |g| apply(g, buf));
-    let last = pace.at(pos, li);
+    let (t, exact) = level.render(reads, frames, run, curve, gate, |g| apply(g, buf));
+    // The hand state keeps the stage's last read position (P.10: G4's detection compares there;
+    // while following, the block's last musical place).
+    let last = reads.at(li);
     strip.ramps.fader.rendered(snapshot, frames, last, t, exact, touch);
+    strip.ramps.fader_last = run;
     strip.touch.rendered(frames);
 }
 
@@ -549,7 +596,7 @@ pub(crate) fn process_master(
     }
     strip.hw.iter_mut().for_each(hardware::HwSlot::rest);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
-        if hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames).is_some() {
+        if hardware::run_slot(ins, &mut strip.hw, i, &mut strip.buf, live, frames, None).is_some() {
             continue;
         }
         if let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i))
@@ -580,7 +627,10 @@ pub(crate) fn process_master(
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
     // cap and the in-place rule, written into the main mix, with its hand ramp (decision 7).
     let level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
-    render_level(level, strip, pos, frames, live, rate, |g, buf| g.apply_into(buf, main, frames));
+    // The master's level stage reads at the render position until installment A2 offsets it (#614).
+    let reads = crate::read_pos::Reads::plain(pos, live.monitor_only).paced(crate::pace::Pace::of(live.monitor_only, live.follow_span, frames));
+    render_level(level, strip, reads, frames, live, rate, |g, buf| g.apply_into(buf, main, frames));
+    crate::write_observe::processed(t, strip, live.sub, live.ordinal);
 }
 
 /// Below this magnitude (about -120 dBFS) a sample counts as silence for insert suspension.
@@ -707,8 +757,26 @@ fn silence(buf: &mut [Vec<f32>], frames: usize) {
 /// Record insert latency without processing audio, so this block can compensate for it.
 /// The latency at the head of a strip, before its inserts: a frozen track's chain, a latent
 /// instrument's, and an External Instrument's when it plays (`duplex`: live input is open; `aligned`:
-/// with the #709 term in force).
-pub(crate) fn head_latency(t: &Track, strip: &Strip, duplex: bool, aligned: bool) -> usize {
+/// with the #709 term in force). Each term observes its figure (ADR 0072 definition 4 (c)).
+pub(crate) fn head_latency(t: &Track, strip: &mut Strip, duplex: bool, aligned: bool) -> usize {
+    let Strip { instrument, ext, frozen_term, heard, .. } = strip;
+    let frozen = frozen_term.see(frozen_latency(t), heard);
+    let instrument = instrument.as_mut().map_or(0, |i| {
+        let fig = if i.failed { 0 } else { i.plugin.latency() };
+        i.counted.see(fig, heard)
+    });
+    let ext = ext.as_mut().map_or(0, |x| {
+        let fig = x.latency(duplex, aligned);
+        x.counted.see(fig, heard)
+    });
+    frozen.saturating_add(instrument).saturating_add(ext)
+}
+
+/// The figure [`head_latency`] counts, read WITHOUT observing its terms: for the block's
+/// preparation (#837, [`note_chain_latency`]), which reads the chain between renders. Only a render
+/// observes (and first starts the strip's sum again), so a render that misses the block never adds
+/// the strip's terms to its part of `S` a second time.
+pub(crate) fn head_figure(t: &Track, strip: &Strip, duplex: bool, aligned: bool) -> usize {
     frozen_latency(t)
         .saturating_add(strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency()))
         .saturating_add(strip.ext.as_ref().map_or(0, |x| x.latency(duplex, aligned)))
@@ -717,8 +785,15 @@ pub(crate) fn head_latency(t: &Track, strip: &Strip, duplex: bool, aligned: bool
 /// The latency the adopted plan provisions for the track's MIDI effect chain, `L_midi` (ADR 0057,
 /// decision 7): the chain delays what reaches the instrument by it, so the strip's compensation and
 /// key alignment count it ahead of the instrument's own; the note readers' alignment never does.
-/// Nothing while the instrument does not run (no chain runs then), as for its own latency.
-pub(crate) fn midi_latency(strip: &Strip) -> usize {
+/// Nothing while the instrument does not run (no chain runs then), as for its own latency. The
+/// chain's term observes its figure (ADR 0072 definition 4 (c)).
+pub(crate) fn midi_latency(strip: &mut Strip) -> usize {
+    let fig = midi_figure(strip);
+    strip.midi_term.see(fig, &mut strip.heard)
+}
+
+/// The figure [`midi_latency`] counts, read without observing it (as [`head_figure`]).
+pub(crate) fn midi_figure(strip: &Strip) -> usize {
     strip.instrument.as_ref().filter(|i| !i.failed && i.events.is_some()).map_or(0, |_| crate::midi_fx::latency::sum(&strip.midi_provision))
 }
 
@@ -727,17 +802,41 @@ pub(crate) fn frozen_latency(t: &Track) -> usize {
     t.freeze.as_ref().map_or(0, |f| f.latency as usize)
 }
 
+/// The latency of a master strip's inserts as [`note_insert_latency`] counts it, read only: no
+/// parameter is applied and the strip's `latency` is left alone (ADR 0072 rule 2.16, delay
+/// compensation off). Each term observes its figure (definition 4 (c)).
+pub(crate) fn master_chain_latency(t: &Track, strip: &mut Strip, duplex: bool, aligned: bool) -> usize {
+    strip.heard.terms = 0;
+    let mut latency = strip.frozen_term.see(frozen_latency(t), &mut strip.heard);
+    for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        if let Some(l) = hardware::slot_latency(ins, &mut strip.hw, i, duplex, aligned, &mut strip.heard) {
+            latency = latency.saturating_add(l);
+            continue;
+        }
+        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            slot.counted.see(0, &mut strip.heard);
+            continue;
+        }
+        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
+    }
+    latency.min(MAX_LATENCY)
+}
+
 pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, duplex: bool, aligned: bool) {
-    let mut latency = frozen_latency(t);
+    // Each term observes the figure counted here (ADR 0072 definition 4 (c)).
+    strip.heard.terms = 0;
+    let mut latency = strip.frozen_term.see(frozen_latency(t), &mut strip.heard);
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         // As `process_strip`: a hardware insert that runs (live input, resolved paths) adds its round trip.
-        if let Some(l) = hardware::slot_latency(ins, &strip.hw, i, duplex, aligned) {
+        if let Some(l) = hardware::slot_latency(ins, &mut strip.hw, i, duplex, aligned, &mut strip.heard) {
             latency = latency.saturating_add(l);
             continue;
         }
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         // As `process_strip`: a failed insert is skipped, so its latency no longer counts.
         if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            slot.counted.see(0, &mut strip.heard);
             continue;
         }
         // Block-start values only: processing sends the breakpoints inside the block.
@@ -748,9 +847,53 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples, du
         {
             latency = latency.saturating_add(k.want.min(k.line.cap()));
         }
-        latency = latency.saturating_add(slot.plugin.latency());
+        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
     }
     strip.latency = latency.min(MAX_LATENCY);
+}
+
+/// A phase-1 strip's figures as its chain reports them now, counted as `process_strip_inserts`
+/// counts them after a render, without rendering (#837): its latency and its taken outputs'
+/// arrival (`head`). The block's preparation notes them for every home strip, so a strip whose
+/// render misses the block (taken back unrendered, or held by a worker it was sent to with these
+/// figures) keeps its own chain's latency in the delay walk: never 0 before its first render and
+/// never a replaced chain's after an adoption. Each running slot first gets its block-start
+/// parameter values at `pos` (as `KeyBank::align` and the aux pass do; processing sends the
+/// breakpoints inside the block), so a value that moves the reported latency (a lookahead held by
+/// its lane from the block's start) counts as the render of this block counts it, never the
+/// value the instance held before. No plug-in runs; allocation-free; per running slot one
+/// block-start parameter pass (a set only on a change) and one `latency` read.
+///
+/// Every figure is read WITHOUT observing it (ADR 0072 definition 4 (c): only a render observes
+/// its terms, after starting the strip's sum again): a preparation that observed would add the
+/// strip's terms to its part of `S` once more in every block whose render it misses, with no
+/// render's reset, and so widen the approximate bound past any delay the strip holds.
+pub(crate) fn note_chain_latency(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, duplex: bool, aligned: bool) {
+    let midi = midi_figure(strip);
+    let mut latency = head_figure(t, strip, duplex, aligned);
+    strip.head = latency.saturating_add(midi).min(MAX_LATENCY);
+    for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        // As `process_strip`: a hardware insert that runs adds its round trip.
+        if let Some(l) = hardware::slot_figure(ins, &strip.hw, i, duplex, aligned) {
+            latency = latency.saturating_add(l);
+            continue;
+        }
+        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        // As `process_strip`: a skipped or failed insert's latency does not count.
+        if !ins.active || (ins.bypass || strip.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+            continue;
+        }
+        // Block-start values only: processing sends the breakpoints inside the block.
+        apply_params(Some(s), slot, ins, t, &strip.touch, i, pos, 0);
+        // The delay `KeyBank::align` gave the signal before a keyed insert (0 without one).
+        if ins.key.is_some()
+            && let Some(k) = strip.key_in.iter().find(|k| usize::from(k.slot) == i)
+        {
+            latency = latency.saturating_add(k.want.min(k.line.cap()));
+        }
+        latency = latency.saturating_add(slot.plugin.latency());
+    }
+    strip.latency = latency.saturating_add(midi).min(MAX_LATENCY);
 }
 
 #[cfg(test)]

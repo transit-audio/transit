@@ -27,8 +27,10 @@ use crate::matrix::{CHUNK, Chunk, Matrix, apply_matrix_moving, pan_row};
 pub(crate) enum StageGain<'a> {
     /// Exactly 1 at every sample (the output matrix).
     One,
-    /// A send's level, its own gate and the strip factor (decision 11).
-    Send { level: LevelRun<'a>, gate: GateRun<'a>, strip: GateRun<'a> },
+    /// A send's level, its own gate and the strip factor (decision 11), and where the send's own
+    /// factor (level times gate, never the strip factor) is observed per sample while it moves
+    /// (#614 design a.8; observation only).
+    Send { level: LevelRun<'a>, gate: GateRun<'a>, strip: GateRun<'a>, witness: Option<&'a mut crate::write_observe::EdgeLog> },
 }
 
 impl StageGain<'_> {
@@ -41,7 +43,17 @@ impl StageGain<'_> {
     fn constant(&self) -> Option<f32> {
         match self {
             StageGain::One => Some(1.0),
-            StageGain::Send { level, gate, strip } => Some(((level.constant()? * gate.constant()?) * strip.constant()?) as f32),
+            StageGain::Send { level, gate, strip, .. } => Some(((level.constant()? * gate.constant()?) * strip.constant()?) as f32),
+        }
+    }
+
+    /// A send's own factor when it is one value over the block (#614 design a.8): `Some(true)` when
+    /// `(level × gate) as f32` is exactly 0 (Closed), `Some(false)` when it is not (Open), whatever
+    /// the strip factor. `None` for the output stage or a factor that moves within the block.
+    pub(crate) fn own_closed(&self) -> Option<bool> {
+        match self {
+            StageGain::One => None,
+            StageGain::Send { level, gate, .. } => Some((level.constant()? * gate.constant()?) as f32 == 0.0),
         }
     }
 
@@ -49,11 +61,17 @@ impl StageGain<'_> {
     fn fill(&mut self, out: &mut [f32]) {
         match self {
             StageGain::One => out.fill(1.0),
-            StageGain::Send { level, gate, strip } => {
+            StageGain::Send { level, gate, strip, witness } => {
                 let mut h = [0.0f64; CHUNK];
                 let h = h.get_mut(..out.len()).unwrap_or_default();
                 level.fill(h);
                 gate.mul(h);
+                // The send's own factor, before the strip factor joins it (#614 design a.8).
+                if let Some(log) = witness.as_deref_mut() {
+                    for x in h.iter() {
+                        log.run(1, *x as f32 == 0.0);
+                    }
+                }
                 strip.mul(h);
                 for (o, x) in out.iter_mut().zip(h.iter()) {
                     *o = *x as f32;

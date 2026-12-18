@@ -32,6 +32,7 @@ mod delivery_tests;
 #[cfg(test)]
 mod display_tests;
 mod drive;
+pub(crate) mod external_return;
 #[cfg(test)]
 mod fault_status_tests;
 pub(crate) use drive::HostLifecycle;
@@ -41,11 +42,16 @@ pub(crate) use drive::submissions;
 mod error_status_tests;
 #[cfg(test)]
 mod gates_tests;
+pub(crate) mod heard;
+#[cfg(test)]
+mod heard_tests;
 pub mod lifecycle;
 #[cfg(test)]
 mod low_latency_routes_tests;
 #[cfg(test)]
 mod low_latency_wait_tests;
+#[cfg(test)]
+mod midi_capture_order_tests;
 #[cfg(test)]
 mod natural_end_retained_tests;
 #[cfg(test)]
@@ -55,6 +61,8 @@ mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
 mod positions;
+/// A punch's press (ADR 0073 rule 3.13).
+pub(crate) mod press;
 #[cfg(test)]
 mod reopen_controller_state_tests;
 pub use positions::StoppedPosition;
@@ -71,6 +79,8 @@ mod readout_consumer_tests;
 mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
+#[cfg(test)]
+pub(crate) use recording::{PLACEMENT_PENDING, PLACEMENT_PENDING_AFTER};
 #[cfg(test)]
 mod render_phase_tests;
 #[cfg(test)]
@@ -165,7 +175,8 @@ impl StudioApp {
         self.admission.active = outer;
     }
 
-    /// The latched start moves the planned take (and its autosave plan) to where it latched.
+    /// The latched start moves the planned take (and its autosave plan) to where it latched; a
+    /// pass the recorder keeps not placed marks the plan so (#846).
     pub(crate) fn follow_latch(&mut self) {
         if let Some(point) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start)
             && self.take_plan.as_ref().is_some_and(|plan| !plan.takes.is_empty() && plan.start != point.position.sample)
@@ -174,6 +185,19 @@ impl StudioApp {
             if let Some(plan) = &mut self.take_plan {
                 plan.start = self.record_start;
             }
+            if let Some(root) = self.autosave_dir.clone() {
+                self.queue_autosave(root);
+            }
+        }
+        // The recorder keeps this pass's audio not placed (#846): the mark reaches the autosaved
+        // plan at once, so a crash recovery never places the take at the start it refused.
+        let unplaced = self.recorder.as_ref().filter(|r| r.has_pending_take()).and_then(transit_playback::record::Recorder::unplaced);
+        #[cfg(test)]
+        let unplaced = unplaced.or_else(|| self.finished_test_unplaced.clone());
+        if let Some(why) = unplaced
+            && let Some(plan) = self.take_plan.as_mut().filter(|plan| !plan.takes.is_empty() && plan.unplaced.is_none())
+        {
+            plan.unplaced = Some(why);
             if let Some(root) = self.autosave_dir.clone() {
                 self.queue_autosave(root);
             }
@@ -310,10 +334,8 @@ pub(crate) fn refusal_text(outcome: transit_playback::action_lane::Outcome, resu
     }
 }
 
-/// Admission is separate from callback application. Storage is reused every frame,
-/// including idle frames, so terminal results always return admission credits.
-/// Said once at Stop when the audio take started without a validated device clock.
-const APPROXIMATE_TAKE: &str = "Recorded with approximate alignment: the audio device clock did not validate";
+// Admission is separate from callback application. Storage is reused every frame,
+// including idle frames, so terminal results always return admission credits.
 
 /// A finished pass's MIDI journal, kept until a durable save has the clips (see
 /// [`StudioApp::hold_journal`] for the invariant).

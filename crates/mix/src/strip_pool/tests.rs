@@ -9,6 +9,20 @@ use transit_dsp::event::NoteId;
 /// Serializes the unit tests that flip the process-wide serial switch.
 pub(crate) static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// `SWITCH` held with the render switches as found: on drop the switches are put back first (the
+/// fields drop in order), then the lock is released, so no later test inherits what a test set.
+pub(crate) struct Switches {
+    _restore: crate::SwitchGuard,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+/// Takes `SWITCH`, then the switches' guard ([`Switches`]). Every unit test that sets a render
+/// switch holds one for its whole body.
+pub(crate) fn switches() -> Switches {
+    let lock = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Switches { _restore: MixEngine::switch_guard(), _lock: lock }
+}
+
 fn event(message: Message, channel: u8) -> InstrumentEvent {
     InstrumentEvent {
         engine: EngineEpoch(1),
@@ -146,7 +160,7 @@ pub(crate) fn corrupt_stamp(strip: usize, stamp: &mut Stamp) {
 /// inside it until the block has ended, then panics.
 #[test]
 fn a_late_runner_fault_keeps_the_same_instance_suspect() {
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = Session::default();
     for _ in 0..6 {
         s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
@@ -218,7 +232,7 @@ fn a_strip_rendered_inline_marks_the_phase_marker() {
     use transit_audio_io::AudioBuffer;
     use transit_model::{Clip, Insert, SourceAudio, SourceId};
     use transit_rt::phase_marker::PhaseMarker;
-    let _switch = SWITCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _switch = crate::strip_pool::switches();
     let mut s = Session::default();
     let len = 48_000usize;
     for k in 0..6u32 {

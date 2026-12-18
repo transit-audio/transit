@@ -16,6 +16,11 @@ impl PassId {
         PassId(bits)
     }
 
+    /// Its 128 bits (a take file's origin descriptor carries them, ADR 0073).
+    pub const fn bits(self) -> u128 {
+        self.0
+    }
+
     /// The identity written as `text`: exactly 32 lowercase hexadecimal digits, nothing else.
     pub fn from_text(text: &str) -> Option<PassId> {
         let lower = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
@@ -162,6 +167,14 @@ impl UnplacedTake {
             _ => false,
         }
     }
+}
+
+/// Where the captured audio of the take `take` is kept when its recording start is refused (not
+/// placed): `<take stem> unplaced.wav` beside the take. A take file is named `<track>_<NN>.wav`, so
+/// no take is ever named this way, and the name says what the file is. One take has one such file.
+pub fn refused_start_file(take: &std::path::Path) -> std::path::PathBuf {
+    let stem = take.file_stem().map_or_else(|| "Take".into(), |s| s.to_string_lossy().into_owned());
+    take.with_file_name(format!("{stem} unplaced.wav"))
 }
 
 /// The legacy reason must be one complete parenthesized group. Otherwise `Vox.wav` could

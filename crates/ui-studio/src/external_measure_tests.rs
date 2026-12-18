@@ -235,7 +235,8 @@ fn the_command_starts_reports_keeps_and_cancels() {
 
 // ---- The card's rows and the Devices row height (issue #96) ----
 
-use crate::external_instrument::{CARD_H, CARD_W, CHOOSE_FIRST, Rows};
+use crate::external_card::CHOOSE_FIRST;
+use crate::external_card_model::{CARD_H, CARD_W, Rows};
 
 fn overlap(a: egui::Rect, b: egui::Rect) -> bool {
     let i = a.intersect(b);
@@ -345,6 +346,7 @@ fn a_result_waiting_for_keep_is_never_kept_for_another_input() {
         input_ports: Vec::new(),
         device_rate: 0,
         normalized_frames: None,
+        unsteady: false,
     };
     let mut io = transit_model::IoMap::for_device("ASIO", "Focusrite USB ASIO", 0, 2);
     io.external_latency.push(b.clone());

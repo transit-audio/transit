@@ -1,6 +1,8 @@
-//! #587: on a separate input (the ALSA path) a recording start is placed, approximately, where it
-//! used to be refused. Each case runs over a duplex start (it carries the input's own frame
-//! ordinal) and a separate-input start (it carries none).
+//! #587's writer move: a start whose established frame lies less than one block (and less than
+//! 100 ms) before the first frame captured after arm starts the take there, marked approximate. It
+//! is not a timing inference; the start itself is placed from the input's observed timing. The
+//! remembered-map projection #587 also added is retired: a start no observations establish is
+//! refused with its reason.
 use super::*;
 use crate::device_clock::{self, ClockFitter, ClockKey, ClockMap, Direction, Observation, Quality, Stamp};
 use transit_audio_backend as ab;
@@ -15,11 +17,16 @@ fn ns(frames: u64) -> u64 {
 /// Input block `k` holds frames [k*BLOCK, (k+1)*BLOCK) and is delivered at its end. `delay` is the
 /// capture delay the stream reports, in frames: 0 stamps the first frame at the callback.
 fn block(key: ClockKey, k: u64, delay: u64, late_ns: u64) -> Observation {
-    let callback = ns((k + 1) * BLOCK) + late_ns;
+    sized_block(key, k, BLOCK, delay, late_ns)
+}
+
+/// [`block`] at a period of `len` frames.
+fn sized_block(key: ClockKey, k: u64, len: u64, delay: u64, late_ns: u64) -> Observation {
+    let callback = ns((k + 1) * len) + late_ns;
     Observation {
         key,
-        first_frame: k * BLOCK,
-        frames: BLOCK as u32,
+        first_frame: k * len,
+        frames: len as u32,
         nominal_rate: RATE as u32,
         stamp: Stamp {
             host_callback_ns: 1_000_000_000 + callback,
@@ -27,20 +34,36 @@ fn block(key: ClockKey, k: u64, delay: u64, late_ns: u64) -> Observation {
             backend_frame_ns: (callback - ns(delay)) as i64,
             quality: Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     }
 }
 
 fn fitted(delay: u64, blocks: u64) -> (ClockKey, ClockFitter, ClockMap) {
+    fitted_at(BLOCK, delay, blocks)
+}
+
+/// [`fitted`] at a period of `len` frames.
+fn fitted_at(len: u64, delay: u64, blocks: u64) -> (ClockKey, ClockFitter, ClockMap) {
     let (_, clock) = device_clock::stream_clock(Direction::Input, RATE as u32).unwrap();
     let key = clock.key();
     drop(clock);
     let mut fitter = ClockFitter::new(key);
     for k in 0..blocks {
-        let _ = fitter.observe(block(key, k, delay, 0));
+        let _ = fitter.observe(sized_block(key, k, len, delay, 0));
     }
     let map = fitter.map().unwrap();
     (key, fitter, map)
+}
+
+/// The observation history of [`block`]s `0..blocks` with capture delay `delay`, as the clock
+/// worker would hold it.
+fn observed(key: ClockKey, delay: u64, blocks: u64) -> start::observed::History {
+    let mut history = start::observed::History::new(key, RATE as u32);
+    for k in 0..blocks {
+        let _ = history.push(block(key, k, delay, 0));
+    }
+    history
 }
 
 fn point(host_ns: u64) -> start::Point {
@@ -82,14 +105,16 @@ fn a_start_less_than_one_block_before_the_first_frame_after_arm_starts_the_take_
         let reader = control.prepare().unwrap();
         let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
         assert!(publisher.start_placed(reader.ticket(), point(start_host), duplex.then_some(mapped), false));
-        assert!(mapping.service(Some(map), Some(now)));
+        // The input observed eight more blocks after arm: the start's frame is established.
+        let placed_at = 1_000_000_000 + ns((armed_at + 8) * BLOCK) + 5_000_000;
+        assert!(mapping.service(Some(&observed(key, 0, armed_at + 8)), Some(placed_at)));
         assert_eq!(input_start.frame(), Ok(Some(mapped)));
 
         let path = transit_test_support::TestDir::file(&format!("start-before-history-{duplex}"), "wav");
         let _ = std::fs::remove_file(&path);
         let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
         let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
-        let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None };
+        let gate = WriterStart::new(reader.clone(), history, input_start);
         let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate));
         assert!(error.is_none(), "duplex {duplex}: {error:?}");
         assert_eq!(takes.len(), 1, "duplex {duplex}");
@@ -103,11 +128,11 @@ fn a_start_less_than_one_block_before_the_first_frame_after_arm_starts_the_take_
 /// A start further than one block before the retained history is still refused: the input did
 /// not keep those frames, and moving the take further would misplace it by more than a block.
 #[test]
-fn a_start_a_block_or_more_before_the_retained_history_is_still_refused() {
+fn a_start_more_than_a_block_before_the_retained_history_is_still_refused() {
     let mut history = start::History::new(1, 64).with_early_cap(1000);
     history.set_block(16);
     history.push(100, &[0.0; 16], |_| panic!("pending take wrote audio")).unwrap();
-    history.set_start(84);
+    history.set_start(83);
     assert_eq!(history.push(116, &[0.0; 16], |_| panic!("refused take wrote audio")), Err(start::OUTSIDE_HISTORY));
     assert!(!history.moved());
 }
@@ -116,7 +141,7 @@ fn a_start_a_block_or_more_before_the_retained_history_is_still_refused() {
 /// input once delivered; within the cap the start still moves.
 #[test]
 fn the_move_tolerance_is_capped() {
-    for (start, moved) in [(90, false), (95, true)] {
+    for (start, moved) in [(90, false), (91, false), (92, true), (95, true)] {
         let mut history = start::History::new(1, 64).with_early_cap(8);
         history.set_block(16);
         history.push(100, &[0.0; 16], |_| panic!("pending take wrote audio")).unwrap();
@@ -143,73 +168,43 @@ fn a_start_before_evicted_history_is_refused_not_moved() {
     assert!(!history.moved());
 }
 
-/// Case 2 of #587: one input observation arrives 200 ms late right after the start. The fit
-/// rejects it and no current map remains. A separate input's placement waits its bounded time for
-/// one, then places the start by the newest validated map it saw; a duplex start falls back to its
-/// input ordinal at once, as before. Either way a take, approximate, never "could not be mapped".
+/// Design section d, replacing #587's late-observation and invalidation tests: a start before
+/// missing evidence is placed from its own segment. 2048 frames, clean; the start is the middle of
+/// block 20; block 22 is stamped `Invalid` (no declaration) and every later stamp is 20 ms late (a
+/// dropout during it). The placement segment ends at 21 (before side 16 to 20, the after side 21,
+/// cut by the boundary): Exact 41,984 within a frame, committed when 22 is admitted. The veto
+/// comparison across 22 is not clean and concerns only later starts. Never approximate, never a
+/// projection through a remembered map (no map is offered at all).
 #[test]
-fn a_late_input_observation_after_the_start_still_gives_an_approximate_take() {
-    let (key, mut fitter, map) = fitted(BLOCK, 21);
-    let callback = 1_000_000_000 + ns(21 * BLOCK);
-    let start_host = callback + 10_000_000;
-    let expected = map.host_to_frame(key, start_host, callback + 1_000_000).unwrap();
-    let late = block(key, 21, BLOCK, 200_000_000);
-    let _ = fitter.observe(late);
-    assert!(fitter.map().is_none(), "the late observation leaves no current map");
-    let then = late.stamp.host_callback_ns + 1_000_000;
-    for duplex in [false, true] {
-        let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(587));
-        let reader = control.prepare().unwrap();
-        let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-        assert!(!mapping.service(Some(map), Some(callback + 1_000_000)), "nothing to place before the start");
-        assert!(publisher.start_placed(reader.ticket(), point(start_host), duplex.then_some(expected - 300), false));
-        let placed = if duplex {
-            assert!(mapping.service(None, Some(then)), "a duplex start falls back to its ordinal at once");
-            assert_eq!(input_start.frame(), Ok(Some(expected - 300)), "placed by the duplex ordinal");
-            expected - 300
-        } else {
-            assert!(!mapping.service(None, Some(then)), "a separate input waits for a current map first");
-            assert_eq!(input_start.frame(), Ok(None));
-            assert!(mapping.service(None, Some(then + start::mapping::WAIT_NS)));
-            assert_eq!(input_start.frame(), Ok(Some(expected)), "placed by the last validated map");
-            expected
-        };
-        assert_eq!(reader.fallback().map(|f| f.approximate), Some(true), "duplex {duplex}");
-
-        let shared = Shared::new(CaptureRing::new(1 << 16));
-        shared.start_capture();
-        {
-            let _lease = shared.begin_capture().unwrap();
-            shared.capture_at(placed - 1000, &frames(placed - 1000..placed + 2000), 1);
-        }
-        shared.stop_capture();
-        let path = transit_test_support::TestDir::file(&format!("late-observation-{duplex}"), "wav");
-        let _ = std::fs::remove_file(&path);
-        let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
-        let gate = WriterStart { reader, history: start::History::new(1, RATE as usize * 4), input_start, placed: false, next: None };
-        let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
-        assert!(error.is_none(), "duplex {duplex}: {error:?}");
-        assert_eq!(takes.len(), 1);
-        assert_eq!(decode(&path)[0], frames(placed..placed + 2000));
-        std::fs::remove_file(path).unwrap();
-    }
-}
-
-/// #587 review F2: an input clock that invalidates (a discontinuity) after the placement saw a map
-/// drops that map, so a separate input's fallback never projects across the lost frames.
-#[test]
-fn an_input_clock_invalidation_drops_the_remembered_map() {
-    let (key, _, map) = fitted(BLOCK, 21);
-    let callback = 1_000_000_000 + ns(21 * BLOCK);
+fn a_start_before_missing_evidence_is_placed_from_its_own_segment() {
+    let (_, clock) = device_clock::stream_clock(Direction::Input, RATE as u32).unwrap();
+    let key = clock.key();
+    drop(clock);
+    let mut history = observed(key, BLOCK, 21);
+    let start_host = 1_000_000_000 + ns(20 * BLOCK + 1_024);
     let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(587));
     let reader = control.prepare().unwrap();
     let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
-    assert!(!mapping.service_counted(Some(map), Some(callback + 1_000_000), Some(0)));
-    assert!(publisher.start_placed(reader.ticket(), point(callback + 10_000_000), None, false));
-    let then = callback + 300_000_000;
-    assert!(!mapping.service_counted(None, Some(then), Some(1)), "waits for a current map first");
-    assert!(mapping.service_counted(None, Some(then + start::mapping::WAIT_NS), Some(1)));
-    assert!(input_start.frame().is_err(), "no map since the discontinuity: the start must not be projected across it");
+    assert!(publisher.start_placed(reader.ticket(), point(start_host), None, false));
+    let mut committed = None;
+    for k in 21..40 {
+        let mut o = block(key, k, BLOCK, if k > 22 { 20_000_000 } else { 0 });
+        if k == 22 {
+            o.stamp.quality = Quality::Invalid;
+        }
+        let _ = history.push(o);
+        if mapping.service(Some(&history), Some(o.stamp.host_callback_ns + 1_000_000)) {
+            committed = Some(k);
+            break;
+        }
+        assert_eq!(input_start.frame(), Ok(None), "pending until block {k}");
+    }
+    assert_eq!(committed, Some(22), "committed when block 22 is admitted");
+    let frame = input_start.frame().unwrap().unwrap();
+    assert!(frame.abs_diff(41_984) <= 1, "placed from its own segment: {frame}");
+    // The three outcomes: the Invalid stamp after the start lies in Exact's span (the second before
+    // the start through the decision), so the start is Estimated on its own segment's level.
+    assert_eq!(reader.fallback().map(|f| f.approximate), Some(true), "estimated, never exact");
 }
 
 /// #587 with #184: a take whose start was moved to the first frame after arm reports a later ring
@@ -235,10 +230,21 @@ fn a_moved_start_measures_its_losses_from_the_takes_first_frame() {
     let (mut mapping, input_start) = start::mapping::pair(reader.clone(), ClockKey { generation: 9, domain: 9, direction: Direction::Input });
     // A start the output placed without a host time and the input by its ordinal: 1848 frames
     // before the first frame captured after arm, so the writer moves it there.
+    // The duplex input's callback published its position (the block holding `mapped` began at
+    // 20 * 2048), and the clock worker's history holds that block delivered: the zero-T ordinal
+    // passes the history check.
+    control.input_progress().publish(arm_first, BLOCK);
     assert!(publisher.start_placed(reader.ticket(), point(0), Some(mapped), false));
-    assert!(mapping.service(None, None));
+    let history = start::observed::History::clean_for_test(
+        ClockKey { generation: 9, domain: 9, direction: Direction::Input },
+        RATE as u32,
+        BLOCK as u32,
+        1_000_000_000,
+        arm_first + BLOCK,
+    );
+    assert!(mapping.service(Some(&history), None));
     let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
-    let gate = WriterStart { reader: reader.clone(), history, input_start, placed: false, next: None };
+    let gate = WriterStart::new(reader.clone(), history, input_start);
     let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
     assert!(error.is_none(), "{error:?}");
     assert_eq!(takes.len(), 1);
@@ -254,4 +260,151 @@ fn a_moved_start_measures_its_losses_from_the_takes_first_frame() {
         )
     );
     std::fs::remove_file(path).unwrap();
+}
+
+/// The recorder's pending notice reads the take writer's placement through a second handle: it is
+/// pending until the placement decides, then not.
+#[test]
+fn a_watching_handle_sees_the_placement_decide() {
+    let (_, clock) = device_clock::stream_clock(Direction::Input, RATE as u32).unwrap();
+    let key = clock.key();
+    drop(clock);
+    let (mut control, _publisher) = start::pair(transit_mix::EngineEpoch(14));
+    let reader = control.prepare().unwrap();
+    let (mapping, input_start) = start::mapping::pair(reader, key);
+    let watch = input_start.watch();
+    assert_eq!(watch.frame(), Ok(None), "pending");
+    mapping.refuse_for_test(0);
+    assert_eq!(watch.frame(), input_start.frame(), "the same placement");
+    assert!(watch.frame().is_err(), "decided");
+}
+
+/// One large buffer (5,760 frames, 120 ms at 48 kHz): a track armed and Record pressed inside it,
+/// through the recorder's real input callback on a scripted input. The stream reports a capture
+/// delay of 0, so the start, 200 frames after the arm, maps one period early: 5,560 frames before
+/// the first frame captured after arm, more than the writer may move a start (100 ms, 4,800
+/// frames). The start cannot be placed on the audio the take holds, so every frame captured after
+/// arm is kept in the take's file, not placed, with the reason; never a failed take whose file is
+/// removed (#846).
+#[test]
+fn a_start_before_the_first_frame_after_arm_beyond_the_move_cap_keeps_the_take_not_placed() {
+    const LARGE: u64 = 5_760;
+    let armed_at = 8;
+    let (key, _, map) = fitted_at(LARGE, 0, armed_at);
+    // The input observed eight more blocks after arm: the start's frame is established from them
+    // (the map gives only the expected frame; it places nothing).
+    let mut observed = start::observed::History::new(key, RATE as u32);
+    for k in 0..armed_at + 8 {
+        let _ = observed.push(sized_block(key, k, LARGE, 0, 0));
+    }
+    let placed_at = 1_000_000_000 + ns((armed_at + 8) * LARGE) + 5_000_000;
+    let start_host = 1_000_000_000 + ns(armed_at * LARGE + 200);
+    let now = 1_000_000_000 + ns(armed_at * LARGE) + 5_000_000;
+    let mapped = map.host_to_frame(key, start_host, now).unwrap();
+    assert_eq!(mapped, (armed_at - 1) * LARGE + 200, "a zero delay maps one period early");
+    assert!(armed_at * LARGE - mapped > RATE / 10, "beyond the move cap");
+    for duplex in [false, true] {
+        let fake =
+            ab::fake::FakeBackend::new(ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32)).named("ALSA", "pipewire").with_capture(1, false);
+        let mut recorder = Recorder::open_through(&crate::AudioConfig::default(), &fake).unwrap();
+        let format = ab::Format::new(RATE as u32, 1, ab::SampleFormat::F32);
+        let pump = |k: u64| {
+            let data = frames(k * LARGE..(k + 1) * LARGE);
+            assert!(fake.pump_capture(LARGE as usize, ab::Stamp::INVALID, format, &mut ab::fake::SliceSource { data: &data, channels: 1 }));
+        };
+        (0..armed_at).for_each(pump);
+        recorder.shared.start_capture();
+        (armed_at..armed_at + 3).for_each(pump);
+        recorder.shared.stop_capture();
+
+        let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(846));
+        let reader = control.prepare().unwrap();
+        let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
+        assert!(publisher.start_placed(reader.ticket(), point(start_host), duplex.then_some(mapped), false));
+        assert!(mapping.service(Some(&observed), Some(placed_at)));
+        assert_eq!(input_start.frame(), Ok(Some(mapped)));
+
+        let path = transit_test_support::TestDir::file(&format!("start-beyond-move-cap-{duplex}"), "wav");
+        let _ = std::fs::remove_file(&path);
+        let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
+        let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
+        let gate = WriterStart::new(reader.clone(), history, input_start);
+        let (takes, error) = write_takes_started(&recorder.shared, takes, 1, Some(gate));
+        assert_eq!(error, None, "duplex {duplex}: never a failed take: the captured audio is kept");
+        assert_eq!(takes, vec![(TrackId(1), path.to_path_buf())], "duplex {duplex}: the take's file is kept");
+        assert_eq!(decode(&path)[0], frames(armed_at * LARGE..(armed_at + 3) * LARGE), "duplex {duplex}: every frame captured after arm");
+        assert_eq!(recorder.unplaced().as_deref(), Some(start::OUTSIDE_HISTORY), "duplex {duplex}: kept, not placed, with the reason");
+        std::fs::remove_file(path).unwrap();
+        recorder.finish();
+    }
+}
+
+/// #846 review item 5: a duplex input at 256-frame callbacks. The track is armed after an input
+/// callback and before that cycle's render callback; render places the start by the duplex
+/// estimate, the preceding input ordinal (`duplex_input_frame`: the input's next frame less one
+/// block, "at most one block of extra pre-roll"), so the start lies exactly one block before the
+/// first frame captured after arm. That is the estimate's designed worst case, within the move
+/// tolerance: the take starts at the first frame after arm, approximate, placed.
+#[test]
+fn a_duplex_start_exactly_one_block_before_the_first_frame_after_arm_is_moved_there() {
+    const SMALL: u64 = 256;
+    let arm_first = 40 * SMALL;
+    let path = transit_test_support::TestDir::file("duplex-one-block-early", "wav");
+    let _ = std::fs::remove_file(&path);
+    let takes = vec![TakeWriter::create(TrackId(1), vec![0], path.to_path_buf(), RATE as u32).unwrap()];
+    let shared = Shared::new(CaptureRing::new(1 << 16));
+    shared.start_capture();
+    shared.block_frames.store(SMALL, Ordering::Relaxed);
+    {
+        let _lease = shared.begin_capture().unwrap();
+        assert_eq!(shared.capture_at(arm_first, &frames(arm_first..arm_first + 8 * SMALL), 1), 0);
+    }
+    shared.stop_capture();
+    let (mut control, mut publisher) = start::pair(transit_mix::EngineEpoch(846));
+    let reader = control.prepare().unwrap();
+    let key = ClockKey { generation: 9, domain: 9, direction: Direction::Input };
+    let (mut mapping, input_start) = start::mapping::pair(reader.clone(), key);
+    // The duplex input's callback published its position, and the clock worker's history holds
+    // the ordinal's block delivered: the zero-T ordinal passes the history check.
+    control.input_progress().publish(arm_first, SMALL);
+    assert!(publisher.start_placed(reader.ticket(), point(0), Some(arm_first - SMALL), true));
+    let observed = start::observed::History::clean_for_test(key, RATE as u32, SMALL as u32, 1_000_000_000, arm_first + SMALL);
+    assert!(mapping.service(Some(&observed), None));
+    let history = start::History::new(1, RATE as usize * 4).with_early_cap(RATE / 10);
+    let gate = WriterStart::new(reader.clone(), history, input_start);
+    let (takes, error) = write_takes_started(&shared, takes, 1, Some(gate));
+    assert_eq!(error, None);
+    assert_eq!(takes, vec![(TrackId(1), path.to_path_buf())], "placed, not kept unplaced");
+    assert_eq!(*shared.unplaced.lock().unwrap(), None);
+    assert_eq!(decode(&path)[0], frames(arm_first..arm_first + 8 * SMALL));
+    assert_eq!(reader.fallback().map(|f| f.approximate), Some(true));
+    std::fs::remove_file(path).unwrap();
+}
+
+/// #846 task line (a clock worker starved for several seconds): the start is applied just after
+/// arm, but its mapping publishes only after the writer has drained more input than the bounded
+/// pre-start history holds, so the history has evicted the take's first frames by then. Scaled:
+/// a 64-frame history, 16-frame blocks, five blocks drained while the mapping is pending (16
+/// frames evicted), the start 4 frames after the first frame after arm. The take should hold every
+/// frame from its start, or say what it lost; today the evicted frames are gone and nothing says so.
+#[test]
+#[ignore = "#846 open task: a clock worker starved for seconds lets the bounded history evict the take's first frames, silently"]
+fn a_start_published_after_the_history_evicted_its_first_frames_keeps_them_or_says_so() {
+    let mut history = start::History::new(1, 64).with_early_cap(1000);
+    history.set_block(16);
+    let input: Vec<f32> = (0..96).map(|f| f as f32).collect();
+    for k in 0..5 {
+        history.push(100 + k * 16, &input[k as usize * 16..(k as usize + 1) * 16], |_| panic!("pending take wrote audio")).unwrap();
+    }
+    history.set_start(104);
+    let mut got = Vec::new();
+    let result = history.push(180, &input[80..96], |data| got.extend_from_slice(data));
+    let kept = match result {
+        Ok(()) => got,
+        Err(_) => {
+            history.keep_unplaced(&input[80..96], |data| got.extend_from_slice(data));
+            got
+        }
+    };
+    assert_eq!(kept, input[4..], "every frame from the start");
 }

@@ -4,6 +4,8 @@
 
 #[path = "audio_devices/calibration_tests.rs"]
 mod calibration_tests;
+#[path = "audio_devices/external_return_placement_tests.rs"]
+mod external_return_placement_tests;
 #[path = "audio_devices/follow_rows_tests.rs"]
 mod follow_rows_tests;
 #[path = "audio_devices/jack_rebuild_tests.rs"]
@@ -16,6 +18,10 @@ mod link_restore_tests;
 mod no_audio_tests;
 #[path = "audio_devices/null_audio_tests.rs"]
 mod null_audio_tests;
+#[path = "audio_devices/output_latency_tests.rs"]
+mod output_latency_tests;
+#[path = "audio_devices/placement_baseline_tests.rs"]
+mod placement_baseline_tests;
 #[path = "audio_devices/s2d_rig_tests.rs"]
 mod s2d_rig_tests;
 #[path = "audio_devices/selection_tests.rs"]
@@ -72,6 +78,14 @@ impl T {
     }
 
     fn frames(&mut self, n: usize) {
+        // A test body never runs on a thread a driver callback marked as the audio thread (a
+        // fake driver pumped on the test's own thread marks it): the engine's hook keeps such a
+        // thread's panics quiet, so a failing assertion would fail with no message. Refused here,
+        // said loudly (the mark taken off first, so this panic is reported).
+        if transit_mix::on_audio_thread() {
+            transit_mix::unmark_audio_thread();
+            panic!("the test body runs on a thread marked as the audio thread (a driver pumped on it): pump the driver on a thread of its own");
+        }
         for _ in 0..n {
             self.time += 1.0 / 60.0;
             crate::host::testing::step_watch(&self.app);
@@ -1137,9 +1151,25 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     });
     crate::host::testing::set_guard_recording(&mut t.app, true);
-    let note = |frame, message| transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false };
+    let note = |frame, message| transit_playback::midi_capture::CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message,
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    };
     let events = vec![
         note(1_000, transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE }),
         note(9_000, transit_mix::Message::NoteOff { key: 60, velocity: 0, id: transit_mix::NoteId::NONE }),

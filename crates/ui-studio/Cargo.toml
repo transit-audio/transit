@@ -46,6 +46,8 @@ transit-plugin-host = { workspace = true, features = ["testing"] }
 transit-audio-backend.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 transit-rt = { workspace = true, features = ["testing"] }
+# The independent write oracle (#614): the real-writer property judges the mix and the interface.
+transit-mix = { workspace = true, features = ["oracle"] }
 
 [lints]
 workspace = true

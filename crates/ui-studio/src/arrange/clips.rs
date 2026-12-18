@@ -57,13 +57,15 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
                         crate::fades::Side::In => live.fade_in = f.fade,
                         crate::fades::Side::Out => live.fade_out = f.fade,
                     }
-                    draw_clip(&p, s, map, tl, t, &live, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    let lock = draw_clip(&p, s, map, tl, t, &live, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    record_lock(layout, c, lock);
                     if rh - 2.0 - CLIP_NAME_H - 4.0 > 4.0 {
                         crate::fades::overlay(&p, layout, &live, map, rect, hot_fade);
                     }
                 }
                 _ => {
-                    draw_clip(&p, s, map, tl, t, c, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    let lock = draw_clip(&p, s, map, tl, t, c, &takes.stacks, rect, sel.contains(&c.id), alpha, hot(c.id.0, rect));
+                    record_lock(layout, c, lock);
                     if rh - 2.0 - CLIP_NAME_H - 4.0 > 4.0 {
                         crate::fades::overlay(&p, layout, c, map, rect, hot_fade);
                     }
@@ -178,6 +180,14 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
     layout.drag_refused = refused.map(|why| why.to_string());
 }
 
+/// Records a locked clip's glyph as drawn (`lock`), with its hover text.
+fn record_lock(layout: &mut Layout, c: &Clip, lock: Option<Rect>) {
+    if let (Some(r), Some(tip)) = (lock, super::clip_locks::tip(c)) {
+        layout.clip_locks.push(super::LockGlyph { clip: c.id.0, rect: r4(r), tip });
+    }
+}
+
+/// Draws clip `c` in `rect`. Returns where its lock glyph was drawn, if it was (#841).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip(
     p: &egui::Painter,
@@ -191,7 +201,7 @@ pub(super) fn draw_clip(
     selected: bool,
     alpha: f32,
     hot: bool,
-) {
+) -> Option<Rect> {
     let p = p.with_clip_rect(rect.intersect(tl));
     if t.inactive {
         // An inactive track's clips drop to ghost outlines (#326): `ink.ghost` with a faint fill of
@@ -205,14 +215,17 @@ pub(super) fn draw_clip(
             egui::StrokeKind::Inside,
         );
         let strip = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.min.y + CLIP_NAME_H).min(rect.max.y)));
-        p.with_clip_rect(strip.intersect(tl)).text(
-            pos2(rect.min.x.max(tl.min.x) + 4.0, strip.center().y),
+        let name_clip = strip.intersect(tl);
+        let ink = TOKENS.text_faint.gamma_multiply(alpha);
+        let (name_x, lock) = lock_glyph(&p, c, rect.min.x.max(tl.min.x) + 4.0, name_clip, strip, ink);
+        p.with_clip_rect(name_clip).text(
+            pos2(name_x, strip.center().y),
             Align2::LEFT_CENTER,
             crate::takes::labels::clip_label(c, stacks),
             FontId::proportional(11.0),
-            TOKENS.text_faint.gamma_multiply(alpha),
+            ink,
         );
-        return;
+        return lock;
     }
     let base = clip_base_color(c, t);
     let (body_col, strip_col, name_col) = theme::clip_colors(base, selected);
@@ -228,6 +241,7 @@ pub(super) fn draw_clip(
     if let Some((r, _)) = corner {
         name_clip.max.x = name_clip.max.x.min(r.min.x - 2.0);
     }
+    let (name_x, lock) = lock_glyph(&p, c, name_x, name_clip, strip, name_col);
     p.with_clip_rect(name_clip).text(
         pos2(name_x, strip.center().y),
         Align2::LEFT_CENTER,
@@ -272,6 +286,21 @@ pub(super) fn draw_clip(
     }
     let stroke = if selected { Stroke::new(2.0, TOKENS.selection_outline) } else { Stroke::new(1.0, theme::darken(base, 0.45)) };
     p.rect_stroke(rect, crate::theme::RADIUS, stroke, StrokeKind::Inside);
+    lock
+}
+
+/// A locked clip's glyph before its name (#841), in the name's `ink` and inside the name's room
+/// `name_clip`: returns where the name starts and the glyph's rect, or the name's own start and
+/// `None` for an unlocked clip or when the glyph yields to the name (`clip_locks::glyph_rect`).
+fn lock_glyph(p: &egui::Painter, c: &Clip, name_x: f32, name_clip: Rect, strip: Rect, ink: Color32) -> (f32, Option<Rect>) {
+    let lock = super::clip_locks::tip(c).and_then(|_| super::clip_locks::glyph_rect(name_x, name_clip.max.x, strip));
+    match lock {
+        Some(r) => {
+            super::clip_locks::paint(&p.with_clip_rect(name_clip), r, ink);
+            (super::clip_locks::name_after(r), Some(r))
+        }
+        None => (name_x, None),
+    }
 }
 
 /// A looped clip's cycles (ADR 0019): the first pass `0..loop.end`, then one segment per cycle,

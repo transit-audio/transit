@@ -342,7 +342,7 @@ fn the_dependency_check_holds_a_folder_for_every_reference_kind() {
     assert!(held(&[&free], None), "a snapshot's frozen recording");
     snapshot(&free);
     assert!(!held(&[&free], None));
-    let plan = Recording { takes: vec![crate::io::Take { track: k.a, path: gone.clone(), channels: 1 }], ..Recording::new(0) };
+    let plan = Recording { takes: vec![crate::io::Take::new(k.a, gone.clone(), 1)], ..Recording::new(0) };
     std::fs::write(other.join("recording.json"), serde_json::to_string(&plan).unwrap()).unwrap();
     assert!(held(&[&free], None), "a plan's take");
     std::fs::write(

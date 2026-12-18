@@ -50,6 +50,9 @@ fn write_journal(path: &Path, m: TrackId, plan: &Recording, n: usize) {
             channel: 0,
             approximate: false,
             msg: Msg::NoteOn { pitch: 60, velocity: 90 },
+            lead: 0,
+            unmapped: false,
+            press: false,
         })
         .collect();
     let mut w = crate::midi_journal::Writer::new(path.to_path_buf());
@@ -99,7 +102,7 @@ fn journal_entry(pass: PassId, journal: &Path) -> Listed {
 
 /// The plan of a pass on `takes`, identified as `pass`, latched at 0 and ending `L` in.
 fn plan_of(pass: Option<PassId>, takes: &[(TrackId, &Path)]) -> Recording {
-    let takes = takes.iter().map(|(t, p)| Take { track: *t, path: p.to_path_buf(), channels: 1 }).collect();
+    let takes = takes.iter().map(|(t, p)| Take::new(*t, p.to_path_buf(), 1)).collect();
     Recording { pass_id: pass, takes, ..plan(0, None, L) }
 }
 
@@ -121,7 +124,13 @@ fn every_initial_refusal_path_tags_the_pass_with_its_plan_identity() {
     write_journal(&journal, m, &p, 2);
     // Live Stop: a frozen track refuses the pass.
     let events = notes(m, &[0], 1_000);
-    let live = place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+    let live = place_pass(
+        &mut e,
+        &p,
+        vec![(a, audio.clone())],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+    );
     assert!(live.refused.is_some(), "the frozen track refuses the pass");
     assert_eq!(listing(&e), vec![member(P, &audio, 0, a), journal_entry(P, &journal)], "live Stop");
     // Crash recovery of the same pass, in the session before it.
@@ -448,9 +457,15 @@ fn a_refused_pass_is_listed_once_with_one_journal_entry() {
     write_journal(&journal, m, &p, 2);
     let events = notes(m, &[0], 1_000);
     assert!(
-        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }))
-            .refused
-            .is_some()
+        place_pass(
+            &mut e,
+            &p,
+            vec![(a, audio.clone())],
+            true,
+            Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] })
+        )
+        .refused
+        .is_some()
     );
     let kept = crate::autosave::retain(&root.join("Autosave"), e.session(), None, &p).unwrap();
     let copy = kept.join("Untitled_1.midijournal");
@@ -479,9 +494,15 @@ fn placing_a_pass_removes_every_entry_of_its_identity_and_no_other() {
     write_journal(&journal, m, &p, 2);
     let events = notes(m, &[0], 1_000);
     assert!(
-        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }))
-            .refused
-            .is_some()
+        place_pass(
+            &mut e,
+            &p,
+            vec![(a, audio.clone())],
+            true,
+            Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] })
+        )
+        .refused
+        .is_some()
     );
     let other = UnplacedTake::new("/elsewhere/Other_01.wav".into(), "refused".into(), None, false).tagged(Q);
     let untagged = UnplacedTake::new("/elsewhere/Old_01.wav".into(), "refused".into(), None, false);
@@ -492,8 +513,13 @@ fn placing_a_pass_removes_every_entry_of_its_identity_and_no_other() {
     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
     std::fs::copy(&journal, &copy).unwrap();
     let midi_plan = Recording { midi_journal: Some(copy), ..p.clone() };
-    let placed =
-        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &midi_plan, events: &events, stop: L, wrap: None, held: &[] }));
+    let placed = place_pass(
+        &mut e,
+        &p,
+        vec![(a, audio.clone())],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &midi_plan, events: &events, stop: L, wrap: None, held: &[] }),
+    );
     assert!(placed.refused.is_none(), "{placed:?}");
     assert!(of_pass(&e, P).is_empty(), "every entry of the pass goes: {:?}", listing(&e));
     assert_eq!(e.session().unplaced_takes, vec![other, untagged], "and no other");
@@ -699,9 +725,36 @@ fn a_placed_pass_unlists_an_untagged_journal_entry_by_path_and_never_a_tagged_on
         let other = untagged.clone().tagged(Q);
         e.session_mut().unplaced_takes.extend([untagged, other.clone()]);
         let events = notes(m, &[0], 1_000);
-        let placed =
-            place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+        let placed = place_pass(
+            &mut e,
+            &p,
+            vec![(a, audio.clone())],
+            true,
+            Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+        );
         assert!(placed.refused.is_none(), "{pass:?}: {placed:?}");
         assert_eq!(e.session().unplaced_takes, vec![other], "{pass:?}: the untagged entry goes by its path, the tagged one stays");
     }
+}
+
+/// R2 (a refusal adds to the report and never replaces it), review delta4 section 5C: a journal cut
+/// off by the crash of a pass whose audio track was deleted: the pass is refused, and recovery still
+/// says how many MIDI events the journal kept. Base: the refusal suppressed the cut-off.
+#[test]
+fn a_refused_recovery_still_says_its_journal_was_cut_off() {
+    let mut e = Engine::default();
+    let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
+    e.execute("track.delete", &serde_json::json!({"tracks": [a.0]})).unwrap();
+    let root = fresh("identity-cut-off-refused");
+    let left = crashed(&root, &e.session().clone(), a, Some(m), Some(L), 2 * L);
+    let journal = left.midi_journal.clone().unwrap();
+    let bytes = std::fs::read(&journal).unwrap();
+    std::fs::write(&journal, &bytes[..bytes.len() - 5]).unwrap();
+    let mut r = Engine::default();
+    let mark = r.message_pushes();
+    let rec = recover(&mut r, &left).unwrap();
+    assert!(rec.refused.is_some(), "refused: {rec:?}");
+    let midi = rec.midi.unwrap();
+    assert_eq!(midi.cut_off, Some(3), "the cut-off is reported with the refusal");
+    assert!(r.messages_since(mark).iter().any(|m| m == &crate::midi_journal::cut_off_note(3)), "{:?}", r.messages_since(mark));
 }

@@ -401,6 +401,7 @@ fn summed(lanes: Vec<transit_model::AutomationLane>, mono: bool, src: f32, frame
         level: level.run(0, frames, false, crate::hand::RampRun::NONE),
         gate: crate::gate::GateRun::new(crate::gate::HandRun { h0: 240, target: 240 }, mute, 240, 0, frames, false),
         strip: crate::gate::GateRun::fixed(1.0),
+        witness: None,
     };
     let ch = if mono { 1 } else { 2 };
     let src = vec![vec![src; frames]; ch];

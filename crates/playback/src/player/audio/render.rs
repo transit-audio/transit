@@ -4,6 +4,7 @@ use super::*;
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
+        let before = (self.transport.pass, self.transport.recording, self.transport.count_in.is_some());
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
             let mut live = self.plans.processing();
@@ -30,6 +31,15 @@ impl Audio {
             self.transport.cause = None;
             self.converter_follows_starts();
             self.publish_count_in();
+        }
+        // T1' at the two render-time latches (a waiting start, a count-in's end; qualifying review
+        // 3): the look that follows every transition runs here too, before this callback ends and
+        // before Main can act on the `Started` either latch published, so the pass's capture starts
+        // in the callback that latched it (a later first look would find the ticket already consumed
+        // by an ordinary Stop and mark an interruption that never happened). It only reads the press
+        // and starts the capture: nothing it does moves a placement.
+        if (self.transport.pass, self.transport.recording, self.transport.count_in.is_some()) != before {
+            self.follow_press();
         }
         let gain = f32::from_bits(self.shared.metro.gain.load(Ordering::Relaxed));
         let gain = if gain.is_finite() { gain.clamp(0.0, 8.0) } else { 1.0 };
@@ -127,6 +137,9 @@ impl Audio {
         };
         let state = &mut self.transport;
         let block_output = state.timeline.next_output();
+        // The heard position's compensation key (ADR 0072 rule 2.2): with no block pending, the
+        // output frame presenting this block's first render sample, at the speed in force for it.
+        let heard_key = block_output.saturating_add(self.read.ahead(u64::from(self.sample_rate) * u64::from(state.speed)));
         // The render workers' deadline counts from the device callback's entry, not from here,
         // at the engine's share (#172): the device's callback reaches the engine first, so the
         // share follows the buffer the device runs (a compare when it is unchanged).
@@ -134,6 +147,11 @@ impl Audio {
         // The mixer owns each processor's suspension rules. A completed note
         // release does not prove that its envelope or any downstream tail ended.
         self.plans.render(state.render_position, frames);
+        #[cfg(test)]
+        {
+            state.heard.log_epoch = state.epoch;
+        }
+        state.heard.rendered(heard_key, frames, self.plans.engine().heard_block());
         if let Some(publisher) = &mut state.applied {
             // The compensation the engine measured in this block belongs to this plan.
             let engine = self.plans.engine();
@@ -256,6 +274,17 @@ impl Audio {
         if !was_faulted && error.is_none() && (self.faulted || self.plans.faulted()) {
             error = Some(self.transport.timeline_fault.map_or(RenderError::HandlerFault, RenderError::Timeline));
         }
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_fill) && error.is_none() {
+            error = Some(RenderError::HandlerFault);
+        }
+        // A write report is published only after the fill that rendered it succeeded (the #614
+        // judgment's C1 fast path): a failed fill presented nothing, so its reports are omitted.
+        if was_faulted || error.is_some() {
+            self.plans.write_fill_failed();
+        } else {
+            self.plans.release_write_stamps();
+        }
         if was_faulted || error.is_some() {
             if let Some(publisher) = &mut self.transport.applied {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.
@@ -290,6 +319,8 @@ impl Audio {
     ) -> Result<(), timeline_map::MapError> {
         // fill() excludes an already-faulted local state before entering here.
         out.fill(0.0);
+        // The callback's first output frame, for the heard record without a map (rule 2.4).
+        let first_output = plans.callback_start(self.transport.timeline.next_output());
         if let Some(reader) = &mut self.clock_reader {
             self.transport.clock_map = reader.poll().map;
             self.transport.clock_now = self.clock_origin.now_ns();
@@ -441,6 +472,11 @@ impl Audio {
             return Ok(());
         }
         self.consumed(consumed)?;
+        // The heard record, once per callback: in its last chunk's last `consumed` (ADR 0072 rule
+        // 2.1), when the history holds every frame the callback produced.
+        if plans.rest() == 0 {
+            self.transport.publish_heard(plans.output_delay(), first_output);
+        }
         Ok(())
     }
 }

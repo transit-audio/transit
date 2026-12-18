@@ -193,7 +193,7 @@ fn a_take_still_recording_at_a_crash_is_placed_on_recovery() {
         pass: None,
         punch: None,
         rate: 48_000,
-        takes: vec![Take { track, path: take, channels: 1 }],
+        takes: vec![Take::new(track, take, 1)],
         midi_journal: None,
         midi_placed: false,
         cycle: None,
@@ -201,6 +201,12 @@ fn a_take_still_recording_at_a_crash_is_placed_on_recovery() {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     };
     let clips = |e: &Engine| e.session().track(track).unwrap().clips().iter().map(|c| (c.start, c.length)).collect::<Vec<_>>();
     let w = Autosaver::new(root.clone());
@@ -252,7 +258,7 @@ fn recovery_never_writes_a_file_that_isnt_a_take_in_a_take_folder() {
         pass: None,
         punch: None,
         rate: 48_000,
-        takes: paths.iter().map(|p| Take { track, path: p.clone(), channels: 1 }).collect(),
+        takes: paths.iter().map(|p| Take::new(track, p.clone(), 1)).collect(),
         midi_journal: None,
         midi_placed: false,
         cycle: None,
@@ -260,6 +266,12 @@ fn recovery_never_writes_a_file_that_isnt_a_take_in_a_take_folder() {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     };
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(plan));
@@ -289,6 +301,12 @@ fn left_with_journal(root: &Path, journal: &Path, placed: bool, e: &Engine) -> L
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     };
     let w = Autosaver::new(root.to_path_buf());
     w.write(e.session_arc(), None, Some(plan));
@@ -319,10 +337,25 @@ fn journal_with_a_note(path: &Path, track: transit_model::TrackId) {
         count_in: None,
         pass_id: None,
         punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     };
     let latch = Latch { output_frame: 0, position: 0, device_rate: 48_000, session_rate: 48_000 };
     let mut w = Writer::new(path.to_path_buf());
-    let on = Record { frame: 100, track, channel: 0, approximate: false, msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 } };
+    let on = Record {
+        frame: 100,
+        track,
+        channel: 0,
+        approximate: false,
+        msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 },
+        lead: 0,
+        unmapped: false,
+        press: false,
+    };
     let off = Record { frame: 4_900, msg: crate::midi_take::Msg::NoteOff { pitch: 60, velocity: 0 }, ..on };
     w.append(&Header::new(latch, &plan, None, vec![track]), &[on, off], 2).unwrap();
     w.flush().unwrap();

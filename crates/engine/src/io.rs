@@ -117,6 +117,45 @@ pub fn read_text(path: impl AsRef<Path>) -> Result<String> {
 /// Every path a session names (audio sources) goes through here before it reaches the
 /// file system. A relative path is taken from the session's folder, and only files on this
 /// computer or on the network share the session itself is on are opened (`craft_docpath`).
+/// What a folder entry is, its link not followed ([`list_dir`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryKind {
+    File,
+    Folder,
+    Other,
+}
+
+/// The entries of the folder `dir` (inside the automation read root when there is one), at most
+/// `most` of them, each with its kind (links not followed), and whether the folder holds more.
+pub(crate) fn list_dir(dir: &Path, most: usize) -> Result<(Vec<(PathBuf, EntryKind)>, bool)> {
+    crate::file_access::check_read(dir).map_err(EngineError::Io)?;
+    let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", dir.display()));
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(err)? {
+        if out.len() >= most {
+            return Ok((out, true));
+        }
+        let Ok(entry) = entry else { continue };
+        if let Ok(t) = entry.file_type() {
+            let kind = if t.is_file() {
+                EntryKind::File
+            } else if t.is_dir() {
+                EntryKind::Folder
+            } else {
+                EntryKind::Other
+            };
+            out.push((entry.path(), kind));
+        }
+    }
+    Ok((out, false))
+}
+
+/// The canonical form of `path` (inside the automation read root when there is one).
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    std::fs::canonicalize(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
+}
+
 /// Paths the person picks in this session (imports) are not stored paths and skip this.
 pub fn stored_path(stored: &str, session: &Path) -> std::result::Result<PathBuf, String> {
     let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
@@ -895,13 +934,16 @@ pub use disk::{add_disk_source, copy_path};
 mod disk_reads;
 pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
+mod refused_start;
+pub(crate) use refused_start::{list_left_refused, start_refused};
+pub use refused_start::{list_refused_start, refused_start_reason};
 mod save_media;
 pub use recording::{
-    KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, frozen_refusal,
+    KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end, frozen_refusal,
     inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
     plan_takes_with, takes_end,
 };
-pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, unreadable_kept};
+pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, place_recovered_pass, unreadable_kept};
 
 #[cfg(test)]
 mod one_sample_tests;

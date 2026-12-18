@@ -32,7 +32,34 @@ pub struct CapturedEvent {
     pub channel: u8,
     pub message: Message,
     pub approximate: bool,
+    /// The ingress lookahead this event was given, in output-device frames (ADR 0073 amendment
+    /// A1): `frame` is its delivery stamp, `frame - lead` its arrival stamp. Recorded only;
+    /// delivery reads neither.
+    pub lead: u32,
+    /// The event's OWN arrival could not be mapped through the device clock (no map, or an
+    /// expired one): its stamps are the approximate fallback. Independent of `approximate`,
+    /// which also says when live source ordering postponed it behind an earlier unclocked event.
+    pub unmapped: bool,
+    /// It arrived at or after the press of a punch in on the fly (ADR 0073 rule 3.13): press lead,
+    /// kept and placed even before the latch.
+    pub press: bool,
+    /// The sequence of the record-start ticket whose pass captured it (0: none, a pass without a
+    /// ticket). T2 (c), the pass owns its press state: an event of an earlier pass is never taken
+    /// into a later pass's capture.
+    pub ticket: u64,
 }
+
+/// The event as it was before the lookahead and the mapping quality were recorded: the two fields
+/// cost at most 8 bytes per queued event (64 Ki events: 512 KiB, allocated when a pass is prepared).
+#[allow(dead_code)]
+struct BeforeLead {
+    frame: u64,
+    track: TrackId,
+    channel: u8,
+    message: Message,
+    approximate: bool,
+}
+const _: () = assert!(std::mem::size_of::<CapturedEvent>() <= std::mem::size_of::<BeforeLead>() + 8);
 
 /// Overrun marks one pass keeps (a mark per block at most).
 pub const MARK_CAPACITY: usize = 1024;
@@ -73,6 +100,13 @@ struct Counters {
     held_lost: AtomicU64,
     /// Events the audio side has committed, for the UI's provisional notes.
     committed: AtomicU64,
+    /// Option B, K1: the highest ticket whose pass Main consumed ([`Capture::consume`]), stored before
+    /// the drain; a replay or capture start for it after that went into a drained capture.
+    consumed: AtomicU64,
+    /// Option B, K2: the floor of the latest capture Main began ([`Capture::begin_pass_after`]),
+    /// stored before its queues are emptied and its snapshot armed: a step that acted for a ticket at
+    /// or below it acted while a later pass's capture began.
+    begun_after: AtomicU64,
     /// Tests: live events whose capture the audio thread has decided (captured or not), counted
     /// after the decision and its push. Only with `test-hooks`: a normal build has no field.
     #[cfg(feature = "test-hooks")]
@@ -88,6 +122,8 @@ impl Default for Counters {
             wanted_len: AtomicUsize::new(0),
             held_lost: AtomicU64::new(0),
             committed: AtomicU64::new(0),
+            consumed: AtomicU64::new(0),
+            begun_after: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
             decided: AtomicU64::new(0),
         }
@@ -106,8 +142,11 @@ pub struct Sink {
     /// of the new runtime; the empty table it replaces goes back for the control side to drop.
     seed: rtrb::Consumer<Box<LiveControllers>>,
     spent: rtrb::Producer<Box<LiveControllers>>,
-    /// The capture was running at the last [`Sink::follow_capture`].
-    capturing: bool,
+    /// The capture the last look ran for: `Some(owner)`, the sequence of the ticket whose pass
+    /// captured (0: a pass without a ticket), or `None` when it did not run. T2 (b), the pass owns
+    /// its press state: a capture start is per ticket, so a pass's snapshot never depends on what
+    /// the previous pass left set (review delta3 item 2: B prepared before A's receipt).
+    capturing: Option<u64>,
 }
 
 /// The control side's consumer and take list.
@@ -132,6 +171,9 @@ pub struct Capture {
     dropped_seen: u64,
     /// Events the take list refused (it holds [`CAPACITY`]).
     overflow: u64,
+    /// The last ticket issued before this pass's capture was begun ([`Capture::begin_pass_after`]):
+    /// an event of a ticket at or below it belongs to an earlier pass and is never taken (T2 (c)).
+    floor: u64,
     #[cfg(feature = "test-hooks")]
     injected: Vec<CapturedEvent>,
 }
@@ -168,10 +210,11 @@ pub fn pair(capacity: usize) -> (Capture, Sink) {
             held_lost_seen: 0,
             dropped_seen: 0,
             overflow: 0,
+            floor: 0,
             #[cfg(feature = "test-hooks")]
             injected: Vec::new(),
         },
-        Sink { queue: producer, marks, counters, table: LiveControllers::default(), snapshot, seed, spent, capturing: false },
+        Sink { queue: producer, marks, counters, table: LiveControllers::default(), snapshot, seed, spent, capturing: None },
     )
 }
 
@@ -202,6 +245,12 @@ impl Sink {
         self.table.observe(stream, channel, message);
     }
 
+    /// [`Sink::observe`] for a message that arrived at host time `arrival`: the controller write
+    /// it made, with the slot's prior entry, for the press's ring (G8 as amended 2026-12-16).
+    pub(crate) fn observe_at(&mut self, stream: Stream, channel: u8, message: &Message, arrival: u64) -> Option<crate::live_controllers::Write> {
+        self.table.observe_at(stream, channel, message, arrival)
+    }
+
     /// Take a table carried across an audio device reopen, if one waits: called before any
     /// message of a service is observed. The empty table it replaces goes back to the control side
     /// (never dropped here). Bounded and allocation free.
@@ -226,21 +275,45 @@ impl Sink {
     /// tracks take go into the snapshot queue, before any event of the pass; the queue holds the
     /// whole table. Bounded by what is in use, allocation free.
     pub fn follow_capture(&mut self, capturing: bool) {
-        if capturing && !self.capturing && self.counters.snapshot_armed.swap(false, Ordering::AcqRel) {
+        self.follow_capture_at(capturing.then_some(0), None);
+    }
+
+    /// [`Sink::follow_capture`] for the pass of ticket `owner` (`Some`: the capture runs; 0: a pass
+    /// without a ticket), a snapshot it copies reading the slots a press changed as they stood at
+    /// the press (`at_press`, G8 as amended 2026-12-16). The live table is not touched. A capture
+    /// start is the first look that captures for a ticket the last look did not (T2 (b)): a new
+    /// ticket starts its own capture even when the previous pass's capture never stopped.
+    pub(crate) fn follow_capture_at(&mut self, owner: Option<u64>, at_press: Option<&crate::live_controllers::AtPress>) {
+        if owner.is_some() && owner != self.capturing && self.counters.snapshot_armed.swap(false, Ordering::AcqRel) {
             let mut wanted = [0u64; crate::live_controllers::STREAMS];
             let n = self.counters.wanted_len.load(Ordering::Acquire).min(wanted.len());
             for (w, slot) in wanted.iter_mut().zip(&self.counters.wanted).take(n) {
                 *w = slot.load(Ordering::Relaxed);
             }
             let (snapshot, counters) = (&mut self.snapshot, &self.counters);
-            self.table.snapshot(&wanted[..n], |entry| {
+            self.table.snapshot_at(&wanted[..n], at_press, |entry| {
                 if snapshot.push(entry).is_err() {
                     debug_assert!(false, "the snapshot queue holds the whole table");
                     counters.held_lost.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
-        self.capturing = capturing;
+        self.capturing = owner;
+    }
+
+    /// The ticket whose capture the last look ran for (`None`: it did not run).
+    pub(crate) fn capturing(&self) -> Option<u64> {
+        self.capturing
+    }
+
+    /// Option B's keyed checks (K1, K2), after the step's pushes and snapshot: the highest ticket whose
+    /// pass Main consumed, and the floor of the latest capture Main began. One SeqCst fence, then two
+    /// loads, allocation free. The fence pairs with the one in [`Capture::consume`] and in
+    /// [`Capture::begin_pass_after`] (a store, a fence, then a load on each side): either Main's drain
+    /// sees what this side pushed, or this side sees Main's store.
+    pub(crate) fn press_checks(&self) -> (u64, u64) {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        (self.counters.consumed.load(Ordering::SeqCst), self.counters.begun_after.load(Ordering::SeqCst))
     }
 
     /// Tests: the audio thread has decided one live event's capture (after any push), so a test
@@ -257,6 +330,11 @@ impl Capture {
         // An empty table the audio thread swapped out for a carried one is dropped here.
         while self.spent_rx.pop().is_ok() {}
         while let Ok(event) = self.queue.pop() {
+            // T2 (c), the pass owns its press state: an event an earlier pass's ticket captured (a
+            // stale replay that reached the queue after this pass began) is never this pass's.
+            if event.ticket != 0 && event.ticket <= self.floor {
+                continue;
+            }
             if self.events.len() < CAPACITY {
                 self.events.push(event);
             } else {
@@ -333,6 +411,25 @@ impl Capture {
     /// snapshot and the drop counts. Leftovers still in the queues from before the pass are
     /// discarded; the next capture start writes the snapshot of those streams (once).
     pub fn begin_pass(&mut self, streams: &[u64]) {
+        self.begin_pass_after(streams, 0);
+    }
+
+    /// [`Capture::begin_pass`] for a pass whose tickets are all issued after ticket `issued`: an
+    /// event captured for a ticket at or below it is never taken into this pass (T2 (c)).
+    pub fn begin_pass_after(&mut self, streams: &[u64], issued: u64) {
+        self.floor = issued;
+        // K2 (option B): published before anything of the earlier pass is discarded or the snapshot
+        // re-armed, so a step of the audio thread still acting for a ticket at or below `issued`
+        // finds it after its own fence (or its pushes are drained here, before the new pass).
+        // The test-only mutation `--cfg transit_history_mutation="begun_fence"` weakens this as
+        // `consume_fence` weakens [`Capture::consume`] (never in a product build).
+        #[cfg(not(transit_history_mutation = "begun_fence"))]
+        {
+            self.counters.begun_after.fetch_max(issued, Ordering::SeqCst);
+            std::sync::atomic::fence(Ordering::SeqCst);
+        }
+        #[cfg(transit_history_mutation = "begun_fence")]
+        self.counters.begun_after.store(self.counters.begun_after.load(Ordering::Relaxed).max(issued), Ordering::Release);
         self.counters.snapshot_armed.store(false, Ordering::Release);
         while self.queue.pop().is_ok() {}
         while self.marks_rx.pop().is_ok() {}
@@ -368,6 +465,24 @@ impl Capture {
     /// Snapshot queue entries touched when the pair was made: the whole queue.
     pub fn pretouched(&self) -> usize {
         self.pretouched
+    }
+
+    /// Option B, K1: Main is about to drain the pass of `ticket` for good. Stored before the drain
+    /// with a SeqCst fence: either the drain sees what the audio thread pushed for `ticket`, or the
+    /// audio thread's check after its push (its own fence, then [`Sink::press_checks`]) sees this.
+    pub fn consume(&mut self, ticket: u64) {
+        // The test-only mutation `--cfg transit_history_mutation="consume_fence"` (never in a product
+        // build) weakens this to a release store with no fence: the drain's loads may then pass the
+        // store, on x86 as well, and the stress test in this module's tests sees a push neither side
+        // saw. (A locked read-modify-write is itself a full barrier on x86, so the fence alone would
+        // not bite there.)
+        #[cfg(not(transit_history_mutation = "consume_fence"))]
+        {
+            self.counters.consumed.fetch_max(ticket, Ordering::SeqCst);
+            std::sync::atomic::fence(Ordering::SeqCst);
+        }
+        #[cfg(transit_history_mutation = "consume_fence")]
+        self.counters.consumed.store(self.counters.consumed.load(Ordering::Relaxed).max(ticket), Ordering::Release);
     }
 
     /// Take the list and the drop count, ending the pass (the overrun marks stay readable through
@@ -419,6 +534,10 @@ impl Capture {
 }
 
 #[cfg(test)]
+#[path = "midi_capture_fence_tests.rs"]
+mod fence_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
@@ -432,6 +551,10 @@ mod tests {
             channel: 0,
             message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE },
             approximate: false,
+            lead: 0,
+            unmapped: false,
+            press: false,
+            ticket: 0,
         }
     }
     fn off(frame: u64) -> CapturedEvent {

@@ -16,10 +16,13 @@ impl Transport {
             (Some(_), None) => Err(device_clock::Unavailable::Stale),
         };
         let input_frame = if audio { self.record_start.duplex_input_frame().map(|frame| frame.saturating_add(lead)) } else { None };
+        // The frame the strip itself reads with that block (its reader's own position), moved by
+        // the same lead: the round trip `T` is measured to it, never to the capture block's start.
+        let read_frame = if audio { self.record_start.strip_input_frame().map(|frame| frame.saturating_add(lead)) } else { None };
         match mapped {
-            Ok(host_ns) => Ok(Basis { host_ns, input_frame, approximate: false }),
-            Err(_) if !audio => Ok(Basis { host_ns: 0, input_frame: None, approximate: false }),
-            Err(_) if input_frame.is_some() => Ok(Basis { host_ns: 0, input_frame, approximate: true }),
+            Ok(host_ns) => Ok(Basis { host_ns, input_frame, read_frame, approximate: false }),
+            Err(_) if !audio => Ok(Basis { host_ns: 0, input_frame: None, read_frame: None, approximate: false }),
+            Err(_) if input_frame.is_some() => Ok(Basis { host_ns: 0, input_frame, read_frame, approximate: true }),
             Err(reason) => Err(reason),
         }
     }
@@ -34,6 +37,20 @@ impl Transport {
         position: Option<Samples>,
         output_frame: u64,
     ) {
+        // A Start or a running Locate: the heard record shows its position until its frame is heard
+        // (ADR 0072 rule 2.6).
+        if matches!(kind, applied::AppliedKind::Start) || (matches!(kind, applied::AppliedKind::Locate) && self.playing) {
+            // A start leading in (#725) is presented at `hold.until`, showing `hold.sample`.
+            let start = matches!(kind, applied::AppliedKind::Start);
+            let at = match (self.hold.filter(|_| start), position) {
+                (Some(hold), _) => Ok((hold.until, timeline_map::Position { sample: hold.sample, fraction: 0, denominator: 1 })),
+                (None, Some(sample)) => Ok((output_frame, timeline_map::Position { sample, fraction: 0, denominator: 1 })),
+                (None, None) => self.timeline.position().map(|p| (output_frame, p)),
+            };
+            if let Ok((frame, at)) = at {
+                self.heard.boundary(frame, at);
+            }
+        }
         if self.applied.is_none() {
             return;
         }
@@ -236,7 +253,14 @@ impl Transport {
         // All fallible preparation precedes publication. If Main cancelled or
         // rearmed, neither Play nor recording changes. After success the local
         // assignments are infallible and precede rendering this output frame.
-        if !self.record_start.start_placed(ticket, point, basis.input_frame, basis.approximate) {
+        // The transport history a press lead is placed through goes with the latch (ADR 0073 rule
+        // 3.13); a ticket with no pending press stages nothing.
+        // The press's output frame by the output clock now (its host time, mapped), for the MIDI side.
+        let pressed = self.record_start.pending_press().filter(|(pending, _)| *pending == ticket).map(|(_, ns)| ns);
+        let press_output =
+            pressed.and_then(|ns| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
+        self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
+        if !self.record_start.start_placed_reading(ticket, point, basis.input_frame, basis.read_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }
         if let Some(from) = from {
@@ -261,6 +285,8 @@ impl Transport {
         live.clear_continuation();
         self.recording = true;
         self.pass = Some(ticket);
+        // The press path's view of this pass's press from now on (`Audio::follow_press`).
+        self.pass_press = pressed;
         ActionResult::RecordingStarted(point)
     }
 
@@ -524,10 +550,13 @@ impl Transport {
     pub(super) fn consumed(&mut self, frames: usize, shared: &Shared) -> Result<(), timeline_map::MapError> {
         let frames = u32::try_from(frames).map_err(|_| timeline_map::MapError::Arithmetic)?;
         let mut error = None;
+        // A newly pending punch press begins its copy of the transport history (ADR 0073 rule 3.13).
+        self.press.observe(&self.record_start, &self.history);
         self.timeline.advance(frames, |segment| {
             if let Err(e) = self.history.push(segment) {
                 error = Some(e);
             }
+            self.press.push(segment);
         })?;
         if let Some(error) = error {
             return Err(error);

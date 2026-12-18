@@ -172,7 +172,10 @@ fn the_diagnostics_report_lists_the_live_midi_ports_mappings_and_last_source() {
     t.until("the output thread lists the output port", &port, None, |app| {
         app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.output.ports.iter().any(|p| p.display_name == "Model 12"))
     });
-    let lines = t.app.diagnostics_midi().lines();
+    let mut lines = t.app.diagnostics_midi().lines();
+    // The output clock's line follows the ports (its counts depend on the test device's callbacks).
+    let clock = lines.remove(3);
+    assert!(clock.starts_with("Output clock: "), "{clock}");
     assert_eq!(
         lines,
         [

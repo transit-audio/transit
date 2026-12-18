@@ -151,6 +151,16 @@ impl OutputView {
     /// The compact destination chip for the arranger track header (#69): port short name and
     /// channel, and whether the device is missing. `None` for Internal tracks.
     pub(crate) fn header_chip(&self, track: TrackId, output: &MidiOutput) -> Option<HeaderChip> {
+        let (text, missing) = self.destination_face(track, output)?;
+        // Feedback protection (#99): the input's own device gets no echo; the tooltip says why.
+        let echo = if self.self_echo(track) == Some(false) { " · echo off" } else { "" };
+        Some(HeaderChip { text: format!("{text}{echo}"), missing })
+    }
+
+    /// The destination as a face reads it, "MODEL D · as rec" or "MODEL D · Ch 2" (the port's name
+    /// cut at 16 characters), and whether its device is missing; `None` for Internal. The External
+    /// Instrument's MIDI Out face is this; the header chip adds the echo note.
+    pub(crate) fn destination_face(&self, track: TrackId, output: &MidiOutput) -> Option<(String, bool)> {
         let MidiOutput::External { channel, .. } = output else { return None };
         let name = self.port_label(output);
         let name = if name.chars().count() > 16 { format!("{}…", name.chars().take(15).collect::<String>()) } else { name };
@@ -158,9 +168,30 @@ impl OutputView {
             MidiOutChannel::AsRecorded => "as rec".to_string(),
             MidiOutChannel::Channel(c) => format!("Ch {}", c + 1),
         };
-        // Feedback protection (#99): the input's own device gets no echo; the tooltip says why.
-        let echo = if self.self_echo(track) == Some(false) { " · echo off" } else { "" };
-        Some(HeaderChip { text: format!("{name} · {channel}{echo}"), missing: self.missing(track, output) })
+        Some((format!("{name} · {channel}"), self.missing(track, output)))
+    }
+
+    /// The destinations the popup lists as choice rows, in order: the track's instrument, then each
+    /// port. The keyboard moves over these.
+    pub(crate) fn choice_count(&self) -> usize {
+        1 + self.ports.len()
+    }
+
+    /// The choice row of `output` (0: the instrument), `None` for a missing port.
+    pub(crate) fn current_choice(&self, output: &MidiOutput) -> Option<usize> {
+        match output {
+            MidiOutput::Internal => Some(0),
+            MidiOutput::External { port, .. } => self.ports.iter().position(|(p, _)| same_port(port, p, &self.ports)).map(|i| i + 1),
+        }
+    }
+
+    /// The `midi.output` change choice row `i` makes for `track`.
+    pub(crate) fn choice_params(&self, track: TrackId, i: usize) -> Option<Value> {
+        if i == 0 {
+            return Some(json!({"track": track.0, "port": "internal"}));
+        }
+        let (port, _) = self.ports.get(i - 1)?;
+        Some(json!({"track": track.0, "port": {"backend": port.backend, "name": port.name, "ordinal": port.ordinal, "id": port.id}}))
     }
 
     pub(crate) fn port_label(&self, output: &MidiOutput) -> String {
@@ -200,10 +231,37 @@ impl OutputView {
     /// with an External Instrument (`external`) the offset is held at 0: its latency is set on the
     /// device (ADR 0020 decision 1), and the offset row says so.
     pub(crate) fn popup(&self, response: &egui::Response, track: TrackId, output: &MidiOutput, external: bool) -> Option<Value> {
+        self.popup_in(crate::chrome_pick::dropdown(response), response, track, output, external, None, false).0
+    }
+
+    /// [`Self::popup`] in `popup` (placed by the caller: the External Instrument's card opens it
+    /// upward), with the keyboard's choice row `key_row` taking the hover fill (`moved`: scrolled
+    /// into view). Returns the change and the list's rect while it is shown.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn popup_in(
+        &self,
+        popup: egui::Popup<'static>,
+        response: &egui::Response,
+        track: TrackId,
+        output: &MidiOutput,
+        external: bool,
+        key_row: Option<usize>,
+        moved: bool,
+    ) -> (Option<Value>, Option<egui::Rect>) {
         response.clone().on_hover_text(format!("{}\n{}", self.label(track, output), self.status));
         let mut change = None;
-        crate::chrome_pick::dropdown(response).width(260.0).show(|ui| {
+        let marked = |ui: &mut egui::Ui, i: usize| {
+            if key_row == Some(i) {
+                let at = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), crate::tokens::chrome::ROW_HEIGHT));
+                ui.painter().rect_filled(at, crate::tokens::chrome::RADIUS_ROW, crate::theme::TOKENS.button_hover);
+                if moved {
+                    ui.scroll_to_rect(at, None);
+                }
+            }
+        };
+        let shown = popup.width(POPUP_WIDTH).show(|ui| {
             ui.label("MIDI output");
+            marked(ui, 0);
             if crate::chrome_pick::choice_label(ui, output.is_internal(), "Instrument (internal)").clicked() {
                 change = Some(json!({"track": track.0, "port": "internal"}));
                 ui.close();
@@ -215,7 +273,8 @@ impl OutputView {
                 ui.add_enabled(false, egui::Button::new(format!("{} (device missing)", self.port_label(output))).selected(true));
             }
             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                for (port, label) in &self.ports {
+                for (i, (port, label)) in self.ports.iter().enumerate() {
+                    marked(ui, i + 1);
                     let selected = matches!(output, MidiOutput::External { port: current, .. } if same_port(current, port, &self.ports));
                     if crate::chrome_pick::choice_label(ui, selected, label).clicked() {
                         change = Some(
@@ -291,9 +350,12 @@ impl OutputView {
             ui.separator();
             ui.add(egui::Label::new(egui::RichText::new(&self.status).weak()).wrap());
         });
-        change
+        (change, shown.map(|s| s.response.rect))
     }
 }
+
+/// The width of the MIDI output popup.
+pub(crate) const POPUP_WIDTH: f32 = 260.0;
 
 /// What the Out button's offset row reads on an External Instrument track.
 pub(crate) const EXTERNAL_OFFSET: &str = "Latency is set on the External Instrument";

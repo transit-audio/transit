@@ -68,7 +68,9 @@ impl Player {
         let midi = self.midi.try_borrow().map_err(|_| PlayerError::Busy)?;
         let mut status =
             midi.as_ref().map_or_else(|| super::MidiStatus { error: self.midi_error.clone(), ..Default::default() }, super::native::Native::status);
-        let map = self.clock_report().and_then(|report| report.map);
+        let report = self.clock_report();
+        status.timing_settled = report.is_some_and(|report| report.settled);
+        let map = report.and_then(|report| report.map);
         status.timing_quality = map.map(|map| map.quality);
         status.timing_uncertainty_ns = map.and_then(|map| map.offset_uncertainty_ns);
         Ok(status)

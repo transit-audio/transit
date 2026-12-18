@@ -718,6 +718,53 @@ pub struct Mixer {
     /// frame through `Engine::set_touched`.
     #[serde(skip)]
     pub touched: Vec<AutoParam>,
+    /// How this track's takes are placed (ADR 0073 rule 3.1): the placement reference the musician
+    /// chose, `Auto` unless set. A document field, written only when not `Auto`, so a session
+    /// that never sets it saves as before; a track not on `Auto` lists the need `placement`.
+    /// Read by nothing yet (step S1): every take is placed as today until activation.
+    #[serde(default, skip_serializing_if = "Placement::is_auto")]
+    pub placement: Placement,
+    /// Runtime state, like `record_arm`: the lanes a running automation write pass is writing on
+    /// this track, named in the snapshot that carries the hand values, so the mix can report where
+    /// each one took effect (ADR 0058, amendment 2026-12-10, P.8). Never saved; the UI sets it
+    /// through `Engine::set_writing`, with the pass step in [`crate::Session::write_serial`].
+    #[serde(skip)]
+    pub writing: Vec<AutoParam>,
+    /// Runtime state: a relative grab of this track's Volume control in Touch or Latch (ADR 0058
+    /// P.8 and P.11, the grab rule): the gesture's identity and the value the control showed when
+    /// it began. The mix takes the gesture's origin from the value in force at the fader stage
+    /// where the grab takes effect and applies the user's displacement (`volume_db` less
+    /// `shown_db`) from it. Never saved; the UI sets it through `Engine::set_grab`.
+    #[serde(skip)]
+    pub grab: Option<Grab>,
+}
+
+/// A relative grab of a Volume control (see [`Mixer::grab`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grab {
+    /// The gesture's identity: a new grab takes a new origin.
+    pub id: u64,
+    /// The value (dB) the control showed when the gesture began; the displacement is measured from it.
+    pub shown_db: f32,
+}
+
+/// A track's recording timing (ADR 0073 rule 3.1): `Auto` resolves when a pass is prepared;
+/// `Heard` places a take where the performer played against the music Main presented;
+/// `Monitored` where they played against what they monitored through transit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    #[default]
+    Auto,
+    Heard,
+    Monitored,
+}
+
+impl Placement {
+    /// The default, never written.
+    pub fn is_auto(&self) -> bool {
+        *self == Placement::Auto
+    }
 }
 
 impl Mixer {
@@ -745,6 +792,9 @@ impl Mixer {
             vca: None,
             surround: None,
             touched: Vec::new(),
+            placement: Placement::Auto,
+            writing: Vec::new(),
+            grab: None,
         }
     }
 
