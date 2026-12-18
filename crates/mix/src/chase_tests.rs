@@ -322,7 +322,13 @@ fn ports_beyond_the_cap_are_not_chased_and_are_counted() {
     let mut chase = ExternalChase::new();
     chase.start(&s, Jump::Locate, BEAT);
     assert_eq!(chase.ports_not_chased(), 1);
-    let sent = ext_block(&mut chase, &s, &mut [], BEAT);
+    // 64 ports' reading spreads over a few blocks (the per-block budget).
+    let mut sent = Vec::new();
+    let mut pos = BEAT;
+    while chase.pending() {
+        sent.extend(ext_block(&mut chase, &s, &mut [], pos));
+        pos += 512;
+    }
     assert_eq!(sent.len(), CHASE_PORTS, "one program on each of the first 64 ports");
     assert!(!sent.iter().any(|(t, _)| *t == s.tracks.last().unwrap().id), "not the 65th port");
 }

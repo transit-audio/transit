@@ -232,8 +232,8 @@ use automation::{apply_params, transport_at};
 #[cfg(feature = "testing")]
 pub use chase::chase_scanned_events;
 pub use chase::{
-    BankProgram, BankProgramSent, CHASE_PER_BLOCK, CHASE_PORTS, ControllerKind, ExternalChase, GROUP_PLACES, Jump, Restore, SentState, any_solo,
-    external_silent, port_key,
+    BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ControllerKind, ExternalChase, GROUP_PLACES,
+    Jump, Restore, SCAN_COST, SentState, TRACK_COST, any_solo, external_silent, port_key,
 };
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which

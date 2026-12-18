@@ -197,3 +197,68 @@ fn a_port_changed_while_stopped_gets_the_state_at_the_next_play() {
         &wire.received()[a_before..]
     );
 }
+
+/// A session too large for one block's reading (16 ports, one track each, 1,000 controller writes
+/// before the play position, a note every 20 ticks from it): the chase spreads over several
+/// blocks, and across the continuation every note-on on a port either goes out after every
+/// restoration message of its port (its state in force) or is withheld (a `Withheld` marker, never
+/// the note-on), and every note-off pushed ends a note-on pushed. Control: with the withhold arm
+/// removed from `External::block_owned`, a note-on goes out before its port's restoration.
+#[test]
+fn across_a_chase_spread_over_blocks_every_note_plays_with_its_state_or_is_withheld() {
+    let mut s = Session::default();
+    let at = 960 * TICK;
+    let numbers = [1u8, 2, 4, 7, 10, 11, 71, 74, 91, 93];
+    for p in 0..16u8 {
+        let ctrls = (0..100usize)
+            .flat_map(|w| numbers.iter().enumerate().map(move |(k, &n)| cc(((w * 10 + k) % 960) as i64, 0, n, ((w + k) % 128) as i32)))
+            .collect();
+        let notes = (0..30).map(|k| note(60 + (k % 12) as u8, 0, 960 + k * 20, 10)).collect();
+        add_track(&mut s, &port(&format!("Port {p}")), 0, ctrls, notes);
+    }
+    let (out, mut rx) = crate::player::midi_out::test_ring(65_536);
+    let mut external = External::new(out);
+    // (block, track, kind, bytes) in push order.
+    let mut pushed: Vec<(usize, u64, Kind, [u8; 3])> = Vec::new();
+    let mut pos = at;
+    let mut n = 0;
+    while pos < at + 30 * 20 * TICK + 480 * TICK {
+        external.block(&s, block(true, pos, (pos - at) as u64));
+        while let Ok(e) = rx.pop() {
+            pushed.push((n, e.track, e.kind, e.bytes));
+        }
+        pos += BLOCK as i64;
+        n += 1;
+    }
+    let restore = |k: &Kind| matches!(k, Kind::Restore { .. } | Kind::RestorePatch { .. });
+    let blocks: std::collections::BTreeSet<usize> = pushed.iter().filter(|(_, _, k, _)| restore(k)).map(|e| e.0).collect();
+    assert!(blocks.len() > 1, "the chase spreads over several blocks: {blocks:?}");
+    let mut withheld = 0;
+    let mut played = 0;
+    for t in &s.tracks {
+        let id = t.id.0;
+        let restores: Vec<usize> = pushed.iter().enumerate().filter(|(_, e)| e.1 == id && restore(&e.2)).map(|(i, _)| i).collect();
+        assert_eq!(restores.len(), numbers.len(), "track {id}: its ten values restored once");
+        let last = *restores.last().unwrap();
+        let mut open = [0u32; 128];
+        for (i, e) in pushed.iter().enumerate().filter(|(_, e)| e.1 == id) {
+            match (e.2, e.3[0] & 0xF0) {
+                (Kind::Withheld, _) => withheld += 1,
+                (Kind::Message, 0x90) if e.3[2] > 0 => {
+                    assert!(i > last, "track {id}: a note-on left before its port's state: {e:?}");
+                    open[usize::from(e.3[1])] += 1;
+                    played += 1;
+                }
+                (Kind::Message, 0x80) => {
+                    let o = &mut open[usize::from(e.3[1])];
+                    assert!(*o > 0, "track {id}: a note-off for a note never sent: {e:?}");
+                    *o -= 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(open.iter().all(|&o| o == 0), "track {id}: every note played ended");
+    }
+    assert!(withheld > 0 && played > 0, "some notes withheld during the continuation ({withheld}), the rest played ({played})");
+    assert_eq!(withheld + played, 16 * 30, "every note either played or withheld");
+}
