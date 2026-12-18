@@ -344,6 +344,57 @@ fn play_blocks(s: &Session, from: i64, until: i64) -> Vec<OutEvent> {
     pushed
 }
 
+/// The first-note case of a clip that is looped: Play from Stop at the clip's start, a note on its
+/// first sample, more than a block's reading of controller writes later in the clip (in its first
+/// cycle, none before the start): nothing needs restoring. The note goes out in the first block, and
+/// so does a note on another port, and one on another channel of the same port, with nothing
+/// written at all.
+#[test]
+fn a_first_note_needing_no_restoration_plays_on_time_in_a_looped_clip() {
+    let mut s = Session::default();
+    let later = (0..9_000).map(|k| cc(1 + k / 2, 0, 74, (k % 128) as i32)).collect();
+    let synth = add_track(&mut s, &port("Synth"), 0, later, vec![note(60, 0, 0, 240)]);
+    let clip = s.track_mut(synth).unwrap().playlist_mut().unwrap().clips.get_mut(0).unwrap();
+    clip.looping = Some(transit_model::ClipLoop { start: 0, end: 480_000 });
+    add_track(&mut s, &port("Synth"), 1, Vec::new(), vec![note(62, 1, 0, 240)]);
+    add_track(&mut s, &port("Drums"), 9, Vec::new(), vec![note(36, 9, 0, 240)]);
+    let (out, mut rx) = crate::player::midi_out::test_ring(65_536);
+    let mut external = External::new(out);
+    external.block(&s, block(true, 0, 0));
+    let pushed: Vec<OutEvent> = std::iter::from_fn(|| rx.pop().ok()).collect();
+    let withheld: Vec<[u8; 3]> = pushed.iter().filter(|e| matches!(e.kind, Kind::Withheld { .. })).map(|e| e.bytes).collect();
+    assert_eq!(withheld, [] as [[u8; 3]; 0], "nothing withheld");
+    for on in [[0x90, 60, 100], [0x91, 62, 100], [0x99, 36, 100]] {
+        assert!(pushed.iter().any(|e| e.kind == Kind::Message && e.bytes == on), "{on:?} goes out in the first block");
+    }
+}
+
+/// A port whose state genuinely takes more than a block to read (9,000 controller writes before the
+/// play position) beside destinations with nothing written at all (another port; another channel of
+/// the same port): those play their first notes in the first block, as main does; only the reading
+/// port's own channel may wait (withheld, "still reading").
+#[test]
+fn a_destination_with_nothing_written_plays_on_time_beside_a_long_reading() {
+    let mut s = Session::default();
+    let at = 960;
+    let before = (0..9_000).map(|k| cc(k % 900, 0, 74, (k % 128) as i32)).collect();
+    add_track(&mut s, &port("Synth"), 0, before, vec![note(60, 0, at, 240)]);
+    add_track(&mut s, &port("Synth"), 1, Vec::new(), vec![note(62, 1, at, 240)]);
+    add_track(&mut s, &port("Drums"), 9, Vec::new(), vec![note(36, 9, at, 240)]);
+    let (out, mut rx) = crate::player::midi_out::test_ring(65_536);
+    let mut external = External::new(out);
+    external.block(&s, block(true, at * TICK, 0));
+    let pushed: Vec<OutEvent> = std::iter::from_fn(|| rx.pop().ok()).collect();
+    for on in [[0x91, 62, 100], [0x99, 36, 100]] {
+        assert!(pushed.iter().any(|e| e.kind == Kind::Message && e.bytes == on), "{on:?} goes out in the first block: {pushed:?}");
+    }
+    let synth = pushed.iter().find(|e| e.bytes == [0x90, 60, 100]).map(|e| e.kind);
+    assert!(
+        matches!(synth, Some(Kind::Withheld { reading: true }) | Some(Kind::Message)),
+        "the reading port's own note waits on the reading or plays: {synth:?}"
+    );
+}
+
 /// The messages `External` pushed in a Play from `at` ticks across a reading that spans blocks.
 fn landing_wire(ctrls: Vec<CtrlEvent>, at: i64) -> Vec<Vec<u8>> {
     let mut s = Session::default();

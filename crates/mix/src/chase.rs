@@ -40,7 +40,7 @@
 use super::*;
 use crate::ExternalOwnership;
 use crate::midi::{Destination, Rtp, ctrl_message, grid_end, grid_start, left_hidden, midi_loop_frame, midi_offset};
-use transit_model::MidiOutput;
+use transit_model::{MidiOutChannel, MidiOutput};
 
 /// Controller ids: 0 to 127 a controller number, then these three.
 const BEND: usize = 128;
@@ -274,14 +274,15 @@ fn scan_writes(
         let base = s.tempo.samples_to_ticks(clip.start, sr);
         let grid = grid_end(s, clip);
         let looping = midi_loop_frame(s, clip);
-        // A write at or after the limit is never kept, so in a clip that is not looped it is passed
-        // by its tick alone, without reading it or charging it: the reading of a destination with
-        // nothing written before the position is not held up by what the clip writes later. The
-        // tick bound keeps two ticks of margin over the sample bound (as playback's own window).
-        let future =
-            looping.is_none().then(|| s.tempo.samples_to_ticks(most.min(grid), sr).saturating_sub(base).saturating_sub(rtp.delay).saturating_add(2));
+        // A write at or after the limit is never kept, so it is passed by its tick alone, without
+        // reading it or charging it: the reading of a destination with nothing written before the
+        // position is not held up by what the clip writes later. In a looped clip too: every repeat
+        // of a write lands after its first place (`LoopFrame::cycle_at`, k >= 1), so a write whose
+        // first place is at or after the limit has no repeat before it either. The tick bound keeps
+        // two ticks of margin over the sample bound (as playback's own window).
+        let future = s.tempo.samples_to_ticks(most.min(grid), sr).saturating_sub(base).saturating_sub(rtp.delay).saturating_add(2);
         while let Some(c) = sequence.ctrls.get(at.event) {
-            if future.is_some_and(|f| c.tick >= f) {
+            if c.tick >= future {
                 at.event += 1;
                 continue;
             }
@@ -681,6 +682,19 @@ fn reaches(t: &Track) -> Option<u64> {
     (t.kind.is_midi() && !t.inactive).then(|| port_key(&t.midi_output)).flatten()
 }
 
+/// The destination channels `t`'s clips hold controller events for (bank, program, pedals, bend,
+/// pressure, controllers: anything the chase could restore), one bit each: its one channel when the
+/// output sets one, every channel when events keep the channel they were recorded on. One look at
+/// each clip, no event read: the clips playback's own walk visits every block.
+fn history(t: &Track) -> u16 {
+    let written = t.clips().iter().any(|c| matches!(&c.content, ClipContent::Midi { sequence } if !sequence.ctrls.is_empty()));
+    match &t.midi_output {
+        _ if !written => 0,
+        MidiOutput::External { channel: MidiOutChannel::Channel(c), .. } => 1 << (c & 15),
+        _ => u16::MAX,
+    }
+}
+
 /// Whether `t` plays its own clips to the port `key` ([`reaches`]); with `reference`, the output of
 /// a track known to play there, by comparing the ports' fields instead of hashing them.
 fn plays_to(t: &Track, key: u64, reference: Option<&MidiOutput>) -> bool {
@@ -742,6 +756,11 @@ struct PortChase {
     reference: u32,
     /// The port's first turn has come (its values were read): `left` is exact from then on.
     turned: bool,
+    /// Per destination channel, a bit: a track reaching the port at the jump has controller events
+    /// there in some clip ([`history`]). Until the first turn, `left` is these channels only: a
+    /// channel with nothing written anywhere has nothing to restore and is never held up by a
+    /// reading.
+    history: u16,
     /// Per destination channel, a program playback met while the channel's bank was still owed
     /// ([`NO_PROGRAM`]: none), and the index of the track that played it: the chase sends it with
     /// the bank in force ([`ExternalChase::hold_program`]).
@@ -753,7 +772,7 @@ struct PortChase {
 const NO_PROGRAM: u8 = u8::MAX;
 
 impl PortChase {
-    fn new(key: u64, jump: Jump, at: Samples) -> Self {
+    fn new(key: u64, jump: Jump, at: Samples, history: u16) -> Self {
         Self {
             key,
             jump,
@@ -761,10 +780,11 @@ impl PortChase {
             landing_program: 0,
             cursor: [0; 16],
             sent: [[0; 3]; 16],
-            left: u16::MAX,
+            left: history,
             marked: false,
             reference: u32::MAX,
             turned: false,
+            history,
             held: [NO_PROGRAM; 16],
             held_track: [0; 16],
         }
@@ -893,7 +913,10 @@ impl ExternalChase {
         self.fill = None;
         for (index, t) in (0u32..).zip(&s.tracks) {
             if let Some(key) = reaches(t) {
-                self.add(key, jump, at, index);
+                let history = history(t);
+                if history != 0 {
+                    self.add(key, jump, at, index, history);
+                }
             }
         }
     }
@@ -902,19 +925,23 @@ impl ExternalChase {
     /// 0066 sections 5 and 7): the port it plays to is chased from `at` again, as at a locate.
     pub fn start_track(&mut self, t: &Track, at: Samples) {
         if let Some(key) = reaches(t) {
-            self.add(key, Jump::Locate, at, u32::MAX);
+            // The port's other tracks are read again too: every channel may have something.
+            self.add(key, Jump::Locate, at, u32::MAX, u16::MAX);
         }
     }
 
-    fn add(&mut self, key: u64, jump: Jump, at: Samples, reference: u32) {
+    /// Chases the port `key` from `at`; `history` the channels a track reaching it has controller
+    /// events on, joined with those of the port's chase already made by this jump.
+    fn add(&mut self, key: u64, jump: Jump, at: Samples, reference: u32, history: u16) {
         if self.fill.is_some_and(|f| f.key == key) {
             self.fill = None;
         }
-        let new = PortChase { reference, ..PortChase::new(key, jump, at) };
         if let Some(p) = self.ports.iter_mut().find(|p| p.key == key) {
+            let history = history | p.history;
+            let new = PortChase { reference, ..PortChase::new(key, jump, at, history) };
             *p = PortChase { reference: if reference == u32::MAX { p.reference } else { reference }, ..new };
         } else if self.ports.len() < CHASE_PORTS {
-            self.ports.push(new);
+            self.ports.push(PortChase { reference, ..PortChase::new(key, jump, at, history) });
         } else {
             self.not_chased = self.not_chased.saturating_add(1);
         }
@@ -932,7 +959,7 @@ impl ExternalChase {
     pub fn restart(&mut self, at: Samples) {
         self.fill = None;
         for p in &mut self.ports {
-            *p = PortChase { reference: p.reference, ..PortChase::new(p.key, p.jump, at) };
+            *p = PortChase { reference: p.reference, ..PortChase::new(p.key, p.jump, at, p.history) };
         }
     }
 
