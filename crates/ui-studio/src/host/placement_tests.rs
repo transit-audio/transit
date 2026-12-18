@@ -68,3 +68,22 @@ fn a_return_path_is_sent_by_route() {
     app.engine.session_mut().track_mut(audio).unwrap().mixer.input = transit_model::Route::Hardware("In 2".into());
     assert_eq!(reference(&app, audio), Some(Reference::Heard), "control: another input");
 }
+
+/// Rule 3.2's sentence names the tracks, one clause per way they differ, plural when several.
+#[test]
+fn the_related_tracks_sentence_names_the_tracks() {
+    use transit_engine::take_placement::Reference::{Heard, Monitored, Sent};
+    let n = |v: &[(&str, transit_engine::take_placement::Reference)]| v.iter().map(|(s, r)| ((*s).to_string(), *r)).collect::<Vec<_>>();
+    assert_eq!(
+        related_timing_text(&n(&[("Keys", Heard)]), &n(&[("Vox", Monitored)])).as_deref(),
+        Some("Keys records as heard and Vox as monitored; set them alike if they record one performance.")
+    );
+    assert_eq!(
+        related_timing_text(&n(&[("Keys", Heard), ("Lead", Heard), ("Pads", Monitored)]), &n(&[("Vox", Monitored), ("Gtr", Heard)])).as_deref(),
+        Some(
+            "Keys and Lead record as heard and Vox as monitored; Pads records as monitored and Gtr as heard; set them alike if they record one performance."
+        )
+    );
+    assert_eq!(related_timing_text(&n(&[("Keys", Heard)]), &n(&[("Vox", Heard), ("Ret", Sent)])), None, "alike, or SENT: nothing");
+    assert_eq!(related_timing_text(&[], &n(&[("Vox", Monitored)])), None, "no external MIDI track");
+}

@@ -6,7 +6,7 @@ use super::*;
 use crate::notice::{grouped, report, summary, summary_line};
 use serde_json::json;
 
-fn reasons() -> [Reason; 14] {
+fn reasons() -> [Reason; 15] {
     [
         Reason::Estimated,
         Reason::Shortened,
@@ -22,6 +22,7 @@ fn reasons() -> [Reason; 14] {
         Reason::LatencyNotApplied(crate::take_placement::RETURN_RECOVERED_NOTE.to_string()),
         Reason::ShiftNotApplied,
         Reason::StartEstimated,
+        Reason::RelatedTiming("Keys records as heard and Vox as monitored; set them alike if they record one performance.".to_string()),
     ]
 }
 

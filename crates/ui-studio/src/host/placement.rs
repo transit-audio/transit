@@ -158,6 +158,9 @@ impl StudioApp {
             log::info!("recording: {name} records {} (ADR 0073 rule 3.1)", r.map_or("as today", reference_name));
         }
         self.placement.latched.clone_from(&tracks);
+        if self.heard_shifts_applied() {
+            self.say_related_timing(&tracks);
+        }
         self.placement.heard = None;
         self.placement.heard_tracks.clear();
         self.placement.heard_midi.clear();
@@ -185,6 +188,34 @@ impl StudioApp {
             }
         }
         self.placement.heard_lookback = self.heard.latency.map_or(0, |l| Samples::try_from(l.compensation).unwrap_or(0));
+    }
+
+    /// Rule 3.2: when the pass arms a MIDI track with an external destination and an audio track
+    /// whose resolved references differ (HEARD and MONITORED; an audio track SENT by route has no
+    /// setting to make alike), one notice for the pass, said on each track it names.
+    fn say_related_timing(&mut self, tracks: &[(TrackId, Option<Reference>)]) {
+        let s = self.engine.session_arc();
+        let (mut midi, mut audio) = (Vec::new(), Vec::new());
+        for (id, r) in tracks {
+            let (Some(t), Some(r)) = (s.track(*id), *r) else { continue };
+            if t.kind == transit_model::TrackKind::Midi && t.midi_output.is_external() {
+                midi.push((*id, t.name.clone(), r));
+            } else if t.kind == transit_model::TrackKind::Audio && r != Reference::Sent {
+                audio.push((*id, t.name.clone(), r));
+            }
+        }
+        let names = |v: &[(TrackId, String, Reference)]| v.iter().map(|(_, n, r)| (n.clone(), *r)).collect::<Vec<_>>();
+        let Some(text) = related_timing_text(&names(&midi), &names(&audio)) else { return };
+        log::info!("recording: {text}");
+        // A track is named when a track of the other kind records otherwise.
+        let differs = |r: Reference, other: &[(TrackId, String, Reference)]| other.iter().any(|(_, _, x)| *x != r);
+        let said: Vec<_> = midi
+            .iter()
+            .filter(|(_, _, r)| differs(*r, &audio))
+            .chain(audio.iter().filter(|(_, _, r)| differs(*r, &midi)))
+            .map(|(id, _, _)| transit_engine::recording_notice::Said::new(*id, transit_engine::recording_notice::Reason::RelatedTiming(text.clone())))
+            .collect();
+        self.engine.say_recording_outcomes(self.pass_id, &said);
     }
 
     /// The reference the pass under way latched for track `t` (`Some(None)`: latched as today's
@@ -311,6 +342,30 @@ impl StudioApp {
         let shift = u64::try_from(shift.max(0)).unwrap_or(0);
         if device == 0 || session == 0 || device == session { shift } else { (shift * device + session / 2) / session }
     }
+}
+
+/// Rule 3.2's sentence: "Keys records as heard and Vox as monitored; set them alike if they record
+/// one performance.", one clause for each way the external MIDI tracks and the audio tracks
+/// differ, the tracks named. None when nothing differs.
+pub(crate) fn related_timing_text(midi: &[(String, Reference)], audio: &[(String, Reference)]) -> Option<String> {
+    fn joined(v: &[String]) -> String {
+        match v {
+            [] => String::new(),
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        }
+    }
+    let word = |r: Reference| if r == Reference::Heard { "as heard" } else { "as monitored" };
+    let of = |v: &[(String, Reference)], r: Reference| v.iter().filter(|(_, x)| *x == r).map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    let mut clauses = Vec::new();
+    for (m, a) in [(Reference::Heard, Reference::Monitored), (Reference::Monitored, Reference::Heard)] {
+        let (mn, an) = (of(midi, m), of(audio, a));
+        if !mn.is_empty() && !an.is_empty() {
+            let verb = if mn.len() == 1 { "records" } else { "record" };
+            clauses.push(format!("{} {verb} {} and {} {}", joined(&mn), word(m), joined(&an), word(a)));
+        }
+    }
+    (!clauses.is_empty()).then(|| format!("{}; set them alike if they record one performance.", clauses.join("; ")))
 }
 
 fn reference_name(r: Reference) -> &'static str {
