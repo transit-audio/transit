@@ -468,6 +468,10 @@ mod solo_tests;
 mod oracle_tests;
 
 #[cfg(test)]
+#[path = "external_chase_tests.rs"]
+mod chase_tests;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;

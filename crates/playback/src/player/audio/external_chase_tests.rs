@@ -1,0 +1,199 @@
+//! The controller chase through `External` (ADR 0071 C2), the cases the worker-level tests leave
+//! out: a note on a channel whose chase continues in a later block is withheld on the audio side
+//! (never pushed, its note-off never pushed); a port lost and reopened while playing starts unknown,
+//! so the next wrap restores what the device had; a track moved to another port while stopped gets
+//! its state on that port at the next Play. The playback path runs end to end where a device's
+//! bytes matter: `External`, the ring, and the real worker passing on host times the test chooses
+//! ([`Wire`]).
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use super::*;
+use crate::player::midi_out::wire::Wire;
+use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+use transit_model::{ChannelFormat, Clip, MidiOutChannel, MidiOutPort, TrackId, TrackKind};
+
+/// Host time of session sample 0, and a whole number of nanoseconds per sample.
+const H0: u64 = 1_000_000_000;
+const NS: u64 = 1_000;
+/// Samples per tick at 120 BPM and 48 kHz.
+const TICK: i64 = 25;
+const BLOCK: usize = 512;
+
+fn cc(tick: i64, channel: u8, number: u8, value: i32) -> CtrlEvent {
+    CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value }
+}
+
+fn note(pitch: u8, channel: u8, start: i64, length: i64) -> Note {
+    Note { pitch, velocity: 100, release_velocity: 64, channel, start, length }
+}
+
+fn port(name: &str) -> MidiOutPort {
+    MidiOutPort { backend: "fake".into(), name: name.into(), ordinal: 0, id: String::new() }
+}
+
+/// A MIDI track on `port`, channel `channel` (zero-based), one clip at 0 holding `ctrls` and `notes`.
+fn add_track(s: &mut Session, port: &MidiOutPort, channel: u8, ctrls: Vec<CtrlEvent>, notes: Vec<Note>) -> TrackId {
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+    let cid = s.new_clip_id();
+    let seq = Sequence { notes: notes.into(), ctrls };
+    let track = s.track_mut(t).unwrap();
+    track.playlist_mut().unwrap().clips.push(Clip::midi(cid, "m", 0, 480_000, seq));
+    track.midi_output = MidiOutput::External { port: port.clone(), channel: MidiOutChannel::Channel(channel), offset_ms: 0.0 };
+    t
+}
+
+/// A block at `position`, presented at host time `H0 + rendered` samples: host time runs on with the
+/// frames rendered, never with the song position (a wrap or a Play from an earlier place).
+fn block(playing: bool, position: i64, rendered: u64) -> Block {
+    Block {
+        playing,
+        position,
+        frames: BLOCK,
+        host_ns: Some(H0 + rendered * NS),
+        delay_ns: 0,
+        ns_per_frame: NS as f64,
+        plan: PlanGeneration::from_raw(1),
+    }
+}
+
+/// Controller numbers the chase restores as plain values, in its order, without the bank pair, the
+/// pedals, data entry and the parameter numbers: 74 a channel, more than the chase's allowance of
+/// one block (256) across four channels.
+fn many_controllers() -> Vec<u8> {
+    (1u8..=83).filter(|n| !matches!(n, 6 | 32 | 38 | 64..=69)).collect()
+}
+
+/// A note on a channel whose chase still continues in a later block cannot have its state in time:
+/// `External` withholds it (a `Withheld` marker, never the note-on) and never pushes its note-off; a
+/// later note on the same channel, after the chase finished, goes out as usual. Control: with the
+/// withhold arm removed from `External::block_owned`, the first note-ons go out as messages.
+#[test]
+fn a_note_whose_channel_chase_continues_is_withheld_with_its_off_on_the_audio_side() {
+    let synth = port("Synth");
+    let mut s = Session::default();
+    let at = 960 * TICK; // tick 960: the play position
+    let numbers = many_controllers();
+    for channel in 0u8..4 {
+        let ctrls = numbers.iter().map(|&n| cc(0, channel, n, 40 + i32::from(channel))).collect();
+        add_track(&mut s, &synth, channel, ctrls, vec![note(60, channel, 960, 240), note(64, channel, 960 + 480, 240)]);
+    }
+    let (out, mut rx) = crate::player::midi_out::test_ring(8192);
+    let mut external = External::new(out);
+    let mut pushed: Vec<(i64, Kind, [u8; 3])> = Vec::new();
+    let mut pos = at;
+    while pos < at + 480 * TICK + 480 * TICK {
+        external.block(&s, block(true, pos, pos as u64));
+        while let Ok(e) = rx.pop() {
+            let sample = if e.at_ns == 0 { -1 } else { ((e.at_ns - H0) / NS) as i64 };
+            pushed.push((sample, e.kind, e.bytes));
+        }
+        pos += BLOCK as i64;
+    }
+    let restored = pushed.iter().filter(|(_, k, _)| matches!(k, Kind::Restore { .. } | Kind::RestorePatch { .. })).count();
+    assert_eq!(restored, 4 * numbers.len(), "the whole chase goes out, over more than one block");
+    for channel in 0u8..4 {
+        let first_on = [0x90 | channel, 60, 100];
+        let withheld: Vec<_> = pushed.iter().filter(|(_, k, b)| *k == Kind::Withheld && *b == first_on).collect();
+        assert_eq!(withheld.len(), 1, "channel {channel}: the first note is reported withheld once: {withheld:?}");
+        assert!(
+            !pushed.iter().any(|(_, k, b)| *k == Kind::Message && b[0] & 0x0F == channel && b[1] == 60),
+            "channel {channel}: neither the withheld note-on nor its note-off is pushed"
+        );
+        let later: Vec<u8> =
+            pushed.iter().filter(|(_, k, b)| *k == Kind::Message && b[0] & 0x0F == channel && b[1] == 64).map(|(_, _, b)| b[0] & 0xF0).collect();
+        assert_eq!(later, [0x90, 0x80], "channel {channel}: the next note, after the chase, plays with its off");
+    }
+}
+
+/// A port lost while playing and reopened: the device starts unknown, so the next wrap's quiet chase
+/// sends the controller the device had before (it would skip a value the port was known to hold),
+/// ahead of the first note. Through `External` into the real worker. Control: with `lose` and
+/// `open_missing` keeping the port's sent state, the wrap after the reopen sends nothing.
+#[test]
+fn a_port_lost_and_reopened_mid_play_is_restored_at_the_next_wrap() {
+    let synth = port("Synth");
+    let mut s = Session::default();
+    let t = add_track(&mut s, &synth, 0, vec![cc(0, 0, 74, 90)], vec![note(60, 0, 1000, 240)]);
+    let (mut wire, out) = Wire::new("Synth", &[(t.0, MidiOutChannel::Channel(0), 0)]);
+    // The worker watches its ports from its first poll on, as its loop does.
+    wire.poll();
+    let mut external = External::new(out);
+    // Whole blocks, so the last block ends on the loop's end and the jump back is a wrap.
+    let (start, end) = (48 * BLOCK as i64, 96 * BLOCK as i64);
+    let mut rendered = 0u64;
+    let mut lap = |external: &mut External, wire: &mut Wire, first: bool| {
+        if !first {
+            external.mark_wrap(end);
+        }
+        let mut pos = start;
+        while pos < end {
+            external.block(&s, block(true, pos, rendered));
+            wire.pass(H0 + rendered * NS);
+            pos += BLOCK as i64;
+            rendered += BLOCK as u64;
+        }
+        wire.pass(H0 + rendered * NS);
+    };
+    let filter = |r: &[Vec<u8>]| r.iter().filter(|m| m[..] == [0xB0, 74, 90]).count();
+    lap(&mut external, &mut wire, true);
+    assert_eq!(filter(&wire.received()), 1, "Play restores the filter: {:?}", wire.received());
+    lap(&mut external, &mut wire, false);
+    assert_eq!(filter(&wire.received()), 1, "a wrap does not resend what the device has");
+    wire.unplug();
+    wire.poll();
+    wire.plug();
+    wire.poll();
+    let before = wire.received().len();
+    lap(&mut external, &mut wire, false);
+    let after = wire.received()[before..].to_vec();
+    let filter_at = after.iter().position(|m| m[..] == [0xB0, 74, 90]);
+    let note_at = after.iter().position(|m| m[..] == [0x90, 60, 100]);
+    assert!(filter_at.is_some(), "the reopened device is restored at the next wrap: {after:?}");
+    assert!(filter_at < note_at, "before the first note: {after:?}");
+}
+
+/// A track moved to another port while stopped: the next Play restores its state on the new port
+/// before its first note, and the old port gets nothing more. Control: with no chase at a start
+/// from Stop in `External::block_owned`, the new port gets the note without its filter.
+#[test]
+fn a_port_changed_while_stopped_gets_the_state_at_the_next_play() {
+    let (a, b) = (port("A"), port("B"));
+    let mut s = Session::default();
+    let t = add_track(&mut s, &a, 0, vec![cc(0, 0, 74, 90)], vec![note(60, 0, 1000, 240)]);
+    let (mut wire, out) = Wire::new("A", &[(t.0, MidiOutChannel::Channel(0), 0)]);
+    let to_b = wire.add_port("B");
+    let mut external = External::new(out);
+    let start = 48 * BLOCK as i64;
+    let mut rendered = 0u64;
+    let mut play = |external: &mut External, wire: &mut Wire, s: &Session, from: i64| {
+        let mut pos = from;
+        while pos < from + 480 * TICK {
+            external.block(s, block(true, pos, rendered));
+            wire.pass(H0 + rendered * NS);
+            pos += BLOCK as i64;
+            rendered += BLOCK as u64;
+        }
+        external.block(s, block(false, pos, rendered));
+        wire.pass(H0 + rendered * NS);
+        rendered += BLOCK as u64;
+        rendered
+    };
+    let stopped = play(&mut external, &mut wire, &s, start);
+    assert!(wire.received().iter().any(|m| m[..] == [0xB0, 74, 90]), "port A had the filter");
+    let a_before = wire.received().len();
+    if let MidiOutput::External { port, .. } = &mut s.track_mut(t).unwrap().midi_output {
+        *port = b.clone();
+    }
+    wire.route(&[(t.0, to_b.clone(), MidiOutChannel::Channel(0))]);
+    wire.pass(H0 + stopped * NS);
+    play(&mut external, &mut wire, &s, start);
+    let on_b = wire.received_on(&to_b);
+    let filter_at = on_b.iter().position(|m| m[..] == [0xB0, 74, 90]);
+    let note_at = on_b.iter().position(|m| m[..] == [0x90, 60, 100]);
+    assert!(filter_at.is_some() && note_at.is_some() && filter_at < note_at, "port B: the filter, then the note: {on_b:?}");
+    assert!(
+        !wire.received()[a_before..].iter().any(|m| m[0] & 0xF0 == 0x90 || m[..] == [0xB0, 74, 90]),
+        "port A gets no note or chase after the move: {:?}",
+        &wire.received()[a_before..]
+    );
+}

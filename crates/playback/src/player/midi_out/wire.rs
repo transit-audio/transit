@@ -67,4 +67,50 @@ impl Wire {
     pub(in crate::player) fn received(&self) -> Vec<Vec<u8>> {
         self.fake.sent(&self.key)
     }
+
+    /// Another fake output port, named `name`, as a session names it (served once routed).
+    pub(in crate::player) fn add_port(&mut self, name: &str) -> MidiOutPort {
+        let key = self.fake.add_output_anonymous(name);
+        MidiOutPort { backend: key.backend.as_str().into(), name: key.name, ordinal: key.ordinal, id: key.id }
+    }
+
+    /// The worker's destinations now (track id, port, channel; no offset), as control sends them.
+    pub(in crate::player) fn route(&mut self, destinations: &[(u64, MidiOutPort, MidiOutChannel)]) {
+        self.worker.set_destinations(
+            destinations
+                .iter()
+                .map(|(track, port, channel)| Destination {
+                    track: TrackId(*track),
+                    port: port.clone(),
+                    channel: *channel,
+                    offset_ns: 0,
+                    echo: false,
+                    device: false,
+                })
+                .collect(),
+        );
+        self.worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
+    }
+
+    /// What the fake port `port` (anonymous) received, in order.
+    pub(in crate::player) fn received_on(&self, port: &MidiOutPort) -> Vec<Vec<u8>> {
+        self.fake.sent(&Fake::key(&port.name, port.ordinal))
+    }
+
+    /// The first port's device is unplugged.
+    pub(in crate::player) fn unplug(&self) {
+        self.fake.remove_output(&self.key);
+    }
+
+    /// The first port's device is plugged in again, as the same port.
+    pub(in crate::player) fn plug(&self) {
+        self.fake.add_output_anonymous(&self.key.name);
+    }
+
+    /// The worker's port poll: a lost port is closed and marked missing, a returning one reopened
+    /// (at the fast rate, as every port of this harness).
+    pub(in crate::player) fn poll(&mut self) {
+        self.worker.poll_ports();
+        self.worker.ports.iter_mut().for_each(|p| p.rate = WireRate::Fast);
+    }
 }
