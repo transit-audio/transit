@@ -38,14 +38,25 @@ fn latent_inserts(t: &mut T, track: TrackId) {
     }
 }
 
+/// The journal's first line (its header as written, before any latched line joins it) and how many
+/// latched lines follow it.
+fn journal_on_disk(t: &T) -> (transit_engine::midi_journal::Header, usize) {
+    let text = std::fs::read_to_string(t.app.midi_journal.as_ref().unwrap().path()).unwrap();
+    let header = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    (header, text.lines().filter(|l| l.contains("\"latched\"")).count())
+}
+
 /// One MIDI-only pass on "Keys" (external destination) with the switch `apply`, the plug-in on
-/// "Bed" when `latent`; the note arrives `PLAYED` plus the heard delay after the latch. Returns
-/// the note's placed position less the latch's position (samples).
-fn pass(tag: &str, latent: bool, apply: bool) -> i64 {
+/// "Bed" when `latent`; the note arrives `PLAYED` plus the heard delay after the latch. With
+/// `late`, `D_L` reaches the host only after the journal took both note events (the seam holds it
+/// back), and a controller played after that is journaled with it known. Returns the note's placed
+/// position less the latch's position (samples).
+fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
     let driver = scarlett_driver();
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
     t.app.placement.test_apply = apply;
+    t.app.placement.test_withhold_heard = late;
     let dir = transit_test_support::TestDir::new(&format!("heard-midi-placement-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     t.app.autosave_dir = Some(dir.join("Autosave"));
@@ -105,8 +116,44 @@ fn pass(tag: &str, latent: bool, apply: bool) -> i64 {
         };
         t.app.player.as_ref().unwrap().inject_midi_capture(ev);
     }
-    for _ in 0..30 {
-        pump(&mut t);
+    if late {
+        // The journal took both notes while `D_L` was unknown on the host: its header names Keys
+        // pending, with no shift for it, and no latched line follows yet (rule 3.12).
+        let journaled = |t: &T, n: usize| t.app.midi_journal.as_ref().is_some_and(|j| j.consumed() >= n);
+        transit_rt::testing::stall::until("the journal takes both notes", || {
+            pump(&mut t);
+            journaled(&t, 2)
+        });
+        let (header, lines) = journal_on_disk(&t);
+        assert_eq!(header.pending, vec![keys], "{tag}: the header written before D_L names Keys pending");
+        assert!(header.shifts.iter().all(|s| s.track != keys), "{tag}: no shift for Keys in that header: {:?}", header.shifts);
+        assert_eq!(header.arrival, vec![keys], "{tag}");
+        assert_eq!(lines, 0, "{tag}: no latched line before D_L");
+        // D_L reaches the host; a controller played after it is journaled with it known.
+        t.app.placement.test_withhold_heard = false;
+        let ev = transit_playback::midi_capture::CapturedEvent {
+            frame: arrival + 700 + u64::from(LEAD),
+            track: keys,
+            channel: 0,
+            message: transit_mix::Message::Control { cc: 1, value: 64 },
+            approximate: false,
+            lead: LEAD,
+            unmapped: false,
+            press: false,
+            ticket: 0,
+        };
+        t.app.player.as_ref().unwrap().inject_midi_capture(ev);
+        transit_rt::testing::stall::until("the journal takes the controller played after D_L", || {
+            pump(&mut t);
+            journaled(&t, 3)
+        });
+        let (header, lines) = journal_on_disk(&t);
+        assert_eq!(header.pending, vec![keys], "{tag}: the header is never rewritten");
+        assert_eq!(lines, 1, "{tag}: one latched line once D_L is known");
+    } else {
+        for _ in 0..30 {
+            pump(&mut t);
+        }
     }
     if apply {
         // The heard delay reaches the host once the audio thread published it: waited for itself.
@@ -153,10 +200,21 @@ fn pass(tag: &str, latent: bool, apply: bool) -> i64 {
 /// samples, 1,100 on the 25-sample tick grid.
 #[test]
 fn a_heard_midi_note_played_to_the_presented_beat_lands_on_it() {
-    let dry = pass("dry", false, true);
-    let heard = pass("heard", true, true);
-    let control = pass("heard-off", true, false);
+    let dry = pass("dry", false, true, false);
+    let heard = pass("heard", true, true, false);
+    let control = pass("heard-off", true, false, false);
     assert_eq!(dry, PLAYED as i64, "without the plug-in, on the beat played (arrival, not delivery)");
     assert_eq!(heard, dry, "on the beat heard ({} late)", heard - dry);
     assert_eq!(control - dry, 1_100, "control: the shift forced to zero and the delivery stamp land it A + lookahead late");
+}
+
+/// The host's pending path end to end (rule 3.12): `D_L` reaches the host after the journal's first
+/// update, so the header is written with Keys `pending`; once `D_L` is known the host appends the
+/// one latched line, the journal a crash would leave reads back with Keys' shift (960), and Stop
+/// places the note on the beat heard as when `D_L` was known at once. Control: the host never
+/// writes the latched line: no latched line on disk.
+#[test]
+fn a_heard_midi_journal_written_before_the_heard_delay_gets_its_latched_line() {
+    let late = pass("heard-late", true, true, true);
+    assert_eq!(late, PLAYED as i64, "on the beat heard with D_L late to the host");
 }

@@ -58,6 +58,10 @@ pub(crate) struct PassPlacement {
     /// Tests: the switch on for this app (the test seam).
     #[cfg(test)]
     pub(crate) test_apply: bool,
+    /// Tests: `D_L` is held back from the host while set, as when its publication follows the
+    /// pass's first journal update (the pending path of rule 3.12).
+    #[cfg(test)]
+    pub(crate) test_withhold_heard: bool,
 }
 
 impl StudioApp {
@@ -151,6 +155,10 @@ impl StudioApp {
     /// `D_L` of the pass under way, once the start published it (the audio pass's start, else a
     /// MIDI-only pass's own).
     pub(crate) fn pass_heard_delay(&mut self) -> Option<HeardDelay> {
+        #[cfg(test)]
+        if self.placement.test_withhold_heard {
+            return None;
+        }
         if self.placement.heard.is_none() {
             let d = self
                 .admission
