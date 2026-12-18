@@ -550,3 +550,39 @@ fn live_notes_at_a_converted_rate_are_late_by_at_most_the_converters_reach() {
 
 #[path = "press_tests.rs"]
 mod press_tests;
+
+/// ADR 0073 amendment 2026-12-12, Part 1.1: a HEARD track's event is timed at its arrival, `F - ℓ`,
+/// converted from the latch on its own, never `Q(F - F₀) - Q(ℓ)`: at a 44.1 kHz device under a
+/// 48 kHz session an arrival three device frames after the latch with a lookahead of 128 is 3,
+/// where the delivery stamp is 143. Another track's event keeps its delivery stamp. Control:
+/// subtracting the converted lookahead from the delivery offset gives 143 - 139 = 4.
+#[test]
+fn a_heard_tracks_events_are_timed_at_their_arrival_converted_on_their_own() {
+    let (heard, other) = (transit_model::TrackId(7), transit_model::TrackId(8));
+    let event = |track| crate::midi_capture::CapturedEvent {
+        frame: 10_000 + 131,
+        track,
+        channel: 0,
+        message: transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE },
+        approximate: false,
+        lead: 128,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    };
+    let take = crate::MidiTake {
+        tracks: vec![heard, other],
+        start: Some(start::Point {
+            host_ns: 1,
+            output_frame: 10_000,
+            position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 },
+        }),
+        events: vec![event(heard), event(other)],
+        dropped: 0,
+        device_rate: 44_100,
+        snapshot: Vec::new(),
+    };
+    let timed: Vec<(transit_model::TrackId, i64)> = take.timed_by(48_000, &[heard]).iter().map(|(o, e)| (e.track, *o)).collect();
+    assert_eq!(timed, vec![(heard, 3), (other, 143)]);
+    assert_eq!(take.timed(48_000).iter().map(|(o, _)| *o).collect::<Vec<_>>(), vec![143, 143], "timed: delivery for every track");
+}

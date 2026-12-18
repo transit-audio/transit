@@ -63,11 +63,21 @@ impl MidiTake {
     /// when it was played, before bar 1 too when the latch is near it (ADR 0052 decision 8:
     /// nothing is clamped).
     pub fn timed(&self, session_rate: u32) -> Vec<(i64, crate::midi_capture::CapturedEvent)> {
+        self.timed_by(session_rate, &[])
+    }
+
+    /// As [`MidiTake::timed`], with each event of a track in `arrival` at its arrival, `frame -
+    /// lead`, converted from the latch on its own (ADR 0073 amendment 2026-12-12, Part 1.1: a HEARD
+    /// take); every other event at its delivery stamp.
+    pub fn timed_by(&self, session_rate: u32, arrival: &[TrackId]) -> Vec<(i64, crate::midi_capture::CapturedEvent)> {
         let Some(point) = self.start else { return Vec::new() };
         self.events
             .iter()
             .filter(|e| self.tracks.contains(&e.track))
-            .filter_map(|e| Some((latch_offset(e.frame, point.output_frame, self.device_rate, session_rate)?, *e)))
+            .filter_map(|e| {
+                let frame = if arrival.contains(&e.track) { e.frame.saturating_sub(u64::from(e.lead)) } else { e.frame };
+                Some((latch_offset(frame, point.output_frame, self.device_rate, session_rate)?, *e))
+            })
             .collect()
     }
 }

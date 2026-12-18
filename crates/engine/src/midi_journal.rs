@@ -77,6 +77,12 @@ pub struct Header {
     /// `None` in a journal written before it existed. Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latch_id: Option<crate::take_placement::LatchId>,
+    /// The tracks whose events are placed by their arrival, `frame - lead` (an activated HEARD
+    /// journal, ADR 0073 amendment 2026-12-12, Part 1.5). Empty in every other journal, whose events
+    /// place by their delivery stamp as before: a record's `lead` alone never moves it, and no
+    /// lookahead is inferred for a record without one. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arrival: Vec<TrackId>,
 }
 
 /// The device and session side of a [`Header`].
@@ -108,12 +114,18 @@ impl Header {
             press: plan.press.clone(),
             pass_id: plan.pass_id,
             latch_id: None,
+            arrival: Vec::new(),
         }
     }
 
     /// The header with the transport identity of its latch (part 7).
     pub fn with_latch(self, latch_id: crate::take_placement::LatchId) -> Header {
         Header { latch_id: Some(latch_id), ..self }
+    }
+
+    /// The header with the tracks placed by their arrival (Part 1.5's activation marker).
+    pub fn with_arrival(self, arrival: Vec<TrackId>) -> Header {
+        Header { arrival, ..self }
     }
 
     /// The header with each armed track's latched shift (ADR 0073 rule 3.12).
@@ -487,7 +499,10 @@ impl Journal {
             // capture flagged it as pressed: membership by arrival, never by a negative offset.
             .filter(|r| h.press.is_none() || r.press || r.frame >= h.output_frame)
             .filter_map(|r| {
-                let frames = i128::from(r.frame) - i128::from(h.output_frame);
+                // An activated HEARD track's event at its arrival (Part 1.1); every other at its
+                // delivery stamp.
+                let lead = if h.arrival.contains(&r.track) { i128::from(r.lead) } else { 0 };
+                let frames = i128::from(r.frame) - lead - i128::from(h.output_frame);
                 let samples = (frames * i128::from(h.session_rate) + rate / 2).div_euclid(rate);
                 Some(RecEvent { track: r.track, channel: r.channel, offset: i64::try_from(samples).ok()?, msg: r.msg })
             })
@@ -705,6 +720,24 @@ mod tests {
             rec(10_000 + 72_000, Msg::NoteOn { pitch: 64, velocity: 80 }),
             rec(10_000 + 96_000, Msg::NoteOff { pitch: 64, velocity: 0 }),
         ]
+    }
+
+    /// ADR 0073 amendment 2026-12-12, Part 1.5: an activated HEARD journal (its header names the
+    /// track among `arrival`) places each event at its arrival, `frame - lead`, converted from the
+    /// latch on its own; a journal that does not name it places at the delivery stamp even when the
+    /// records carry a lookahead, and the field is absent from a header without it. Control: placing
+    /// by arrival whenever `lead` is present moves the second journal's note by 128.
+    #[test]
+    fn an_activated_heard_journal_places_by_arrival_and_no_other_does() {
+        let note = Record { lead: 128, ..rec(10_000 + 1_128, Msg::NoteOn { pitch: 60, velocity: 100 }) };
+        let journal = |header: Header| Journal { header, records: vec![note], overruns: Vec::new(), snapshot: Vec::new(), truncated: false };
+        let heard = journal(header(vec![TrackId(1)]).with_arrival(vec![TrackId(1)]));
+        assert_eq!(heard.events().iter().map(|e| e.offset).collect::<Vec<_>>(), vec![1_000], "arrival");
+        let plain = journal(header(vec![TrackId(1)]));
+        assert_eq!(plain.events().iter().map(|e| e.offset).collect::<Vec<_>>(), vec![1_128], "delivery: the lead alone never activates");
+        assert!(!serde_json::to_string(&plain.header).unwrap().contains("arrival"), "absent from a header without it");
+        let back: Header = serde_json::from_str(&serde_json::to_string(&heard.header).unwrap()).unwrap();
+        assert_eq!(back.arrival, vec![TrackId(1)]);
     }
 
     #[test]
