@@ -114,6 +114,22 @@ fn pass(tag: &str, latent: bool, apply: bool) -> i64 {
             pump(&mut t);
             t.app.pass_heard_delay().is_some()
         });
+        // The journal a crash would leave now carries Keys' shift (in its header, or in the latched
+        // line after a header written before `D_L` was known: rule 3.12) and places it by arrival.
+        transit_rt::testing::stall::until("the journal carries Keys' shift", || {
+            pump(&mut t);
+            let path = t.app.midi_journal.as_ref().unwrap().path().to_path_buf();
+            match transit_engine::midi_journal::read_journal(&path) {
+                transit_engine::midi_journal::Reading::Complete(j) => {
+                    j.header.pending.is_empty() && !j.header.shifts.is_empty() && j.header.arrival == vec![keys]
+                }
+                _ => false,
+            }
+        });
+        let path = t.app.midi_journal.as_ref().unwrap().path().to_path_buf();
+        let transit_engine::midi_journal::Reading::Complete(j) = transit_engine::midi_journal::read_journal(&path) else { panic!("{tag}") };
+        let want = vec![transit_engine::take_placement::TrackShift { track: keys, shift: if latent { i64::try_from(A).unwrap() } else { 0 } }];
+        assert_eq!(j.header.shifts, want, "the journal's shift for Keys: {tag}");
     }
     t.app.run("transport.stop", json!({})).unwrap();
     for _ in 0..15 {

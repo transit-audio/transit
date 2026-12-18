@@ -19,16 +19,29 @@ impl StudioApp {
     pub(super) fn journal_midi(&mut self, take: &transit_playback::MidiTake, plan: &transit_engine::io::Recording, flush: bool) {
         // A punch's press lead on the MIDI side (ADR 0073 rule 3.13): its pieces in the plan and in
         // the journal's header, before anything is placed (rule 3.12).
-        // A HEARD MIDI track's header carries its latched `D_L` before any event record (rule 3.12):
-        // the journal starts once it is known, or at the pass's end with 0 when it never was.
-        if !flush && !self.heard_midi_ready() {
-            return;
-        }
-        let shifts: Vec<_> =
-            take.tracks.iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: self.midi_shift(track) }).collect();
+        // The header is written at the first update, never held for `D_L` (a crash before it would
+        // lose the pass's MIDI). A HEARD MIDI track whose `D_L` is not known yet is `pending`: its
+        // shift and press pieces follow in one latched line once it is (rule 3.12); a crash before
+        // that recovers it at its arrival with 0, said.
+        let known = self.pass_heard_delay().is_some();
+        let pending: Vec<TrackId> =
+            if known { Vec::new() } else { take.tracks.iter().copied().filter(|t| self.heard_midi_tracks().contains(t)).collect() };
+        let shifts: Vec<_> = take
+            .tracks
+            .iter()
+            .filter(|t| !pending.contains(t))
+            .map(|&track| transit_engine::take_placement::TrackShift { track, shift: self.midi_shift(track) })
+            .collect();
         // The HEARD tracks' events are placed by their arrival (Part 1.5's activation marker).
         let arrival: Vec<TrackId> = take.tracks.iter().copied().filter(|t| self.heard_midi_tracks().contains(t)).collect();
         let plan = &self.plan_midi_press(take, plan);
+        // The written header's pending tracks, once `D_L` is known: their shifts and own press pieces.
+        let latched = self.midi_journal.as_ref().filter(|j| known && !j.pending().is_empty()).map(|j| {
+            let latched =
+                j.pending().iter().map(|&track| transit_engine::take_placement::TrackShift { track, shift: self.midi_shift(track) }).collect();
+            let press = plan.press.iter().flat_map(|p| &p.shifted).filter(|p| j.pending().contains(&p.track)).cloned().collect();
+            transit_engine::midi_journal::Latched { latched, press }
+        });
         let (Some(journal), Some(point)) = (self.midi_journal.as_mut(), take.start) else { return };
         let s = self.engine.session();
         let latch = transit_engine::midi_journal::Latch {
@@ -43,8 +56,10 @@ impl StudioApp {
         plan.start = point.position.sample;
         // Each armed track's shift, latched with the start and written with the header before
         // anything is placed (ADR 0073 rule 3.12): `D_L` for a HEARD track with the switch on, else 0.
-        let header =
-            transit_engine::midi_journal::Header::new(latch, &plan, loop_range, take.tracks.clone()).with_shifts(shifts).with_arrival(arrival);
+        let header = transit_engine::midi_journal::Header::new(latch, &plan, loop_range, take.tracks.clone())
+            .with_shifts(shifts)
+            .with_arrival(arrival)
+            .with_pending(pending);
         // The transport identity of the latch, so recovery can tell this pass's journal from another
         // run's (ADR 0073 amendment 2026-12-13, part 7): the pass's ticket and the latch's frame.
         let header = match self.midi_ticket {
@@ -60,7 +75,8 @@ impl StudioApp {
         let mut written = journal
             .snapshot(&header, &held)
             .and_then(|()| journal.append(&header, &records, take.events.len()))
-            .and_then(|()| journal.mark(&header, marks));
+            .and_then(|()| journal.mark(&header, marks))
+            .and_then(|()| latched.as_ref().map_or(Ok(()), |line| journal.latch(&header, line)));
         if flush && written.is_ok() {
             written = journal.flush();
         }

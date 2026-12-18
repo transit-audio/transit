@@ -203,12 +203,6 @@ impl StudioApp {
         &self.placement.heard_midi
     }
 
-    /// Whether a MIDI journal's header may be written now: no HEARD MIDI track, or `D_L` known
-    /// (rule 3.12: the header carries the latched shifts before any event record).
-    pub(super) fn heard_midi_ready(&mut self) -> bool {
-        self.placement.heard_midi.is_empty() || self.pass_heard_delay().is_some()
-    }
-
     /// Track `track`'s MIDI shift: `D_L` for a HEARD MIDI track once known (0 when it never was,
     /// said in the log), 0 for every other track.
     pub(super) fn midi_shift(&self, track: TrackId) -> Samples {
