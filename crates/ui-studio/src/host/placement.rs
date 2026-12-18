@@ -39,6 +39,7 @@
 //! it on per fixture through [`PassPlacement::test_apply`].
 
 use super::*;
+use crate::host::lifecycle::TransportPhase;
 use transit_engine::take_placement::{Reference, ResolvedPlacement};
 use transit_playback::record::start::HeardDelay;
 
@@ -58,6 +59,9 @@ pub(crate) struct PassPlacement {
     /// With the switch on: the pass's HEARD MIDI tracks (an external destination): placed by each
     /// event's arrival less `D_L` (amendment 2026-12-12, Part 1.1).
     heard_midi: Vec<TrackId>,
+    /// Every armed track's reference as the pass latched it at preparation (what its badge shows
+    /// while the pass runs: a change of the setting applies to the next pass).
+    latched: Vec<(TrackId, Option<Reference>)>,
     /// Tests: the switch for this app when set, on or off whatever [`APPLY_HEARD_SHIFTS`] says (the
     /// test seam), so a fixture's switch-off control stays a real control once the constant is on.
     #[cfg(test)]
@@ -153,6 +157,7 @@ impl StudioApp {
             let name = s.track(*id).map_or("", |t| t.name.as_str());
             log::info!("recording: {name} records {} (ADR 0073 rule 3.1)", r.map_or("as today", reference_name));
         }
+        self.placement.latched.clone_from(&tracks);
         self.placement.heard = None;
         self.placement.heard_tracks.clear();
         self.placement.heard_midi.clear();
@@ -180,6 +185,17 @@ impl StudioApp {
             }
         }
         self.placement.heard_lookback = self.heard.latency.map_or(0, |l| Samples::try_from(l.compensation).unwrap_or(0));
+    }
+
+    /// The reference the pass under way latched for track `t` (`Some(None)`: latched as today's
+    /// placement); None outside a pass, or for a track the pass does not record.
+    pub(crate) fn latched_reference(&self, t: TrackId) -> Option<Option<Reference>> {
+        let in_pass =
+            matches!(self.lifecycle.phase, TransportPhase::RecordPending { .. } | TransportPhase::CountIn { .. } | TransportPhase::Recording { .. });
+        if !in_pass {
+            return None;
+        }
+        self.placement.latched.iter().find(|(id, _)| *id == t).map(|(_, r)| *r)
     }
 
     /// `D_L` of the pass under way, once the start published it (the audio pass's start, else a

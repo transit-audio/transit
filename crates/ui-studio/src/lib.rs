@@ -86,6 +86,7 @@ pub mod multiband_panel;
 mod os_dialog;
 pub mod panel;
 pub mod panel_matrix;
+pub mod placement_surface;
 pub mod plugin_header;
 pub mod plugin_scan;
 mod prefs_file;

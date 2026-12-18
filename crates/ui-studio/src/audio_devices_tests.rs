@@ -28,6 +28,8 @@ mod null_audio_tests;
 mod output_latency_tests;
 #[path = "audio_devices/placement_baseline_tests.rs"]
 mod placement_baseline_tests;
+#[path = "audio_devices/placement_surface_pass_tests.rs"]
+mod placement_surface_pass_tests;
 #[path = "audio_devices/s2d_rig_tests.rs"]
 mod s2d_rig_tests;
 #[path = "audio_devices/selection_tests.rs"]

@@ -187,6 +187,8 @@ pub struct TrackRow {
     pub solo: R4,
     pub arm: R4,
     pub monitor: R4,
+    /// The recording timing badge beside R while armed (ADR 0073 rule 3.1); None without one.
+    pub placement: Option<crate::placement_surface::Badge>,
     /// What R and I show: a track's own state, or a group's over its members (#779).
     pub arm_lit: crate::widgets::toggle::Lit,
     pub monitor_lit: crate::widgets::toggle::Lit,

@@ -35,6 +35,7 @@ ids! {
     // help\track-menu.toml
     TrackMenuMakeActive => "track_menu.make_active",
     TrackMenuMakeInactive => "track_menu.make_inactive",
+    TrackPlacement => "track.placement",
     // help\bounce.toml
     BounceFormat => "bounce.format",
     BounceBitrate => "bounce.bitrate",

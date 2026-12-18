@@ -51,6 +51,12 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
             },
             _ => response,
         };
+        // Recording timing (ADR 0073 rule 3.1): the input-monitor control's context menu.
+        if command == "mix.input_monitor" && group.is_none() && t.can_record_arm() {
+            let mut log = Vec::new();
+            crate::placement_surface::context_menu(app, &response, t.id, &mut log);
+            app.arrange.menu.extend(log);
+        }
         p.rect_filled(b, crate::theme::RADIUS_SM, if on { color } else { TOKENS.button });
         p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { theme::text_on(color) } else { TOKENS.text });
         if lit == Lit::Partial {
@@ -65,6 +71,11 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         if response.clicked() {
             let _ = app.run(command, json!({"tracks": [t.id.0], "value": lit.press()}));
         }
+    }
+    // The recording timing badge beside R (ADR 0073 rule 3.1).
+    if group.is_none() && t.can_record_arm() {
+        let header = if selected { TOKENS.header_selected } else { TOKENS.header };
+        row.placement = crate::placement_surface::paint(app, ui, &p, t, crate::placement_surface::rect(row.arm), header, clip);
     }
     // A writing automation mode: the letter chip left of the leftmost toggle (#516; no A here).
     right = super::mode_chip::compact(app, ui, &p, t, right, content.center().y, clip, row);

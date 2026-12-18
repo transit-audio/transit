@@ -158,6 +158,24 @@ pub(super) fn toggle_members(
     Ok(reply)
 }
 
+/// `mix.placement {track, value: "auto" | "heard" | "monitored"}` (ADR 0073 rule 3.1): the track's
+/// recording timing, a document field with undo (unlike arm and monitor beside it). A change
+/// during a pass applies to the next: the pass latched its reference when it was prepared.
+pub(super) fn placement(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.placement";
+    let track = track_param(e, CMD, p, "track")?.ok_or_else(|| bad(CMD, "`track` is required"))?;
+    let value = match str_param(p, "value") {
+        Some("auto") => transit_model::Placement::Auto,
+        Some("heard") => transit_model::Placement::Heard,
+        Some("monitored") => transit_model::Placement::Monitored,
+        _ => return Err(bad(CMD, "`value` must be \"auto\", \"heard\" or \"monitored\"")),
+    };
+    if let Some(t) = e.session_mut().track_mut(track) {
+        t.mixer.placement = value;
+    }
+    Ok(json!({"value": p["value"]}))
+}
+
 #[cfg(test)]
 #[path = "mix_arm_tests.rs"]
 mod tests;

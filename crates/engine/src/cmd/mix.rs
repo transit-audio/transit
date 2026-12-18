@@ -67,6 +67,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 transit_model::Track::can_input_monitor,
             )
         }),
+        cmd!(
+            "mix.placement",
+            "Recording Timing",
+            [],
+            None,
+            "{track, value: \"auto\" | \"heard\" | \"monitored\"}",
+            has_tracks,
+            super::mix_arm::placement
+        ),
         cmd!("mix.phase_invert", "Phase Invert", [], None, "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
             p,

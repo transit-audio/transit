@@ -378,3 +378,32 @@ fn a_frozen_track_following_a_record_edit_group_is_not_armed_and_is_named() {
     assert!(b.armed(kick) && !b.armed(click), "{r}");
     assert_eq!(r["notice"], "Skipped 1 track that is frozen: Click. Unfreeze it to record.");
 }
+
+/// `mix.placement` (ADR 0073 rule 3.1): the track's recording timing, a document field and one undo
+/// step each (unlike arm and monitor); `Auto` is the default and is never written; a bad value or no
+/// track is refused and changes nothing.
+#[test]
+fn the_placement_setting_is_a_document_field_with_undo() {
+    use transit_model::Placement;
+    let mut b = band();
+    let placement = |b: &Band| b.e.session().track(b.kick).unwrap().mixer.placement;
+    assert_eq!(placement(&b), Placement::Auto, "the default");
+    let pushes = b.e.undo_pushes();
+    assert_eq!(b.run("mix.placement", json!({"track": b.kick.0, "value": "heard"})), json!({"value": "heard"}));
+    assert_eq!(placement(&b), Placement::Heard);
+    assert_eq!(b.e.undo_pushes(), pushes + 1, "one undo step");
+    b.run("mix.placement", json!({"track": "Kick", "value": "monitored"}));
+    assert_eq!(placement(&b), Placement::Monitored, "by name");
+    b.run("edit.undo", json!({}));
+    assert_eq!(placement(&b), Placement::Heard, "undone");
+    b.run("edit.redo", json!({}));
+    assert_eq!(placement(&b), Placement::Monitored, "redone");
+    b.run("mix.placement", json!({"track": b.kick.0, "value": "auto"}));
+    assert_eq!(placement(&b), Placement::Auto);
+    for bad in
+        [json!({"track": b.kick.0, "value": "sent"}), json!({"track": b.kick.0}), json!({"value": "heard"}), json!({"track": 9999, "value": "heard"})]
+    {
+        assert!(matches!(b.e.execute("mix.placement", &bad), Err(EngineError::BadParams(..))), "{bad}");
+    }
+    assert_eq!(placement(&b), Placement::Auto, "a refusal changes nothing");
+}

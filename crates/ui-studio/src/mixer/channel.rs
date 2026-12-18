@@ -155,7 +155,7 @@ pub(super) fn strip(
     }
     output_row(app, ui, clip, s, t, a.output, &mut sl, menu);
     pan(app, ui, &p, clip, t, &a, bal, &mut sl);
-    toggles(app, ui, &p, clip, t, &a, &mut sl);
+    toggles(app, ui, &p, clip, t, &a, &mut sl, menu);
     fader_and_meter(app, ui, &p, clip, t, &a, vol_db, &mut sl);
     if let Some(footer) = a.footer {
         super::main_bus::footer(app, ui, &p, clip, footer, &mut sl);
@@ -419,7 +419,7 @@ fn pan(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Trac
 /// M S / R I: the kit's toggles. The main bus has M, Mono, Dim and Ref ([`super::main_bus`]); an
 /// unavailable toggle stays, ghosted, so every strip keeps its layout.
 #[allow(clippy::too_many_arguments)]
-fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Track, a: &Anatomy, sl: &mut StripLayout) {
+fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Track, a: &Anatomy, sl: &mut StripLayout, menu: &mut Vec<MenuItem>) {
     let id = t.id;
     let m = &t.mixer;
     let main = t.kind == TrackKind::Master;
@@ -443,7 +443,10 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
             continue;
         }
         let br = a.toggles[i];
-        let resp = ui.interact(br.intersect(clip), ui.id().with((cmd, id.0, "strip")), if enabled { Sense::click() } else { Sense::hover() });
+        // I carries the recording timing menu (ADR 0073 rule 3.1), also where it cannot monitor.
+        let timing = label == "I" && group.is_none() && t.can_record_arm() && crate::placement_surface::shown(app);
+        let resp =
+            ui.interact(br.intersect(clip), ui.id().with((cmd, id.0, "strip")), if enabled || timing { Sense::click() } else { Sense::hover() });
         let lay = toggle::paint_lit(p, br, label, role, lit, enabled);
         crate::help::hover(
             ui,
@@ -468,6 +471,9 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
         if resp.clicked() && enabled {
             let _ = app.run(cmd, json!({"tracks": [id.0], "value": lit.press()}));
         }
+        if timing {
+            crate::placement_surface::context_menu(app, &resp, id, menu);
+        }
         // A group's R is no control of its own to learn: it reads its members.
         let learnable = match label {
             "M" => Some(transit_model::Control::Mute),
@@ -486,6 +492,9 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
             _ => sl.monitor = r4(br),
         }
         sl.toggles.push(lay);
+    }
+    if !main && group.is_none() {
+        sl.placement = crate::placement_surface::paint(app, ui, p, t, a.toggles[2], TOKENS.surface_panel, clip);
     }
     if main {
         super::main_bus::monitor_toggles(app, ui, p, clip, [a.toggles[1], a.toggles[2], a.toggles[3]], sl);

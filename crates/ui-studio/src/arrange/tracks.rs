@@ -124,6 +124,12 @@ pub(super) fn track_header(
             },
             _ => resp,
         };
+        // Recording timing (ADR 0073 rule 3.1): the input-monitor control's context menu.
+        if cmd == "mix.input_monitor" && group.is_none() && t.can_record_arm() {
+            let mut log = Vec::new();
+            crate::placement_surface::context_menu(app, &resp, t.id, &mut log);
+            app.arrange.menu.extend(log);
+        }
         let on = lit == Lit::On;
         let fill = if on {
             color
@@ -156,6 +162,9 @@ pub(super) fn track_header(
     // A rack monitors its MIDI input: while I is on, live notes play its members (ADR 0034).
     row.monitor = toggle(app, "I", monitor, TOKENS.monitor, "mix.input_monitor", can_monitor);
     row.arm = toggle(app, "R", arm, TOKENS.record, "mix.record_arm", can_arm);
+    if group.is_none() {
+        row.placement = crate::placement_surface::paint(app, ui, &p, t, crate::placement_surface::rect(row.arm), bg, list);
+    }
     (row.arm_lit, row.monitor_lit) = (arm, monitor);
     row.solo = toggle(app, "S", Lit::of(usize::from(m.solo), 1), TOKENS.solo, "mix.solo", true);
     row.mute = toggle(app, "M", Lit::of(usize::from(m.mute), 1), TOKENS.mute, "mix.mute", true);
