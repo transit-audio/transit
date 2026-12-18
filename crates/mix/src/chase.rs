@@ -957,11 +957,18 @@ impl ExternalChase {
     }
 
     /// Playback pushed `message` to the port `key` ([`port_key`]): a pending chase skips its kind on
-    /// that channel from now on (a bank select or a program cancels the whole group).
+    /// that channel from now on (a bank select or a program cancels the whole group). A program
+    /// playback sent also drops a program held there ([`Self::hold_program`]): the device has the
+    /// newer one, and the held one must never follow it.
     pub fn played(&mut self, key: u64, message: &[u8]) {
         let Some((id, channel)) = id_of_message(message) else { return };
         for p in self.ports.iter_mut().filter(|p| p.key == key) {
             mark(&mut p.sent, channel, id);
+            if id == PROGRAM
+                && let Some(held) = p.held.get_mut(channel)
+            {
+                *held = NO_PROGRAM;
+            }
         }
     }
 

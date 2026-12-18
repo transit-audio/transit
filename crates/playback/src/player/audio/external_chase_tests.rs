@@ -329,3 +329,48 @@ fn a_program_at_the_play_position_goes_out_with_its_bank_when_the_reading_spans_
     let on = wire.iter().position(|m| m[..] == [0x90, 64, 100]).expect("the note plays");
     assert!(on > seven, "the note after its program");
 }
+
+/// The pushes of the blocks from `from` (render position) until `until`, Play from Stop at `from`.
+fn play_blocks(s: &Session, from: i64, until: i64) -> Vec<OutEvent> {
+    let (out, mut rx) = crate::player::midi_out::test_ring(65_536);
+    let mut external = External::new(out);
+    let mut pushed = Vec::new();
+    let mut pos = from;
+    while pos < until {
+        external.block(s, block(true, pos, (pos - from) as u64));
+        pushed.extend(std::iter::from_fn(|| rx.pop().ok()));
+        pos += BLOCK as i64;
+    }
+    pushed
+}
+
+/// The messages `External` pushed in a Play from `at` ticks across a reading that spans blocks.
+fn landing_wire(ctrls: Vec<CtrlEvent>, at: i64) -> Vec<Vec<u8>> {
+    let mut s = Session::default();
+    add_track(&mut s, &port("Synth"), 0, ctrls, vec![note(64, 0, at + 480, 240)]);
+    as_messages(&play_blocks(&s, at * TICK, (at + 960) * TICK))
+}
+
+/// Controller history: bank 1/2 and program 3 at tick 0, then more writes than one block's reading.
+fn long_history() -> Vec<CtrlEvent> {
+    let mut ctrls = vec![cc(0, 0, 0, 1), cc(0, 0, 32, 2), CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Program, value: 3 }];
+    ctrls.extend((0..9_000).map(|k| cc(1 + k % 900, 0, 74, (k % 128) as i32)));
+    ctrls
+}
+
+/// Program 7 at the play position is held while the reading spans blocks; 5 ticks later (same
+/// block) playback selects bank 4/5 and program 8 itself. Program 8 is the patch from then on: the
+/// held program 7 never goes out after it.
+#[test]
+fn a_held_program_never_goes_out_after_a_newer_program_from_playback() {
+    let at = 960;
+    let mut ctrls = long_history();
+    ctrls.push(CtrlEvent { tick: at, channel: 0, kind: CtrlKind::Program, value: 7 });
+    ctrls.extend([cc(at + 5, 0, 0, 4), cc(at + 5, 0, 32, 5), CtrlEvent { tick: at + 5, channel: 0, kind: CtrlKind::Program, value: 8 }]);
+    let wire = landing_wire(ctrls, at);
+    let programs: Vec<u8> = wire.iter().filter(|m| m[0] == 0xC0).map(|m| m[1]).collect();
+    assert_eq!(programs.last(), Some(&8), "program 8 is the last program sent: {programs:?}");
+    let eight = wire.iter().position(|m| m[..] == [0xC0, 8]).unwrap();
+    let bank = |cc: u8| wire[..eight].iter().rev().find(|m| m[0] == 0xB0 && m[1] == cc).map(|m| m[2]);
+    assert_eq!((bank(0), bank(32)), (Some(4), Some(5)), "program 8 on its own bank");
+}
