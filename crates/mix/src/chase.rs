@@ -195,13 +195,26 @@ pub const SCAN_COST: usize = 16;
 /// its 133 entries for the next scan and merging them into the port's values).
 pub const CHANNEL_COST: usize = 48;
 
-/// Where a scan of one track's clips stands: started (its table cleared), and the clip and the
-/// controller event it continues at.
+/// Controller events a reading passes by their tick alone (written at or after the position, so
+/// never kept) for one unit of [`CHASE_SCAN_PER_BLOCK`]: measured in release about 1.4 ns a pass
+/// against about 12 ns an event read (`tests/chase_cost.rs`).
+pub const PASSES_PER_UNIT: u8 = 8;
+
+/// Clips a jump looks at, at most, to find which destination channels its ports have controller
+/// history on ([`ExternalChase::start`]), each one unit taken from the jump block's reading budget;
+/// a track whose clips are not all looked at within it counts every channel it can write as having
+/// history (its first notes there wait on the port's reading, never on a missing state).
+pub const HISTORY_LOOKS: usize = CHASE_SCAN_PER_BLOCK / 2;
+
+/// Where a scan of one track's clips stands: started (its table cleared), the clip and the
+/// controller event it continues at, and the passes left of the unit last taken for passing events
+/// ([`PASSES_PER_UNIT`]).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct ScanAt {
     started: bool,
     clip: usize,
     event: usize,
+    passes: u8,
 }
 
 /// Takes `n` units from `budget`, or nothing when it has fewer.
@@ -235,6 +248,28 @@ pub fn chase_scanned_events() -> u64 {
     SCANNED.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    /// Tests: controller events the chase passed without reading them ([`chase_passed_events`]).
+    static PASSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests: clips the chase looked at to find a port's channels with history ([`chase_history_clips`]).
+    static HISTORY_CLIPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many controller events the chase has passed by their tick on this thread so far.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn chase_passed_events() -> u64 {
+    PASSED.with(std::cell::Cell::get)
+}
+
+/// Tests: how many clips the chase has looked at for controller history on this thread so far.
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn chase_history_clips() -> u64 {
+    HISTORY_CLIPS.with(std::cell::Cell::get)
+}
+
 /// [`scan_track`] with a limit per write: `limit(channel, id)` gives the slot the write is kept in
 /// and the session sample it must lie before, or `None` to skip it; `most` is the latest of them.
 /// Starting (clearing `last`) costs [`SCAN_COST`]; each clip and each event read one unit.
@@ -254,7 +289,7 @@ fn scan_writes(
             return false;
         }
         last.clear();
-        *at = ScanAt { started: true, clip: 0, event: 0 };
+        *at = ScanAt { started: true, ..ScanAt::default() };
     }
     let offset = midi_offset(s, t);
     let most = most.saturating_sub(offset);
@@ -275,15 +310,25 @@ fn scan_writes(
         let grid = grid_end(s, clip);
         let looping = midi_loop_frame(s, clip);
         // A write at or after the limit is never kept, so it is passed by its tick alone, without
-        // reading it or charging it: the reading of a destination with nothing written before the
-        // position is not held up by what the clip writes later. In a looped clip too: every repeat
-        // of a write lands after its first place (`LoopFrame::cycle_at`, k >= 1), so a write whose
-        // first place is at or after the limit has no repeat before it either. The tick bound keeps
-        // two ticks of margin over the sample bound (as playback's own window).
+        // reading it, at one unit for [`PASSES_PER_UNIT`] passes: the reading of a destination with
+        // nothing written before the position is held up by what the clip writes later only when
+        // that is tens of thousands of writes. In a looped clip too: every repeat of a write lands
+        // after its first place (`LoopFrame::cycle_at`, k >= 1), so a write whose first place is at
+        // or after the limit has no repeat before it either. The tick bound keeps two ticks of
+        // margin over the sample bound (as playback's own window).
         let future = s.tempo.samples_to_ticks(most.min(grid), sr).saturating_sub(base).saturating_sub(rtp.delay).saturating_add(2);
         while let Some(c) = sequence.ctrls.get(at.event) {
             if c.tick >= future {
+                if at.passes == 0 {
+                    if !take(budget, 1) {
+                        return false;
+                    }
+                    at.passes = PASSES_PER_UNIT;
+                }
+                at.passes -= 1;
                 at.event += 1;
+                #[cfg(feature = "testing")]
+                PASSED.with(|n| n.set(n.get().saturating_add(1)));
                 continue;
             }
             if !take(budget, 1) {
@@ -685,14 +730,25 @@ fn reaches(t: &Track) -> Option<u64> {
 /// The destination channels `t`'s clips hold controller events for (bank, program, pedals, bend,
 /// pressure, controllers: anything the chase could restore), one bit each: its one channel when the
 /// output sets one, every channel when events keep the channel they were recorded on. One look at
-/// each clip, no event read: the clips playback's own walk visits every block.
-fn history(t: &Track) -> u16 {
-    let written = t.clips().iter().any(|c| matches!(&c.content, ClipContent::Midi { sequence } if !sequence.ctrls.is_empty()));
-    match &t.midi_output {
-        _ if !written => 0,
+/// each clip, no event read, each taken from `looks`: with `looks` spent before a clip holding
+/// controller events is found, the channels the track can write (a clip not looked at may hold
+/// some).
+fn history(t: &Track, looks: &mut usize) -> u16 {
+    let channels = match &t.midi_output {
         MidiOutput::External { channel: MidiOutChannel::Channel(c), .. } => 1 << (c & 15),
         _ => u16::MAX,
+    };
+    for c in t.clips() {
+        if !take(looks, 1) {
+            return channels;
+        }
+        #[cfg(feature = "testing")]
+        HISTORY_CLIPS.with(|n| n.set(n.get().saturating_add(1)));
+        if matches!(&c.content, ClipContent::Midi { sequence } if !sequence.ctrls.is_empty()) {
+            return channels;
+        }
     }
+    0
 }
 
 /// Whether `t` plays its own clips to the port `key` ([`reaches`]); with `reference`, the output of
@@ -883,6 +939,9 @@ pub struct ExternalChase {
     fill: Option<Fill>,
     /// Ports a jump found beyond [`CHASE_PORTS`] and did not chase, since this chase was made.
     not_chased: u64,
+    /// What the jump at a position spent finding its ports' history ([`HISTORY_LOOKS`]), taken from
+    /// the reading budget of the block at that position.
+    spent: (Samples, usize),
 }
 
 impl Default for ExternalChase {
@@ -907,22 +966,28 @@ impl ExternalChase {
             table: vec![Write::NONE; 16 * IDS].into_boxed_slice(),
             fill: None,
             not_chased: 0,
+            spent: (Samples::MIN, 0),
         }
     }
 
     /// A start of playback, a locate or a loop wrap (`jump`) at `at`: every port a track of `s`
-    /// plays to is chased from `at`; a chase still pending from an earlier jump is replaced.
+    /// plays to is chased from `at`; a chase still pending from an earlier jump is replaced. Finding
+    /// the ports' channels with history looks at no more than [`HISTORY_LOOKS`] clips, taken from
+    /// the reading budget of the block at `at`.
     pub fn start(&mut self, s: &Session, jump: Jump, at: Samples) {
         self.ports.clear();
         self.fill = None;
+        self.spent = (at, 0);
+        let mut looks = self.looks(at);
         for (index, t) in (0u32..).zip(&s.tracks) {
             if let Some(key) = reaches(t) {
-                let history = history(t);
+                let history = history(t, &mut looks);
                 if history != 0 {
                     self.add(key, jump, at, index, history);
                 }
             }
         }
+        self.spend(at, looks);
     }
 
     /// The clip events of `t` alone jumped to `at` (a recording latch cleared its time offset, ADR
@@ -932,6 +997,17 @@ impl ExternalChase {
             // The port's other tracks are read again too: every channel may have something.
             self.add(key, Jump::Locate, at, u32::MAX, u16::MAX);
         }
+    }
+
+    /// The clip looks left at `at` of [`HISTORY_LOOKS`].
+    fn looks(&self, at: Samples) -> usize {
+        let spent = if self.spent.0 == at { self.spent.1 } else { 0 };
+        HISTORY_LOOKS.saturating_sub(spent)
+    }
+
+    /// Records the looks spent at `at`, `left` of them left.
+    fn spend(&mut self, at: Samples, left: usize) {
+        self.spent = (at, HISTORY_LOOKS.saturating_sub(left));
     }
 
     /// Chases the port `key` from `at`; `history` the channels a track reaching it has controller
@@ -971,6 +1047,7 @@ impl ExternalChase {
     pub fn retire(&mut self) {
         self.ports.clear();
         self.fill = None;
+        self.spent = (Samples::MIN, 0);
     }
 
     /// A chase is still to be pushed.
@@ -1052,7 +1129,10 @@ impl ExternalChase {
         mut emit: impl FnMut(&Track, Jump, Restore) -> bool,
     ) {
         let mut budget = CHASE_PER_BLOCK;
-        let mut reading = CHASE_SCAN_PER_BLOCK;
+        // A jump at this block's position looked for its ports' history from the same budget.
+        let spent = if self.spent.0 == pos { self.spent.1 } else { 0 };
+        self.spent = (Samples::MIN, 0);
+        let mut reading = CHASE_SCAN_PER_BLOCK.saturating_sub(spent);
         let solo = any_solo(s);
         let end = pos.saturating_add(frames as Samples);
         // Every pending port at its landing block is marked before any allowance is spent, and a
