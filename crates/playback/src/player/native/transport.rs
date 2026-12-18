@@ -379,6 +379,11 @@ impl Native {
     /// reopen it. Control calls this every frame: an equal source changes nothing, and a hand-over
     /// the worker's queue refused is tried again.
     pub(crate) fn configure_clock_follow(&mut self, wanted: Option<Option<u64>>) {
+        if wanted.is_none() && self.follow_sent.is_none() {
+            // Nothing wanted and nothing handed over (every frame without a followed clock, every
+            // frame of a default build): the guard view is not built.
+            return;
+        }
         let view = self.guard_view();
         let config = wanted.and_then(|provisional| {
             let source = view.source.as_ref()?;
