@@ -35,11 +35,15 @@ pub(crate) const SHIFT: i64 = 240;
 
 const ESTIMATED: &str = transit_engine::take_placement::PRESS_ESTIMATED_NOTE;
 
-/// What a crash-recovered return take whose shift was not written says (rule 3.12 in the terms of
-/// the amendment of 2026-12-16), and that the plug-in-delay sentence is never said of it.
-fn missing_said(said: &[String]) -> usize {
-    assert!(!said.iter().any(|m| m.as_str() == transit_engine::take_placement::MISSING_SHIFT_NOTE), "not the plug-in-delay sentence: {said:?}");
-    said.iter().filter(|m| m.as_str() == transit_engine::take_placement::RETURN_RECOVERED_NOTE).count()
+/// What a crash-recovered take of `reference` whose shift was not written says, counted: a return
+/// (SENT) its own sentence (rule 3.12 in the terms of the amendment of 2026-12-16) and never the
+/// plug-in-delay one; a HEARD take the plug-in-delay sentence (rule 3.12) and never the return's.
+fn missing_said(reference: Reference, said: &[String]) -> usize {
+    use transit_engine::take_placement::{MISSING_SHIFT_NOTE, RETURN_RECOVERED_NOTE};
+    let (own, other) =
+        if reference == Reference::Sent { (RETURN_RECOVERED_NOTE, MISSING_SHIFT_NOTE) } else { (MISSING_SHIFT_NOTE, RETURN_RECOVERED_NOTE) };
+    assert!(!said.iter().any(|m| m.as_str() == other), "not the other reference's sentence: {said:?}");
+    said.iter().filter(|m| m.as_str() == own).count()
 }
 
 /// The plans the host can have on disk for a return take at a crash.
@@ -89,11 +93,11 @@ impl Plan {
     }
 }
 
-/// The plan `kind` for `take`, its decision naming `lead` frames.
-pub(crate) fn plan(kind: Plan, take: Take, lead: u64) -> Option<Recording> {
+/// The plan `kind` for `take` placed by `reference`, its decision naming `lead` frames.
+pub(crate) fn plan(kind: Plan, reference: Reference, take: Take, lead: u64) -> Option<Recording> {
     let len = i64::try_from(lead).unwrap() + i64::from(kind == Plan::WrongLength);
     let mut take = take;
-    take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: kind.latched().then_some(SHIFT) });
+    take.placement = Some(ResolvedPlacement { reference: Some(reference), shift: kind.latched().then_some(SHIFT) });
     if kind.decided() {
         take.press_frames = Some(lead + u64::from(kind == Plan::WrongLength));
         if len > 0 && kind != Plan::DecisionOnly && kind.latched() {
@@ -119,10 +123,10 @@ pub(crate) fn decision(lead: u64, extra: u16) -> PressDecision {
     PressDecision { flags: flags::FINALIZED | extra, lead_frames: lead, latch: LATCH, transport: TRANSPORT, latch_output_frame: OUTPUT_FRAME }
 }
 
-/// Every crash point of `steps` crossed with every plan of `plans`, checked against the live take's
-/// placement; returns the recoveries made and the complete frame counts the finalized descriptor
+/// Every crash point of `steps` crossed with every plan of `plans` for a take placed by `reference`
+/// (a return's SENT, or HEARD at the same shift), checked against the live take's placement; returns the recoveries made and the complete frame counts the finalized descriptor
 /// reached, ascending, each once.
-pub(crate) fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], plans: &[Plan]) -> (usize, Vec<u64>) {
+pub(crate) fn enumerate(tag: &str, reference: Reference, decision: &PressDecision, steps: &[Step], plans: &[Plan]) -> (usize, Vec<u64>) {
     let calls = writes(vox_id(), decision, steps);
     let mut n = 0;
     let mut reached = Vec::new();
@@ -135,7 +139,7 @@ pub(crate) fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], pla
         for &kind in plans {
             let t = format!("{tag}-{k}-{}-{kind:?}", torn.unwrap_or(0));
             let bytes = (k > 0 || torn.is_some()).then_some(file.as_slice());
-            let r = recover_with(&t, bytes, |vox, path| plan(kind, Take::new(vox, path, CHANNELS), decision.lead_frames));
+            let r = recover_with(&t, bytes, |vox, path| plan(kind, reference, Take::new(vox, path, CHANNELS), decision.lead_frames));
             let ctx = format!("{t}: descriptor {desc:?}, {frames} frames: recovered {r:?}");
             let ctx = ctx.as_str();
             n += 1;
@@ -160,7 +164,11 @@ pub(crate) fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], pla
             assert_eq!(r.clips, want, "placed as the live take is: {ctx}");
             assert!(samples_hold(&r, frames), "the recovered samples are the ones written: {ctx}");
             assert!(r.refused.is_none(), "{ctx}");
-            assert_eq!(missing_said(&r.said), usize::from(!kind.latched()), "the missing shift said exactly when it was not written: {ctx}");
+            assert_eq!(
+                missing_said(reference, &r.said),
+                usize::from(!kind.latched()),
+                "the missing shift said exactly when it was not written: {ctx}"
+            );
             let once = |s: &str| r.said.iter().filter(|m| m.as_str() == s).count();
             let lost = decision.flags & flags::PRESS_LOST != 0;
             if lost {
@@ -180,7 +188,7 @@ pub(crate) fn enumerate(tag: &str, decision: &PressDecision, steps: &[Step], pla
 /// Group 1's script (256/320-frame blocks) at the return's shift: every prefix against every plan.
 #[test]
 fn every_prefix_of_a_shifted_return_punch_recovers_where_the_live_take_lands() {
-    let (n, reached) = enumerate("ret", &decision(LEAD, 0), &SCRIPT, &PLANS);
+    let (n, reached) = enumerate("ret", Reference::Sent, &decision(LEAD, 0), &SCRIPT, &PLANS);
     assert_eq!(reached, vec![0, 128, 256, 384, 512, 640, 768, 896, 1_024, 1_152, 1_280, 1_440, 1_600], "the complete frame counts reached");
     assert_eq!(n, 26 * PLANS.len(), "26 crash points against every plan (exact)");
 }
@@ -188,7 +196,7 @@ fn every_prefix_of_a_shifted_return_punch_recovers_where_the_live_take_lands() {
 /// Group 1's latch-crossing script at the return's shift (F = L − 1, L, L + 1).
 #[test]
 fn every_prefix_of_a_shifted_return_punch_crossing_the_latch_recovers_where_the_live_take_lands() {
-    let (n, reached) = enumerate("ret-edge", &decision(LEAD, 0), &BOUNDARY, &PLANS);
+    let (n, reached) = enumerate("ret-edge", Reference::Sent, &decision(LEAD, 0), &BOUNDARY, &PLANS);
     assert_eq!(reached, vec![0, 372, 744, 872, LEAD - 1, LEAD, LEAD + 1, 1_301, 1_600], "the complete frame counts reached");
     assert_eq!(n, 19 * PLANS.len(), "19 crash points against every plan (exact)");
 }
@@ -196,7 +204,7 @@ fn every_prefix_of_a_shifted_return_punch_crossing_the_latch_recovers_where_the_
 /// The script that crosses the end of the shift's stretch one frame at a time: the file ends at
 /// `L + s − 1`, `L + s` and `L + s + 1` (the last frame placed before the latch, the frame placed at
 /// it, the one after), and inside the stretch (S5-7: a file ending inside the shift's stretch).
-const STRETCH: [Step; 10] = [
+pub(crate) const STRETCH: [Step; 10] = [
     Step::Publish,
     Step::Audio(999),
     Step::Audio(1),
@@ -211,7 +219,7 @@ const STRETCH: [Step; 10] = [
 
 #[test]
 fn every_prefix_of_a_shifted_return_punch_crossing_the_shifts_stretch_recovers_where_the_live_take_lands() {
-    let (n, reached) = enumerate("ret-stretch", &decision(LEAD, 0), &STRETCH, &PLANS);
+    let (n, reached) = enumerate("ret-stretch", Reference::Sent, &decision(LEAD, 0), &STRETCH, &PLANS);
     let s = u64::try_from(SHIFT).unwrap();
     assert_eq!(
         reached,
@@ -233,7 +241,7 @@ fn every_prefix_of_a_shifted_return_punch_crossing_the_shifts_stretch_recovers_w
 fn every_prefix_of_a_shifted_return_punch_whose_lead_was_refused_recovers_at_its_shifted_latch() {
     let steps = [Step::Publish, Step::Audio(1), Step::Audio(299), Step::Header, Step::Audio(300), Step::Header];
     let plans = [Plan::Prepared, Plan::Unlatched, Plan::ShiftOnly, Plan::DecisionOnly, Plan::Missing];
-    let (n, reached) = enumerate("ret-lost", &decision(0, flags::PRESS_LOST), &steps, &plans);
+    let (n, reached) = enumerate("ret-lost", Reference::Sent, &decision(0, flags::PRESS_LOST), &steps, &plans);
     assert_eq!(reached, vec![0, 1, 151, 300, 450, 600], "the complete frame counts reached");
     assert_eq!(n, 16 * plans.len(), "every crash point against every plan (exact)");
 }
