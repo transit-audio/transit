@@ -409,6 +409,23 @@ fn long_history() -> Vec<CtrlEvent> {
     ctrls
 }
 
+/// At the play position the clip selects only the bank's MSB (CC 0 = 3), then program 7; the LSB in
+/// force there is the 2 written before. The program reaches the output with the whole bank that
+/// selects it: CC 0 = 3 (playback's) and CC 32 = 2 (the chase's) both before it.
+#[test]
+fn a_program_after_a_partial_bank_select_at_the_jump_goes_out_with_the_whole_bank() {
+    let at = 960;
+    let mut ctrls = long_history();
+    ctrls.push(cc(at, 0, 0, 3));
+    ctrls.push(CtrlEvent { tick: at, channel: 0, kind: CtrlKind::Program, value: 7 });
+    let wire = landing_wire(ctrls, at);
+    let seven = wire.iter().position(|m| m[..] == [0xC0, 7]).expect("program 7 goes out");
+    let bank = |cc: u8| wire[..seven].iter().rev().find(|m| m[0] == 0xB0 && m[1] == cc).map(|m| m[2]);
+    assert_eq!((bank(0), bank(32)), (Some(3), Some(2)), "the bank that selects program 7 goes before it: {:?}", &wire[..seven.min(8)]);
+    let on = wire.iter().position(|m| m[..] == [0x90, 64, 100]).expect("the note plays");
+    assert!(on > seven, "the note after its program");
+}
+
 /// Program 7 at the play position is held while the reading spans blocks; 5 ticks later (same
 /// block) playback selects bank 4/5 and program 8 itself. Program 8 is the patch from then on: the
 /// held program 7 never goes out after it.
