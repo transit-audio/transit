@@ -848,17 +848,13 @@ impl PortChase {
 
     /// The bank and program group still to go on `channel` from these `values` (as [`step`] sends
     /// it) and the track it travels with: a held program goes with the bank in force at the
-    /// position, less the bank components playback sent itself since the jump (those are on the
-    /// device already, with playback's values); otherwise the group in force, unless it sends
-    /// nothing or playback sent a bank select or program since the jump.
+    /// position; otherwise the group in force, unless it sends nothing or playback sent a bank
+    /// select or program since the jump.
     fn group(&self, values: &[Write], channel: usize) -> Option<(BankProgram, u32)> {
         let landing = self.landing_program & (1 << (channel & 15)) != 0;
         let (group, track) = bank_and_program_group(values, landing);
         if let Some(&program) = self.held.get(channel).filter(|&&p| p != NO_PROGRAM) {
-            let sent = self.sent.get(channel);
-            let owed = |i: usize, id: usize| group.latch.get(i).copied().flatten().filter(|_| !sent.is_some_and(|s| has(s, id)));
-            let bank = [owed(0, 0), owed(1, 32)];
-            let held = BankProgram { selecting: bank, program: Some(program), latch: bank };
+            let held = BankProgram { selecting: group.latch, program: Some(program), latch: group.latch };
             return Some((held, self.held_track.get(channel).copied().unwrap_or(track)));
         }
         let cancelled = self.sent.get(channel).is_none_or(|sent| [0, 32, PROGRAM].iter().any(|&id| has(sent, id)));
@@ -1090,16 +1086,15 @@ impl ExternalChase {
     }
 
     /// Playback meets `program` of the track at index `track` on the port `key` and zero-based
-    /// `channel` while that port's chase may still owe a component of the channel's bank (its group
-    /// not yet gone, and playback has not sent both CC 0 and CC 32 there since the jump): the chase
-    /// keeps the program and sends it behind the components playback did not send, with their
-    /// values in force at the position, when the port's values are read (ADR 0071 C2: a program
-    /// never lands on another bank); the caller does not push it. A later one replaces it. False:
-    /// the caller sends it as usual.
+    /// `channel` while that port's chase still owes the channel's bank (its group not yet gone, and
+    /// no bank select from playback there since the jump): the chase keeps the program and sends it
+    /// with the bank in force at the position, when the port's values are read (ADR 0071 C2: a
+    /// program never lands on another bank); the caller does not push it. A later one replaces it.
+    /// False: the caller sends it as usual.
     pub fn hold_program(&mut self, key: u64, channel: u8, program: u8, track: u32) -> bool {
         let c = usize::from(channel & 15);
         let Some(p) = self.ports.iter_mut().find(|p| p.key == key && p.left & (1 << c) != 0) else { return false };
-        let owed = p.cursor.get(c).is_some_and(|&k| usize::from(k) <= GROUP) && p.sent.get(c).is_some_and(|s| !(has(s, 0) && has(s, 32)));
+        let owed = p.cursor.get(c).is_some_and(|&k| usize::from(k) <= GROUP) && p.sent.get(c).is_some_and(|s| !has(s, 0) && !has(s, 32));
         if owed && let (Some(h), Some(t)) = (p.held.get_mut(c), p.held_track.get_mut(c)) {
             *h = program & 0x7F;
             *t = track;
@@ -1148,8 +1143,8 @@ impl ExternalChase {
         // channel whose landing block writes a program gets the bank in force before the position
         // now, outside the allowance (at most two messages a channel): a port behind a large chase
         // must not leave playback's program there to land on another bank. A port whose reading
-        // does not fit the landing block misses this; playback's program there is then held and
-        // goes from the chase behind its bank ([`Self::hold_program`]).
+        // does not fit the landing block misses this; playback's own program then cancels its
+        // group.
         for i in 0..self.ports.len() {
             let Some(mut port) = self.ports.get(i).copied() else { continue };
             if !port.landing(pos) || port.marked {
