@@ -22,7 +22,10 @@ impl Worker {
     /// restore in the batch go first, in their order. The sort is stable: inside a channel the
     /// chase's order holds (bank before program, a 14-bit MSB before its LSB) and playback stays
     /// behind it (a bank the chase sends before the landing block's program); channels with no note
-    /// to come go last. A batch with nothing to restore is untouched.
+    /// to come go last. A release (or Stop) keeps its place: each run of the batch between two of
+    /// them is ordered on its own, so nothing due before a release moves after it and nothing due
+    /// after it moves before it (a note the release must end is sent before it). A batch with
+    /// nothing to restore is untouched.
     pub(super) fn order_restoration(&self, batch: &mut [Pending]) {
         if !batch.iter().any(restoring) {
             return;
@@ -68,7 +71,14 @@ impl Worker {
                 None => (0, 0),
             }
         };
-        batch.sort_by_key(key);
+        let mut start = 0;
+        while start < batch.len() {
+            let end = batch.get(start..).and_then(|rest| rest.iter().position(|p| !p.event.kind.for_track())).map_or(batch.len(), |k| start + k);
+            if let Some(run) = batch.get_mut(start..end) {
+                run.sort_by_key(key);
+            }
+            start = end + 1;
+        }
     }
 
     /// Whether playback `message` for track `i`, due at `deadline`, is not sent: a note-on whose
@@ -79,10 +89,15 @@ impl Worker {
         let Some(track) = self.tracks.get_mut(i) else { return false };
         let &[status, key, ..] = message else { return false };
         let (channel, key) = (usize::from(status & 0x0F), usize::from(key & 0x7F));
+        let sounding = track.held.notes[0].get(channel).and_then(|c| c.get(key)).is_some_and(|&n| n > 0);
         let withheld = track.withheld.get_mut(channel).and_then(|c| c.get_mut(key));
         if !note_on(message) {
-            // A note-off (or a note-on of velocity 0) of a withheld note is dropped with it.
+            // A note-off (or a note-on of velocity 0) of a withheld note is dropped with it. With the
+            // key also sounding (struck again after the withheld note), the off ends the sounding
+            // note first, as the audio side counts its own (one off per open note-on of the key), so
+            // the audible note keeps its own length; the withheld note's off comes when none sounds.
             if matches!(status & 0xF0, 0x80 | 0x90)
+                && !sounding
                 && let Some(w) = withheld.filter(|w| **w > 0)
             {
                 *w -= 1;
@@ -105,18 +120,115 @@ impl Worker {
         if let Some(w) = withheld {
             *w = w.saturating_add(1);
         }
-        self.withhold(i);
+        self.withhold(i, false);
         true
     }
 
+    /// The outstanding restoration of track `i`'s playback note-on `p`: the latest deadline of a
+    /// restoration message still to go on its port and channel (later in this pass, `rest`, or
+    /// scheduled), of the same jump or an earlier one (stamped no later than the note), that will
+    /// send something. The one definition with the pass's order ([`Self::order_restoration`]): a
+    /// restoration sorted ahead of the note has gone by the time the note is reached, so only one
+    /// due later (another track's output offset, or a deadline after the note's) is found here; one
+    /// already sent is the port's `ready` ([`Self::held_back`]). `None` when nothing is outstanding.
+    pub(super) fn restoration_ahead(&self, i: usize, p: &Pending, rest: &std::collections::VecDeque<Pending>) -> Option<u64> {
+        if !note_on(p.event.message()) {
+            return None;
+        }
+        let port = self.tracks.get(i)?.port;
+        let channel = p.event.bytes[0] & 0x0F;
+        let port_of = |track: u64| self.tracks.iter().find(|t| t.destination.track.0 == track).map(|t| t.port);
+        rest.iter()
+            .chain(&self.pending)
+            .filter(|q| restoring(q) && q.event.bytes[0] & 0x0F == channel && q.event.at_ns <= p.event.at_ns)
+            .filter(|q| port_of(q.event.track) == Some(port) && self.would_send(q, port))
+            .map(|q| q.deadline)
+            .max()
+    }
+
+    /// Whether restoration `q` on `port` will send something: a wrap's (quiet) sends nothing the
+    /// port was last sent.
+    fn would_send(&self, q: &Pending, port: usize) -> bool {
+        let Some(sent) = self.ports.get(port).map(|p| &p.sent) else { return false };
+        match q.event.kind {
+            Kind::Restore { quiet } => !quiet || !sent.holds(q.event.message()),
+            Kind::RestorePatch { quiet, group } => {
+                let channel = q.event.bytes[0] & 0x0F;
+                let last = quiet.then(|| sent.patch(channel));
+                group.messages(channel, last.as_ref()).iter().any(Option::is_some)
+            }
+            _ => false,
+        }
+    }
+
+    /// Track `i`'s note-on `p` depends on a restoration due at `until` (the first-note rulings: "Wait
+    /// within the established limit for shared-channel state dependencies, but explicitly report
+    /// incompatible routing or timing requirements"). Within [`RESTORE_BOUND_NS`] of its musical
+    /// deadline it waits: scheduled again at `until`, behind the restoration, with every later
+    /// message of its track (the rest of this pass, and what is scheduled up to `until`), so its
+    /// note-off cannot overtake it; the track's later arrivals queue behind it (`Track::last`).
+    /// Beyond the bound, when it waited once already, or when a release of its track lies between,
+    /// it is withheld and reported. Returns the instant it was scheduled at (`u64::MAX` withheld).
+    pub(super) fn wait_for(&mut self, i: usize, p: Pending, until: u64, rest: &mut std::collections::VecDeque<Pending>) -> u64 {
+        let id = p.event.track;
+        let follows = |q: &Pending| q.origin == Origin::Playback && q.event.track == id;
+        let release = |q: &Pending| follows(q) && q.event.kind == Kind::Release;
+        let crosses = rest.iter().any(release) || self.pending.iter().any(|q| q.deadline <= until && release(q));
+        if p.waited || crosses || until.saturating_sub(p.due) > RESTORE_BOUND_NS {
+            let &[status, key, ..] = p.event.message() else { return u64::MAX };
+            if let Some(w) = self.tracks.get_mut(i).and_then(|t| t.withheld.get_mut(usize::from(status & 0x0F))?.get_mut(usize::from(key & 0x7F))) {
+                *w = w.saturating_add(1);
+            }
+            self.withhold(i, false);
+            return u64::MAX;
+        }
+        let mut moved = vec![Pending { deadline: until, waited: true, ..p }];
+        let (later, keep): (Vec<Pending>, Vec<Pending>) = rest.drain(..).partition(follows);
+        rest.extend(keep);
+        moved.extend(later);
+        let mut k = 0;
+        while let Some(q) = self.pending.get(k) {
+            if q.deadline > until {
+                break;
+            }
+            if follows(q) {
+                moved.push(self.pending.remove(k));
+            } else {
+                k += 1;
+            }
+        }
+        for q in moved {
+            self.schedule_at(Pending { deadline: q.deadline.max(until), ..q });
+        }
+        if let Some(t) = self.tracks.get_mut(i) {
+            t.last = t.last.max(until);
+        }
+        until
+    }
+
     /// A note-on of track `i` withheld (here, or by the audio side while its channel's chase was
-    /// still continuing): counted, and the track and its port reported once since the last Stop.
-    pub(super) fn withhold(&mut self, i: usize) {
+    /// still continuing, `reading` when the port's state was still being read): counted, and the
+    /// track and its port reported once in this playing run.
+    pub(super) fn withhold(&mut self, i: usize, reading: bool) {
         self.counters.withheld.fetch_add(1, Ordering::Relaxed);
-        let Some(on) = self.tracks.get(i).map(|t| (t.destination.track.0, t.port)) else { return };
-        if !self.withheld_on.contains(&on) && self.withheld_on.len() < self.withheld_on.capacity() {
-            self.withheld_on.push(on);
+        let Some((track, port)) = self.tracks.get(i).map(|t| (t.destination.track.0, t.port)) else { return };
+        let run = self.run;
+        if !self.withheld_on.iter().any(|w| (w.0, w.1, w.2) == (run, track, port)) && self.withheld_on.len() < self.withheld_on.capacity() {
+            self.withheld_on.push((run, track, port, reading));
             self.dirty = true;
         }
+    }
+
+    /// The first playback after a Stop starts a playing run: the report keeps the run that ended
+    /// (the host may not have read it yet) and drops the one before it.
+    pub(super) fn next_run(&mut self) {
+        if !self.stopped {
+            return;
+        }
+        self.stopped = false;
+        let ended = self.run;
+        self.withheld_on.retain(|w| w.0 == ended);
+        self.run += 1;
+        self.dirty = true;
     }
 }

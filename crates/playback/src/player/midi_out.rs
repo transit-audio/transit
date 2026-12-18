@@ -97,8 +97,9 @@ pub enum Kind {
     RestorePatch { quiet: bool, group: transit_mix::BankProgram },
     /// A note-on for `track` (in `bytes`) the audio side did not push: its channel's chase was still
     /// continuing in later blocks, beyond the bound ([`RESTORE_BOUND_NS`]). Reported, never sent; its
-    /// note-off is not pushed either.
-    Withheld,
+    /// note-off is not pushed either. With `reading`, the port's state was still being read from
+    /// the session (transit's own work, not the restoration's length).
+    Withheld { reading: bool },
 }
 
 impl Kind {
@@ -106,8 +107,22 @@ impl Kind {
     /// release or Stop marker.
     #[must_use]
     pub fn for_track(self) -> bool {
-        matches!(self, Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld)
+        matches!(self, Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld { .. })
     }
+}
+
+/// A track and port with a withheld note in a playing run (ADR 0071 C2): what the musician is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithheldOn {
+    /// The playing run, counted by the output thread from its first event after a Stop.
+    pub run: u64,
+    pub track: TrackId,
+    /// The port's index at the output thread (part of the report's identity) and its name.
+    pub port: usize,
+    pub label: String,
+    /// The first withheld note's reason here: the session was still being read (else restoring the
+    /// synth's state would have taken longer than the bound).
+    pub reading: bool,
 }
 
 /// One entry of either ring. Copy and fixed size, so pushing never allocates.
@@ -285,8 +300,9 @@ pub struct OutputStatus {
     /// Note-ons withheld because restoring their synth's state would have made them later than
     /// [`RESTORE_BOUND_NS`] (ADR 0071 C2); their note-offs are not sent either.
     pub withheld: u64,
-    /// The tracks and ports (as the session names them) with a withheld note since the last Stop.
-    pub withheld_on: Vec<(TrackId, String)>,
+    /// The tracks and ports with a withheld note in the current playing run and the one before it
+    /// (kept past Stop until the next run starts, so a report made just before Stop is still read).
+    pub withheld_on: Vec<WithheldOn>,
     /// Note-ons sent late within the bound behind their channel's restoration, and the most late.
     pub restore_late: u64,
     pub max_restore_late_ns: u64,
@@ -346,7 +362,7 @@ struct Shared {
     stalled: AtomicBool,
     /// Ports, tracks, error, and the MIDI Monitor's output port names indexed by the port id its
     /// events carry (#91): one lock for the whole snapshot.
-    status: Mutex<(Vec<PortInfo>, Vec<TrackOutput>, Option<String>, Vec<String>, Vec<(TrackId, String)>)>,
+    status: Mutex<(Vec<PortInfo>, Vec<TrackOutput>, Option<String>, Vec<String>, Vec<WithheldOn>)>,
     /// The hosted transport sender's state ([`sync_host`]).
     sync: Mutex<sync_host::SyncStatus>,
     /// This output worker's instance, unique in the process: it scopes the sender's guard request
@@ -643,6 +659,12 @@ enum Origin {
 #[derive(Clone, Copy)]
 struct Pending {
     deadline: u64,
+    /// The musical deadline: `deadline` as first scheduled. A note waiting for its channel's
+    /// restoration from another track (and what follows it on its track) is scheduled again behind
+    /// that restoration; its lateness is still measured from here.
+    due: u64,
+    /// Scheduled again once behind a restoration: never again (withheld if still waiting).
+    waited: bool,
     seq: u64,
     origin: Origin,
     event: OutEvent,
@@ -739,8 +761,12 @@ struct Worker {
     sync: sync_host::SyncHost,
     /// The wire rate of each port named by control ([`Control::WireRates`]).
     rates: Vec<(MidiOutPort, WireRate)>,
-    /// (track, port index) with a withheld note since the last Stop, one entry each.
-    withheld_on: Vec<(u64, usize)>,
+    /// (run, track, port index, reading) with a withheld note, one entry each per run: the current
+    /// run's and the one before it ([`OutputStatus::withheld_on`]).
+    withheld_on: Vec<(u64, u64, usize, bool)>,
+    /// The playing run (see [`WithheldOn::run`]), and whether a Stop ended it.
+    run: u64,
+    stopped: bool,
 }
 
 mod restore;

@@ -19,9 +19,15 @@ pub const WITHHELD: Class = Class {
     plural: "runs",
 };
 
-/// The sentence for notes withheld at `port` with the bound `bound_ms`, no final period.
-pub fn withheld_text(port: &str, bound_ms: u64) -> String {
-    format!("Some notes at the start were not sent to {port}: restoring the synth's state took longer than {bound_ms} ms")
+/// The sentence for notes withheld at `port` with the bound `bound_ms`, no final period: the
+/// restoration would have taken longer than the bound, or (`reading`) transit was still reading the
+/// state from a large session.
+pub fn withheld_text(port: &str, bound_ms: u64, reading: bool) -> String {
+    if reading {
+        format!("Some notes at the start were not sent to {port}: transit was still reading the synth's state from this large session")
+    } else {
+        format!("Some notes at the start were not sent to {port}: restoring the synth's state took longer than {bound_ms} ms")
+    }
 }
 
 /// Is `e` a MIDI output outcome?
@@ -51,12 +57,23 @@ pub fn sentences<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String>
 }
 
 impl Engine {
-    /// Say that notes on `track` were withheld at `port` in the playing run `run` (the occurrence:
-    /// the same track and port in one run is one event, however many notes).
-    pub fn say_output_withheld(&mut self, run: u64, track: TrackId, port: &str, bound_ms: u64) -> crate::notice::EventId {
+    /// Say that notes on `track` were withheld at the port `port` (its index `port_index` at the
+    /// output) in the playing run `run`, for the reason `reading` ([`withheld_text`]). The occurrence
+    /// is the run and the port: the same track and port in one run is one event, however many notes,
+    /// and another port of the same track in that run is another event (its reason kept apart).
+    pub fn say_output_withheld(
+        &mut self,
+        run: u64,
+        port_index: usize,
+        track: TrackId,
+        port: &str,
+        reading: bool,
+        bound_ms: u64,
+    ) -> crate::notice::EventId {
         let name = self.session().track(track).map_or_else(|| crate::recording_notice::DELETED_TRACK.to_string(), |t| t.name.clone());
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        self.notices.say(WITHHELD, Occurrence::Device(run), Subject::Track { id: track, name }, withheld_text(port, bound_ms), at)
+        let occurrence = Occurrence::Device((run << 16) | (port_index as u64 & 0xFFFF));
+        self.notices.say(WITHHELD, occurrence, Subject::Track { id: track, name }, withheld_text(port, bound_ms, reading), at)
     }
 }
 
@@ -71,9 +88,9 @@ mod tests {
         let bass = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Bass"));
         let lead = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Lead"));
         let mark = e.notices().mark();
-        let first = e.say_output_withheld(1, bass, "Synth OUT", 6);
-        assert_eq!(e.say_output_withheld(1, bass, "Synth OUT", 6), first, "the same track and run is one event");
-        e.say_output_withheld(1, lead, "Synth OUT", 6);
+        let first = e.say_output_withheld(1, 0, bass, "Synth OUT", false, 6);
+        assert_eq!(e.say_output_withheld(1, 0, bass, "Synth OUT", false, 6), first, "the same track, port and run is one event");
+        e.say_output_withheld(1, 0, lead, "Synth OUT", false, 6);
         let said = sentences(e.notices().since(mark));
         assert_eq!(
             said,
@@ -81,8 +98,8 @@ mod tests {
         );
         // The next run is another occurrence; another port is its own sentence.
         let next = e.notices().mark();
-        assert_ne!(e.say_output_withheld(2, bass, "Synth OUT", 6), first);
-        e.say_output_withheld(2, lead, "Drums", 6);
+        assert_ne!(e.say_output_withheld(2, 0, bass, "Synth OUT", false, 6), first);
+        e.say_output_withheld(2, 1, lead, "Drums", false, 6);
         assert_eq!(
             sentences(e.notices().since(next)),
             [
@@ -91,5 +108,23 @@ mod tests {
             ]
         );
         assert!(e.notices().events().all(|ev| is_output(ev) && !crate::recording_notice::is_recording(ev)));
+    }
+
+    /// A track whose destination changed within a run: its report on the second port is another
+    /// event, and the first port's reason is kept. Transit's own reading is not blamed on the synth.
+    #[test]
+    fn another_port_in_the_same_run_keeps_the_first_reason_and_the_reading_is_its_own_sentence() {
+        let mut e = Engine::default();
+        let bass = e.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Bass"));
+        let mark = e.notices().mark();
+        let first = e.say_output_withheld(1, 0, bass, "Synth OUT", false, 6);
+        assert_ne!(e.say_output_withheld(1, 1, bass, "Drums", true, 6), first);
+        assert_eq!(
+            sentences(e.notices().since(mark)),
+            [
+                "Some notes at the start were not sent to Synth OUT: restoring the synth's state took longer than 6 ms. Track: Bass.",
+                "Some notes at the start were not sent to Drums: transit was still reading the synth's state from this large session. Track: Bass.",
+            ]
+        );
     }
 }

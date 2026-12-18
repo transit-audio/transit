@@ -93,7 +93,8 @@ fn a_note_whose_channel_chase_continues_is_withheld_with_its_off_on_the_audio_si
     assert_eq!(restored, 4 * numbers.len(), "the whole chase goes out, over more than one block");
     for channel in 0u8..4 {
         let first_on = [0x90 | channel, 60, 100];
-        let withheld: Vec<_> = pushed.iter().filter(|(_, k, b)| *k == Kind::Withheld && *b == first_on).collect();
+        // Read in the first block: the reason is the restoration's length, not transit's reading.
+        let withheld: Vec<_> = pushed.iter().filter(|(_, k, b)| *k == Kind::Withheld { reading: false } && *b == first_on).collect();
         assert_eq!(withheld.len(), 1, "channel {channel}: the first note is reported withheld once: {withheld:?}");
         assert!(
             !pushed.iter().any(|(_, k, b)| *k == Kind::Message && b[0] & 0x0F == channel && b[1] == 60),
@@ -243,7 +244,7 @@ fn across_a_chase_spread_over_blocks_every_note_plays_with_its_state_or_is_withh
         let mut open = [0u32; 128];
         for (i, e) in pushed.iter().enumerate().filter(|(_, e)| e.1 == id) {
             match (e.2, e.3[0] & 0xF0) {
-                (Kind::Withheld, _) => withheld += 1,
+                (Kind::Withheld { .. }, _) => withheld += 1,
                 (Kind::Message, 0x90) if e.3[2] > 0 => {
                     assert!(i > last, "track {id}: a note-on left before its port's state: {e:?}");
                     open[usize::from(e.3[1])] += 1;
@@ -261,4 +262,70 @@ fn across_a_chase_spread_over_blocks_every_note_plays_with_its_state_or_is_withh
     }
     assert!(withheld > 0 && played > 0, "some notes withheld during the continuation ({withheld}), the rest played ({played})");
     assert_eq!(withheld + played, 16 * 30, "every note either played or withheld");
+}
+
+/// What `External` pushed, as the messages they become at the output: a message as is, a bank and
+/// program group as its messages (sent whole, nothing yet known of the port); markers left out.
+fn as_messages(pushed: &[OutEvent]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for e in pushed {
+        match e.kind {
+            Kind::Message | Kind::Restore { .. } => out.push(e.message().to_vec()),
+            Kind::RestorePatch { group, .. } => {
+                out.extend(group.messages(e.bytes[0] & 0x0F, None).into_iter().flatten().map(|(b, len)| b[..usize::from(len)].to_vec()));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Play from Stop at a clip's start: a note on its first sample and more than a block's reading of
+/// controller writes later in the clip, none before the start, so nothing needs restoring. The note
+/// goes out on time; so does a note on another port that has nothing to restore either.
+#[test]
+fn a_first_note_needing_no_restoration_plays_on_time_whatever_the_clip_writes_later() {
+    let mut s = Session::default();
+    let later = (0..9_000).map(|k| cc(1 + k / 2, 0, 74, (k % 128) as i32)).collect();
+    add_track(&mut s, &port("Synth"), 0, later, vec![note(60, 0, 0, 240)]);
+    add_track(&mut s, &port("Drums"), 9, Vec::new(), vec![note(36, 9, 0, 240)]);
+    let (out, mut rx) = crate::player::midi_out::test_ring(65_536);
+    let mut external = External::new(out);
+    external.block(&s, block(true, 0, 0));
+    let pushed: Vec<OutEvent> = std::iter::from_fn(|| rx.pop().ok()).collect();
+    let withheld: Vec<[u8; 3]> = pushed.iter().filter(|e| matches!(e.kind, Kind::Withheld { .. })).map(|e| e.bytes).collect();
+    assert_eq!(withheld, [] as [[u8; 3]; 0], "nothing withheld");
+    for on in [[0x90, 60, 100], [0x99, 36, 100]] {
+        assert!(pushed.iter().any(|e| e.kind == Kind::Message && e.bytes == on), "{on:?} goes out in the first block");
+    }
+}
+
+/// Play from Stop onto a program written exactly at the position, with a bank select and program
+/// before it and more controller history before the position than one block's reading: the program
+/// reaches the output after the bank that selects it (never bankless), and the note after it plays
+/// with that patch.
+#[test]
+fn a_program_at_the_play_position_goes_out_with_its_bank_when_the_reading_spans_blocks() {
+    let mut s = Session::default();
+    let at = 960;
+    let program = |tick: i64, value: i32| CtrlEvent { tick, channel: 0, kind: CtrlKind::Program, value };
+    let mut ctrls = vec![cc(0, 0, 0, 1), cc(0, 0, 32, 2), program(0, 3)];
+    ctrls.extend((0..9_000).map(|k| cc(1 + k % 900, 0, 74, (k % 128) as i32)));
+    ctrls.push(program(at, 7));
+    add_track(&mut s, &port("Synth"), 0, ctrls, vec![note(64, 0, at + 480, 240)]);
+    let (out, mut rx) = crate::player::midi_out::test_ring(65_536);
+    let mut external = External::new(out);
+    let mut pushed = Vec::new();
+    let mut pos = at * TICK;
+    while pos < (at + 960) * TICK {
+        external.block(&s, block(true, pos, (pos - at * TICK) as u64));
+        pushed.extend(std::iter::from_fn(|| rx.pop().ok()));
+        pos += BLOCK as i64;
+    }
+    let wire = as_messages(&pushed);
+    let seven = wire.iter().position(|m| m[..] == [0xC0, 7]).expect("program 7 goes out");
+    let bank = |cc: u8| wire[..seven].iter().rev().find(|m| m[0] == 0xB0 && m[1] == cc).map(|m| m[2]);
+    assert_eq!((bank(0), bank(32)), (Some(1), Some(2)), "the bank that selects program 7 goes before it: {:?}", &wire[..seven.min(8)]);
+    let on = wire.iter().position(|m| m[..] == [0x90, 64, 100]).expect("the note plays");
+    assert!(on > seven, "the note after its program");
 }

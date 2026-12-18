@@ -328,7 +328,7 @@ impl External {
             });
         }
         let any_solo = transit_mix::any_solo(session);
-        for track in &session.tracks {
+        for (index, track) in (0u32..).zip(&session.tracks) {
             if !track.kind.is_midi() || track.inactive || track.midi_output.is_internal() {
                 continue;
             }
@@ -370,8 +370,12 @@ impl External {
                     // A note whose channel's chase continues in a later block cannot have its state
                     // in time (ADR 0071 C2): withheld and reported, so its note-off is not sent.
                     0x90 if event.bytes[2] > 0 && port.is_some_and(|key| pending.continuing(key, status & 0x0F)) => {
-                        out.push(OutEvent { kind: Kind::Withheld, ..message });
+                        let reading = port.is_some_and(|key| pending.reading(key));
+                        out.push(OutEvent { kind: Kind::Withheld { reading }, ..message });
                     }
+                    // A program on a channel whose chased bank has not gone yet goes later, from the
+                    // chase, behind that bank: never on another bank (ADR 0071 C2).
+                    0xC0 if port.is_some_and(|key| pending.hold_program(key, status & 0x0F, event.bytes[1], index)) => {}
                     0x90 => {
                         if out.push(message) {
                             slot = slot.or_else(|| held_slot(held, track));

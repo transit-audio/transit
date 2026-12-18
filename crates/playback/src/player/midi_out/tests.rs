@@ -729,3 +729,6 @@ mod sent_tests;
 
 #[path = "chase_wire_tests.rs"]
 mod chase_wire_tests;
+
+#[path = "chase_order_tests.rs"]
+mod chase_order_tests;

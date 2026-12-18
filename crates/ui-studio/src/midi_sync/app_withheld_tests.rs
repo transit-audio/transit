@@ -75,6 +75,30 @@ fn a_note_withheld_on_a_din_port_is_said_once_naming_the_port_and_the_track() {
     assert_eq!(notices(&r), 1, "said once per run");
 }
 
+/// A note withheld just before Stop, and the output thread handles the Stop before the host's next
+/// look at the MIDI output: the musician is still told once.
+#[test]
+fn a_note_withheld_just_before_stop_is_still_said_once() {
+    let fake = Fake::default();
+    let synth = fake.add_output("Synth");
+    let mut r = Rig::new(fake, "withheld-notice-stop");
+    let at = bass(&mut r, &synth);
+    r.run("transport.play", json!({})).unwrap();
+    r.until("playing", |r| r.app.is_playing());
+    r.steps(4);
+    r.run("transport.locate", json!({"at": at})).unwrap();
+    r.until("the note withheld at the output", |r| withheld(r) > 0);
+    assert_eq!(notices(&r), 0, "the host has not looked since");
+    // Stop: one audio block and the output thread's pass, before the next host step.
+    r.run("transport.stop", json!({})).unwrap();
+    r.app.player.as_ref().unwrap().step_device_free();
+    r.clock.settle();
+    r.clock.step_to(r.clock.now_ns() + 5_000_000);
+    assert!(r.bytes(&synth).contains(&vec![0xB0, 123, 0]), "the output thread handled the Stop before the host looked");
+    r.steps(4);
+    assert_eq!(notices(&r), 1, "the withheld note is said once");
+}
+
 /// The same session with the port set to USB through `midi.sync_output`: the 20-byte restore takes
 /// about 0.4 ms at the assumed USB rate, within the bound, so the note plays (late within the
 /// bound, said nowhere). Control: with the rates not pushed to the Player, the port stays DIN and

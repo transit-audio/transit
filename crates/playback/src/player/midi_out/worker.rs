@@ -46,7 +46,9 @@ impl Worker {
             clock: None,
             sync: sync_host::SyncHost::new(reset_fence),
             rates: Vec::new(),
-            withheld_on: Vec::with_capacity(MAX_DESTINATIONS),
+            withheld_on: Vec::with_capacity(2 * MAX_DESTINATIONS),
+            run: 0,
+            stopped: true,
         }
     }
 
@@ -407,10 +409,13 @@ impl Worker {
                         p.sent.clear();
                         p.ready = [0; 16];
                     });
-                    self.withheld_on.clear();
+                    // The run's withheld report stays until the next run starts, so a report made
+                    // just before Stop is still there for the host to read.
+                    self.stopped = true;
                     self.dirty = true;
                 }
                 Kind::Release => {
+                    self.next_run();
                     // One release per destination at the wrap instant plus that destination's
                     // offset, so a delayed destination ends its lap where its notes do.
                     // Playback scheduled at or after the jump belongs to a block the transport
@@ -430,7 +435,8 @@ impl Worker {
                         self.schedule(deadline, Origin::Playback, release);
                     }
                 }
-                Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld => {
+                Kind::Message | Kind::Restore { .. } | Kind::RestorePatch { .. } | Kind::Withheld { .. } => {
+                    self.next_run();
                     let Some(track) = self.tracks.iter_mut().find(|t| t.destination.track.0 == event.track) else { continue };
                     let at = if event.at_ns == 0 { now } else { event.at_ns };
                     // Per track, deadlines never go backwards (see `Track::last`); with equal
@@ -454,12 +460,18 @@ impl Worker {
     }
 
     fn schedule(&mut self, deadline: u64, origin: Origin, event: OutEvent) {
+        self.schedule_at(Pending { deadline, due: deadline, waited: false, seq: 0, origin, event });
+    }
+
+    /// Schedules `pending` at its `deadline`, after everything already scheduled there.
+    pub(super) fn schedule_at(&mut self, mut pending: Pending) {
+        let (deadline, event) = (pending.deadline, pending.event);
         if self.pending.len() >= PENDING && !event.protected() {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
         self.seq += 1;
-        let pending = Pending { deadline, seq: self.seq, origin, event };
+        pending.seq = self.seq;
         // Sorted by (deadline, seq): equal instants keep arrival order (offs before ons).
         let at = self.pending.partition_point(|p| (p.deadline, p.seq) <= (deadline, pending.seq));
         self.pending.insert(at, pending);
@@ -467,14 +479,26 @@ impl Worker {
 
     pub(super) fn send_due(&mut self) {
         let now = self.now();
+        // A note that waits for a restoration due in this pass is scheduled again behind it, so the
+        // pass runs again (a note waits at most once; the bound keeps the rest for the next turn).
+        for _ in 0..4 {
+            if !self.send_batch(now) {
+                break;
+            }
+        }
+    }
+
+    /// One pass over what is due at `now`; true when something was scheduled again at or before it.
+    fn send_batch(&mut self, now: u64) -> bool {
         let due = self.pending.partition_point(|p| p.deadline <= now);
         if due == 0 {
-            return;
+            return false;
         }
-        let mut batch: Vec<Pending> = self.pending.drain(..due).collect();
-        self.order_restoration(&mut batch);
-        for p in batch {
-            let late = now.saturating_sub(p.deadline);
+        let mut batch: std::collections::VecDeque<Pending> = self.pending.drain(..due).collect();
+        self.order_restoration(batch.make_contiguous());
+        let mut again = false;
+        while let Some(p) = batch.pop_front() {
+            let late = now.saturating_sub(p.due);
             if p.origin == Origin::Playback && late > LATE_NS {
                 self.counters.late.fetch_add(1, Ordering::Relaxed);
             }
@@ -488,16 +512,21 @@ impl Worker {
                     }
                 }
                 Kind::Message => {
-                    if p.origin == Origin::Echo || !self.held_back(i, p.deadline, p.event.message()) {
+                    if p.origin == Origin::Echo {
+                        self.deliver(i, p.origin, p.event);
+                    } else if let Some(until) = self.restoration_ahead(i, &p, &batch) {
+                        again |= self.wait_for(i, p, until, &mut batch) <= now;
+                    } else if !self.held_back(i, p.due, p.event.message()) {
                         self.deliver(i, p.origin, p.event);
                     }
                 }
                 Kind::Restore { quiet } => self.restore(i, p.event, quiet),
                 Kind::RestorePatch { quiet, group } => self.restore_patch(i, p.event, quiet, group),
-                Kind::Withheld => self.withhold(i),
+                Kind::Withheld { reading } => self.withhold(i, reading),
                 Kind::Stop => {}
             }
         }
+        again
     }
 
     fn take_track(&mut self, i: usize) -> Option<Track> {
@@ -735,7 +764,13 @@ impl Worker {
         let withheld_on = self
             .withheld_on
             .iter()
-            .map(|&(track, port)| (TrackId(track), self.ports.get(port).map(|p| p.label.clone()).unwrap_or_default()))
+            .map(|&(run, track, port, reading)| WithheldOn {
+                run,
+                track: TrackId(track),
+                port,
+                label: self.ports.get(port).map(|p| p.label.clone()).unwrap_or_default(),
+                reading,
+            })
             .collect();
         *status = (ports, tracks, self.error.clone(), labels, withheld_on);
     }
