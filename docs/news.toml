@@ -601,3 +601,12 @@ bullets = [
   "A hardware synth recorded through an External Instrument track now lands on the beat (#851).",
   "Automation is not written on that track while it records: write it after the take (#801).",
 ]
+
+[[entries]]
+id = "landing-2ac8fd76"
+kind = "landing"
+date = 2026-12-18T15:36:54Z
+url = "https://github.com/transit-audio/transit/compare/c338b7040fd74d9e60ddaa394318ecc995c40a92...2ac8fd76720e03589310746451ccc80f86dd028b"
+bullets = [
+  "An External Instrument's recording now lands on the beat on a new audio track left on its default input, and on a mono track set to one side of a stereo return.",
+]
