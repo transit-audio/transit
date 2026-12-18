@@ -149,6 +149,19 @@ fn scan_track(s: &Session, t: &Track, dest: Destination, pos: Samples, last: &mu
     scan_writes(s, t, dest, pos, last, |_, id| Some((id, pos)));
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    /// Tests: controller events the chase has read on this thread ([`chase_scanned_events`]).
+    static SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many controller events the chase has read on this thread so far (its cost measure).
+#[cfg(feature = "testing")]
+#[must_use]
+pub fn chase_scanned_events() -> u64 {
+    SCANNED.with(std::cell::Cell::get)
+}
+
 /// [`scan_track`] with a limit per write: `limit(channel, id)` gives the slot the write is kept in
 /// and the session sample it must lie before, or `None` to skip it; `most` is the latest of them.
 fn scan_writes(
@@ -173,6 +186,8 @@ fn scan_writes(
         let grid = grid_end(s, clip);
         let looping = midi_loop_frame(s, clip);
         for c in sequence.ctrls.iter().filter(|c| !left_hidden(clip, c.tick)) {
+            #[cfg(feature = "testing")]
+            SCANNED.with(|n| n.set(n.get().saturating_add(1)));
             let Some(id) = id_of_kind(c.kind) else { continue };
             let channel = usize::from(dest.channel(c.channel));
             let Some((id, until)) = limit(channel, id) else { continue };

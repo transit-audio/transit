@@ -229,6 +229,8 @@ mod write_paths;
 mod write_stamp;
 
 use automation::{apply_params, transport_at};
+#[cfg(feature = "testing")]
+pub use chase::chase_scanned_events;
 pub use chase::{
     BankProgram, BankProgramSent, CHASE_PER_BLOCK, CHASE_PORTS, ControllerKind, ExternalChase, GROUP_PLACES, Jump, Restore, SentState, any_solo,
     external_silent, port_key,
