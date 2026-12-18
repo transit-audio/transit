@@ -150,3 +150,54 @@ fn a_heard_midi_take_punched_out_on_the_fly_ends_at_the_record_off_less_its_shif
     assert_eq!(start + length - (latch + applied - A), A, "control: the end 960 late");
     assert_eq!(notes, &vec![(60, captured_at)], "control: the note where captured, {} ticks late", captured_at - heard_at);
 }
+
+/// Rule 3.13 with the coordinator's ruling 2 (2026-12-18): a punch in on the fly over "Keys"
+/// (HEARD, `D_L` = 960) and "Pads" (a MIDI track with no external destination: unresolved, shift 0)
+/// with the switch `apply`, a note pressed 100 frames before the latch on each. Returns (the latch
+/// position, the press lead in frames, the clips on Keys, the clips on Pads, the tick of each
+/// note's captured position less `shift`).
+fn pressed(tag: &str, apply: bool) -> (i64, i64, Clips, Clips, impl Fn(i64) -> i64) {
+    let frames = 256;
+    let (mut app, keys, _dir) = heard_rig(tag, apply);
+    let pads = TrackId(app.run("track.new", json!({"kind": "midi", "name": "Pads"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.run("mix.record_arm", json!({"tracks": [pads.0], "value": true})).unwrap();
+    let latch = punch_in(&mut app, frames);
+    // The device-free Player has no output clock at the press: the lead runs linearly from the
+    // earliest press event (the engine's fallback, per track, less each track's shift: S5-5).
+    assert_eq!(player(&app).midi_recording_reader().unwrap().press_history().unwrap().press_output, None, "no output clock at the press");
+    let lead = 100;
+    for (t, key) in [(keys, 60), (pads, 62)] {
+        player(&app)
+            .inject_midi_capture(transit_playback::midi_capture::CapturedEvent { press: true, ..note(latch.output_frame - 100, t, key, true) });
+        player(&app).inject_midi_capture(note(latch.output_frame + 2_000, t, key, false));
+    }
+    let rate = app.engine.session().sample_rate.hz();
+    until_frames(&mut app, frames, 400, |a| {
+        player(a).samples_since(latch, rate).is_some_and(|s| s > 4_000) && (!apply || a.pass_heard_delay().is_some())
+    });
+    cmd(&mut app, "transport.stop", json!({})).unwrap();
+    until_frames(&mut app, frames, 400, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    let s = app.engine.session();
+    let (tempo, sr, at) = (s.tempo.clone(), s.sample_rate, latch.position.sample);
+    (at, lead, midi_clips(&app, keys), midi_clips(&app, pads), move |shift: i64| tempo.samples_to_ticks(at - 100 - shift, sr))
+}
+
+/// Item 3 (switch on): the HEARD track's press lead is placed by its own `D_L` (here the linear
+/// fallback from the earliest press event, as the rig has no output clock at the press): its clip
+/// starts at that event's position less 960 and its pressed note lies at its captured position less 960;
+/// the other track's lead, in the same pass, by its own shift 0 (per-track pieces). Control (switch
+/// off): Keys' clip and note 960 late, measured; Pads unchanged.
+#[test]
+fn a_heard_midi_punch_on_the_fly_walks_its_press_lead_back_by_its_own_shift() {
+    let (at, lead, keys, pads, tick) = pressed("press-on", true);
+    assert_eq!(keys.len(), 1, "one take on Keys: {keys:?}");
+    assert_eq!(keys[0].0, at - lead - A, "Keys from the press, less D_L: {keys:?}");
+    assert_eq!(keys[0].2, vec![(60, tick(A))], "the pressed note where it was played as heard");
+    assert_eq!(pads.len(), 1, "one take on Pads: {pads:?}");
+    assert_eq!(pads[0].0, at - lead, "Pads from the press, by its own shift 0: {pads:?}");
+    assert_eq!(pads[0].2, vec![(62, tick(0))], "Pads' note where it was captured");
+    let (at, lead, keys_off, pads_off, tick) = pressed("press-off", false);
+    assert_eq!(keys_off[0].0 - (at - lead - A), A, "control: Keys' clip 960 late");
+    assert_eq!(keys_off[0].2, vec![(60, tick(0))], "control: the note {} ticks late", tick(0) - tick(A));
+    assert_eq!((pads_off[0].0, &pads_off[0].2), (at - lead, &vec![(62, tick(0))]), "control: Pads unchanged");
+}

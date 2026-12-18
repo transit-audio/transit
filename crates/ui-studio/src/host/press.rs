@@ -263,7 +263,13 @@ impl StudioApp {
         let mut plan = plan.clone();
         // The press is frozen here once; an overflow mark the audio thread sets after it is read
         // again by the pass's watch, at the placement and at every receipt (qualifying review 2A).
-        if let Some(press) = self.take_plan.as_ref().and_then(|p| p.press.clone()) {
+        // A HEARD track's own walk joins it once its shift is known.
+        if let Some(mut press) = self.take_plan.as_ref().and_then(|p| p.press.clone()) {
+            if self.walk_shifted_press(take, &mut press)
+                && let Some(p) = self.take_plan.as_mut()
+            {
+                p.press = Some(press.clone());
+            }
             plan.press = Some(press);
             return plan;
         }
@@ -283,14 +289,48 @@ impl StudioApp {
             log::warn!("recording: the MIDI press lead is placed approximately (no output clock at the press)");
             reader.mark_press_approximate();
         }
-        let press = transit_engine::take_placement::PassPress {
+        let mut press = transit_engine::take_placement::PassPress {
             press_lost: reader.press_lost(),
             ..transit_engine::take_placement::PassPress::new(pieces.pieces.into_iter().map(|(at, len)| LeadPiece { at, len }).collect())
         };
+        self.walk_shifted_press(take, &mut press);
         if let Some(p) = self.take_plan.as_mut() {
             p.press = Some(press.clone());
         }
         plan.press = Some(press);
         plan
+    }
+
+    /// Each MIDI track of the pass with a nonzero shift (a HEARD track, switch on, once `D_L` is
+    /// known) gets the press lead's own pieces, walked back by its shift through the same history
+    /// (rule 3.13; per track because shifts are, the coordinator's ruling 2 of 2026-12-18). True when
+    /// a track's pieces were added. Without the press's output frame the engine places the lead
+    /// linearly per track instead.
+    fn walk_shifted_press(&self, take: &transit_playback::MidiTake, press: &mut transit_engine::take_placement::PassPress) -> bool {
+        let Some(reader) = self.player.as_ref().and_then(transit_playback::Player::midi_recording_reader) else { return false };
+        let (Some(_), Some(point)) = (reader.press(), take.start) else { return false };
+        let Some(history) = reader.press_history() else { return false };
+        let Some(frame) = history.press_output else { return false };
+        let lead = point.output_frame.saturating_sub(frame);
+        let session = u64::from(self.engine.session().sample_rate.hz());
+        let device = u64::from(take.device_rate);
+        let mut added = false;
+        for &track in &take.tracks {
+            let shift = u64::try_from(self.midi_shift(track)).unwrap_or(0);
+            if shift == 0 || press.shifted.iter().any(|t| t.track == track) {
+                continue;
+            }
+            let frames = if device == 0 || session == 0 || device == session { shift } else { (shift * device + session / 2) / session };
+            let walked =
+                transit_playback::timeline_map::press::lead_pieces(&history.segments, point.output_frame, point.position.sample, lead, frames);
+            if walked.approximate {
+                log::warn!("recording: the MIDI press lead is placed approximately (no output clock at the press)");
+                reader.mark_press_approximate();
+            }
+            let pieces = walked.pieces.into_iter().map(|(at, len)| LeadPiece { at, len }).collect();
+            press.shifted.push(transit_engine::take_placement::TrackPieces { track, pieces });
+            added = true;
+        }
+        added
     }
 }
