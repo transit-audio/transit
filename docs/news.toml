@@ -579,3 +579,15 @@ url = "https://github.com/transit-audio/transit/compare/cb38d301fe18bb8c0f619d6e
 bullets = [
   "Stopping right after a punch-in no longer freezes transit when the audio input had not delivered yet.",
 ]
+
+[[entries]]
+id = "landing-e2b795cc"
+kind = "landing"
+date = 2026-12-18T03:32:13Z
+url = "https://github.com/transit-audio/transit/compare/8776419430a8d91764ff97a7227481d3e33243f5...e2b795cc68cd945b3e430fa7178a30dbcf92f4ec"
+lead = "Recording starts are placed from your audio interface's own timing."
+bullets = [
+  "A take's start is placed from the timing your audio interface reports, and said as exact, estimated, or kept but not placed.",
+  "A recording whose start cannot be placed is kept, never thrown away, and the report says so first.",
+  "Punch in on the fly keeps what you played from the moment you pressed Record, audio and MIDI on the same line.",
+]
