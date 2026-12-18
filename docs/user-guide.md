@@ -89,7 +89,7 @@ its External Instrument latency (see Recording a hardware synth), it does not wr
 on that track while it records: record the take first, then write the ride in a separate pass.
 Record always starts. If the track is writing automation when you press it (Write mode, a control
 you hold, or a Latch that is still writing), the writing stops there, what was already written
-stays, and the status line says "Automation writing is unavailable on <track> during
+stays, and the status line says "Automation writing is unavailable on \<track> during
 latency-compensated recording." The track keeps its automation mode and writes again after
 recording stops. While recording, moving one of its mixer or device controls in Touch, Latch or
 Write is refused with the same message; a change made in a plug-in's own window is saved in the
