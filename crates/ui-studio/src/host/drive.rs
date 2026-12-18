@@ -271,6 +271,11 @@ impl StudioApp {
                 crate::midi_sync::follow_wait::Wait::External => crate::midi_sync::follow_wait::WAITING,
             });
         }
+        // S7: a Record held by the callback for the device's Start (Record pending, lit).
+        #[cfg(feature = "clock-follow-rig")]
+        if matches!(self.lifecycle.phase, TransportPhase::WaitingForClock { .. }) && self.master_owns_transport(self.followed_source().is_some()) {
+            return Some(crate::midi_sync::follow_wait::WAITING);
+        }
         lc::state_text(&self.lifecycle.phase, self.lifecycle.requests.tracked().release)
     }
 

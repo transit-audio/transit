@@ -178,6 +178,10 @@ struct Transport {
     clock_now: Option<u64>,
     /// A recording start waiting for the output clock to validate, retried each block.
     waiting: Option<Waiting>,
+    /// Clock follow (rig builds, S7): a Record from stopped while following, held (its ticket
+    /// Waiting, no deadline) until the followed start, where it latches.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_record: Option<Waiting>,
     /// How long such a start may wait, in output frames (one second).
     wait_frames: u64,
     /// The shown position while a start leads in (#725): until the output frame `until`, which
@@ -488,6 +492,8 @@ impl Audio {
                     clock_map: None,
                     clock_now: None,
                     waiting: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_record: None,
                     wait_frames: u64::from(device_rate),
                     hold: None,
                     realign: false,
@@ -759,6 +765,20 @@ impl Audio {
             {
                 return ActionResult::Applied;
             }
+            // S7 (rig builds): a Record from stopped while following does not start transit (the
+            // master owns the transport): it is held until the followed start and latches there
+            // (no count-in, no pre-roll). While following plays it is a punch at the followed
+            // position (a start the callback made before the host saw it playing).
+            #[cfg(feature = "clock-follow-rig")]
+            let event = match event {
+                action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if following => {
+                    if !transport.playing {
+                        return transport.follow_hold_record(ticket, sequence);
+                    }
+                    action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: None, end: None, looped: None, count_in: None } }
+                }
+                other => other,
+            };
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
                 && !sources.permits(note.source.port, note.source.generation)
             {

@@ -580,6 +580,8 @@ mod app_follow_admission_tests;
 #[cfg(test)]
 mod app_follow_ingress_tests;
 #[cfg(test)]
+mod app_follow_record_tests;
+#[cfg(test)]
 mod app_follow_recovery_tests;
 #[cfg(test)]
 mod app_follow_rig_tests;

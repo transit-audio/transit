@@ -1072,7 +1072,8 @@ impl Audio {
         let playing = self.transport.playing;
         let cycle = self.shared.follow_cycle.read();
         let joins = self.shared.follow_cycle.joins();
-        self.follow.join = self.follow.joins_seen.is_some_and(|seen| seen != joins);
+        // A Record held for the followed start (S7) joins a running master as a local Play does.
+        self.follow.join = self.follow.joins_seen.is_some_and(|seen| seen != joins) || self.transport.follow_record.is_some();
         self.follow.joins_seen = Some(joins);
         let (step, first) = {
             let session = self.plans.engine().session();
@@ -1088,7 +1089,14 @@ impl Audio {
             (step, first)
         };
         let span = match step {
-            Step::Off | Step::Idle => None,
+            Step::Off => {
+                // Following ended with a Record held for its start: the Record is withdrawn.
+                if let Some(held) = self.transport.follow_record.take() {
+                    self.transport.record_start.cancel(held.ticket);
+                }
+                None
+            }
+            Step::Idle => None,
             Step::Play(span) => {
                 if let Some(to) = self.follow.wrap_to {
                     self.follow_wrap(to)?;
@@ -1100,7 +1108,12 @@ impl Audio {
                 None
             }
             Step::Start(from) => {
+                // Taken first: the start ends any count-in or waiting start, which would withdraw it.
+                let held = self.transport.follow_record.take();
                 self.follow_start(from)?;
+                if let Some(held) = held {
+                    self.follow_latch(held);
+                }
                 first
             }
         };
@@ -1190,5 +1203,35 @@ impl Audio {
         };
         self.converter_follows_starts();
         result
+    }
+
+    /// S7: the recording latch of a Record held for the followed start, right after that start in
+    /// the same block (a punch at the position the start presents). A failure (the clock not ready,
+    /// a speed other than 1x) is published through the ticket's stage at once: nothing waits on.
+    /// The look that follows every transition runs here too, so the pass's capture starts in this
+    /// callback (T1').
+    fn follow_latch(&mut self, held: Waiting) {
+        {
+            let mut live = self.plans.processing();
+            let state = &mut self.transport;
+            state.cause = held.cause;
+            let _ = state.record_within(held.ticket, None, None, None, &mut live, Some(0), 0);
+            state.cause = None;
+        }
+        self.follow_press();
+    }
+}
+
+impl Transport {
+    /// S7: a Record from stopped while following (the master owns the transport): transit does not
+    /// start; the ticket waits, with no deadline, for the followed start ([`Audio::follow_latch`]).
+    /// It replaces any count-in, waiting start or Record held before it; Stop withdraws it.
+    pub(super) fn follow_hold_record(&mut self, ticket: start::Ticket, cause: action_lane::Sequence) -> ActionResult {
+        self.end_count_in();
+        if !self.record_start.waiting(ticket) {
+            return ActionResult::RecordingCancelled;
+        }
+        self.follow_record = Some(Waiting { ticket, from: None, end: None, looped: None, deadline: u64::MAX, cause: Some(cause) });
+        ActionResult::Applied
     }
 }

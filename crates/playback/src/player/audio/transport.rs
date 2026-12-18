@@ -173,7 +173,7 @@ impl Transport {
     /// timeline cannot represent (a start within it of the earliest position) restarts the
     /// converter instead, so `from` is presented on the next consumed frame.
     #[allow(clippy::too_many_arguments)]
-    fn record_within(
+    pub(super) fn record_within(
         &mut self,
         ticket: start::Ticket,
         from: Option<Samples>,
@@ -361,6 +361,11 @@ impl Transport {
         }
         if let Some(counting) = self.count_in.take() {
             self.record_start.cancel(counting.ticket);
+        }
+        // A Record held for the followed start (S7, rig builds) is withdrawn the same way.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(held) = self.follow_record.take() {
+            self.record_start.cancel(held.ticket);
         }
     }
 
