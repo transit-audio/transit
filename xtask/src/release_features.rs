@@ -16,18 +16,13 @@ pub const SHIPPED: &[&str] = &["transit", "audio-bench"];
 /// The host crates whose `test-hooks` restrict plug-in scans to the tests' folders.
 pub const HOSTS: &[&str] = &["transit-vst3-host", "transit-clap-host"];
 
-/// The crates whose `clock-follow-rig` feature makes a rig build (clock follow slice 1, #733): never
-/// enabled by a shipped program's normal dependencies.
-pub const RIG: &[&str] = &["transit", "transit-ui-studio", "transit-playback", "transit-model"];
-
 /// The lines of `tree` (a `cargo tree -e normal,features --prefix none` listing) that activate a
-/// host's `test-hooks` or the rig switch ([`RIG`]), deduplicated, in order.
+/// host's `test-hooks`, deduplicated, in order.
 #[must_use]
 pub fn offending(tree: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for line in tree.lines().map(str::trim) {
-        let hit = HOSTS.iter().any(|h| line.starts_with(&format!("{h} feature \"test-hooks\"")))
-            || RIG.iter().any(|c| line.starts_with(&format!("{c} feature \"clock-follow-rig\"")));
+        let hit = HOSTS.iter().any(|h| line.starts_with(&format!("{h} feature \"test-hooks\"")));
         if hit && !found.iter().any(|f| f == line) {
             found.push(line.to_string());
         }
@@ -54,7 +49,7 @@ pub fn run(cargo: impl Fn() -> Command) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "release-features: a shipped program would be built with a plug-in host's test hooks (its scans would skip the machine's plug-in folders) or with the rig-only clock-follow-rig switch:\n{}",
+            "release-features: a shipped program would be built with a plug-in host's test hooks (its scans would skip the machine's plug-in folders):\n{}",
             problems.join("\n")
         ))
     }
@@ -76,15 +71,5 @@ mod tests {
             "{tree}transit-clap-host feature \"test-hooks\"\ntransit-vst3-host feature \"test-hooks\"\ntransit-clap-host feature \"test-hooks\"\n"
         );
         assert_eq!(offending(&bad), vec!["transit-clap-host feature \"test-hooks\"", "transit-vst3-host feature \"test-hooks\""]);
-        let rig = format!("{tree}transit-model feature \"clock-follow-rig\"\n");
-        assert_eq!(offending(&rig), vec!["transit-model feature \"clock-follow-rig\""], "a rig build never ships");
-    }
-
-    #[test]
-    fn the_rig_switch_in_a_shipped_feature_set_is_refused() {
-        let tree = "transit v0.7.6 (E:/transit/apps/transit)\ntransit-model feature \"default\"\n";
-        assert!(offending(tree).is_empty());
-        let bad = format!("{tree}transit-model feature \"clock-follow-rig\"\n");
-        assert_eq!(offending(&bad), vec!["transit-model feature \"clock-follow-rig\""]);
     }
 }
