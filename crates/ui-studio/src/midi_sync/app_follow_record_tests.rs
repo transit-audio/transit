@@ -697,3 +697,62 @@ fn a_punch_out_during_a_clock_hold_keeps_a_note_stamped_past_the_hold() {
         "the take keeps every note played before the punch-out (missing {missing:?}) and not the one after it: placed {placed:?}"
     );
 }
+
+/// The drawn playhead while following a master at `bpm` against the 120 BPM session: a punch at the
+/// master's Clock 100, a note on bar 3's downbeat (Clock 216), a local Stop at Clock 600. At Clocks
+/// 300, 400 and 500 the playhead transit draws (`heard_position`, which the bar readout, the paging
+/// and the commands at the playhead also read) is where the master is, `(clock - 24) x 1,000` saved
+/// samples, the same as the published followed position and the recording clip's growing edge; read
+/// from the unit-rate timeline instead it runs at 120 / `bpm` of that (at 150: 0.8, a bar behind
+/// after five). After the Stop the one MIDI clip ends where transit stopped.
+fn the_playhead_while_following(name: &str, bpm: f64) {
+    let (mut r, drum, keys, t) = follow_recording_with_keys(name);
+    let keys_at: Vec<(u64, [u8; 3])> = vec![(216, [0x90, 60, 100]), (228, [0x80, 60, 0])];
+    let mut drawn: Vec<(u64, i64, i64, Option<i64>)> = Vec::new();
+    let seen = notes_loop(&mut r, (&drum, &keys), (1_400, bpm, Master::Runs), &keys_at, &mut |n, r| match n {
+        100 => {
+            r.run("transport.record", json!({})).unwrap();
+        }
+        300 | 400 | 500 => {
+            drawn.push((n, r.app.heard_position(), r.app.player.as_ref().unwrap().position(), r.app.midi_live.as_ref().map(|m| m.end)))
+        }
+        600 => {
+            r.run("transport.stop", json!({})).unwrap();
+        }
+        _ => {}
+    });
+    span(&seen, 130, 600, "the punch records while following plays", &|s| s.1 && s.2);
+    eprintln!("(Clock, drawn playhead, followed position, clip edge) {drawn:?}");
+    assert_eq!(drawn.len(), 3, "{drawn:?}");
+    for &(n, heard, followed, edge) in &drawn {
+        let master = (n as i64 - 24) * CLOCK_SAMPLES;
+        assert!((heard - master).abs() <= REACH_BOUND, "Clock {n}: the playhead is drawn at {heard}, the master is at {master} ({drawn:?})");
+        assert!((heard - followed).abs() <= REACH_BOUND, "Clock {n}: the playhead is drawn at {heard}, the followed position is {followed}");
+        let edge = edge.expect("no live draw while recording");
+        assert!((heard - edge).abs() <= REACH_BOUND, "Clock {n}: the playhead is drawn at {heard}, the clip's edge at {edge}");
+    }
+    r.until("the take is placed", |r| !placed_starts(r, t).is_empty());
+    let stopped = r.app.player.as_ref().unwrap().position();
+    let clips = clip_spans(&r, t);
+    eprintln!("clips {clips:?}; transit stopped at {stopped}");
+    assert_eq!(clips.len(), 1, "one MIDI clip: {clips:?}");
+    assert!((clips[0].1 - stopped).abs() <= REACH_BOUND, "the MIDI clip ends at {}, transit stopped at {stopped}", clips[0].1);
+}
+
+/// [`the_playhead_while_following`] with the master faster than the session.
+#[test]
+fn the_playhead_is_drawn_at_the_followed_position_with_a_faster_master() {
+    if !rig_build() {
+        return;
+    }
+    the_playhead_while_following("rig-follow-playhead-150", 150.0);
+}
+
+/// [`the_playhead_while_following`] with the master slower than the session.
+#[test]
+fn the_playhead_is_drawn_at_the_followed_position_with_a_slower_master() {
+    if !rig_build() {
+        return;
+    }
+    the_playhead_while_following("rig-follow-playhead-100", 100.0);
+}

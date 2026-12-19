@@ -100,6 +100,8 @@ impl StudioApp {
         };
         let s = self.engine.session();
         let shown = convert(&reading.record, reading.map.as_deref(), &s.tempo, s.sample_rate, self.heard.shown);
+        #[cfg(feature = "clock-follow-rig")]
+        let shown = self.followed_heard(shown);
         let latency = Latency {
             provenance,
             output_delay_ns: reading.record.output_delay_ns,
@@ -109,6 +111,23 @@ impl StudioApp {
         self.heard.shown = Some(shown);
         self.heard.latency = Some(latency);
         self.publish_heard();
+    }
+
+    /// Clock follow (rig builds): the heard record walks the unit-rate timeline, which while
+    /// following runs at the session's tempo, not the master's; transit's musical position is the
+    /// published followed playhead ([`transit_playback::Player::position`], where the recording
+    /// clip's edge and the placed notes are). While following, the playhead, the readouts and the
+    /// commands at the playhead read that position (without the output delay, as before the heard
+    /// position), with no render ordinal to pair it with.
+    #[cfg(feature = "clock-follow-rig")]
+    fn followed_heard(&self, shown: Heard) -> Heard {
+        match self.player.as_ref().filter(|_| self.following_clock()) {
+            Some(p) => {
+                let at = p.position();
+                Heard { position: at, time: at, ordinal: None, ..shown }
+            }
+            None => shown,
+        }
     }
 
     /// Publish the heard position beside the B9 pair (rule 2.12), for the engine's commands at
