@@ -221,6 +221,15 @@ fn pass(tag: &str, setup: Setup) -> Pass {
         t.frames(1);
         t.app.pass_heard_delay().is_some()
     });
+    // An External Instrument's return is latched once the input placement at the latch gives its
+    // round trip, and that placement is made by the device clock's service thread, not by a host
+    // step: host frames only until it is made, so the outcome never depends on that thread's timing.
+    if setup.instrument == Some(Instrument::Active) {
+        transit_rt::testing::stall::until("the latch's input placement is made", || {
+            t.frames(1);
+            t.app.recorder.as_ref().is_some_and(|r| r.latch_round_trip().is_some())
+        });
+    }
     run(&mut t, 2, &mut outlooks);
     let placement = t.app.take_plan.as_ref().and_then(|p| p.takes.iter().find(|k| k.track == take)).and_then(|k| k.placement);
     let (shift, reference) = (placement.and_then(|p| p.shift), placement.and_then(|p| p.reference));
