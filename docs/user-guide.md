@@ -545,8 +545,66 @@ While following:
 
 With EXT off the device's buttons still work as ordinary transport buttons (Start plays from the
 cursor). Recording still needs an armed track and Record engaged; Start from the device does not
-arm or record on its own. Following uses the device's transport messages only: transit keeps its
-own tempo.
+arm or record on its own. Following with **Transport** uses the device's transport messages only:
+transit keeps its own tempo.
+
+### Following a MIDI clock: Transport and Clock
+
+Choose **Transport and Clock** in the device's **Follow** row to follow its tempo as well: transit
+plays at the tempo of the device's MIDI clock, with the device as the master. EXT switches it on
+and off as for Transport. In this mode the device owns transit's transport:
+
+- The device's Start plays from the cycle start (with Cycle on), otherwise from bar 1, on the
+  device's first clock pulse; until that pulse arrives the status line says **Waiting for clock**.
+  Its Continue resumes where transit stopped, on the device's beat. Its Stop stops transit at once
+  and keeps the position for Continue. A Song Position from the device does not move or stop
+  transit.
+- Play in transit while the device is playing joins it on its beat (Play shows its pending look
+  until transit joins). Play while the device is stopped waits: the status line says **Waiting for
+  external start** and transit starts with the device's Start. Press Play or Stop again to stop
+  waiting. If the device sends clock but transit has not seen it start, the status line says so:
+  stop the device and start it again. Stop in transit stops transit; the device keeps playing.
+- Record while the device is stopped does the same: nothing starts and there is no count-in;
+  Record is lit, the status line says **Waiting for external start**, and the device's Start
+  begins playback and the recording together. Record while playing punches in at the playhead.
+  MIDI notes are placed at the positions transit was following when you played them. An audio
+  take starts where you pressed Record and keeps its real length: it is not stretched, so with the
+  device at another tempo than the session's its later beats drift off the session's grid by the
+  tempo ratio. The device's Stop, or Clock lost, ends the take where transit stopped.
+- The tempo field shows the device's tempo, measured from its clock and refreshed a few times a
+  second, and cannot be edited (its hover says "Tempo follows the external clock. Switch off EXT
+  to change tempo."). EXT's hover shows it on a **Tempo** row under **Mode**.
+- EXT is lit while transit follows, and its hover's title says what it is doing: **Following
+  transport**, **Starting to follow**, **Source not connected** (dashed edge and a warning
+  triangle when the device is unplugged) or **Clock lost**.
+- **Clock lost**: when no clock pulse arrives from the device for a beat while it plays (its cable
+  pulled, or its clock output switched off), transit stops. EXT shows its warning triangle, its
+  hover says "Clock lost: no clock came from this device for a beat, so transit stopped." and
+  "Stop the device and start it again.", and the status line says Clock lost. Play then waits for
+  the device's Start; plugging the device back starts nothing by itself.
+- Transit sends no sync while it follows a clock: every output set to send Clock or Transport is
+  held, and its row says "Not sending sync while following an external clock." Sending resumes
+  when following ends.
+- Half speed and scrub are not available ("Half speed and scrub are not available while following
+  an external clock.").
+
+Limits of following a clock in this version (each in [Known issues](known-issues/README.md)):
+
+- There is no mode that follows the clock alone without the device's Start and Stop, and transit
+  does not follow the device's Song Position (song mode).
+- No sync is sent while following (above).
+- Cycle recording while following does not cut takes on the followed cycle: switch Cycle off to
+  record while following.
+- Recording from a stop: a note that arrives between the device's Start and its first clock pulse
+  is left out of the take.
+- The playhead and position readouts show the position transit is rendering, ahead of what you
+  hear by the output latency.
+- A punch-in's press lead (what you played between pressing Record and the take's start) is laid
+  out at the session's tempo, so with the device at another tempo its length is off by the tempo
+  ratio. If transit cannot place it through the audio device's timing (no output clock at the
+  press), it is placed approximately and the log says so.
+- A live audio take's rectangle grows with the followed playhead; the placed clip has the take's
+  real length.
 
 The switch, ID and learned assignments are saved by exact device name in this machine's
 `ui.json`, under `midi_transport`. They carry across sessions and reconnects; they are never
