@@ -609,6 +609,9 @@ Limits of following a clock in this version (each in [Known issues](known-issues
   with the device at another tempo the take starts on the bar but its beats do not line up with
   the grid after that. Set the session tempo to the device's tempo before recording audio you
   want on the grid. MIDI takes follow the grid either way.
+- Audio clips already in the session start on the followed grid and then play at their normal
+  speed, so with the device at another tempo they run past their drawn end (and are cut by the
+  next clip) or end early. The Min:Secs readout is measured at the session's tempo.
 
 The switch, ID and learned assignments are saved by exact device name in this machine's
 `ui.json`, under `midi_transport`. They carry across sessions and reconnects; they are never
