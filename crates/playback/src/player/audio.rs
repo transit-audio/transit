@@ -981,7 +981,7 @@ impl Audio {
                     frame: stamp
                         .and_then(|s| {
                             let session = live.engine().session();
-                            s.frame(output, follow, &session.tempo, session.sample_rate)
+                            s.frame(output, event.press, follow, &session.tempo, session.sample_rate)
                         })
                         .unwrap_or(event.frame),
                     ..event

@@ -499,13 +499,24 @@ pub(in crate::player) struct FollowStamp {
 impl FollowStamp {
     /// The stamped frame of an event at `output`, mapped as the published playhead is (the
     /// unit-rate timeline position of `output`, [`Follow::shown_q`], the saved map's sample); `None`
-    /// when following does not play (the event keeps `output`).
-    pub(in crate::player) fn frame(&self, output: u64, follow: &Follow, tempo: &transit_time::TempoMap, sr: transit_time::SampleRate) -> Option<u64> {
+    /// when following does not play (the event keeps `output`). The take's start is the earliest
+    /// position: an event mapped before the latch is placed at it, except a press lead (`press`,
+    /// placed before the latch by design), so nothing captured live sorts before what was
+    /// replayed at the latch.
+    pub(in crate::player) fn frame(
+        &self,
+        output: u64,
+        press: bool,
+        follow: &Follow,
+        tempo: &transit_time::TempoMap,
+        sr: transit_time::SampleRate,
+    ) -> Option<u64> {
         let ahead = (i128::from(output) - i128::from(self.next_output)) as f64 * self.rate;
         let q = follow.playing_q(self.position.saturating_add(ahead.round() as i64))?;
         let sample = sample_of(tempo, sr, q.max(0.0));
         let frame = self.latch_frame as f64 + (sample - self.latch_sample as f64) * f64::from(self.device_rate) / f64::from(sr.hz().max(1));
-        (frame.is_finite() && frame >= 0.0).then(|| frame.round() as u64)
+        let frame = (frame.is_finite() && frame >= 0.0).then(|| frame.round() as u64)?;
+        Some(if press { frame } else { frame.max(self.latch_frame) })
     }
 }
 
