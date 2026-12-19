@@ -22,9 +22,6 @@ app_version() {
   ' "$ROOT/Cargo.toml"
 }
 
-# A release or package build: apps/transit/build.rs refuses the rig-only clock-follow-rig feature.
-export TRANSIT_RELEASE=1
-
 VERSION="${TRANSIT_VERSION:-$(app_version)}"
 if [ -z "$VERSION" ]; then
   echo "error: could not read [workspace.package] version from $ROOT/Cargo.toml" >&2

@@ -65,8 +65,6 @@ if (-not $SkipBuild) {
   [Environment]::SetEnvironmentVariable($flagVar, '-C target-feature=+crt-static')
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:TRANSIT_REQUIRE_WINRES = '1'
-  # A release or package build: apps/transit/build.rs refuses the rig-only clock-follow-rig feature.
-  $env:TRANSIT_RELEASE = '1'
   Invoke-Native "cargo build ($Target)" { cargo build --release --locked -p transit -p audio-bench --target $Target }
 }
 

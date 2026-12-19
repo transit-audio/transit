@@ -53,9 +53,6 @@ test-hooks = ["transit-rt/testing"]
 # the JACK system is not listed and `Backend::NativeJack` opens cpal. The build needs no JACK
 # package: transit-audio-jack declares and loads libjack itself (#430).
 native-jack = ["dep:transit-audio-jack", "transit-audio-jack/libjack"]
-# Clock follow slice 1 rig builds only (#733, checkpoint 1b): the callback follows a received MIDI
-# Clock (`player/audio/follow.rs`) fed from the ingress worker. Never shipped.
-clock-follow-rig = ["transit-model/clock-follow-rig"]
 
 [dev-dependencies]
 transit-test-support.workspace = true

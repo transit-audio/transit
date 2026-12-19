@@ -31,8 +31,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # A release build: apps/transit/build.rs refuses the rig-only clock-follow-rig feature.
-  TRANSIT_RELEASE: "1"
   # The one Rust toolchain every job here installs. A change to it is a deliberate change of its own
   # (docs/contributing/evidence/hardware-and-ci.md).
   RUST_TOOLCHAIN: "1.99.1"
