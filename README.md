@@ -186,6 +186,7 @@ Issues labeled good first issue are scoped and documented enough to start with. 
 - Track height from 24 to 440 points: drag a header's bottom edge (Alt resizes every track), Alt+wheel over one track, Alt+= and Alt+- for the presets, View > Track Height to reset. Heights are saved in the session; automation and take lanes follow their track.
 - View > Grid Over Clips draws the grid above the clips as one structure carrying the tempo, meter and triplets, as Ableton draws it; off by default, as in Logic.
 - Notes you play during the record count-in are kept where you played them, as in Logic, also when recording from bar 1 at the very start of a session: the clip then covers the whole count-in, before bar 1 (a pre-count zone whose bars count down 0, -1, ...), and Return to Zero and Play start there. Audio takes recorded from the zone are placed there too, and an audio clip's start drags back into it as far as its file reaches.
+- Recording placement: a take recorded against plug-in latency lands where you heard it, with monitoring off, direct monitoring, an acoustic instrument or a hardware return, and the metronome and count-in click go through the same delay as the music so the click sounds on the beat it counts. Two limits are documented in the known issues: a latency change during a take is not announced, and late notes while monitoring are not reported.
 
 ### Mixer and routing
 

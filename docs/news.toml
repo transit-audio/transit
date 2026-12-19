@@ -620,3 +620,14 @@ bullets = [
   "Jumping or starting playback now restores each hardware synth's controllers, pedals, bank and program before the first note, so playing from the middle of a song sounds right (#791).",
   "A note that cannot get its synth state in time is skipped and reported on the status line instead of sounding wrong; set each MIDI output to DIN or USB in Audio Devices > MIDI so transit knows how fast it can talk to the synth.",
 ]
+
+[[entries]]
+id = "landing-890e05e7"
+kind = "landing"
+date = 2026-12-19T13:25:25Z
+url = "https://github.com/transit-audio/transit/compare/8ffd43df2b1bd521b9db07c35eb5c3a856b369fb...890e05e77f35005df8e979dde94a03c6e232f337"
+bullets = [
+  "Recordings made against plug-in latency now land where you heard them: with monitoring off, direct monitoring, an acoustic instrument or a hardware return, the take sits where it was heard instead of where transit rendered it.",
+  "The metronome and count-in click now go through the same delay as the music, so the click sounds on the beat it counts.",
+  "Two documented limits for now: a latency change during a take is not yet announced, and late notes while monitoring are not yet reported.",
+]
