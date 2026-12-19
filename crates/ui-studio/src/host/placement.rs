@@ -192,10 +192,12 @@ impl StudioApp {
                 }
                 Some(Reference::Monitored) => take.placement = Some(ResolvedPlacement { reference: Some(Reference::Monitored), shift: Some(0) }),
                 Some(Reference::Sent) => {
-                    if let Some(shift) = self.hardware_return_shift(take.track) {
-                        log::info!("recording: a hardware insert's return, shifted by its send delay {shift} samples (ADR 0073 rule 2.3)");
-                        take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
-                        self.placement.hardware_returns.push((take.track, shift));
+                    // Its shift is the send delay in force at the latch (definition 1.5), written
+                    // with the HEARD shifts ([`Self::latch_heard_shifts`]); until then the
+                    // prepared send delay is only the refusal's lookback.
+                    if let Some(prepared) = self.hardware_return_shift(take.track) {
+                        take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
+                        self.placement.hardware_returns.push((take.track, prepared));
                     }
                 }
                 None => {}
@@ -275,14 +277,28 @@ impl StudioApp {
     }
 
     /// With the switch on: each HEARD take of `plan` gets its shift `D_L` once the start published
-    /// it, or 0 when `finished` and it never was. True when anything changed.
+    /// it, and each take recording a hardware insert's return its send delay in force then (rule
+    /// 2.3, fixed at the latch); 0 when `finished` and the start never was. True when anything
+    /// changed.
     pub(super) fn latch_heard_shifts(&mut self, plan: &mut transit_engine::io::Recording, finished: bool) -> bool {
         let d = self.pass_heard_delay();
         if !self.heard_shifts_applied() || (d.is_none() && !finished) {
             return false;
         }
         let shift = d.map_or(0, |d| Samples::try_from(d.latency).unwrap_or(0));
+        let sent: Vec<(TrackId, Samples)> = self
+            .placement
+            .hardware_returns
+            .iter()
+            .map(|(t, _)| (*t, if d.is_some() { self.hardware_return_shift(*t).unwrap_or(0) } else { 0 }))
+            .collect();
         let mut changed = false;
+        for take in plan.takes.iter_mut().filter(|t| t.placement == Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None })) {
+            let Some((_, shift)) = sent.iter().find(|(t, _)| *t == take.track) else { continue };
+            log::info!("recording: a hardware insert's return, shifted by its send delay {shift} samples at the latch (ADR 0073 rule 2.3)");
+            take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(*shift) });
+            changed = true;
+        }
         for take in plan.takes.iter_mut().filter(|t| t.placement == Some(ResolvedPlacement { reference: Some(Reference::Heard), shift: None })) {
             if d.is_none() {
                 log::warn!("recording: the heard delay was never published; the take is placed as captured");
