@@ -605,6 +605,10 @@ Limits of following a clock in this version (each in [Known issues](known-issues
   press), it is placed approximately and the log says so.
 - A live audio take's rectangle grows with the followed playhead; the placed clip has the take's
   real length.
+- An audio take is recorded unstretched and following does not change the session's tempo, so
+  with the device at another tempo the take starts on the bar but its beats do not line up with
+  the grid after that. Set the session tempo to the device's tempo before recording audio you
+  want on the grid. MIDI takes follow the grid either way.
 
 The switch, ID and learned assignments are saved by exact device name in this machine's
 `ui.json`, under `midi_transport`. They carry across sessions and reconnects; they are never
