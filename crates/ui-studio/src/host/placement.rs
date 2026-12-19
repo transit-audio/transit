@@ -5,15 +5,14 @@
 //! takes that reference. On `Auto`: an audio track monitoring its input through transit (Input
 //! Monitoring, or armed with Monitor Armed Tracks on) whose own path holds a running reported
 //! latency is MONITORED; any other audio track recording a device input is HEARD; an instrument
-//! track is MONITORED; a MIDI track with an external destination is HEARD. An audio track whose
+//! track is MONITORED; a MIDI track with an external destination is HEARD, and one with an internal
+//! output (its notes reach no instrument: a MIDI track is no route source) is MONITORED, its notes
+//! at their delivery with shift 0, as before (amendment 2026-12-18). An audio track whose
 //! input is the return of an External Instrument or a hardware insert is SENT by route, whatever
 //! its setting. The External Instrument's shift is resolved by its own preparation
 //! ([`super::external_return`]); a hardware insert's return is shifted here, with the switch on, by
 //! the delay the plan executes before that insert sends (rule 2.3's table: the strip's arrival,
-//! head and the slots before it). A MIDI track with no external
-//! destination is left unresolved: the record's `Auto` says HEARD, while its notes are monitored
-//! through a hosted instrument the track routes to (a question for the record, see the step's
-//! notes), so it keeps today's placement.
+//! head and the slots before it).
 //!
 //! **The own path** to Main is the track's whole route as the active plan runs it: its strip
 //! (instrument, MIDI effect chain, running inserts, hardware inserts), every bus aux and group it
@@ -119,7 +118,7 @@ impl StudioApp {
                 Placement::Monitored => Some(Reference::Monitored),
                 Placement::Auto if t.kind == TrackKind::Instrument => Some(Reference::Monitored),
                 Placement::Auto if t.midi_output.is_external() => Some(Reference::Heard),
-                Placement::Auto => None,
+                Placement::Auto => Some(Reference::Monitored),
             },
             _ => None,
         }
