@@ -134,7 +134,9 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     let (snapshot, n_c) = (gains.snapshot, live.nc);
     let (o, at, track) = (*pdc_out, *pdc_pos, usize::from(*track));
     // This block's gate as the strip's render left it (ADR 0058, decision 6), read by pre-fader sends.
-    let (n_s, stopped, strip_hand) = (live.n, live.stopped, live.block);
+    let (n_s, strip_hand) = (live.n, live.block);
+    // Following: each frame reads the lanes at its musical place (`crate::pace`).
+    let pace = live.pace;
     let mut spare = None;
     let chunk = match chunk.first_mut() {
         Some(c) => c,
@@ -225,18 +227,18 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
             (level.with_touch(at).target_at(p, 0, exact), n_c)
         });
         let li = frames.saturating_sub(1);
-        let (level_touch, last) = (level.touch_at(li), if stopped { pos } else { pos.saturating_add(li as i64) });
+        let (level_touch, last) = (level.touch_at(li), pace.at(pos, li));
         let param = AutoParam::SendMute(u8::try_from(i).unwrap_or(u8::MAX));
         let mute = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::SendMute(i)), &param);
         let strip_gate = if snd.pre_fader {
             let lane = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::Mute), &AutoParam::Mute);
-            crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, stopped)
+            crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, pace)
         } else {
             crate::gate::GateRun::fixed(1.0)
         };
         let mut gain = crate::summing::StageGain::Send {
-            level: level.run(pos, frames, stopped, run),
-            gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, stopped),
+            level: level.run(pos, frames, pace, run),
+            gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, pace),
             strip: strip_gate,
             witness: None,
         };
@@ -301,7 +303,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         let surround = snd.surround.as_ref().or(if snd.follow_main_pan { t.mixer.surround.as_ref() } else { None });
         let stage = crate::summing::Stage { src, src_fmt, dst: dst_buf, dst_fmt, law, surround, pans, rows };
         let hand = crate::summing::Hand { rows: &mut state.rows, snapshot, nc: n_c, key: 0 };
-        crate::summing::sum_into(stage, &mut gain, pos, frames, stopped, chunk, hand);
+        crate::summing::sum_into(stage, &mut gain, pos, frames, pace, chunk, hand);
         if let crate::summing::StageGain::Send { level, .. } = &gain {
             let (t_end, exact) = level.end(frames);
             state.level.rendered(snapshot, frames, last, t_end, exact, level_touch);
@@ -353,7 +355,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     let rows = if src.len() <= 2 { src.len() } else { 0 };
     let stage = crate::summing::Stage { src, src_fmt, dst, dst_fmt, law, surround: t.mixer.surround.as_ref(), pans: [pan(0), pan(1)], rows };
     let hand = crate::summing::Hand { rows: &mut ramps.out, snapshot, nc: n_c, key: crate::gate::route_key(&t.mixer.output) };
-    crate::summing::sum_into(stage, &mut crate::summing::StageGain::One, pos, frames, stopped, chunk, hand);
+    crate::summing::sum_into(stage, &mut crate::summing::StageGain::One, pos, frames, pace, chunk, hand);
     clamped
 }
 

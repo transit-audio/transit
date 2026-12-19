@@ -42,17 +42,39 @@ pub(crate) fn render_count_in(s: &Session, c: CountInClick, frames: usize, line:
     short
 }
 
+/// While following (clock follow, rig builds): whether a blip was written since the last start.
+/// The first followed block after a start may still enter the blip of a beat that began just
+/// before it (its first frame is a fraction of a tick after the downbeat); later blocks only write
+/// blips whose beat starts in them, so no beat sounds twice. A blip's tail is never derived again
+/// from the musical position, whose rate can change tenfold between two blocks: each blip is
+/// written whole, in output frames, into the click line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Follow {
+    started: bool,
+}
+
 /// The click's beats starting in the block of `frames` at `pos`, each written into `line` `delay`
 /// samples after its frame. Returns the delay asked for when the line could not hold it (else 0).
-pub(crate) fn render(s: &Session, pos: Samples, frames: usize, line: &mut ClickLine, delay: usize) -> usize {
+/// `span` (clock follow, rig builds): the block covers that many session samples instead of
+/// `frames`, and each beat sounds at its musical place in it, the blip itself at unit speed.
+pub(crate) fn render(s: &Session, pos: Samples, frames: usize, span: Option<i64>, line: &mut ClickLine, delay: usize, follow: &mut Follow) -> usize {
+    if span.is_none() {
+        *follow = Follow::default();
+    }
     let sr = s.sample_rate;
     let rate = sr.as_f64();
-    let end = pos.saturating_add(frames as i64);
+    // Session samples per output frame while following (`None`: one).
+    let warp = span.filter(|n| *n != frames as i64 && *n > 0 && frames > 0).map(|n| n as f64 / frames as f64);
+    let end = pos.saturating_add(span.unwrap_or(frames as i64));
     let (gain, accent, normal) = sound(s);
     let mut short = 0;
-    // From the beat at or before the block's start. Not floored at bar 1: the click sounds in the
-    // pre-count zone too (ADR 0052 decision 5).
-    let t0 = s.tempo.samples_to_ticks(pos, sr).saturating_sub(1);
+    // While following, the first block after a start looks one blip length back for a blip still
+    // ringing; otherwise from the beat at or before the block's start. Not floored at bar 1: the
+    // click sounds in the pre-count zone too (ADR 0052 decision 5).
+    let len = blip_len(rate) as i64;
+    let entering = span.is_some() && !follow.started;
+    let reach = if entering { warp.map_or(len, |w| (len as f64 * w).ceil() as i64) } else { 0 };
+    let t0 = s.tempo.samples_to_ticks(pos.saturating_sub(reach), sr).saturating_sub(1);
     let mut tick = t0.saturating_sub(s.tempo.bar_beat_at_tick(t0).tick);
     // Blocks hold a few beats at most; the guard only protects against a malformed tempo map.
     for _ in 0..4096 {
@@ -63,7 +85,15 @@ pub(crate) fn render(s: &Session, pos: Samples, frames: usize, line: &mut ClickL
         if at >= pos {
             let (hz, vel) = if s.tempo.bar_beat_at_tick(tick).beat == 1 { accent } else { normal };
             let amp = gain * (vel.clamp(1.0, 127.0) / 127.0);
-            short = short.max(line.blip(usize::try_from(at - pos).unwrap_or(0), delay, hz, amp as f32, rate));
+            let rel = warp.map_or(at - pos, |w| ((at - pos) as f64 / w).floor() as i64);
+            short = short.max(line.blip(usize::try_from(rel).unwrap_or(0), delay, hz, amp as f32, rate));
+            follow.started |= span.is_some();
+        } else if entering && at.saturating_add(reach) > pos {
+            let (hz, vel) = if s.tempo.bar_beat_at_tick(tick).beat == 1 { accent } else { normal };
+            let amp = gain * (vel.clamp(1.0, 127.0) / 127.0);
+            let before = warp.map_or(pos - at, |w| ((pos - at) as f64 / w).ceil() as i64);
+            short = short.max(line.blip_begun(usize::try_from(before).unwrap_or(0), delay, hz, amp as f32, rate));
+            follow.started = true;
         }
         tick = tick.saturating_add(s.tempo.meter_at_tick(tick).ticks_per_beat());
     }
@@ -112,21 +142,36 @@ impl ClickLine {
     /// A delay longer than the line holds is clamped; it is returned (else 0) so the shortfall is
     /// reported and the next plan sizes the line for it.
     fn blip(&mut self, rel: usize, delay: usize, hz: f64, amp: f32, rate: f64) -> usize {
+        if rel >= self.block.max(1) {
+            return 0;
+        }
+        self.write(rel as i64, delay, hz, amp, rate)
+    }
+
+    /// Writes the rest of a blip whose first sample was `before` samples before the next output
+    /// sample, `delay` samples later (clock follow: the first followed block after a start). What
+    /// falls before the next output sample is not written.
+    fn blip_begun(&mut self, before: usize, delay: usize, hz: f64, amp: f32, rate: f64) -> usize {
+        self.write(-(before.min(self.len) as i64), delay, hz, amp, rate)
+    }
+
+    fn write(&mut self, rel: i64, delay: usize, hz: f64, amp: f32, rate: f64) -> usize {
         let size = self.ring.len();
-        if size == 0 || rel >= self.block.max(1) {
+        if size == 0 {
             return 0;
         }
         let short = if delay > self.longest() { delay } else { 0 };
-        let start = rel.saturating_add(delay.min(self.longest()));
+        let start = rel.saturating_add(delay.min(self.longest()) as i64);
         let w = std::f64::consts::TAU * hz / rate;
         for i in 0..self.len {
+            let Ok(at) = usize::try_from(start + i as i64) else { continue };
             let env = (-6.0 * i as f64 / self.len as f64).exp() as f32;
             let v = ((w * i as f64).sin() as f32) * env * amp;
-            if let Some(d) = self.ring.get_mut((self.read + start + i) % size) {
+            if let Some(d) = self.ring.get_mut((self.read + at) % size) {
                 *d += v;
             }
         }
-        self.pending = self.pending.max(start + self.len);
+        self.pending = self.pending.max(usize::try_from(start + self.len as i64).unwrap_or(0));
         short
     }
 

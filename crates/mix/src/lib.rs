@@ -104,6 +104,15 @@ mod fingerprint;
 #[cfg(test)]
 mod fm_loop_wrap_tests;
 #[cfg(test)]
+mod follow_automation_tests;
+mod follow_clips;
+#[cfg(test)]
+mod follow_clips_tests;
+#[cfg(test)]
+mod follow_midi_tests;
+#[cfg(test)]
+mod follow_plugin_tests;
+#[cfg(test)]
 mod frozen_state_tests;
 mod gate;
 #[cfg(test)]
@@ -126,6 +135,7 @@ mod key;
 #[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
+mod pace;
 #[cfg(test)]
 mod pan_tests;
 mod render_path;
@@ -230,13 +240,16 @@ pub mod write_oracle;
 mod write_paths;
 mod write_stamp;
 
-use automation::{apply_params, transport_at};
+use automation::apply_params;
+#[cfg(test)]
+use automation::transport_at;
 pub use chase::{
     BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ControllerKind, ExternalChase, GROUP_PLACES,
     HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST, SentState, TRACK_COST, any_solo, external_silent, port_key,
 };
 #[cfg(feature = "testing")]
 pub use chase::{chase_history_clips, chase_passed_events, chase_scanned_events};
+
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which
 /// builds with the dev-dependency on this crate that turns `testing` on); not an API.
@@ -718,6 +731,9 @@ struct Strip {
     /// transport-scoped, its offset and clip entries moved with the strip, its suppression flags
     /// taken from each adopted plan.
     cont: continuation::Continuation,
+    /// Clock follow: the audio clips sounding while following (transport-scoped, moved with the
+    /// strip; cleared by a jump).
+    follow: follow_clips::FollowClips,
     /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
     /// strip and moved with it), and this block's strip gate for its routing.
     gains: gate::StripGains,
@@ -879,6 +895,7 @@ impl Strip {
             edited: false,
             own: MidiOwnership::default(),
             cont: continuation::Continuation::default(),
+            follow: follow_clips::FollowClips::default(),
             gains: gate::StripGains::default(),
             ramps: Box::default(),
             chunk: Vec::new(),
@@ -955,6 +972,11 @@ pub struct MixEngine {
     pub input_aligned: bool,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
+    /// Clock follow (rig builds, slice 1 checkpoint 1b): the session samples the next block covers
+    /// when the followed rate makes them differ from its frames. Click onsets and MIDI clip events
+    /// are placed by musical position inside it; audio clips are silent; the block is not split at
+    /// tempo changes. `None` (always outside following): the block covers its frames.
+    pub follow_span: Option<i64>,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
     /// Options > Monitor Armed Tracks (a per-machine preference, on by default): a record-armed audio
@@ -969,6 +991,8 @@ pub struct MixEngine {
     pub metronome: bool,
     /// Linear trim on the click level (the transport's metronome control). Not part of the session.
     pub metronome_gain: f32,
+    /// While following: whether the click wrote a blip since the start (`click::Follow`).
+    click_follow: click::Follow,
     /// A record count-in in progress: the click sounds while the transport is parked (see
     /// [`CountInClick`]), whatever Options > Click says.
     pub count_in: Option<CountInClick>,
@@ -1035,11 +1059,13 @@ impl MixEngine {
             input: Vec::new(),
             input_aligned: false,
             monitor_only: false,
+            follow_span: None,
             recording: false,
             monitor_armed: true,
             no_suspend: false,
             metronome: false,
             metronome_gain: 1.0,
+            click_follow: click::Follow::default(),
             count_in: None,
             serial: false,
             marker: None,

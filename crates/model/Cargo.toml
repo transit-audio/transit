@@ -21,6 +21,13 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
+[features]
+# Clock follow slice 1's rig-only switch: Transport and Clock can be chosen and followed. For the
+# hardware test rig only; the release and package builds refuse it.
+clock-follow-rig = []
+# Tests only: a test thread can make Transport and Clock available.
+test-hooks = []
+
 [dev-dependencies]
 transit-test-support.workspace = true
 

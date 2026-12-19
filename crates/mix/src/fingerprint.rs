@@ -320,6 +320,9 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // A scope assertion: the audio continuation holds an offset, entries or suppression only
         // after a tempo re-anchor (ADR 0066 section 7), which no scheduling-gate scene makes.
         cont: _,
+        // A scope assertion: clips sound by following only while a followed clock plays, which no
+        // scheduling-gate scene makes.
+        follow: _,
         gains,
         ramps,
         // Scratch for one block's summing stages: written before it is read, sample chunk by chunk.

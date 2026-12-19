@@ -14,10 +14,14 @@
 //! outputs handed to the Player every step ([`StudioApp::served_sync_outputs`]) and the status line
 //! shown once per fault identity ([`StudioApp::announce_sync_faults`]).
 
+pub(crate) mod clock_tempo;
 pub(crate) mod commands;
 pub(crate) mod ext;
 pub(crate) mod follow;
+pub(crate) mod follow_record;
 pub(crate) mod follow_rows;
+#[cfg(feature = "clock-follow-rig")]
+pub(crate) mod follow_wait;
 pub(crate) mod rows;
 pub(crate) mod source_input;
 pub(crate) mod wait_chip;
@@ -313,6 +317,7 @@ impl StudioApp {
         // Only the current worker's status counts (a retired worker's is none).
         let status = world.read.status().filter(|s| world.worker.is_none_or(|w| w == s.instance));
         let source = prefs.effective_source().map(|i| &i.port);
+        let held = self.sync_send_held();
         let outputs = ports
             .iter()
             .zip(names)
@@ -322,7 +327,7 @@ impl StudioApp {
                 let sending = entry.transport || entry.clock;
                 let beyond = prefs.beyond_limit(port);
                 let suspended = same_device_as(source, port);
-                let served = sending && !beyond && connected && !suspended;
+                let served = sending && !beyond && connected && !suspended && !held;
                 let key = out_port(port);
                 let hosted_status = status.and_then(|s| s.hosted(&key));
                 let record = status.and_then(|s| s.record(&key));
@@ -333,6 +338,8 @@ impl StudioApp {
                         Some(Caption::Text(CAPTION_DISCONNECTED))
                     } else if suspended {
                         Some(Caption::Text(follow::CAPTION_SUSPENDED))
+                    } else if held {
+                        Some(Caption::Text(follow::CAPTION_NOT_SENDING))
                     } else if beyond {
                         Some(Caption::Text(CAPTION_BEYOND_LIMIT))
                     } else if world.read.not_running() {
@@ -363,6 +370,8 @@ impl StudioApp {
                     Some(named(RESYNC_DISCONNECTED, &display))
                 } else if suspended {
                     Some(named(follow::RESYNC_SUSPENDED, &display))
+                } else if held {
+                    Some(follow::CAPTION_NOT_SENDING.to_owned())
                 } else if beyond {
                     Some(named(RESYNC_BEYOND_LIMIT, &display))
                 } else if world.read.not_running() {
@@ -485,7 +494,7 @@ impl StudioApp {
                 })
             })
             .collect();
-        json!({
+        let mut reply = json!({
             "exclusive_ok": view.exclusive_ok,
             "not_exclusive_reason": view.not_exclusive,
             "follow": {
@@ -499,7 +508,12 @@ impl StudioApp {
             },
             "inputs": inputs,
             "outputs": outputs,
-        })
+        });
+        // The followed tempo (clock follow slice 1), only where Transport and Clock is available.
+        if transit_model::midi_sync::clock_follow_available() {
+            reply["clock"] = self.clock_reply();
+        }
+        reply
     }
 
     /// The outputs the hosted transport sender serves (item 2, rule 6): configured sending, within
@@ -508,7 +522,19 @@ impl StudioApp {
     /// configuration already handed over stays.
     pub(crate) fn served_sync_outputs(&self, world: &World) -> Option<Vec<transit_playback::player::SyncOutput>> {
         let connected = world.outputs.as_ref()?;
+        if self.sync_send_held() {
+            return Some(Vec::new());
+        }
         Some(served_outputs(&self.ui.midi_sync, connected))
+    }
+
+    /// Sending sync is held while transit follows an external clock (rig builds; the maintainer,
+    /// 2026-12-18: "Defer simultaneous clock send and follow until after 0.8.0"): no output is
+    /// served, so the sender hosts none and sends nothing (measured before this rule: a Song
+    /// Position, a Continue for the master's Start, and Clocks at about the followed tempo), every
+    /// sending output's row says so, and sending resumes when following ends.
+    pub(crate) fn sync_send_held(&self) -> bool {
+        cfg!(feature = "clock-follow-rig") && self.following_clock()
     }
 
     /// The configured sending outputs whose device is not connected (handed to the sender with the
@@ -550,9 +576,19 @@ impl StudioApp {
 }
 
 #[cfg(test)]
+mod app_clock_tempo_tests;
+#[cfg(test)]
 mod app_follow_admission_tests;
 #[cfg(test)]
 mod app_follow_ingress_tests;
+#[cfg(test)]
+mod app_follow_record_tests;
+#[cfg(test)]
+mod app_follow_recovery_tests;
+#[cfg(test)]
+mod app_follow_rig_tests;
+#[cfg(test)]
+mod app_follow_send_tests;
 #[cfg(test)]
 mod app_follow_tests;
 #[cfg(test)]

@@ -81,6 +81,7 @@ struct Job {
     frames: usize,
     any_solo: bool,
     monitor_only: bool,
+    follow_span: Option<i64>,
     recording: bool,
     monitor_armed: bool,
     no_suspend: bool,
@@ -128,6 +129,7 @@ impl Job {
             frames: 0,
             any_solo: false,
             monitor_only: false,
+            follow_span: None,
             recording: false,
             monitor_armed: true,
             no_suspend: false,
@@ -159,6 +161,7 @@ impl Job {
             frames,
             any_solo,
             monitor_only,
+            follow_span,
             recording,
             monitor_armed,
             no_suspend,
@@ -187,6 +190,7 @@ impl Job {
                 input,
                 input_offset: 0,
                 monitor_only: *monitor_only,
+                follow_span: *follow_span,
                 recording: *recording,
                 monitor_armed: *monitor_armed,
                 no_suspend: *no_suspend,
@@ -1044,6 +1048,7 @@ impl StripPool {
             job.frames = b.frames;
             job.any_solo = b.any_solo;
             job.monitor_only = b.live.monitor_only;
+            job.follow_span = b.live.follow_span;
             job.recording = b.live.recording;
             job.monitor_armed = b.live.monitor_armed;
             job.no_suspend = b.live.no_suspend;

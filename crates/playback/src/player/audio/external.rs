@@ -17,6 +17,10 @@ std::thread_local! {
     /// host time is frame-derived, `base + output_frame / device rate`, instead of the real clock,
     /// so external MIDI stamps follow the frames rendered, not how fast the test thread runs.
     pub(in crate::player) static FRAME_CLOCK_BASE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Test seam (clock follow, rig run 8): the device's TRUE host nanoseconds per output frame
+    /// for [`FRAME_CLOCK_BASE`] and [`FRAME_PRESENTATION`] (a device running fast or slow against
+    /// host time); `None`: exactly its nominal rate.
+    pub(in crate::player) static FRAME_NS: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -41,6 +45,9 @@ std::thread_local! {
 #[cfg(test)]
 pub(in crate::player) fn frame_clock_now(output_frame: u64, device_rate: u32) -> Option<u64> {
     let base = FRAME_CLOCK_BASE.get()?;
+    if let Some(per) = FRAME_NS.get() {
+        return Some(base.saturating_add((output_frame as f64 * per) as u64));
+    }
     let ns = u128::from(output_frame) * 1_000_000_000 / u128::from(device_rate.max(1));
     Some(base.saturating_add(u64::try_from(ns).unwrap_or(u64::MAX)))
 }
@@ -74,6 +81,10 @@ pub(in crate::player) struct External {
     /// The loop end of a wrap the transport just made: the next block's jump is that wrap when the
     /// block before ended there, else a locate past the loop end.
     wrap_next: Option<Samples>,
+    /// Clock follow (rig builds): the session samples the next block covers while following plays
+    /// (its musical span), else `None` (its frames). Set by the callback before each block.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_span: Option<i64>,
 }
 
 /// One track's clip notes on its external destination: the note-ons sent and not yet ended, per
@@ -152,7 +163,15 @@ impl External {
             jumped: Vec::with_capacity(MAX_DESTINATIONS),
             re_anchored: false,
             wrap_next: None,
+            #[cfg(feature = "clock-follow-rig")]
+            follow_span: None,
         }
+    }
+
+    /// Clock follow (rig builds): the session samples the next block covers (`None`: its frames).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(in crate::player) fn set_follow_span(&mut self, span: Option<i64>) {
+        self.follow_span = span;
     }
 
     /// At callback entry: the host time now and the output frame about to be filled.
@@ -227,6 +246,20 @@ impl External {
             })
         };
         let at = |offset: usize| at_from(block.host_ns, offset);
+        // Clock follow (rig builds): while following plays, the block's events are read over its
+        // musical span and each goes out at its frame (as the internal instruments' are), and the
+        // next block continues where that span ends: not a locate, nothing released or chased again.
+        // A block held at the follower's cap covers no session samples: it scans nothing, sends
+        // nothing new and the next block is expected where this one is, its notes held.
+        #[cfg(feature = "clock-follow-rig")]
+        let (scan, warp) = match self.follow_span.filter(|n| *n != block.frames as i64 && *n >= 0 && block.frames > 0) {
+            Some(0) => (0, None),
+            Some(span) => (usize::try_from(span).unwrap_or(block.frames), Some(span as f64 / block.frames as f64)),
+            None => (block.frames, None),
+        };
+        #[cfg(not(feature = "clock-follow-rig"))]
+        let (scan, warp): (usize, Option<f64>) = (block.frames, None);
+        let to_frame = |offset: usize| warp.map_or(offset, |w| ((offset as f64 / w) as usize).min(block.frames.saturating_sub(1)));
         let edited = self.plan.replace(block.plan).is_some_and(|p| p != block.plan);
         if !block.playing {
             if self.was_playing {
@@ -351,7 +384,7 @@ impl External {
             {
                 release_unsounded(out, h, session, track, owned, &block);
             }
-            transit_mix::external_midi_events_owned(session, track, owned, block.position, block.frames, frame, chase || jumped, |event| {
+            transit_mix::external_midi_events_owned(session, track, owned, block.position, scan, frame, chase || jumped, |event| {
                 // A muted track still ends its notes.
                 if silent && !transit_midi_io::is_release(event.message()) {
                     return;
@@ -359,7 +392,7 @@ impl External {
                 let message = OutEvent {
                     kind: Kind::Message,
                     track: track.id.0,
-                    at_ns: at_from(host, event.offset),
+                    at_ns: at_from(host, to_frame(event.offset)),
                     bytes: event.bytes,
                     len: event.len,
                     delay_ns: 0,
@@ -410,7 +443,7 @@ impl External {
             });
         }
         self.was_playing = true;
-        self.next = block.position.checked_add(block.frames as i64);
+        self.next = block.position.checked_add(scan as i64);
     }
 
     /// An edit was adopted during playback: each note a track holds beyond what its clips still

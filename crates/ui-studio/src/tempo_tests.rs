@@ -455,6 +455,72 @@ fn a_tempo_change_moves_ticks_material_with_the_bars_and_leaves_samples_audio_in
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The timeline is locked on musical time (the maintainer, 2026-12-17): a tempo change leaves every
+/// bar line where it was drawn (only zoom and scroll move them), and an unstretched audio clip
+/// keeps its start on its bar while its length in bars follows the tempo. A one-bar clip saved at
+/// 120 at bar 2, on an audio track of each timebase; the session's tempo set to 150 by hand: the
+/// clip should start on bar 2 and span 1.25 bars, drawn on bar 2's line, 1.25 drawn bars wide, and
+/// the bar lines should be drawn where they were. Every departure is collected and reported.
+#[test]
+#[ignore = "known defect on main: a tempo change redraws the bar grid (zoom is samples per pixel), and an audio clip on a samples-timebase track (the audio default) keeps its sample start, off its bar"]
+fn a_tempo_change_by_hand_keeps_the_bar_grid_and_an_audio_clips_start_on_its_bar() {
+    let mut t = T::new();
+    t.app.run("view.zoom_to", json!({"samples_per_px": 400.0})).ok();
+    let bar: i64 = 96_000;
+    let mut clips = Vec::new();
+    for (name, ticks) in [("Samples", false), ("Ticks", true)] {
+        let track = t.track(json!({"kind": "audio", "format": "mono", "name": name}));
+        if ticks {
+            t.app.run("track.timebase", json!({"tracks": [track.0], "ticks": true})).unwrap();
+        }
+        let s = t.app.engine.session_mut();
+        let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; bar as usize]] };
+        let src = transit_engine::io::add_source(s, name, buf, None, transit_audio_io::FileFormat::Wav);
+        let id = s.new_clip_id();
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::audio(id, name, src, 0, bar, bar));
+        clips.push((name, id));
+    }
+    t.frames(3);
+    let lines = |t: &T| {
+        let mut v = t.bar_xs.clone();
+        v.sort_by(f32::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        v
+    };
+    let grid_before = lines(&t);
+    assert!(grid_before.len() > 3, "bar lines: {grid_before:?}");
+    t.app.set_tempo_at(0, 150.0, None);
+    t.frames(3);
+    let grid_after = lines(&t);
+    let mut departures = Vec::new();
+    if grid_after != grid_before {
+        departures.push(format!("the bar lines moved: {grid_before:?} -> {grid_after:?}"));
+    }
+    let bar_px = grid_after[2] - grid_after[1];
+    let s = t.app.engine.session();
+    let bar_ticks = 4.0 * transit_time::TICKS_PER_QUARTER as f64;
+    for (name, id) in clips {
+        let c = s.find_clip(id).unwrap().1;
+        let in_bars = |x: i64| s.tempo.samples_to_ticks_f(x, s.sample_rate) / bar_ticks;
+        let (start, len) = (in_bars(c.start), in_bars(c.end()) - in_bars(c.start));
+        if (start - 1.0).abs() > 1e-6 {
+            departures.push(format!("{name}: the clip starts at bar {:.4}, not on bar 2", start + 1.0));
+        }
+        if (len - 1.25).abs() > 1e-6 {
+            departures.push(format!("{name}: the clip spans {len:.4} bars, not 1.25"));
+        }
+        let r = t.app.arrange.layout.clips.iter().find(|r| r.id == id.0).unwrap().rect;
+        if !grid_after.iter().any(|x| (x - r[0]).abs() <= 1.0) {
+            departures.push(format!("{name}: drawn from x {} on no bar line {grid_after:?}", r[0]));
+        }
+        let drawn = (r[2] - r[0]) / bar_px;
+        if (drawn - 1.25).abs() > 0.01 {
+            departures.push(format!("{name}: drawn {drawn:.4} drawn bars wide, not 1.25"));
+        }
+    }
+    assert!(departures.is_empty(), "{departures:#?}");
+}
+
 fn silent_wav(frames: u32) -> Vec<u8> {
     let data = frames * 2;
     let mut b = Vec::new();

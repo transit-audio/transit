@@ -169,6 +169,15 @@ impl Port<Sequence> for PlayerPort<'_> {
             // playback continues; the take waits for its receipt's applied frame.
             Submission::EndingRecordOff => submit::record_off(p),
             Submission::Stop => {
+                // Clock follow (rig builds): every Stop the host submits is logged with the host's
+                // phase and the call path, so a stop of followed playback names its source.
+                #[cfg(feature = "clock-follow-rig")]
+                log::info!(
+                    "clock follow (rig): host Stop submitted in phase {:?} (following {}); from:\n{}",
+                    app.lifecycle.phase,
+                    app.following_clock(),
+                    std::backtrace::Backtrace::force_capture()
+                );
                 let result = submit::stop(p);
                 if result.is_ok() {
                     app.admission.record_from_stopped = false;

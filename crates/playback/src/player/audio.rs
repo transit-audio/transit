@@ -28,6 +28,8 @@ pub(in crate::player) use external::FRAME_CLOCK_BASE;
 pub(in crate::player) use external::FRAME_PRESENTATION;
 #[cfg(test)]
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
+#[cfg(feature = "clock-follow-rig")]
+pub(in crate::player) mod follow;
 mod midi;
 mod render;
 mod tempo;
@@ -180,6 +182,20 @@ struct Transport {
     clock_now: Option<u64>,
     /// A recording start waiting for the output clock to validate, retried each block.
     waiting: Option<Waiting>,
+    /// Clock follow (rig builds, S7): a Record from stopped while following, held (its ticket
+    /// Waiting, no deadline) until the followed start, where it latches.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_record: Option<Waiting>,
+    /// Clock follow (rig builds, S7): while following plays, the followed session sample the next
+    /// consumed output frame presents (the playhead's mapping); a punch latches there.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_at: Option<Samples>,
+    /// Clock follow (rig builds, S7 B2): the pass latched at a followed position (`follow_at`): its
+    /// ticket's sequence, the latch's output frame and session sample. While that pass records and
+    /// following plays, each captured MIDI event's frame is the frame a unit-rate clock from this
+    /// latch gives its followed position ([`follow::FollowStamp`]).
+    #[cfg(feature = "clock-follow-rig")]
+    follow_pass: Option<(u64, u64, Samples)>,
     /// How long such a start may wait, in output frames (one second).
     wait_frames: u64,
     /// The shown position while a start leads in (#725): until the output frame `until`, which
@@ -311,6 +327,10 @@ pub(super) struct Audio {
     panic_payload: RetainedPanic,
     clock_reader: Option<device_clock::service::SnapshotReader>,
     clock_origin: device_clock::HostOrigin,
+    /// Clock follow (rig builds, slice 1 checkpoint 1b): the followed source and transit's
+    /// arrangement position while following.
+    #[cfg(feature = "clock-follow-rig")]
+    follow: follow::Follow,
 }
 
 /// Tests: where [`Audio::press_hook`] runs.
@@ -456,6 +476,8 @@ impl Audio {
                 panic_payload: RetainedPanic(None),
                 clock_reader: None,
                 clock_origin: device_clock::HostOrigin::default(),
+                #[cfg(feature = "clock-follow-rig")]
+                follow: follow::Follow::default(),
                 transport: Transport {
                     timeline,
                     history: timeline_map::History::default(),
@@ -485,6 +507,12 @@ impl Audio {
                     clock_map: None,
                     clock_now: None,
                     waiting: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_record: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_at: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_pass: None,
                     wait_frames: u64::from(device_rate),
                     hold: None,
                     realign: false,
@@ -611,6 +639,8 @@ impl Audio {
             self.plans.write_presented_to(block.saturating_add(self.read.last_consumed(step)).saturating_add(1));
         }
         self.transport.consumed(frames, &self.shared)?;
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_playhead()?;
         if self.transport.playing
             && !self.transport.loop_engaged
             && let Some(end) = self.transport.end
@@ -734,14 +764,47 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
+        // Clock follow (rig builds): while a source is followed its master owns the transport
+        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is
+        // the follow step's (read from the host's wanted cycle at every block, slice 3), so a
+        // SetLoop does not engage the timeline's own loop either.
+        #[cfg(feature = "clock-follow-rig")]
+        let following = self.follow.active();
+        #[cfg(feature = "clock-follow-rig")]
+        let follow_shared = &self.shared.follow_cycle;
+        // The master owns transport even while its source is missing (no follower runs).
+        #[cfg(feature = "clock-follow-rig")]
+        let owned = following || follow_shared.owned();
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
+            #[cfg(feature = "clock-follow-rig")]
+            if following
+                && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
+            {
+                return ActionResult::Applied;
+            }
+            // S7 (rig builds): a Record from stopped while following does not start transit (the
+            // master owns the transport): it is held until the followed start and latches there
+            // (no count-in, no pre-roll). While following plays it is a punch at the followed
+            // position (a start the callback made before the host saw it playing).
+            #[cfg(feature = "clock-follow-rig")]
+            let event = match event {
+                action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if owned && !transport.playing => {
+                    return transport.follow_hold_record(ticket, sequence);
+                }
+                action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if following => {
+                    action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: None, end: None, looped: None, count_in: None } }
+                }
+                other => other,
+            };
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
                 && !sources.permits(note.source.port, note.source.generation)
             {
@@ -760,6 +823,11 @@ impl Audio {
             let ahead = if transport.discard_pending { 0 } else { read.ahead_after(pending, sample_rate * u64::from(transport.speed)) };
             let before = (transport.pass, transport.recording, transport.count_in.is_some());
             let result = transport.command(event, live, ahead);
+            // S7 (rig builds): a punch-out while following also publishes its followed position.
+            #[cfg(feature = "clock-follow-rig")]
+            if let ActionResult::RecordingStopped { ticket, .. } = result {
+                transport.follow_record_off(ticket, follow_shared);
+            }
             // T1', a look after every transition (ADR 0073 S5, review delta3 items 1 and 2): a
             // command that changed the pass, recording or count-in state (a latch, a record-off, a
             // count-in, a Stop) is followed by a press look here, before the loop takes another
@@ -830,6 +898,9 @@ impl Audio {
         let owner = owner_ticket.map_or(0, start::Ticket::sequence);
         #[cfg(test)]
         self.run_press_hook(PressHookAt::BeforeMidiService);
+        // S7 B2 (rig builds): while a followed pass records, captured events carry its stamp.
+        #[cfg(feature = "clock-follow-rig")]
+        let stamp = self.follow_stamp();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
@@ -838,6 +909,8 @@ impl Audio {
         let press_midi = &mut self.press_midi;
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
+        #[cfg(feature = "clock-follow-rig")]
+        let follow = &self.follow;
         // Whether this service pushed an event for `owner` (K1 after the service, review 1A).
         let mut pushed = false;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
@@ -907,6 +980,17 @@ impl Audio {
                 if let Some(hook) = press_hook.as_mut() {
                     hook(PressHookAt::BeforeCapturePush);
                 }
+                // S7 B2: at its followed position, measured from the pass's latch at the device rate.
+                #[cfg(feature = "clock-follow-rig")]
+                let event = crate::midi_capture::CapturedEvent {
+                    frame: stamp
+                        .and_then(|s| {
+                            let session = live.engine().session();
+                            s.frame(output, event.press, follow, &session.tempo, session.sample_rate)
+                        })
+                        .unwrap_or(event.frame),
+                    ..event
+                };
                 capture.push(event);
                 pushed = true;
             } else if press.is_none() && (admitted || write.is_some()) {
@@ -982,5 +1066,31 @@ pub(crate) fn next_loop_revision() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_audio_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_cycle_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_external_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_join_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_order_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_press_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_rate_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_record_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_recovery_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_spp_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_step_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_stop_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_tests;
 #[cfg(test)]
 mod tests;

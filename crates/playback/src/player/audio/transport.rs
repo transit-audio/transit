@@ -83,7 +83,7 @@ impl Transport {
     }
 
     /// The host time presenting `output_frame`, when the device clock map is valid.
-    fn presented(&self, output_frame: u64) -> Option<u64> {
+    pub(super) fn presented(&self, output_frame: u64) -> Option<u64> {
         match (self.clock_map, self.clock_now) {
             (Some(map), Some(now)) => map.frame_to_host(self.clock_key, output_frame, now).ok(),
             _ => None,
@@ -173,7 +173,7 @@ impl Transport {
     /// timeline cannot represent (a start within it of the earliest position) restarts the
     /// converter instead, so `from` is presented on the next consumed frame.
     #[allow(clippy::too_many_arguments)]
-    fn record_within(
+    pub(super) fn record_within(
         &mut self,
         ticket: start::Ticket,
         from: Option<Samples>,
@@ -219,6 +219,14 @@ impl Transport {
                 return Err(ActionResult::RecordingNotPlaying);
             }
             let position = timeline.position().map_err(ActionResult::Timeline)?;
+            // Clock follow (rig builds, S7): a punch while following plays latches at the followed
+            // position its frame presents, not the unit-rate timeline's (which runs on from the
+            // followed start at one session sample per frame).
+            #[cfg(feature = "clock-follow-rig")]
+            let position = match (from, self.follow_at) {
+                (None, Some(sample)) => timeline_map::Position { sample, fraction: 0, denominator: 1 },
+                _ => position,
+            };
             // The timeline plays through the frames still presenting what was rendered before and
             // reaches `from` on the frame that presents it (#724, #725).
             let requested = if from.is_some() { ahead } else { 0 };
@@ -260,6 +268,15 @@ impl Transport {
         let press_output =
             pressed.and_then(|ns| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
         self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
+        // Clock follow (rig builds, B5): a punch latched at the followed position has its press lead
+        // history moved by the latch's distance from the unit-rate timeline, so the lead ends at it.
+        #[cfg(feature = "clock-follow-rig")]
+        if from.is_none()
+            && pressed.is_some()
+            && let Ok(unit) = self.timeline.position()
+        {
+            self.record_start.shift_press_lead(ticket, point.position.sample - unit.sample);
+        }
         if !self.record_start.start_placed_reading(ticket, point, basis.input_frame, basis.read_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }
@@ -288,6 +305,14 @@ impl Transport {
         // A recording latch clears the continuation, so a take is recorded against material at
         // its stored place (ADR 0066 sections 5 and 7).
         live.clear_continuation();
+        // S7 B2: a pass latched at a followed position stamps its captured MIDI from this latch.
+        #[cfg(feature = "clock-follow-rig")]
+        {
+            self.follow_pass = match (from, self.follow_at) {
+                (None, Some(_)) => Some((ticket.sequence(), point.output_frame, point.position.sample)),
+                _ => None,
+            };
+        }
         self.recording = true;
         self.pass = Some(ticket);
         // The press path's view of this pass's press from now on (`Audio::follow_press`).
@@ -360,12 +385,17 @@ impl Transport {
     }
 
     /// Drop a count-in under way, withdrawing its recording start.
-    fn end_count_in(&mut self) {
+    pub(super) fn end_count_in(&mut self) {
         if let Some(waiting) = self.waiting.take() {
             self.record_start.cancel(waiting.ticket);
         }
         if let Some(counting) = self.count_in.take() {
             self.record_start.cancel(counting.ticket);
+        }
+        // A Record held for the followed start (S7, rig builds) is withdrawn the same way.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(held) = self.follow_record.take() {
+            self.record_start.cancel(held.ticket);
         }
     }
 
@@ -390,7 +420,7 @@ impl Transport {
     /// frames after the next consumed one, and the playhead shows it until then. A lead the
     /// timeline cannot represent (a start within it of the earliest position) restarts the
     /// converter instead, so the position is presented on the next consumed frame.
-    fn lead_in(&mut self, from: Samples, ahead: u64) {
+    pub(super) fn lead_in(&mut self, from: Samples, ahead: u64) {
         match self.timeline.lead_in(ahead) {
             Ok(()) if ahead == 0 => self.realign = true,
             Ok(()) => {

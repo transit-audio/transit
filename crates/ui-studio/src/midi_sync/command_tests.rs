@@ -34,6 +34,8 @@ fn playing(app: &mut StudioApp) {
     assert!(!app.host_capabilities().exclusive_ok);
 }
 
+// A default-build fact (Transport and Clock refused); a rig build offers it (app_follow_rig_tests).
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn setter_refusals_come_in_their_order_and_change_nothing() {
     let mut app = with(json!({"inputs": [{"port": p("In"), "mode": "transport"}]}), world(&["Out"], status(vec![], vec![])));
@@ -149,6 +151,8 @@ fn a_successful_change_answers_the_state_with_every_field() {
 /// `mode: "off"` is accepted in every installment and clears a stored request (and the following
 /// stored for it); restored unavailable inputs answer `unavailable` or `ambiguous` with their
 /// route, and every input is listed.
+// A default-build fact (a stored Transport and Clock is unavailable); a rig build follows it.
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn mode_off_clears_a_stored_request_and_inputs_report_their_state() {
     let stored = json!({"inputs": [{"port": p("In"), "mode": "transport_and_clock"}], "following": "transport_and_clock"});
@@ -264,6 +268,8 @@ fn resync_is_requested_only_when_every_check_passes_and_reports_each_admission_o
 /// Unreachable behavior: a restored file setting every unavailable value (input modes, following,
 /// input delays) follows nothing, and every command setting one refuses (`mode: "off"` excepted);
 /// its restored Clock and Idle clock act from slice 2 (a Clock-only output is served).
+// A default-build fact (a restored Transport and Clock is unavailable); a rig build follows it.
+#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     let stored = json!({
@@ -292,4 +298,44 @@ fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     refused(&mut app, "midi.sync_follow", json!({"value": false}), "Transport and Clock is not available in this build.");
     assert!(app.run("midi.sync_output", json!({"port": p("Out"), "clock": false})).is_ok(), "Clock is available");
     assert!(app.run("midi.sync_input", json!({"port": p("In"), "mode": "off"})).is_ok());
+}
+
+/// The rig-build counterpart of the test above: a Transport and Clock preference chosen through the
+/// command and saved is followed after a restart. The saved preferences are restored into a fresh
+/// app on a fresh Player (the stored preferences set from their saved JSON, as the tests above
+/// restore them); the app's own frame loop hands the restored source over, the follow view reaches
+/// `following` with Transport and Clock for that input, and the followed port is opened.
+#[cfg(feature = "clock-follow-rig")]
+#[test]
+fn a_restored_transport_and_clock_is_followed_after_a_restart() {
+    use super::app_sync_tests::{Rig, port_json_of};
+    use transit_midi_io::fake::Fake;
+    use transit_model::midi_sync::SyncMode;
+    const { assert!(transit_model::midi_sync::RIG_BUILD, "the rig feature turns on the model's rig build") };
+    // Before the restart: chosen through the command, as the Follow row does.
+    let saved = {
+        let fake = Fake::default();
+        let drum = fake.add_input("Drum");
+        let mut r = Rig::new(fake, "rig-follow-restore-before");
+        r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+        r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+        assert_eq!(r.app.ui.midi_sync.requested_source().map(|i| i.mode), Some(SyncMode::TransportAndClock));
+        assert!(r.app.ui.midi_sync.following_on(), "a new choice is followed");
+        serde_json::to_value(&r.app.ui.midi_sync).unwrap()
+    };
+    // After the restart: a fresh app and Player, the same device, the saved preferences restored.
+    let fake = Fake::default();
+    fake.add_input("Drum");
+    let mut r = Rig::new(fake, "rig-follow-restore-after");
+    r.app.ui.midi_sync = serde_json::from_value(saved.clone()).unwrap();
+    r.until("the restored source is followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    let view = r.app.follow_view(&r.app.sync_world());
+    assert_eq!(view.mode, SyncMode::TransportAndClock, "restored {saved}");
+    assert_eq!(view.source.as_ref().map(|s| s.name.as_str()), Some("Drum"));
+    assert!(view.following && view.effective(), "restored {saved}");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    // The command reply agrees.
+    let state = r.run("midi.sync", json!({})).unwrap();
+    assert_eq!(state["follow"]["state"], "following");
+    assert_eq!((state["follow"]["mode"].clone(), state["follow"]["effective"].clone()), (json!("transport_and_clock"), json!(true)));
 }

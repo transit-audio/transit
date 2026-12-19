@@ -52,6 +52,47 @@ fn a_note_held_at_stop_ends_at_the_stop_sample_and_a_stray_release_is_ignored() 
     assert_eq!(built[0].sequence.notes.len(), 1);
 }
 
+/// A release and a note-on of the same key at one offset keep their captured order (the sort is
+/// stable): the release closes only what was held before it, and the new note runs to its own
+/// release, whether the release had a note-on in the take or not.
+#[test]
+fn a_release_then_a_note_on_at_one_offset_leaves_the_new_note_whole() {
+    let (tempo, sr) = tempo();
+    let q = TICKS_PER_QUARTER;
+    for (events, expected) in [
+        (vec![off(12_000, 60), on(12_000, 60), off(36_000, 60)], vec![(60, q / 2, q)]),
+        (vec![on(0, 60), off(12_000, 60), on(12_000, 60), off(36_000, 60)], vec![(60, 0, q / 2), (60, q / 2, q)]),
+    ] {
+        let built = build(&tempo, sr, &events, &cut(0, 48_000));
+        let notes: Vec<_> = built.iter().flat_map(|b| b.sequence.notes.iter().map(|n| (n.pitch, n.start, n.length))).collect();
+        assert_eq!(notes, expected, "{events:?}");
+    }
+}
+
+/// Two tracks recording the same keyboard, each given the release of a key pressed before the
+/// take (no note-on of it in the take) and then the same key played: on each track the stray
+/// release is ignored, makes no note, and does not close the note played after it.
+#[test]
+fn a_stray_release_is_ignored_per_track_and_never_closes_a_later_note() {
+    let (tempo, sr) = tempo();
+    let u = TrackId(2);
+    let mut events = Vec::new();
+    for track in [T, u] {
+        for e in [off(0, 60), on(12_000, 60), off(36_000, 60), off(40_000, 62)] {
+            events.push(RecEvent { track, ..e });
+        }
+    }
+    events.sort_by_key(|e| e.offset);
+    let built = build(&tempo, sr, &events, &cut(0, 48_000));
+    let notes = |t: TrackId| -> Vec<(u8, i64, i64)> {
+        built.iter().filter(|b| b.track == t).flat_map(|b| b.sequence.notes.iter().map(|n| (n.pitch, n.start, n.length))).collect()
+    };
+    let q = TICKS_PER_QUARTER;
+    for t in [T, u] {
+        assert_eq!(notes(t), vec![(60, q / 2, q)], "{t:?}: the played note whole, nothing of the stray releases");
+    }
+}
+
 #[test]
 fn controllers_are_kept_with_or_without_notes_and_nothing_played_makes_nothing() {
     let (tempo, sr) = tempo();

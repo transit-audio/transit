@@ -37,6 +37,8 @@ pub(crate) mod external_return;
 mod fault_status_tests;
 pub(crate) use drive::HostLifecycle;
 #[cfg(test)]
+pub(crate) use drive::submissions;
+#[cfg(test)]
 mod error_status_tests;
 #[cfg(test)]
 mod gates_tests;

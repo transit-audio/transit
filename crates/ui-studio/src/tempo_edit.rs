@@ -236,6 +236,10 @@ pub(crate) fn register(app: &mut StudioApp, name: &str, r: Rect) {
 }
 
 pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
+    if let Some(followed) = app.followed_tempo() {
+        read_only_field(app, ui, &followed);
+        return;
+    }
     let g = governing_tempo(app);
     let editing = app.tempo_ui.edit.is_some();
     let sense = if editing { Sense::hover() } else { Sense::click_and_drag() };
@@ -320,6 +324,27 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
     let tip = if g.tick > 0 { format!("Tempo at bar {}", g.bar) } else { "Tempo".to_string() };
     crate::help::hover(ui, &resp, crate::help::Id::TransportTempo);
     resp.on_hover_text(tempo_tip(&tip, cfg!(target_os = "macos")));
+}
+
+/// The tempo field while transit follows an external clock (ADR 0043 amendment 2026-12-07 (2) item
+/// 7; clock follow slice 1): read-only whatever the transport phase, its usual 92 by 26 frame
+/// without the hover fill or the drag, a 1 px `line.inset` edge and Lucide `lock` at 10 px in
+/// `ink.arrow` left of the value; its hover is item 4.1's text.
+fn read_only_field(app: &mut StudioApp, ui: &mut Ui, followed: &crate::midi_sync::clock_tempo::FollowedTempo) {
+    const LOCK: f32 = 10.0;
+    const GAP: f32 = 4.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(92.0, 26.0), Sense::hover());
+    register(app, "tempo", r);
+    let p = ui.painter();
+    p.rect_filled(r, RADIUS, TOKENS.bg);
+    p.rect_stroke(r, RADIUS, egui::Stroke::new(1.0, TOKENS.line_inset), egui::StrokeKind::Inside);
+    let font = crate::theme::mono(ui.ctx(), 13.0);
+    let text = followed.text();
+    let width = p.layout_no_wrap(text.clone(), font.clone(), TOKENS.text).size().x;
+    let left = r.center().x - (LOCK + GAP + width) / 2.0;
+    crate::icons::paint(p, pos2(left + LOCK / 2.0, r.center().y), Icon::Lock, LOCK, TOKENS.ink_arrow);
+    p.text(pos2(left + LOCK + GAP, r.center().y), Align2::LEFT_CENTER, text, font, TOKENS.text);
+    resp.on_hover_text(crate::midi_sync::clock_tempo::TEMPO_FOLLOWS);
 }
 
 /// The field's tooltip: the tenths modifier is named for the platform (Cmd on macOS, Ctrl elsewhere).

@@ -42,7 +42,7 @@ impl MixEngine {
             let n = self
                 .plan
                 .as_deref()
-                .filter(|p| !p.faulted && !self.monitor_only)
+                .filter(|p| !p.faulted && !self.monitor_only && self.follow_span.is_none())
                 .map_or(remaining, |p| p.session.tempo.render_span(at, remaining, p.session.sample_rate));
             self.block_deadline = deadline;
             self.render_sub_block(at, n, out, offset);

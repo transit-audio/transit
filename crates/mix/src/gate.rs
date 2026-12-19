@@ -105,11 +105,22 @@ pub(crate) struct LaneGate<'a> {
     leave_run: (bool, Samples),
     next: Samples,
     stopped: bool,
+    /// The block's start and pace, and the frames counted so far: frame `i` brings the window to
+    /// session sample `pace.at(pos, i)` (one sample a frame while playing; while following, the
+    /// samples of its musical span, so a mute lands at its musical place).
+    pos: Samples,
+    pace: crate::pace::Pace,
+    i: usize,
+    /// Following (decided once per block): only then does a frame move the window by other than
+    /// one session sample.
+    follow: bool,
 }
 
 impl<'a> LaneGate<'a> {
-    /// The lane gate of `lane` for a block starting at `pos` (every sample at `pos` when `stopped`).
-    pub(crate) fn new(lane: StepLane<'a>, n: u32, pos: Samples, stopped: bool) -> Self {
+    /// The lane gate of `lane` for a block starting at `pos` (every sample at `pos` when stopped).
+    pub(crate) fn new(lane: StepLane<'a>, n: u32, pos: Samples, pace: impl Into<crate::pace::Pace>) -> Self {
+        let pace = pace.into();
+        let stopped = pace.stopped();
         let w = Samples::from(n);
         let (points, index) = (lane.points, lane.index);
         if points.is_empty() {
@@ -124,6 +135,10 @@ impl<'a> LaneGate<'a> {
                 leave_run: run,
                 next: pos,
                 stopped,
+                pos,
+                pace,
+                i: 0,
+                follow: !stopped && !pace.unit(),
             };
         }
         // Stopped: `c_a(pos)` at every sample. Playing: `c_a(pos - 1)`, and each sample moves on.
@@ -140,16 +155,20 @@ impl<'a> LaneGate<'a> {
             leave_run: run,
             next: pos,
             stopped,
+            pos,
+            pace,
+            i: 0,
+            follow: !stopped && !pace.unit(),
         }
     }
 
     /// `Some(c_a)` when the count is one value over the block of `frames` from `pos`.
-    pub(crate) fn constant(lane: StepLane<'_>, n: u32, pos: Samples, frames: usize, stopped: bool) -> Option<u32> {
+    pub(crate) fn constant(lane: StepLane<'_>, n: u32, pos: Samples, frames: usize, pace: impl Into<crate::pace::Pace>) -> Option<u32> {
         if lane.points.is_empty() {
             return Some(n);
         }
         let w = Samples::from(n);
-        let last = if stopped { pos } else { pos.saturating_add(Samples::try_from(frames.saturating_sub(1)).unwrap_or(Samples::MAX)) };
+        let last = pace.into().at(pos, frames.saturating_sub(1));
         uniform(lane.points, lane.index, pos.saturating_sub(w - 1), last).map(|aud| if aud { n } else { 0 })
     }
 
@@ -159,6 +178,24 @@ impl<'a> LaneGate<'a> {
         if self.lane.points.is_empty() || self.stopped {
             return self.count;
         }
+        // One session sample a frame: the window moves on by one.
+        if !self.follow {
+            self.step();
+            return self.count;
+        }
+        // The window moves through every session sample up to this frame's (one while playing;
+        // none, one or more while following).
+        let to = self.pace.at(self.pos, self.i);
+        self.i += 1;
+        while self.next <= to {
+            self.step();
+        }
+        self.count
+    }
+
+    /// Moves the window on by one session sample.
+    #[inline]
+    fn step(&mut self) {
         let p = self.next;
         self.next = p.saturating_add(1);
         let (points, index) = (self.lane.points, self.lane.index);
@@ -171,7 +208,6 @@ impl<'a> LaneGate<'a> {
         }
         let (into, out) = (self.enter_run.0, self.leave_run.0);
         self.count = (self.count + u32::from(into)).saturating_sub(u32::from(out)).min(self.n);
-        self.count
     }
 }
 
@@ -258,12 +294,13 @@ impl<'a> GateRun<'a> {
     /// `pos`), counted in ramps of `n` samples. A ramp of 0 samples (a strip's state before its first
     /// render, `StripGains::default()`) counts as 1, so the ratio is never `0 / 0`: its hand run is
     /// then at 0 and the gate is exactly 0, never NaN.
-    pub(crate) fn new(hand: HandRun, lane: StepLane<'a>, n: u32, pos: Samples, frames: usize, stopped: bool) -> Self {
+    pub(crate) fn new(hand: HandRun, lane: StepLane<'a>, n: u32, pos: Samples, frames: usize, pace: impl Into<crate::pace::Pace>) -> Self {
+        let pace: crate::pace::Pace = pace.into();
         let n = n.max(1);
         let nn = f64::from(n) * f64::from(n);
-        let fixed = if hand.at_rest() { LaneGate::constant(lane, n, pos, frames, stopped).map(|c| f64::from(hand.h0 * c) / nn) } else { None };
+        let fixed = if hand.at_rest() { LaneGate::constant(lane, n, pos, frames, pace).map(|c| f64::from(hand.h0 * c) / nn) } else { None };
         // `c_h · c_a` stays below 2^53 through 768 kHz (`N_s` 3,840), so the ratio is one division.
-        GateRun { hand, lane: LaneGate::new(lane, n, pos, stopped), fixed, nn, i: 0 }
+        GateRun { hand, lane: LaneGate::new(lane, n, pos, pace), fixed, nn, i: 0 }
     }
 
     /// The gate of a block whose read positions jump inside it (a piece boundary, #614 P.6): one
@@ -323,6 +360,8 @@ pub(crate) struct StripGains {
     pub(crate) block: HandRun,
     pub(crate) send_block: [HandRun; SEND_SLOTS],
     pub(crate) stopped: bool,
+    /// The block's pace (stopped, playing, or following), for the routing's lanes.
+    pub(crate) pace: crate::pace::Pace,
     /// The block's switch ramp length `N_s` (decision 9).
     pub(crate) n: u32,
     /// The block's continuous-control ramp length `N_c` (decision 9), for the routing's hand ramps.

@@ -913,6 +913,12 @@ pub struct Processing<'a> {
 }
 
 impl Processing<'_> {
+    /// Clock follow (rig builds, S7 B2): the active engine, read only (a captured event's followed
+    /// position reads the saved tempo map).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) fn engine(&self) -> &MixEngine {
+        self.audio.engine()
+    }
     /// A recording latch: the continuation state goes (ADR 0066 section 7).
     pub fn clear_continuation(&mut self) {
         if !self.audio.faulted() {
@@ -1136,6 +1142,11 @@ impl Audio {
     pub fn set_metronome(&mut self, gain: f32, count_in: Option<transit_mix::CountInClick>) {
         self.mix.metronome_gain = gain;
         self.mix.count_in = count_in;
+    }
+    /// Clock follow (rig builds): the session samples the next block covers while following plays.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_follow_span(&mut self, span: Option<i64>) {
+        self.mix.follow_span = span;
     }
     pub fn reset(&mut self) {
         if !self.faulted() {

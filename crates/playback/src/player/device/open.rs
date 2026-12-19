@@ -125,6 +125,19 @@ impl Player {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::ingress_scan_held_for_test)).unwrap_or(false)
     }
 
+    /// The passes the MIDI ingress worker has completed (`None`: no MIDI side), and a wake for its
+    /// next one: a caller test that delivers to a fake input and then steps the callback waits
+    /// until the count is two past the one it read after delivering, so the callback sees what the
+    /// worker published from that delivery (the worker is a real thread on its own schedule).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_ingress_passes_for_test(&self) -> Option<u64> {
+        let midi = self.midi.try_borrow().ok()?;
+        let native = midi.as_ref()?;
+        native.wake_ingress_for_test();
+        Some(native.ingress_passes_for_test())
+    }
+
     /// ADR 0066 section 5, step 3 (test seam): how many plans with another tempo map the callbacks
     /// of this process have adopted while a take, a count-in or a waiting start held the transport
     /// (the admission fence should have kept each back). Process-wide: compare before and after.
@@ -147,6 +160,15 @@ impl Player {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn step_device_free_frames(&self, frames: usize) {
+        let _ = self.step_device_free_output(frames);
+    }
+
+    /// [`Self::step_device_free_frames`], returning the block's interleaved stereo output (a caller
+    /// test asserts what the device would have played).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn step_device_free_output(&self, frames: usize) -> Vec<f32> {
         // Made before the thread is marked as the audio thread: the block itself allocates nothing.
         let mut block = vec![0.0f32; frames * 2];
         // The caller's thread is the audio thread for this block only: left marked, its later
@@ -154,6 +176,7 @@ impl Player {
         // for a failing test) and its log records deferred.
         let was = crate::on_audio_thread();
         crate::mark_audio_thread();
+        let mut ran = false;
         if let Ok(mut output) = self.test_output.try_borrow_mut()
             && let Some(output) = output.as_mut()
         {
@@ -161,11 +184,24 @@ impl Player {
             if let Some(preview) = &self.preview {
                 preview.pump();
             }
+            // A real driver hands back the memory it played before, never zeros: the block starts
+            // dirty, and the device caller must overwrite all of it.
+            for (i, x) in block.iter_mut().enumerate() {
+                *x = device_free_sentinel(i);
+            }
             output.fill_f32(&mut block);
+            ran = true;
         }
         if !was {
             transit_mix::unmark_audio_thread();
         }
+        let survivor = block.iter().enumerate().position(|(i, x)| ran && x.to_bits() == device_free_sentinel(i).to_bits());
+        assert!(
+            survivor.is_none(),
+            "the device callback left sample {survivor:?} of {} unwritten (the driver's previous block would play again)",
+            block.len()
+        );
+        block
     }
 
     fn shared() -> Arc<Shared> {
@@ -182,6 +218,8 @@ impl Player {
             monitor: Default::default(),
             #[cfg(feature = "test-hooks")]
             skip_actions: AtomicBool::new(false),
+            #[cfg(feature = "clock-follow-rig")]
+            follow_cycle: Default::default(),
         })
     }
 
@@ -336,6 +374,14 @@ impl Player {
         match owner.midi_lane() {
             Ok((control, endpoint)) => match super::native::Native::new(control, player.origin) {
                 Ok(mut native) => {
+                    // Clock follow (rig builds): this Player's callback slot, shared with its own
+                    // ingress worker only.
+                    #[cfg(feature = "clock-follow-rig")]
+                    {
+                        let slot = Arc::new(crate::player::audio::follow::FollowSlot::default());
+                        audio.set_follow(Some(Arc::clone(&slot)));
+                        native.bind_follow_slot(Some(slot));
+                    }
                     audio.set_midi(endpoint);
                     if let Some(out) = native.take_playback() {
                         audio.set_midi_out(out);
@@ -991,6 +1037,13 @@ fn start_system_midi(native: &mut native::Native) {
         }
     }
     native.enable(transit_midi_io::MidiIo::new("transit"));
+}
+
+/// The device-free step's dirty buffer: a value no render produces (every sample the callback
+/// writes is clamped to [-1, 1]).
+#[cfg(feature = "test-hooks")]
+fn device_free_sentinel(i: usize) -> f32 {
+    2.0 + (i % 61) as f32 * 0.25
 }
 
 #[cfg(feature = "test-hooks")]

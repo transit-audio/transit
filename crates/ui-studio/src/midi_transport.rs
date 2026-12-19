@@ -157,11 +157,39 @@ pub(crate) fn decode(bytes: &[u8], id: u8, session: &transit_model::Session) -> 
     Some(Action::Locate(tc.to_samples(rate, session.sample_rate).saturating_sub(session.timecode_start).max(0)))
 }
 
+/// A transport message as a device sends it: the system real-time Start, Continue and Stop, Song
+/// Position (complete or malformed) and MMC. Learned notes and controllers are not: they are the
+/// musician's own controls.
+fn is_transport_message(bytes: &[u8]) -> bool {
+    !matches!(crate::host::lifecycle::decode(bytes), crate::host::lifecycle::Decoded::Other) || bytes.first() == Some(&0xf0)
+}
+
 impl StudioApp {
+    /// Clock follow (rig builds; ADR 0043's three authority domains as the maintainer ruled them
+    /// on 2026-12-16): while a source is followed (`followed`: [`Self::followed_source`] is some)
+    /// under Transport and Clock, the MASTER owns transport. No MIDI input's transport message
+    /// reaches the host lifecycle as a transport button: not the followed source's (its Start,
+    /// Continue and Stop act in the audio callback from the received unit) and not any other
+    /// input's (a follower connected over USB echoes the master's Start, Stop and Continue, and
+    /// such an echo must never start or stop transit: rig run 6). Transit's own controls still
+    /// act: its Stop stops; its Play and Locate do nothing while following. When following ends
+    /// the buttons path is as before.
+    pub(crate) fn master_owns_transport(&self, followed: bool) -> bool {
+        transit_model::midi_sync::RIG_BUILD && followed && self.following_clock()
+    }
+
     /// V5: the offers cancelled, held and deferred work cleared, `recovering`, and the Stop the
     /// row requires; the message says "stopping" while that Stop is submitted or owed (record
     /// section 10).
     fn midi_transport_loss(&mut self) {
+        // While the followed master owns transport the button lane drives nothing, so its loss
+        // cannot have lost a transport instruction: the offers are cancelled and nothing stops (no
+        // V5 Stop: rig run 6, 2026-12-16).
+        if self.master_owns_transport(self.followed_source().is_some()) {
+            log::warn!("clock follow (rig): MIDI transport messages lost while following; offers cancelled, transit keeps following");
+            self.cancel_midi_offers();
+            return;
+        }
         if self.player.is_some() {
             let outer = std::mem::replace(&mut self.admission.active, true);
             self.lifecycle_admit(crate::host::lifecycle::Event::MidiTransportLost, None);
@@ -261,6 +289,7 @@ impl StudioApp {
         let followed = self.followed_source();
         let paths: Vec<crate::midi_sync::source_input::Path> = ordered.iter().map(|e| self.source_path(e, followed.as_ref())).collect();
         let skip = coalesced_with_source(&ordered, &paths, self);
+        let owns = self.master_owns_transport(followed.is_some());
         let mut queued = false;
         // A followed Stop's ingress cutoff was taken in this batch: the button messages after it
         // in the batch were taken before that cutoff, so each is judged by it again.
@@ -282,6 +311,15 @@ impl StudioApp {
                     }
                     running = self.running_for_buttons();
                     recording = self.record_engaged_for_buttons();
+                    continue;
+                }
+                Path::Buttons if owns && is_transport_message(event.raw.message()) => {
+                    log::info!(
+                        "clock follow (rig): {:02x?} from input {} (opening {}) dropped: the followed master owns transport",
+                        event.raw.message(),
+                        event.device,
+                        event.generation
+                    );
                     continue;
                 }
                 Path::Buttons if skip[i] => continue,

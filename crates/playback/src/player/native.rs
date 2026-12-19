@@ -15,6 +15,8 @@ type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
 /// The ingress lookahead every native MIDI input route gives its events, in output-device frames.
 pub(crate) const LOOKAHEAD: u32 = 128;
+#[cfg(feature = "clock-follow-rig")]
+mod follow_log;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;
@@ -303,6 +305,11 @@ pub(super) struct Native {
     guard_view: transport::GuardTransition,
     /// Closes the device thread's full queue refused at a handover, sent again before any open.
     closing: Vec<u64>,
+    /// The followed source last handed to the ingress worker for clock follow (slice 1).
+    follow_sent: Option<ingress::FollowConfig>,
+    /// Clock follow (rig builds): the rig's log of the followed source and the callback.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_log: follow_log::FollowLog,
 }
 
 impl Native {
@@ -339,6 +346,9 @@ impl Native {
             closing: Vec::new(),
             sync_guard: None,
             guard_view: transport::GuardTransition::default(),
+            follow_sent: None,
+            #[cfg(feature = "clock-follow-rig")]
+            follow_log: follow_log::FollowLog::default(),
         })
     }
 
@@ -346,6 +356,15 @@ impl Native {
     /// maps of the runtime's issued plans from `book` (ADR 0043 section 5).
     pub(super) fn bind_sync(&mut self, lane: super::applied::Consumer, book: Arc<crate::plan_bridge::MapBook>) {
         self.out.sync_bind(lane, book);
+    }
+
+    /// Clock follow (rig builds): the followed source publishes to `slot`, this runtime's callback
+    /// slot (one per Player: no other Player's callback reads it). A follower already handed to
+    /// the worker is handed over again, so it publishes there too.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn bind_follow_slot(&mut self, slot: Option<Arc<crate::player::audio::follow::FollowSlot>>) {
+        self.worker.set_follow_slot(slot);
+        self.follow_sent = None;
     }
 
     /// The sync outputs and their switches (none absent: [`Self::configure_sync_absent`]).
@@ -386,6 +405,15 @@ impl Native {
     #[cfg(feature = "test-hooks")]
     pub(super) fn ingress_scan_held_for_test(&self) -> bool {
         self.worker.scan_held()
+    }
+    /// Tests: the ingress worker's completed passes; a wake for its next one.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn ingress_passes_for_test(&self) -> u64 {
+        self.worker.passes()
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn wake_ingress_for_test(&self) {
+        self.worker.wake();
     }
     /// Tests: the output worker is held at the top of its loop (`true`) until let go; whether it
     /// is held there now.
@@ -671,6 +699,11 @@ impl Native {
     pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
         // The hosted transport sender's guard request (the maps reach it through the book).
         self.settle_sync_guard();
+        // Clock follow (rig builds): the rig's log line.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(slot) = self.worker.follow_slot() {
+            self.follow_log.service(self.follow_sent.map(|c| (c.input, c.generation)), slot);
+        }
         // No route of this runtime before the worker has taken all of it (#760).
         if !self.bind() {
             return;

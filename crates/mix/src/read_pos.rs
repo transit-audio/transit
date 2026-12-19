@@ -203,6 +203,10 @@ pub(crate) struct Reads<'a> {
     pos: Samples,
     k_block: i64,
     stopped: bool,
+    /// While following an external clock (clock follow, rig builds): the block's frames spread over
+    /// its musical span from `pos` ([`crate::pace::Pace::Follow`]), read without the history or the
+    /// stage's offset.
+    pace: crate::pace::Pace,
 }
 
 impl<'a> Reads<'a> {
@@ -211,12 +215,27 @@ impl<'a> Reads<'a> {
     /// `history` (a strip's own, or the mix's render positions).
     pub(crate) fn new(history: &'a History, k_block: i64, pos: Samples, delta: usize, stopped: bool) -> Self {
         let delta = i64::try_from(delta).unwrap_or(i64::MAX);
-        Reads { history, k: k_block.saturating_sub(delta), pos, k_block, stopped }
+        Reads { history, k: k_block.saturating_sub(delta), pos, k_block, stopped, pace: crate::pace::Pace::from(stopped) }
     }
 
     /// The reads of a stage with no offset outside any history: the render position, as before #614.
     pub(crate) fn plain(pos: Samples, stopped: bool) -> Reads<'static> {
-        Reads { history: &EMPTY, k: 0, pos, k_block: 0, stopped }
+        Reads { history: &EMPTY, k: 0, pos, k_block: 0, stopped, pace: crate::pace::Pace::from(stopped) }
+    }
+
+    /// These reads at the block's `pace`: while following ([`crate::pace::Pace::Follow`]) frame `i`
+    /// reads `pace.at(pos, i)`, the block's first read position spread over its musical span, with no
+    /// piece boundary inside the block; any other pace leaves the reads as they are.
+    pub(crate) fn paced(self, pace: crate::pace::Pace) -> Self {
+        match pace {
+            crate::pace::Pace::Follow { .. } if !self.stopped => Reads { pace, ..self },
+            _ => self,
+        }
+    }
+
+    /// True while the reads follow an external clock (see [`Reads::paced`]).
+    pub(crate) fn following(&self) -> bool {
+        matches!(self.pace, crate::pace::Pace::Follow { .. })
     }
 
     /// True when every sample reads the parked position.
@@ -229,6 +248,9 @@ impl<'a> Reads<'a> {
     pub(crate) fn segment(&self, i: usize, frames: usize) -> (Samples, usize) {
         if self.stopped {
             return (self.pos, frames);
+        }
+        if self.following() {
+            return (self.pace.at(self.pos, i), frames);
         }
         let kk = self.k.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
         let (p, next) = self.history.at(kk).unwrap_or((Piece { k0: self.k_block, x0: self.pos }, None));

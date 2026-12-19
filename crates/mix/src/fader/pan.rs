@@ -92,14 +92,15 @@ impl<'a> PanTerm<'a> {
         law: F,
         pos: Samples,
         frames: usize,
-        stopped: bool,
+        pace: impl Into<crate::pace::Pace>,
         held: Option<Row>,
         fixed: Option<Row>,
         ramp: RowRampRun,
     ) -> RowRun<'a, F> {
         // `H` is read only while a return runs.
         let held = if self.ret.is_some() { widen(&held.unwrap_or_else(|| law(self.base))) } else { [0.0; MAX_CHANNELS] };
-        let last = if stopped { pos } else { pos.saturating_add(Samples::try_from(frames.saturating_sub(1)).unwrap_or(Samples::MAX)) };
+        let pace = pace.into();
+        let last = pace.at(pos, frames.saturating_sub(1));
         let fixed = match self.lane {
             None => Some(fixed.unwrap_or_else(|| law(self.base))),
             Some((points, index)) => {
@@ -122,7 +123,8 @@ impl<'a> PanTerm<'a> {
             cin_b32: [0.0; MAX_CHANNELS],
             pos,
             i: 0,
-            stopped,
+            pace,
+            parked: !pace.unit(),
         }
     }
 }
@@ -157,10 +159,20 @@ pub(crate) struct RowRun<'a, F> {
     cin_b32: Row,
     pos: Samples,
     i: usize,
-    stopped: bool,
+    /// Stopped or following, every frame reads the lane where it is (the law at that position, no
+    /// knot interpolation, which needs unit steps): [`Self::parked`].
+    pace: crate::pace::Pace,
+    /// Stopped or following (decided once per block).
+    parked: bool,
 }
 
 impl<F: Fn(f32) -> Row> RowRun<'_, F> {
+    /// Stopped (every frame at the block's start) or following (each frame at its musical place):
+    /// each frame takes the law at its own position.
+    fn parked(&self) -> bool {
+        self.parked
+    }
+
     /// `Some(row)` when the row is one value over the whole block (no hand ramp runs).
     pub(crate) fn constant(&self) -> Option<&Row> {
         self.fixed.as_ref().filter(|_| self.ramp.ramp.idle())
@@ -173,8 +185,8 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
         let (Some((points, index)), None) = (self.term.lane, self.fixed) else {
             return widen(&self.fixed.unwrap_or([0.0; MAX_CHANNELS]));
         };
-        let p = if self.stopped { self.pos } else { self.pos.saturating_add(offset as i64) };
-        if self.stopped {
+        let p = self.pace.at(self.pos, offset);
+        if self.parked() {
             self.cin_a = (self.law)(lane_at(points, p));
             self.a = p;
         } else if p >= self.b || p < self.a {
@@ -187,7 +199,7 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
     fn knot_target(&self, p: Samples, offset: usize) -> Row64 {
         let ret = self.term.ret;
         let mut out = [0.0; MAX_CHANNELS];
-        if self.stopped || p == self.a {
+        if self.parked() || p == self.a {
             for (o, (&c, &h)) in out.iter_mut().zip(self.cin_a.iter().zip(&self.held)) {
                 *o = touch::blend(h, f64::from(c), ret, offset);
             }
@@ -205,7 +217,7 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
         let li = frames.saturating_sub(1);
         match (self.term.lane, self.fixed) {
             (Some(_), None) if self.i >= frames => {
-                let p = if self.stopped { self.pos } else { self.pos.saturating_add(li as i64) };
+                let p = self.pace.at(self.pos, li);
                 self.knot_target(p, li)
             }
             _ => self.target_at(li),
@@ -266,8 +278,8 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
         let mut k = 0;
         while k < n {
             let i = self.i;
-            let p = if self.stopped { self.pos } else { self.pos.saturating_add(i as i64) };
-            if self.stopped {
+            let p = if self.parked { self.pace.at(self.pos, i) } else { self.pos.saturating_add(i as i64) };
+            if self.parked() {
                 // Every knot is the parked position: the row is its law there, blended while it
                 // returns.
                 if self.a != p {
@@ -277,7 +289,7 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
             } else if p >= self.b {
                 self.interval(points, index, p);
             }
-            if self.stopped || p == self.a {
+            if self.parked() || p == self.a {
                 let f = ramp.ramp.frac(i);
                 for ((o, (&c, &h)), &from) in out.iter_mut().zip(self.cin_a.iter().zip(&self.held)).zip(&ramp.from).take(nd) {
                     if let Some(x) = o.get_mut(k) {

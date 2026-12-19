@@ -21,9 +21,14 @@ impl StudioApp {
     /// The count-in Record plays first from `at`: `ui.count_in_bars` bars at the tempo and meter
     /// of the bar containing `at`, measured here in project samples, before bar 1 too (a bar in
     /// the pre-count zone has bar 1's tempo and meter, ADR 0052 decision 3). `None` when it is
-    /// off.
+    /// off, and while a followed master owns the transport (rig builds, S7: the device's Start
+    /// begins the pass).
     pub(crate) fn count_in_for(&self, at: Samples) -> Option<CountIn> {
         if !self.ui.count_in {
+            return None;
+        }
+        #[cfg(feature = "clock-follow-rig")]
+        if self.master_owns_transport(self.followed_source().is_some()) {
             return None;
         }
         let bars = i64::from(self.ui.count_in_bars.clamp(1, 16));
