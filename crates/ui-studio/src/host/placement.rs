@@ -66,8 +66,15 @@ pub(crate) struct PassPlacement {
     /// (amendment 2026-12-12, Part 1.1 as amended 2026-12-13; their shift is 0).
     arrival_midi: Vec<TrackId>,
     /// With the switch on: the pass's takes recording a hardware insert's return, each with its send
-    /// delay when the pass was prepared (the refusal's notice lookback).
+    /// delay when the pass was prepared (the refusal's notice lookback; 0 for a take found to record
+    /// one only at the latch).
     hardware_returns: Vec<(TrackId, Samples)>,
+    /// Each audio take's device channels as its writer records them (the take planner's
+    /// resolution at the press; an input edited later does not change them).
+    pub(super) captured: Vec<(TrackId, Vec<usize>)>,
+    /// The hardware insert returns were decided for the pass (at the latch, or at its end without
+    /// one): fixed from then on, never read again.
+    returns_decided: bool,
     /// Every armed track's reference as the pass latched it at preparation (what its badge shows
     /// while the pass runs: a change of the setting applies to the next pass).
     latched: Vec<(TrackId, Option<Reference>)>,
@@ -134,12 +141,11 @@ impl StudioApp {
         })
     }
 
-    /// The SENT shift of a take on `track` recording a hardware insert's return (rule 2.3's table):
-    /// the delay the active plan executes before that insert sends, in session samples (the mix
-    /// renders at the session rate, whatever the device's: rule 3.3). None when
-    /// the track's input is no hardware insert's return, or an External Instrument also names it
-    /// (the External Instrument wins), or no insert there runs.
-    fn hardware_return_shift(&self, track: TrackId) -> Option<Samples> {
+    /// At preparation, for a take on `track` whose input names a hardware insert's return: the
+    /// delay the active plan executes before that insert sends now (0 when it does not run), the
+    /// refusal's lookback until the latch. None when the track's input is no hardware insert's
+    /// return, or an External Instrument also names it (the External Instrument wins).
+    fn hardware_return_lookback(&self, track: TrackId) -> Option<Samples> {
         let s = self.engine.session();
         let transit_model::Route::Hardware(input) = &s.track(track)?.mixer.input else { return None };
         if s.tracks.iter().any(|t| t.external_instrument().is_some_and(|e| &e.ret == input)) {
@@ -148,7 +154,32 @@ impl StudioApp {
         let (owner, slot) = s.tracks.iter().find_map(|t| {
             t.mixer.inserts.iter().position(|i| i.as_ref().and_then(|i| i.hardware.as_ref()).is_some_and(|h| &h.ret == input)).map(|k| (t.id, k))
         })?;
-        Samples::try_from(self.player.as_ref()?.hardware_send_delay(s, owner, slot)?).ok()
+        let delay = self.player.as_ref().and_then(|p| p.hardware_send_delay(s, owner, slot));
+        Some(delay.and_then(|d| Samples::try_from(d).ok()).unwrap_or(0))
+    }
+
+    /// The SENT shift of the take on `track` (rule 2.3's table): when the device channels its writer
+    /// records are all a hardware insert's return and that insert runs in the active plan, the delay
+    /// the plan executes before the insert sends, in session samples (the mix renders at the session
+    /// rate, whatever the device's: rule 3.3). None when they are no running insert's return, or an
+    /// External Instrument's return shares a channel with them (the External Instrument wins).
+    fn captured_return_shift(&self, track: TrackId) -> Option<Samples> {
+        use super::external_return::{Meets, return_meets};
+        let channels = &self.placement.captured.iter().find(|(t, _)| *t == track)?.1;
+        let s = self.engine.session();
+        let io = self.engine.io_map();
+        let meets = |name: &str| io.available_input(name).map_or(Meets::Outside, |p| return_meets(channels, &p.channels));
+        if s.tracks.iter().any(|t| t.external_instrument().is_some_and(|e| meets(&e.ret) != Meets::Outside)) {
+            return None;
+        }
+        let player = self.player.as_ref()?;
+        let delay = s.tracks.iter().find_map(|t| {
+            t.mixer.inserts.iter().enumerate().find_map(|(k, i)| {
+                let h = i.as_ref()?.hardware.as_ref()?;
+                if meets(&h.ret) == Meets::Return { player.hardware_send_delay(s, t.id, k) } else { None }
+            })
+        })?;
+        Samples::try_from(delay).ok()
     }
 
     /// At preparation: every armed track's reference, logged; with the switch on, each HEARD or
@@ -171,6 +202,7 @@ impl StudioApp {
         self.placement.heard_tracks.clear();
         self.placement.heard_midi.clear();
         self.placement.hardware_returns.clear();
+        self.placement.returns_decided = false;
         self.placement.arrival_midi.clear();
         if !self.heard_shifts_applied() {
             return;
@@ -194,7 +226,7 @@ impl StudioApp {
                     // Its shift is the send delay in force at the latch (definition 1.5), written
                     // with the HEARD shifts ([`Self::latch_heard_shifts`]); until then the
                     // prepared send delay is only the refusal's lookback.
-                    if let Some(prepared) = self.hardware_return_shift(take.track) {
+                    if let Some(prepared) = self.hardware_return_lookback(take.track) {
                         take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
                         self.placement.hardware_returns.push((take.track, prepared));
                     }
@@ -203,7 +235,7 @@ impl StudioApp {
             }
         }
         // The plan the Record starts with, not the newest presented block: a plug-in inserted in the
-        // step before the press is in it (the coordinator's ruling on the zero-latency refusal).
+        // step before the press is in it (the ruling on the zero-latency refusal).
         let planned = self.player.as_ref().map_or(0, |p| p.planned_heard_delay(self.engine.session()));
         self.placement.heard_lookback = Samples::try_from(planned).unwrap_or(0);
     }
@@ -285,24 +317,50 @@ impl StudioApp {
             return false;
         }
         let shift = d.map_or(0, |d| Samples::try_from(d.latency).unwrap_or(0));
-        let sent: Vec<(TrackId, Samples)> = self
-            .placement
-            .hardware_returns
-            .iter()
-            .map(|(t, _)| (*t, if d.is_some() { self.hardware_return_shift(*t).unwrap_or(0) } else { 0 }))
-            .collect();
         let mut changed = false;
-        for take in plan.takes.iter_mut().filter(|t| t.placement == Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None })) {
-            let Some((_, shift)) = sent.iter().find(|(t, _)| *t == take.track) else { continue };
-            log::info!("recording: a hardware insert's return, shifted by its send delay {shift} samples at the latch (ADR 0073 rule 2.3)");
-            take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(*shift) });
-            changed = true;
+        if !self.placement.returns_decided {
+            self.placement.returns_decided = true;
+            changed |= self.latch_hardware_returns(plan, d.is_some());
         }
         for take in plan.takes.iter_mut().filter(|t| t.placement == Some(ResolvedPlacement { reference: Some(Reference::Heard), shift: None })) {
             if d.is_none() {
                 log::warn!("recording: the heard delay was never published; the take is placed as captured");
             }
             take.placement = Some(ResolvedPlacement { reference: Some(Reference::Heard), shift: Some(shift) });
+            changed = true;
+        }
+        changed
+    }
+
+    /// Once per pass, when the start is published (`started`; at the pass's end without it, 0):
+    /// every audio take of `plan` that the channels its writer records make a running hardware
+    /// insert's return is SENT with the send delay the plan executes then, whatever the preparation
+    /// resolved (an insert turned on, or the track's input edited, after the press changes nothing
+    /// the take records); a take prepared as such a return that records none is SENT with 0. An
+    /// External Instrument's return keeps what its own preparation wrote. True when anything changed.
+    fn latch_hardware_returns(&mut self, plan: &mut transit_engine::io::Recording, started: bool) -> bool {
+        let pending = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
+        let mut changed = false;
+        for take in &mut plan.takes {
+            if self.external_return.iter().any(|r| r.track == take.track) {
+                continue;
+            }
+            let shift = match started.then(|| self.captured_return_shift(take.track)).flatten() {
+                Some(shift) => shift,
+                None if take.placement == pending => {
+                    if !started {
+                        log::warn!("recording: the heard delay was never published; the hardware insert's return is placed as captured");
+                    }
+                    0
+                }
+                None => continue,
+            };
+            log::info!("recording: a hardware insert's return, shifted by its send delay {shift} samples at the latch (ADR 0073 rule 2.3)");
+            take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
+            self.placement.heard_tracks.retain(|t| *t != take.track);
+            if !self.placement.hardware_returns.iter().any(|(t, _)| *t == take.track) {
+                self.placement.hardware_returns.push((take.track, 0));
+            }
             changed = true;
         }
         changed

@@ -37,13 +37,38 @@ enum Send {
     Master,
 }
 
+/// What changes during a one-bar count-in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CountIn {
+    /// Nothing: the count-in alone.
+    Plain,
+    /// A third compressor inserted before the hardware insert.
+    ThirdCompressor,
+    /// The hardware insert, bypassed at the press, turned on.
+    InsertOn,
+    /// "Take"'s input changed from "In 2" to "In 1".
+    InputToIn1,
+    /// "Take", recording "In 1" at the press, changed to "In 2".
+    InputToIn2,
+    /// The compressors, bypassed at the press, turned on.
+    CompressorsOn,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Setup {
     send: Send,
     /// The device's rate (0: 48 kHz, the session's).
     device_rate: u32,
-    /// A one-bar count-in, a third compressor inserted before the hardware insert during it.
-    count_in_edit: bool,
+    /// A one-bar count-in and what changes during it.
+    count_in: Option<CountIn>,
+    /// The hardware insert bypassed at the press.
+    insert_bypassed: bool,
+    /// The compressors bypassed at the press.
+    compressors_bypassed: bool,
+    /// "Take" records "In 1" at the press (an ordinary input: HEARD on Auto).
+    on_in_1: bool,
+    /// "Take"'s pan control held in Write mode from the press to Stop.
+    pan_held: bool,
 }
 
 /// What one pass left.
@@ -56,6 +81,10 @@ struct Pass {
     points: (usize, usize),
     /// The refusal's events in the notice log after Stop.
     unavailable: usize,
+    /// "Take"'s reference in the plan once the pass latched.
+    reference: Option<transit_engine::take_placement::Reference>,
+    /// Pan points on "Take" after Stop: before the recording start, and at or after it.
+    pan: (usize, usize),
 }
 
 fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
@@ -88,25 +117,28 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     if setup.send == Send::Master {
         t.app.run("track.new", json!({"kind": "master"})).unwrap();
     }
-    t.app.run("track.input", json!({"tracks": [take.0], "input": "In 2"})).unwrap();
+    let input = if setup.on_in_1 { "In 1" } else { "In 2" };
+    t.app.run("track.input", json!({"tracks": [take.0], "input": input})).unwrap();
     {
         let s = t.app.engine.session_mut();
         s.edit.delay_compensation = true;
         let m = &mut s.track_mut(fx).unwrap().mixer;
-        m.inserts[0] = Some(compressor());
-        m.inserts[1] = Some(compressor());
+        for k in 0..2 {
+            m.inserts[k] = Some(transit_model::Insert { bypass: setup.compressors_bypassed, ..compressor() });
+        }
         let send = if setup.send == Send::Unavailable { "Out 9-10" } else { "Out 1-2" };
+        let hardware = transit_model::Insert { bypass: setup.insert_bypassed, ..transit_model::Insert::hardware(send, "In 2") };
         if setup.send == Send::Master {
             let master = s.tracks.iter_mut().find(|t| t.kind == transit_model::TrackKind::Master).expect("a master strip");
-            master.mixer.inserts[0] = Some(transit_model::Insert::hardware(send, "In 2"));
+            master.mixer.inserts[0] = Some(hardware);
         } else {
-            m.inserts[3] = Some(transit_model::Insert::hardware(send, "In 2"));
+            m.inserts[3] = Some(hardware);
         }
     }
     t.app.run("options.monitor_armed", json!({"value": false})).unwrap();
     t.app.run("mix.record_arm", json!({"tracks": [take.0], "value": true})).unwrap();
     t.app.set_automation_mode(take, transit_model::AutomationMode::Write).unwrap();
-    if setup.count_in_edit {
+    if setup.count_in.is_some() {
         t.app.ui.count_in = true;
         t.app.ui.count_in_bars = 1;
     }
@@ -114,6 +146,9 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     let mut outlooks: Vec<ShiftOutlook> = Vec::new();
     let mut run = |t: &mut T, n: u32, outlooks: &mut Vec<ShiftOutlook>| {
         for _ in 0..n {
+            if setup.pan_held && t.app.record_engaged() {
+                t.app.auto.stamps.seam_touch.push((take, crate::automation::Lane::Pan));
+            }
             std::thread::scope(|s| {
                 s.spawn(|| {
                     let data = [0.0f32; 512];
@@ -140,9 +175,22 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     let points = |t: &T| t.app.engine.session().track(take).unwrap().lane(&transit_model::AutoParam::Volume).map_or(0, |l| l.points.len());
     let before = points(&t);
     t.app.run("transport.record", json!({})).unwrap();
-    if setup.count_in_edit {
+    if let Some(edit) = setup.count_in {
         run(&mut t, 10, &mut outlooks);
-        t.app.engine.session_mut().track_mut(fx).unwrap().mixer.inserts[2] = Some(compressor());
+        match edit {
+            CountIn::Plain => {}
+            CountIn::ThirdCompressor => t.app.engine.session_mut().track_mut(fx).unwrap().mixer.inserts[2] = Some(compressor()),
+            CountIn::InsertOn => t.app.engine.session_mut().track_mut(fx).unwrap().mixer.inserts[3].as_mut().unwrap().bypass = false,
+            CountIn::CompressorsOn => {
+                for k in 0..2 {
+                    t.app.engine.session_mut().track_mut(fx).unwrap().mixer.inserts[k].as_mut().unwrap().bypass = false;
+                }
+            }
+            CountIn::InputToIn1 | CountIn::InputToIn2 => {
+                let to = if edit == CountIn::InputToIn1 { "In 1" } else { "In 2" };
+                t.app.run("track.input", json!({"tracks": [take.0], "input": to})).unwrap();
+            }
+        }
         run(&mut t, COUNT_IN_BLOCKS, &mut outlooks);
     }
     run(&mut t, 40, &mut outlooks);
@@ -151,12 +199,23 @@ fn pass(tag: &str, setup: Setup) -> Pass {
         t.app.pass_heard_delay().is_some()
     });
     run(&mut t, 2, &mut outlooks);
-    let shift = t.app.take_plan.as_ref().and_then(|p| p.takes.iter().find(|k| k.track == take)).and_then(|k| k.placement).and_then(|p| p.shift);
+    let placement = t.app.take_plan.as_ref().and_then(|p| p.takes.iter().find(|k| k.track == take)).and_then(|k| k.placement);
+    let (shift, reference) = (placement.and_then(|p| p.shift), placement.and_then(|p| p.reference));
+    let start = t.app.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).expect("recording started").position.sample;
     let after = points(&t);
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, &mut outlooks);
     let unavailable = t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::shifted_writing::UNAVAILABLE.id).count();
-    Pass { outlooks, shift, points: (before, after), unavailable }
+    let pan: Vec<Samples> = t
+        .app
+        .engine
+        .session()
+        .track(take)
+        .unwrap()
+        .lane(&transit_model::AutoParam::Pan(0))
+        .map_or_else(Vec::new, |l| l.points.iter().map(|p| p.at).collect());
+    let pan = (pan.iter().filter(|&&at| at < start).count(), pan.iter().filter(|&&at| at >= start).count());
+    Pass { outlooks, shift, points: (before, after), unavailable, reference, pan }
 }
 
 /// Review B6: a take recording a hardware insert's return that is shifted refuses automation
@@ -192,8 +251,32 @@ fn a_hardware_insert_that_does_not_send_shifts_nothing() {
 /// during the count-in is in force when recording begins, so the take is shifted by both.
 #[test]
 fn a_hardware_return_is_shifted_by_the_send_delay_at_the_latch() {
-    let p = pass("count-in", Setup { count_in_edit: true, ..Setup::default() });
+    let p = pass("count-in", Setup { count_in: Some(CountIn::ThirdCompressor), ..Setup::default() });
     assert_eq!(p.shift, Some(SEND + THIRD), "the send delay in force at the latch");
+}
+
+/// The shift follows the insert in force when recording begins, not the one at the press: a
+/// hardware insert bypassed at the press and turned on during the count-in shifts its return by
+/// the send delay. Control: left bypassed, it sends nothing and shifts nothing.
+#[test]
+fn a_hardware_insert_turned_on_during_the_count_in_shifts_its_return() {
+    let on = pass("insert-on", Setup { count_in: Some(CountIn::InsertOn), insert_bypassed: true, ..Setup::default() });
+    assert_eq!(on.shift, Some(SEND), "the send delay in force at the latch");
+    let off = pass("insert-off", Setup { count_in: Some(CountIn::Plain), insert_bypassed: true, ..Setup::default() });
+    assert_eq!(off.shift.unwrap_or(0), 0, "control: a bypassed insert sends nothing");
+}
+
+/// The shift belongs to the input the take records: the take writer keeps the channels it began
+/// with, so a take begun on the return ("In 2") is shifted by the send delay even when the track's
+/// input is changed to "In 1" during the count-in. Control: a take begun on "In 1" and changed to
+/// the return during the count-in records "In 1": an ordinary heard take, not the return.
+#[test]
+fn a_hardware_return_keeps_its_shift_when_the_input_changes_during_the_count_in() {
+    use transit_engine::take_placement::Reference;
+    let away = pass("input-away", Setup { count_in: Some(CountIn::InputToIn1), ..Setup::default() });
+    assert_eq!((away.reference, away.shift), (Some(Reference::Sent), Some(SEND)), "the return it records, shifted by the send delay");
+    let toward = pass("input-toward", Setup { count_in: Some(CountIn::InputToIn2), on_in_1: true, ..Setup::default() });
+    assert_eq!(toward.reference, Some(Reference::Heard), "control: it records In 1, an ordinary input");
 }
 
 /// Review B5, second half: a hardware insert on the master strip sends what reaches Main: the

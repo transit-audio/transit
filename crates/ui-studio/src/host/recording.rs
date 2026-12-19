@@ -329,6 +329,7 @@ impl StudioApp {
         self.midi_ticket = None;
         self.press_pass.format = false;
         self.external_return.clear();
+        self.placement.captured.clear();
         let audio = self.audio_armed();
         // The MIDI capture is begun before any ticket of the pass is prepared (N7 judgment 4.A).
         if !midi.is_empty()
@@ -405,6 +406,8 @@ impl StudioApp {
         }
         // An External Instrument's return is placed by its latency (ADR 0073 amendment 2026-12-16).
         self.prepare_external_returns(&mut takes, &records);
+        // What each take's writer records, for the hardware insert returns decided at the latch.
+        self.placement.captured = records;
         Ok(takes)
     }
 
