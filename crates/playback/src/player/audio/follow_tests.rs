@@ -18,7 +18,7 @@ pub(super) const RATE: f64 = 48_000.0;
 pub(super) const BLOCK: usize = 256;
 pub(super) const BASE: u64 = 1_000_000_000;
 /// A callback runs this long before its first frame is presented.
-const LATENCY: u64 = 5_000_000;
+pub(super) const LATENCY: u64 = 5_000_000;
 const P120: f64 = 60e9 / (24.0 * 120.0);
 pub(super) const P180: f64 = 60e9 / (24.0 * 180.0);
 

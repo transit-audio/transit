@@ -1010,6 +1010,20 @@ impl Follow {
         }
     }
 
+    /// S7 B3: the master's start in host time as the follower counts it: the arrival of the running
+    /// count's first Clock (the newest Clock's stamp less the Clocks since it, at the period; that
+    /// stamp itself at the first Clock). None without a running count.
+    #[cfg(feature = "clock-follow-rig")]
+    fn origin_ns(&self) -> Option<u64> {
+        let s = self.adopted?;
+        let (ticks, stamp) = (s.clock.ticks.filter(|n| *n > 0)?, s.clock.newest_ns?);
+        if ticks == 1 {
+            return Some(stamp);
+        }
+        let back = s.clock.period_ns.filter(|p| p.is_finite() && *p > 0.0)? * (ticks - 1) as f64;
+        Some(stamp.saturating_sub(back.round() as u64))
+    }
+
     /// [`Self::shown_q`] while following plays only (none when stopped).
     fn playing_q(&self, position: Samples) -> Option<f64> {
         match self.arrangement {
@@ -1296,12 +1310,13 @@ impl Audio {
             state.cause = None;
         }
         self.follow_press();
-        // What this callback's MIDI service kept before the latch and scheduled after it.
+        // What the musician played from the master's start on, kept while the Record waited (B3).
         if let Some((pass, latch, _)) = self.transport.follow_pass
             && self.transport.pass.is_some_and(|t| t.sequence() == pass)
             && let Some(capture) = self.capture.as_mut()
+            && let Some(from) = self.follow.origin_ns()
         {
-            self.press_midi.replay_from(latch, pass, capture);
+            self.press_midi.replay_from(from, latch, pass, capture);
         }
     }
 }
