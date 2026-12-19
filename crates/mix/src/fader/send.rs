@@ -97,6 +97,7 @@ impl<'a> SendLevel<'a> {
             pos,
             i: 0,
             pace,
+            unit: !stopped,
             exact,
             exact_until: self.term.returning_for().max(ramp.ramp.running_for()),
             ramp,
@@ -114,6 +115,8 @@ pub(crate) struct LevelRun<'a> {
     pos: Samples,
     i: usize,
     pace: crate::pace::Pace,
+    /// One session sample a frame (decided once per block).
+    unit: bool,
     /// No stepping: stopped or following (or the per-sample test seam).
     exact: bool,
     /// The samples from the block's first during which a Touch return or a hand ramp runs.
@@ -170,7 +173,7 @@ impl LevelRun<'_> {
         }
         let i = self.i;
         self.i += 1;
-        let p = self.pace.at(self.pos, i);
+        let p = if self.unit { self.pos.saturating_add(i as i64) } else { self.pace.at(self.pos, i) };
         let term = self.level.term;
         if !self.exact {
             if p >= self.chain.end {

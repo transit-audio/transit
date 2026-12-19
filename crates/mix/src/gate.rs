@@ -111,6 +111,9 @@ pub(crate) struct LaneGate<'a> {
     pos: Samples,
     pace: crate::pace::Pace,
     i: usize,
+    /// Following (decided once per block): only then does a frame move the window by other than
+    /// one session sample.
+    follow: bool,
 }
 
 impl<'a> LaneGate<'a> {
@@ -135,6 +138,7 @@ impl<'a> LaneGate<'a> {
                 pos,
                 pace,
                 i: 0,
+                follow: !stopped && !pace.unit(),
             };
         }
         // Stopped: `c_a(pos)` at every sample. Playing: `c_a(pos - 1)`, and each sample moves on.
@@ -154,6 +158,7 @@ impl<'a> LaneGate<'a> {
             pos,
             pace,
             i: 0,
+            follow: !stopped && !pace.unit(),
         }
     }
 
@@ -171,6 +176,11 @@ impl<'a> LaneGate<'a> {
     #[inline]
     pub(crate) fn next(&mut self) -> u32 {
         if self.lane.points.is_empty() || self.stopped {
+            return self.count;
+        }
+        // One session sample a frame: the window moves on by one.
+        if !self.follow {
+            self.step();
             return self.count;
         }
         // The window moves through every session sample up to this frame's (one while playing;

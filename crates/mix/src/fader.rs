@@ -614,7 +614,8 @@ impl<'a> Level<'a> {
         // While following (`reads.following()`), each frame reads the lanes at its musical place, per
         // sample (the stepping multiplies once per session sample, so it holds only at one sample a
         // frame).
-        let stopped = reads.stopped() || reads.following();
+        let following = reads.following();
+        let stopped = reads.stopped() || following;
         let (pos, mut seg_end) = reads.segment(0, frames);
         let straight = seg_end >= frames;
         let li = frames.saturating_sub(1);
@@ -686,7 +687,7 @@ impl<'a> Level<'a> {
                 let parked = reads.stopped();
                 let p = if parked {
                     pos
-                } else if reads.following() {
+                } else if following {
                     reads.at(i)
                 } else {
                     seg_x.saturating_add((i - seg_i) as i64)

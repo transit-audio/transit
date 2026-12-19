@@ -124,6 +124,7 @@ impl<'a> PanTerm<'a> {
             pos,
             i: 0,
             pace,
+            parked: !pace.unit(),
         }
     }
 }
@@ -161,13 +162,15 @@ pub(crate) struct RowRun<'a, F> {
     /// Stopped or following, every frame reads the lane where it is (the law at that position, no
     /// knot interpolation, which needs unit steps): [`Self::parked`].
     pace: crate::pace::Pace,
+    /// Stopped or following (decided once per block).
+    parked: bool,
 }
 
 impl<F: Fn(f32) -> Row> RowRun<'_, F> {
     /// Stopped (every frame at the block's start) or following (each frame at its musical place):
     /// each frame takes the law at its own position.
     fn parked(&self) -> bool {
-        !self.pace.unit()
+        self.parked
     }
 
     /// `Some(row)` when the row is one value over the whole block (no hand ramp runs).
@@ -275,7 +278,7 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
         let mut k = 0;
         while k < n {
             let i = self.i;
-            let p = self.pace.at(self.pos, i);
+            let p = if self.parked { self.pace.at(self.pos, i) } else { self.pos.saturating_add(i as i64) };
             if self.parked() {
                 // Every knot is the parked position: the row is its law there, blended while it
                 // returns.
