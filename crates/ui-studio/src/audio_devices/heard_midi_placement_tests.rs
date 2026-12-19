@@ -191,7 +191,8 @@ fn pass_to(tag: &str, latent: bool, apply: bool, late: bool, placement: Option<&
         let transit_engine::midi_journal::Reading::Complete(j) = transit_engine::midi_journal::read_journal(&path) else { panic!("{tag}") };
         // Keys is HEARD unless its output is internal or it is set as monitored.
         let heard = !internal && placement != Some("monitored");
-        let want = vec![transit_engine::take_placement::TrackShift { track: keys, shift: if latent && heard { i64::try_from(A).unwrap() } else { 0 } }];
+        let want =
+            vec![transit_engine::take_placement::TrackShift { track: keys, shift: if latent && heard { i64::try_from(A).unwrap() } else { 0 } }];
         assert_eq!(j.header.shifts, want, "the journal's shift for Keys: {tag}");
         let arrival = if internal { Vec::new() } else { vec![keys] };
         assert_eq!(j.header.arrival, arrival, "the journal places Keys by arrival (recovery too) unless internal: {tag}");
