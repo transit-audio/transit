@@ -743,7 +743,7 @@ impl StudioApp {
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
         let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
-        let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied);
+        let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied, played);
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
         let mut report = String::new();

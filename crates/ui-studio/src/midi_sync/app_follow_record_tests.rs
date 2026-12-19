@@ -471,3 +471,77 @@ fn a_note_arriving_with_the_devices_start_after_record_from_stopped_is_in_the_ta
         "the note played with the device's Start is not in the take at its start: placed {placed:?}"
     );
 }
+
+/// B4: a punch-out during a capped clock hold keeps a note played in the hold before the press. The
+/// drum machine at 300 BPM against the 120 BPM session steps to 30 BPM (its next Clock 83 ms away):
+/// the follower reaches its cap and holds; notes on Keys 40 and 55 ms after the last fast Clock (in
+/// the hold), Record pressed again 70 ms after it and a third note at 75 ms (all before the next
+/// Clock, so all at one held position): the two notes before the punch-out are in the take, the one
+/// after it is not.
+#[test]
+fn a_punch_out_during_a_clock_hold_keeps_the_note_played_in_the_hold() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, t) = follow_recording_with_keys("rig-follow-record-hold");
+    let (fast, slow) = (60e9 / (24.0 * 300.0), 60e9 / (24.0 * 30.0));
+    let step_at = 300u64;
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut last_fast = 0.0;
+    let (mut noted, mut second, mut punched_out, mut after) = (false, false, false, false);
+    let mut seen = Vec::new();
+    for _ in 0..1_600 {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        while next <= now {
+            let drum_in = r.fake.input_port(&drum).unwrap();
+            if clocks == 24 {
+                assert!(drum_in.deliver_at(0, next as u64 - 1_000_000, &[START]));
+            }
+            assert!(drum_in.deliver_at(0, next as u64, &[0xf8]));
+            if clocks == 100 {
+                r.run("transport.record", json!({})).unwrap();
+            }
+            if clocks == step_at {
+                last_fast = next;
+            }
+            next += if clocks >= step_at { slow } else { fast };
+            clocks += 1;
+        }
+        if clocks == step_at + 1 && !noted && now >= last_fast + 40e6 {
+            assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, now as u64, &[0x90, 64, 100]));
+            noted = true;
+        }
+        if clocks == step_at + 1 && noted && !second && now >= last_fast + 55e6 {
+            assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, now as u64, &[0x90, 65, 100]));
+            second = true;
+        }
+        if clocks == step_at + 1 && noted && !punched_out && now >= last_fast + 70e6 {
+            r.run("transport.record", json!({})).unwrap();
+            punched_out = true;
+        }
+        if clocks == step_at + 1 && punched_out && !after && now >= last_fast + 75e6 {
+            assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, now as u64, &[0x90, 67, 100]));
+            after = true;
+        }
+        if clocks == step_at + 6 {
+            r.run("transport.stop", json!({})).unwrap();
+        }
+        r.settle_ingress();
+        r.step();
+        seen.push(seen_now(clocks, &r));
+        if clocks > step_at + 8 {
+            break;
+        }
+    }
+    assert!(noted && second && punched_out && after, "the notes and the punch-out fell in the hold ({noted}, {second}, {punched_out}, {after})");
+    span(&seen, 130, step_at, "the punch records while following plays", &|s| s.1 && s.2);
+    take_reported(&mut r);
+    let placed = placed_starts(&r, t);
+    eprintln!("placed {placed:?}; clips {:?}", clip_spans(&r, t));
+    let pitches: Vec<u8> = placed.iter().map(|n| n.0).collect();
+    assert!(
+        pitches.contains(&64) && pitches.contains(&65) && !pitches.contains(&67),
+        "the take keeps the two notes played in the hold before the punch-out and not the one after it: placed {placed:?}"
+    );
+}

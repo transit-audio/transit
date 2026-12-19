@@ -26,14 +26,20 @@ impl StudioApp {
     /// The MIDI's end of a pass whose audio ends at `applied` (the record-off's frame, `None`
     /// without a punch-out), and the plan the MIDI is placed with: while following, the record-off's
     /// followed position and `plan` with that end; otherwise `applied` and `plan` itself (`None`).
+    /// `played`: one past the pass's latest event offset. While the follower holds its position for
+    /// a late Clock, every event in the hold and a record-off in it map to the same followed sample;
+    /// the pass captured only what came before the record-off, so when its latest event sits there
+    /// the MIDI ends one sample after it and the hold's events are kept.
     #[cfg_attr(not(feature = "clock-follow-rig"), allow(clippy::unused_self, unused_variables))]
     pub(crate) fn follow_midi_cut(
         &mut self,
         plan: &transit_engine::io::Recording,
         applied: Option<Samples>,
+        played: Option<Samples>,
     ) -> (Option<Samples>, Option<transit_engine::io::Recording>) {
         #[cfg(feature = "clock-follow-rig")]
         if let (Some(_), Some(end)) = (applied, self.admission.follow_midi_end.take()) {
+            let end = if played == Some(end + 1) { end + 1 } else { end };
             return (Some(end), Some(transit_engine::io::Recording { end: Some(end), ..plan.clone() }));
         }
         (applied, None)
