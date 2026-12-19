@@ -18,14 +18,35 @@ const LOOP_END: i64 = 7_680;
 /// writer's decision in a punch whose lead crosses the loop's wrap, with "Take" (the return of
 /// "Synth") armed beside it or not; and the plan's pieces for "Other" when the crash came.
 fn crashed(with_return: bool) -> (Vec<(i64, i64, i64)>, usize) {
-    let tag = if with_return { "press-return-mixed" } else { "press-return-alone" };
+    let c = crashed_as(with_return, "monitored");
+    (c.clips, c.pieces)
+}
+
+/// What a crash left of "Other" (see [`crashed`]), recorded with `placement`.
+struct Crashed {
+    clips: Vec<(i64, i64, i64)>,
+    pieces: usize,
+    /// "Other"'s shift in the plan when the crash came.
+    shift: Option<transit_time::Samples>,
+    /// Every status message the recovering engine said.
+    said: Vec<String>,
+}
+
+/// [`crashed`] with "Other"'s recording timing set to `placement`.
+fn crashed_as(with_return: bool, placement: &str) -> Crashed {
+    let tag = match (with_return, placement) {
+        (true, "monitored") => "press-return-mixed".to_string(),
+        (false, "monitored") => "press-return-alone".to_string(),
+        (w, p) => format!("press-return-{}-{p}", if w { "mixed" } else { "alone" }),
+    };
+    let tag = tag.as_str();
     let mut r = rig(Reference::Sent, false, Clock::Degraded, tag);
     let other = new_track(&mut r.t, "audio", "Other", None);
     r.t.app.run("track.input", json!({"tracks": [other.0], "input": "In 2"})).unwrap();
     r.t.app.run("mix.record_arm", json!({"tracks": [other.0], "value": true})).unwrap();
     // As monitored: its shift is 0 from its preparation (unmonitored on Auto it would be HEARD, its
     // shift `D_L` latched only after the start).
-    r.t.app.run("mix.placement", json!({"track": other.0, "value": "monitored"})).unwrap();
+    r.t.app.run("mix.placement", json!({"track": other.0, "value": placement})).unwrap();
     if !with_return {
         r.t.app.run("mix.record_arm", json!({"tracks": [r.take.0], "value": false})).unwrap();
     }
@@ -48,6 +69,7 @@ fn crashed(with_return: bool) -> (Vec<(i64, i64, i64)>, usize) {
     r.observe();
     let plan = r.t.app.take_plan.clone().expect("recording");
     let pieces = plan.takes.iter().find(|t| t.track == other).map_or(0, |t| t.press_lead.len());
+    let shift = plan.takes.iter().find(|t| t.track == other).and_then(|t| t.placement).and_then(|p| p.shift);
     if with_return {
         let ret = plan.takes.iter().find(|t| t.track == r.take).expect("the return take");
         assert_eq!(ret.placement.and_then(|p| p.shift), None, "{tag}: the return's shift is still unknown");
@@ -66,7 +88,7 @@ fn crashed(with_return: bool) -> (Vec<(i64, i64, i64)>, usize) {
     let mut clips: Vec<(i64, i64, i64)> =
         track.playlists.iter().flat_map(|p| p.clips.iter()).map(|c| (c.start, c.length, c.source_offset())).collect();
     clips.sort_unstable();
-    (clips, pieces)
+    Crashed { clips, pieces, shift, said: e.messages_since(0).to_vec() }
 }
 
 /// The same history with and without the return armed beside the ordinary take: the ordinary
@@ -83,4 +105,28 @@ fn an_ordinary_take_beside_a_return_whose_shift_is_unknown_recovers_as_it_does_a
     let (mixed, mixed_pieces) = crashed(true);
     assert_eq!(mixed_pieces, alone_pieces, "the ordinary take's pieces are in the plan beside the return");
     assert_eq!(mixed, alone, "the ordinary take recovers exactly as it does alone");
+}
+
+/// An accepted limit (the coordinator's ruling on the seventh builder's finding 1; a known issue):
+/// a HEARD take whose Record press comes sooner than its heard delay `D_L` after Play has no press
+/// lead pieces (the lead walked back by `D_L` falls in the stopped stretch before Play, where the
+/// position does not move), so a crash recovers it linearly from its latch. Pinned as it is: its
+/// shift (Bed's 2,400) was latched before the crash, no pieces were made, the clips it recovers,
+/// and what the recovery says of it.
+#[test]
+fn a_heard_press_sooner_than_its_delay_after_play_recovers_linearly() {
+    let c = crashed_as(false, "auto");
+    assert_eq!(c.shift, Some(2_400), "its shift was latched before the crash: {:?}", c.said);
+    assert_eq!(c.pieces, 0, "no press lead pieces: the walk lands before Play");
+    assert_eq!(c.clips, [(4_767, 2_049, 0)], "recovered linearly from its latch, no lead piece before the loop's end");
+    let said = [
+        "Recovered 0.04 s from the beginning of this recording. The recording ended before the punch point.",
+        "Your recording was kept from the Record press. Its timing was estimated. Check the start and any loop crossings.",
+    ];
+    assert_eq!(c.said, said, "what the recovery says of it");
+    // Its shift was latched and applied, so it does not say it was recovered without its plug-in
+    // delay (that sentence is for a shift never written, rule 3.12).
+    assert!(!c.said.iter().any(|m| m == transit_engine::take_placement::MISSING_SHIFT_NOTE));
+    let monitored = crashed_as(false, "monitored");
+    assert!(monitored.pieces > 0, "control: the same press As monitored has its pieces");
 }
