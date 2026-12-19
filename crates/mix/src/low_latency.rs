@@ -237,13 +237,18 @@ fn walk_ages(
             if !ins.active || ins.bypass || selected.contains(&ins.uid.get()) {
                 continue;
             }
-            at_slot(t.id, k, arrive.saturating_add(own.min(MAX_LATENCY)));
             if ins.hardware.is_some() {
-                if target.in_channels > 0 {
-                    own = own.saturating_add(hw.iter().find(|h| usize::from(h.slot) == k && h.runs()).map_or(0, |h| h.latency as usize));
+                // A hardware slot sends only when the renderer runs it (its sink, return and a live
+                // input resolved): one that does not delays nothing it would have sent.
+                if target.in_channels > 0
+                    && let Some(h) = hw.iter().find(|h| usize::from(h.slot) == k && h.runs())
+                {
+                    at_slot(t.id, k, arrive.saturating_add(own.min(MAX_LATENCY)));
+                    own = own.saturating_add(h.latency as usize);
                 }
                 continue;
             }
+            at_slot(t.id, k, arrive.saturating_add(own.min(MAX_LATENCY)));
             if t.freeze.is_some() {
                 continue;
             }
