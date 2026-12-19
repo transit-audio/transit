@@ -1047,9 +1047,11 @@ What you record lands where you played it against that click and music:
 
 Right-click a track's input-monitor button (I) for Recording timing: Auto, As heard or As
 monitored; while the track is armed a letter beside R shows which one the take is placed by (H,
-M, or S for a return of what transit sends). Choose As monitored when you play through transit
-and time yourself to what you hear back. Choose As heard when you hear the instrument directly,
-and when you record the audio of a synth that transit sequences from a MIDI track.
+M, or S for a return of what transit sends). On Auto, an instrument track shows M, and so does a
+MIDI track that does not send to an external port: its notes stay where transit scheduled them.
+Choose As monitored when you play through transit and time yourself to what you hear back.
+Choose As heard when you hear the instrument directly, and when you record the audio of a synth
+that transit sequences from a MIDI track.
 
 Takes recorded before this release stay where they are. With no latent plug-in in the session
 nothing is delayed and audio takes do not move. Notes recorded from a MIDI track that plays an
