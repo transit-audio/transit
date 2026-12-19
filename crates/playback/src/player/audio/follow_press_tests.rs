@@ -4,7 +4,7 @@
 //! timeline runs from the followed start at one session sample per frame, so its positions are
 //! elapsed time, not the followed position: unadjusted, the lead lands seconds away from the latch.
 //! The accepted limit (B5): the lead's LENGTH is staged at unit rate, off by the lead times (rate -
-//! 1), 25 ms for a 100 ms lead at 150 against 120; its end is adjacent to the latch.
+//! 1), 25 ms for a 100 ms lead at 150 against 120; its end is adjacent to the latch, exactly.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::follow::Presentation;
 use super::follow_tests::{BASE, Ev, Run};
@@ -33,9 +33,9 @@ fn steady(bpm: f64, seconds: f64) -> Vec<(u64, Ev)> {
 }
 
 /// A 100 ms press lead (4,800 frames at 48 kHz) of a punch pressed about eight seconds after the
-/// master's Start, following `bpm` against the 120 BPM session: the lead's pieces end at the latch
-/// within the accepted 25 ms, and the lead starts no further back than its length at the followed
-/// rate plus that bound.
+/// master's Start, following `bpm` against the 120 BPM session: the lead's pieces end exactly at the
+/// latch (adjacent), and the lead starts no further back than its length at the followed rate plus
+/// the accepted 25 ms (the limit is on its length only).
 fn lead_at(bpm: f64) {
     const LEAD: u64 = 4_800;
     const BOUND: i64 = 1_200;
@@ -66,7 +66,7 @@ fn lead_at(bpm: f64) {
     let latch = point.position.sample;
     let longest = (LEAD as f64 * bpm / 120.0).round() as i64;
     eprintln!("{bpm} BPM: latch {latch}, lead pieces {:?} (end {end}, {} from the latch)", pieces.pieces, end - latch);
-    assert!((end - latch).abs() <= BOUND, "{bpm} BPM: the lead ends at {end}, {} samples from its latch {latch}", end - latch);
+    assert_eq!(end, latch, "{bpm} BPM: the lead ends at {end}, {} samples from its latch {latch} (adjacent: at it)", end - latch);
     assert!(first >= latch - longest - BOUND && first < latch, "{bpm} BPM: the lead starts at {first}, latch {latch}");
 }
 
