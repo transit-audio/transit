@@ -155,10 +155,18 @@ fn a_local_stop_cancels_a_record_waiting_for_the_devices_start() {
 /// The rig with a keyboard: one armed MIDI track, the drum machine `Drum` followed under Transport
 /// and Clock, and `Keys`, a second input the musician plays (every input reaches the armed track).
 fn follow_recording_with_keys(name: &str) -> (Rig, PortKey, PortKey, transit_model::TrackId) {
+    follow_recording_with_keys_in(name, None)
+}
+
+/// [`follow_recording_with_keys`] with `block` output frames per callback (`None`: the rig's).
+fn follow_recording_with_keys_in(name: &str, block: Option<u64>) -> (Rig, PortKey, PortKey, transit_model::TrackId) {
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
     let keys = fake.add_input("Keys");
-    let mut r = Rig::new(fake, name);
+    let mut r = match block {
+        Some(block) => Rig::with_block(fake, name, block),
+        None => Rig::new(fake, name),
+    };
     r.until("the inputs are enumerated", |r| r.app.sync_world().inputs.len() >= 2);
     let t = r.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
     r.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
@@ -600,5 +608,92 @@ fn a_punch_out_during_a_clock_hold_keeps_the_note_played_in_the_hold() {
     assert!(
         pitches.contains(&64) && pitches.contains(&65) && !pitches.contains(&67),
         "the take keeps the two notes played in the hold before the punch-out and not the one after it: placed {placed:?}"
+    );
+}
+
+/// B4, the review's variation: 64-frame callbacks; the drum machine at 300 BPM against the 120 BPM
+/// session steps to 30 BPM (its next Clock 83 ms away) and the follower holds at its cap. From the
+/// last fast Clock a key (70, 71, ...) is played in every callback until the playhead stops (the
+/// hold): the last of them is serviced in the callback that reaches the cap, its followed stamp
+/// extrapolated by the ingress lookahead (128 frames, two callbacks) at the fast rate, past the held
+/// position. Then note 64 40 ms after the last fast Clock (in the hold), Record pressed again at
+/// 70 ms and note 67 at 75 ms (all before the next Clock). Every note played before the punch-out
+/// is in the take (the pass stops capturing at the record-off); note 67 is not.
+#[test]
+fn a_punch_out_during_a_clock_hold_keeps_a_note_stamped_past_the_hold() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, t) = follow_recording_with_keys_in("rig-follow-record-hold-64", Some(64));
+    let (fast, slow) = (60e9 / (24.0 * 300.0), 60e9 / (24.0 * 30.0));
+    let step_at = 120u64;
+    let mut next = super::app_sync_tests::host(r.frames()) as f64;
+    let mut clocks = 0u64;
+    let mut last_fast = 0.0;
+    let (mut held, mut inside, mut punched_out, mut after) = (false, false, false, false);
+    let mut played: Vec<u8> = Vec::new();
+    let mut shown = None;
+    let mut seen = Vec::new();
+    for _ in 0..4_000 {
+        let now = super::app_sync_tests::host(r.frames()) as f64;
+        while next <= now {
+            let drum_in = r.fake.input_port(&drum).unwrap();
+            if clocks == 24 {
+                assert!(drum_in.deliver_at(0, next as u64 - 1_000_000, &[START]));
+            }
+            assert!(drum_in.deliver_at(0, next as u64, &[0xf8]));
+            if clocks == 40 {
+                r.run("transport.record", json!({})).unwrap();
+            }
+            if clocks == step_at {
+                last_fast = next;
+            }
+            next += if clocks >= step_at { slow } else { fast };
+            clocks += 1;
+        }
+        let hold = clocks == step_at + 1;
+        // One key per callback from the last fast Clock until the playhead holds.
+        if hold && !held && played.len() < 40 {
+            let key = 70 + played.len() as u8;
+            assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, now as u64, &[0x90, key, 100]));
+            played.push(key);
+        }
+        if hold && !inside && now >= last_fast + 40e6 {
+            assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, now as u64, &[0x90, 64, 100]));
+            inside = true;
+        }
+        if hold && inside && !punched_out && now >= last_fast + 70e6 {
+            r.run("transport.record", json!({})).unwrap();
+            punched_out = true;
+        }
+        if hold && punched_out && !after && now >= last_fast + 75e6 {
+            assert!(r.fake.input_port(&keys).unwrap().deliver_at(0, now as u64, &[0x90, 67, 100]));
+            after = true;
+        }
+        if clocks == step_at + 2 {
+            r.run("transport.stop", json!({})).unwrap();
+        }
+        r.settle_ingress();
+        r.step();
+        seen.push(seen_now(clocks, &r));
+        let position = r.app.player.as_ref().unwrap().position();
+        if hold && !played.is_empty() && shown == Some(position) {
+            held = true;
+        }
+        shown = Some(position);
+        if clocks > step_at + 3 {
+            break;
+        }
+    }
+    assert!(held && inside && punched_out && after, "the keys and the punch-out fell in the hold ({held}, {inside}, {punched_out}, {after})");
+    span(&seen, 60, step_at, "the punch records while following plays", &|s| s.1 && s.2);
+    take_reported(&mut r);
+    let placed = placed_starts(&r, t);
+    eprintln!("played {played:?} before the hold; placed {placed:?}; clips {:?}", clip_spans(&r, t));
+    let pitches: Vec<u8> = placed.iter().map(|n| n.0).collect();
+    let missing: Vec<u8> = played.iter().chain([&64]).filter(|k| !pitches.contains(k)).copied().collect();
+    assert!(
+        missing.is_empty() && !pitches.contains(&67),
+        "the take keeps every note played before the punch-out (missing {missing:?}) and not the one after it: placed {placed:?}"
     );
 }

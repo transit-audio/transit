@@ -743,7 +743,7 @@ impl StudioApp {
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
         let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
-        let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied, played);
+        let (midi_applied, midi_plan) = self.follow_midi_cut(&plan, applied);
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
         let mut report = String::new();
@@ -757,9 +757,12 @@ impl StudioApp {
                     .collect()
             })
             .unwrap_or_default();
-        // The MIDI and audio cuts share one end (ADR 0069 section 1.5); while following, the MIDI has its own (`follow_midi_cut`).
-        if let Some(applied) = midi_applied {
-            events.retain(|e| e.offset < applied);
+        // The MIDI and audio cuts share one end (ADR 0069 section 1.5); while following, the MIDI has its own (`follow_midi_cut`)
+        // and keeps every event the pass captured (`follow_midi_keep`).
+        match (midi_applied, &midi_plan) {
+            (Some(end), Some(_)) => crate::midi_sync::follow_record::follow_midi_keep(&mut events, end),
+            (Some(applied), None) => events.retain(|e| e.offset < applied),
+            (None, _) => {}
         }
         // The live controller snapshot of the pass's tracks, read at a punch edge (S2).
         let held = midi.as_ref().map(held_of).unwrap_or_default();

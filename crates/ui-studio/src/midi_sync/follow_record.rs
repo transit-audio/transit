@@ -26,22 +26,29 @@ impl StudioApp {
     /// The MIDI's end of a pass whose audio ends at `applied` (the record-off's frame, `None`
     /// without a punch-out), and the plan the MIDI is placed with: while following, the record-off's
     /// followed position and `plan` with that end; otherwise `applied` and `plan` itself (`None`).
-    /// `played`: one past the pass's latest event offset. While the follower holds its position for
-    /// a late Clock, every event in the hold and a record-off in it map to the same followed sample;
-    /// the pass captured only what came before the record-off, so when its latest event sits there
-    /// the MIDI ends one sample after it and the hold's events are kept.
+    /// While following, the pass stopped capturing at the record-off, so every event it captured was
+    /// played before the press and is kept ([`follow_midi_keep`]).
     #[cfg_attr(not(feature = "clock-follow-rig"), allow(clippy::unused_self, unused_variables))]
     pub(crate) fn follow_midi_cut(
         &mut self,
         plan: &transit_engine::io::Recording,
         applied: Option<Samples>,
-        played: Option<Samples>,
     ) -> (Option<Samples>, Option<transit_engine::io::Recording>) {
         #[cfg(feature = "clock-follow-rig")]
         if let (Some(_), Some(end)) = (applied, self.admission.follow_midi_end.take()) {
-            let end = if played == Some(end + 1) { end + 1 } else { end };
             return (Some(end), Some(transit_engine::io::Recording { end: Some(end), ..plan.clone() }));
         }
         (applied, None)
+    }
+}
+
+/// A punch-out while following (`follow_midi_cut` gave the MIDI its own end, `end`): every captured
+/// event is kept, and one whose followed position is at or past the record-off's (a note stamped
+/// ahead by the ingress lookahead at the rate before a clock hold, or played in the hold, where the
+/// record-off maps to the same held sample) is placed at the take's last sample.
+pub(crate) fn follow_midi_keep(events: &mut [transit_engine::midi_take::RecEvent], end: Samples) {
+    let last = end.saturating_sub(1).max(0);
+    for e in events {
+        e.offset = e.offset.min(last);
     }
 }
