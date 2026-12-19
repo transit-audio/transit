@@ -136,7 +136,8 @@ impl StudioApp {
     }
 
     /// The SENT shift of a take on `track` recording a hardware insert's return (rule 2.3's table):
-    /// the delay the active plan executes before that insert sends, in session samples. None when
+    /// the delay the active plan executes before that insert sends, in session samples (the mix
+    /// renders at the session rate, whatever the device's: rule 3.3). None when
     /// the track's input is no hardware insert's return, or an External Instrument also names it
     /// (the External Instrument wins), or no insert there runs.
     fn hardware_return_shift(&self, track: TrackId) -> Option<Samples> {
@@ -148,11 +149,7 @@ impl StudioApp {
         let (owner, slot) = s.tracks.iter().find_map(|t| {
             t.mixer.inserts.iter().position(|i| i.as_ref().and_then(|i| i.hardware.as_ref()).is_some_and(|h| &h.ret == input)).map(|k| (t.id, k))
         })?;
-        let frames = u64::try_from(self.player.as_ref()?.hardware_send_delay(s, owner, slot)?).ok()?;
-        let device = self.recorder.as_ref().map_or(0, |r| u64::from(r.sample_rate));
-        let session = u64::from(s.sample_rate.hz());
-        let samples = if device == 0 || session == 0 || device == session { frames } else { (frames * session + device / 2) / device };
-        Samples::try_from(samples).ok()
+        Samples::try_from(self.player.as_ref()?.hardware_send_delay(s, owner, slot)?).ok()
     }
 
     /// At preparation: every armed track's reference, logged; with the switch on, each HEARD or
