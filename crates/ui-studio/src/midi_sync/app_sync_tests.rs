@@ -39,6 +39,8 @@ pub(super) struct Rig {
     stopped_for: u64,
     /// Consecutive blocks the callback played while the host's phase was Stopped.
     unadopted: u32,
+    /// One [`Self::step`]'s output frames ([`BLOCK`] unless the rig was made with another).
+    block: u64,
 }
 
 /// How long a stop may still sound (its own block and a decaying click blip) before the host's
@@ -79,7 +81,14 @@ impl Rig {
         transit_playback::Player::present_device_free_by_frame(Some(T0));
         let mut app = StudioApp::new(engine, Some(player), Services::default());
         app.autosave_dir = Some(dir.join("Autosave"));
-        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir, out: None, stopped_for: 0, unadopted: 0 }
+        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir, out: None, stopped_for: 0, unadopted: 0, block: BLOCK }
+    }
+
+    /// [`Self::new`] whose [`Self::step`] renders `block` output frames (a device's callback size).
+    pub(super) fn with_block(fake: Fake, name: &str, block: u64) -> Self {
+        let mut rig = Self::new(fake, name);
+        rig.block = block;
+        rig
     }
 
     /// One audio block, then one host step, then the output thread's clock at the next frame's
@@ -93,7 +102,7 @@ impl Rig {
         // transit sounds (the observer's lag; the host submits nothing for a followed start).
         let stopped = self.app.lifecycle.phase == crate::host::lifecycle::TransportPhase::Stopped;
         if let Some(player) = &self.app.player {
-            let block = player.step_device_free_output(BLOCK as usize);
+            let block = player.step_device_free_output(self.block as usize);
             let callback_playing = player.is_playing();
             if let Some(out) = &mut self.out {
                 let settled = stopped && self.stopped_for >= STOP_SETTLE && !callback_playing;
@@ -119,8 +128,8 @@ impl Rig {
                 out.extend(block.iter().step_by(2));
             }
         }
-        self.stopped_for = if stopped { self.stopped_for + BLOCK } else { 0 };
-        self.frames += BLOCK;
+        self.stopped_for = if stopped { self.stopped_for + self.block } else { 0 };
+        self.frames += self.block;
         self.steps += 1;
         let now = crate::host::testing::FRAME * self.steps;
         self.app.step_host(now.as_secs_f64(), crate::host::testing::FRAME.as_secs_f64(), now);
