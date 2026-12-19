@@ -1052,7 +1052,9 @@ and time yourself to what you hear back. Choose As heard when you hear the instr
 and when you record the audio of a synth that transit sequences from a MIDI track.
 
 Takes recorded before this release stay where they are. With no latent plug-in in the session
-nothing is delayed and nothing moves.
+nothing is delayed and audio takes do not move. Notes recorded from a MIDI track that plays an
+external hardware synth are placed where you played them; earlier releases placed them where
+transit scheduled them, about 3 ms later.
 
 **With Delay Compensation off**, tracks are no longer delayed to line up: the click goes through
 the master inserts only, so it lines up with tracks that have no latent plug-ins, and tracks with
