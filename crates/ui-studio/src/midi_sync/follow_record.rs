@@ -1,4 +1,4 @@
-//! Recording while following (S7, rig builds): a punch-out on the fly. While following, a pass has
+//! Recording while following (S7): a punch-out on the fly. While following, a pass has
 //! two ends that say the same musical thing in their own units (the coordinator's ruling, consistent
 //! with "unstretched audio behavior is correct"): the MIDI ends, and keeps the notes played before
 //! it, at the FOLLOWED session position of the record-off (the mapping the playhead, the latch and
@@ -13,7 +13,6 @@ impl StudioApp {
     /// The record-off of the pass `ticket` was applied while playback continued (after
     /// [`StudioApp::note_record_off_applied`] took its frame for the audio): its followed position,
     /// latch-relative, when that pass latched at a followed position and following played then.
-    #[cfg(feature = "clock-follow-rig")]
     pub(crate) fn note_follow_record_off(&mut self, ticket: transit_playback::record::start::Ticket) {
         let at = self.player.as_ref().and_then(|p| p.follow_record_off(ticket));
         let latch = self.pass_latch();
@@ -28,13 +27,11 @@ impl StudioApp {
     /// followed position and `plan` with that end; otherwise `applied` and `plan` itself (`None`).
     /// While following, the pass stopped capturing at the record-off, so every event it captured was
     /// played before the press and is kept ([`cut_midi`]).
-    #[cfg_attr(not(feature = "clock-follow-rig"), allow(clippy::unused_self, unused_variables))]
     pub(crate) fn follow_midi_cut(
         &mut self,
         plan: &transit_engine::io::Recording,
         applied: Option<Samples>,
     ) -> (Option<Samples>, Option<transit_engine::io::Recording>) {
-        #[cfg(feature = "clock-follow-rig")]
         if let (Some(_), Some(end)) = (applied, self.admission.follow_midi_end.take()) {
             return (Some(end), Some(transit_engine::io::Recording { end: Some(end), ..plan.clone() }));
         }

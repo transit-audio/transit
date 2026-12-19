@@ -165,7 +165,7 @@ fn is_transport_message(bytes: &[u8]) -> bool {
 }
 
 impl StudioApp {
-    /// Clock follow (rig builds; ADR 0043's three authority domains as the maintainer ruled them
+    /// Clock follow (ADR 0043's three authority domains as the maintainer ruled them
     /// on 2026-12-16): while a source is followed (`followed`: [`Self::followed_source`] is some)
     /// under Transport and Clock, the MASTER owns transport. No MIDI input's transport message
     /// reaches the host lifecycle as a transport button: not the followed source's (its Start,
@@ -175,7 +175,7 @@ impl StudioApp {
     /// act: its Stop stops; its Play and Locate do nothing while following. When following ends
     /// the buttons path is as before.
     pub(crate) fn master_owns_transport(&self, followed: bool) -> bool {
-        transit_model::midi_sync::RIG_BUILD && followed && self.following_clock()
+        followed && self.following_clock()
     }
 
     /// V5: the offers cancelled, held and deferred work cleared, `recovering`, and the Stop the
@@ -186,7 +186,7 @@ impl StudioApp {
         // cannot have lost a transport instruction: the offers are cancelled and nothing stops (no
         // V5 Stop: rig run 6, 2026-12-16).
         if self.master_owns_transport(self.followed_source().is_some()) {
-            log::warn!("clock follow (rig): MIDI transport messages lost while following; offers cancelled, transit keeps following");
+            log::warn!("clock follow: MIDI transport messages lost while following; offers cancelled, transit keeps following");
             self.cancel_midi_offers();
             return;
         }
@@ -314,8 +314,8 @@ impl StudioApp {
                     continue;
                 }
                 Path::Buttons if owns && is_transport_message(event.raw.message()) => {
-                    log::info!(
-                        "clock follow (rig): {:02x?} from input {} (opening {}) dropped: the followed master owns transport",
+                    log::debug!(
+                        "clock follow: {:02x?} from input {} (opening {}) dropped: the followed master owns transport",
                         event.raw.message(),
                         event.device,
                         event.generation

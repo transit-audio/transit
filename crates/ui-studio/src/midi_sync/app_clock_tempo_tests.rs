@@ -19,20 +19,6 @@ const JITTER_NS: f64 = 250_000.0;
 /// The saved tempo: what the field falls back to before a measurement (distinct from the device).
 const SAVED: f64 = 100.0;
 
-/// Transport and Clock available on this thread for the rig's life.
-struct Available;
-impl Available {
-    fn on() -> Self {
-        transit_model::midi_sync::set_clock_follow_available_for_tests(true);
-        Self
-    }
-}
-impl Drop for Available {
-    fn drop(&mut self) {
-        transit_model::midi_sync::set_clock_follow_available_for_tests(false);
-    }
-}
-
 /// The device's Clocks: a period, jitter from a fixed seed, stamps floored to a 1 ms grid (the
 /// driver stamps on the rig are whole milliseconds).
 struct Script {
@@ -94,7 +80,6 @@ fn tolerance(bpm: f64) -> f64 {
 /// through the real worker, and `midi.sync` reports both the shown and the tracked value.
 #[test]
 fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_through_stop_and_silence() {
-    let _available = Available::on();
     let (mut r, drum) = following_clock("clock-tempo-e2e");
     let tempo = |r: &Rig| r.app.followed_tempo().expect("following Transport and Clock");
     assert_eq!(tempo(&r).text(), "100.00 BPM", "before any Clock: the saved tempo");
@@ -170,7 +155,6 @@ fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_th
 /// names that Start's `seq`.
 #[test]
 fn a_followed_start_counts_from_its_first_clock_and_names_its_seq() {
-    let _available = Available::on();
     let (mut r, drum) = following_clock("clock-tempo-origin");
     deliver(&mut r, &drum, T0, &[CLOCK], 1);
     instruct(&mut r, &drum, T0 + 1_000_000, START, Observed::StartPending);

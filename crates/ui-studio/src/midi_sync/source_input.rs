@@ -103,14 +103,11 @@ impl StudioApp {
         {
             player.cancel_midi_buttons_at_source_stop(event.generation, event.raw.seq);
         }
-        // Clock follow (rig builds only; the constant is false in every other build): under
-        // Transport and Clock the audio callback starts and stops from the received unit itself.
+        // Clock follow: under Transport and Clock the audio callback starts and stops from the received unit itself.
         // The host path admits none of the source's transport instructions, so one transport has
         // one authority: a host Stop delivered a UI frame (or many) late can never stop a later
         // followed start (rig run 3, 2026-12-16).
-        if transit_model::midi_sync::RIG_BUILD
-            && self.ui.midi_sync.effective_source().is_some_and(|i| i.mode == transit_model::midi_sync::SyncMode::TransportAndClock)
-        {
+        if self.ui.midi_sync.effective_source().is_some_and(|i| i.mode == transit_model::midi_sync::SyncMode::TransportAndClock) {
             return None;
         }
         self.midi_transport.dispatching = true;

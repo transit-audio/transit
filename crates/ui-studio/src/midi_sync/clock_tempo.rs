@@ -2,8 +2,7 @@
 //! amendment 2026-12-07 (2) item 7 and the received-pulse design's display): while the effective
 //! source's mode is Transport and Clock (states `missing`, `pending` and `following`), the
 //! transport bar's tempo field is read-only and shows the followed tempo, and EXT's hover pane
-//! gains a Tempo row after Mode. Only a build where Transport and Clock is available gets here (the
-//! rig build, and tests).
+//! gains a Tempo row after Mode.
 //!
 //! What is shown: the tempo of the last second's Clocks, refreshed at most four times a second
 //! (the worker's shown value; playback keeps the unit's estimate untouched), in the tempo field's
@@ -21,7 +20,6 @@ pub(crate) const TEMPO_FOLLOWS: &str = "Tempo follows the external clock. Switch
 /// a tempo that moves before the start and a Continue's snap to the master's beat (at most half a
 /// beat, 0.5 s at 60 BPM) land the entry up to this much earlier; a ring holds two seconds from
 /// the primed place, so an entry up to 1.25 s later (the start's render lead included) is ready too.
-#[cfg(feature = "clock-follow-rig")]
 const PRIME_MARGIN_S: f64 = 0.75;
 
 /// The followed tempo as the surfaces read it.
@@ -72,23 +70,18 @@ impl StudioApp {
         let generation = self.midi_sync.follow.generation;
         // The cycle Play would loop: while following, the callback starts at its start and loops it
         // on the master's clock (slice 3; L1: a change reaches it at once).
-        #[cfg(feature = "clock-follow-rig")]
         let cycle = self.wanted_loop();
         // The master owns transport whenever a local Play would wait for it (follow_wait), its
         // source present or missing: a Record from stopped then waits for the master's Start too.
-        #[cfg(feature = "clock-follow-rig")]
         let owned = self.master_owns_transport(self.followed_source().is_some());
         let read: Option<FollowState> = self.player.as_ref().and_then(|player| {
-            #[cfg(feature = "clock-follow-rig")]
             player.set_follow_cycle(cycle);
-            #[cfg(feature = "clock-follow-rig")]
             player.set_master_owns_transport(owned);
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
         });
         // Clock Lost (slice 6): the callback stopped followed playback of this generation for lack
         // of clock; said once on the status line as it happens (the EXT pane keeps saying it).
-        #[cfg(feature = "clock-follow-rig")]
         {
             let lost = wanted.is_some() && self.player.as_ref().and_then(transit_playback::Player::follow_clock_lost) == Some(generation);
             if lost && !self.midi_sync.follow.lost {
@@ -97,22 +90,19 @@ impl StudioApp {
             self.midi_sync.follow.lost = lost;
         }
         // A read that overlapped a publication returns nothing: the last state of this generation
-        // stays shown. The tracked tempo is logged once a second by the rig's log line (playback).
+        // stays shown. The tracked tempo is in clock follow's log line (playback).
         let kept = self.midi_sync.follow.clock.filter(|s| wanted.is_some() && s.generation == generation);
         self.midi_sync.follow.clock = read.or(kept);
-        #[cfg(feature = "clock-follow-rig")]
         self.prime_followed_disk();
-        #[cfg(feature = "clock-follow-rig")]
         self.follow_wait_frame();
     }
 
-    /// Clock follow (rig builds, slice 3; owed from slice 2): while following and stopped, long
+    /// Clock follow (slice 3; owed from slice 2): while following and stopped, long
     /// takes streamed from disk are primed where the master's next Start (the cycle start, else
     /// bar 1) or Continue (the retained position, which the playhead shows while stopped) would
     /// enter them at the tracked tempo, less [`PRIME_MARGIN_S`], so a Start or Continue landing
     /// inside one is not late. Primed again only when one of the two places or the tempo (to a
     /// tenth of a BPM) changes.
-    #[cfg(feature = "clock-follow-rig")]
     fn prime_followed_disk(&mut self) {
         let Some(bpm) = self.midi_sync.follow.clock.and_then(|s| s.tracked_bpm()).filter(|_| self.following_clock() && !self.is_playing()) else {
             self.midi_sync.follow.primed = None;

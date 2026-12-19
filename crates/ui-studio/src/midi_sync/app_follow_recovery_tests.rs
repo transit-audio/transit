@@ -6,7 +6,7 @@
 //! is asserted on every block; each case also asserts what is shown (EXT's look and hover pane,
 //! the status line) and how the musician gets out (a local Stop works; the device's Start starts
 //! transit again; nothing starts by itself).
-use super::app_follow_rig_tests::{follow_with_clips, rig_build, sounding};
+use super::app_follow_rig_tests::{follow_with_clips, sounding};
 use super::app_follow_tests::{START, STOP};
 use super::app_sync_tests::Rig;
 use serde_json::json;
@@ -77,9 +77,6 @@ fn span(seen: &[Seen], from: u64, to: u64, what: &str, ok: &dyn Fn(&Seen) -> boo
 /// after the Clocks return; the device's Stop and Start start transit from the top and clear it.
 #[test]
 fn clock_lost_stops_transit_says_so_and_only_the_devices_start_restarts_it() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_with_clips("rig-follow-clock-lost");
     r.out = Some(Vec::new());
     let port = drum.clone();
@@ -119,9 +116,6 @@ fn clock_lost_stops_transit_says_so_and_only_the_devices_start_restarts_it() {
 /// nothing restarts it.
 #[test]
 fn losing_the_followed_port_mid_play_stops_into_silence_and_a_local_stop_works() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_with_clips("rig-follow-port-lost");
     r.out = Some(Vec::new());
     let fake = r.fake.clone();

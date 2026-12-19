@@ -6,7 +6,6 @@
 //! from it and agreeing; the source generation; `midi.sync_follow` and `midi.sync_input` with
 //! Transport; the suspended output; the real-time render's refusal. Runtime facts are injected.
 use super::follow::*;
-#[cfg(not(feature = "clock-follow-rig"))]
 use super::tests::app;
 use super::tests::{port, status, with, world};
 use super::*;
@@ -45,8 +44,6 @@ fn on(name: &str) -> Value {
 }
 
 /// Item 3, rule 2's table and every surface reading it, one state at a time.
-// A default-build fact (its unavailable state is Transport and Clock's); a rig build follows it.
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn every_state_gives_its_route_caption_line_look_pane_and_reply() {
     struct Case {
@@ -95,17 +92,6 @@ fn every_state_gives_its_route_caption_line_look_pane_and_reply() {
             line: "Sync source: none",
             look: Some((false, true, false)),
             title: Some("No source"),
-        },
-        Case {
-            what: "unavailable",
-            stored: json!({"inputs": [entry("Drum", "transport_and_clock")], "following": "transport_and_clock"}),
-            facts: connected,
-            state: "unavailable",
-            route: Some("buttons"),
-            caption: Some(CAPTION_UNAVAILABLE),
-            line: "Sync source: Drum · Transport and Clock (not available in this build)",
-            look: Some((false, false, false)),
-            title: Some("Not following"),
         },
         Case {
             what: "off, connected",
@@ -331,8 +317,6 @@ fn the_source_generation_moves_at_each_change_of_the_effective_source_and_at_rec
 /// with a new choice, kept on a re-choice, removed with Off; follow toggles, takes a value, refuses
 /// in item 4's order with the preferences and the file unchanged; each success hands the source
 /// over at once (the reply's state).
-// A default-build fact (Transport and Clock refused); a rig build offers it (app_follow_rig_tests).
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn the_input_choice_and_follow_commands_set_following_and_their_replies_show_it() {
     let mut app = with(json!({}), inputs(&["Drum", "Keys"], Some(MidiGuardView::default())));
@@ -360,7 +344,7 @@ fn the_input_choice_and_follow_commands_set_following_and_their_replies_show_it(
     app.engine.transport.playing = true;
     assert_eq!(app.run("midi.sync_follow", json!({})).unwrap_err(), "More than one input is set to follow sync. Choose one in Audio Devices > MIDI.");
     app.ui.midi_sync = serde_json::from_value(json!({"inputs": [entry("Drum", "transport_and_clock")]})).unwrap();
-    assert_eq!(app.run("midi.sync_follow", json!({})).unwrap_err(), "Transport and Clock is not available in this build.");
+    assert_eq!(app.run("midi.sync_follow", json!({})).unwrap_err(), "Stop the transport and finish pending work before changing sync settings.");
     app.ui.midi_sync = serde_json::from_value(json!({"inputs": [entry("Drum", "transport")]})).unwrap();
     assert_eq!(app.run("midi.sync_follow", json!({})).unwrap_err(), "Stop the transport and finish pending work before changing sync settings.");
     assert_eq!(app.ui.midi_sync.following, None);
@@ -392,16 +376,13 @@ fn an_output_of_the_source_device_is_suspended_while_the_source_is_effective() {
 }
 
 /// Item 6: a real-time render is refused while there is an effective source (missing, pending or
-/// following), and admitted with an inert stored value (ambiguous, unavailable, off).
-// A default-build fact (a stored Transport and Clock is inert); in a rig build it is an effective
-// source, so the render is refused, as for any effective source.
-#[cfg(not(feature = "clock-follow-rig"))]
+/// following), and admitted with an inert stored value (ambiguous, off).
 #[test]
 fn a_realtime_render_is_refused_only_while_there_is_an_effective_source() {
     for (stored, refused) in [
         (on("Drum"), true),
         (json!({"inputs": [entry("Drum", "transport")]}), false),
-        (json!({"inputs": [entry("Drum", "transport_and_clock")], "following": "transport_and_clock"}), false),
+        (json!({"inputs": [entry("Drum", "transport_and_clock")], "following": "transport_and_clock"}), true),
         (json!({"inputs": [entry("Drum", "transport"), entry("Keys", "transport")], "following": "transport"}), false),
     ] {
         let mut app = app();

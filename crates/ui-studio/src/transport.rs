@@ -88,8 +88,7 @@ impl StudioApp {
         use crate::host::lifecycle::TransportPhase;
         match self.lifecycle.phase {
             TransportPhase::StartPending => true,
-            // Clock follow (rig builds, slice 4): a join or Waiting for external start.
-            #[cfg(feature = "clock-follow-rig")]
+            // Clock follow (slice 4): a join or Waiting for external start.
             TransportPhase::Stopped => self.follow_wait().is_some(),
             TransportPhase::RecordPending { .. }
             | TransportPhase::CountIn { .. }

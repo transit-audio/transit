@@ -257,12 +257,10 @@ impl StudioApp {
         {
             return Some(text);
         }
-        // Clock follow (rig builds, slice 4): a local Play pending while the master owns transport.
-        #[cfg(feature = "clock-follow-rig")]
+        // Clock follow (slice 4): a local Play pending while the master owns transport.
         if self.lifecycle.phase == TransportPhase::Stopped && self.midi_sync.follow.clock_wait {
             return Some(crate::midi_sync::follow_wait::WAITING_FOR_CLOCK);
         }
-        #[cfg(feature = "clock-follow-rig")]
         if self.lifecycle.phase == TransportPhase::Stopped
             && let Some(wait) = self.follow_wait()
         {
@@ -272,7 +270,6 @@ impl StudioApp {
             });
         }
         // S7: a Record held by the callback for the device's Start (Record pending, lit).
-        #[cfg(feature = "clock-follow-rig")]
         if matches!(self.lifecycle.phase, TransportPhase::WaitingForClock { .. }) && self.master_owns_transport(self.followed_source().is_some()) {
             return Some(crate::midi_sync::follow_wait::WAITING);
         }
@@ -449,7 +446,6 @@ impl StudioApp {
                 // end (ADR 0069 section 1.5), taken before the receipt is delivered.
                 if let (true, Some(transit_playback::ActionResult::RecordingStopped { ticket, output_frame })) = (ok, r.handler_result) {
                     self.note_record_off_applied(ticket, output_frame);
-                    #[cfg(feature = "clock-follow-rig")]
                     self.note_follow_record_off(ticket);
                 }
                 let event = self.lifecycle.receipt(runtime, r.sequence, kind);
@@ -599,14 +595,13 @@ impl StudioApp {
     }
 }
 
-/// Clock follow (rig builds): every host step that submits a Stop is logged with the event that
-/// caused it and the phase it was decided in (rig run 6, 2026-12-16: a release build's backtrace
-/// did not name the event reliably).
+/// Clock follow: every host step that submits a Stop is logged (debug level) with the event that
+/// caused it and the phase it was decided in.
 fn log_stop_cause(event: &dyn std::fmt::Debug, before: TransportPhase, applied: &Applied<TransportRequest>) {
     #[cfg(test)]
     submissions::count(applied);
-    if transit_model::midi_sync::RIG_BUILD && applied.step.effects.iter().any(|e| matches!(e, Effect::SubmitStop | Effect::RetryOwedStop)) {
-        log::info!("clock follow (rig): host step for {event:?} in phase {before:?} submits a Stop (phase now {:?})", applied.step.phase);
+    if applied.step.effects.iter().any(|e| matches!(e, Effect::SubmitStop | Effect::RetryOwedStop)) {
+        log::debug!("clock follow: host step for {event:?} in phase {before:?} submits a Stop (phase now {:?})", applied.step.phase);
     }
 }
 

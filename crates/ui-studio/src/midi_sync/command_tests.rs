@@ -34,8 +34,6 @@ fn playing(app: &mut StudioApp) {
     assert!(!app.host_capabilities().exclusive_ok);
 }
 
-// A default-build fact (Transport and Clock refused); a rig build offers it (app_follow_rig_tests).
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn setter_refusals_come_in_their_order_and_change_nothing() {
     let mut app = with(json!({"inputs": [{"port": p("In"), "mode": "transport"}]}), world(&["Out"], status(vec![], vec![])));
@@ -60,12 +58,6 @@ fn setter_refusals_come_in_their_order_and_change_nothing() {
     refused(&mut app, "midi.sync_input", json!({"port": p("Nowhere"), "mode": "off"}), "No MIDI input \"Nowhere\" is connected or saved.");
     // 3. Unavailable in this build, in field order, before exclusive_ok (also overlapping it).
     playing(&mut app);
-    refused(
-        &mut app,
-        "midi.sync_input",
-        json!({"port": p("In"), "mode": "transport_and_clock"}),
-        "Transport and Clock is not available in this build.",
-    );
     refused(&mut app, "midi.sync_input", json!({"port": p("In"), "delay_ms": 3.0}), "Input delay is not available in this build.");
     refused(
         &mut app,
@@ -74,8 +66,10 @@ fn setter_refusals_come_in_their_order_and_change_nothing() {
         "Input delay is not available in this build.",
     );
     // 6. Not exclusive_ok, the stop sentence (Off is never refused as unavailable; Transport and
-    // following are available from installment 1f, Clock and Idle clock from slice 2).
+    // following are available from installment 1f, Clock and Idle clock from slice 2, Transport and
+    // Clock with clock follow).
     let stop = "Stop the transport and finish pending work before changing sync settings.";
+    refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "transport_and_clock"}), stop);
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "clock": false}), stop);
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "idle_clock": true}), stop);
     refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "transport"}), stop);
@@ -146,36 +140,6 @@ fn a_successful_change_answers_the_state_with_every_field() {
     let state = app.run("midi.sync_output", json!({"port": p("Out"), "delay_ms": -9000.0})).unwrap();
     assert_eq!(state["outputs"][0]["delay_ms"], -500.0);
     assert_eq!(app.ui.midi_sync.output(&port("Out")).map(|o| o.output_delay_ms), Some(-500.0));
-}
-
-/// `mode: "off"` is accepted in every installment and clears a stored request (and the following
-/// stored for it); restored unavailable inputs answer `unavailable` or `ambiguous` with their
-/// route, and every input is listed.
-// A default-build fact (a stored Transport and Clock is unavailable); a rig build follows it.
-#[cfg(not(feature = "clock-follow-rig"))]
-#[test]
-fn mode_off_clears_a_stored_request_and_inputs_report_their_state() {
-    let stored = json!({"inputs": [{"port": p("In"), "mode": "transport_and_clock"}], "following": "transport_and_clock"});
-    let mut w = world(&[], status(vec![], vec![]));
-    w.inputs = vec![port("In")];
-    let mut app = with(stored, w);
-    let state = app.run("midi.sync", json!({})).unwrap();
-    assert_eq!(state["follow"]["state"], "unavailable");
-    assert_eq!(state["follow"]["source"], json!({"backend": "fake", "name": "In", "ordinal": 0, "id": ""}));
-    assert_eq!((state["follow"]["mode"].clone(), state["follow"]["following"].clone()), (json!("transport_and_clock"), json!(true)));
-    assert_eq!((state["follow"]["effective"].clone(), state["follow"]["route"].clone()), (json!(false), json!("buttons")));
-    assert_eq!(
-        state["inputs"][0],
-        json!({"port": {"backend": "fake", "name": "In", "ordinal": 0, "id": ""}, "connected": true, "mode": "transport_and_clock",
-               "delay_ms": 0.0, "requested": true, "entries": 1, "route": "buttons"})
-    );
-    let state = app.run("midi.sync_input", json!({"port": p("In"), "mode": "off"})).unwrap();
-    assert_eq!(state["follow"]["state"], "none");
-    assert!(app.ui.midi_sync.is_empty(), "the request and its following are gone: {:?}", app.ui.midi_sync);
-    // Two requests: ambiguous, no source.
-    let mut app = with(json!({"inputs": [{"port": p("A"), "mode": "transport"}, {"port": p("B"), "mode": "transport"}]}), world(&[], Read::NoPlayer));
-    let state = app.run("midi.sync", json!({})).unwrap();
-    assert_eq!((state["follow"]["state"].clone(), state["follow"]["source"].clone()), (json!("ambiguous"), Value::Null));
 }
 
 /// Ports match by the installment 1b identity among the connected ports and the stored entries of
@@ -265,53 +229,16 @@ fn resync_is_requested_only_when_every_check_passes_and_reports_each_admission_o
     assert!(clean.midi_sync.resync.as_ref().unwrap().1.is_empty());
 }
 
-/// Unreachable behavior: a restored file setting every unavailable value (input modes, following,
-/// input delays) follows nothing, and every command setting one refuses (`mode: "off"` excepted);
-/// its restored Clock and Idle clock act from slice 2 (a Clock-only output is served).
-// A default-build fact (a restored Transport and Clock is unavailable); a rig build follows it.
-#[cfg(not(feature = "clock-follow-rig"))]
-#[test]
-fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
-    let stored = json!({
-        "inputs": [{"port": p("In"), "mode": "transport_and_clock", "input_delay_ms": 20.0}],
-        "outputs": [{"port": p("Out"), "clock": true, "idle_clock": true, "transport": false}],
-        "following": "transport_and_clock",
-    });
-    let mut w = world(&["Out"], status(vec![], vec![]));
-    w.inputs = vec![port("In")];
-    let mut app = with(stored, w);
-    let state = app.run("midi.sync", json!({})).unwrap();
-    assert_eq!(state["outputs"][0]["effective"], json!({"transport": false, "song_position": false, "clock": true, "idle_clock": true}));
-    assert_eq!(state["outputs"][0]["sending"], true, "Clock alone is configured sending");
-    assert_eq!((state["follow"]["effective"].clone(), state["follow"]["state"].clone()), (json!(false), json!("unavailable")));
-    let served = app.served_sync_outputs(&app.sync_world()).unwrap();
-    assert_eq!(served.len(), 1, "served for its clock");
-    assert_eq!((served[0].config.transport, served[0].config.clock, served[0].config.idle_clock), (false, true, true));
-    assert!(app.ui.midi_sync.effective_source().is_none());
-    refused(
-        &mut app,
-        "midi.sync_input",
-        json!({"port": p("In"), "mode": "transport_and_clock"}),
-        "Transport and Clock is not available in this build.",
-    );
-    refused(&mut app, "midi.sync_input", json!({"port": p("In"), "delay_ms": 0.0}), "Input delay is not available in this build.");
-    refused(&mut app, "midi.sync_follow", json!({"value": false}), "Transport and Clock is not available in this build.");
-    assert!(app.run("midi.sync_output", json!({"port": p("Out"), "clock": false})).is_ok(), "Clock is available");
-    assert!(app.run("midi.sync_input", json!({"port": p("In"), "mode": "off"})).is_ok());
-}
-
-/// The rig-build counterpart of the test above: a Transport and Clock preference chosen through the
-/// command and saved is followed after a restart. The saved preferences are restored into a fresh
+/// A Transport and Clock preference chosen through the command and saved is followed after a
+/// restart. The saved preferences are restored into a fresh
 /// app on a fresh Player (the stored preferences set from their saved JSON, as the tests above
 /// restore them); the app's own frame loop hands the restored source over, the follow view reaches
 /// `following` with Transport and Clock for that input, and the followed port is opened.
-#[cfg(feature = "clock-follow-rig")]
 #[test]
 fn a_restored_transport_and_clock_is_followed_after_a_restart() {
     use super::app_sync_tests::{Rig, port_json_of};
     use transit_midi_io::fake::Fake;
     use transit_model::midi_sync::SyncMode;
-    const { assert!(transit_model::midi_sync::RIG_BUILD, "the rig feature turns on the model's rig build") };
     // Before the restart: chosen through the command, as the Follow row does.
     let saved = {
         let fake = Fake::default();

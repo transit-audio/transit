@@ -45,7 +45,6 @@ pub(crate) const RENDER_REFUSED: &str = "Switch off EXT to render in real time: 
 pub(crate) const PANE_SETUP: &str = "Set up in Audio Devices > MIDI";
 /// Clock Lost (slice 6): the hover pane's state line, and the status line's Note when it happens.
 pub(crate) const CLOCK_LOST_STATE: &str = "Clock lost: no clock came from this device for a beat, so transit stopped.";
-#[cfg_attr(not(feature = "clock-follow-rig"), allow(dead_code))]
 pub(crate) const CLOCK_LOST_NOTE: &str = "Clock lost: no clock from the sync source for a beat, so transit stopped.";
 /// Item 10.2's what-to-do line once the device's position is lost (item 5.9 b).
 pub(crate) const TODO_POSITION_LOST: &str = "Stop the device and start it again.";
@@ -63,20 +62,16 @@ pub(crate) struct Tracker {
     /// The followed source's state the ingress worker published for the current generation (clock
     /// follow slice 1; `super::clock_tempo`).
     pub(crate) clock: Option<transit_playback::player::FollowState>,
-    /// Clock follow (rig builds, slice 3): the last places and tempo the streamed clips were
+    /// Clock follow (slice 3): the last places and tempo the streamed clips were
     /// primed for while following and stopped (Start target, retained position, BPM x 10).
-    #[cfg(feature = "clock-follow-rig")]
     pub(crate) primed: Option<(i64, i64, i64)>,
-    /// Clock follow (rig builds, slice 4): a local Play pending while the master owns transport
+    /// Clock follow (slice 4): a local Play pending while the master owns transport
     /// (a join, or Waiting for external start; `super::follow_wait`).
-    #[cfg(feature = "clock-follow-rig")]
     pub(crate) wait: Option<super::follow_wait::Wait>,
-    /// Clock follow (rig builds): the status line shows "Waiting for clock" (item 5.2).
-    #[cfg(feature = "clock-follow-rig")]
+    /// Clock follow: the status line shows "Waiting for clock" (item 5.2).
     pub(crate) clock_wait: bool,
-    /// Clock follow (rig builds, slice 6): the callback stopped followed playback of the current
+    /// Clock follow (slice 6): the callback stopped followed playback of the current
     /// generation at Clock Lost, and nothing has started it since.
-    #[cfg(feature = "clock-follow-rig")]
     pub(crate) lost: bool,
 }
 
@@ -105,7 +100,7 @@ pub(crate) struct FollowView {
     pub route: Option<&'static str>,
     /// The display names of the outputs served with Transport.
     pub served: Vec<String>,
-    /// Clock Lost (slice 6, rig builds): followed playback stopped for lack of clock.
+    /// Clock Lost (slice 6): followed playback stopped for lack of clock.
     pub clock_lost: bool,
     /// Sending outputs are configured, and none is sent to while following a clock.
     pub not_sending: bool,
@@ -341,10 +336,7 @@ impl StudioApp {
             following: prefs.following_on(),
             route,
             served: view,
-            #[cfg(feature = "clock-follow-rig")]
             clock_lost: state == "following" && self.midi_sync.follow.lost,
-            #[cfg(not(feature = "clock-follow-rig"))]
-            clock_lost: false,
             not_sending: self.sync_send_held() && self.ui.midi_sync.output_ports().any(|o| o.transport || o.clock),
         }
     }

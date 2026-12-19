@@ -1,12 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-//! Clock follow rig builds (#733 slice 1, checkpoint 1b; `transit-model/clock-follow-rig`): under
+//! Clock follow (#733 slice 1, checkpoint 1b): under
 //! Transport and Clock the audio callback is the one authority over the followed master's Start and
 //! Stop. ESCAPED DEFECT (rig run 3, 2026-12-16; class: two authorities over one transport): the
 //! host path also admitted the source's Start and Stop, and its Stop, delivered a UI frame or more
-//! late, stopped a later start the callback had made from the received unit. In every other build
-//! Transport and Clock cannot be chosen, and these tests check nothing (they say so); run them with
-//! `cargo test -p transit-ui-studio --features clock-follow-rig app_follow_rig` (each Player has
-//! its own follow slot, so they run beside every other test of the crate).
+//! late, stopped a later start the callback had made from the received unit. Each Player has its
+//! own follow slot, so these tests run beside every other test of the crate.
 use super::app_follow_tests::{CONTINUE, START, STOP, offered};
 use super::app_sync_tests::{Rig, port_json_of};
 use crate::host::lifecycle::SourceMessage;
@@ -14,21 +12,8 @@ use serde_json::json;
 use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 
-/// A rig build with the callback following (`clock-follow-rig` on this crate, which turns it on in
-/// playback and model); otherwise says so.
-pub(super) fn rig_build() -> bool {
-    if !transit_model::midi_sync::RIG_BUILD || !cfg!(feature = "clock-follow-rig") {
-        eprintln!("not a rig build with the following callback: nothing to check");
-        return false;
-    }
-    true
-}
-
 #[test]
 fn under_transport_and_clock_the_host_path_admits_none_of_the_sources_transport() {
-    if !rig_build() {
-        return;
-    }
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
     let mut r = Rig::new(fake, "rig-follow-authority");
@@ -53,9 +38,6 @@ fn under_transport_and_clock_the_host_path_admits_none_of_the_sources_transport(
 /// followed Start: playback goes on, the host shows playing, and transit's own Stop still stops.
 #[test]
 fn a_followed_start_keeps_playing_through_the_host_frame_loop_and_a_local_stop_stops() {
-    if !rig_build() {
-        return;
-    }
     const CLOCK: u8 = 0xf8;
     let period = 60e9 / (24.0 * 120.0);
     let fake = Fake::default();
@@ -198,9 +180,6 @@ fn edges(trace: &[(u64, bool)]) -> Vec<(u64, bool)> {
 /// transit plays through.
 #[test]
 fn a_followers_echoed_start_never_stops_a_followed_start() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, brute) = rig_with_followers("rig-follow-echo-start", true);
     // At 120 BPM a Clock is 20.83 ms: the Start just before Clock 24, the first echo 3 ms after
     // it, the second 230 ms after it (11 Clocks and 1 ms).
@@ -218,9 +197,6 @@ fn a_followers_echoed_start_never_stops_a_followed_start() {
 /// master's Continue only.
 #[test]
 fn echoed_stop_and_continue_follow_only_the_masters_own() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, brute) = rig_with_followers("rig-follow-echo-stop-continue", true);
     let trace = frame_loop(&mut r, &drum, 900, 120.0, &mut |n, _| match n {
         24 => vec![(drum.clone(), -1_000_000, START), (keys.clone(), 2_000_000, START)],
@@ -250,9 +226,6 @@ fn echoed_stop_and_continue_follow_only_the_masters_own() {
 /// still stops.
 #[test]
 fn an_unrelated_inputs_stop_never_stops_following_and_a_local_stop_does() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, _) = rig_with_followers("rig-follow-unrelated-stop", true);
     let trace = frame_loop(&mut r, &drum, 600, 120.0, &mut |n, _| match n {
         24 => vec![(drum.clone(), -1_000_000, START)],
@@ -273,9 +246,6 @@ fn an_unrelated_inputs_stop_never_stops_following_and_a_local_stop_does() {
 /// the offers are cancelled and followed playback goes on.
 #[test]
 fn a_midi_transport_loss_never_stops_followed_playback() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, _, _) = rig_with_followers("rig-follow-transport-loss", true);
     let trace = frame_loop(&mut r, &drum, 500, 120.0, &mut |n, r| {
         if n == 100 {
@@ -308,9 +278,6 @@ fn without_following_another_inputs_start_and_stop_are_buttons() {
 /// local Stop still stops and unlights Play.
 #[test]
 fn the_playhead_and_play_follow_the_master_without_the_host_commanding_the_callback() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, _, _) = rig_with_followers("rig-follow-playhead", true);
     assert_eq!(r.app.engine.session().tempo.tempo_at_tick(0), 120.0, "the session's tempo");
     let _ = crate::host::submissions::take();
@@ -367,9 +334,6 @@ fn the_playhead_and_play_follow_the_master_without_the_host_commanding_the_callb
 /// master's Start and plays through all of it; the host submits nothing to the Player.
 #[test]
 fn the_followers_rig_bursts_at_start_and_at_their_stop_keys_change_nothing() {
-    if !rig_build() {
-        return;
-    }
     const MMC_STOP: &[u8] = &[0xf0, 0x7f, 0x7f, 0x06, 0x01, 0xf7];
     const MMC_PLAY: &[u8] = &[0xf0, 0x7f, 0x7f, 0x06, 0x02, 0xf7];
     const MMC_PAUSE: &[u8] = &[0xf0, 0x7f, 0x7f, 0x06, 0x09, 0xf7];
@@ -410,9 +374,6 @@ fn the_followers_rig_bursts_at_start_and_at_their_stop_keys_change_nothing() {
 /// running anchor reached every other Player's callback, which then started with the master.
 #[test]
 fn a_followed_master_moves_only_the_following_players_transport() {
-    if !rig_build() {
-        return;
-    }
     const CLOCK: u8 = 0xf8;
     let period = 60e9 / (24.0 * 120.0);
     let fake = Fake::default();
@@ -463,9 +424,6 @@ fn a_followed_master_moves_only_the_following_players_transport() {
 /// times as far as the elapsed samples.
 #[test]
 fn a_write_pass_while_following_writes_at_the_followed_musical_place() {
-    if !rig_build() {
-        return;
-    }
     const BPM: f64 = 180.0;
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
@@ -522,9 +480,6 @@ fn a_write_pass_while_following_writes_at_the_followed_musical_place() {
 /// it the host submits no Play to the Player (the local Stop is its one Stop).
 #[test]
 fn a_local_play_joins_a_running_master_and_waits_visibly_for_a_stopped_one() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, _, _) = rig_with_followers("rig-follow-join", true);
     let _ = crate::host::submissions::take();
     // (Clock, playing, playhead, Play pending, state text, status line) before each Clock.
@@ -573,15 +528,12 @@ fn a_local_play_joins_a_running_master_and_waits_visibly_for_a_stopped_one() {
     assert_eq!(crate::host::submissions::take(), (0, 1), "the host submitted (Play, Stop) to the Player: only the local Stop is the host's");
 }
 
-/// ADR 0043 item 5.7 (rig builds): Half speed and Scrub are refused while following, in every
+/// ADR 0043 item 5.7: Half speed and Scrub are refused while following, in every
 /// phase, with item 5.1's text, where refusals are shown (the command's error and the status line);
 /// nothing is submitted, and the phase, the speed and the positions are unchanged. Playing (the
 /// master's Start), stopped, and in the wait for the master's Start.
 #[test]
 fn half_speed_and_scrub_are_refused_while_following_in_every_phase() {
-    if !rig_build() {
-        return;
-    }
     const TEXT: &str = "Half speed and scrub are not available while following an external clock.";
     let (mut r, drum, _, _) = rig_with_followers("rig-follow-speed-refused", true);
     let _ = crate::host::submissions::take();
@@ -627,9 +579,6 @@ fn half_speed_and_scrub_are_refused_while_following_in_every_phase() {
 /// plays and the text goes) or a Stop (the text goes, nothing plays).
 #[test]
 fn a_master_start_with_no_clock_shows_waiting_for_clock_until_its_clock_or_a_stop() {
-    if !rig_build() {
-        return;
-    }
     const WAITING: Option<&str> = Some("Waiting for clock");
     let (mut r, drum, _, _) = rig_with_followers("rig-follow-waiting-for-clock", true);
     // No Clock: the Start at step 10, the state read every step.
@@ -705,9 +654,6 @@ pub(super) fn sounding(out: &[f32], from: usize) -> Vec<usize> {
 
 #[test]
 fn a_masters_stop_inside_an_audio_clip_leaves_silence_for_hundreds_of_blocks() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_with_clips("rig-follow-stop-buzz");
     r.out = Some(Vec::new());
     // (Clock, output frames so far, playing) before each Clock.
@@ -750,9 +696,6 @@ fn a_masters_stop_inside_an_audio_clip_leaves_silence_for_hundreds_of_blocks() {
 /// nothing; after a join and the master's Stop inside a clip, a local Stop and Panic leave silence.
 #[test]
 fn a_local_stop_and_panic_while_following_always_silence_transit() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_with_clips("rig-follow-local-stop-silence");
     r.out = Some(Vec::new());
     let mut seen: Vec<(u64, usize, bool)> = Vec::new();

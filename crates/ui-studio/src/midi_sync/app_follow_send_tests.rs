@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-//! Sending sync while following a clock (rig builds; elsewhere these tests say so and check
+//! Sending sync while following a clock (elsewhere these tests say so and check
 //! nothing). The maintainer, 2026-12-18: "Defer simultaneous clock send and follow until after
 //! 0.8.0. Independent master and follower operation satisfies the hardware sync gate for this
 //! release." So while transit follows an external clock (Transport and Clock), nothing is sent to
@@ -7,7 +7,6 @@
 //! sending resumes when following is switched off. No half state: an output is either served
 //! (following off) or not hosted at all (following on).
 use super::app_follow_recovery_tests::run_loop;
-use super::app_follow_rig_tests::rig_build;
 use super::app_follow_tests::START;
 use super::app_sync_tests::{Rig, port_json_of};
 use super::follow::CAPTION_NOT_SENDING;
@@ -21,9 +20,6 @@ use transit_midi_io::fake::Fake;
 /// pane says so; following switched off, a local Play sends it its Start and Clocks again.
 #[test]
 fn nothing_is_sent_to_sync_outputs_while_following_a_clock() {
-    if !rig_build() {
-        return;
-    }
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
     let seq = fake.add_output("Seq");

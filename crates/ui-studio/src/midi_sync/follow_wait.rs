@@ -1,4 +1,4 @@
-//! Clock follow slice 4 (rig builds; ADR 0043 follow amendment items 5.1, 5.8, 5.9 and 10.3): a
+//! Clock follow slice 4 (ADR 0043 follow amendment items 5.1, 5.8, 5.9 and 10.3): a
 //! local Play while transit follows under Transport and Clock, where the master owns transport.
 //! The host submits nothing to the Player (the callback stays the transport's one authority): with
 //! the master known to be running (the follower saw its Start or Continue on this opening and its

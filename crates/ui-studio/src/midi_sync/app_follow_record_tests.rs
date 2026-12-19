@@ -4,7 +4,7 @@
 //! followed under Transport and Clock (the master owns transport), its Clock at 120 BPM against the
 //! 120 BPM session (a Clock is 1,000 saved samples).
 use super::app_follow_recovery_tests::run_loop;
-use super::app_follow_rig_tests::{frame_loop, rig_build};
+use super::app_follow_rig_tests::frame_loop;
 use super::app_follow_tests::{START, STOP};
 use super::app_sync_tests::{Rig, port_json_of};
 use crate::host::lifecycle::TransportPhase;
@@ -56,9 +56,6 @@ fn span(seen: &[Seen], from: u64, to: u64, what: &str, ok: &dyn Fn(&Seen) -> boo
 /// followed start (the session's top). A local Stop then ends it.
 #[test]
 fn record_from_stopped_while_following_waits_for_the_devices_start_and_latches_with_it() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_recording("rig-follow-record-wait");
     let mut seen: Vec<Seen> = Vec::new();
     let port = drum.clone();
@@ -95,9 +92,6 @@ fn record_from_stopped_while_following_waits_for_the_devices_start_and_latches_w
 /// would put it (four fifths of that).
 #[test]
 fn a_punch_while_following_latches_at_the_followed_position() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_recording("rig-follow-record-punch");
     let mut seen: Vec<Seen> = Vec::new();
     let master = drum.clone();
@@ -125,9 +119,6 @@ fn a_punch_while_following_latches_at_the_followed_position() {
 /// wait and nothing is recorded: the device's next Start then starts playback alone.
 #[test]
 fn a_local_stop_cancels_a_record_waiting_for_the_devices_start() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_recording("rig-follow-record-cancel");
     let mut seen: Vec<Seen> = Vec::new();
     let port = drum.clone();
@@ -271,9 +262,6 @@ const LEAD_AT_150: i64 = 160;
 /// samples).
 #[test]
 fn midi_notes_recorded_while_following_land_on_the_masters_beats() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, t) = follow_recording_with_keys("rig-follow-record-notes");
     let downbeats = [216u64, 312, 408, 504];
     let mut keys_at: Vec<(u64, [u8; 3])> = Vec::new();
@@ -364,18 +352,12 @@ fn a_take_ended_by_the_master(name: &str, master: Master) {
 /// F4: Clock Lost (no Clock from the master's Clock 400) ends the take cleanly.
 #[test]
 fn clock_lost_ends_a_take_recorded_while_following() {
-    if !rig_build() {
-        return;
-    }
     a_take_ended_by_the_master("rig-follow-record-lost", Master::ClockStopsAt(400));
 }
 
 /// F5: the device's Stop (at the master's Clock 400) ends the take cleanly.
 #[test]
 fn the_devices_stop_ends_a_take_recorded_while_following() {
-    if !rig_build() {
-        return;
-    }
     a_take_ended_by_the_master("rig-follow-record-device-stop", Master::StopAt(400));
 }
 
@@ -429,18 +411,12 @@ fn a_punch_out_while_following(name: &str, bpm: f64, steps: usize) {
 /// The master faster than the session (150 against 120): every note kept, the clip not cut short.
 #[test]
 fn a_punch_out_while_following_a_faster_master_keeps_every_note_and_ends_at_the_playhead() {
-    if !rig_build() {
-        return;
-    }
     a_punch_out_while_following("rig-follow-punch-out-faster", 150.0, 1_400);
 }
 
 /// The master slower than the session (100 against 120): the clip does not run past the punch-out.
 #[test]
 fn a_punch_out_while_following_a_slower_master_ends_the_clip_at_the_playhead() {
-    if !rig_build() {
-        return;
-    }
     a_punch_out_while_following("rig-follow-punch-out-slower", 100.0, 1_600);
 }
 
@@ -456,9 +432,6 @@ fn take_reported(r: &mut Rig) {
 /// after the latch).
 #[test]
 fn a_note_arriving_with_the_devices_start_after_record_from_stopped_is_in_the_take() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, t) = follow_recording_with_keys("rig-follow-record-first-note");
     let keys_at = [(24u64, [0x90, 60, 100]), (36, [0x80, 60, 0])];
     let seen = notes_loop(&mut r, (&drum, &keys), (700, 120.0, Master::Runs), &keys_at, &mut |n, r| match n {
@@ -487,9 +460,6 @@ fn a_note_arriving_with_the_devices_start_after_record_from_stopped_is_in_the_ta
 /// wait.
 #[test]
 fn record_while_the_followed_device_is_missing_waits_for_its_start() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_recording("rig-follow-record-missing");
     r.fake.remove_input(&drum);
     r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
@@ -521,9 +491,6 @@ fn record_while_the_followed_device_is_missing_waits_for_its_start() {
 /// its Start ("Waiting for external start"), nothing submitted, transit stays stopped.
 #[test]
 fn play_while_the_followed_device_is_missing_waits_for_its_start() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum) = follow_recording("rig-follow-play-missing");
     r.fake.remove_input(&drum);
     r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
@@ -545,9 +512,6 @@ fn play_while_the_followed_device_is_missing_waits_for_its_start() {
 /// after it is not.
 #[test]
 fn a_punch_out_during_a_clock_hold_keeps_the_note_played_in_the_hold() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, t) = follow_recording_with_keys("rig-follow-record-hold");
     let (fast, slow) = (60e9 / (24.0 * 300.0), 60e9 / (24.0 * 30.0));
     let step_at = 300u64;
@@ -621,9 +585,6 @@ fn a_punch_out_during_a_clock_hold_keeps_the_note_played_in_the_hold() {
 /// is in the take (the pass stops capturing at the record-off); note 67 is not.
 #[test]
 fn a_punch_out_during_a_clock_hold_keeps_a_note_stamped_past_the_hold() {
-    if !rig_build() {
-        return;
-    }
     let (mut r, drum, keys, t) = follow_recording_with_keys_in("rig-follow-record-hold-64", Some(64));
     let (fast, slow) = (60e9 / (24.0 * 300.0), 60e9 / (24.0 * 30.0));
     let step_at = 120u64;
@@ -742,17 +703,11 @@ fn the_playhead_while_following(name: &str, bpm: f64) {
 /// [`the_playhead_while_following`] with the master faster than the session.
 #[test]
 fn the_playhead_is_drawn_at_the_followed_position_with_a_faster_master() {
-    if !rig_build() {
-        return;
-    }
     the_playhead_while_following("rig-follow-playhead-150", 150.0);
 }
 
 /// [`the_playhead_while_following`] with the master slower than the session.
 #[test]
 fn the_playhead_is_drawn_at_the_followed_position_with_a_slower_master() {
-    if !rig_build() {
-        return;
-    }
     the_playhead_while_following("rig-follow-playhead-100", 100.0);
 }

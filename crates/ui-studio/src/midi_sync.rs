@@ -20,7 +20,6 @@ pub(crate) mod ext;
 pub(crate) mod follow;
 pub(crate) mod follow_record;
 pub(crate) mod follow_rows;
-#[cfg(feature = "clock-follow-rig")]
 pub(crate) mod follow_wait;
 pub(crate) mod rows;
 pub(crate) mod source_input;
@@ -509,10 +508,8 @@ impl StudioApp {
             "inputs": inputs,
             "outputs": outputs,
         });
-        // The followed tempo (clock follow slice 1), only where Transport and Clock is available.
-        if transit_model::midi_sync::clock_follow_available() {
-            reply["clock"] = self.clock_reply();
-        }
+        // The followed tempo (clock follow slice 1).
+        reply["clock"] = self.clock_reply();
         reply
     }
 
@@ -528,13 +525,12 @@ impl StudioApp {
         Some(served_outputs(&self.ui.midi_sync, connected))
     }
 
-    /// Sending sync is held while transit follows an external clock (rig builds; the maintainer,
-    /// 2026-12-18: "Defer simultaneous clock send and follow until after 0.8.0"): no output is
+    /// Sending sync is held while transit follows an external clock (the maintainer, 2026-12-18: "Defer simultaneous clock send and follow until after 0.8.0"): no output is
     /// served, so the sender hosts none and sends nothing (measured before this rule: a Song
     /// Position, a Continue for the master's Start, and Clocks at about the followed tempo), every
     /// sending output's row says so, and sending resumes when following ends.
     pub(crate) fn sync_send_held(&self) -> bool {
-        cfg!(feature = "clock-follow-rig") && self.following_clock()
+        self.following_clock()
     }
 
     /// The configured sending outputs whose device is not connected (handed to the sender with the

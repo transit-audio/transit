@@ -5,11 +5,9 @@
 //! its right-click, its hover pane, its fixed width and the transport bar's layout at 1.0, 1.5 and
 //! 2.0 pixels per point. Runtime facts are injected; no device is listed or opened.
 use super::*;
-#[cfg(not(feature = "clock-follow-rig"))]
 use crate::midi_sync::follow::{CAPTION_FOLLOWING, CAPTION_OFF};
 use crate::midi_sync::follow::{CAPTION_IN_DISCONNECTED, CAPTION_SET_NOT_FOLLOWED, WARNING_AMBIGUOUS};
 use crate::midi_sync::{Read, World};
-#[cfg(not(feature = "clock-follow-rig"))]
 use transit_model::midi_sync::SyncMode;
 use transit_model::midi_sync::SyncPort;
 use transit_playback::player::{MidiGuardView, SyncStatus};
@@ -65,14 +63,16 @@ fn all(t: &T, key: &str) -> Vec<(String, [f32; 4])> {
         .collect()
 }
 
-/// The segment `i` (0 Off, 1 Transport) of a Follow track.
-fn segment(track: [f32; 4], i: usize) -> (f32, f32) {
-    let w = (track[2] - track[0]) / 2.0;
-    (track[0] + w * (i as f32 + 0.5), (track[1] + track[3]) / 2.0)
+/// The center of segment `i` (0 Off, 1 Transport, 2 Transport and Clock) of a Follow track: each
+/// segment is as wide as its text with its padding.
+fn segment(t: &T, track: [f32; 4], i: usize) -> (f32, f32) {
+    use crate::widgets::segmented::{PADDING, SEGMENT_PAD};
+    let painter = egui::Painter::new(t.ctx.clone(), egui::LayerId::background(), egui::Rect::EVERYTHING);
+    let natural = |s: &str| crate::widgets::role_size(&painter, &crate::tokens::VALUE, s).x + 2.0 * SEGMENT_PAD;
+    let widths = ["Off", "Transport", "Transport and Clock"].map(natural);
+    (track[0] + PADDING + widths[..i].iter().sum::<f32>() + widths[i] / 2.0, (track[1] + track[3]) / 2.0)
 }
 
-// A default-build fact (the row offers no Transport and Clock); a rig build offers the third segment.
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn inputs_are_listed_with_a_follow_row_per_port_and_another_backends_request_can_be_set_off() {
     let stored = json!({"inputs": [entry("Stored", "off"), {"port": {"backend": "other", "name": "Far"}, "mode": "transport"}]});
@@ -86,19 +86,17 @@ fn inputs_are_listed_with_a_follow_row_per_port_and_another_backends_request_can
     assert_eq!(all(&t, "sync_other_block")[0].0, "Far · other (disconnected)");
     assert_eq!(all(&t, "sync_source_line")[0].0, "Sync source: Far (disconnected) · Transport · following off");
     let far = all(&t, "sync_follow")[2].1;
-    t.click(segment(far, 0));
+    t.click(segment(&t, far, 0));
     assert!(t.app.ui.midi_sync.requested_source().is_none(), "set Off from its row");
     assert_eq!(all(&t, "sync_source_line")[0].0, "Sync source: none");
 }
 
-// A default-build fact (the click lands on Transport, the last of two segments); a rig build has three.
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn a_follow_click_chooses_the_source_and_its_caption_line_and_ext_follow() {
     let mut t = midi(json!({}), &["Drum", "Keys"]);
     assert!(!t.app.arrange.layout.transport.contains_key("ext"), "no request: no EXT");
     let drum = all(&t, "sync_follow")[0].1;
-    t.click(segment(drum, 1));
+    t.click(segment(&t, drum, 1));
     assert_eq!(t.app.ui.midi_sync.requested_source().map(|i| (i.port.name.clone(), i.mode)), Some(("Drum".into(), SyncMode::Transport)));
     assert!(t.app.ui.midi_sync.following_on(), "a new choice is followed");
     assert!(t.app.arrange.layout.transport.contains_key("ext"));
@@ -120,21 +118,17 @@ fn a_follow_click_chooses_the_source_and_its_caption_line_and_ext_follow() {
     t.app.ui.midi_sync.inputs.push(serde_json::from_value(entry("Drum", "off")).unwrap());
     t.frames(2);
     let drum = all(&t, "sync_follow")[0].1;
-    t.click(segment(drum, 1));
+    t.click(segment(&t, drum, 1));
     assert_eq!(t.app.ui.midi_sync.inputs.len(), 1, "repaired");
     assert!(!t.app.ui.midi_sync.following_on(), "re-choosing the displayed mode keeps following off");
 }
 
-/// The rig-build counterpart of the two tests above: the Follow row offers a third segment,
-/// Transport and Clock (the drawn track is exactly as wide as the three segments' texts with their
-/// padding, which two segments are not), and a click on it chooses Transport and Clock for that
-/// port, followed, through the same `midi.sync_input` path.
-#[cfg(feature = "clock-follow-rig")]
+/// The Follow row offers a third segment, Transport and Clock (the drawn track is exactly as wide
+/// as the three segments' texts with their padding, which two segments are not), and a click on it
+/// chooses Transport and Clock for that port, followed, through the same `midi.sync_input` path.
 #[test]
-fn a_rig_builds_follow_row_offers_transport_and_clock_and_a_click_on_it_chooses_it() {
+fn the_follow_row_offers_transport_and_clock_and_a_click_on_it_chooses_it() {
     use crate::widgets::segmented::{PADDING, SEGMENT_PAD};
-    use transit_model::midi_sync::SyncMode;
-    assert!(transit_model::midi_sync::clock_follow_available(), "a rig build offers Transport and Clock");
     let mut t = midi(json!({}), &["Drum"]);
     let drum = all(&t, "sync_follow")[0].1;
     let painter = egui::Painter::new(t.ctx.clone(), egui::LayerId::background(), egui::Rect::EVERYTHING);
@@ -176,7 +170,7 @@ fn while_the_transport_runs_the_follow_rows_are_disabled_with_the_reason() {
     t.frames(3);
     let before = t.app.ui.midi_sync.clone();
     let drum = all(&t, "sync_follow")[0].1;
-    t.click(segment(drum, 0));
+    t.click(segment(&t, drum, 0));
     assert_eq!(t.app.ui.midi_sync, before, "disabled: nothing ran");
     assert_eq!(all(&t, "sync_follow_hover")[0].0, "Stop the transport and finish pending work before changing sync settings.");
     // EXT's click while running: refused with the reason on the status line, nothing changed.
