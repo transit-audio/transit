@@ -39,16 +39,25 @@ struct Keys {
     lane: action_lane::Control<Packet, ActionResult>,
     _registry: sources::Control,
     token: sources::Token,
-    target: SlotBinding,
+    /// One binding per armed instrument track: every key reaches each, as ingress forwards one
+    /// keyboard to every track accepting it.
+    targets: Vec<SlotBinding>,
     capture: crate::midi_capture::Capture,
 }
 
 impl Keys {
     fn new(clock: Presentation) -> Self {
+        Self::with(clock, 1, super::follow_tests::BLOCK)
+    }
+
+    /// `tracks` instrument tracks on one keyboard, callbacks of `callback` frames after the first.
+    fn with(clock: Presentation, tracks: usize, callback: usize) -> Self {
         let mut s = Session::default();
         s.edit.click = false;
-        let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
-        s.track_mut(track).unwrap().instrument = Some(Insert::new("macro_oscillator"));
+        for _ in 0..tracks {
+            let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+            s.track_mut(track).unwrap().instrument = Some(Insert::new("macro_oscillator"));
+        }
         let mut run = Run::with_session(clock, s);
         let (mut registry, sources) = sources::pair(&run.control.sessions.bridge).unwrap();
         let token = registry.register(4).unwrap();
@@ -58,16 +67,23 @@ impl Keys {
         let (capture, sink) = crate::midi_capture::pair(crate::midi_capture::CAPACITY);
         run.audio.set_midi_capture(sink);
         run.block(&[], false);
-        let target = run.control.sessions.active_bindings()[0];
-        Self { run, lane, _registry: registry, token, target, capture }
+        run.callback = callback;
+        let targets = run.control.sessions.active_bindings().into_iter().take(tracks).collect();
+        Self { run, lane, _registry: registry, token, targets, capture }
     }
 
     /// A key played at host time `at` (`on`: a note-on, else its release), with the native ingress
     /// lookahead (128 output frames).
     fn play(&mut self, at: u64, key: u8, on: bool, seq: u64) {
+        for target in self.targets.clone() {
+            self.send(target, at, key, on, seq);
+        }
+    }
+
+    fn send(&mut self, target: SlotBinding, at: u64, key: u8, on: bool, seq: u64) {
         let packet = Packet {
             engine: EngineEpoch(1),
-            target: self.target,
+            target,
             source: Source { port: self.token.port(), generation: self.token.generation(), channel: 0 },
             message: if on {
                 Message::NoteOn { key, velocity: 100, id: NoteId::NONE }
@@ -155,5 +171,105 @@ fn record_at_the_start(clock: Presentation) {
 fn a_note_played_with_the_masters_start_is_in_the_take_at_its_start_and_one_before_the_start_is_not() {
     for clock in [Presentation::Map, Presentation::Entry] {
         record_at_the_start(clock);
+    }
+}
+
+/// A master at `period` ns per Clock whose running count's first Clock arrives at `first`: the
+/// stopped Clocks before it from `BASE` on, the Start `start_before` ns before it, its running
+/// Clocks at `first` plus each of `running` (ns), then on at the period until `until`.
+fn master(period: f64, first: u64, start_before: u64, running: &[u64], until: u64) -> Vec<(u64, Ev)> {
+    let mut out = vec![(first - start_before, Ev::Start)];
+    let mut t = first as f64 - period;
+    while t >= BASE as f64 {
+        out.push((t as u64, Ev::Clock));
+        t -= period;
+    }
+    out.extend(running.iter().map(|o| (first + o, Ev::Clock)));
+    let mut t = (first + running.last().copied().unwrap_or(0)) as f64 + period;
+    while t < until as f64 {
+        out.push((t as u64, Ev::Clock));
+        t += period;
+    }
+    out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+/// Host time at which callback `j` (after the first, `BLOCK`-frame one) runs, on `k`'s device.
+fn callback_at(k: &Keys, j: u64) -> u64 {
+    let frame = super::follow_tests::BLOCK as u64 + j * k.run.callback as u64;
+    k.run.presented_at(frame).saturating_sub(LATENCY)
+}
+
+/// Record pressed while the master is stopped, the keys played as they arrive, until `until`:
+/// the pass, its latch frame and its captured events, with the snapshot the latching callback
+/// adopted.
+fn record(
+    k: &mut Keys,
+    script: &[(u64, Ev)],
+    keys: &[(u64, u8, bool)],
+    until: u64,
+) -> (u64, u64, Vec<crate::midi_capture::CapturedEvent>, Option<super::follow::FollowSnapshot>) {
+    let (mut start, publisher) = start::pair(EngineEpoch(1));
+    k.run.audio.transport.record_start = publisher;
+    k.capture.begin_pass(&[1]);
+    let reader = start.prepare().unwrap();
+    let mut keys = keys.to_vec();
+    keys.sort_by_key(|k| k.0);
+    let (mut next, mut seq, mut latch, mut pressed, mut adopted) = (0, 0, None, false, None);
+    while k.run.presented_at(k.run.next_frame()) < until {
+        let now = k.run.presented_at(k.run.next_frame()).saturating_sub(LATENCY);
+        if !pressed && now >= BASE + 200_000_000 {
+            assert!(k.run.audio.follow.active() && !k.run.audio.transport.playing, "following a stopped master");
+            let record = Command::Record { ticket: reader.ticket(), from: Some(0), end: None, looped: None, count_in: None };
+            k.run.control.send_action(record, true).unwrap();
+            pressed = true;
+        }
+        while let Some(&(at, key, on)) = keys.get(next).filter(|e| e.0 <= now) {
+            k.play(at, key, on, seq);
+            (next, seq) = (next + 1, seq + 1);
+        }
+        k.run.block(script, false);
+        while k.lane.reclaim().is_some() {}
+        if latch.is_none() {
+            latch = k.run.audio.transport.follow_pass;
+            if latch.is_some() {
+                adopted = k.run.slot.read().ok().flatten();
+            }
+        }
+    }
+    assert_eq!(next, keys.len(), "every key was played");
+    assert!(k.run.audio.transport.recording, "the held Record latched with the master's Start");
+    let (pass, latch_frame, _) = latch.expect("the pass latched at the followed start");
+    k.capture.poll();
+    let got = k.capture.events().iter().filter(|e| e.ticket == pass).copied().collect();
+    (pass, latch_frame, got, adopted)
+}
+
+/// Two armed instrument tracks on one keyboard and channel; a short note played with the master's
+/// first running Clock and released 18 ms later, both before the callback that latches the
+/// Record (2,048-frame callbacks at 48 kHz, 120 BPM). Each track's take holds the note-on and its
+/// release, the release at or after the note-on and no more than the played 18 ms after it (both
+/// arrived before the latch, so both are placed at the take's start).
+#[test]
+fn two_tracks_on_one_keyboard_each_keep_a_short_note_played_with_the_masters_start() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        let mut k = Keys::with(clock, 2, 2048);
+        // The first running Clock 22.2 ms after callback 12 runs: alone before callback 13 (the
+        // next one comes 20.8 ms later), the release 18 ms after it before callback 13 too.
+        let first = callback_at(&k, 12) + 22_200_000;
+        let period = 60e9 / (24.0 * 120.0);
+        assert!(first + 18_000_000 <= callback_at(&k, 13) && first + period as u64 > callback_at(&k, 13));
+        let script = master(period, first, 1_000_000, &[0], first + 600_000_000);
+        let keys = [(first, 60, true), (first + 18_000_000, 60, false)];
+        let (_, latch, got, _) = record(&mut k, &script, &keys, first + 400_000_000);
+        let tracks: Vec<_> = k.targets.iter().map(|t| t.0).collect();
+        eprintln!("{clock:?}: latch {latch}; captured {:?}", got.iter().map(|e| (e.track, e.frame, e.message)).collect::<Vec<_>>());
+        for track in tracks {
+            let mine: Vec<_> = got.iter().filter(|e| e.track == track).collect();
+            let on = mine.iter().filter(|e| matches!(e.message, Message::NoteOn { key: 60, .. })).map(|e| e.frame).collect::<Vec<_>>();
+            let off = mine.iter().filter(|e| matches!(e.message, Message::NoteOff { key: 60, .. })).map(|e| e.frame).collect::<Vec<_>>();
+            assert_eq!((on.len(), off.len()), (1, 1), "{clock:?}: track {track:?} holds the note-on and its release: {mine:?}");
+            assert!(off[0] >= on[0] && off[0] - on[0] <= 864, "{clock:?}: track {track:?}: the release within the played 18 ms: {on:?} {off:?}");
+        }
     }
 }

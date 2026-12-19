@@ -284,36 +284,18 @@ impl PressMidi {
     /// (`from`, its host time: the arrival of the running count's first Clock) is heard, so it
     /// goes into pass `ticket`'s capture, at its own frame or, when the output latency put that
     /// before the latch, at the latch (the take's start); what arrived before it belongs to the
-    /// stopped wait and stays out. Note pairs stay whole: a release is replayed only after its
-    /// note-on was (one captured live later for a note-on left out has no note-on in the take, and
-    /// placement takes no unmatched release, as for any note held across a Record press).
-    /// Controller state stays with the live snapshot, as in a press replay. Bounded by the ring;
-    /// no allocation, lock or wait.
+    /// stopped wait and stays out. Each event is taken on its own arrival, per track as captured:
+    /// the release of a note-on left out has no note-on in the take, and placement takes no
+    /// unmatched release on its track, as for any note held across a Record press. Controller
+    /// state stays with the live snapshot, as in a press replay. Bounded by the ring; no
+    /// allocation, lock or wait.
     #[cfg(feature = "clock-follow-rig")]
     pub(super) fn replay_from(&mut self, from: u64, latch: u64, ticket: u64, capture: &mut crate::midi_capture::Sink) {
-        use transit_mix::Message;
-        // The notes this replay put in, per channel and key.
-        let mut on = [0u128; 16];
         for k in 0..self.filled {
             let at = (self.next + RECENT - self.filled + k) % RECENT;
             let Some(Some(r)) = self.recent.get(at) else { continue };
             if !r.replay || r.write.is_some() || crate::live_controllers::held(&r.event.message) || r.arrival < from {
                 continue;
-            }
-            let bit = |key: u8| (usize::from(r.event.channel & 15), 1u128 << (key & 127));
-            match r.event.message {
-                Message::NoteOn { key, .. } => {
-                    let (c, b) = bit(key);
-                    on[c] |= b;
-                }
-                Message::NoteOff { key, .. } => {
-                    let (c, b) = bit(key);
-                    if on[c] & b == 0 {
-                        continue;
-                    }
-                    on[c] &= !b;
-                }
-                _ => {}
             }
             capture.push(crate::midi_capture::CapturedEvent { ticket, frame: r.event.frame.max(latch), ..r.event });
         }
