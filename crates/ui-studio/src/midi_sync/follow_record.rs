@@ -27,7 +27,7 @@ impl StudioApp {
     /// without a punch-out), and the plan the MIDI is placed with: while following, the record-off's
     /// followed position and `plan` with that end; otherwise `applied` and `plan` itself (`None`).
     /// While following, the pass stopped capturing at the record-off, so every event it captured was
-    /// played before the press and is kept ([`follow_midi_keep`]).
+    /// played before the press and is kept ([`cut_midi`]).
     #[cfg_attr(not(feature = "clock-follow-rig"), allow(clippy::unused_self, unused_variables))]
     pub(crate) fn follow_midi_cut(
         &mut self,
@@ -42,13 +42,22 @@ impl StudioApp {
     }
 }
 
-/// A punch-out while following (`follow_midi_cut` gave the MIDI its own end, `end`): every captured
-/// event is kept, and one whose followed position is at or past the record-off's (a note stamped
-/// ahead by the ingress lookahead at the rate before a clock hold, or played in the hold, where the
-/// record-off maps to the same held sample) is placed at the take's last sample.
-pub(crate) fn follow_midi_keep(events: &mut [transit_engine::midi_take::RecEvent], end: Samples) {
-    let last = end.saturating_sub(1).max(0);
-    for e in events {
-        e.offset = e.offset.min(last);
+/// The MIDI's cut at the pass's end `applied` (`None`: no punch-out). The MIDI and audio cuts share
+/// one end (ADR 0069 section 1.5): an event from it on is not the take's. While following
+/// (`following`: [`StudioApp::follow_midi_cut`] gave the MIDI its own end) the pass stopped capturing
+/// at the record-off, so every captured event is kept, and one whose followed position is at or past
+/// the record-off's (a note stamped ahead by the ingress lookahead at the rate before a clock hold,
+/// or played in the hold, where the record-off maps to the same held sample) is placed at the take's
+/// last sample.
+pub(crate) fn cut_midi(events: &mut Vec<transit_engine::midi_take::RecEvent>, applied: Option<Samples>, following: bool) {
+    match applied {
+        Some(end) if following => {
+            let last = end.saturating_sub(1).max(0);
+            for e in events {
+                e.offset = e.offset.min(last);
+            }
+        }
+        Some(applied) => events.retain(|e| e.offset < applied),
+        None => {}
     }
 }

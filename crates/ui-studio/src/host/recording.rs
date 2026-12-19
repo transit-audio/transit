@@ -757,13 +757,7 @@ impl StudioApp {
                     .collect()
             })
             .unwrap_or_default();
-        // The MIDI and audio cuts share one end (ADR 0069 section 1.5); while following, the MIDI has its own (`follow_midi_cut`)
-        // and keeps every event the pass captured (`follow_midi_keep`).
-        match (midi_applied, &midi_plan) {
-            (Some(end), Some(_)) => crate::midi_sync::follow_record::follow_midi_keep(&mut events, end),
-            (Some(applied), None) => events.retain(|e| e.offset < applied),
-            (None, _) => {}
-        }
+        crate::midi_sync::follow_record::cut_midi(&mut events, midi_applied, midi_plan.is_some());
         // The live controller snapshot of the pass's tracks, read at a punch edge (S2).
         let held = midi.as_ref().map(held_of).unwrap_or_default();
         let midi_end = match midi_applied {
