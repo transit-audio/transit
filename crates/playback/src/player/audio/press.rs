@@ -278,6 +278,25 @@ impl PressMidi {
         self.window
     }
 
+    /// Clock follow (rig builds): a Record held for the followed start just latched at output frame
+    /// `latch`. The MIDI serviced in this callback before the start (the master's Start, its first
+    /// Clock and a note can all arrive before it) found no recording and was kept here: the admitted
+    /// events scheduled at or after the latch go into pass `ticket`'s capture, as they would have
+    /// had the latch come first. Controller state stays with the live snapshot, as in a press
+    /// replay. Bounded by the ring; no allocation, lock or wait.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn replay_from(&mut self, latch: u64, ticket: u64, capture: &mut crate::midi_capture::Sink) {
+        for k in 0..self.filled {
+            let at = (self.next + RECENT - self.filled + k) % RECENT;
+            let Some(Some(r)) = self.recent.get(at) else { continue };
+            if r.replay && r.write.is_none() && !crate::live_controllers::held(&r.event.message) && r.event.frame >= latch {
+                capture.push(crate::midi_capture::CapturedEvent { ticket, ..r.event });
+            }
+        }
+        self.filled = 0;
+        self.evicted = None;
+    }
+
     /// Tests: an admitted live event no capture took, kept for a press that may yet be seen.
     #[cfg(test)]
     pub(super) fn remember(&mut self, arrival: u64, event: crate::midi_capture::CapturedEvent) {

@@ -435,3 +435,39 @@ fn a_punch_out_while_following_a_slower_master_ends_the_clip_at_the_playhead() {
     }
     a_punch_out_while_following("rig-follow-punch-out-slower", 100.0, 1_600);
 }
+
+/// Waits for the pass's report ("Recorded ...", notes or none): the take is finished either way,
+/// so the caller asserts its notes directly.
+fn take_reported(r: &mut Rig) {
+    r.until("the take is reported", |r| r.app.status.to_string().starts_with("Recorded"));
+}
+
+/// B3: Record pressed while the followed device is stopped, then the device's Start, its first Clock
+/// and a note on Keys all arriving before the next callback: the note is in the take (the callback
+/// services MIDI before the followed start latches the held Record; the note's scheduled frame is
+/// after the latch).
+#[test]
+fn a_note_arriving_with_the_devices_start_after_record_from_stopped_is_in_the_take() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum, keys, t) = follow_recording_with_keys("rig-follow-record-first-note");
+    let keys_at = [(24u64, [0x90, 60, 100]), (36, [0x80, 60, 0])];
+    let seen = notes_loop(&mut r, (&drum, &keys), (700, 120.0, Master::Runs), &keys_at, &mut |n, r| match n {
+        10 => {
+            r.run("transport.record", json!({})).unwrap();
+        }
+        150 => {
+            r.run("transport.stop", json!({})).unwrap();
+        }
+        _ => {}
+    });
+    span(&seen, 30, 150, "the device's Start began playback and the recording together", &|s| s.1 && s.2);
+    take_reported(&mut r);
+    let placed = placed_starts(&r, t);
+    eprintln!("placed {placed:?}; clips {:?}", clip_spans(&r, t));
+    assert!(
+        placed.len() == 1 && placed[0].0 == 60 && (0..=128 + NOTE_BOUND).contains(&placed[0].1),
+        "the note played with the device's Start is not in the take at its start: placed {placed:?}"
+    );
+}

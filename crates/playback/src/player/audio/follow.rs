@@ -1293,6 +1293,13 @@ impl Audio {
             state.cause = None;
         }
         self.follow_press();
+        // What this callback's MIDI service kept before the latch and scheduled after it.
+        if let Some((pass, latch, _)) = self.transport.follow_pass
+            && self.transport.pass.is_some_and(|t| t.sequence() == pass)
+            && let Some(capture) = self.capture.as_mut()
+        {
+            self.press_midi.replay_from(latch, pass, capture);
+        }
     }
 }
 
