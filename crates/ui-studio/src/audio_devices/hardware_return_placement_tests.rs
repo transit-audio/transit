@@ -97,6 +97,8 @@ struct Pass {
     reference: Option<transit_engine::take_placement::Reference>,
     /// Pan points on "Take" after Stop: before the recording start, and at or after it.
     pan: (usize, usize),
+    /// Pan points on "Take" before the recording start, counted once the pass latched.
+    pan_at_latch: usize,
 }
 
 fn new_track(t: &mut T, kind: &str, name: &str, format: Option<&str>) -> TrackId {
@@ -233,12 +235,13 @@ fn pass(tag: &str, setup: Setup) -> Pass {
             .lane(&transit_model::AutoParam::Pan(0))
             .map_or_else(Vec::new, |l| l.points.iter().map(|p| p.at).collect())
     };
+    let pan_at_latch = pan_points(&t).iter().filter(|&&at| at < start).count();
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, &mut outlooks);
     let unavailable = t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::shifted_writing::UNAVAILABLE.id).count();
     let pan = pan_points(&t);
     let pan = (pan.iter().filter(|&&at| at < start).count(), pan.iter().filter(|&&at| at >= start).count());
-    Pass { outlooks, shift, points: (before, after), unavailable, reference, pan }
+    Pass { outlooks, shift, points: (before, after), unavailable, reference, pan, pan_at_latch }
 }
 
 /// A take recording a hardware insert's return that is shifted refuses automation
@@ -316,6 +319,10 @@ fn a_delay_added_during_the_count_in_refuses_automation_from_the_recording_start
     assert_eq!(sent.shift, Some(SEND), "the return is shifted by the send delay at the latch");
     assert!(heard.shift.is_some_and(|s| s > 0), "the heard take is shifted: {:?}", heard.shift);
     assert_eq!((sent.pan.1, heard.pan.1), (0, 0), "no pan point at or after the recording start (hardware return, heard take)");
+    // The count-in does not play the transport, so the hold writes nothing before the start here;
+    // whatever was there at the latch is what Stop leaves.
+    assert_eq!((sent.pan_at_latch, heard.pan_at_latch), (0, 0), "nothing written during the count-in");
+    assert_eq!((sent.pan.0, heard.pan.0), (sent.pan_at_latch, heard.pan_at_latch), "the points before the start are kept");
     let control = pass("pan-control", Setup { count_in: Some(CountIn::Plain), ..base });
     assert_eq!(control.shift.unwrap_or(0), 0, "control: no delay in force");
     assert!(control.pan.1 > 0, "control: the held pan writes after the start: {:?}", control.pan);
