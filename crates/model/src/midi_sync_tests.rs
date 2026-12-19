@@ -123,36 +123,11 @@ fn a_transaction_without_exclusive_ok_changes_nothing() {
     }
 }
 
-/// An attempted Transport and Clock activation while not `exclusive_ok` reports the unavailability
-/// text: no host state makes it available, so it is tested first (ADR 0043 slice 1, refusal
-/// order).
-// Asserts the default build's refusal of Transport and Clock (a rig build admits it: see
-// `a_rig_build_admits_transport_and_clock_and_follows_a_stored_request`).
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
-fn transport_and_clock_without_exclusive_ok_reports_the_unavailability() {
-    let before = configured();
-    let mut p = before.clone();
-    let refusal = p.transact(&[mode("B", SyncMode::TransportAndClock)], false).unwrap_err();
-    assert_eq!(refusal, SyncRefusal::ClockFollowUnavailable);
-    assert_eq!(refusal.text(), "Transport and Clock is not available in this build.");
-    assert_eq!(p, before);
-}
-
-// Asserts the default build's refusal of Transport and Clock (a rig build admits it: see
-// `a_rig_build_admits_transport_and_clock_and_follows_a_stored_request`).
-#[cfg(not(feature = "clock-follow-rig"))]
-#[test]
-fn transport_and_clock_is_refused_and_a_stored_request_stays_inactive() {
-    // An attempted activation is refused, even with exclusive_ok and beside valid changes.
-    let before = configured();
-    let mut p = before.clone();
-    let attempt = [SyncChange::InputDelay { port: port("A"), ms: 2.0 }, mode("B", SyncMode::TransportAndClock)];
-    assert_eq!(p.transact(&attempt, true), Err(SyncRefusal::ClockFollowUnavailable));
-    assert_eq!(p, before);
-    assert_eq!(SyncRefusal::ClockFollowUnavailable.text(), "Transport and Clock is not available in this build.");
-    // A restored request stays stored: it occupies the requested-source slot, contributes no
-    // effective source, and saving writes it back unchanged (never silently Transport-only).
+fn a_stored_transport_and_clock_request_is_kept_and_inactive_until_followed() {
+    // A restored request without following stays stored: it occupies the requested-source slot,
+    // contributes no effective source, and saving writes it back unchanged (never silently
+    // Transport-only).
     let restored: SyncPrefs =
         serde_json::from_value(json!({"inputs": [{"port": {"backend": "fake", "name": "C"}, "mode": "transport_and_clock"}]})).unwrap();
     assert_eq!(restored.requested_source().map(|i| (i.port.name.as_str(), i.mode)), Some(("C", SyncMode::TransportAndClock)));
@@ -212,9 +187,6 @@ fn an_explicit_idle_clock_off_survives_clock_off_and_on() {
 /// for every stored combination of the four switches answers its Transport, Song Position on locate
 /// only with Transport, Clock, and Idle clock only with Clock. Installment 1f: `effective_source` is the one available request
 /// whose stored following names its mode, and nothing for every other restored input preference.
-// Asserts the default build's refusal of Transport and Clock (a rig build admits it: see
-// `a_rig_build_admits_transport_and_clock_and_follows_a_stored_request`).
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn effective_outputs_follow_transport_and_song_position_and_only_a_followed_transport_request_is_a_source() {
     for bits in 0..16u8 {
@@ -233,7 +205,7 @@ fn effective_outputs_follow_transport_and_song_position_and_only_a_followed_tran
         (vec![entry("A", "transport")], Some(json!("transport")), true),
         (vec![entry("A", "transport")], Some(json!("transport_and_clock")), false),
         (vec![entry("A", "transport")], Some(json!(true)), false),
-        (vec![entry("A", "transport_and_clock")], Some(json!("transport_and_clock")), false),
+        (vec![entry("A", "transport_and_clock")], Some(json!("transport_and_clock")), true),
         (vec![entry("A", "transport"), entry("B", "transport")], Some(json!("transport")), false),
         (vec![entry("A", "transport"), entry("A", "transport")], Some(json!("transport")), false),
     ] {
@@ -251,9 +223,6 @@ fn effective_outputs_follow_transport_and_song_position_and_only_a_followed_tran
 /// `set_following` with its refusals in item 4's order (no source, ambiguous, unavailable, then
 /// `exclusive_ok`), each leaving the preferences unchanged; on writes the requested mode, off
 /// removes the key, omitted flips, and a value equal to the stored one is still a transaction.
-// Asserts the default build's refusal of Transport and Clock (a rig build admits it: see
-// `a_rig_build_admits_transport_and_clock_and_follows_a_stored_request`).
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn following_is_set_only_for_one_available_request_and_refusals_come_before_exclusive_ok() {
     use super::RequestState;
@@ -263,7 +232,6 @@ fn following_is_set_only_for_one_available_request_and_refusals_come_before_excl
         (SyncPrefs::default(), SyncRefusal::NoSource),
         (prefs(vec![entry("A", "transport"), entry("B", "transport")]), SyncRefusal::Ambiguous),
         (prefs(vec![entry("A", "transport"), entry("A", "transport")]), SyncRefusal::Ambiguous),
-        (prefs(vec![entry("A", "transport_and_clock")]), SyncRefusal::ClockFollowUnavailable),
     ] {
         let before = p.clone();
         for exclusive_ok in [true, false] {
@@ -519,20 +487,17 @@ fn an_explicit_input_mode_choice_updates_following_by_the_request_before_and_aft
 
 /// Item 4: the refusals before `exclusive_ok`, in field order, then the capacity; Off is never
 /// refused; the texts are exact.
-// Asserts the default build's refusal of Transport and Clock (a rig build admits it: see
-// `a_rig_build_admits_transport_and_clock_and_follows_a_stored_request`).
-#[cfg(not(feature = "clock-follow-rig"))]
 #[test]
 fn unavailable_fields_and_the_capacity_are_refused_in_order_before_exclusive_ok() {
     let p = SyncPrefs::default();
     assert_eq!(p.admissible(&[mode("A", SyncMode::Off)]), Ok(()));
     assert_eq!(p.admissible(&[mode("A", SyncMode::Transport)]), Ok(()), "Transport following is available (installment 1f)");
-    assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Err(SyncRefusal::ClockFollowUnavailable));
+    assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Ok(()), "Transport and Clock is available");
     assert_eq!(p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 0.0 }]), Err(SyncRefusal::InputDelayUnavailable));
     assert_eq!(
         p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }, mode("A", SyncMode::TransportAndClock)]),
-        Err(SyncRefusal::ClockFollowUnavailable),
-        "the mode comes before the delay"
+        Err(SyncRefusal::InputDelayUnavailable),
+        "an available mode beside the delay: the delay is refused"
     );
     assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Clock, true)]), Ok(()), "Clock output is available (slice 2)");
     assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::IdleClock, false)]), Ok(()));
@@ -540,8 +505,8 @@ fn unavailable_fields_and_the_capacity_are_refused_in_order_before_exclusive_ok(
     let mut q = SyncPrefs::default();
     assert_eq!(
         q.transact_admissible(&[mode("A", SyncMode::TransportAndClock)], false),
-        Err(SyncRefusal::ClockFollowUnavailable),
-        "before exclusive_ok"
+        Err(SyncRefusal::NotExclusive),
+        "available: exclusive_ok decides"
     );
     assert_eq!(q.transact_admissible(&[mode("A", SyncMode::Transport)], false), Err(SyncRefusal::NotExclusive), "available: exclusive_ok decides");
     assert_eq!(q.transact_admissible(&[out_switch("O", SyncSwitch::Transport, true)], false), Err(SyncRefusal::NotExclusive));
@@ -615,38 +580,14 @@ fn the_absent_outputs_are_the_configured_sending_ones_not_connected() {
     assert!(p.absent_outputs(&[port("Here"), port("Gone clock"), port("Gone transport")]).is_empty());
 }
 
-/// Clock follow slice 1's rig switch leaves the default build as it was: Transport and Clock is
-/// refused in its admission check, in the checked and the plain transaction (with and without the
-/// exclusive capability) and as a stored request, leaving nothing changed; input delay too.
-#[cfg(not(feature = "clock-follow-rig"))]
+/// Transport and Clock is admitted, `exclusive_ok` still decides, a stored request with its
+/// following is the effective source and `set_following` writes its mode; input delay stays
+/// refused (not built yet).
 #[test]
-fn the_default_build_still_refuses_transport_and_clock() {
-    const { assert!(!CLOCK_FOLLOW_AVAILABLE && !RIG_BUILD) };
-    assert!(!clock_follow_available() && !mode_available(SyncMode::TransportAndClock));
-    let mut p = SyncPrefs::default();
-    assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Err(SyncRefusal::ClockFollowUnavailable));
-    assert_eq!(p.transact(&[mode("A", SyncMode::TransportAndClock)], true), Err(SyncRefusal::ClockFollowUnavailable));
-    assert_eq!(p, SyncPrefs::default(), "a refused transaction changes nothing");
-    assert_eq!(p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }]), Err(SyncRefusal::InputDelayUnavailable));
-    let before = configured();
-    for exclusive_ok in [false, true] {
-        let mut p = before.clone();
-        assert_eq!(p.transact(&[mode("B", SyncMode::TransportAndClock)], exclusive_ok), Err(SyncRefusal::ClockFollowUnavailable));
-        assert_eq!(p.transact_admissible(&[mode("B", SyncMode::TransportAndClock)], exclusive_ok), Err(SyncRefusal::ClockFollowUnavailable));
-        assert_eq!(p, before);
-    }
-}
-
-/// The rig build's counterpart of the default-build refusal tests above: Transport and Clock is
-/// admitted, `exclusive_ok` still decides, a stored request with its following is the effective
-/// source and `set_following` writes its mode; input delay stays refused (slice 1 does not build
-/// it).
-#[cfg(feature = "clock-follow-rig")]
-#[test]
-fn a_rig_build_admits_transport_and_clock_and_follows_a_stored_request() {
+fn transport_and_clock_is_admitted_and_a_stored_request_is_followed() {
     use super::RequestState;
-    const { assert!(!CLOCK_FOLLOW_AVAILABLE && RIG_BUILD) };
-    assert!(clock_follow_available() && mode_available(SyncMode::TransportAndClock));
+    const { assert!(!CLOCK_FOLLOW_AVAILABLE) };
+    assert!(mode_available(SyncMode::TransportAndClock));
     let p = SyncPrefs::default();
     assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Ok(()));
     assert_eq!(p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }]), Err(SyncRefusal::InputDelayUnavailable));
