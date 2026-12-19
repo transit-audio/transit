@@ -472,6 +472,63 @@ fn a_note_arriving_with_the_devices_start_after_record_from_stopped_is_in_the_ta
     );
 }
 
+/// B2: Transport and Clock selected and the master unplugged (the source missing): Record from
+/// stopped waits for the device's Start ("Waiting for external start", Record lit) and never starts
+/// transit locally, as Play does. The device then comes back (the same port) and sends Start: the
+/// recording starts with it, latched at the followed start, as in the normal Record-from-stopped
+/// wait.
+#[test]
+fn record_while_the_followed_device_is_missing_waits_for_its_start() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum) = follow_recording("rig-follow-record-missing");
+    r.fake.remove_input(&drum);
+    r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
+    r.run("transport.record", json!({})).unwrap();
+    let mut seen = Vec::new();
+    for n in 0..200 {
+        r.settle_ingress();
+        r.step();
+        seen.push(seen_now(n, &r));
+    }
+    span(&seen, 0, 200, "Record with the followed device missing waits for its Start", &|s| {
+        !s.1 && !s.2 && s.3 && s.4 == Some("Waiting for external start") && s.5.is_none()
+    });
+    let back = r.fake.add_input_with_id(&drum.name, &drum.id);
+    r.until("the device is back and followed", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the followed port is open", |r| r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|g| g.source_opening.is_some()));
+    let mut seen = Vec::new();
+    run_loop(&mut r, 400, &|| back.clone(), &|_| true, &mut |n, r| {
+        seen.push(seen_now(n, r));
+        if n == 24 { vec![START] } else { Vec::new() }
+    });
+    span(&seen, 0, 24, "the device back, Record still waits for its Start", &|s| !s.1 && s.3 && s.4 == Some("Waiting for external start"));
+    span(&seen, 30, 300, "the device's Start began playback and the recording together", &|s| s.1 && s.2);
+    let latch = seen.iter().find(|s| s.0 == 100).and_then(|s| s.5).expect("no latch");
+    assert!((0..2_000).contains(&latch), "the pass latched at {latch}, not at the followed start (the top)");
+}
+
+/// Today's behavior, characterized (B2's question): Play with the followed device missing waits for
+/// its Start ("Waiting for external start"), nothing submitted, transit stays stopped.
+#[test]
+fn play_while_the_followed_device_is_missing_waits_for_its_start() {
+    if !rig_build() {
+        return;
+    }
+    let (mut r, drum) = follow_recording("rig-follow-play-missing");
+    r.fake.remove_input(&drum);
+    r.until("the source is missing", |r| r.app.follow_view(&r.app.sync_world()).state == "missing");
+    r.run("transport.play", json!({})).unwrap();
+    let mut seen = Vec::new();
+    for n in 0..200 {
+        r.settle_ingress();
+        r.step();
+        seen.push(seen_now(n, &r));
+    }
+    span(&seen, 20, 200, "Play with the followed device missing waits for its Start", &|s| !s.1 && !s.2 && s.4 == Some("Waiting for external start"));
+}
+
 /// B4: a punch-out during a capped clock hold keeps a note played in the hold before the press. The
 /// drum machine at 300 BPM against the 120 BPM session steps to 30 BPM (its next Clock 83 ms away):
 /// the follower reaches its cap and holds; notes on Keys 40 and 55 ms after the last fast Clock (in

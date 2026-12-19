@@ -434,6 +434,12 @@ impl Player {
     pub fn set_follow_cycle(&self, cycle: Option<transit_time::Range>) {
         self.shared.follow_cycle.set(cycle);
     }
+    /// Clock follow (rig builds): the host follows a source under Transport and Clock, present or
+    /// missing (its master owns transport). One atomic store.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_master_owns_transport(&self, owned: bool) {
+        self.shared.follow_cycle.set_owned(owned);
+    }
     /// Clock follow (rig builds, slice 4): a local Play while following a running master. The
     /// callback joins it on its grid at the first block boundary after the request (ADR 0043
     /// follow amendment 5.8); with no running master the request is dropped there (the host shows

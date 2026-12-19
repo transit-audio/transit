@@ -153,6 +153,10 @@ struct FollowCycle {
     /// audio's is the receipt's frame). Written by the callback only.
     record_off_ticket: AtomicU64,
     record_off_sample: AtomicI64,
+    /// The host follows a source under Transport and Clock (its master owns transport), the source
+    /// present or missing: a Record from stopped waits for the master's Start even while no
+    /// follower runs. Written by control every frame.
+    owned: AtomicBool,
 }
 
 #[cfg(feature = "clock-follow-rig")]
@@ -178,6 +182,17 @@ impl FollowCycle {
         std::sync::atomic::fence(Ordering::Acquire);
         (before.is_multiple_of(2) && self.seq.load(Ordering::Relaxed) == before)
             .then(|| (present & 1 == 1 && start < end).then_some(transit_time::Range { start, end }))
+    }
+
+    /// Control: whether the master owns transport (a source followed under Transport and Clock,
+    /// present or missing).
+    fn set_owned(&self, owned: bool) {
+        self.owned.store(owned, Ordering::Relaxed);
+    }
+
+    /// The callback: [`FollowCycle::set_owned`]'s latest value.
+    fn owned(&self) -> bool {
+        self.owned.load(Ordering::Relaxed)
     }
 
     /// Control: a local Play while following (the join's request).

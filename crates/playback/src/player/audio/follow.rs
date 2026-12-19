@@ -1129,8 +1129,11 @@ impl Audio {
         };
         let span = match step {
             Step::Off => {
-                // Following ended with a Record held for its start: the Record is withdrawn.
-                if let Some(held) = self.transport.follow_record.take() {
+                // Following ended with a Record held for its start: the Record is withdrawn. A
+                // source only missing (the host still follows it) keeps it waiting.
+                if !self.shared.follow_cycle.owned()
+                    && let Some(held) = self.transport.follow_record.take()
+                {
                     self.transport.record_start.cancel(held.ticket);
                 }
                 None

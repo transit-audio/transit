@@ -74,9 +74,15 @@ impl StudioApp {
         // on the master's clock (slice 3; L1: a change reaches it at once).
         #[cfg(feature = "clock-follow-rig")]
         let cycle = self.wanted_loop();
+        // The master owns transport whenever a local Play would wait for it (follow_wait), its
+        // source present or missing: a Record from stopped then waits for the master's Start too.
+        #[cfg(feature = "clock-follow-rig")]
+        let owned = self.master_owns_transport(self.followed_source().is_some());
         let read: Option<FollowState> = self.player.as_ref().and_then(|player| {
             #[cfg(feature = "clock-follow-rig")]
             player.set_follow_cycle(cycle);
+            #[cfg(feature = "clock-follow-rig")]
+            player.set_master_owns_transport(owned);
             player.configure_clock_follow(wanted);
             wanted.and_then(|_| player.followed_clock()).filter(|s| s.generation == generation)
         });

@@ -773,6 +773,9 @@ impl Audio {
         let following = self.follow.active();
         #[cfg(feature = "clock-follow-rig")]
         let follow_shared = &self.shared.follow_cycle;
+        // The master owns transport even while its source is missing (no follower runs).
+        #[cfg(feature = "clock-follow-rig")]
+        let owned = following || follow_shared.owned();
         #[cfg(test)]
         let press_hook = &mut self.press_hook;
         let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
@@ -789,10 +792,10 @@ impl Audio {
             // position (a start the callback made before the host saw it playing).
             #[cfg(feature = "clock-follow-rig")]
             let event = match event {
+                action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if owned && !transport.playing => {
+                    return transport.follow_hold_record(ticket, sequence);
+                }
                 action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if following => {
-                    if !transport.playing {
-                        return transport.follow_hold_record(ticket, sequence);
-                    }
                     action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: None, end: None, looped: None, count_in: None } }
                 }
                 other => other,
