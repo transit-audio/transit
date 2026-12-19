@@ -126,6 +126,11 @@ struct Desc {
     sinks: Vec<SinkSpec>,
     /// Resolved output/send sink indices, in strip render order.
     sink_routes: Vec<Vec<Option<usize>>>,
+    /// Each strip's destinations, in strip render order: its output and each send slot's target
+    /// (ADR 0072 requirement H1-D). `tail` describes the aux rows and `sink_routes` the output
+    /// paths only, so without these a track rerouted from one bus to another, or to Main, would be
+    /// a Session-only plan, which keeps every edge's tap and line with no change observed.
+    destinations: Vec<(Route, Vec<Option<Route>>)>,
     /// The machine's input paths.
     inputs: Vec<IoPath>,
     /// Each strip's monitored input channels for a named input route, resolved here (control
@@ -139,6 +144,15 @@ struct Desc {
     /// chains with a stage that asks for one (ADR 0057, decision 7; [`crate::midi_fx::latency`]).
     /// Part of the structure, so changed figures always bring new tables.
     midi: Vec<(TrackId, crate::midi_fx::latency::Figures)>,
+    /// The taken outputs of each instrument (ADR 0068 decisions 2.2 and 4.1), by source track in
+    /// render order, for the sources with any: each tap's output index with the bus its receiving
+    /// track reads (what `build` gives the strip's `outs` and `out_busses`), and the routed set the
+    /// instrument is handed (its `out_set`). Invariant: a tap is identified by its source (the
+    /// source track here; the instrument instance is that slot's uid in `slots`) and its output
+    /// index, never by the receiving bus and its width alone. A receiving track moved to another
+    /// output of the same width keeps its bus id and width, so without the index here the plan would
+    /// take the Session-only shortcut and keep the old tap and activation set (#808).
+    outputs: Vec<(TrackId, Vec<(u32, BusId)>, transit_dsp::OutputSet)>,
 }
 
 /// What the compiler knows of one plan's tables.
@@ -247,6 +261,8 @@ pub struct PlanCompiler {
     faulted: Option<Vec<SlotBinding>>,
     /// Routing loops the last compiled session was loaded with (logged when they change).
     loops: Vec<RouteCycle>,
+    /// The write path table's identities across plans (#614): the last table's only.
+    write_paths: crate::write_paths::PathInterner,
     /// This machine's I/O paths: output routes by name become sinks, input names resolve here.
     io: Arc<IoMap>,
     /// The External Instrument tracks whose MIDI port the playback layer reports missing: they
@@ -322,6 +338,12 @@ struct BuiltPlan {
     shadow: Shadow,
 }
 
+/// The render order's strip rows of `s` (track indexes), as [`render_rows`] makes them.
+#[cfg(test)]
+pub(crate) fn render_order_rows(s: &Session) -> Vec<usize> {
+    render_rows(s).rows
+}
+
 /// The strip index of each track in render order (see below), the end of each phase-1 layer (a
 /// track keyed from another renders in a later layer than its source), and the key edges not cut.
 fn render_rows(s: &Session) -> RenderOrder {
@@ -353,6 +375,18 @@ fn render_rows(s: &Session) -> RenderOrder {
         })
         .collect();
     RenderOrder { rows, phase1, aux_end, loops, layers, keys }
+}
+
+/// The instance specs a compile of `s` describes ([`realtime_instance_specs`]); with
+/// `skip_inactive` (an offline compile, [`PlanCompiler::skipping_inactive_instances`]) without the
+/// tracks `render_rows` never processes: inactive, and not an aux, folder or master.
+pub(crate) fn compiled_instance_specs(s: &Session, skip_inactive: bool) -> Vec<InstanceSpec> {
+    let idle: Vec<TrackId> = if skip_inactive {
+        s.tracks.iter().filter(|t| t.inactive && !is_aux(t) && t.kind != TrackKind::Master).map(|t| t.id).collect()
+    } else {
+        Vec::new()
+    };
+    realtime_instance_specs(s).into_iter().filter(|x| !idle.contains(&x.track)).collect()
 }
 
 impl PlanCompiler {
@@ -404,6 +438,7 @@ impl PlanCompiler {
             closing: false,
             faulted: None,
             loops: Vec::new(),
+            write_paths: crate::write_paths::PathInterner::default(),
             io: Arc::new(IoMap::default()),
             no_port: Arc::from(Vec::new()),
             scopes: Arc::new(ScopeHub::default()),
@@ -674,6 +709,9 @@ impl PlanCompiler {
         // A frozen track plays its render: no instrument or inserts to instance (the plan's session
         // is the one the mix plays).
         let session = session.with_frozen_audio();
+        // A receiving track reads its taken output as a bus of its own (ADR 0068; the plan's session
+        // only, `Session::with_output_busses`): counted, allocated and rendered as busses are.
+        let session = session.with_output_busses();
         let block = self.target.block();
         // Every count, and the bytes with the smallest delay lines (a lower bound), before anything
         // is allocated: walking the route graph below allocates its scratch.
@@ -717,6 +755,11 @@ impl PlanCompiler {
         let id = PlanIdentity { generation: next, base, target: self.target };
         let mut description = self.describe(&session, need, mode);
         let loops = std::mem::take(&mut description.order.loops);
+        let write_paths = {
+            let sinks = &description.desc.sinks;
+            let sink = |n: &str| sinks.iter().find(|x| x.name.eq_ignore_ascii_case(n)).map(|x| x.name.clone());
+            crate::write_paths::build(&session, &description.order.rows, &sink, &description.desc.keys, &mut self.write_paths)
+        };
         // A session loaded with a routing loop: say so once, not on every plan.
         if loops != self.loops {
             log_loops(&session, &loops);
@@ -729,9 +772,11 @@ impl PlanCompiler {
         {
             let ownership = crate::midi_own::Ownerships::prepare(&session);
             let continuation = crate::continuation::Continuations::prepare(&session);
+            let bus_runs = crate::write_stamp::BusRuns::prepare(&session).with_paths(write_paths);
             let plan = PreparedPlan {
                 id,
                 session,
+                bus_runs,
                 tables: None,
                 moves: Box::new([]),
                 attach: Box::new([]),
@@ -763,9 +808,11 @@ impl PlanCompiler {
         let tracks = tables.tracks.clone();
         let ownership = crate::midi_own::Ownerships::prepare(&session);
         let continuation = crate::continuation::Continuations::prepare(&session);
+        let bus_runs = crate::write_stamp::BusRuns::prepare(&session).with_paths(write_paths);
         let plan = PreparedPlan {
             id,
             session,
+            bus_runs,
             src_claimed: vec![false; self.active.cells].into_boxed_slice(),
             dst_claimed: vec![false; tables.cells.len()].into_boxed_slice(),
             tables: Some(tables),
@@ -793,14 +840,8 @@ impl PlanCompiler {
     /// sizes of the first two groups), and the instance specs by slot.
     fn describe(&self, s: &Session, need: usize, mode: CompileMode) -> Description {
         let main_ch = main_channels(s);
-        // The tracks `render_rows` never processes: inactive, and not an aux, folder or master.
-        let idle: Vec<TrackId> = if self.skip_inactive {
-            s.tracks.iter().filter(|t| t.inactive && !is_aux(t) && t.kind != TrackKind::Master).map(|t| t.id).collect()
-        } else {
-            Vec::new()
-        };
         let specs: HashMap<(TrackId, usize), InstanceSpec> =
-            realtime_instance_specs(s).into_iter().filter(|x| !idle.contains(&x.track)).map(|x| ((x.track, x.slot), x)).collect();
+            compiled_instance_specs(s, self.skip_inactive).into_iter().map(|x| ((x.track, x.slot), x)).collect();
         let mut order = render_rows(s);
         let mut desc = Desc {
             low_latency: self.low_latency_limit.is_some() || !self.bypass.is_empty(),
@@ -872,6 +913,11 @@ impl PlanCompiler {
         }
         desc.sinks = plan_sinks(s, &self.io, self.target.out_channels).sinks;
         desc.sink_routes = rows.iter().filter_map(|&ti| s.tracks.get(ti)).map(|t| sink::sink_routes(t, &desc.sinks)).collect();
+        desc.destinations = rows
+            .iter()
+            .filter_map(|&ti| s.tracks.get(ti))
+            .map(|t| (t.mixer.output.clone(), t.mixer.sends.iter().map(|x| x.as_ref().map(|x| x.target.clone())).collect()))
+            .collect();
         desc.inputs = self.io.paths_of(IoDirection::Input).cloned().collect();
         desc.input_routes = rows.iter().filter_map(|&ti| s.tracks.get(ti)).map(|t| crate::strip::input_route(t, &self.io)).collect();
         for t in rows.iter().filter_map(|&ti| s.tracks.get(ti)).filter(|t| t.kind != TrackKind::Vca) {
@@ -894,6 +940,16 @@ impl PlanCompiler {
             let figures = crate::midi_fx::latency::requested(s, t, rate, &|i, uid| self.movable_stage_latency(t, i, uid, mode));
             if !figures.is_empty() {
                 desc.midi.push((t.id, figures));
+            }
+        }
+        // `build` gives each strip these taps and this set, so the two cannot disagree; a session
+        // with no audio route has none to read.
+        for &ti in rows.iter().filter(|_| s.has_audio_routes()) {
+            let Some(t) = s.tracks.get(ti) else { continue };
+            let taps: Vec<(u32, BusId)> = s.output_taps(ti).into_iter().map(|(key, bus)| (key.index, bus)).collect();
+            let set = transit_dsp::OutputSet::from_indices(s.routed_outputs(ti));
+            if !taps.is_empty() || set != transit_dsp::OutputSet::NONE {
+                desc.outputs.push((t.id, taps, set));
             }
         }
         Description { desc, order, specs }
@@ -1308,3 +1364,6 @@ fn sync_samplers(links: &mut crate::sampler_link::Links, s: &Session, slots: &Ha
 
 #[cfg(test)]
 mod tail_tests;
+
+#[cfg(test)]
+mod outputs_tests;

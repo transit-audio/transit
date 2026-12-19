@@ -6,6 +6,7 @@ mod file_size;
 mod help;
 mod ico;
 mod indexes;
+mod release_features;
 mod temp_dirs;
 mod testing_only;
 mod timing;
@@ -293,6 +294,7 @@ fn layers() -> Result<(), String> {
     unsafe_modules(&root())?;
     file_size::run(&root())?;
     temp_dirs::run(&root())?;
+    release_features::run(cargo_command)?;
     println!("layers: ok");
     Ok(())
 }

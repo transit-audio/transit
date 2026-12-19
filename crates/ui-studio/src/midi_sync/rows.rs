@@ -184,6 +184,17 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
                             run = Some(json!({"port": port_json(&o.port), "delay_ms": value}));
                         }
                     }
+                    // How the device is connected (ADR 0071 C2): the controller chase's estimate of
+                    // when a restored state reaches it. Two states; DIN unless set.
+                    let usb = o.entry.wire == transit_model::midi_sync::OutputWire::Usb;
+                    for (label, wire, selected) in [("DIN", "din", !usb), ("USB", "usb", usb)] {
+                        let b = crate::chrome::radio_enabled(ui, view.exclusive_ok, selected, label).on_disabled_hover_text(&reason);
+                        crate::help::hover(ui, &b, crate::help::Id::SyncOutWire);
+                        drawn.push((name.clone(), "sync_wire", b.rect));
+                        if b.clicked() && !selected {
+                            run = Some(json!({"port": port_json(&o.port), "wire": wire}));
+                        }
+                    }
                 });
             });
             match o.caption {

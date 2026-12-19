@@ -223,8 +223,8 @@ impl StudioApp {
     /// restored afterwards so the gesture doesn't replace what the user copied.
     pub fn copy_clip_to(&mut self, clip: ClipId, at: Samples, to_track: TrackId) -> Result<Value, String> {
         let s = self.engine.session();
-        // A MIDI copy may land in the pre-count zone, an audio copy at bar 1 or later (ADR 0052
-        // decisions 7 and 11), as `edit.paste` floors it.
+        // A copy may land in the pre-count zone, audio or MIDI, at or after the session start (ADR
+        // 0052 decisions 7 and 18.1), as `edit.paste` floors it.
         let Some((from, range, floor)) =
             s.find_clip(clip).map(|(t, c)| (t, Range::new(c.start, c.end()), transit_engine::edit::start_floor(c, s.start())))
         else {
@@ -534,7 +534,12 @@ impl StudioApp {
             self.status.set("Nothing selected to copy.");
             return Err(self.status.last_text());
         };
-        let r = self.run(if cut { "edit.cut" } else { "edit.copy" }, json!({"tracks": tracks, "start": range.start, "end": range.end}))?;
+        // Copy and Cut name the selected clips: those clips go to the clipboard, never an unselected
+        // clip between them. A Cut takes a time-locked one too, while an edit-locked one stays and
+        // the notice says so (#819).
+        let clips: Vec<u64> = self.selected_clips().into_iter().map(|(_, c, _)| c.0).collect();
+        let p = json!({"tracks": tracks, "clips": clips, "start": range.start, "end": range.end});
+        let r = self.run(if cut { "edit.cut" } else { "edit.copy" }, p)?;
         self.copied = if cut { Vec::new() } else { tracks.iter().map(|t| (TrackId(*t), range)).collect() };
         self.admission.copied_generation = self.admission.reset_generation;
         Ok(r)

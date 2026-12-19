@@ -451,6 +451,18 @@ pub struct Session {
     /// Shown to the user once; never saved.
     #[serde(skip)]
     pub load_notes: Vec<String>,
+    /// Runtime state: the automation write pass step this snapshot carries (0: none). Each step
+    /// that names lanes in `Mixer::writing` takes a new number, and the mix reports, at the first
+    /// sample it renders under a snapshot with a new number, each named lane's read position there
+    /// (ADR 0058, amendment 2026-12-10, P.8). Never saved.
+    #[serde(skip)]
+    pub write_serial: u64,
+    /// Runtime state: the running write pass's floor, the render ordinal of the heard sample where
+    /// the pass began (ADR 0072 section 4.2; 0 before the heard position or with no pass). The mix
+    /// flags a report whose read lies below it and reports a named lane's first read at it (ADR
+    /// 0058 P.8). Never saved.
+    #[serde(skip)]
+    pub write_floor: i64,
 }
 
 impl Default for Session {
@@ -481,7 +493,8 @@ impl Session {
     }
 
     /// Features a file can list under `needs` (see [`Session::to_json`]) that this build understands.
-    pub const KNOWN_NEEDS: [&'static str; 10] = [
+    pub const KNOWN_NEEDS: [&'static str; 13] = [
+        "audio_pre_count",
         "clip_anchor",
         "clip_loop",
         "clip_scale_mode",
@@ -489,6 +502,8 @@ impl Session {
         "hosted_midi_effects",
         "midi_hidden_notes",
         "midi_routes",
+        "placement",
+        "plugin_outputs",
         "pre_count",
         "sampler_patch",
         "sampler_slicing_modes",
@@ -498,6 +513,11 @@ impl Session {
     /// silently drop or misplay it. Empty for a session that uses none.
     pub fn needs(&self) -> Vec<&'static str> {
         let mut needs = Vec::new();
+        // ADR 0052 decision 18.9: an audio clip before bar 1, on any playlist; an older build that
+        // knows the zone only for MIDI lifts it to bar 1 when it is moved, offset unchanged.
+        if self.all_clips().any(|c| c.is_audio() && c.start < 0) {
+            needs.push("audio_pre_count");
+        }
         // ADR 0056 decision 5.7: a clip re-anchored by a split or start trim at a rate other than 1
         // (#554); an older build reads its offset at the clip's start, the wrong part of the file.
         if self.all_clips().any(|c| c.anchor() != 0) {
@@ -529,6 +549,16 @@ impl Session {
         // the field and plays the destination from its kept hardware choice.
         if self.has_midi_routes() {
             needs.push("midi_routes");
+        }
+        // ADR 0068 decision 1.5: a track that takes an instrument output; an older build drops the
+        // field and plays the aux with no input (its `mixer.input` is `None`, decision 1.3).
+        if self.has_audio_routes() {
+            needs.push("plugin_outputs");
+        }
+        // ADR 0073 rule 3.12: a track whose recording timing is not `Auto`; an older build drops
+        // the setting on save, so it warns first that it does not know it.
+        if self.tracks.iter().any(|t| !t.mixer.placement.is_auto()) {
+            needs.push("placement");
         }
         // ADR 0052: content before bar 1 (a pre-count zone).
         if self.start() < 0 {
@@ -573,6 +603,8 @@ impl Session {
             pool: SourcePool::default(),
             folder: None,
             load_notes: Vec::new(),
+            write_serial: 0,
+            write_floor: 0,
         };
         s.edit.pre_roll = sample_rate.samples(2.0);
         s.edit.post_roll = sample_rate.samples(2.0);
@@ -890,11 +922,17 @@ impl Session {
         s.load_notes.extend(dropped_pages);
         // ADR 0065 decision 8: inert routes and routes a loop cut, each named; the fields stay.
         s.load_notes.extend(crate::route_load_notes(&s));
-        let changes = crate::legacy_synth::uses_retired_synth(&s)
+        // ADR 0068 decisions 1.3 and 3: a hand edit with both inputs, or two routes naming one
+        // output, is repaired (the session opens as modified); unresolvable routes are named.
+        let changes = crate::audio_from::load_repairs_needed(&s)
+            || crate::legacy_synth::uses_retired_synth(&s)
             || crate::legacy_effects::uses_retired_effects(&s)
             || crate::legacy_sampler::uses_one_sample_sampler(&s)
             || crate::legacy_mapping::migration_changes(&s);
         let as_stored = changes.then(|| s.clone());
+        let repairs = crate::audio_from::repair_on_load(&mut s);
+        s.load_notes.extend(repairs);
+        s.load_notes.extend(crate::audio_from::audio_route_load_notes(&s));
         crate::legacy_synth::retire_subtractive_synth(&mut s);
         crate::legacy_effects::retire_inherited_effects(&mut s);
         crate::legacy_sampler::retire_one_sample_sampler(&mut s);

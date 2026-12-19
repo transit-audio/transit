@@ -174,7 +174,7 @@ fn a_right_half_whose_loop_ends_at_its_grid_origin_repeats_on_its_ticks() {
     clip.length = end - cut;
     clip.looping = Some(ClipLoop { start: -phase, end: 1 });
     let ClipContent::Midi { sequence } = &mut clip.content else { panic!("a MIDI clip") };
-    sequence.notes.iter_mut().for_each(|n| n.start -= shift);
+    transit_midi::ops::edit_notes(sequence, |notes| notes.iter_mut().for_each(|n| n.start -= shift));
     let want: Vec<Samples> = grid_kicks(&s, 8).split_off(8);
     for block in [512, 1 << 20] {
         assert_eq!(pass_ons(&s, t, end, block), want, "block {block}");
@@ -351,7 +351,7 @@ fn controllers_cycle_long_notes_and_the_chase_follow_the_tick_grid() {
     let (mut s, t, end) = kick_session(48_000, 102.5, 8, 8);
     let clip = &mut s.track_mut(t).unwrap().playlist_mut().unwrap().clips[0];
     let ClipContent::Midi { sequence } = &mut clip.content else { panic!("a MIDI clip") };
-    sequence.notes = vec![Note { pitch: 40, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: BAR }];
+    sequence.notes = vec![Note { pitch: 40, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: BAR }].into();
     sequence.ctrls.push(transit_midi::CtrlEvent { tick: 2 * TICKS_PER_QUARTER, channel: 0, kind: transit_midi::CtrlKind::Cc(1), value: 90 });
     let sr = s.sample_rate;
     let at = |tick: i64| s.tempo.tick_to_samples(tick, sr);

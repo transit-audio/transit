@@ -4,7 +4,7 @@
 //! can be applied to a selection. Randomised operations use a deterministic [`XorShift`] seeded
 //! with [`DEFAULT_SEED`] (or an explicit seed via the `*_with_seed` variants).
 
-use crate::{Note, XorShift};
+use crate::{CtrlEvent, CtrlKind, Note, Sequence, XorShift};
 
 /// Seed used by [`quantize`] and [`change_velocity`] for their random components.
 pub const DEFAULT_SEED: u64 = 0x5EED_50DC_4AF7_0001;
@@ -255,4 +255,78 @@ pub fn change_duration(notes: &mut [Note], op: DurationOp) {
 pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, Vec<Note>) {
     let (lo, hi) = if pitch_from <= pitch_to { (pitch_from, pitch_to) } else { (pitch_to, pitch_from) };
     notes.iter().partition(|n| (lo..=hi).contains(&n.pitch))
+}
+
+/// The one editing operation through which a stored sequence's notes change (#676): runs `edit`
+/// on the notes, then moves the polyphonic aftertouch of every note whose pitch or start changed
+/// with it, to its new key and by the same distance in time ([`follow_note_changes`]), and sorts
+/// the sequence. `edit` gets the notes as a slice, so it can change any field of any note but not
+/// add or drop one, and the notes before and after line up.
+///
+/// It is the only way to change a stored note in place: `Sequence::notes` is a [`crate::Notes`],
+/// read-only apart from adding, removing and reordering (a removal plus an added copy is not an edit
+/// and takes no aftertouch along), so every command that changes a note (transpose,
+/// constrain, a move, a note edit, quantize, a bake of the track's real-time properties, a step tie)
+/// and every future editor inherits the aftertouch handling. `crates/engine/tests/pitch_writes.rs`
+/// catches what the type cannot: a note list replaced whole.
+pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) -> R {
+    let before = seq.notes.clone();
+    let out = edit(&mut seq.notes.0);
+    follow_note_changes(&mut seq.ctrls, &before, &seq.notes);
+    seq.sort();
+    out
+}
+
+/// Makes polyphonic aftertouch follow the notes it belongs to after their pitches or starts changed.
+///
+/// `before` and `after` are the same notes (same order, same length) before and after an edit
+/// such as [`transpose`] or [`quantize`]. A [`CtrlKind::PolyPressure`] event belongs to the first
+/// note in `before` with the same key and channel whose span `start..end` holds the event's tick;
+/// when no span holds it, to the first such note that ends exactly at the tick (recorded aftertouch
+/// often ends with a 0 at the release, which the half-open span leaves out). The event takes its
+/// note's new pitch (so it is clamped exactly as the note is). In time it follows a MOVE: when both
+/// edges of the note moved the same way (a drag in time or a diagonal, quantize keeping lengths, a
+/// move and a resize in one edit), the event moves by as much as the note's start, so it keeps its
+/// place after the note's onset ([`moved_by`]). A trim or an extension (an edge that stays, or edges
+/// that move apart or together) is not a move: the pressure keeps its time, so a left-edge trim never
+/// pushes it into the next note; events the new span no longer covers are kept where they were (no
+/// performance data is lost; a synth ignores poly pressure for a key it is not holding). Pressure no
+/// note owns, and pressure of notes that did not change, stays. Does nothing when the two slices
+/// differ in length. Use it through [`edit_notes`].
+pub fn follow_note_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
+    if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch && b.start == a.start) {
+        return;
+    }
+    for c in ctrls.iter_mut() {
+        let CtrlKind::PolyPressure(key) = c.kind else { continue };
+        let same = |n: &Note| n.pitch == key && n.channel == c.channel;
+        let owner = before
+            .iter()
+            .position(|n| same(n) && n.start <= c.tick && c.tick < n.end())
+            .or_else(|| before.iter().position(|n| same(n) && n.end() == c.tick));
+        if let Some(i) = owner {
+            c.kind = CtrlKind::PolyPressure(after[i].pitch);
+            c.tick = c.tick.saturating_add(moved_by(&before[i], &after[i]));
+        }
+    }
+}
+
+/// How far in time a note's own controller data follows an edit of the note: the start's change when
+/// both edges moved the same way (a move), else 0 (a trim or an extension keeps absolute time).
+pub fn moved_by(before: &Note, after: &Note) -> i64 {
+    let (ds, de) = (after.start.saturating_sub(before.start), after.end().saturating_sub(before.end()));
+    if ds != 0 && de != 0 && (ds > 0) == (de > 0) { ds } else { 0 }
+}
+
+/// Select/Split Notes for controller data: returns `(events for the split-off clip, events left in
+/// the source)`. Channel-wide events (pitch bend, channel pressure, program change, control
+/// change) are copied to the split-off clip and stay in the source, so both sound the same;
+/// polyphonic aftertouch for a key in `pitch_from..=pitch_to` moves with the notes (bounds are
+/// swapped if reversed, as in [`split_notes`]).
+pub fn split_ctrls(ctrls: &[CtrlEvent], pitch_from: u8, pitch_to: u8) -> (Vec<CtrlEvent>, Vec<CtrlEvent>) {
+    let (lo, hi) = if pitch_from <= pitch_to { (pitch_from, pitch_to) } else { (pitch_to, pitch_from) };
+    let moves = |c: &CtrlEvent| matches!(c.kind, CtrlKind::PolyPressure(k) if (lo..=hi).contains(&k));
+    let hit = ctrls.iter().filter(|c| moves(c) || !matches!(c.kind, CtrlKind::PolyPressure(_))).copied().collect();
+    let rest = ctrls.iter().filter(|c| !moves(c)).copied().collect();
+    (hit, rest)
 }

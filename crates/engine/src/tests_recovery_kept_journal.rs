@@ -29,11 +29,10 @@ fn freeze(e: &mut Engine, t: TrackId) {
     e.session_mut().track_mut(t).unwrap().freeze = Some(frozen);
 }
 
-/// Nothing of a placement said (a short last lap, audio before bar 1) or counted since `mark`.
+/// Nothing of a placement said (a short last lap) or counted since `mark`.
 fn no_lap_outcome(e: &Engine, mark: u64, context: &str) {
     let said = e.messages_since(mark);
     assert!(!said.iter().any(|m| m.starts_with(SHORT_LAP_NOTE)), "{context}: no short lap said: {said:?}");
-    assert!(!said.iter().any(|m| m.starts_with(crate::io::BEFORE_BAR_ONE_NOTE)), "{context}: no audio before bar 1 said: {said:?}");
     assert_eq!(e.short_laps(), 0, "{context}: no short lap counted");
 }
 
@@ -115,7 +114,13 @@ fn recovery_with_a_readable_journal_over_existing_clips_places_as_stop_does_with
     let frames = L + L / 16;
     let p = plan(0, Some(L), frames);
     let events = notes(m, &[0, 1], 1_000);
-    let placed = place_pass(&mut live, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: frames, wrap: None }));
+    let placed = place_pass(
+        &mut live,
+        &p,
+        vec![(a, audio.clone())],
+        true,
+        Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: frames, wrap: None, held: &[] }),
+    );
     assert_eq!(placed.refused, None);
     let MidiOutcome::Placed(stopped) = placed.midi else { panic!("Stop placed no MIDI: {:?}", placed.midi) };
     assert_eq!(recovered.len(), stopped.len(), "as many MIDI clips as Stop");

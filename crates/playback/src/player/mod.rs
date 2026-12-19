@@ -14,6 +14,7 @@ use transit_model::Session;
 mod control;
 pub use control::{Control, Notice, endpoints};
 mod handles;
+mod hosted_block;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use handles::PluginTestHooks;
 pub use handles::{Clock, DEFAULT_SLOW_AFTER, Deferred, EditorOpened, Factory, Handles, LoadedIn, SlotLoad};
@@ -99,6 +100,8 @@ pub enum SyncRead {
 }
 pub mod monitor;
 mod native;
+pub use follow::publish::{Clock as FollowClock, FollowState, MasterPosition};
+pub use follow::received::Observed;
 pub use native::ButtonEvent;
 pub use native::{GuardPending as MidiGuardPending, GuardSource as MidiGuardSource, GuardUpdate as MidiGuardUpdate, GuardView as MidiGuardView};
 pub use native::{MutedInput as MutedMidiInput, Status as MidiStatus};

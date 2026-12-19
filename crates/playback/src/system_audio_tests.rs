@@ -468,6 +468,7 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
             backend_frame_ns: (t * 1e9) as i64,
             quality: ab::Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         };
         resampler.begin(&mut source, cb, callback_time(stamp, origin));
         let primed_now = resampler.primed;
@@ -514,6 +515,33 @@ fn simulate_with(ppm: &dyn Fn(f64) -> f64, cb: usize, jitter_ms: f64, seconds: f
     run
 }
 
+/// Whether the release-only points of the callback-size sweeps run: with `TRANSIT_RELEASE_SWEEPS`
+/// set (release qualification, `release.yml`; docs/contributing/evidence/gates.md, "Release-only
+/// sweeps"). The push gate keeps the sizes whose regimes differ: 128 frames (many callbacks per
+/// packet), 480 (lined up with the 480-frame packets), 1440 for the drift (three packets per
+/// callback: the size most sensitive to the fill loop's gain) and 4096 or 8192 (longer than a
+/// packet).
+fn release_sweeps() -> bool {
+    std::env::var_os("TRANSIT_RELEASE_SWEEPS").is_some()
+}
+
+/// True (skip, and say so) for a release-only point when the release sweeps are off.
+fn release_only(what: &str) -> bool {
+    let skip = !release_sweeps();
+    if skip {
+        println!("{what}: runs in release qualification only (TRANSIT_RELEASE_SWEEPS=1)");
+    }
+    skip
+}
+
+/// The callback sizes of the push gate (see [`release_sweeps`]).
+const DEFAULT_SIZES: [usize; 4] = [128, 480, 4_096, 8_192];
+
+/// `all`, less the sizes outside [`DEFAULT_SIZES`] unless the release sweeps run.
+fn sizes(all: &[usize]) -> Vec<usize> {
+    all.iter().copied().filter(|cb| release_sweeps() || DEFAULT_SIZES.contains(cb)).collect()
+}
+
 /// The drifts every callback size is run at, in ppm (constant), plus the step from 0 to -900 ppm
 /// at two minutes (`None`).
 const DRIFTS: [Option<f64>; 10] =
@@ -552,6 +580,9 @@ fn drift_at_128_frame_callbacks() {
 
 #[test]
 fn drift_at_256_frame_callbacks() {
+    if release_only("drift at 256-frame callbacks") {
+        return;
+    }
     assert_drifts_at(256);
 }
 
@@ -562,26 +593,40 @@ fn drift_at_480_frame_callbacks_lined_up_with_the_packets() {
 
 #[test]
 fn drift_at_512_frame_callbacks() {
+    if release_only("drift at 512-frame callbacks") {
+        return;
+    }
     assert_drifts_at(512);
 }
 
 #[test]
 fn drift_at_960_frame_callbacks_lined_up_with_the_packets() {
+    if release_only("drift at 960-frame callbacks") {
+        return;
+    }
     assert_drifts_at(960);
 }
 
 #[test]
 fn drift_at_1024_frame_callbacks() {
+    if release_only("drift at 1024-frame callbacks") {
+        return;
+    }
     assert_drifts_at(1_024);
 }
 
 #[test]
 fn drift_at_1440_frame_callbacks() {
+    // In the push gate: three packets per callback, the only size that caught the fill loop's
+    // gain raised to 450 ppm (the trim left its bound at 0 ppm).
     assert_drifts_at(1_440);
 }
 
 #[test]
 fn drift_at_2048_frame_callbacks() {
+    if release_only("drift at 2048-frame callbacks") {
+        return;
+    }
     assert_drifts_at(2_048);
 }
 
@@ -620,11 +665,17 @@ fn asio_position_stamps_with_qpc_skewed_against_the_device_at_128_frame_callback
 
 #[test]
 fn asio_position_stamps_with_qpc_skewed_against_the_device_at_512_frame_callbacks() {
+    if release_only("QPC skew at 512-frame callbacks") {
+        return;
+    }
     assert_qpc_skew_at(512);
 }
 
 #[test]
 fn asio_position_stamps_with_qpc_skewed_against_the_device_at_2048_frame_callbacks() {
+    if release_only("QPC skew at 2048-frame callbacks") {
+        return;
+    }
     assert_qpc_skew_at(2_048);
 }
 
@@ -695,6 +746,9 @@ fn assert_late_callbacks_at(cb: usize) {
 
 #[test]
 fn late_input_callbacks_at_128_frames_neither_move_the_reading_nor_pin_the_trim() {
+    if release_only("late callbacks at 128 frames") {
+        return;
+    }
     assert_late_callbacks_at(128);
 }
 
@@ -705,11 +759,17 @@ fn late_input_callbacks_at_480_frames_neither_move_the_reading_nor_pin_the_trim(
 
 #[test]
 fn late_input_callbacks_at_960_frames_neither_move_the_reading_nor_pin_the_trim() {
+    if release_only("late callbacks at 960 frames") {
+        return;
+    }
     assert_late_callbacks_at(960);
 }
 
 #[test]
 fn late_input_callbacks_at_2048_frames_neither_move_the_reading_nor_pin_the_trim() {
+    if release_only("late callbacks at 2048 frames") {
+        return;
+    }
     assert_late_callbacks_at(2_048);
 }
 
@@ -768,6 +828,9 @@ fn a_chained_spell_of_lateness_that_ends_at_480_frames_neither_moves_the_reading
 
 #[test]
 fn a_chained_spell_of_lateness_that_ends_at_960_frames_neither_moves_the_reading_nor_pins_the_trim() {
+    if release_only("chained spells at 960 frames") {
+        return;
+    }
     assert_spells_at(960, &CHAINED);
 }
 
@@ -816,12 +879,18 @@ fn input_arrival_jitter_of_one_and_three_milliseconds_at_480_frames() {
 
 #[test]
 fn input_arrival_jitter_of_one_and_three_milliseconds_at_960_frames() {
+    if release_only("arrival jitter at 960 frames") {
+        return;
+    }
     assert_device_jitter_at(960, 1.0, 20.0);
     assert_device_jitter_at(960, 3.0, 20.0);
 }
 
 #[test]
 fn input_arrival_jitter_of_one_and_three_milliseconds_at_8192_frames() {
+    if release_only("arrival jitter at 8192 frames") {
+        return;
+    }
     assert_device_jitter_at(8_192, 1.0, 20.0);
     assert_device_jitter_at(8_192, 3.0, 20.0);
 }

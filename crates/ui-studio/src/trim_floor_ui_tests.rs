@@ -26,7 +26,7 @@ fn note(pitch: u8, start: i64) -> Note {
 /// A count-in take: a pedal press at its start (tick 0), then notes before and after bar 1.
 fn take() -> Sequence {
     Sequence {
-        notes: vec![note(48, Q / 4), note(52, 2 * Q), note(60, 4 * Q)],
+        notes: vec![note(48, Q / 4), note(52, 2 * Q), note(60, 4 * Q)].into(),
         ctrls: vec![CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(64), value: 127 }],
     }
 }
@@ -40,7 +40,7 @@ fn studio(mut s: Session, clips: Vec<(Samples, Samples, Sequence, Option<ClipLoo
         let id = s.new_clip_id();
         let mut c = Clip::midi(id, "m", start, length, seq);
         c.looping = looping;
-        transit_engine::edit::place_clip(&mut s, t, c);
+        assert!(transit_engine::edit::place_clip(&mut s, t, c));
         ids.push(id);
     }
     (StudioApp::new(transit_engine::Engine::new(s), None, Services::default()), ids[0])
@@ -103,7 +103,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "a looped clip: its negative ticks are loop material, the session start",
             build: || {
-                let seq = Sequence { notes: vec![note(55, -Q), note(60, 0)], ctrls: Vec::new() };
+                let seq = Sequence { notes: vec![note(55, -Q), note(60, 0)].into(), ctrls: Vec::new() };
                 let (app, id) = studio(Session::default(), vec![(BAR, 2 * BAR, seq, Some(ClipLoop { start: 0, end: BAR }))]);
                 (app, id, None)
             },
@@ -114,7 +114,7 @@ fn cases() -> Vec<Case> {
             build: || {
                 let mut s = Session::default();
                 s.tempo.set_tempo(4 * Q, 60.0).unwrap();
-                let seq = Sequence { notes: vec![note(60, 0), note(64, 9_600)], ctrls: Vec::new() };
+                let seq = Sequence { notes: vec![note(60, 0), note(64, 9_600)].into(), ctrls: Vec::new() };
                 let (app, id) = studio(s, vec![(-BEAT, 360_000, seq, None)]);
                 trimmed(app, id, 288_000)
             },
@@ -138,7 +138,7 @@ fn neighbor(app: &mut StudioApp, of: ClipId, start: Samples, length: Samples) {
     let s = app.engine.session_mut();
     let t = s.find_clip(of).unwrap().0;
     let n = s.new_clip_id();
-    transit_engine::edit::place_clip(s, t, Clip::midi(n, "n", start, length, Sequence::default()));
+    assert!(transit_engine::edit::place_clip(s, t, Clip::midi(n, "n", start, length, Sequence::default())));
 }
 
 /// Drag `id`'s start edge to the window's left edge: (the preview's start while held, the start
@@ -198,6 +198,36 @@ fn a_count_in_take_trimmed_to_bar_1_and_dragged_back_brings_the_zone_back() {
     // One undo step: back to the trimmed take.
     app.run("edit.undo", json!({})).unwrap();
     assert_eq!(app.engine.session().start(), 0);
+}
+
+/// ADR 0052 slice 8: an audio clip at bar 1 a quarter second into its file (a take cut at bar 1)
+/// drags its start back to its file start, -24,000, into the zone, preview and drop alike, with
+/// Snap off; the zone appears. Before slice 8 the drag stopped at bar 1.
+#[test]
+fn an_audio_clips_start_trim_drag_reaches_its_file_start_before_bar_1() {
+    let mut s = Session::default();
+    s.sources.push(transit_model::Source {
+        id: transit_model::SourceId(7),
+        name: "take".into(),
+        path: "take.wav".into(),
+        channels: 1,
+        frames: 480_000,
+        sample_rate: 48_000,
+        format: transit_audio_io::FileFormat::Wav,
+        time_reference: 0,
+        unsaved: false,
+        disk: false,
+    });
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let id = s.new_clip_id();
+    assert!(transit_engine::edit::place_clip(&mut s, t, Clip::audio(id, "take", transit_model::SourceId(7), 24_000, 0, BAR)));
+    let mut app = StudioApp::new(transit_engine::Engine::new(s), None, Services::default());
+    assert_eq!(crate::arrange::trim_floor(app.engine.session(), id, true), -24_000);
+    let (preview, committed) = drag_start_far_left(&mut app, id, Modifiers::SHIFT);
+    assert_eq!((preview, committed), (-24_000, -24_000), "preview and drop at the file start");
+    let c = the_clip(&app, id);
+    assert_eq!((c.source_offset(), c.length), (0, BAR + 24_000));
+    assert_eq!(app.engine.session().start(), -24_000, "the zone appears");
 }
 
 /// A studio holding one MIDI clip wholly before bar 1, from two bars before it to one bar before,

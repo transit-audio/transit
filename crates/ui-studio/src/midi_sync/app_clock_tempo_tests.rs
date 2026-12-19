@@ -1,0 +1,184 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! Clock follow checkpoint 1a end to end: a scripted fake input port (Clocks with arrival stamps
+//! the test sets) through the real Player's ingress worker and the received unit, to the published
+//! state and the texts the tempo field, EXT's Tempo row and the `midi.sync` reply show. Time is
+//! the script's stamps only: nothing here reads or asserts a wall-clock time.
+use super::app_sync_tests::{Rig, port_json_of};
+use serde_json::json;
+use transit_midi_io::PortKey;
+use transit_midi_io::fake::Fake;
+use transit_playback::player::{FollowState, MasterPosition, Observed};
+
+const CLOCK: u8 = 0xf8;
+const START: u8 = 0xfa;
+const STOP: u8 = 0xfc;
+/// The script's first stamp.
+const T0: u64 = 5_000_000_000;
+/// Up to this much jitter either way before the 1 ms grid (the rig's Digitakt: interval sd 0.30 ms).
+const JITTER_NS: f64 = 250_000.0;
+/// The saved tempo: what the field falls back to before a measurement (distinct from the device).
+const SAVED: f64 = 100.0;
+
+/// Transport and Clock available on this thread for the rig's life.
+struct Available;
+impl Available {
+    fn on() -> Self {
+        transit_model::midi_sync::set_clock_follow_available_for_tests(true);
+        Self
+    }
+}
+impl Drop for Available {
+    fn drop(&mut self) {
+        transit_model::midi_sync::set_clock_follow_available_for_tests(false);
+    }
+}
+
+/// The device's Clocks: a period, jitter from a fixed seed, stamps floored to a 1 ms grid (the
+/// driver stamps on the rig are whole milliseconds).
+struct Script {
+    at: f64,
+    seed: u64,
+}
+
+impl Script {
+    /// The next stamp at `bpm`, up to `jitter_ns` either way before the 1 ms grid.
+    fn next(&mut self, bpm: f64, jitter_ns: f64) -> u64 {
+        self.at += 60e9 / (24.0 * bpm);
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        let unit = (self.seed >> 11) as f64 / (1u64 << 53) as f64;
+        let jittered = self.at + (unit * 2.0 - 1.0) * jitter_ns;
+        (jittered / 1e6).floor() as u64 * 1_000_000
+    }
+}
+
+fn state(r: &Rig) -> Option<FollowState> {
+    r.app.midi_sync.follow.clock
+}
+
+/// Delivers `bytes` at `stamp`, then steps until the worker published `clocks` Clocks.
+fn deliver(r: &mut Rig, key: &PortKey, stamp: u64, bytes: &[u8], clocks: u64) {
+    assert!(r.fake.input_port(key).unwrap().deliver_at(0, stamp, bytes));
+    r.until("the worker published the delivered Clocks", |r| state(r).is_some_and(|s| s.clock.received == clocks));
+}
+
+/// Delivers a transport byte and steps until the unit observes `observed`.
+fn instruct(r: &mut Rig, key: &PortKey, stamp: u64, byte: u8, observed: Observed) {
+    assert!(r.fake.input_port(key).unwrap().deliver_at(0, stamp, &[byte]));
+    r.until("the unit observed the instruction", |r| state(r).is_some_and(|s| s.transport == observed));
+}
+
+/// `Drum` chosen with Transport and Clock and followed, its port attached and the worker
+/// following it.
+fn following_clock(name: &str) -> (Rig, PortKey) {
+    let fake = Fake::default();
+    let drum = fake.add_input("Drum");
+    let mut r = Rig::new(fake, name);
+    r.app.set_tempo_at(0, SAVED, None);
+    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
+    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport_and_clock"})).unwrap();
+    r.until("following", |r| r.app.follow_view(&r.app.sync_world()).state == "following");
+    r.until("the worker follows the source", |r| state(r).is_some());
+    (r, drum)
+}
+
+/// How far the tracked tempo may be from the device's: the stamps' error span (the jitter either
+/// way plus the 1 ms grid) over the unit's 12-interval window at `bpm`.
+fn tolerance(bpm: f64) -> f64 {
+    bpm * (2.0 * JITTER_NS + 1e6) / (12.0 * 60e9 / (24.0 * bpm))
+}
+
+/// Steady 120 BPM with jitter, a step to 180, Stop, silence: the field shows the tempo transit
+/// shows (the last second's Clocks, refreshed four times a second; display only) in its usual form,
+/// through the real worker, and `midi.sync` reports both the shown and the tracked value.
+#[test]
+fn the_followed_tempo_is_shown_steady_through_jitter_follows_a_step_and_holds_through_stop_and_silence() {
+    let _available = Available::on();
+    let (mut r, drum) = following_clock("clock-tempo-e2e");
+    let tempo = |r: &Rig| r.app.followed_tempo().expect("following Transport and Clock");
+    assert_eq!(tempo(&r).text(), "100.00 BPM", "before any Clock: the saved tempo");
+
+    // Fewer than two distinct stamps: three Clocks in one delivery share one stamp. The unit has no
+    // estimate, so nothing is tracked.
+    let mut clocks = 0;
+    clocks += 3;
+    deliver(&mut r, &drum, T0, &[CLOCK, CLOCK, CLOCK], clocks);
+    let s = state(&r).unwrap();
+    assert_eq!(s.clock.tracked_ns, None, "no tempo from one distinct stamp: {s:?}");
+    assert_eq!(tempo(&r).text(), "100.00 BPM", "still the saved tempo");
+
+    // The device starts and plays at 120 for ten seconds (480 Clocks), its stamps jittered by up
+    // to 0.25 ms and floored to the 1 ms grid; read every six Clocks once the window holds only
+    // Clocks after the Start.
+    let mut script = Script { at: T0 as f64, seed: 0x9e37_79b9_7f4a_7c15 };
+    instruct(&mut r, &drum, T0 + 10_000_000, START, Observed::StartPending);
+    let mut worst: f64 = 0.0;
+    for batch in 0..80 {
+        for _ in 0..6 {
+            clocks += 1;
+            let stamp = script.next(120.0, JITTER_NS);
+            deliver(&mut r, &drum, stamp, &[CLOCK], clocks);
+        }
+        let s = state(&r).unwrap();
+        assert_eq!(s.transport, Observed::Running);
+        let bpm = s.tracked_bpm().unwrap();
+        let shown = s.shown_bpm().unwrap();
+        assert_eq!(tempo(&r).text(), format!("{shown:.2} BPM"), "the field shows the shown tempo");
+        if batch >= 3 {
+            worst = worst.max((bpm - 120.0).abs());
+        }
+    }
+    assert!(worst <= tolerance(120.0), "tracked within {} BPM of 120: worst {worst}", tolerance(120.0));
+
+    // The pattern switches to 180: once the window holds only Clocks at 180 the field reads 180
+    // within the tolerance.
+    let mut worst: f64 = 0.0;
+    for batch in 0..60 {
+        for _ in 0..4 {
+            clocks += 1;
+            let stamp = script.next(180.0, JITTER_NS);
+            deliver(&mut r, &drum, stamp, &[CLOCK], clocks);
+        }
+        let s = state(&r).unwrap();
+        let bpm = s.tracked_bpm().unwrap();
+        assert_eq!(tempo(&r).text(), format!("{:.2} BPM", s.shown_bpm().unwrap()));
+        if batch >= 4 {
+            worst = worst.max((bpm - 180.0).abs());
+        }
+    }
+    assert!(worst <= tolerance(180.0), "tracked within {} BPM of 180: worst {worst}", tolerance(180.0));
+    let (last, tracked) = (state(&r).unwrap().shown_bpm().unwrap(), state(&r).unwrap().tracked_bpm().unwrap());
+    assert!((last - 180.0).abs() <= 0.5, "the shown tempo reads 180 within 0.5 BPM: {last}");
+
+    // Stop, then silence: transport stops, the field keeps the last tracked tempo; nothing changes it.
+    let stop_at = script.at as u64 + 1_000_000;
+    instruct(&mut r, &drum, stop_at, STOP, Observed::Stopped);
+    let stopped = state(&r).unwrap();
+    assert_eq!((stopped.master_position, stopped.clock.ticks), (MasterPosition::default(), None));
+    r.steps(32);
+    assert_eq!(state(&r).unwrap(), stopped, "silence publishes nothing new");
+    assert_eq!(tempo(&r).text(), format!("{last:.2} BPM"));
+    let reply = r.run("midi.sync", json!({})).unwrap();
+    assert_eq!(reply["clock"]["field"], json!(format!("{last:.2} BPM")), "{reply}");
+    assert_eq!(reply["clock"]["bpm"], json!(last), "the displayed value: {reply}");
+    assert_eq!(reply["clock"]["tracked_bpm"], json!(tracked), "the raw tracked value: {reply}");
+    assert_eq!(reply["clock"]["transport"], json!("Stopped"), "{reply}");
+}
+
+/// The followed Start's origin is taken at its first Clock (offset zero), and the published state
+/// names that Start's `seq`.
+#[test]
+fn a_followed_start_counts_from_its_first_clock_and_names_its_seq() {
+    let _available = Available::on();
+    let (mut r, drum) = following_clock("clock-tempo-origin");
+    deliver(&mut r, &drum, T0, &[CLOCK], 1);
+    instruct(&mut r, &drum, T0 + 1_000_000, START, Observed::StartPending);
+    deliver(&mut r, &drum, T0 + 20_000_000, &[CLOCK], 2);
+    let s = state(&r).unwrap();
+    assert_eq!(s.transport, Observed::Running);
+    assert_eq!((s.master_position.origin.map(|o| o.tick), s.clock.ticks), (Some(0), Some(1)), "{s:?}");
+    assert_eq!(s.master_position.newest_tick(&s.clock), Some(0), "offset zero: {s:?}");
+    // Port sequence: Clock 0, Start 1, Clock 2.
+    assert_eq!(s.master_position.start_seq, Some(1), "{s:?}");
+}

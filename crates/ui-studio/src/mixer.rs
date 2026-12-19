@@ -49,6 +49,8 @@ mod short;
 mod strip;
 
 use channel::strip;
+#[cfg(test)]
+pub(crate) use controls::begin_drag;
 use controls::{Exact, Readout, control, readout};
 pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};
@@ -61,8 +63,8 @@ use meters::{meter_bounds, strip_meter};
 pub use overflow::{OverflowLayout, Section as OverflowSection};
 use routing::{NOT_HERE, push_unused_entry, same_route, unresolved_output};
 pub use routing::{
-    RoutingChoice, bus_label, feeding_loops, input_choices, input_choices_with, input_route_label, listening_loops, orphan_busses, output_choices,
-    path_choices, reaches, route_label, send_targets, takes_sends,
+    RoutingChoice, bus_label, feeding_loops, input_choices, input_choices_with, input_route_label, input_route_tip, listening_loops, orphan_busses,
+    output_choices, path_choices, reaches, route_label, send_targets, takes_sends,
 };
 pub use scrollbar::LaneBar;
 pub use sends::SEND_ROW_H;
@@ -292,8 +294,6 @@ pub struct InsertRow {
     /// What the row reads after the name while the plug-in is on its way ("Loading…",
     /// "Loading… (slow) 12 s", "Not responding"); empty once it is live.
     pub status: String,
-    /// The Retry button of a "Not responding" row (zero otherwise, issue #82).
-    pub retry: R4,
     /// The plug-in does not answer (#213): the circle-alert in `meter.hot` takes the power
     /// glyph's place and the name drops to `text.muted`; a click opens its device card.
     pub alert: bool,
@@ -349,6 +349,22 @@ pub struct DeviceCard {
     pub drag_handle: R4,
     /// The instrument card's name (or "Choose…" when there is none): opens the instrument menu.
     pub pick_button: R4,
+    /// The instrument card's Outputs button (zero when the card has none), its face, its hover and
+    /// whether it opens its list (false: the unavailable look, the reason on hover).
+    pub outputs_button: R4,
+    pub outputs_text: String,
+    pub outputs_hover: String,
+    pub outputs_available: bool,
+    /// The button's widget (keyboard focus).
+    #[serde(skip)]
+    pub outputs_id: Option<egui::Id>,
+    /// Its open list (zero while closed), the output rows it shows at once, and whether it opened
+    /// upward.
+    pub outputs_list: R4,
+    pub outputs_rows_shown: usize,
+    pub outputs_list_above: bool,
+    /// The output the keyboard marks in the open list.
+    pub outputs_key_row: Option<u32>,
     /// The sidechain key dropdown of an insert that takes a key (zero when it has none).
     pub key_button: R4,
     /// What the key dropdown reads, e.g. "Key: Kick (post)" or "Key: None".
@@ -378,8 +394,6 @@ pub struct DeviceCard {
     /// The line under the name: the plug-in's kind, or while it is on its way "Loading…",
     /// "Loading… (slow) 12 s" or "Not responding" (issue #82).
     pub status: String,
-    /// The Retry button beside "Not responding" (zero otherwise).
-    pub retry_button: R4,
     /// The state line is a warning: a measurement made at another rate or buffer ("measure again").
     pub external_stale: bool,
     /// How the card's state reads (#326): a warning (a stale measurement, a result waiting for
@@ -392,6 +406,9 @@ pub struct DeviceCard {
     pub external_measure_text: String,
     /// Why Measure is off ("" when it can run).
     pub external_measure_blocked: String,
+    /// The External Instrument card as last drawn: its faces, its figure, its status row and
+    /// device line, its lists (`None` for any other card).
+    pub external: Option<crate::external_card::ExternalView>,
     /// The card is inside the Devices lane, drawn and hit-tested; a card scrolled out of the lane
     /// keeps only its slot, plug-in, name, bypass and rect (ADR 0057 14.7).
     pub visible: bool,

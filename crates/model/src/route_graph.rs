@@ -10,6 +10,11 @@
 //! - a source track to a destination track that takes its MIDI ([`EdgeKind::Midi`], ADR 0065),
 //!   only while the route is in force (see `midi_route.rs`). It carries no audio: every walk of
 //!   the audio paths leaves it out, as it leaves out keys.
+//! - a source track to the aux track that takes one of its instrument's extra outputs
+//!   ([`EdgeKind::InstrumentOutput`], ADR 0068), only while the route is connected (see
+//!   `audio_from.rs`). It carries audio, taken at the source's instrument slot. Such a receiving
+//!   track's input is its route, never a bus (its effective input, ADR 0068 decision 1.7): it has no
+//!   [`EdgeKind::Input`] edge whatever its `mixer.input` holds.
 //!   A key reaches a track other than an aux only from a track: busses and auxes render after the
 //!   audio tracks, so such a key is inert (no edge) and the insert keeps detecting on its own input.
 //!
@@ -51,6 +56,9 @@ pub enum EdgeKind {
     Key { slot: usize, pre_fader: bool },
     /// The target track takes its MIDI from the source track (ADR 0065 decision 2.1).
     Midi,
+    /// The target track takes an extra output of the source track's instrument (ADR 0068 decision
+    /// 2.1): audio, taken before the source's trim, inserts and fader.
+    InstrumentOutput,
 }
 
 /// One edge of the routing graph.
@@ -74,6 +82,9 @@ pub enum RouteChange {
     Key { track: TrackId, slot: usize, key: Option<KeySource> },
     /// `midi.input`: the track takes its MIDI from `from` (`None` clears the route).
     Midi { track: TrackId, from: Option<TrackId> },
+    /// `track.input` with `from`: the track takes an instrument output of `from` (`None` clears the
+    /// route). The route is checked as connected (ADR 0068 decision 1.6 refuses the rest first).
+    AudioFrom { track: TrackId, from: Option<TrackId> },
 }
 
 impl RouteChange {
@@ -83,7 +94,8 @@ impl RouteChange {
             | RouteChange::Input { track, .. }
             | RouteChange::Send { track, .. }
             | RouteChange::Key { track, .. }
-            | RouteChange::Midi { track, .. } => *track,
+            | RouteChange::Midi { track, .. }
+            | RouteChange::AudioFrom { track, .. } => *track,
         }
     }
 }
@@ -265,14 +277,33 @@ impl RouteScratch {
         for (i, t) in s.tracks.iter().enumerate().filter(|(_, t)| on_graph(t)) {
             let mut output = &t.mixer.output;
             let mut input = &t.mixer.input;
+            // The instrument output the track takes (ADR 0068): `Some(None)` once a change cleared
+            // it; a bus or hardware input given by a change clears it too (decision 1.3).
+            let mut taken: Option<Option<TrackId>> = None;
             for c in changes.iter().filter(|c| c.track() == t.id) {
                 match c {
                     RouteChange::Output { route, .. } => output = route,
-                    RouteChange::Input { route, .. } => input = route,
+                    RouteChange::Input { route, .. } => {
+                        input = route;
+                        taken = Some(None);
+                    }
+                    RouteChange::AudioFrom { from, .. } => {
+                        taken = Some(*from);
+                        input = &Route::None;
+                    }
                     RouteChange::Send { .. } | RouteChange::Key { .. } | RouteChange::Midi { .. } => {}
                 }
             }
+            let takes_output = match taken {
+                Some(from) => from.is_some(),
+                None => t.audio_from.is_some(),
+            };
+            if let Some(from) = audio::source_node(s, i, taken) {
+                self.edges.push(RouteEdge { from, to: RouteNode::Track(i), kind: EdgeKind::InstrumentOutput });
+            }
+            // The effective input (ADR 0068 decision 1.7): a track that takes an output reads no bus.
             if reads_bus(t)
+                && !takes_output
                 && let Route::Bus(_) = input
                 && let Some(from) = route_node(&self.bus_ids, input)
             {
@@ -490,6 +521,10 @@ impl RouteScratch {
                 any = self.cut_into_first(|k| k == EdgeKind::Midi);
             }
             if !any {
+                // Last: instrument outputs into its first track (ADR 0068 decision 2.1).
+                any = self.cut_into_first(|k| k == EdgeKind::InstrumentOutput);
+            }
+            if !any {
                 break;
             }
         }
@@ -545,7 +580,7 @@ impl RouteScratch {
         self.dropped.clear();
         for e in 0..self.edges.len() {
             let (u, v) = (self.from[e], self.to[e]);
-            let key_cut = self.cut[e] && matches!(self.edges[e].kind, EdgeKind::Key { .. } | EdgeKind::Midi);
+            let key_cut = self.cut[e] && matches!(self.edges[e].kind, EdgeKind::Key { .. } | EdgeKind::Midi | EdgeKind::InstrumentOutput);
             if key_cut || (u < self.tracks && v >= self.tracks && v < self.tracks + self.busses && self.pos[u] >= self.reader[v - self.tracks]) {
                 self.dropped.push(e);
             }
@@ -906,6 +941,7 @@ fn same_routing(a: &Session, b: &Session) -> bool {
                 && x.mixer.sends.len() == y.mixer.sends.len()
                 && x.mixer.sends.iter().zip(&y.mixer.sends).all(|(p, q)| p.as_ref().map(|z| &z.target) == q.as_ref().map(|z| &z.target))
                 && midi::same_route(x, y)
+                && audio::same_route(x, y)
         })
 }
 
@@ -952,6 +988,8 @@ pub fn new_cycle(before: &Session, after: &Session) -> Option<Vec<TrackId>> {
     None
 }
 
+#[path = "route_graph_audio.rs"]
+mod audio;
 #[path = "route_graph_midi.rs"]
 mod midi;
 pub(crate) use midi::midi_loop_notes;

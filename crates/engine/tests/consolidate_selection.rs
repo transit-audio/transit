@@ -24,7 +24,7 @@ fn add_clip(e: &mut Engine, i: usize, secs: i64) -> TrackId {
     let buf = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; frames]; 2] };
     let src = transit_engine::io::add_source(e.session_mut(), "tone", buf, None, FileFormat::Wav);
     let id = e.session_mut().new_clip_id();
-    transit_engine::edit::place_clip(e.session_mut(), t, Clip::audio(id, "tone", src, 0, 0, frames as i64));
+    assert!(transit_engine::edit::place_clip(e.session_mut(), t, Clip::audio(id, "tone", src, 0, 0, frames as i64)));
     t
 }
 

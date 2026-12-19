@@ -177,6 +177,13 @@ impl T {
             end: None,
             count_in: None,
             pass_id: None,
+            punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         };
         self.app.place_takes(&plan, vec![(t, path)], start + i64::from(frames), 1);
         self.frames(3);
@@ -908,6 +915,8 @@ fn the_snowflake_freezes_with_one_command_and_a_frozen_track_shows_cold_and_refu
     assert!(t.app.mixer.devices.cards.iter().all(|c| !c.frozen));
     let before = t.undo_len();
     t.click(mid(t.row(tr).freeze_button));
+    // The freeze renders a slice per frame in the progress window now (ADR 0018 G.2).
+    t.app.finish_render_now();
     assert!(t.app.engine.session().track(tr).unwrap().freeze.is_some(), "{}", t.app.status);
     assert_eq!(t.undo_len(), before + 1, "one command, one undo step");
     assert!(t.app.status.starts_with("Froze"), "{}", t.app.status);
@@ -935,6 +944,8 @@ fn flatten_turns_the_track_to_audio_in_one_undo_step() {
     t.app.run("mix.insert", json!({"track": tr.0, "slot": 0, "plugin": "gain"})).unwrap();
     let before = t.undo_len();
     t.app.flatten_track(tr).unwrap();
+    // The flatten renders a slice per frame now (ADR 0018 G.2).
+    t.app.finish_render_now();
     let s = t.app.engine.session();
     assert_eq!(s.track(tr).unwrap().kind, transit_model::TrackKind::Audio);
     assert!(s.track(tr).unwrap().mixer.inserts.iter().all(Option::is_none));

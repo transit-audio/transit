@@ -16,10 +16,13 @@ impl Transport {
             (Some(_), None) => Err(device_clock::Unavailable::Stale),
         };
         let input_frame = if audio { self.record_start.duplex_input_frame().map(|frame| frame.saturating_add(lead)) } else { None };
+        // The frame the strip itself reads with that block (its reader's own position), moved by
+        // the same lead: the round trip `T` is measured to it, never to the capture block's start.
+        let read_frame = if audio { self.record_start.strip_input_frame().map(|frame| frame.saturating_add(lead)) } else { None };
         match mapped {
-            Ok(host_ns) => Ok(Basis { host_ns, input_frame, approximate: false }),
-            Err(_) if !audio => Ok(Basis { host_ns: 0, input_frame: None, approximate: false }),
-            Err(_) if input_frame.is_some() => Ok(Basis { host_ns: 0, input_frame, approximate: true }),
+            Ok(host_ns) => Ok(Basis { host_ns, input_frame, read_frame, approximate: false }),
+            Err(_) if !audio => Ok(Basis { host_ns: 0, input_frame: None, read_frame: None, approximate: false }),
+            Err(_) if input_frame.is_some() => Ok(Basis { host_ns: 0, input_frame, read_frame, approximate: true }),
             Err(reason) => Err(reason),
         }
     }
@@ -34,6 +37,20 @@ impl Transport {
         position: Option<Samples>,
         output_frame: u64,
     ) {
+        // A Start or a running Locate: the heard record shows its position until its frame is heard
+        // (ADR 0072 rule 2.6).
+        if matches!(kind, applied::AppliedKind::Start) || (matches!(kind, applied::AppliedKind::Locate) && self.playing) {
+            // A start leading in (#725) is presented at `hold.until`, showing `hold.sample`.
+            let start = matches!(kind, applied::AppliedKind::Start);
+            let at = match (self.hold.filter(|_| start), position) {
+                (Some(hold), _) => Ok((hold.until, timeline_map::Position { sample: hold.sample, fraction: 0, denominator: 1 })),
+                (None, Some(sample)) => Ok((output_frame, timeline_map::Position { sample, fraction: 0, denominator: 1 })),
+                (None, None) => self.timeline.position().map(|p| (output_frame, p)),
+            };
+            if let Ok((frame, at)) = at {
+                self.heard.boundary(frame, at);
+            }
+        }
         if self.applied.is_none() {
             return;
         }
@@ -66,7 +83,7 @@ impl Transport {
     }
 
     /// The host time presenting `output_frame`, when the device clock map is valid.
-    fn presented(&self, output_frame: u64) -> Option<u64> {
+    pub(super) fn presented(&self, output_frame: u64) -> Option<u64> {
         match (self.clock_map, self.clock_now) {
             (Some(map), Some(now)) => map.frame_to_host(self.clock_key, output_frame, now).ok(),
             _ => None,
@@ -156,7 +173,7 @@ impl Transport {
     /// timeline cannot represent (a start within it of the earliest position) restarts the
     /// converter instead, so `from` is presented on the next consumed frame.
     #[allow(clippy::too_many_arguments)]
-    fn record_within(
+    pub(super) fn record_within(
         &mut self,
         ticket: start::Ticket,
         from: Option<Samples>,
@@ -202,6 +219,14 @@ impl Transport {
                 return Err(ActionResult::RecordingNotPlaying);
             }
             let position = timeline.position().map_err(ActionResult::Timeline)?;
+            // Clock follow (rig builds, S7): a punch while following plays latches at the followed
+            // position its frame presents, not the unit-rate timeline's (which runs on from the
+            // followed start at one session sample per frame).
+            #[cfg(feature = "clock-follow-rig")]
+            let position = match (from, self.follow_at) {
+                (None, Some(sample)) => timeline_map::Position { sample, fraction: 0, denominator: 1 },
+                _ => position,
+            };
             // The timeline plays through the frames still presenting what was rendered before and
             // reaches `from` on the frame that presents it (#724, #725).
             let requested = if from.is_some() { ahead } else { 0 };
@@ -236,7 +261,23 @@ impl Transport {
         // All fallible preparation precedes publication. If Main cancelled or
         // rearmed, neither Play nor recording changes. After success the local
         // assignments are infallible and precede rendering this output frame.
-        if !self.record_start.start_placed(ticket, point, basis.input_frame, basis.approximate) {
+        // The transport history a press lead is placed through goes with the latch (ADR 0073 rule
+        // 3.13); a ticket with no pending press stages nothing.
+        // The press's output frame by the output clock now (its host time, mapped), for the MIDI side.
+        let pressed = self.record_start.pending_press().filter(|(pending, _)| *pending == ticket).map(|(_, ns)| ns);
+        let press_output =
+            pressed.and_then(|ns| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
+        self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
+        // Clock follow (rig builds, B5): a punch latched at the followed position has its press lead
+        // history moved by the latch's distance from the unit-rate timeline, so the lead ends at it.
+        #[cfg(feature = "clock-follow-rig")]
+        if from.is_none()
+            && pressed.is_some()
+            && let Ok(unit) = self.timeline.position()
+        {
+            self.record_start.shift_press_lead(ticket, point.position.sample - unit.sample);
+        }
+        if !self.record_start.start_placed_reading(ticket, point, basis.input_frame, basis.read_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }
         if let Some(from) = from {
@@ -259,7 +300,18 @@ impl Transport {
         // A recording latch clears the continuation, so a take is recorded against material at
         // its stored place (ADR 0066 sections 5 and 7).
         live.clear_continuation();
+        // S7 B2: a pass latched at a followed position stamps its captured MIDI from this latch.
+        #[cfg(feature = "clock-follow-rig")]
+        {
+            self.follow_pass = match (from, self.follow_at) {
+                (None, Some(_)) => Some((ticket.sequence(), point.output_frame, point.position.sample)),
+                _ => None,
+            };
+        }
         self.recording = true;
+        self.pass = Some(ticket);
+        // The press path's view of this pass's press from now on (`Audio::follow_press`).
+        self.pass_press = pressed;
         ActionResult::RecordingStarted(point)
     }
 
@@ -309,6 +361,7 @@ impl Transport {
         self.render_position = from;
         self.end = None;
         self.recording = false;
+        self.pass = None;
         self.loop_engaged = false;
         self.discard_pending = true;
         self.count_in = Some(Counting { ticket, from, end, looped, plan, left: plan.frames });
@@ -327,12 +380,17 @@ impl Transport {
     }
 
     /// Drop a count-in under way, withdrawing its recording start.
-    fn end_count_in(&mut self) {
+    pub(super) fn end_count_in(&mut self) {
         if let Some(waiting) = self.waiting.take() {
             self.record_start.cancel(waiting.ticket);
         }
         if let Some(counting) = self.count_in.take() {
             self.record_start.cancel(counting.ticket);
+        }
+        // A Record held for the followed start (S7, rig builds) is withdrawn the same way.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(held) = self.follow_record.take() {
+            self.record_start.cancel(held.ticket);
         }
     }
 
@@ -357,7 +415,7 @@ impl Transport {
     /// frames after the next consumed one, and the playhead shows it until then. A lead the
     /// timeline cannot represent (a start within it of the earliest position) restarts the
     /// converter instead, so the position is presented on the next consumed frame.
-    fn lead_in(&mut self, from: Samples, ahead: u64) {
+    pub(super) fn lead_in(&mut self, from: Samples, ahead: u64) {
         match self.timeline.lead_in(ahead) {
             Ok(()) if ahead == 0 => self.realign = true,
             Ok(()) => {
@@ -453,6 +511,11 @@ impl Transport {
             }
             action_lane::Event::Action { payload: Command::Recording(on), .. } => {
                 self.recording = on;
+                // A record-off ends the pass at the frame it is applied at: the next one consumed,
+                // the first this block renders, which no longer captures (ADR 0069 section 1.5).
+                if let (false, Some(ticket)) = (on, self.pass.take()) {
+                    return ActionResult::RecordingStopped { ticket, output_frame: self.timeline.next_output() };
+                }
                 Ok(())
             }
             action_lane::Event::Action { payload: Command::Note(event), .. } => {
@@ -463,6 +526,7 @@ impl Transport {
                 let result = self.change(None, false, None);
                 self.playing = false;
                 self.recording = false;
+                self.pass = None;
                 self.end = None;
                 self.loop_engaged = false;
                 self.discard_pending = true;
@@ -516,10 +580,13 @@ impl Transport {
     pub(super) fn consumed(&mut self, frames: usize, shared: &Shared) -> Result<(), timeline_map::MapError> {
         let frames = u32::try_from(frames).map_err(|_| timeline_map::MapError::Arithmetic)?;
         let mut error = None;
+        // A newly pending punch press begins its copy of the transport history (ADR 0073 rule 3.13).
+        self.press.observe(&self.record_start, &self.history);
         self.timeline.advance(frames, |segment| {
             if let Err(e) = self.history.push(segment) {
                 error = Some(e);
             }
+            self.press.push(segment);
         })?;
         if let Some(error) = error {
             return Err(error);
@@ -533,7 +600,7 @@ impl Transport {
                 position
             }
         };
-        shared.position.store(shown, Ordering::Relaxed);
+        shared.publish_position(shown, self.map_fp);
         shared.output_frame.store(self.timeline.next_output(), Ordering::Relaxed);
         shared.playing.store(self.playing, Ordering::Relaxed);
         Ok(())

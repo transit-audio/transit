@@ -345,7 +345,7 @@ declarations only and stays under the crate's `#![deny(unsafe_code)]`.
 
 ## Related
 
-[ADR 0009](0009-refutation-review-before-every-push.md), [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md) (amended here), [ADR 0016](0016-native-wasapi-backend.md) (the trait, the bench, native ASIO), [ADR 0017](0017-clock-contract-annex.md) (clocks), [ADR 0020](0020-external-instrument-device.md) (output map and compensation key), `docs/contributing/knowledge/{asio-backend,clocks,audio-thread,unsafe}.md`, `docs/benchmarks/`, issues #55, #61 and #71.
+[ADR 0009](0009-refutation-review-before-every-push.md), [ADR 0013](0013-unsafe-only-in-transit-rt.md) (amended here), [ADR 0016](0016-native-wasapi-backend.md) (the trait, the bench, native ASIO), [ADR 0017](0017-clock-contract-annex.md) (clocks), [ADR 0020](0020-external-instrument-device.md) (output map and compensation key), `docs/contributing/knowledge/{asio-backend,clocks,audio-thread,unsafe}.md`, `docs/benchmarks/`, issues #55, #61 and #71.
 
 ## Amendment (#760, accepted 2026-11-20): the backend under PipeWire's JACK library
 

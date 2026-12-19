@@ -311,11 +311,11 @@ impl StudioApp {
                 if let Some(dir) = default.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                let Some(pick) = self.services.pick_save.as_ref() else {
+                if self.services.pick_save.is_none() {
                     self.status.set("Saving a preset needs a file dialog");
                     return;
-                };
-                if let Some(path) = pick(&default.to_string_lossy()) {
+                }
+                if let Some(path) = self.os_pick_save(&default.to_string_lossy()) {
                     let picked = PathBuf::from(path);
                     let path = save_path(picked.clone(), presets::extension(&plugin));
                     // The dialog confirmed the name it showed (its own replace question); a name
@@ -325,7 +325,7 @@ impl StudioApp {
                 }
             }
             HeaderAction::Load => {
-                if let Some(path) = self.services.pick_open.as_ref().and_then(|pick| pick("plugin.preset", None)) {
+                if let Some(path) = self.os_pick_open("plugin.preset", None) {
                     self.start_load(key, &plugin, Source::File(PathBuf::from(path)));
                 }
             }
@@ -357,11 +357,11 @@ impl StudioApp {
             HeaderAction::Delete => {
                 if let Some(path) = current.and_then(|i| user.get(i)).and_then(|n| user_path(n)) {
                     let question = format!("Delete the preset \u{201c}{}\u{201d}? This cannot be undone.", ins.preset);
-                    let Some(confirm) = self.services.confirm.as_ref() else {
+                    let Some(yes) = self.os_confirm(&question) else {
                         self.status.set("Deleting a preset needs a confirmation dialog");
                         return;
                     };
-                    if !confirm(&question) {
+                    if !yes {
                         return;
                     }
                     match self.execute_ui("plugin.preset_delete", &json!({"path": path.to_string_lossy()})) {

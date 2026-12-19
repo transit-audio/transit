@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// How long a check result is good for.
 pub const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
-/// Why the privacy sentence exists: shown by the Help menu entry and About.
+/// The update check's privacy sentence: the Help menu entry's hover text, and always shown in About.
 pub const PRIVACY: &str = "The check is a single anonymous request to GitHub's public API; nothing else is sent.";
 /// The tooltip of the disabled Help entry when the check is turned off by the environment.
 pub const DISABLED_BY_ENV: &str = "Turned off by TRANSIT_NO_UPDATE_CHECK.";

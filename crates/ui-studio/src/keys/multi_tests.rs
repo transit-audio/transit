@@ -22,7 +22,7 @@ fn two() -> (T, ClipId) {
 
 fn notes_of(t: &T, clip: ClipId) -> Vec<Note> {
     match &t.app.engine.session().find_clip(clip).unwrap().1.content {
-        ClipContent::Midi { sequence } => sequence.notes.clone(),
+        ClipContent::Midi { sequence } => sequence.notes.to_vec(),
         _ => Vec::new(),
     }
 }

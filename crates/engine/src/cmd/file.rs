@@ -86,20 +86,10 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "file.bounce_mix", "Export Audio...", ["File"], Some("Cmd+Shift+R"), "{path, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus: 6-510, default 160), start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo, mode?: realtime|offline_without_external, without_external?: false, stems?: false, uncompensated?: false} — with External Instruments, `mode: realtime` plays the range through the live device and keeps the mix (and with `stems`, each return); `offline_without_external` leaves them out", always, bounce),
         cmd!(noundo "file.bounce_stems", "Export Stems...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), start?, end?, fold_down?: stereo, mode?: offline_without_external, without_external?: false}", has_tracks, |e, p| {
-            let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
-            let left_out = super::external_instrument::render_guard(e, "file.bounce_stems", p)?;
-            let r = range_param(e, "file.bounce_stems", p)?;
-            let r = if r.is_empty() { crate::io::default_render_range(e.session()) } else { r };
-            let format = match str_param(p, "format") {
-                Some("aiff") | Some("aif") => transit_audio_io::FileFormat::Aiff,
-                Some("flac") => transit_audio_io::FileFormat::Flac,
-                Some("opus") => transit_audio_io::FileFormat::Opus,
-                _ => transit_audio_io::FileFormat::Wav,
-            };
-            let opts = transit_audio_io::EncodeOptions { dither: true, ..encode_options(e, "file.bounce_stems", p, format)? };
-            let fold = fold_down_param(p, "file.bounce_stems")?;
-            let files = crate::io::bounce_stems_with(e, &dir, r, &opts, fold)?;
-            Ok(json!({"files": files, "left_out": left_out}))
+            // On the command's thread (`transit-cli`, a script, automation): the job to completion.
+            let (job, left_out) = bounce_stems_job(e, p)?;
+            let (files, issues) = job.run()?;
+            Ok(stems_reply(&files, &issues, &left_out))
         }),
         cmd!(noundo "file.bounce_consolidated", "Consolidated Stems from Session Start...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), fold_down?: stereo, mode?: offline_without_external, without_external?: false} — full-length track stems, one MIDI file per MIDI track and a tempo-only MIDI file", has_tracks, |e, p| {
             let job = bounce_consolidated_job(e, p)?;
@@ -113,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if let Some(notice) = done.notice {
                 reply["notice"] = json!(notice);
             }
-            Ok(reply)
+            Ok(crate::io::offline_render::with_entries(reply, &done.plugin_issues))
         }),
         cmd!(noundo "file.bounce_paths", "Export Stems by Output Path...", [], None, "{dir, paths?: [output path name | main] | all (default: every routed path), format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), start?, end?, normalize?: false|true|joint|each, dither?: true, mode?: offline_without_external, without_external?: false}", has_tracks, bounce_paths),
         cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?}", always, |e, p| {
@@ -128,15 +118,8 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(reply)
         }),
         cmd!(noundo "file.export_dawproject", "DAWproject...", ["File", "Export"], None, "{path, replace?: false} — tracks, mixer, note clips and MIDI expression, tempo and meter, markers, and full-length WAV stems for audible audio/instrument tracks; External Instrument audio is left out and named", always, |e, p| {
-            let requested = str_param(p, "path").ok_or_else(|| bad("file.export_dawproject", "`path` required"))?;
-            let path = crate::io::dawproject_file(requested);
-            refuse_replacing(e, "file.export_dawproject", &path, p)?;
-            let r = crate::io::export_dawproject(e, &path.to_string_lossy())?;
-            let mut reply = json!({"path": r.path, "tracks": r.tracks, "clips": r.clips, "stems": r.stems, "notes": r.notes, "left_out": r.left_out});
-            if let Some(notice) = r.notice {
-                reply["notice"] = json!(notice);
-            }
-            Ok(reply)
+            // On the command's thread (`transit-cli`, a script, automation): the job to completion.
+            Ok(dawproject_reply(&export_dawproject_job(e, p)?.run()?))
         }),
         cmd!(noundo "file.export_session_text", "Session Info as Text...", ["File", "Export"], None, "{path?}", always, |e, p| {
             let text = crate::inspect::session_text(e);
@@ -341,10 +324,15 @@ fn commit_import(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(CMD, format!("prepared at {rate} Hz; the session is now {session_rate} Hz: re-import")));
     }
     let before = e.session_arc();
-    let prepared = e.imports.take(id)?;
+    // Read, not taken: a refused placement (a locked clip there, #819) leaves the job staged.
+    let prepared = e.imports.peek(id)?;
     let file = prepared.name.clone();
     let path = prepared.path.clone();
     let r = crate::io::place_prepared(e, prepared, track, at, name)?;
+    // The checks after every edit run now, before the job is taken and the undo step and journal
+    // line are written: a refusal by them (a frozen track) leaves the job staged (#819).
+    e.validate_now(CMD, &before)?;
+    e.imports.take(id)?;
     let shown = name.unwrap_or(&file);
     let stem = std::path::Path::new(shown).file_stem().and_then(|x| x.to_str()).unwrap_or(shown);
     e.push_undo(&format!("Import {stem}"), before);
@@ -439,13 +427,11 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut job = bounce_job(e, p)?;
     let left_out = super::external_instrument::external_in_render(e.session());
     let (path, seconds) = (job.path().to_string_lossy().into_owned(), e.session().sample_rate.seconds(job.range().len()));
-    let done = loop {
-        if let Some(done) = job.step(|| true)? {
-            break done;
-        }
-    };
+    // On the command's thread, waiting for the plug-in main thread between polls (ADR 0018 E.2).
+    let (done, issues) = job.run_until(&|| false)?;
     // ADR 0064, 7.5: one entry per hosted MIDI effect stage that was silent for part of the render.
     let silent: Vec<String> = job.silent_midi_effects().iter().map(|st| super::silent_stage_entry(e.session(), st)).collect();
+    let issues: Vec<String> = issues.iter().map(|x| crate::io::issue_entry(e.session(), x)).collect();
     let mut out = json!({
         "path": path,
         "bytes": done.bytes,
@@ -458,6 +444,10 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     // Only when there is something to report: otherwise the result is the object it always was.
     if !silent.is_empty() {
         out["silent_midi_effects"] = json!(silent);
+    }
+    // ADR 0018 E.4: the hosted inserts and instruments, likewise.
+    if !issues.is_empty() {
+        out["plugin_issues"] = json!(issues);
     }
     Ok(out)
 }
@@ -508,7 +498,55 @@ fn bounce_paths(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .collect();
     let empty: Vec<&str> = done.stems.iter().filter(|s| s.empty).map(|s| s.path.as_str()).collect();
-    Ok(json!({"dir": dir, "seconds": seconds, "files": files, "empty": empty, "joint_gain_db": done.joint_gain_db, "left_out": left_out}))
+    let reply = json!({"dir": dir, "seconds": seconds, "files": files, "empty": empty, "joint_gain_db": done.joint_gain_db, "left_out": left_out});
+    Ok(crate::io::offline_render::with_entries(reply, &done.plugin_issues))
+}
+
+/// The Export Stems job `file.bounce_stems` runs for `p`, not rendered yet, and the External
+/// Instrument tracks it leaves out (ADR 0018 G.2: the studio steps it per frame; the command form
+/// runs it to completion).
+pub fn bounce_stems_job(e: &Engine, p: &Value) -> Result<(crate::io::StemsJob, Vec<String>)> {
+    let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
+    let left_out = super::external_instrument::render_guard(e, "file.bounce_stems", p)?;
+    let r = range_param(e, "file.bounce_stems", p)?;
+    let r = if r.is_empty() { crate::io::default_render_range(e.session()) } else { r };
+    let format = match str_param(p, "format") {
+        Some("aiff") | Some("aif") => transit_audio_io::FileFormat::Aiff,
+        Some("flac") => transit_audio_io::FileFormat::Flac,
+        Some("opus") => transit_audio_io::FileFormat::Opus,
+        _ => transit_audio_io::FileFormat::Wav,
+    };
+    let opts = transit_audio_io::EncodeOptions { dither: true, ..encode_options(e, "file.bounce_stems", p, format)? };
+    let fold = fold_down_param(p, "file.bounce_stems")?;
+    Ok((crate::io::StemsJob::new(e, &dir, r, &opts, fold)?, left_out))
+}
+
+/// `file.bounce_stems`'s reply: the files, what was left out and (only when there is any) the
+/// plug-in report (ADR 0018 E.4).
+pub fn stems_reply(files: &[String], issues: &[String], left_out: &[String]) -> Value {
+    let mut out = json!({"files": files, "left_out": left_out});
+    if !issues.is_empty() {
+        out["plugin_issues"] = json!(issues);
+    }
+    out
+}
+
+/// The DAWproject export `file.export_dawproject` runs for `p`, not rendered yet (the studio steps
+/// it per frame; the command form runs it to completion).
+pub fn export_dawproject_job(e: &Engine, p: &Value) -> Result<crate::io::DawprojectJob> {
+    let requested = str_param(p, "path").ok_or_else(|| bad("file.export_dawproject", "`path` required"))?;
+    let path = crate::io::dawproject_file(requested);
+    refuse_replacing(e, "file.export_dawproject", &path, p)?;
+    crate::io::DawprojectJob::new(e, &path.to_string_lossy())
+}
+
+/// `file.export_dawproject`'s reply.
+pub fn dawproject_reply(r: &crate::io::DawprojectReport) -> Value {
+    let mut reply = json!({"path": r.path, "tracks": r.tracks, "clips": r.clips, "stems": r.stems, "notes": r.notes, "left_out": r.left_out});
+    if let Some(notice) = &r.notice {
+        reply["notice"] = json!(notice);
+    }
+    reply
 }
 
 /// The consolidated export `file.bounce_consolidated` runs for `p`, not rendered yet.
@@ -748,7 +786,7 @@ mod tests {
         let buf = AudioBuffer { sample_rate: 48_000, channels: vec![tone] };
         let src = crate::io::add_source(e.session_mut(), "tone", buf, None, transit_audio_io::FileFormat::Wav);
         let id = e.session_mut().new_clip_id();
-        crate::edit::place_clip(e.session_mut(), track, transit_model::Clip::audio(id, "tone", src, 0, 0, 4_800));
+        assert!(crate::edit::place_clip(e.session_mut(), track, transit_model::Clip::audio(id, "tone", src, 0, 0, 4_800)));
         e.session_mut().edit.selected_tracks = vec![track];
         (e, track.0)
     }
@@ -759,7 +797,11 @@ mod tests {
         let first = e.session().tracks[0].clips()[0].id;
         let src = e.session().tracks[0].clips()[0].source().unwrap();
         let second = e.session_mut().new_clip_id();
-        crate::edit::place_clip(e.session_mut(), transit_model::TrackId(track), transit_model::Clip::audio(second, "tone", src, 0, 10_000, 4_800));
+        assert!(crate::edit::place_clip(
+            e.session_mut(),
+            transit_model::TrackId(track),
+            transit_model::Clip::audio(second, "tone", src, 0, 10_000, 4_800)
+        ));
         for id in [first, second] {
             e.session_mut().find_clip_mut(id).unwrap().name = "Take".into();
         }
@@ -803,8 +845,8 @@ mod tests {
         drum_seq.ctrls.push(CtrlEvent { tick: 20, channel: 9, kind: CtrlKind::Cc(11), value: 40 });
         let a = s.new_clip_id();
         let b = s.new_clip_id();
-        crate::edit::place_clip(&mut s, keys, Clip::midi(a, "Keys", 0, 48_000, keys_seq));
-        crate::edit::place_clip(&mut s, drums, Clip::midi(b, "Drums", 0, 48_000, drum_seq));
+        assert!(crate::edit::place_clip(&mut s, keys, Clip::midi(a, "Keys", 0, 48_000, keys_seq)));
+        assert!(crate::edit::place_clip(&mut s, drums, Clip::midi(b, "Drums", 0, 48_000, drum_seq)));
         Engine::new(s)
     }
 

@@ -572,6 +572,16 @@ impl InputConsumer {
         self.sync.pop().ok()
     }
 
+    /// The port's published horizon: every message offered with a `seq` below it is in its lane
+    /// (the musical ring, the transport lane or the sync lane) or was refused there. The callback
+    /// publishes it after the messages of each delivery, so a consumer that reads it first and then
+    /// drains two lanes holds every message of both below it, and can apply them in one `seq`
+    /// order.
+    #[must_use]
+    pub fn horizon(&self) -> u64 {
+        self.shared.completed.load(Ordering::Acquire)
+    }
+
     /// Whether a Clock found the sync lane full since the last call (and clear the flag). The lost
     /// Clocks also show as a gap in [`ClockPulse::ordinal`](crate::ClockPulse::ordinal).
     pub fn take_sync_loss(&self) -> bool {

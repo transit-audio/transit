@@ -62,6 +62,33 @@ impl Player {
         }
     }
 
+    /// Clock follow (slice 1): `Some(provisional)` while the effective source's mode is Transport
+    /// and Clock (item 1.4's provisional period, nanoseconds per tick), else `None`. The ingress
+    /// worker follows the in-force source's opening once its guard revision is in force. The host
+    /// hands it over every frame; without MIDI or while busy it does nothing.
+    pub fn configure_clock_follow(&self, wanted: Option<Option<u64>>) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.configure_clock_follow(wanted);
+        }
+    }
+
+    /// The followed source's state as the ingress worker last published it (clock follow slice
+    /// 1); `None` without MIDI, while busy, or when no source is followed.
+    pub fn followed_clock(&self) -> Option<crate::player::FollowState> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::followed_clock))
+    }
+
+    /// Clock follow (rig builds, slice 6): the source generation whose followed playback stopped at
+    /// Clock Lost (no Clock for a beat while playing), until the next start or another source;
+    /// `None` without MIDI, while busy, or when nothing was lost.
+    #[cfg(feature = "clock-follow-rig")]
+    #[must_use]
+    pub fn follow_clock_lost(&self) -> Option<u64> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::follow_clock_lost))
+    }
+
     /// An explicit Resync of a sync output (ADR 0043 section 5) for the fault identity (`worker`,
     /// `count`) read from the worker's published record, and its admission outcome (ADR 0043
     /// amendment 2026-12-07 (2), item 4, check 10): admitted means left in the worker's mailbox,
@@ -121,6 +148,18 @@ impl Player {
     /// session tempo map's tempo at the stopped position ([`crate::player::midi_out::sync::idle_tempo`]),
     /// handed to the output worker when it changed; the worker latches it at the next idle tick.
     /// Without MIDI, or busy, it does nothing (the next frame hands it over again).
+    /// The wire rate of each named MIDI output (a port not named is DIN), for the controller
+    /// chase's estimate of when a synth's restored state has reached it (ADR 0071 C2). An unchanged
+    /// list is not sent again, so the host hands it over every frame; without MIDI or while busy
+    /// it does nothing (the next frame hands it over again).
+    pub fn configure_midi_wire_rates(&self, rates: Vec<(transit_model::MidiOutPort, crate::player::midi_out::WireRate)>) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.wire_rates(rates);
+        }
+    }
+
     pub fn idle_tempo_midi_sync(&self, bpm: f64) {
         if let Ok(mut midi) = self.midi.try_borrow_mut()
             && let Some(m) = midi.as_mut()

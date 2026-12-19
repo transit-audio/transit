@@ -14,7 +14,7 @@ use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 
 pub(super) const START: u8 = 0xfa;
-const CONTINUE: u8 = 0xfb;
+pub(super) const CONTINUE: u8 = 0xfb;
 pub(super) const STOP: u8 = 0xfc;
 
 /// A rig with the input `Drum` enumerated, chosen with Follow: Transport and followed (in force,

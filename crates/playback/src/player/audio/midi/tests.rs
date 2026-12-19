@@ -11,18 +11,18 @@ use transit_mix::{EngineEpoch, Message, NoteId, SlotBinding, Source};
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};
 use transit_rt::testing::measure;
 
-struct Rig {
-    control: Control<Command, ActionResult>,
-    registry: sources::Control,
-    lane: action_lane::Control<Packet, ActionResult>,
-    audio: Audio,
-    token: sources::Token,
-    target: SlotBinding,
-    capture: crate::midi_capture::Capture,
+pub(super) struct Rig {
+    pub(super) control: Control<Command, ActionResult>,
+    pub(super) registry: sources::Control,
+    pub(super) lane: action_lane::Control<Packet, ActionResult>,
+    pub(super) audio: Audio,
+    pub(super) token: sources::Token,
+    pub(super) target: SlotBinding,
+    pub(super) capture: crate::midi_capture::Capture,
 }
 
 impl Rig {
-    fn new(device: u32) -> Self {
+    pub(super) fn new(device: u32) -> Self {
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
         session.track_mut(track).unwrap().instrument = Some(Insert::new("macro_oscillator"));
@@ -41,7 +41,7 @@ impl Rig {
         audio.set_midi_capture(sink);
         Self { control, registry, lane, audio, token, target, capture }
     }
-    fn packet(&self, output: u64, sequence: u64, release: bool) -> Packet {
+    pub(super) fn packet(&self, output: u64, sequence: u64, release: bool) -> Packet {
         let audio = &self.audio;
         let host = audio.transport.clock_map.unwrap().frame_to_host(audio.transport.clock_key, output, audio.transport.clock_now.unwrap()).unwrap();
         Packet {
@@ -60,16 +60,17 @@ impl Rig {
                 bytes: [if release { 0x80 } else { 0x90 }, 60, 100],
                 len: 3,
             },
+            stream: crate::live_controllers::Stream { slot: 0, id: 1 },
             lookahead: 0,
             deliver: true,
         }
     }
-    fn send(&mut self, output: u64, sequence: u64, release: bool) -> Packet {
+    pub(super) fn send(&mut self, output: u64, sequence: u64, release: bool) -> Packet {
         let packet = self.packet(output, sequence, release);
         self.lane.send_note(packet, if release { action_lane::NoteKind::Off } else { action_lane::NoteKind::On }).unwrap();
         packet
     }
-    fn render(&mut self, frames: usize) -> Vec<f32> {
+    pub(super) fn render(&mut self, frames: usize) -> Vec<f32> {
         let mut output = vec![0.0; frames * 2];
         let (_, heap) = measure(|| fill(&mut self.audio, &mut output));
         assert!(heap.is_zero(), "{heap:?}");
@@ -267,7 +268,7 @@ fn deferred_capacity_reserves_releases_and_unknown_releases_do_not_revoke_other_
     assert_eq!(rig.audio.plans.engine().event_tap()[0].outcome, transit_mix::EventOutcome::Unmatched);
 }
 
-fn recording(rig: &mut Rig) {
+pub(super) fn recording(rig: &mut Rig) {
     rig.audio.transport.playing = true;
     rig.audio.transport.recording = true;
 }
@@ -294,6 +295,37 @@ fn a_recording_pass_captures_admitted_events_at_the_frames_the_instrument_gets_t
         // The instrument got the same events.
         assert_eq!(rig.audio.plans.engine().event_tap().len(), 3);
     }
+}
+
+/// ADR 0069 section 4.3, S1, on the audio thread: a pedal pressed while the transport only plays
+/// is not an event of the pass, but it is in the snapshot the capture start writes; a value sent
+/// after the start is an event, not an entry. Allocation free (the render asserts it). Base: no
+/// snapshot. Control: the `follow_capture` call removed from `service_midi`.
+#[test]
+fn a_pedal_held_before_the_capture_starts_is_in_its_snapshot_not_its_events() {
+    let mut rig = Rig::new(48_000);
+    rig.capture.begin_pass(&[1]);
+    rig.audio.transport.playing = true;
+    let mut pedal = rig.packet(100, 0, false);
+    pedal.message = Message::Control { cc: 64, value: 127 };
+    pedal.raw.bytes = [0xb0, 64, 127];
+    rig.lane.send_note(pedal, action_lane::NoteKind::On).unwrap();
+    rig.render(256);
+    rig.capture.poll();
+    assert!(rig.capture.events().is_empty() && rig.capture.snapshot().is_empty(), "nothing records yet");
+    rig.audio.transport.recording = true;
+    let mut up = rig.packet(400, 1, true);
+    up.message = Message::Control { cc: 64, value: 0 };
+    up.raw.bytes = [0xb0, 64, 0];
+    rig.lane.send_note(up, action_lane::NoteKind::Off).unwrap();
+    rig.render(256);
+    rig.capture.poll();
+    let held: Vec<_> = rig.capture.snapshot().iter().map(|e| (e.stream, e.channel, e.message)).collect();
+    assert_eq!(held, vec![(1, 0, Message::Control { cc: 64, value: 127 })], "the packet's stream");
+    let route = crate::live_controllers::Route { track: rig.target.0, stream: 1, channels: u16::MAX };
+    let given: Vec<_> = rig.capture.held(&[route]).iter().map(|e| (e.track, e.message)).collect();
+    assert_eq!(given, vec![(rig.target.0, Message::Control { cc: 64, value: 127 })], "given to the track its route feeds");
+    assert!(matches!(rig.capture.events()[..], [crate::midi_capture::CapturedEvent { message: Message::Control { cc: 64, value: 0 }, .. }]));
 }
 
 #[test]
@@ -374,8 +406,14 @@ fn offsets(rig: &mut Rig, point: start::Point) -> Vec<i64> {
 /// [`offsets`] on a device at `device` Hz.
 fn offsets_on(rig: &mut Rig, point: start::Point, device: u32) -> Vec<i64> {
     rig.capture.poll();
-    let take =
-        crate::MidiTake { tracks: vec![rig.target.0], start: Some(point), events: rig.capture.events().to_vec(), dropped: 0, device_rate: device };
+    let take = crate::MidiTake {
+        tracks: vec![rig.target.0],
+        start: Some(point),
+        events: rig.capture.events().to_vec(),
+        dropped: 0,
+        device_rate: device,
+        snapshot: Vec::new(),
+    };
     take.timed(48_000).iter().map(|(offset, _)| *offset).collect()
 }
 
@@ -509,3 +547,6 @@ fn live_notes_at_a_converted_rate_are_late_by_at_most_the_converters_reach() {
         }
     }
 }
+
+#[path = "press_tests.rs"]
+mod press_tests;

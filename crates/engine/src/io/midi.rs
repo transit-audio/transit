@@ -27,7 +27,9 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
     let base_tick = s.tempo.samples_to_ticks(at, s.sample_rate);
     let mut out = Vec::new();
     for (i, tr) in smf.tracks.iter().enumerate() {
-        if tr.sequence.notes.is_empty() {
+        // A track with channel events (program changes, controllers) is imported even without notes;
+        // a track with neither is a conductor or meta-only track.
+        if tr.sequence.notes.is_empty() && tr.sequence.ctrls.is_empty() {
             continue;
         }
         let mut name = if tr.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { tr.name.clone() };
@@ -44,11 +46,14 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
             return Err(crate::cmd::bad("file.import_midi", format!("MIDI track {}: longer than 24 hours", i + 1)));
         }
         let cid = s.new_clip_id();
-        crate::edit::place_clip(s, id, Clip::midi(cid, name, at, len.max(1), tr.sequence.clone()));
+        crate::edit::try_place_clip(s, id, Clip::midi(cid, name, at, len.max(1), tr.sequence.clone()))?;
         out.push(id);
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod import_tests;
 
 /// Export MIDI clips as a format-1 SMF. `only` limits the file to those tracks.
 pub fn export_midi(e: &Engine, only: Option<&[TrackId]>) -> Result<Vec<u8>> {
@@ -183,12 +188,7 @@ pub(super) fn export_consolidated_midi_track(s: &Session, track: TrackId) -> Res
     };
     if origin < 0 {
         let shift = origin.saturating_neg();
-        for n in &mut sequence.notes {
-            n.start = n.start.saturating_add(shift).max(0);
-        }
-        for ev in &mut sequence.ctrls {
-            ev.tick = ev.tick.saturating_add(shift).max(0);
-        }
+        sequence.retime(|start, length| (start.saturating_add(shift).max(0), length), |tick| tick.saturating_add(shift).max(0));
     }
     let mut smf = conductor_from(s, origin);
     smf.tracks.push(transit_midi::SmfTrack { name: t.name.clone(), sequence });

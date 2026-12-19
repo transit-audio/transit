@@ -65,7 +65,7 @@ impl Player {
         self.owner().is_ok_and(|owner| owner.any_loading())
     }
     /// Whether this slot's plug-in did not load within the plug-in host's creation budget (ADR
-    /// 0018): the slot is empty and the UI says the plug-in is not responding, with Retry.
+    /// 0018): the slot is empty and the UI says the plug-in is not responding until it returns.
     pub fn stuck(&self, track: TrackId, slot: usize) -> bool {
         self.owner().is_ok_and(|owner| owner.stuck(track, slot))
     }
@@ -79,7 +79,7 @@ impl Player {
         self.owner().ok().and_then(|owner| owner.slot_load(track, slot))
     }
     /// Whether this slot's live plug-in is unresponsive: its host thread is stuck past the
-    /// watchdog budget or was given up on (#205, #213).
+    /// watchdog budget (#205, #213).
     pub fn slot_unresponsive(&self, track: TrackId, slot: usize) -> bool {
         self.owner().is_ok_and(|owner| owner.slot_unresponsive(track, slot))
     }
@@ -107,15 +107,6 @@ impl Player {
     pub fn stuck_slots(&self) -> Vec<(TrackId, usize, String)> {
         self.owner().map(|owner| owner.stuck_slots()).unwrap_or_default()
     }
-    /// Makes this not-responding slot's plug-in again, on a responsive host thread, with the state
-    /// the session stores (issue #82). Not a document change. False when the slot is not stuck.
-    pub fn retry_plugin(&self, track: TrackId, slot: usize) -> bool {
-        self.owner().is_ok_and(|mut owner| owner.retry_plugin(track, slot))
-    }
-    /// [`Self::retry_plugin`] for every slot that is not responding; how many.
-    pub fn retry_all_plugins(&self) -> usize {
-        self.owner().map_or(0, |mut owner| owner.retry_all_plugins())
-    }
     /// The loading display's budget ("Loading… (slow)" after it; the request stops waiting for
     /// the instance then), with the real plug-in hosts (the heavy-instrument fixture test).
     #[cfg(feature = "test-hooks")]
@@ -124,12 +115,18 @@ impl Player {
             owner.set_slow_after(slow_after);
         }
     }
-    /// Test seams for the hosted-instance path (the UI tests of the slot text and Retry).
+    /// Test seams for the hosted-instance path (the UI tests of the slot text).
     #[cfg(feature = "test-hooks")]
     pub fn set_plugin_test_hooks(&self, hooks: crate::PluginTestHooks) {
         if let Ok(mut owner) = self.owner() {
             owner.set_plugin_test_hooks(hooks);
         }
+    }
+    /// The most frames one hosted plug-in `process` call carries on the open device, which hosted
+    /// instances are prepared for; `None` before the device's buffer is known (the engine's 512
+    /// then).
+    pub fn hosted_block(&self) -> Option<usize> {
+        self.owner().ok().and_then(|owner| owner.hosted_block())
     }
     /// How many plug-in host threads are not responding now (a plug-in call past its timeout
     /// that has not returned yet); 0 normally, and back to 0 when the call returns.
@@ -141,16 +138,11 @@ impl Player {
     pub fn plugin_host_stuck(&self) -> Vec<transit_plugin_host::StuckCall> {
         self.owner().map_or_else(|_| Vec::new(), |owner| owner.plugin_host_stuck())
     }
-    /// Gives up on the plug-in host threads that are stuck (issue #205): their plug-ins are
-    /// quarantined until transit exits and keep the state the session stores, their windows are
-    /// asked to hide, and new plug-ins load on a fresh thread. Never waits for a plug-in.
-    pub fn give_up_on_plugin_host(&self) -> transit_plugin_host::GaveUp {
-        self.owner().map_or_else(|_| transit_plugin_host::GaveUp::default(), |owner| owner.give_up_on_plugin_host())
-    }
-    /// The plug-in host threads given up on whose call returned: parked, with the plug-ins they
-    /// keep quarantined until transit exits (the diagnostics report lists them).
-    pub fn plugin_host_quarantined(&self) -> Vec<transit_plugin_host::Quarantined> {
-        self.owner().map_or_else(|_| Vec::new(), |owner| owner.plugin_host_quarantined())
+    /// "Hide <plug-in>'s windows" (ADR 0018 F.6, issue #205): asks the windows of the plug-in host
+    /// thread that is stuck to hide, sends it no job and quarantines nothing; when the call
+    /// returns, every plug-in answers again. Never waits for a plug-in.
+    pub fn hide_stuck_plugin_windows(&self) -> transit_plugin_host::HiddenWindows {
+        self.owner().map_or_else(|_| transit_plugin_host::HiddenWindows::default(), |owner| owner.hide_stuck_plugin_windows())
     }
     /// Editor windows that were accepted for opening and then failed: (track, slot, why), once.
     pub fn take_editor_errors(&self) -> Vec<(TrackId, usize, String)> {
@@ -168,6 +160,20 @@ impl Player {
     /// control is offered for it).
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.owner().is_ok_and(|owner| owner.has_key_input(track, slot))
+    }
+    /// The outputs the live plug-in in this slot declares beyond its main one (ADR 0068): the
+    /// engine's table is filled from here (`Engine::set_plugin_outputs`).
+    pub fn plugin_outputs(&self, track: TrackId, slot: usize) -> Vec<transit_dsp::OutputDesc> {
+        self.owner().map_or_else(|_| Vec::new(), |owner| owner.plugin_outputs(track, slot))
+    }
+    /// Whether an instance that declares outputs came or went since the last call (ADR 0068).
+    pub fn take_plugin_outputs_changed(&self) -> bool {
+        self.owner().is_ok_and(|mut owner| owner.take_plugin_outputs_changed())
+    }
+    /// Whether this slot's live plug-in refused to activate when it was made: silent, and the slot
+    /// reads "Could not start".
+    pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
+        self.owner().is_ok_and(|owner| owner.could_not_start(track, slot))
     }
     pub fn open_editor(&self, track: TrackId, slot: usize) -> Result<(), String> {
         self.owner().map_err(|e| e.to_string())?.open_editor(track, slot)?;

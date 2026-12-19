@@ -25,7 +25,10 @@
 pub(crate) mod view;
 pub use view::{pane, switcher_panel};
 
+mod also;
 mod cc;
+mod cc_entry;
+pub use cc::LaneKind;
 mod edit;
 mod multi;
 use multi::{Composite, Part};
@@ -296,6 +299,17 @@ pub struct KeysState {
     pub last_audition: Option<(u8, u8)>,
     /// Step entry (session state, never saved).
     pub step: StepState,
+    /// The moment the last blocking OS dialog was answered (`os_dialog`, #817): what was played
+    /// up to then reaches the held-keys display and never the clip.
+    pub(crate) os_dialog_until: Option<std::time::Instant>,
+    /// Tests pin the step clock here (milliseconds); `None` reads the real clock. Kept outside
+    /// `StepState`, which turning Step on or off replaces, so no toggle unpins it.
+    #[cfg(test)]
+    pub(crate) step_pin: Option<u64>,
+    /// What a test "played" while a stubbed OS dialog blocked, as (message, step-clock ms); the
+    /// next step poll drains it like the player's queue.
+    #[cfg(test)]
+    pub(crate) step_test_played: Vec<(transit_playback::PlayedMidi, u64)>,
     /// Fractional velocity carried between frames of a drag on the step velocity control.
     step_vel_drag: f32,
     length_edit: Option<(Note, String)>,
@@ -336,6 +350,11 @@ impl Default for KeysState {
             auditions: 0,
             last_audition: None,
             step: StepState::default(),
+            os_dialog_until: None,
+            #[cfg(test)]
+            step_pin: None,
+            #[cfg(test)]
+            step_test_played: Vec::new(),
             step_vel_drag: 0.0,
             length_edit: None,
             live: [0; 128],
@@ -729,6 +748,12 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
         app.keys_focus_cancel();
         return;
     }
+    // A controller point's value being typed owns Escape: egui lets go of the field's keyboard on
+    // Escape before these keys run, and the piano roll must not close under it.
+    if app.keys.cc.entry.is_some() && pressed(ctx, A::ReadoutCancel) {
+        app.keys.cc.entry = None;
+        return;
+    }
     if pressed(ctx, A::ToggleEditor) {
         app.toggle_clip_editor();
     }
@@ -740,7 +765,8 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
         app.keys_focus_edge(down, ctx.input(|i| i.time));
     }
     if pressed(ctx, A::NotesClose) {
-        if app.keys.gesture.take().is_none() {
+        // Escape first cancels a gesture: a note gesture, or a controller-lane drag (nothing commits).
+        if app.keys.gesture.take().is_none() && !app.keys.cc.cancel_drag() {
             app.close_keys();
         }
         return;
@@ -1129,6 +1155,9 @@ fn finish(app: &mut StudioApp, ui: &Ui, map: &Map, vel: Rect, all: &Composite, l
 /// The velocity lane: drag a note's stem (or click at a height) to set its velocity.
 fn lane_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, vel: Rect, all: &Composite, layout: &KeysLayout) {
     let resp = ui.interact(vel, ui.id().with("keys_vel"), Sense::click_and_drag());
+    if cc::velocity_ramp(app, ui, vel, all, layout, &resp) {
+        return;
+    }
     let notes = &all.notes;
     // The note whose stem is nearest the press (within 6 points).
     let near = |x: f32| -> Option<usize> {
@@ -1164,6 +1193,9 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, vel: Rect, all: &Comp
     {
         finish(app, ui, map, vel, all, layout);
     }
+    resp.on_hover_text(
+        "Drag a note's stem, or click at a height, to set its velocity; Shift-drag across empty space draws a velocity ramp over the notes it spans.",
+    );
 }
 
 /// The keyboard column: a press plays the key; dragging sideways zooms the rows, up and down scrolls.

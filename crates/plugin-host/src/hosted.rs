@@ -199,6 +199,19 @@ fn without_plugin(ev: &PluginEvent) -> bool {
     ev.message.survives_reset()
 }
 
+/// A hosted plug-in is never handed more frames per call than it was prepared for: the engine
+/// renders no longer block (`transit-playback`'s hosted block caps the live render; an offline
+/// render prepares for its own block). Its host would split such a call and count it; in a debug
+/// build it is a bug here.
+fn within_prepared(p: &dyn Plugin, frames: usize) {
+    debug_assert!(
+        p.prepared_max_block().is_none_or(|max| frames <= max),
+        "{}: handed {frames} frames, prepared for at most {:?}",
+        p.info().id,
+        p.prepared_max_block()
+    );
+}
+
 impl Plugin for Hosted {
     fn service_idle_state(&mut self) {
         if let Some(p) = &mut self.inner {
@@ -226,16 +239,44 @@ impl Plugin for Hosted {
     }
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         if let Some(p) = &mut self.inner {
+            within_prepared(&**p, frames);
             p.process(io, frames);
         }
     }
     fn process_with_key(&mut self, io: &mut [Vec<f32>], key: &[Vec<f32>], frames: usize) {
         if let Some(p) = &mut self.inner {
+            within_prepared(&**p, frames);
             p.process_with_key(io, key, frames);
         }
     }
+    fn prepared_max_block(&self) -> Option<usize> {
+        self.inner.as_ref().and_then(|p| p.prepared_max_block())
+    }
     fn has_key_input(&self) -> bool {
         self.inner.as_ref().is_some_and(|p| p.has_key_input())
+    }
+    fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
+        self.inner.as_ref().map_or_else(Vec::new, |p| p.outputs())
+    }
+    fn declared_outputs(&self) -> Option<std::sync::Arc<transit_dsp::DeclaredOutputs>> {
+        self.inner.as_ref().and_then(|p| p.declared_outputs())
+    }
+    fn route_outputs(&mut self, outputs: transit_dsp::OutputSet) {
+        if let Some(p) = &mut self.inner {
+            p.route_outputs(outputs);
+        }
+    }
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        match &mut self.inner {
+            Some(p) => p.process_outputs(io, taps, frames),
+            None => transit_dsp::silence_taps(taps, frames),
+        }
+    }
+    fn refused_activation(&self) -> bool {
+        self.inner.as_ref().is_some_and(|p| p.refused_activation())
+    }
+    fn activation_refusal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        self.inner.as_ref().and_then(|p| p.activation_refusal())
     }
     fn latency(&self) -> usize {
         self.inner.as_ref().map_or(0, |p| p.latency())
@@ -709,5 +750,50 @@ mod tests {
         }
         assert!(!without_plugin(&ev(Message::NoteOn { key: 60, velocity: 100, id })), "a note-on is refused");
         assert!(!without_plugin(&ev(Message::Control { cc: 1, value: 3 })), "an ordinary controller is refused");
+    }
+
+    /// A built-in gain that says it was prepared for at most 64 frames.
+    struct Told64(Box<dyn transit_dsp::Plugin>);
+
+    impl transit_dsp::Plugin for Told64 {
+        fn info(&self) -> &'static transit_dsp::PluginInfo {
+            self.0.info()
+        }
+        fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+            self.0.prepare(sr, mb, ch);
+        }
+        fn reset(&mut self) {
+            self.0.reset();
+        }
+        fn set_param(&mut self, id: &str, v: f32) -> bool {
+            self.0.set_param(id, v)
+        }
+        fn param(&self, id: &str) -> Option<f32> {
+            self.0.param(id)
+        }
+        fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+            self.0.process(io, frames);
+        }
+        fn prepared_max_block(&self) -> Option<usize> {
+            Some(64)
+        }
+    }
+
+    fn told_64() -> Told64 {
+        Told64(transit_dsp::create("gain").expect("the built-in gain"))
+    }
+
+    #[test]
+    fn a_call_within_the_prepared_maximum_passes() {
+        super::within_prepared(&told_64(), 64);
+        super::within_prepared(&told_64(), 1);
+    }
+
+    /// The debug assertion (release test runs compile it out, so this runs in debug builds only).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "handed 65 frames, prepared for at most Some(64)")]
+    fn a_call_past_the_prepared_maximum_is_a_bug_in_debug_builds() {
+        super::within_prepared(&told_64(), 65);
     }
 }

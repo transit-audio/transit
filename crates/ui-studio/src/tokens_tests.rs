@@ -862,6 +862,15 @@ fn the_track_header_column_matches_tokens_json_both_ways() {
     assert_eq!((crate::theme::text_on(DARK.record), light), (DARK.ink_dark, LIGHT.ink_light), "the writing chip's ink in each set");
 }
 
+/// A locked clip's mark (#841): `clipLock`, every number and string both ways; the glyph is an
+/// icon the app ships.
+#[test]
+fn the_clip_lock_glyph_matches_tokens_json_both_ways() {
+    use tokens::clip_lock as cl;
+    same_block(&json(), "clipLock", cl::METRICS, cl::STRINGS);
+    assert_eq!(crate::icons::Icon::Lock.name(), cl::ICON, "the glyph is the shipped lock icon");
+}
+
 /// One block's numbers and strings both ways: every leaf in the file has its constant and no
 /// constant lacks its leaf.
 fn same_block(v: &Value, key: &str, metrics: &[(&str, f32)], strings: &[(&str, &str)]) {
@@ -920,4 +929,27 @@ fn the_frequency_strip_and_multiband_dynamics_match_tokens_json_both_ways() {
     // design width (the window's 1 px frame edge is not counted: inside a 1,120 window Out is 68).
     let fixed = mb::MAIN + mb::MAIN_GAP + mb::IO + 3.0 * mb::BAND + 2.0 * mb::CROSSOVER + mb::OUT;
     assert_eq!(fixed + 4.0 * tokens::layout::WINDOW_PADDING, mb::DESIGN_WIDTH, "1,056 of content at 1,120");
+}
+
+/// The hover of a button on a raised surface is a color of its own, a literal registered under its
+/// path in both themes: it must not name a line color, whose light value is tuned for strokes.
+#[test]
+fn the_raised_button_hover_is_its_own_token_not_a_line_color() {
+    let v = json();
+    let hover = at(&v, "chrome/button/onRaised/hover").as_str().unwrap();
+    assert!(hover.starts_with('#'), "chrome.button.onRaised.hover is a literal color, not an alias: {hover}");
+    assert!(at(&v, "colorLight").get("chrome.button.onRaised.hover").is_some(), "the light set has its value");
+}
+
+/// The raised button's hover in code: the dark value equals today's `line.strong` (nothing moves),
+/// the light value is its own and sits between the face (`button.hover`) and the pressed fill
+/// (`surface.selected`) so the three states differ.
+#[test]
+fn the_raised_button_hover_values_in_both_themes() {
+    assert_eq!(DARK.on_raised_button_hover, tokens::color::LINE_STRONG, "dark keeps the value it had");
+    for (name, t) in [("dark", &DARK), ("light", &LIGHT)] {
+        assert_ne!(t.on_raised_button_hover, t.button_hover, "{name}: hover differs from the face");
+        assert_ne!(t.on_raised_button_hover, t.surface_selected, "{name}: hover differs from pressed");
+    }
+    assert_ne!(LIGHT.on_raised_button_hover, LIGHT.line_strong, "light hover is not the stroke color");
 }

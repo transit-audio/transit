@@ -28,7 +28,17 @@ pub(crate) fn app() -> (StudioApp, TrackId) {
 }
 
 pub(crate) fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
-    CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+    CapturedEvent {
+        frame,
+        track,
+        channel: 0,
+        message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE },
+        approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
+    }
 }
 
 pub(crate) fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
@@ -38,7 +48,7 @@ pub(crate) fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
 /// A finished pass latched at session sample `sample` (device frame [`LATCH`]).
 pub(crate) fn pass(track: TrackId, sample: i64, events: Vec<CapturedEvent>) -> MidiTake {
     let start = Some(Point { host_ns: 0, output_frame: LATCH, position: Position { sample, fraction: 0, denominator: 1 } });
-    MidiTake { tracks: vec![track], start, events, dropped: 0, device_rate: 48_000 }
+    MidiTake { tracks: vec![track], start, events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() }
 }
 
 fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Recording {
@@ -54,6 +64,13 @@ fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Rec
         end: None,
         count_in: Some(count_in),
         pass_id: None,
+        punch_in: false,
+        press: None,
+        latch_id: None,
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        unplaced: None,
     }
 }
 

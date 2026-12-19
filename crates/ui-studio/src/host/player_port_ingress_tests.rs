@@ -120,7 +120,7 @@ fn ingress_pass(through_port: bool) -> (Vec<(u8, i64, i64)>, usize, usize) {
         assert!(matches!(player_port.submit(Submission::Stop), Submitted::Tracked(_)));
         after_stop(port)(player_port.app);
         let after = captured(player_port.app);
-        assert!(matches!(player_port.finish_pass(false, None), Some(Submitted::Tracked(_))));
+        assert!(matches!(player_port.finish_pass(false, None, false), Some(Submitted::Tracked(_))));
         (placed_notes(&app), before, after)
     } else {
         let probe = std::rc::Rc::new(std::cell::Cell::new(0));

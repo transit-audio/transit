@@ -418,7 +418,7 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
         check_resulting(&ins.plugin, &ins.params, obj.keys().map(String::as_str)).map_err(|m| bad("mix.insert", m))?;
     } else if let Some(name) = transit_dsp::builtin_default_preset(&ins.plugin) {
         // Without `params` the insert is the device's default values: its factory default preset
-        // (ADR 0053 decision 9), which the title bar names.
+        // (ADR 0053 decision 9; "Neutral" for Multiband Dynamics, #816), which the title bar names.
         ins.preset = name.to_string();
     }
     if let Some(sl) = tr.mixer.inserts.get_mut(slot) {

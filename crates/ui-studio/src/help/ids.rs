@@ -133,6 +133,7 @@ ids! {
     DeviceChainMidiTranspose => "device_chain.midi_transpose",
     DeviceChainMidiVelocity => "device_chain.midi_velocity",
     DeviceChainSidechain => "device_chain.sidechain",
+    DeviceChainOutputs => "device_chain.outputs",
     // help\clip-editor.toml
     ClipEditorHeader => "clip_editor.header",
     ClipEditorFormat => "clip_editor.format",
@@ -332,6 +333,9 @@ ids! {
     MidiMonitorRealTime => "midi_monitor.real_time",
     MidiMonitorShowClock => "midi_monitor.show_clock",
     MidiMonitorCopyReport => "midi_monitor.copy_report",
+    MidiMonitorLogToFile => "midi_monitor.log_to_file",
+    MidiMonitorShowLogFolder => "midi_monitor.show_log_folder",
+    MidiMonitorClearLogs => "midi_monitor.clear_logs",
     // help\mixer-strip.toml
     MixerStripName => "mixer_strip.name",
     MixerStripRack => "mixer_strip.rack",
@@ -495,6 +499,7 @@ ids! {
     SyncOutTransport => "transport.sync_out_transport",
     SyncOutSongPosition => "transport.sync_out_song_position",
     SyncOutDelay => "transport.sync_out_delay",
+    SyncOutWire => "transport.sync_out_wire",
     SyncOutClock => "transport.sync_out_clock",
     SyncOutIdleClock => "transport.sync_out_idle_clock",
     SyncResync => "transport.sync_resync",

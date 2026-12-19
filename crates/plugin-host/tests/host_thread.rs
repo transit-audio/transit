@@ -32,10 +32,11 @@ fn slow_host(timeout: Duration, creation_timeout: Duration) -> Host {
 }
 
 /// Issue #82 (E48): a creation that runs past the request timeout is slow, not stuck. It never
-/// reads stuck within its own budget, the thread is not marked wedged, the creation queued behind
-/// it moves to a fresh thread, and the slow instance is delivered when it returns.
+/// reads stuck within its own budget, the thread is not marked wedged, and the slow instance is
+/// delivered when it returns; the creation queued behind it waits on the same thread (ADR 0018
+/// F.1: no slow-load handover) and is made there after it.
 #[test]
-fn a_creation_slower_than_the_request_timeout_is_delivered_and_hands_the_queue_over() {
+fn a_creation_slower_than_the_request_timeout_is_delivered_and_the_one_behind_it_waits() {
     let host = slow_host(Duration::from_millis(200), stall::bound());
     let (release, gate) = mpsc::channel::<()>();
     let log = Arc::new(Log::default());
@@ -61,14 +62,14 @@ fn a_creation_slower_than_the_request_timeout_is_delivered_and_hands_the_queue_o
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!((host.wedged(), host.wedges()), (0, 0), "a slow creation does not wedge its thread");
-    let status = frames(&behind);
-    assert!(matches!(status, Status::Ready(_)), "the creation queued behind it ran on a fresh thread");
-    // It finishes late: the instance is delivered, made on the slow thread.
+    assert!(matches!(behind.poll(), Status::Waiting { running: false }), "the creation queued behind it waits");
+    // It finishes late: the instance is delivered, then the one behind it is made on the same thread.
     drop(release);
     let status = frames(&slow);
     let Status::Ready(plugin) = status else { panic!("the late instance is delivered") };
-    assert_ne!(log.thread_of("create"), behind_log.thread_of("create"), "two threads");
-    drop(plugin);
+    let Status::Ready(other) = frames(&behind) else { panic!("the one behind it is made") };
+    assert_eq!(log.thread_of("create"), behind_log.thread_of("create"), "one thread");
+    drop((plugin, other));
     assert!(host.shutdown(stall::bound()));
 }
 
@@ -80,11 +81,12 @@ fn a_creation_that_returns_after_reading_stuck_is_still_delivered() {
     let (release, gate) = mpsc::channel::<()>();
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
+    // Before the submit: the creation's budget counts from its start, which is never earlier.
+    let started = Instant::now();
     let late = host.submit(move |ctx| {
         let _ = gate.recv();
         ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))
     });
-    let started = Instant::now();
     let status = frames(&late);
     assert!(matches!(status, Status::Stuck), "past the creation budget it reads stuck");
     assert!(started.elapsed() >= Duration::from_millis(250), "not before the creation budget ({:?})", started.elapsed());
@@ -205,7 +207,7 @@ fn a_creation_that_never_returns_is_stuck_after_the_timeout_and_never_blocks_a_f
     let hold = Hold::new(); // "never" returns: until the test ends
     let h = Arc::clone(&hold);
     let stuck = host.submit(move |_| h.wait());
-    // Queued behind the stuck one before anyone knew: it moves to the fresh thread.
+    // Queued behind the stuck one: it waits there (ADR 0018 F.1), not started and not failed.
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
     let behind = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO)));
@@ -224,16 +226,17 @@ fn a_creation_that_never_returns_is_stuck_after_the_timeout_and_never_blocks_a_f
     assert!(matches!(status, Status::Stuck), "the hung creation reads as stuck, got {status:?}");
     assert!(hold.inside() && !hold.ran_out(), "it read stuck while the creation was still held");
     assert_eq!(host.wedged(), 1);
-    let status = frames(&behind);
-    assert!(matches!(status, Status::Ready(_)), "the queued request ran on the fresh thread");
-    // New requests go to the fresh thread too.
-    let fresh = host.submit(|_| std::thread::current().id()).wait(stall::bound()).unwrap();
-    assert_eq!(Some(fresh), log.thread_of("create"));
-    // Shutdown does not wait for the abandoned thread: it still holds its creation, so a shutdown
-    // that waited for it would run out its bound and report false.
-    assert!(host.shutdown(stall::bound()));
-    assert!(hold.inside() && !hold.ran_out());
+    assert!(matches!(behind.poll(), Status::Waiting { running: false }), "the request queued behind it stays queued");
+    assert_eq!(host.host_threads(), 1, "no thread takes over");
+    // The call returns: the queued request runs on the same thread.
     hold.release();
+    let status = frames(&behind);
+    let Status::Ready(made) = status else { panic!("the queued request ran once the call returned") };
+    let main = host.submit(|_| std::thread::current().id()).wait(stall::bound()).unwrap();
+    assert_eq!(Some(main), log.thread_of("create"), "on the one thread");
+    assert!(!hold.ran_out());
+    drop(made);
+    assert!(host.shutdown(stall::bound()));
 }
 
 #[test]
@@ -277,6 +280,7 @@ fn a_state_read_from_a_wedged_thread_answers_at_once() {
     assert!(editor.open().unwrap_err().contains("not responding"));
     assert!(hold.inside() && !hold.ran_out());
     hold.release();
+    common::returned(&host);
     drop((editor, plugin));
     assert!(host.shutdown(stall::bound()));
 }
@@ -436,6 +440,7 @@ fn opening_for_stops_when_the_host_thread_wedges() {
     }
     assert_eq!(editor.opening_for(), None, "the wedged thread's open is not counted");
     release.send(()).unwrap();
+    common::returned(&host);
     drop(blocker);
     drop((editor, plugin));
     assert!(host.shutdown(stall::bound()));
@@ -526,10 +531,14 @@ fn shutdown_during_a_creation_returns_within_its_bound() {
 
 /// B1 of the ADR 0018 review: a thread that was slow, not stuck (a 12 s sampler restore, a modal
 /// dialog), is responsive again when its call returns. Its instances' live states are read and
-/// their editors open; new creations stay on the thread that took over.
+/// their editors open; new creations run on it too (there is no other thread, ADR 0018 F.1).
+/// The slow call is a job the test holds ([`wedge`]: E49, no step races the clock): a real sleep
+/// past a real budget read Ready instead of Stuck when the test thread was descheduled for longer
+/// than the sleep. Negative control: a wedge mark that outlives the call's return (`Worker::leave`
+/// keeps it and `is_wedged` ignores the section): `wedged()` reads 1 after the thread returned.
 #[test]
 fn a_thread_that_returns_after_the_timeout_serves_its_instances_again() {
-    let host = host(Duration::from_millis(300));
+    let host = host(stall::bound());
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
     let mut plugin = host
@@ -541,14 +550,14 @@ fn a_thread_that_returns_after_the_timeout_serves_its_instances_again() {
         .wait(stall::bound())
         .unwrap();
     let old = log.thread_of("create");
-    let long = host.submit(|_| std::thread::sleep(Duration::from_millis(900)));
-    let status = frames(&long);
-    assert!(matches!(status, Status::Stuck), "past the timeout it reads stuck, got {status:?}");
+    // Past its budget: `wedge` asserts the held job reads stuck.
+    let (hold, long) = wedge(&host);
     assert_eq!(host.wedged(), 1);
-    let deadline = stall::deadline();
-    while host.wedged() > 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    hold.release();
+    assert_eq!(long.wait(stall::bound()), Some(()), "the slow call returns");
+    // New creations go to the same thread; this one runs only after the thread has left the call.
+    let same = host.submit(|_| std::thread::current().id()).wait(stall::bound()).unwrap();
+    assert_eq!(Some(same), old);
     assert_eq!(host.wedged(), 0, "the thread returned: it is no longer wedged");
     assert_eq!(host.wedges(), 1);
     // The live state, read on the old thread (a save after this carries it, not the stored one).
@@ -557,15 +566,9 @@ fn a_thread_that_returns_after_the_timeout_serves_its_instances_again() {
     assert_eq!(log.calls.lock().unwrap().iter().rev().find(|(c, _)| *c == "save_state").map(|(_, t)| *t), old);
     let mut editor = plugin.editor().unwrap();
     editor.open().expect("the editor opens again");
-    let deadline = stall::deadline();
-    while log.thread_of("editor_open").is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    stall::until("the editor open running", || log.thread_of("editor_open").is_some());
     assert_eq!(log.thread_of("editor_open"), old);
     assert!(editor.is_open());
-    // New creations go to the thread that took over.
-    let fresh = host.submit(|_| std::thread::current().id()).wait(stall::bound()).unwrap();
-    assert_ne!(Some(fresh), old);
     drop((editor, plugin));
     assert!(host.shutdown(stall::bound()));
 }

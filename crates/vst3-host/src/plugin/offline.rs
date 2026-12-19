@@ -4,7 +4,7 @@
 //! The render processes nothing while it waits, so the service holds the instance without a busy
 //! audio side and answers every `restartComponent` flag found when it starts, to its end: the MIDI
 //! table, the controller's values (handed over, then re-read), and a reactivation for
-//! `kLatencyChanged` or `kIoChanged` (`setProcessing(false)`, `setActive(false)`, bus negotiation,
+//! `kLatencyChanged`, `kIoChanged` or a changed set of routed outputs (`setProcessing(false)`, `setActive(false)`, bus negotiation,
 //! `setupProcessing`, `setActive(true)`, `getLatencySamples`). No block is skipped, so the
 //! [`Gate`] writes no faded silence. A flag the plug-in raises meanwhile waits for the render's
 //! next boundary.
@@ -27,11 +27,22 @@ pub(super) fn adopt(shared: &Arc<Shared>) -> Option<Box<dyn OfflineService>> {
     Some(Box::new(Offline { shared: Arc::downgrade(shared) }))
 }
 
-/// Whether the plug-in called `restartComponent` with flags not serviced yet.
-pub(super) fn pending(h: &HostContext) -> bool {
-    [&h.restart_requested, &h.latency_changed, &h.io_changed, &h.midi_cc_changed, &h.values_changed, &h.titles_changed, &h.reload_requested]
-        .iter()
-        .any(|f| f.load(Ordering::Acquire))
+/// Whether the plug-in called `restartComponent` with flags not serviced yet, or the routed
+/// outputs changed since the last activation (ADR 0068 decision 4.2).
+pub(super) fn pending(shared: &Shared) -> bool {
+    let h = &shared.host;
+    [
+        &h.restart_requested,
+        &h.latency_changed,
+        &h.io_changed,
+        &h.midi_cc_changed,
+        &h.values_changed,
+        &h.titles_changed,
+        &h.reload_requested,
+        &shared.outputs_changed,
+    ]
+    .iter()
+    .any(|f| f.load(Ordering::Acquire))
 }
 
 /// The main-thread side of an offline instance. Weak: the instance lives in `Shared`, and its owner
@@ -119,7 +130,7 @@ impl Shared {
                 }
             }
         }
-        if h.latency_changed.load(Ordering::Acquire) || h.io_changed.load(Ordering::Acquire) {
+        if h.latency_changed.load(Ordering::Acquire) || h.io_changed.load(Ordering::Acquire) || self.outputs_changed.load(Ordering::Acquire) {
             let _call = transit_dsp::host_call::enter();
             let Some(mut core) = try_lock(&self.core) else { return self.busy() };
             return self.activate(&mut core);

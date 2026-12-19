@@ -38,7 +38,16 @@ fn a_canceled_pattern_starts_bridge_is_not_taken_as_reached_and_the_waiting_cloc
         assert!(start.awaits && start.k == 96, "the Start's run awaits it, from bar 2's crossing");
         // A bridge of one clock 0.45 of a period after crossing 59, checked with half a period (so
         // the clamp, half the smaller period after the clock before, moves neither it nor 60).
-        start.bridge = Bridge { count: 1, sent: 0, from: bridge_at as f64, to: bridge_at as f64, period: 1e9 / 96.0, read_ns: H0 };
+        start.bridge = Bridge {
+            count: 1,
+            sent: 0,
+            from: bridge_at as f64,
+            to: bridge_at as f64,
+            period: 1e9 / 96.0,
+            first_period: 1e9 / 96.0,
+            last_period: 1e9 / 96.0,
+            read_ns: H0,
+        };
         runs.push_back(start);
     }
     let read = host(58_500);
@@ -76,7 +85,16 @@ fn play_with_a_bridged_start(delay_ms: f64, bridge_at: u64, waiting_ends: Option
     assert_eq!(runs.len, 2, "the waiting clock and the Start's run");
     let mut start = runs.pop_back().unwrap();
     assert!(start.awaits && start.k == 96, "the Start's run awaits it, from bar 2's crossing");
-    start.bridge = Bridge { count: 1, sent: 0, from: bridge_at as f64, to: bridge_at as f64, period: 1e9 / 96.0, read_ns: H0 };
+    start.bridge = Bridge {
+        count: 1,
+        sent: 0,
+        from: bridge_at as f64,
+        to: bridge_at as f64,
+        period: 1e9 / 96.0,
+        first_period: 1e9 / 96.0,
+        last_period: 1e9 / 96.0,
+        read_ns: H0,
+    };
     if let Some(end) = waiting_ends {
         runs.front_mut().unwrap().end = end;
     }
@@ -168,4 +186,32 @@ fn what_the_waiting_clock_sent_ahead_passes_through_a_canceled_starts_bridge_and
     let mut grid: Vec<u64> = (48..96u64).map(|k| (at(1_000 * k) - DELAY).min(start_at)).collect();
     grid.insert(13, bridge_at);
     assert_eq!(clocks, grid, "48 to 60, the bridge clock, 61 to 95, each once");
+}
+
+/// Related defect (k) on #784: the front state above reached through the real Pattern replan (the
+/// Basis record at 60 000 fed, read at 59 100): the waiting clock has sent 48 to 59 and been
+/// promoted, the canceled Start's bridge clock is still to send, and the replan starts a fresh
+/// waiting run from the start's record, whose first crossing it can still use is 60. The wire is
+/// right (48 to 59, the bridge clock, 60 to 95, the Start on bar 2) and no preparation gap is
+/// counted: crossings 48 to 59 were sent by the run before. Base failure: `counts.gaps` is 1 (60 > 48
+/// counted as skipped). Control: `clock_run_from` counts every skipped crossing (`sent_already`
+/// forced false).
+#[test]
+fn a_replanned_waiting_clock_counts_no_gap_for_crossings_the_run_before_it_sent() {
+    let bridge_at = at(59_450);
+    let mut rig = play_with_a_bridged_start(0.0, bridge_at, Some(59_400.0));
+    let read = host(59_100);
+    let mut wires: Vec<Wire> = rig.run_all(H0, read);
+    rig.feed(record(1, AppliedKind::Basis, 60_000, true, 60_000), read);
+    dispatch_from(&mut rig, read, &mut wires);
+    let counts = rig.sender.counts(0);
+    assert_eq!((counts.faults, counts.gaps), (0, 0), "no fault, no gap");
+    let starts: Vec<(Message, u64)> = wires.iter().filter(|w| w.message != Message::Clock).map(|w| (w.message, w.deadline_ns)).collect();
+    let start_at = host(96_000) - LEAD;
+    assert_eq!(starts, [(Message::Start, start_at)], "the Start on bar 2");
+    let start = wires.iter().position(|w| w.message == Message::Start).unwrap();
+    let clocks: Vec<u64> = wires[..start].iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+    let mut grid: Vec<u64> = (48..96u64).map(|k| at(1_000 * k).min(start_at)).collect();
+    grid.insert(12, bridge_at);
+    assert_eq!(clocks, grid, "48 to 59, the bridge clock, 60 to 95, each once");
 }

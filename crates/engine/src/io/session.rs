@@ -880,7 +880,7 @@ mod save_tests {
         let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
         let src = add_source(s, "Audio 1_02", AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4_800]] }, None, FileFormat::Wav);
         let id = s.new_clip_id();
-        crate::edit::place_clip(s, t, Clip::audio(id, "Audio 1_02", src, 0, 0, 4_800));
+        assert!(crate::edit::place_clip(s, t, Clip::audio(id, "Audio 1_02", src, 0, 0, 4_800)));
         e
     }
 
@@ -1096,7 +1096,7 @@ mod open_tests {
         let t = saved.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
         let src = add_source(&mut saved, "k", audio, Some("../k.wav"), FileFormat::Wav);
         let id = saved.new_clip_id();
-        crate::edit::place_clip(&mut saved, t, Clip::audio(id, "k", src, 0, 0, 480));
+        assert!(crate::edit::place_clip(&mut saved, t, Clip::audio(id, "k", src, 0, 0, 480)));
         // In a folder of its own, so nothing beside the session is found by name.
         std::fs::create_dir_all(dir.join("s")).unwrap();
         let path = dir.join("s").join("Song.transit").to_string_lossy().into_owned();

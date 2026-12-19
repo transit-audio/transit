@@ -163,7 +163,7 @@ fn a_stuck_plugin_is_named_and_the_close_completes_at_the_bound() {
     let host = threaded_host();
     let (release, hang) = mpsc::channel::<()>();
     let (started_tx, started) = mpsc::channel::<()>();
-    let creating = host.submit_for("Stuck Synth", move |ctx| {
+    let creating = host.submit(move |ctx| {
         ctx.name_job("Stuck Synth");
         let _ = started_tx.send(());
         let _ = hang.recv();
@@ -209,7 +209,7 @@ fn the_closing_dialog_is_centered_and_wraps_a_long_name_at_both_scales() {
         let host = threaded_host();
         let (release, hang) = mpsc::channel::<()>();
         let (started_tx, started) = mpsc::channel::<()>();
-        let creating = host.submit_for(long, move |ctx| {
+        let creating = host.submit(move |ctx| {
             ctx.name_job(long);
             let _ = started_tx.send(());
             let _ = hang.recv();

@@ -6,7 +6,7 @@ link = "user-guide.md"
 [[entry]]
 id = "transport.midi_buttons"
 name = "Transport buttons"
-text = "Honors MMC and MIDI Start, Stop, Continue and Song Position from this device. On by default; changing it does not stop an existing take. MMC Record Exit ends recording and stops playback; it does not punch out and continue playing."
+text = "Honors MMC and MIDI Start, Stop, Continue and Song Position from this device. On by default; changing it does not stop an existing take. MMC Record Exit punches out and playback continues, as Record does while recording."
 
 [[entry]]
 id = "transport.mmc_device_id"
@@ -44,6 +44,11 @@ name = "Delay"
 text = "Sends this device's sync later (positive) or earlier (negative), -500 to 500 ms. Does not move notes."
 
 [[entry]]
+id = "transport.sync_out_wire"
+name = "DIN / USB"
+text = "DIN: a 5-pin MIDI cable or a DIN interface. USB: the device is connected by USB. This sets how fast transit assumes messages reach it."
+
+[[entry]]
 id = "transport.sync_resync"
 name = "Resync"
 text = "After a sync fault, sends this device transit's position again and resumes sending when transit can. While transit is stopped it does not start the device; the device starts with transit's next start."
@@ -79,7 +84,7 @@ key = "Space"
 [[entry]]
 id = "transport.record"
 name = "Record"
-text = "Records onto the armed tracks from the playhead. With the count-in on, the button pulses on each beat first. Arm a track with its R button before recording. Pressing Record while playing starts recording at the playhead with playback running and no count-in."
+text = "Records onto the armed tracks from the playhead. With the count-in on, the button pulses on each beat first. Arm a track with its R button before recording. Pressing Record while playing starts recording at the playhead with playback running and no count-in. Pressing Record again while recording punches out: the take ends there and playback continues; Stop ends the take and stops."
 key = "R or F9"
 
 [[entry]]
@@ -126,4 +131,4 @@ text = "Lights when MIDI arrives on an input port. Click to open the MIDI Monito
 [[entry]]
 id = "transport.low_latency"
 name = "Low Latency"
-text = "Temporarily bypasses selected audio inserts on live routes and the master. The tooltip shows shared/Main path latency; pending means the prepared plan has not applied."
+text = "Temporarily bypasses selected audio inserts on live routes and the master. The tooltip shows shared/Main path latency; pending means the prepared plan has not applied. It can't change during a take."

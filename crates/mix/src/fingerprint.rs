@@ -90,7 +90,8 @@ impl StripPrint {
 /// line, `read_x` reads nothing from one, and `take_history` hands a line that was not live on
 /// as not live (the gate's poison control of an idle line witnesses it).
 pub(crate) fn line_record(l: &DelayLine, w: &mut Writer<'_>) {
-    let DelayLine { bufs, idx, len, placeholder, live, written, fresh } = l;
+    // `sub` is the heard position's observation (ADR 0072): it changes no audio.
+    let DelayLine { bufs, idx, len, placeholder, live, written, fresh, sub: _, gap: _ } = l;
     w.bool(*live);
     w.bool(*fresh);
     w.bool(*placeholder);
@@ -112,7 +113,8 @@ pub(crate) fn line_summary(l: &DelayLine) -> String {
 
 /// An edge's read of a delay line (the delay it plays, its crossfade).
 pub(crate) fn edge_record(e: &EdgeTap, w: &mut Writer<'_>) {
-    let EdgeTap { eff, from, left, pre, init } = e;
+    // `sub` is the heard position's observation (ADR 0072): it changes no audio.
+    let EdgeTap { eff, from, left, pre, init, sub: _ } = e;
     w.usize(*eff);
     w.usize(*from);
     w.usize(*left);
@@ -226,6 +228,8 @@ fn slot_state(s: &PluginSlot, w: &mut Writer<'_>) {
         suspendable: _,
         generation: _,
         layout: _,
+        // The heard position's observation (ADR 0072): it changes no audio.
+        counted: _,
         // The plugins part.
         plugin: _,
         applied,
@@ -316,6 +320,9 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // A scope assertion: the audio continuation holds an offset, entries or suppression only
         // after a tempo re-anchor (ADR 0066 section 7), which no scheduling-gate scene makes.
         cont: _,
+        // A scope assertion: clips sound by following only while a followed clock plays, which no
+        // scheduling-gate scene makes.
+        follow: _,
         gains,
         ramps,
         // Scratch for one block's summing stages: written before it is read, sample chunk by chunk.
@@ -324,6 +331,10 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         gr: _,
         meter: _,
         failures: _,
+        // The heard position's observation (ADR 0072): it changes no audio.
+        heard: _,
+        frozen_term: _,
+        midi_term: _,
         clip_fx,
         clipbuf: _,
         latency,
@@ -345,6 +356,14 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // (`HwSlot::record_state` says why an idle send is unobservable).
         hw,
         ext,
+        // The taken outputs (ADR 0068): their buffers are overwritten every block before they are
+        // read (silenced, then written by the instrument); their buses and widths are configuration.
+        outs,
+        out_busses,
+        // The routed set handed to the instrument (ADR 0068 decision 4.1): configuration.
+        out_set,
+        // This block's instrument-slot latency, set before any reader in the block.
+        head: _,
         // Scope assertion: a retained panic payload fails before any comparison (below).
         panic,
         // The pool's protocol stamp: legitimately different between the graph and the serial
@@ -352,6 +371,17 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         rendered: _,
         touch,
         monitor,
+        // A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11): live hand state.
+        grab,
+        // The write pass reports' run: written by the report after the render, never read by it.
+        stamp_run: _,
+        // A master's chain figure for the write reports: written by the latency fold, read by the
+        // report after the render.
+        master_chain: _,
+        // What the strip executed, for confirmed writes (#614 observation): written by the render,
+        // never read by it.
+        obs_route: _,
+        obs_proc: _,
     } = st;
     // The clip-effect chains, sorted by clip id: the table holds nothing else.
     let ClipFxTable(chains) = clip_fx;
@@ -406,6 +436,13 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             w.usize(hw.len());
             hw.iter().for_each(|h| h.record_config(w));
             w.present(ext.as_ref(), |w, x| x.record_config(w));
+            w.usize(outs.len());
+            for (o, b) in outs.iter().zip(out_busses) {
+                w.u64(u64::from(o.index));
+                w.usize(o.buf.len());
+                w.u64(b.0);
+            }
+            w.u64(out_set.bits());
             w.usize(midi_provision.len());
             for (uid, latency) in midi_provision {
                 w.u64(*uid);
@@ -423,6 +460,11 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             ramps.record(w);
             touch.record(w);
             monitor.record(w);
+            let crate::fader::GrabState { id, origin, ordinal, at } = grab;
+            w.u64(*id);
+            w.f64(*origin);
+            w.i64(*ordinal);
+            w.i64(*at);
             for (_, fx) in chains {
                 let ClipFx { eq: _, comp: _, eq_on, comp_on, gain_db, lazy, sr: _, ch: _ } = fx;
                 w.bool(*eq_on);

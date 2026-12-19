@@ -1,5 +1,5 @@
 # Builds transit for Windows, macOS and Linux and attaches the archives to the GitHub Release for
-# the tag. Linux is unsigned; Windows is unsigned unless the optional signing secrets are set
+# the tag. Linux is unsigned; Windows tag builds are signed with Azure Artifact Signing, and a signing failure stops the release
 # (docs/releasing.md). macOS ships transit.app on a DMG (packaging/macos/package.sh, in the
 # macos-dmg job with the app icon compiled by the app-icon job), ad-hoc signed unless the optional
 # signing secrets are set (docs/releasing.md), plus a tarball with the bare binary and the bench
@@ -17,6 +17,10 @@ on:
         description: "Only post a test message to Discord (skips the build jobs)"
         type: boolean
         default: false
+      sign:
+        description: "Sign the Windows build with Azure Artifact Signing (nothing is published without a tag)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,6 +31,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # A release build: apps/transit/build.rs refuses the rig-only clock-follow-rig feature.
+  TRANSIT_RELEASE: "1"
+  # The one Rust toolchain every job here installs. A change to it is a deliberate change of its own
+  # (docs/contributing/evidence/hardware-and-ci.md).
+  RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
   build:
@@ -34,6 +43,16 @@ jobs:
     if: ${{ !inputs.discord_test }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Windows signing: every tag build signs, and a manual run signs when its "sign" input is on.
+    # Only that Windows job enters the release-signing environment (its variables and the Azure
+    # federated credential belong to it); every other job and every unsigned run has none.
+    environment: ${{ (matrix.name == 'windows-x86_64' && (github.ref_type == 'tag' || inputs.sign)) && 'release-signing' || '' }}
+    # id-token: the short-lived OIDC token azure/login exchanges for the signing session.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SIGN_WINDOWS: ${{ (github.ref_type == 'tag' || inputs.sign) && 'true' || 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
         shell: bash
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -81,15 +100,15 @@ jobs:
       # the v3 toolset preinstalled on windows-latest cannot compile). The numeric MSI version is the
       # tag without "v" and without any pre-release suffix (v0.2.0 is 0.2.0, v0.1.0-alpha.1 is
       # 0.1.0); the full tag is recorded in the installer's comments and in HKLM\Software\transit.
-      # Optional signing: with WINDOWS_CERTIFICATE_PFX (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD
-      # set, sign.ps1 signs transit.exe, audio-bench.exe (before they go into the MSI and the zip)
-      # and the MSI with signtool; without them it logs "unsigned" and the build continues.
-      - name: Build MSI (Windows)
+      # Signing (Azure Artifact Signing, GitHub OIDC, no stored secret): on a tag build, and on a
+      # manual run with "sign" on, transit.exe and audio-bench.exe are signed before they go into
+      # the MSI and the zip, then the MSI is signed. Signing is required there: a missing setting
+      # or any signing or verification failure fails this job, and publish needs this job. Other
+      # runs skip the signing steps and say so; their files are unsigned.
+      - name: MSI version (Windows)
         if: runner.os == 'Windows'
+        id: msiver
         shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $full = $env:GITHUB_REF_NAME -replace '^v', ''
@@ -101,11 +120,37 @@ jobs:
               if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $full = $Matches[1]; break }
             }
           }
+          if (-not $full) { throw 'no version found (tag or [workspace.package] in Cargo.toml)' }
           $msiVersion = ($full -split '-')[0]
           if ($msiVersion -notmatch '^\d+\.\d+\.\d+$') { throw "version '$full' does not map to an MSI major.minor.build version" }
           Write-Output "MSI version $msiVersion (full version $full)"
-          ./packaging/windows/sign.ps1 target/release/transit.exe target/release/audio-bench.exe
+          "full=$full" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "msi=$msiVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Unsigned build notice (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS != 'true'
+        shell: pwsh
+        run: Write-Output "::notice::Windows files in this run are unsigned (not a tag build, and the sign input is off)."
+      - name: Sign the executables (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/windows-sign
+        with:
+          files: |
+            target/release/transit.exe
+            target/release/audio-bench.exe
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      - name: Build MSI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $full = "${{ steps.msiver.outputs.full }}"
+          $msiVersion = "${{ steps.msiver.outputs.msi }}"
           dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed with exit code $LASTEXITCODE" }
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           wix extension add --global WixToolset.UI.wixext/5.0.2
           if ($LASTEXITCODE -ne 0) { throw "wix extension add failed with exit code $LASTEXITCODE" }
@@ -116,8 +161,18 @@ jobs:
             -d "IconPath=$PWD/assets/app-icon/transit.ico" -o $msi
           if ($LASTEXITCODE -ne 0) { throw "wix build failed with exit code $LASTEXITCODE" }
           Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($msi, '.wixpdb'))
-          ./packaging/windows/sign.ps1 $msi
           Get-Item $msi | Format-Table Name, Length
+      - name: Sign the MSI (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: ./.github/actions/windows-sign
+        with:
+          files: ${{ steps.ver.outputs.name }}.msi
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          account: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          profile: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -144,16 +199,21 @@ jobs:
           https://github.com/transit-audio/transit/issues/new/choose
           "@
           $bench | Set-Content -Encoding utf8 "$d/BENCH-README.txt"
+          $signing = if ($env:SIGN_WINDOWS -eq 'true') {
+            '- The program and the installer are signed. A new publisher has little reputation with SmartScreen yet: if it still warns, click "More info", then "Run anyway".'
+          } else {
+            '- The program and the installer in this build are unsigned. If SmartScreen blocks them, click "More info", then "Run anyway".'
+          }
           @"
           transit for Windows (alpha)
 
           - Audio: native WASAPI and native ASIO are included, plus the standard WASAPI host.
           - Install: run the .msi (the installer, with the Start Menu shortcut and .transit/.transitz file associations). This zip is the portable form: unzip and run transit.exe.
-          - The program and the installer are unsigned. If SmartScreen blocks them, click "More info", then "Run anyway".
+          $signing
           - Settings and logs: %APPDATA%\transit (set TRANSIT_CONFIG_DIR to change).
           - audio-bench.exe and BENCH-README.txt measure your interface; see that file.
 
-          ASIO is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
+          ASIO is a registered trademark of Steinberg Media Technologies GmbH.
           "@ | Set-Content -Encoding utf8 "$d/README-WINDOWS.txt"
           Compress-Archive -Path $d -DestinationPath "$d.zip"
       - name: Package (macOS, Linux)
@@ -188,6 +248,15 @@ jobs:
           https://github.com/transit-audio/transit/issues/new/choose
           EOF
           tar -czf "$d.tar.gz" "$d"
+      # Last check before anything leaves this job: every .exe, .dll and .msi that ships (the
+      # package folder the zip was made from, and the MSI) must carry a valid, trusted, timestamped
+      # signature. A binary added to the package later cannot ship unsigned without failing here.
+      - name: Verify everything shipped is signed (Windows)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        shell: pwsh
+        run: |
+          ./.github/actions/windows-sign/verify.ps1 -Files "${{ steps.ver.outputs.name }}.msi" -RequireAll "${{ steps.ver.outputs.name }}"
+          if (-not $?) { throw 'signature verification failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.ver.outputs.name }}
@@ -276,7 +345,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
         shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -334,9 +403,46 @@ jobs:
           path: transit-v*-macos-arm64.dmg
           if-no-files-found: error
 
+  # Release qualification: the sweeps the push gate (ci.yml) runs as a default subset run in full
+  # here, with TRANSIT_RELEASE_SWEEPS and the release seed counts (docs/contributing/evidence/gates.md,
+  # "Release-only sweeps"). They are simulations and bit-exact comparisons that do not depend on
+  # the platform, so one Linux job runs them; a release publishes only after they pass.
+  qualify:
+    name: qualify (full sweeps)
+    if: ${{ !inputs.discord_test }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      TRANSIT_RELEASE_SWEEPS: "1"
+      TRANSIT_SCHED_SEEDS: "32"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Linux system libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y libasound2-dev pkg-config
+      - name: Install Rust
+        run: rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --no-self-update && rustup default ${{ env.RUST_TOOLCHAIN }} && rustc --version && cargo --version
+        shell: bash
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: qualify
+      - name: System Audio simulations, every callback size
+        run: cargo test --locked -p transit-playback --lib system_audio
+      - name: Print completeness, every rate and channel count
+        run: cargo test --locked -p transit-dsp --test print_completeness
+      - name: Scheduling equivalence, release seed count
+        run: cargo test --locked -p transit-mix --test sched_equivalence --test sched_equivalence_tail
+      - name: Hostile parameters and sessions, release case counts
+        run: cargo test --locked -p transit-engine --test hostile_params --test hostile_sessions
+
   publish:
-    needs: [build, macos-dmg]
-    if: github.ref_type == 'tag'
+    needs: [build, macos-dmg, qualify]
+    # Only a pushed tag publishes. A manual run never does, even when it is started on a tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     # contents: the release and its files. id-token and attestations: the build provenance
     # attestation below (a short-lived signing identity for this run; no stored key).
@@ -356,6 +462,15 @@ jobs:
           path: dist
           pattern: transit-*
           merge-multiple: true
+      # Checksums of the files as they ship: made here, after every build job (and so after Windows
+      # signing) has finished, and before the attestation and the upload, so both cover this file.
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          ls -1 transit-* > /dev/null
+          sha256sum transit-* > "transit-${GITHUB_REF_NAME}-SHA256SUMS.txt"
+          cat "transit-${GITHUB_REF_NAME}-SHA256SUMS.txt"
       # Build provenance: a signed statement, stored by GitHub, that each file below was built by this
       # workflow from this tag's commit. Anyone can check a download with
       # `gh attestation verify <file> --repo transit-audio/transit` (docs/releasing.md). It covers
@@ -386,7 +501,7 @@ jobs:
             cat > "$out" <<'EOF'
           macOS: the `.dmg` holds `transit.app`; open it and drag transit to Applications. The app is unsigned (ad-hoc signed only) unless these notes say notarized. If macOS blocks it, run `xattr -dr com.apple.quarantine /Applications/transit.app` (or right-click the app and choose Open). The `.tar.gz` holds the bare binary and `audio-bench`; the same command applies to the binary.
 
-          Windows: the `.msi` installs transit and `audio-bench.exe` to Program Files (per-machine, needs administrator approval), with a Start Menu shortcut and the `.transit` and `.transitz` file associations; the `.zip` is the portable form. Both are unsigned unless these notes say signed: SmartScreen will warn, so click "More info", then "Run anyway".
+          Windows: the `.msi` installs transit and `audio-bench.exe` to Program Files (per-machine, needs administrator approval), with a Start Menu shortcut and the `.transit` and `.transitz` file associations; the `.zip` is the portable form. Both are signed. A new publisher has little reputation with SmartScreen yet: if it still warns, click "More info", then "Run anyway".
 
           Each archive also carries `audio-bench` and `BENCH-README.txt`: cable an output to an input and measure your interface without building anything.
           - windows-x86_64: transit with native WASAPI and native ASIO; `audio-bench.exe` with native WASAPI, native ASIO and cpal WASAPI.

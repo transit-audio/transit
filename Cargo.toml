@@ -111,6 +111,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# A test-only ordering mutation of the input history (crates/playback/src/record/history.rs), built
+# with RUSTFLAGS="--cfg transit_history_mutation=\"reader_fence\"" to show a weak-memory run catches it.
+# "press_fence" removes the fence in the record start's `pending_press` (crates/playback/src/record/start.rs),
+# "reader_press_fence" the one in its `Reader::press`. "consume_fence" and "begun_fence" weaken Main's
+# side of option B's keyed checks K1 and K2 (crates/playback/src/midi_capture.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(transit_history_mutation, values("reader_fence", "press_fence", "reader_press_fence", "consume_fence", "begun_fence"))'] }
 
 [workspace.lints.clippy]
 dbg_macro = "warn"
@@ -119,6 +125,58 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 
 [profile.dev.package."*"]
+opt-level = 2
+
+# DSP-heavy workspace crates: optimized in the dev and test profiles too (their tests are the long ones; opt-level 2 measured as fast as 3 and quicker to rebuild).
+[profile.dev.package.transit-math]
+opt-level = 2
+
+[profile.dev.package.transit-resample]
+opt-level = 2
+
+[profile.dev.package.transit-dsp]
+opt-level = 2
+
+[profile.dev.package.transit-macro-osc]
+opt-level = 2
+
+[profile.dev.package.transit-resonator]
+opt-level = 2
+
+[profile.dev.package.transit-modal-voice]
+opt-level = 2
+
+[profile.dev.package.transit-granular]
+opt-level = 2
+
+[profile.dev.package.transit-texture]
+opt-level = 2
+
+[profile.dev.package.transit-modulator]
+opt-level = 2
+
+[profile.dev.package.transit-random-sequencer]
+opt-level = 2
+
+[profile.dev.package.transit-multiband-dynamics]
+opt-level = 2
+
+[profile.dev.package.transit-parametric-eq]
+opt-level = 2
+
+[profile.dev.package.transit-sampler-core]
+opt-level = 2
+
+[profile.dev.package.transit-instrument-core]
+opt-level = 2
+
+[profile.dev.package.transit-state-record]
+opt-level = 2
+
+[profile.dev.package.transit-mix]
+opt-level = 2
+
+[profile.dev.package.transit-playback]
 opt-level = 2
 
 [profile.dev]

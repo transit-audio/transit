@@ -11,6 +11,8 @@ const FIT_POINTS: usize = 64;
 // can repeat the same millisecond tick; a few adjacent callbacks cannot fit its rate.
 const FIT_SPACING_NS: u64 = 4_000_000;
 const MIN_FIT_SPAN_NS: u64 = 100_000_000;
+// Newest points that must agree at the nominal rate before a failed fit is taken as a step.
+const STEP_RECOVERY_POINTS: usize = 4;
 const HORIZON_NS: u64 = 100_000_000;
 const MAX_LOCAL_SPAN: i128 = 1 << 40;
 const MAX_RESIDUAL_NS: f64 = 2_000_000.0;
@@ -290,27 +292,12 @@ impl ClockMap {
         self.frame_window(frame)?;
         Ok(frame)
     }
-    /// The device frame at `host_ns` by this map's line, without its validity time or frame
-    /// window: a placement whose current map is gone falls back to the last one it saw (#587).
-    pub fn project_frame(&self, key: ClockKey, host_ns: u64) -> Result<u64, Unavailable> {
-        if key != self.key {
-            return Err(Unavailable::WrongClock);
-        }
-        self.frame_at(host_ns)
-    }
     fn frame_at(&self, host_ns: u64) -> Result<u64, Unavailable> {
         let delta = i128::from(host_ns) - i128::from(self.host_origin);
         if delta.abs() > MAX_LOCAL_SPAN {
             return Err(Unavailable::Arithmetic);
         }
         checked_round(self.frame_origin, (delta as f64 - self.offset) / self.ns_per_frame)
-    }
-    /// Whether `host_ns` falls after the frames this valid map covers, its bounded projection
-    /// included: a stream that keeps running will observe it, so a placement waits for a later map
-    /// rather than projecting further (#429: at a 2048-frame period a recording start lies more than
-    /// the 100 ms projection past the input's last observation).
-    pub fn is_ahead(&self, key: ClockKey, host_ns: u64, now: u64) -> bool {
-        self.valid(key, now).is_ok() && self.frame_at(host_ns).is_ok_and(|frame| frame > self.last_frame)
     }
     /// The supported device-frame range, including the bounded future projection.
     /// Historical coverage follows the retained observation span (normally at least
@@ -326,6 +313,10 @@ impl ClockMap {
     }
     pub fn estimated_rate(&self) -> f64 {
         1e9 / self.ns_per_frame
+    }
+    /// The fitted host nanoseconds per frame.
+    pub fn ns_per_frame(&self) -> f64 {
+        self.ns_per_frame
     }
     /// The fitted host time per frame, in femtoseconds (10^-15 s), rounded; 0 when it is not a
     /// finite positive number. A few float operations: callback safe.
@@ -419,7 +410,10 @@ impl ClockFitter {
             *slot = Some(observation);
         }
         self.len += 1;
-        let result = self.fit();
+        let mut result = self.fit();
+        if result.is_err_and(|error| error != Unavailable::WarmingUp) && self.restart_on_step() {
+            result = self.fit();
+        }
         match result {
             Ok(map) => {
                 self.map = Some(map);
@@ -434,6 +428,41 @@ impl ClockFitter {
                 Err(error)
             }
         }
+    }
+
+    /// A failed fit whose newest points agree at the nominal rate is a step (a gap with no frames),
+    /// not noise: every older point sits off the new line. Keep only the newest points, so a refit
+    /// can publish once they span the minimum fit span.
+    fn restart_on_step(&mut self) -> bool {
+        if self.len < STEP_RECOVERY_POINTS {
+            return false;
+        }
+        let start = self.len - STEP_RECOVERY_POINTS;
+        let mut frames = [(0i128, 0i128); STEP_RECOVERY_POINTS];
+        let mut hosts = [(0i128, 0i128); STEP_RECOVERY_POINTS];
+        for ((frame, host), observation) in frames.iter_mut().zip(&mut hosts).zip(self.points[start..self.len].iter().flatten()) {
+            *frame = (i128::from(observation.first_frame), i128::from(observation.stamp.backend_frame_ns));
+            *host = (i128::from(observation.stamp.backend_callback_ns), i128::from(observation.stamp.host_callback_ns));
+        }
+        let Some(last) = self.points.get(self.len - 1).copied().flatten() else {
+            return false;
+        };
+        let (Ok(frame_line), Ok(host_line)) = (Line::fit(&frames), Line::fit(&hosts)) else {
+            return false;
+        };
+        let ns_per_frame = frame_line.slope * host_line.slope;
+        let nominal_period = 1e9 / f64::from(last.nominal_rate);
+        let residual_ns = host_line.residual + frame_line.residual * host_line.slope;
+        if !(0.995..=1.005).contains(&(ns_per_frame / nominal_period)) || !(0.995..=1.005).contains(&host_line.slope) || residual_ns > MAX_RESIDUAL_NS
+        {
+            return false;
+        }
+        self.points.rotate_left(start);
+        self.points[STEP_RECOVERY_POINTS..].fill(None);
+        self.len = STEP_RECOVERY_POINTS;
+        self.counts.discontinuities = self.counts.discontinuities.saturating_add(1);
+        self.map = None;
+        true
     }
 
     fn fit(&mut self) -> Result<ClockMap, Unavailable> {
@@ -533,6 +562,15 @@ pub struct ClockReport {
     pub map: Option<ClockMap>,
     pub publication: PublicationCounts,
     pub fitting: FitCounts,
+    /// Whether the clock has settled, for readers that show or gate on it (the External
+    /// Instrument's Measure, its card): judged on the clock worker with hysteresis (settled after
+    /// a map with no invalidation for [`service::SETTLE_QUIET_NS`]; unsettled on an invalidation,
+    /// or with no map for [`service::SETTLE_GAP_NS`]), so a steady device gives one answer while
+    /// single fits come and go. Not placement evidence: a placement reads `map` and `fitting`,
+    /// which this does not change.
+    pub settled: bool,
+    /// Host time at which the worker judged `settled` (0 for a report not from the service).
+    pub settled_at_ns: u64,
 }
 
 /// Unique per stream incarnation, including failed opens. This is control-thread work.
@@ -567,16 +605,30 @@ impl ClockReader {
     }
 
     fn poll_with(&mut self, now: impl FnOnce() -> Option<u64>) -> ClockReport {
+        self.poll_each(now, |_| {})
+    }
+
+    /// [`Self::poll_with`], handing each drained observation to `each` after the fitter has seen
+    /// it (the clock worker's recording-placement tap). Same bound: at most `OBSERVATIONS`.
+    pub(crate) fn poll_each(&mut self, now: impl FnOnce() -> Option<u64>, mut each: impl FnMut(Observation)) -> ClockReport {
         let reader = &mut self.inner;
         for _ in 0..OBSERVATIONS {
             let Some(observation) = reader.observations.pop() else {
                 break;
             };
             let _ = reader.fitter.observe(observation);
+            each(observation);
         }
         let now = now();
         let map = reader.fitter.map().filter(|map| now.is_some_and(|now| map.valid(map.key, now).is_ok()));
-        ClockReport { map, publication: reader.observations.counts(), fitting: reader.fitter.counts() }
+        // Without the service there is no history to judge by: settled means a map now.
+        ClockReport {
+            map,
+            publication: reader.observations.counts(),
+            fitting: reader.fitter.counts(),
+            settled: map.is_some(),
+            settled_at_ns: now.unwrap_or(0),
+        }
     }
 }
 
@@ -585,13 +637,14 @@ mod tests;
 
 pub mod service;
 
-#[cfg(test)]
-pub(crate) mod stepped;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod stepped;
 
 /// Native device clocks are maintained independently of UI progress.
 pub(crate) struct MaintainedClock {
     service: Box<service::ClockService>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     stepped: Option<stepped::HostClock>,
 }
 impl MaintainedClock {
@@ -604,12 +657,21 @@ impl MaintainedClock {
     pub(crate) fn key(&self) -> ClockKey {
         self.service.key()
     }
+    /// Host time H now, in nanoseconds, as this clock's maintenance reads it (a test's stepped host
+    /// clock when one is installed): the time base of a punch's press (ADR 0073 definition 1.6).
+    pub(crate) fn now_ns(&self) -> Option<u64> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(clock) = &self.stepped {
+            return Some(clock.now_ns());
+        }
+        HostOrigin::default().now_ns()
+    }
     pub(crate) fn take_audio_reader(&mut self) -> Option<service::SnapshotReader> {
         self.service.take_audio_reader()
     }
 
     pub(crate) fn start(reader: ClockReader) -> std::io::Result<Self> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = stepped::installed() {
             let now = clock.clone();
             let service = service::ClockService::start_with(reader, move || Some(now.now_ns()), service::PERIOD)?;
@@ -617,12 +679,12 @@ impl MaintainedClock {
         }
         Ok(Self {
             service: Box::new(service::ClockService::start(reader)?),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             stepped: None,
         })
     }
     pub(crate) fn report(&mut self) -> ClockReport {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = &self.stepped {
             return self.service.report_at(clock.now_ns());
         }

@@ -681,10 +681,28 @@ pub type RenderCallback = Box<dyn FnMut(&mut RenderBlock<'_>) + Send + 'static>;
 pub type CaptureCallback = Box<dyn FnMut(&mut CaptureBlock<'_>) + Send + 'static>;
 pub type ErrorCallback = Box<dyn FnMut(StreamError) + Send + 'static>;
 
+/// How a backend's output stamps know the output delay (ADR 0072 rule 2.15): what its
+/// `backend_frame_ns − backend_callback_ns` counts. Nothing is estimated to fill a gap. A figure
+/// checked by an output-only measurement would be "verified"; no backend has one, so there is no
+/// such declaration (a loop calibration does not make one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputProvenance {
+    /// The stamp includes the driver's or the API's output figure; nothing in transit checks it.
+    ReportedByDriver,
+    /// The stamp counts the backend's buffering but not the device's own latency.
+    BufferOnly,
+    /// The stamp includes no output delay.
+    NotReported,
+}
+
 /// One audio system.
 pub trait Backend {
     /// The name of the audio system ("WASAPI", "ASIO", ...).
     fn system(&self) -> &str;
+    /// How this system's output stamps know the output delay (ADR 0072 rule 2.15).
+    fn output_provenance(&self) -> OutputProvenance {
+        OutputProvenance::NotReported
+    }
     /// The devices of the system for one direction (can take a moment: call on a control thread).
     fn endpoints(&self, direction: Direction) -> Result<Vec<Endpoint>, OpenError>;
     /// Choose the output endpoint and the formats to try ([`OutputWish`]).

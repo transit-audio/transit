@@ -16,6 +16,7 @@ mod consolidated;
 pub use consolidated::ConsolidatedJob;
 /// File > Bounce in real time through the live device (ADR 0027).
 mod realtime;
+pub mod render_jobs;
 #[cfg(test)]
 pub(crate) use realtime::FakeRender;
 pub(crate) use realtime::REFUSED_TRANSPORT as REALTIME_REFUSED_TRANSPORT;
@@ -209,6 +210,8 @@ pub struct FinishState {
     pub path_job: Option<transit_engine::io::PathBounce>,
     /// The consolidated track export on its worker, polled per frame.
     pub consolidated_job: Option<ConsolidatedJob>,
+    /// Export Stems, DAWproject export or a track print, a slice per frame (ADR 0018 G.2).
+    pub render: Option<render_jobs::RenderRun>,
     /// The parameters of the last `file.bounce_paths` job the form started.
     pub paths_request: Option<Value>,
     pub layout: FinishLayout,
@@ -297,13 +300,22 @@ pub fn rect(r: R4) -> Rect {
 }
 
 /// Quit ends every render and export under way (#789): the run path's Quit (here, through
-/// [`refuses`]) and the start of closing from any entry path (the control channel's `app.quit` sets
-/// the quit flag directly). Every kind of render job a branch adds is ended here, so closing never
-/// shuts plug-in hosting down under a render still using it.
+/// [`refuses`]), a quitting answer to the quit question (`closing::quit_question`: File > Quit and
+/// the window's close button ask before anything is cancelled) and the start of closing from any
+/// entry path (the control channel's `app.quit` sets the quit flag directly). Every kind of render job a branch adds is ended here, so closing never
+/// shuts plug-in hosting down under a render still using it: the stepped render (a print or a
+/// DAWproject export, ADR 0018 G.2) is dropped here, which sends its hosted instances to their host
+/// threads (E.6) before the close's plug-in host step queues the shutdown behind them.
 pub(crate) fn cancel_renders_for_close(app: &mut StudioApp) {
-    if app.finish.job.is_none() && app.finish.path_job.is_none() && app.finish.consolidated_job.is_none() && app.finish.realtime.running.is_none() {
+    if app.finish.render.is_none()
+        && app.finish.job.is_none()
+        && app.finish.path_job.is_none()
+        && app.finish.consolidated_job.is_none()
+        && app.finish.realtime.running.is_none()
+    {
         return;
     }
+    app.cancel_render();
     let _ = app.admit(crate::host::Cause::RenderCancel);
     app.finish.job = None;
     app.finish.path_job = None;
@@ -314,6 +326,16 @@ pub(crate) fn cancel_renders_for_close(app: &mut StudioApp) {
 /// A session-replacing command while a bounce holds its own copy of the session is refused (two
 /// large sessions could run out of memory); Quit cancels the bounce.
 pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
+    // A print job runs its command again on the document it started on: nothing may change it
+    // meanwhile (Quit cancels the render, as for an export).
+    if app.finish.render.is_some() {
+        if id == "app.quit" {
+            cancel_renders_for_close(app);
+            return false;
+        }
+        app.status.set("Finish or cancel the render first");
+        return true;
+    }
     if app.finish.job.is_none() && app.finish.path_job.is_none() && app.finish.consolidated_job.is_none() && app.finish.realtime.running.is_none() {
         return false;
     }
@@ -703,6 +725,8 @@ impl StudioApp {
 
     /// Cancel the bounce form or the bounce being rendered (its part file is removed).
     pub fn cancel_bounce(&mut self) {
+        // A stepped render (Export Stems, DAWproject, a track print) says its own cancel.
+        self.cancel_render();
         if let Some(job) = &self.finish.consolidated_job {
             job.cancel();
         }
@@ -727,17 +751,16 @@ impl StudioApp {
             self.status.set(format!("Unfroze {name}: its plug-ins are back"));
             return Ok(r);
         }
-        let r = self.run("track.freeze", json!({"tracks": [t.0]}))?;
-        self.status.set(format!("Froze {name} to audio: its plug-ins are off (Unfreeze to edit)"));
-        Ok(r)
+        // Rendered a slice per frame in the progress window (ADR 0018 G.2); the status line says so
+        // when the freeze applied (one undo step).
+        self.start_render("track.freeze", json!({"tracks": [t.0]}), format!("Freezing {name}"), render_jobs::Then::Freeze { name })
     }
 
     /// Track > Flatten (`track.flatten`): the track becomes audio, the instrument and inserts go.
     pub fn flatten_track(&mut self, t: TrackId) -> Result<Value, String> {
         let name = self.track_name(t);
-        let r = self.run("track.flatten", json!({"tracks": [t.0]}))?;
-        self.status.set(format!("Flattened {name} to audio; its instrument and inserts are removed (Undo restores them)"));
-        Ok(r)
+        // Rendered a slice per frame in the progress window (ADR 0018 G.2).
+        self.start_render("track.flatten", json!({"tracks": [t.0]}), format!("Flattening {name}"), render_jobs::Then::Flatten { name })
     }
 
     // ---- Undo history ----
@@ -834,6 +857,9 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
         return;
     }
     app.show_render_message();
+    if app.finish.render.is_some() {
+        return render_jobs::step(app, ctx);
+    }
     if app.finish.consolidated_job.is_some() {
         return step_consolidated_bounce(app, ctx);
     }
@@ -851,7 +877,12 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
         }
         Ok(Some(done)) => {
             app.finish.layout.last_bounce = Some(json!({"path": path, "seconds": secs, "bytes": done.bytes, "peak_db": done.peak_db}));
-            format!("Exported to {path} ({secs:.1} s, peak {:.1} dBFS)", done.peak_db)
+            let mut status = format!("Exported to {path} ({secs:.1} s, peak {:.1} dBFS)", done.peak_db);
+            // ADR 0018 E.4: the hosted inserts and instruments that rendered silent or partly.
+            for x in job.plugin_issues() {
+                status.push_str(&format!(" {}", transit_engine::io::issue_entry(app.engine.session(), &x)));
+            }
+            status
         }
         Err(e) => e.to_string(),
     });
@@ -877,6 +908,10 @@ fn step_consolidated_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             if let Some(notice) = done.notice {
                 status.push_str(&format!(". {notice}"));
             }
+            // ADR 0018 E.4: the hosted inserts and instruments that rendered silent or partly.
+            for entry in &done.plugin_issues {
+                status.push_str(&format!(" {entry}"));
+            }
             status
         }
         Some(Err(e)) => e,
@@ -901,7 +936,12 @@ fn step_path_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             let empty: Vec<&str> = done.stems.iter().filter(|s| s.empty).map(|s| s.path.as_str()).collect();
             app.finish.layout.last_bounce = Some(json!({"dir": dir, "files": done.stems.len(), "empty": empty}));
             let note = if empty.is_empty() { String::new() } else { format!("; silent: {}", empty.join(", ")) };
-            format!("Exported {} stems to {dir}{note}", done.stems.len())
+            let mut status = format!("Exported {} stems to {dir}{note}", done.stems.len());
+            // ADR 0018 E.4: the hosted inserts and instruments that rendered silent or partly.
+            for entry in &done.plugin_issues {
+                status.push_str(&format!(" {entry}"));
+            }
+            status
         }
         Err(e) => e.to_string(),
     });
@@ -963,6 +1003,11 @@ fn choices_with_help(
 
 /// File > Export Audio: the form, then the progress window with Cancel (or Escape).
 pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
+    // The quit question names the render and stands alone over it; the render runs on meanwhile.
+    if matches!(app.dialog, Some(Dialog::QuitRendering { .. })) {
+        app.finish.layout.bounce = None;
+        return;
+    }
     if let Some((bar, of, fraction)) = app.realtime_progress() {
         let mut cancel = crate::modal::escape(ctx, crate::modal::layer_of(egui::Id::new("bounce_realtime")));
         crate::chrome::raw_modal(ctx, egui::Id::new("bounce_realtime")).show(ctx, |ui| {
@@ -983,18 +1028,26 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         app.finish.layout.bounce = None;
         return;
     }
+    // What a render waits for while the plug-in main thread makes or services its plug-ins (ADR
+    // 0018 E.2): "Waiting for <plug-in>: <what the host runs now>".
     let running = match (&app.finish.job, &app.finish.path_job, &app.finish.consolidated_job) {
-        (Some(j), _, _) => Some((j.path().file_name().unwrap_or_default().to_string_lossy().into_owned(), j.progress())),
-        (None, Some(j), _) => Some((format!("{} stems", j.files().len()), j.progress())),
-        (None, None, Some(j)) => Some(("consolidated tracks".to_string(), j.progress())),
+        _ if app.finish.render.is_some() => app.finish.render.as_ref().map(render_jobs::RenderRun::shown),
+        (Some(j), _, _) => Some((j.path().file_name().unwrap_or_default().to_string_lossy().into_owned(), j.progress(), j.waiting_for())),
+        (None, Some(j), _) => Some((format!("{} stems", j.files().len()), j.progress(), j.waiting_for())),
+        (None, None, Some(j)) => Some(("consolidated tracks".to_string(), j.progress(), None)),
         (None, None, None) => None,
     };
-    if let Some((name, progress)) = running {
+    if let Some((name, progress, waiting)) = running {
         let mut cancel = crate::modal::escape(ctx, crate::modal::layer_of(egui::Id::new("bounce_progress")));
         crate::chrome::raw_modal(ctx, egui::Id::new("bounce_progress")).show(ctx, |ui| {
             ui.set_width(320.0);
-            ui.label(egui::RichText::new(format!("Exporting {name}")).strong());
+            // A stepped render's title says what it does ("Freezing Bass"); exports keep theirs.
+            let title = if app.finish.render.is_some() { name.clone() } else { format!("Exporting {name}") };
+            ui.label(egui::RichText::new(title).strong());
             ui.add(egui::ProgressBar::new(progress));
+            if let Some(waiting) = &waiting {
+                ui.label(egui::RichText::new(waiting).color(TOKENS.text_dim));
+            }
             ui.horizontal(|ui| {
                 let b = ui.button("Cancel");
                 app.finish.cancel = crate::arrange::r4(b.rect);
@@ -1163,12 +1216,8 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         // The host offers a save dialog only: the folder of the file picked is the folder.
         // The dialog starts in the form's folder (#385).
         let name = std::path::Path::new(&f.dir).join(format!("{}_stems", transit_engine::io::sanitize_name(&s.name)));
-        if let Some(p) = app
-            .services
-            .pick_save
-            .as_ref()
-            .and_then(|pick| pick(&name.to_string_lossy()))
-            .and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()))
+        if let Some(p) =
+            app.os_pick_save(&name.to_string_lossy()).and_then(|p| std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()))
         {
             f.dir = p;
         }
@@ -1176,7 +1225,7 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         let named = fit_extension(std::path::Path::new(&f.path), &f.format);
         // The full path: the dialog starts in the form's folder (#385).
         let name = if named.file_name().is_some() { named } else { named.join("bounce.wav") };
-        if let Some(p) = app.services.pick_save.as_ref().and_then(|pick| pick(&name.to_string_lossy())) {
+        if let Some(p) = app.os_pick_save(&name.to_string_lossy()) {
             f.path = p;
         }
     }

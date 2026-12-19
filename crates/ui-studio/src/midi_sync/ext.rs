@@ -141,7 +141,10 @@ pub(crate) fn button(app: &mut StudioApp, ui: &mut Ui) -> Option<ExtDrawn> {
     let mut shown = None;
     if response.hovered() {
         if rested >= delay {
-            let content = follow.pane();
+            let mut content = follow.pane();
+            if let Some(tempo) = app.followed_tempo() {
+                content = super::clock_tempo::with_tempo(content, tempo.text());
+            }
             shown = Some((pane(ui.ctx(), id.with("pane"), rect, &content), content));
         } else {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(delay - rested));

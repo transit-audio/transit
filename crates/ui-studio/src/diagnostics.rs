@@ -166,56 +166,7 @@ pub fn tail_log(path: &Path, lines: usize) -> Vec<String> {
     all[all.len().saturating_sub(lines)..].iter().map(|l| (*l).to_owned()).collect()
 }
 
-/// What the finished text hides: the home folder and the user name.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Redaction {
-    pub home: Option<String>,
-    pub user: Option<String>,
-}
-
-impl Redaction {
-    /// From the environment of this process.
-    pub fn from_env() -> Redaction {
-        let var = |names: &[&str]| names.iter().find_map(|n| std::env::var(n).ok()).filter(|v| !v.trim().is_empty());
-        Redaction { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER", "LOGNAME"]) }
-    }
-
-    /// `text` with the home folder (either slash direction) replaced by `~` and the user name by
-    /// `<user>`, case-insensitively. A user name shorter than three characters is left alone: it
-    /// would damage ordinary words.
-    pub fn apply(&self, text: &str) -> String {
-        let mut out = text.to_owned();
-        if let Some(home) = self.home.as_deref().map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| h.len() >= 2) {
-            out = replace_ci(&out, home, "~");
-            out = replace_ci(&out, &home.replace('\\', "/"), "~");
-            out = replace_ci(&out, &home.replace('/', "\\"), "~");
-        }
-        if let Some(user) = self.user.as_deref().map(str::trim).filter(|u| u.len() >= 3) {
-            out = replace_ci(&out, user, "<user>");
-        }
-        out
-    }
-}
-
-/// ASCII case-insensitive replace of every `needle`.
-fn replace_ci(text: &str, needle: &str, with: &str) -> String {
-    if needle.is_empty() {
-        return text.to_owned();
-    }
-    if !needle.is_ascii() {
-        return text.replace(needle, with);
-    }
-    let (lower, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some(i) = lower[at..].find(&needle) {
-        out.push_str(&text[at..at + i]);
-        out.push_str(with);
-        at += i + needle.len();
-    }
-    out.push_str(&text[at..]);
-    out
-}
+pub use crate::redaction::{Redaction, owner_from_computer_name, plist_computer_names};
 
 /// A MIDI port in the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +197,26 @@ pub struct Midi {
     /// and Active Sensing excluded); `Some(None)`: nothing heard yet; `None`: not tracked
     /// (`transit --report`).
     pub last_heard: Option<Option<(String, Option<u8>)>>,
+    /// The output device clock as MIDI out and Measure read it ([`clock_line`]); `None` without a
+    /// Player.
+    pub clock: Option<String>,
+}
+
+/// The output device clock's line: settled (what Measure gates on), whether a map is valid now,
+/// and the fitter's counts, so a report tells a clock whose single fits come and go (rejected
+/// fits, no invalidations) from one that restarts.
+pub fn clock_line(report: Option<transit_playback::device_clock::ClockReport>) -> String {
+    let Some(r) = report else { return "Output clock: not maintained".into() };
+    let map = r.map.map_or_else(|| "no map now".to_owned(), |m| format!("map now {:?}, residual {:.0} us", m.quality, m.residual_ns / 1e3));
+    let f = r.fitting;
+    format!(
+        "Output clock: {} \u{b7} {map} \u{b7} fits rejected {}, invalid stamps {}, discontinuities {}, publications dropped {}",
+        if r.settled { "settled" } else { "not settled" },
+        f.rejected_fits,
+        f.invalid,
+        f.discontinuities,
+        r.publication.dropped
+    )
 }
 
 impl Midi {
@@ -265,6 +236,9 @@ impl Midi {
         }
         if let Some(note) = &self.note {
             out.push(format!("Note: {note}"));
+        }
+        if let Some(clock) = &self.clock {
+            out.push(clock.clone());
         }
         let session = self.session_mappings.map_or("no session".to_owned(), |n| format!("{n} session"));
         let in_force = self.in_force.map_or(String::new(), |n| format!(" ({n} in force)"));
@@ -578,6 +552,7 @@ impl crate::StudioApp {
                     let (activity, port) = player.midi_activity();
                     let port = if port.is_empty() { "an input that is closed now".to_owned() } else { port };
                     midi.last_heard = Some((activity.count > 0).then(|| (port, midi_channel(activity.bytes[0]))));
+                    midi.clock = Some(clock_line(player.clock_report()));
                 }
                 Err(e) => midi.note = Some(format!("MIDI status unavailable: {e}")),
             },
@@ -623,9 +598,7 @@ impl crate::StudioApp {
     /// plug-in and the call.
     pub(crate) fn plugin_host_lines(&self) -> Vec<String> {
         let Some(p) = &self.player else { return Vec::new() };
-        // Given-up threads whose call returned are parked, not stuck: listed too (#205 review).
-        let stuck = p.plugin_host_stuck().into_iter().map(|s| s.line());
-        stuck.chain(p.plugin_host_quarantined().iter().map(transit_playback::Quarantined::line)).collect()
+        p.plugin_host_stuck().into_iter().map(|s| s.line()).collect()
     }
 
     /// Starts collecting the report for the clipboard. The helper programs run on a worker thread;
@@ -789,10 +762,11 @@ mod tests {
                 profile_mappings: 5,
                 in_force: Some(6),
                 last_heard: Some(Some(("Keystation 49".into(), Some(10)))),
+                clock: Some(clock_line(None)),
             },
             open_asio_driver: None,
             strips: Vec::new(),
-            plugin_host: vec!["Plug-in host: Guitar Rig 7 stuck in a window message (its editor or a dialog it opened) for 240 s".into()],
+            plugin_host: vec!["Plug-in host: Tape Hiss Pro stuck in a window message (its editor or a dialog it opened) for 240 s".into()],
             deferred_services: 3,
             note_view_dropped: Some(7),
             unplaced_takes: Vec::new(),
@@ -902,7 +876,7 @@ mod tests {
             "Callbacks: 42",
             "Log folder: /home/alice/.config/transit/logs",
             "WARN something",
-            "Plug-in host: Guitar Rig 7 stuck in a window message (its editor or a dialog it opened) for 240 s",
+            "Plug-in host: Tape Hiss Pro stuck in a window message (its editor or a dialog it opened) for 240 s",
             "Request servicing deferred until a plug-in call returned: 3",
             "Note view events dropped (inserts that read notes): 7",
         ] {
@@ -967,6 +941,21 @@ mod tests {
         assert!(text.contains("  Output: Dummy \u{b7} 0 ch"), "{text}");
     }
 
+    /// The output clock's line tells a clock whose single fits come and go (fits rejected, no
+    /// invalidation, still settled) from one that restarts.
+    #[test]
+    fn the_clock_line_says_settled_the_map_and_the_fitter_counts() {
+        use transit_playback::device_clock::{ClockReport, FitCounts};
+        let fitting = FitCounts { rejected_fits: 1532, ..FitCounts::default() };
+        let report = ClockReport { map: None, publication: Default::default(), fitting, settled: true, settled_at_ns: 1 };
+        assert_eq!(
+            clock_line(Some(report)),
+            "Output clock: settled \u{b7} no map now \u{b7} fits rejected 1532, invalid stamps 0, discontinuities 0, publications dropped 0"
+        );
+        let report = ClockReport { settled: false, fitting: FitCounts { invalid: 1, ..FitCounts::default() }, ..report };
+        assert!(clock_line(Some(report)).starts_with("Output clock: not settled \u{b7} no map now \u{b7} fits rejected 0, invalid stamps 1"));
+    }
+
     #[test]
     fn the_midi_section_lists_ports_open_state_mappings_and_the_last_source() {
         let text = fake().render(&Redaction::default());
@@ -974,6 +963,7 @@ mod tests {
         assert_eq!(
             midi,
             "== MIDI ==\nInput: Keystation 49 \u{b7} open\nInput: loopMIDI Port \u{b7} not open\nOutput: Model 12 \u{b7} open\n\
+             Output clock: not maintained\n\
              MIDI Learn mappings: 2 session, 5 controller profile (6 in force)\nLast heard: Keystation 49, channel 10\n\n"
         );
         let report_mode = Midi {
@@ -1018,15 +1008,98 @@ mod tests {
 
     #[test]
     fn redaction_hides_the_home_folder_and_user_name_everywhere() {
-        let r = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()) };
+        let r = Redaction { home: Some("/home/alice".into()), user: Some("alice".into()), host: None, ..Redaction::default() };
         let text = fake().render(&r);
         assert!(!text.to_lowercase().contains("alice"), "{text}");
         assert!(text.contains("Log folder: ~/.config/transit/logs"));
         assert!(text.contains("INFO opened ~/Music/song.transit"));
-        let win = Redaction { home: Some(r"C:\Users\Alice".into()), user: Some("Alice".into()) };
+        let win = Redaction { home: Some(r"C:\Users\Alice".into()), user: Some("Alice".into()), host: None, ..Redaction::default() };
         assert_eq!(win.apply(r"C:\Users\Alice\AppData and C:/users/alice/x by ALICE"), r"~\AppData and ~/x by <user>");
-        let short = Redaction { home: None, user: Some("al".into()) };
+        let short = Redaction { home: None, user: Some("al".into()), host: None, ..Redaction::default() };
         assert_eq!(short.apply("alone"), "alone", "a short name is not replaced");
+    }
+
+    #[test]
+    fn the_macos_preferences_plist_names_the_computer_three_ways() {
+        let plist = "<plist><dict><key>System</key><dict><key>System</key><dict>            <key>ComputerName</key>
+<string>Alice&apos;s MacBook Pro</string>            <key>HostName</key><string>alices-mbp.example</string>            <key>LocalHostName</key><string>Alices-MacBook-Pro</string></dict></dict></dict></plist>";
+        assert_eq!(plist_computer_names(plist), ["Alice's MacBook Pro", "alices-mbp.example", "Alices-MacBook-Pro"]);
+        assert!(plist_computer_names("<plist><dict><key>ComputerName</key><string>  </string></dict></plist>").is_empty());
+        assert!(plist_computer_names("not a plist").is_empty());
+        let r = Redaction { aliases: plist_computer_names(plist), ..Redaction::default() };
+        assert_eq!(r.apply("Alices-MacBook-Pro and ALICE'S MACBOOK PRO"), "<computer> and <computer>");
+    }
+
+    #[test]
+    fn the_macos_plist_decodes_numeric_character_references() {
+        let plist = "<key>ComputerName</key><string>Alice&#8217;s Mac</string><key>LocalHostName</key><string>Alice&#x2019;s&#xZZ;</string>";
+        assert_eq!(plist_computer_names(plist), ["Alice\u{2019}s Mac", "Alice\u{2019}s&#xZZ;"]);
+    }
+
+    #[test]
+    fn the_owner_is_the_name_in_front_of_the_possessive() {
+        assert_eq!(owner_from_computer_name("Alice's MacBook Pro").as_deref(), Some("Alice"));
+        assert_eq!(owner_from_computer_name("Alice\u{2019}s iPad").as_deref(), Some("Alice"));
+        assert_eq!(owner_from_computer_name("Mary Ann's Mac").as_deref(), Some("Mary Ann"));
+        assert_eq!(owner_from_computer_name("MacBook Pro"), None);
+        assert_eq!(owner_from_computer_name("'s Mac"), None);
+        assert_eq!(owner_from_computer_name("Al's Mac"), None, "under three characters is not replaced anywhere");
+    }
+
+    #[test]
+    fn an_owner_hides_in_other_devices_named_after_the_person() {
+        let r = Redaction { owners: vec!["Alice".into()], ..Redaction::default() };
+        assert_eq!(r.apply("Alice's iPad, ALICE, malice"), "<user>'s iPad, <user>, m<user>");
+        // Control: without the owner the iPad's name goes through.
+        assert_eq!(Redaction::default().apply("Alice's iPad"), "Alice's iPad");
+    }
+
+    #[test]
+    fn a_computer_name_matches_whole_words_but_a_user_name_matches_anywhere() {
+        let host = Redaction { host: Some("mac".into()), aliases: vec!["Studio".into()], ..Redaction::default() };
+        assert_eq!(
+            host.apply("Macro Oscillator, mac, MAC-usb, Studio 68c, Studios"),
+            "Macro Oscillator, <computer>, <computer>-usb, <computer> 68c, Studios"
+        );
+        // A user name keeps the substring rule: missing an identity is worse than damaging a gear name.
+        let user = Redaction { user: Some("art".into()), ..Redaction::default() };
+        assert_eq!(user.apply("Arturia KeyStep"), "<user>uria KeyStep");
+    }
+
+    #[test]
+    fn a_macs_computer_names_and_its_owner_are_all_hidden_whatever_order_they_come_in() {
+        // Built the way `from_env` builds it on a Mac: the computer names and the owner found in them, together.
+        let r = Redaction::from_names(None, None, vec!["Alice\u{2019}s Batcave".into(), "Alices-Batcave".into()]);
+        assert_eq!(r.owners, ["Alice"]);
+        let out = r.apply("Alice\u{2019}s Batcave Bluetooth, Alices-Batcave.local, Alice's iPad, ALICE iPhone");
+        assert_eq!(out, "<computer> Bluetooth, <computer>.local, <user>'s iPad, <user> iPhone");
+        assert!(!out.to_lowercase().contains("batcave"), "{out}");
+        // Control: the owner's name alone, without the computer names, leaves the machine's own name in place.
+        let owner_only = Redaction { owners: vec!["Alice".into()], ..Redaction::default() };
+        assert!(owner_only.apply("Alices-Batcave.local").to_lowercase().contains("batcave"));
+    }
+
+    #[test]
+    fn a_windows_computer_name_cut_at_fifteen_characters_also_hides_the_rest_of_the_full_name() {
+        // COMPUTERNAME is the NetBIOS name, cut at 15 characters: a longer DNS name still reaches the log in full.
+        let r = Redaction::from_names(None, None, vec!["STUDIO-WORKSTAT".into()]);
+        assert_eq!(r.apply("STUDIO-WORKSTATION-usb, studio-workstat, xSTUDIO-WORKSTAT"), "<computer>-usb, <computer>, xSTUDIO-WORKSTAT");
+        // Control: a shorter name still has to end at a word boundary.
+        let short = Redaction::from_names(None, None, vec!["STUDIO-WORKST".into()]);
+        assert_eq!(short.apply("STUDIO-WORKSTATION"), "STUDIO-WORKSTATION");
+    }
+
+    #[test]
+    fn the_profile_folders_name_is_a_user_name_when_the_account_name_differs() {
+        // A renamed or Microsoft account: the folder is not the sign-in name.
+        let r = Redaction::from_names(Some(r"C:\Users\alicesm".into()), Some("Alice".into()), Vec::new());
+        assert_eq!(r.apply(r"C:\Users\alicesm\keys, alicesm's keys, Alice"), r"~\keys, <user>'s keys, <user>");
+        // Control: with no home folder there is no folder name to hide.
+        let none = Redaction::from_names(None, Some("Bobby".into()), Vec::new());
+        assert_eq!(none.apply("alicesm's keys"), "alicesm's keys");
+        // A folder name under three characters is left alone, like a short user name.
+        let short = Redaction::from_names(Some("/home/ab".into()), None, Vec::new());
+        assert_eq!(short.apply("ab keys"), "ab keys");
     }
 
     #[test]

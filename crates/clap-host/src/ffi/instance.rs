@@ -28,10 +28,14 @@ impl Instance {
 // ---- instances -----------------------------------------------------------------------------
 
 /// What one audio port looks like.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PortInfo {
     pub channels: u32,
     pub main: bool,
+    /// The port's stable id (an output's key, ADR 0068 decision 1.1).
+    pub id: u32,
+    /// The port's declared name.
+    pub name: String,
 }
 
 /// One parameter as reported by `clap_plugin_params.get_info`.
@@ -238,7 +242,11 @@ impl Instance {
                     info.channel_count
                 ));
             }
-            out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
+            // The name is a fixed array the plug-in filled: read up to its first NUL (all of it when
+            // it has none), lossily, so a bad byte cannot fail the layout.
+            let bytes: Vec<u8> = info.name.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+            let name = String::from_utf8_lossy(&bytes).into_owned();
+            out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0, id: info.id, name });
         }
         Ok(out)
     }

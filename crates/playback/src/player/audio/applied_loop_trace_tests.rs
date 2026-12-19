@@ -66,6 +66,8 @@ pub(super) struct Trace {
     pub(super) gaps: u64,
     /// The port's counts at the end.
     pub(super) counts: crate::player::midi_out::sync::Counts,
+    /// Every record the worker observed, in order, with the time it was read.
+    pub(super) reads: Vec<Read>,
     /// Every output frame whose left sample is not silent, with that sample.
     pub(super) heard: Vec<(u64, f32)>,
 }
@@ -91,6 +93,7 @@ fn clock_through(audio: &mut Audio, frame: u64) {
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }
@@ -118,6 +121,121 @@ pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, 
 /// [`run_session`] on a session whose plan has `compensation` samples of delay compensation (the
 /// first Start record must carry exactly that).
 pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64, compensation: u64) -> Trace {
+    run_timed(session, config, script, frames, compensation, Timing::default())
+}
+
+/// How the callback and the output worker are timed in [`run_timed`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Timing {
+    /// Frames per callback.
+    pub(super) block: usize,
+    /// A record reaches the worker this long (ns) before the frame it describes is presented.
+    pub(super) latency: u64,
+    /// The worker is held (it observes and sends nothing) from the first output frame offset to the
+    /// second (relative to the frame where the trace starts), then catches up at once.
+    pub(super) hold: Option<(u64, u64)>,
+    /// The worker wakes only on a grid of this many nanoseconds (its sleep granularity): a record or
+    /// a deadline between two wakes waits for the next one. `None`: it wakes exactly when a record
+    /// arrives or a message is due.
+    pub(super) wake: Option<u64>,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self { block: 128, latency: LATENCY, hold: None, wake: None }
+    }
+}
+
+/// The output worker of [`run_timed`], as the real one orders its steps: at each wake it first
+/// observes every record that has arrived (several at once when several arrived since the last
+/// wake), then dispatches every message due by then.
+struct Worker {
+    sender: Sender,
+    now: u64,
+    /// Records published by the callback, not yet observed: (arrival, record, its plan's map).
+    pending: std::collections::VecDeque<(u64, AppliedEvent, std::sync::Arc<TempoMap>)>,
+    held: Option<(u64, u64)>,
+    wake: Option<u64>,
+    /// Every message sent, with its port.
+    sent: Vec<(usize, Sent)>,
+    reads: Vec<Read>,
+}
+
+impl Worker {
+    /// The first time at or after `t` the worker is awake.
+    fn awake(&self, t: u64) -> u64 {
+        let t = match self.held {
+            Some((from, to)) if (from..to).contains(&t) => to,
+            _ => t,
+        };
+        self.wake.map_or(t, |g| t.div_ceil(g) * g)
+    }
+
+    /// Every wake up to `until`: observe what arrived, then dispatch what is due.
+    fn run_until(&mut self, until: u64) {
+        loop {
+            let due = self.sender.next_deadline().map(|d| d.max(self.now));
+            let arrived = self.pending.front().map(|p| p.0.max(self.now));
+            let Some(next) = [due, arrived].into_iter().flatten().min() else { break };
+            let at = self.awake(next);
+            if at > until {
+                break;
+            }
+            self.now = at;
+            while self.pending.front().is_some_and(|p| p.0 <= at) {
+                let (_, e, map) = self.pending.pop_front().unwrap();
+                let p = e.position;
+                let position = p.sample as f64 + if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 };
+                self.reads.push(Read { at, kind: e.kind, host_ns: e.host_ns, publication: e.publication, playing: e.playing, position });
+                self.sender.observe(&e, &map, e.plan, at);
+            }
+            let mut passes = 0u32;
+            while self.sender.next_deadline().is_some_and(|d| d <= at) {
+                passes += 1;
+                assert!(passes < 100_000, "dispatch did not settle at {at}");
+                let sent = &mut self.sent;
+                self.sender.dispatch(at, &mut |w| {
+                    sent.push((w.port, Sent { at, deadline: w.deadline_ns, message: w.message, late: w.late }));
+                    Outcome::Sent
+                });
+            }
+        }
+        self.now = self.now.max(until);
+    }
+}
+
+/// A record the worker observed: when, its kind, its presentation, publication, playing state and
+/// position.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Read {
+    pub(super) at: u64,
+    pub(super) kind: AppliedKind,
+    pub(super) host_ns: Option<u64>,
+    pub(super) publication: u64,
+    /// Whether the transport plays, and its position (fractional), as the record says.
+    pub(super) playing: bool,
+    pub(super) position: f64,
+}
+
+/// [`run_compensated`] with the callback and worker timed by `timing`.
+pub(super) fn run_timed(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64, compensation: u64, timing: Timing) -> Trace {
+    run_ports(session, &[config], true, script, frames, compensation, timing).remove(0)
+}
+
+/// [`run_timed`] on one port per entry of `configs` (in that order, all on the same sender), one
+/// trace each: its own messages and counts, the records and reads shared. `predict`: whether the
+/// sender predicts a wrap ahead of its record (#804); without it, main's path, the reference the
+/// fixtures compare a history with.
+pub(super) fn run_ports(
+    session: Session,
+    configs: &[PortConfig],
+    predict: bool,
+    script: &[(u64, Action)],
+    frames: u64,
+    compensation: u64,
+    timing: Timing,
+) -> Vec<Trace> {
+    let Timing { block, latency, hold, wake } = timing;
     let expected = compensation;
     let mut session = session;
     let mut heard = Vec::new();
@@ -127,39 +245,28 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
     let (publisher, mut consumer) = channel(1);
     audio.set_applied(publisher);
     clock_through(&mut audio, 0);
-    fill(&mut audio, 128);
+    fill(&mut audio, block);
     let mut control = control;
     control.service(&mut super::super::tests::make);
 
-    let mut sender = Sender::new(1, 64);
-    let port = sender.add_port().unwrap();
-    sender.set_open(port, true);
-    sender.configure(port, config);
+    let mut sender = Sender::new(configs.len(), 64);
+    sender.no_prediction = !predict;
+    for &config in configs {
+        let port = sender.add_port().unwrap();
+        sender.set_open(port, true);
+        sender.configure(port, config);
+    }
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
     sender.bind(consumer.runtime(), consumer.watch());
 
     let base = audio.transport.timeline.next_output();
-    let mut now = host_of(base).saturating_sub(1_000_000_000);
+    let now = host_of(base).saturating_sub(1_000_000_000);
     sender.set_idle_tempo(session.tempo.tempo_at_tick(0), now);
-    let mut sent = Vec::new();
     let mut origin = None;
     let mut script = script.iter().copied().peekable();
-    let advance = |sender: &mut Sender, now: &mut u64, until: u64, sent: &mut Vec<Sent>| {
-        loop {
-            let next = sender.next_deadline().map_or(u64::MAX, |d| d.max(*now));
-            if next > until {
-                break;
-            }
-            *now = next;
-            let at = *now;
-            sender.dispatch(at, &mut |w| {
-                sent.push(Sent { at, deadline: w.deadline_ns, message: w.message, late: w.late });
-                Outcome::Sent
-            });
-        }
-        *now = (*now).max(until);
-    };
+    let held = hold.map(|(from, to)| (host_of(base + from), host_of(base + to)));
+    let mut worker = Worker { sender, now, pending: std::collections::VecDeque::new(), held, wake, sent: Vec::new(), reads: Vec::new() };
     let mut done = 0;
     while done < frames {
         let frame = audio.transport.timeline.next_output();
@@ -170,7 +277,7 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
             script.next();
             // The command is sent when the frame it is due at is about to be rendered: the worker is
             // then one latency before that frame's presentation.
-            advance(&mut sender, &mut now, host_of(frame).saturating_sub(LATENCY), &mut sent);
+            worker.run_until(host_of(frame).saturating_sub(latency));
             match action {
                 Action::Play { from, looped } => {
                     control.note_loop(looped);
@@ -199,9 +306,9 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
             }
         }
         clock_through(&mut audio, frame);
-        let mut out = [0.0f32; 256];
+        let mut out = vec![0.0f32; 2 * block];
         audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
-        heard.extend((0..128).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
+        heard.extend((0..block).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
         control.service(&mut super::super::tests::make);
         // The control side's notices, collected so session requests get their credits back.
         let mut notices = [None; 16];
@@ -223,22 +330,28 @@ pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u
                 let fraction = if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 };
                 records.push((host, p.sample as f64 + fraction, std::sync::Arc::clone(&map), e.kind, e.settled));
             }
-            let arrival = e.host_ns.map_or(now, |h| h.saturating_sub(LATENCY));
-            advance(&mut sender, &mut now, arrival, &mut sent);
+            // Published now; the worker reads it one latency before its frame is presented (never
+            // before an earlier record: the lane is in order).
+            let arrival = e.host_ns.map_or(worker.now, |h| h.saturating_sub(latency)).max(worker.pending.back().map_or(0, |p| p.0));
             if origin.is_none() && e.kind == AppliedKind::Start {
                 origin = Some((e.host_ns.unwrap(), e.position.sample, e.compensation));
             }
-            sender.observe(&e, &map, e.plan, now);
+            worker.pending.push_back((arrival, e, map));
         }
-        done += 128;
+        done += block as u64;
     }
-    let end = host_of(base + frames);
-    advance(&mut sender, &mut now, end, &mut sent);
+    worker.run_until(host_of(base + frames));
     let (host, position, compensation) = origin.expect("a Start record");
     assert_eq!(compensation, expected, "the fixture plan's delay compensation");
-    let (gaps, counts) = (sender.counts(port).gaps, sender.counts(port));
     control.retire(audio.plans, audio.actions);
-    Trace { sent, origin_ns: host, origin: position, records, gaps, counts, heard }
+    (0..configs.len())
+        .map(|port| {
+            let counts = worker.sender.counts(port);
+            let sent = worker.sent.iter().filter(|(p, _)| *p == port).map(|&(_, s)| s).collect();
+            let (records, heard, reads) = (records.clone(), heard.clone(), worker.reads.clone());
+            Trace { sent, origin_ns: host, origin: position, records, gaps: counts.gaps, counts, heard, reads }
+        })
+        .collect()
 }
 
 /// What a receiver does: the step (sixteenth, counted from bar 1) it plays and when.

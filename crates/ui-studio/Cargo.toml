@@ -28,15 +28,26 @@ log.workspace = true
 image.workspace = true
 toml.workspace = true
 
+[features]
+# Clock follow slice 1's rig-only switch: playback's (which turns on transit-model's).
+clock-follow-rig = ["transit-playback/clock-follow-rig"]
+
 [dev-dependencies]
 transit-test-support.workspace = true
+# Tests make Transport and Clock available on their own thread (clock follow slice 1).
+transit-model = { workspace = true, features = ["test-hooks"] }
+# Offline renders make their hosted instances on a test's host with a test's factory (ADR 0018 G.2).
+transit-engine = { workspace = true, features = ["test-hooks"] }
 transit-playback = { workspace = true, features = ["test-hooks"] }
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
-transit-plugin-host.workspace = true
+# Tests make plug-in hosts of their own (`Host::new`, ADR 0018 F.4).
+transit-plugin-host = { workspace = true, features = ["testing"] }
 transit-audio-backend.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 transit-rt = { workspace = true, features = ["testing"] }
+# The independent write oracle (#614): the real-writer property judges the mix and the interface.
+transit-mix = { workspace = true, features = ["oracle"] }
 
 [lints]
 workspace = true

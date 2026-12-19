@@ -12,6 +12,12 @@ impl StudioApp {
     /// window (seconds), `dt` the frame interval in seconds, `mono_now` the monotonic time the
     /// owed-Stop deadline is kept by (record section 4, Timing). No pointer is down.
     pub fn step_host(&mut self, frame_now: f64, dt: f64, mono_now: Duration) {
+        self.step_host_pointer(false, frame_now, dt, mono_now);
+    }
+
+    /// [`Self::step_host`] with a pointer button down (`held`) or not, as `logic` passes it to the
+    /// write pass: a test holds a mixer or header control across a step.
+    pub fn step_host_pointer(&mut self, held: bool, frame_now: f64, dt: f64, mono_now: Duration) {
         self.host_now = mono_now;
         self.admission_frame_boundary();
         // As `logic` runs them after its control drain: MIDI transport buttons before the step (D7).
@@ -21,7 +27,7 @@ impl StudioApp {
         self.step_host_devices();
         self.step_host_render();
         self.handle_transport(dt as f32);
-        self.step_host_after(false, frame_now);
+        self.step_host_after(held, frame_now);
         self.player_requests.show_error(&mut self.status);
     }
 
@@ -38,10 +44,11 @@ impl StudioApp {
         self.end_recording_at_lap_limit();
     }
 
-    /// H3: output trouble, input trouble and loss, a pending reopen.
+    /// H3: output trouble, input trouble and loss, notes the MIDI output withheld, a pending reopen.
     pub(crate) fn step_host_devices(&mut self) {
         self.watch_output();
         self.watch_input();
+        self.watch_midi_withheld();
         self.step_reopen();
     }
 

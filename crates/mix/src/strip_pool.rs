@@ -81,10 +81,13 @@ struct Job {
     frames: usize,
     any_solo: bool,
     monitor_only: bool,
+    follow_span: Option<i64>,
     recording: bool,
     monitor_armed: bool,
     no_suspend: bool,
     frame: u64,
+    /// The sub-block's number (ADR 0072 definition 4).
+    sub: u64,
     /// The engine had live input this block (its emptiness is all a worker strip reads of it).
     duplex: bool,
     /// The engine's live input was aligned with the #709 term in force this block.
@@ -100,6 +103,10 @@ struct Job {
     task: u64,
     /// What the last render of this cell was for.
     rendered: Stamp,
+    /// A copy of the mix's source positions, refreshed when their version changes (at a jump, a Stop
+    /// or a panic), and the block's render ordinal (#614, P.4).
+    history: crate::read_pos::History,
+    ordinal: i64,
 }
 
 /// What a job's render was for: the block generation, and on the graph path the graph
@@ -122,10 +129,12 @@ impl Job {
             frames: 0,
             any_solo: false,
             monitor_only: false,
+            follow_span: None,
             recording: false,
             monitor_armed: true,
             no_suspend: false,
             frame: 0,
+            sub: 0,
             duplex: false,
             aligned: false,
             no_input: vec![Vec::new()],
@@ -134,6 +143,8 @@ impl Job {
             graph: 0,
             task: 0,
             rendered: Stamp::default(),
+            history: crate::read_pos::History::default(),
+            ordinal: 0,
         }
     }
 
@@ -150,10 +161,12 @@ impl Job {
             frames,
             any_solo,
             monitor_only,
+            follow_span,
             recording,
             monitor_armed,
             no_suspend,
             frame,
+            sub,
             duplex,
             aligned,
             no_input,
@@ -162,6 +175,8 @@ impl Job {
             graph,
             task,
             rendered,
+            history,
+            ordinal,
         } = self;
         if let Some(s) = session.as_deref()
             && let Some(gains) = gains.as_ref()
@@ -175,13 +190,17 @@ impl Job {
                 input,
                 input_offset: 0,
                 monitor_only: *monitor_only,
+                follow_span: *follow_span,
                 recording: *recording,
                 monitor_armed: *monitor_armed,
                 no_suspend: *no_suspend,
                 frame: *frame,
+                sub: *sub,
                 marker,
                 aligned: *aligned,
                 gains,
+                history,
+                ordinal: *ordinal,
             };
             let block = StripRender { s, busses, live: &live, pos: *pos, frames: *frames, any_solo: *any_solo, keys };
             guarded(strip, |st| process_strip(t, st, &block));
@@ -199,10 +218,13 @@ fn swap_routing(a: &mut Strip, b: &mut Strip) {
     std::mem::swap(&mut a.tap_pre, &mut b.tap_pre);
     std::mem::swap(&mut a.outbuf, &mut b.outbuf);
     std::mem::swap(&mut a.edges, &mut b.edges);
+    std::mem::swap(&mut a.obs_route, &mut b.obs_route);
     std::mem::swap(&mut a.sink_routes, &mut b.sink_routes);
     std::mem::swap(&mut a.meter, &mut b.meter);
     std::mem::swap(&mut a.pdc_out, &mut b.pdc_out);
     std::mem::swap(&mut a.pdc_pos, &mut b.pdc_pos);
+    // The taken outputs' busses (ADR 0068): the delay walk gives each its arrival.
+    std::mem::swap(&mut a.out_busses, &mut b.out_busses);
 }
 
 /// Sends `table`'s strip into the cell: the cell holds the strip, the table the spare with the
@@ -211,6 +233,8 @@ fn send_away(table: &mut Strip, cell: &mut Strip) {
     std::mem::swap(table, cell);
     swap_routing(table, cell);
     table.latency = cell.latency;
+    // What a taken output's receiving track arrives at (ADR 0068 decision 2.5), read as `latency` is.
+    table.head = cell.head;
     table.generation = cell.generation;
     table.track = cell.track;
     table.id = cell.id;
@@ -1024,12 +1048,18 @@ impl StripPool {
             job.frames = b.frames;
             job.any_solo = b.any_solo;
             job.monitor_only = b.live.monitor_only;
+            job.follow_span = b.live.follow_span;
             job.recording = b.live.recording;
             job.monitor_armed = b.live.monitor_armed;
             job.no_suspend = b.live.no_suspend;
             job.frame = b.live.frame;
+            job.sub = b.live.sub;
             job.duplex = !b.live.input.is_empty();
             job.aligned = b.live.aligned;
+            if job.history.version() != b.live.history.version() {
+                job.history = *b.live.history;
+            }
+            job.ordinal = b.live.ordinal;
             job.graph = 0;
             job.task = 0;
         });
@@ -1226,7 +1256,11 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
-pub(crate) use tests::SWITCH;
+mod latency_away_tests;
+#[cfg(test)]
+pub(crate) use tests::switches;
 
+#[cfg(test)]
+mod heard_tests;
 #[cfg(test)]
 mod tail_tests;

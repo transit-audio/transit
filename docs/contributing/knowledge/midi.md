@@ -64,6 +64,25 @@ later ADR slices.
 
 ## Invariants
 
+- **Notes change only through `transit_midi::ops::edit_notes` (#676).** `Sequence::notes` is a
+  `transit_midi::Notes`: readable as a slice, with `push`, `extend`, `retain`, `remove`, `clear` and
+  sorting, but no `DerefMut` and no mutable iterator, so the compiler refuses an in-place note write
+  outside `edit_notes`. Adding and removing are not edits: a note removed and an edited copy added
+  takes no aftertouch along, so a pitch or time change always goes through `edit_notes`. Today a
+  deleted note's poly aftertouch stays on its key at its ticks (nothing recorded is lost, and undo is
+  exact); it sounds nothing while no note holds that key, and a note later drawn over those ticks
+  takes it as its own (an open question on #676). `edit_notes` runs the edit and then moves each
+  changed note's poly aftertouch with it: to its new key, and, when the note MOVED (both edges the
+  same way: a drag, a diagonal, quantize keeping lengths, a move with a resize), in time by as much
+  as its start. A trim or an extension keeps the pressure's time: a start trim (end unchanged) keeps
+  it where it is, and events the new span no longer covers stay where they were. Aftertouch at a
+  note's end tick belongs to that note. A whole-sequence
+  time shift (split, trim, import, take) is `Sequence::retime`, which retimes notes and controller data
+  once each; the track's Delay bake (`track.write_midi_rtp`) moves notes and every controller kind
+  together, as playback delays them. `crates/engine/tests/pitch_writes.rs` flags a note list replaced
+  whole (`x.notes = ...`, `mem::take(&mut x.notes)`, `x.notes.clone_from(..)`, `*notes = ...`) unless
+  the line says `// pitch: kept <reason>`.
+
 Stuck notes and dropped note-offs are merge-blocking defects. Timing may be flagged approximate
 (`clocks.md`) but must never be silently wrong. The device callback may allocate or lock inside the
 OS library (known issue K4); our code on that path may not.
@@ -131,3 +150,30 @@ replaced while others stay. A rebuild that keeps the same routes sends nothing.
 Opening a different clip in the piano roll clears Step state entirely: Step turns off and the
 pending chord, pedal and learn state are discarded (the live keyboard keys are kept), so re-enable Step on the new clip.
 A step longer than the cap, such as a held chord, is refused with a status message rather than clamped.
+
+## Controller lane commands (#29, #676)
+
+A clip's controller events are `transit_midi::CtrlEvent`s with a `CtrlKind`: `Cc(n)`, `PitchBend`
+(centered, -8192..=8191, 0 is no bend), `ChannelPressure`, `PolyPressure(key)` and `Program`, each
+other kind 0..=127 (`CtrlKind::values`). `CtrlKind::name` gives the command name without the number
+(`cc`, `pitch_bend`, `channel_pressure`, `poly_pressure`, `program`).
+
+- `midi.cc_add`, `midi.cc_edit` and `midi.cc_delete` take `kind` (default `cc`) and address only a
+  point of that kind: a caller that names no kind can never touch a bend. Values are checked against
+  the kind's range; a bend is never reduced to 7 bits.
+- `midi.cc_ramp` writes a straight run of points of one kind and channel (one every `step` ticks and
+  one at the end, rounded to whole values), replacing that kind's points on the channel in the span;
+  at most 4096 points. `step` is at least 1 and the ticks are counted, never summed, so no step
+  overflows.
+- `midi.ctrl_clear` deletes every visible event of one kind (all channels, or one with `channel`):
+  the piano roll's "Also in this clip" chip uses it so nothing recorded is undeletable. Events the
+  clip's left edge hides stay (ADR 0052 decision 17). With nothing to delete it is refused, so it
+  never makes an empty undo step.
+
+The piano roll's lane is `keys::LaneKind` (Velocity, or `Ctrl(CtrlKind)` on one channel); it shows
+control changes and pitch bend in this version, and the type admits the other kinds for their lanes.
+A stored value changes only by an explicit edit: a hover, a press, a point drag locked to time (`cc::point_drag`, every lane kind with points: the first `AXIS_LOCK` of travel picks time or value, a tie goes to time, Ctrl at pointer-down frees both; decided by the maintainer 2026-12-12) and opening, switching or closing the lane keep it bit for bit; a drag locked to the value keeps the tick bit for bit. A
+bend snaps to no bend only when drawn on the center line (`DRAW_SNAP`) or dragged across it or into
+`CENTER_SNAP` from outside; Alt bypasses the center snap for draw, drag and ramp. A double-click on
+a point types its value (`keys/cc_entry.rs`: raw, semitones to the nearest 14-bit value, percent).
+Shift-drag is the ramp in every lane kind, Velocity included (`cc::velocity_ramp`).

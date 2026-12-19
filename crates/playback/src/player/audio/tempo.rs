@@ -58,6 +58,10 @@ impl Transport {
     fn adopted(&mut self, a: Adopted<'_>, ahead: u64) -> Option<Samples> {
         let (old, new) = (&a.old.tempo, &a.new.tempo);
         let sr = a.new.sample_rate;
+        if old.tempos() != new.tempos() {
+            // The position published from the next consumed frame on is a sample of this map.
+            self.map_fp = new.fingerprint();
+        }
         let differs = old.tempos() != new.tempos() && a.old.sample_rate == sr;
         let fenced = self.recording || self.count_in.is_some() || self.waiting.is_some();
         let plan = a.looped.filter(|l| l.revision > self.loop_revision);
@@ -68,6 +72,9 @@ impl Transport {
             FENCE_BREACHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             #[cfg(not(any(test, feature = "test-hooks")))]
             debug_assert!(false, "a plan with another tempo map was adopted while a take, count-in or waiting start holds the transport");
+            // The heard record names the plan from here; this path is not exact (ADR 0072 rule 2.10).
+            let s = self.timeline.next_output();
+            self.heard.re_anchor(s, s, a.mix.active().generation.get(), None);
             self.adopt_loop(plan, a.mix).map(|()| None)
         } else if differs && self.playing {
             let was = self.render_position;
@@ -81,8 +88,12 @@ impl Transport {
                 }
             })
         } else if differs {
+            let s = self.timeline.next_output();
+            self.heard.re_anchor(s, s, a.mix.active().generation.get(), None);
             self.re_anchor_parked(old, new, sr, a.mix).and_then(|()| self.adopt_loop(plan, a.mix)).map(|()| None)
         } else {
+            // An equal map: the heard record names the adopted plan in place (ADR 0072 rule 2.10).
+            self.heard.raise(a.mix.active().generation.get());
             self.adopt_loop(plan, a.mix).map(|()| None)
         };
         match result {
@@ -190,13 +201,31 @@ impl Transport {
         };
         let target = wrap.unwrap_or(at);
         let epoch = self.epoch.checked_add(1).ok_or(timeline_map::MapError::Arithmetic)?;
+        // Where the re-anchor is applied (`s`, ADR 0072 rule 2.10), and the timeline as it was: the
+        // frames of a lead present the old plan's audio, read from its copy advanced through them.
+        let applied_at = self.timeline.next_output();
+        let before = self.timeline;
         self.timeline.re_anchor(epoch, target, looped.map(|r| (r.start, r.end)), engaged)?;
         // At a converted rate the timeline leads in to the frame presenting the first block
         // rendered under the new plan, the shown position held there meanwhile (rule 1.4, as a
-        // start's, #725). A lead the timeline cannot represent presents it on the next frame.
+        // start's, #725). A lead the timeline cannot represent (a target within it of the earliest
+        // representable position) restarts the converter instead, as a start's does, so the first
+        // block rendered under the new plan is presented on the next frame, where the record names
+        // the change; running on, it would be presented the lead later than the record says.
         self.hold = None;
-        if ahead > 0 && self.timeline.lead_in(ahead).is_ok() {
-            self.hold = self.timeline.next_output().checked_add(ahead).map(|until| Hold { until, sample: target });
+        let mut lead = None;
+        let mut restarted = false;
+        if ahead > 0 {
+            match self.timeline.lead_in(ahead) {
+                Ok(()) => {
+                    self.hold = self.timeline.next_output().checked_add(ahead).map(|until| Hold { until, sample: target });
+                    lead = crate::heard::lead_of(before, ahead);
+                }
+                Err(_) => {
+                    self.discard_pending = true;
+                    restarted = true;
+                }
+            }
         }
         self.epoch = epoch;
         self.render_position = target;
@@ -208,6 +237,12 @@ impl Transport {
         mix.set_transport_epoch(transit_mix::TransportEpoch(epoch));
         self.name_plan(mix);
         let frame = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
+        // The heard record names the new plan from `B` = `frame`; the frames `[s, B)` present the old
+        // plan's audio (ADR 0072 rule 2.10). A lead the timeline could not represent restarts the
+        // converter (above), so the new plan's audio is presented from `s` itself: `B` = `frame`
+        // there too, never `s + ahead`; otherwise `B` is at least `s + ahead`.
+        let b = if restarted { frame } else { frame.max(applied_at.saturating_add(ahead)) };
+        self.heard.re_anchor(applied_at, b, mix.active().generation.get(), lead);
         let kind = if wrap.is_some() { applied::AppliedKind::Wrap } else { applied::AppliedKind::Tempo };
         self.publish(kind, None, Some(target), frame);
         Ok(wrap.is_none().then_some(target))

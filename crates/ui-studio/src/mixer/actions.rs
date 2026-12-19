@@ -101,6 +101,14 @@ impl StudioApp {
     /// Set a control (dB, or balance for a knob) as part of a merged gesture: `key` is the
     /// gesture's merge key, by default the control's own drag key.
     pub fn set_value_merged(&mut self, t: Target, v: f32, key: Option<&str>) -> Result<Value, String> {
+        // A drag step of a held control on a writing track beside a take that may be shifted is
+        // refused before it changes anything (ADR 0073 Part 4 as amended for v0.8.0); a value
+        // that is no touch (a wheel notch, a typed value, a reset, a MIDI Learn move) is not
+        // written in Touch or Latch, so it moves the control as it does today (review task line 5).
+        let (track, _) = crate::automation::Lane::of_target(t);
+        if self.mixer.gesture.is_some_and(|g| g.target == t) && self.refuse_shifted_write(track, None) {
+            return Err(self.status.last_text());
+        }
         let r = self.set_value_keyed(t, v, key);
         // The touched control's own commands belong to a running pass.
         crate::automation::note_pass_edit(self);
@@ -131,8 +139,16 @@ impl StudioApp {
 
     /// Set a control to `v` as one undo step of its own (a reset, or a typed value).
     pub fn set_value(&mut self, t: Target, v: f32) -> Result<Value, String> {
-        self.engine.end_merge();
         self.mixer.wheel = None;
+        if let Target::Fader(id) = t
+            && crate::automation::passing(self)
+        {
+            // #847: during a write pass a Volume reset or typed value is the header's command:
+            // `run` routes it, so on a written track it joins the pass's undo step and on another
+            // track it is its own step below the pass's.
+            return self.run("mix.volume", json!({"tracks": [id.0], "db": v}));
+        }
+        self.engine.end_merge();
         self.mixer.serial += 1;
         let r = self.set_value_merged(t, v, Some(&format!("set:{}", self.mixer.serial)));
         self.engine.end_merge();
@@ -206,6 +222,11 @@ impl StudioApp {
         self.run("track.output", json!({"tracks": [t.0], "output": value}))
     }
 
+    /// A new aux track taking output `number` of `t`'s instrument (`track.new_from_output`, ADR 0068).
+    pub fn new_track_from_output(&mut self, t: TrackId, number: u32) -> Result<Value, String> {
+        self.run("track.new_from_output", json!({"track": t.0, "output": number}))
+    }
+
     /// Route a track's input (`track.input`). Picking what the input already reads as (an audio
     /// track's default "In 1-2", L15) changes nothing.
     pub fn set_input(&mut self, t: TrackId, value: &str) -> Result<Value, String> {
@@ -219,7 +240,9 @@ impl StudioApp {
                     _ => None,
                 })
                 .unwrap_or_else(|| value.to_string());
-            if same_route(&s, &tr.mixer.input, &cur, value, &label) {
+            // A track that takes an instrument output reads no bus (its `mixer.input` is `None`, ADR
+            // 0068 decision 1.3): any choice, "No input" included, replaces the output.
+            if tr.audio_from.is_none() && same_route(&s, &tr.mixer.input, &cur, value, &label) {
                 return Ok(json!({"unchanged": true}));
             }
         }

@@ -62,7 +62,7 @@ Engine fixes may still be offered to `storytold/soundcraft` and to dependencies 
 - [ADR 0003](0003-integration-branch-that-only-merges.md): the `transit` branch rule carries over.
 - [ADR 0005](0005-fork-under-derekmwright.md): the fork and the "transit stays local" rule this ADR eventually ends.
 - [ADR 0008](0008-fork-soundcraft-keep-the-engine-build-our-own-ux.md): the decision to fork; its shared-core outcome is the reopen condition here.
-- [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md): the CI matrix that moves with the code.
+- [ADR 0013](0013-unsafe-only-in-transit-rt.md): the CI matrix that moves with the code.
 
 ## Trigger set (2026-10-19 14:55)
 

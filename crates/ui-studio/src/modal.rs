@@ -191,6 +191,7 @@ impl crate::StudioApp {
             Some(D::BounceInPlace) => 1 << 4,
             Some(D::HiddenTracks) => 1 << 5,
             Some(D::DeleteTake { .. }) => 1 << 6,
+            Some(D::QuitRendering { .. }) => 1 << 7,
         };
         let mut bit = |on: bool, n: u32| {
             if on {
@@ -216,6 +217,7 @@ impl crate::StudioApp {
         bit(zone, 16);
         bit(replace, 17);
         bit(self.closing(), 18);
+        bit(self.midi_monitor.clear_plan.is_some(), 19);
         // A new dialog: give it a bit here and a row in `modal_hold_tests::every_dialog_flag_is_in_the_mask`
         // (its call-site census fails until both are done).
         m

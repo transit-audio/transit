@@ -46,13 +46,13 @@ impl StudioApp {
     pub fn save_as(&mut self) -> bool {
         let name = format!("{}.transit", self.engine.session().name);
         let start = self.session_start_dir().join(name);
-        let Some(path) = self.services.pick_save.as_ref().and_then(|f| f(&start.to_string_lossy())) else { return false };
+        let Some(path) = self.os_pick_save(&start.to_string_lossy()) else { return false };
         self.run("session.save_as", json!({"path": path, "replace": true})).is_ok()
     }
 
     pub fn open_dialog(&mut self) {
         let start = self.session_start_dir();
-        let Some(path) = self.services.pick_open.as_ref().and_then(|f| f("session.open", Some(&start))) else { return };
+        let Some(path) = self.os_pick_open("session.open", Some(&start)) else { return };
         self.run_or_ask("session.open", json!({"path": path}));
     }
 }
@@ -290,8 +290,10 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "View".into(), String::new(), view_menu.response.rect));
                 app.arrange.bar_menu.extend(view_items);
                 let options = crate::chrome::bar_menu(ui, "Options", true, |ui| {
-                    let b = ui.add(crate::chrome::MenuRow::new("Low Latency").checked(app.ui.low_latency));
+                    // Refused while a take records (ADR 0073 rule 3.7): the row is disabled and says why.
+                    let b = ui.add_enabled(!app.record_engaged(), crate::chrome::MenuRow::new("Low Latency").checked(app.ui.low_latency));
                     crate::help::hover(ui, &b, crate::help::Id::OptionsLowLatency);
+                    let b = b.on_disabled_hover_text(crate::low_latency::REFUSED_RECORDING);
                     app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "Low Latency".into(), "options.low_latency".into(), b.rect));
                     if b.clicked() {
                         let _ = app.run("options.low_latency", json!({}));
@@ -534,23 +536,6 @@ pub fn status_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                     ui.add_space(crate::theme::SPACE);
                     crate::update::notice_line(ui, &n);
                 }
-                // Issue #82: more than one slot reads "Not responding": one click retries them all.
-                let stuck = app.player.as_ref().map_or(0, |p| p.stuck_slots().len());
-                app.retry_all_rect = None;
-                if stuck > 1 {
-                    ui.add_space(crate::theme::SPACE);
-                    let (r, glyph) = ui.allocate_exact_size(egui::vec2(crate::icons::ICON, crate::icons::ICON), egui::Sense::click());
-                    let text = egui::RichText::new("Retry all").color(TOKENS.text).size(11.5);
-                    let label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                    let hot = glyph.hovered() || label.hovered();
-                    ui.painter().extend(crate::devices::retry_glyph(r, if hot { TOKENS.text } else { TOKENS.text_dim }));
-                    let tip = format!("Retry loading the {stuck} plug-ins that are not responding");
-                    app.retry_all_rect = Some(r.union(label.rect));
-                    let clicked = glyph.on_hover_text(tip.clone()).clicked() | label.on_hover_text(tip).clicked();
-                    if clicked {
-                        let _ = app.run("plugin.retry_all", json!({}));
-                    }
-                }
                 if let Some(w) = app.io_warning() {
                     ui.add_space(crate::theme::SPACE);
                     let (r, _) = ui.allocate_exact_size(egui::vec2(crate::icons::ICON, crate::icons::ICON), egui::Sense::hover());
@@ -751,6 +736,9 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
     }
     if let Some(Dialog::DeleteTake { track, take }) = app.dialog.clone() {
         return delete_take_dialog(app, ctx, track, take);
+    }
+    if matches!(app.dialog, Some(Dialog::QuitRendering { .. })) {
+        return crate::closing::quit_question(app, ctx);
     }
     let Some(Dialog::SaveChanges { then }) = app.dialog.clone() else { return };
     // The chrome's modal (#326): the question is the title; Save is the default (Enter), Cancel

@@ -27,6 +27,7 @@ mod jack_calibration;
 pub(crate) mod jack_inputs;
 #[cfg(test)]
 mod live_tests;
+pub(crate) mod output_latency;
 mod period;
 pub(crate) mod window;
 pub use fake_json::fake_from_json;
@@ -102,6 +103,8 @@ pub struct AudioDevicesLayout {
     pub calibration: Option<String>,
     /// The native ASIO Calibration line's Measure, as drawn.
     pub calibration_measure: CalibrationLayout,
+    /// The Output latency line (ADR 0072 section 5.1), while an output is open.
+    pub output_latency: Option<String>,
     /// The drivers of the chosen system that failed to load, as said under the Output list
     /// (native ASIO's per-driver diagnostics).
     pub diagnostics: Vec<String>,
@@ -597,7 +600,7 @@ impl StudioApp {
             said.push_str(" Audio recovered from the document state; live plug-in state was unavailable after the audio fault.");
         }
         self.status.set(said);
-        self.audio_devices.notes = notes;
+        self.audio_devices.notes = notes; // pitch: kept device notes (text), not a note list
         Ok(())
     }
 
@@ -963,7 +966,7 @@ pub(crate) fn startup_notes(app: &mut StudioApp) {
     notes.extend(app.not_opened_note());
     if !notes.is_empty() {
         app.status.set(jack_calibration::notes_status(&notes, calibration.as_ref()));
-        app.audio_devices.notes = notes;
+        app.audio_devices.notes = notes; // pitch: kept device notes (text), not a note list
     }
 }
 

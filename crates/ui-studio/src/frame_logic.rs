@@ -61,12 +61,13 @@ impl StudioApp {
             });
             return Err(self.status.last_text());
         }
-        // Cycle on makes a region where the playhead is, so the engine is told where that is.
+        // Cycle on makes a region where the playhead is drawn (ADR 0072 section 3), so the engine is
+        // told where that is.
         let mut params = params;
         if id == "options.loop_playback"
             && let Some(o) = params.as_object_mut()
         {
-            o.entry("at").or_insert_with(|| self.position().into());
+            o.entry("at").or_insert_with(|| self.heard_position().into());
         }
         if id == "ui.set" {
             return self.set_ui(&params);
@@ -124,9 +125,6 @@ impl StudioApp {
             self.clear_clip_latches();
             return Ok(json!({"cleared": true}));
         }
-        if matches!(id, "plugin.retry" | "plugin.retry_all") {
-            return self.retry_plugins(id, &params);
-        }
         if finish::refuses(self, id) {
             return Err(self.status.last_text());
         }
@@ -164,6 +162,13 @@ impl StudioApp {
         let save_mark = id.starts_with("session.save").then(|| self.engine.message_pushes());
         let result = if id == "track.change_width" {
             self.change_track_width(&params)
+        } else if automation::passing(self) {
+            // #847: during a write pass, its own controls join its undo step and any other command
+            // is its own step below it, so the pass stays one undo step.
+            let slip = self.slip_override(id);
+            automation::run_in_pass(self, id, &params, |e| {
+                if slip { e.execute_with_mode(id, &params, transit_model::EditMode::Slip) } else { e.execute(id, &params) }
+            })
         } else if self.slip_override(id) {
             self.engine.execute_with_mode(id, &params, transit_model::EditMode::Slip)
         } else {
@@ -201,6 +206,12 @@ impl StudioApp {
                         | "mix.record_arm"
                         | "mix.input_monitor"
                 ) && let Some(notice) = v["notice"].as_str()
+                {
+                    self.status.set(notice.to_string());
+                }
+                // Edit-locked clips a command kept out of a selection, from any command (#819).
+                if v.get("kept_locked").is_some()
+                    && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());
                 }
@@ -291,6 +302,12 @@ impl StudioApp {
         let audio_changed = transit_playback::AudioConfig { jack_show_virtual: self.ui.audio.jack_show_virtual, ..ns.audio.clone() } != self.ui.audio;
         if audio_changed && self.record_engaged() {
             return Err(audio_devices::REFUSED_RECORDING.into());
+        }
+        // Low Latency and its limit can't change during a take on this route either (ADR 0073
+        // rule 3.7): the next session sync would publish them mid-take.
+        if (ns.low_latency, ns.low_latency_limit_ms) != (self.ui.low_latency, self.ui.low_latency_limit_ms) && self.record_engaged() {
+            self.status.set(crate::low_latency::REFUSED_RECORDING);
+            return Err(crate::low_latency::REFUSED_RECORDING.into());
         }
         if let Some(pace) = pace {
             self.imports.pace = pace;
@@ -388,7 +405,14 @@ impl StudioApp {
             ctx.request_repaint();
         }
         self.step_host_clock();
-        self.step_poll();
+        // A window that lost focus never sees the computer keyboard's key-ups: that hold is let
+        // go before this frame's poll advances it (#817). MIDI keeps its ups whatever has the
+        // focus (a plug-in editor in front, a score on another monitor), so MIDI step entry
+        // is left alone.
+        if ctx.input(|i| i.viewport().focused == Some(false)) {
+            self.step_keyboard_cancel();
+        }
+        self.step_poll(crate::modal::up(ctx));
         editor_group::drive(self, ctx);
         // The Scale setting reaches an editor before its open (issue #153).
         self.send_headers_before_open();
@@ -426,8 +450,10 @@ impl StudioApp {
             || self.plugin_header.any_busy();
         // A plug-in being made is created one frame after it is announced; come back for it.
         let loading = self.player.as_ref().is_some_and(Player::any_loading);
+        // A stopped write pass waiting for the mix's last reports comes back for them (#614, P.8).
+        let pass = automation::passing(self);
         ctx.request_repaint_after_secs(
-            if editors || plugin_requests || loading || self.work_outstanding() { 0.03 } else { 1.0 } + ctx.input(|i| i.predicted_dt),
+            if editors || plugin_requests || loading || pass || self.work_outstanding() { 0.03 } else { 1.0 } + ctx.input(|i| i.predicted_dt),
         );
         self.player_requests.show_error(&mut self.status);
         control::collect_screenshots(self, ctx);
@@ -573,6 +599,13 @@ impl StudioApp {
         // queued for the plug-in main thread runs here, every frame. Nothing elsewhere.
         let _ran = transit_playback::run_plugin_main_thread_jobs();
         let ctx = ui.ctx().clone();
+        // A worker that queues for it (the consolidated stems export, ADR 0018 E.8) asks for the
+        // frame that runs its jobs; installed once (nothing where the host has its own thread).
+        static WAKE: std::sync::Once = std::sync::Once::new();
+        WAKE.call_once(|| {
+            let c = ctx.clone();
+            transit_playback::set_plugin_main_thread_wake(std::sync::Arc::new(move || c.request_repaint()));
+        });
         theme::follow(&ctx);
         ui.set_style(ctx.global_style());
         // The Instrument view's remove question is a dialog drawn here, before the keys it holds.

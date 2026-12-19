@@ -20,6 +20,7 @@
 //! with it. A [`KeyIn`] has its own scratch, so its line runs wherever the strip renders.
 
 use super::*;
+use crate::heard::{HeardSum, StripHeard};
 
 /// Where a key is taken from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,12 +50,20 @@ pub(crate) struct KeySpec {
 pub(crate) struct KeyLine {
     line: DelayLine,
     tap: EdgeTap,
+    /// What the tap executed in the line's last run (`None`: it did not step, the line idle;
+    /// #614 observation, read by nothing that decides).
+    seen: Option<crate::delay_line::Read>,
 }
 
 impl KeyLine {
     /// A line for `ch` channels holding delays up to `cap` samples, in blocks up to `block`.
     pub(crate) fn new(ch: usize, cap: usize, block: usize) -> Self {
-        KeyLine { line: DelayLine::with_capacity(ch, cap, block), tap: EdgeTap::default() }
+        KeyLine { line: DelayLine::with_capacity(ch, cap, block), tap: EdgeTap::default(), seen: None }
+    }
+
+    /// What the tap executed in the line's last run (#614 observation): `None` when it did not step.
+    pub(crate) fn executed(&self) -> Option<crate::delay_line::Read> {
+        self.seen
     }
 
     /// The longest delay the line holds.
@@ -64,14 +73,20 @@ impl KeyLine {
 
     /// Delays the first `frames` of `buf` by `want` samples in place (`scratch` has a channel per
     /// channel of `buf`, with room for a block). With no delay and none still ringing, the block is
-    /// left alone and the line goes idle.
-    pub(crate) fn apply(&mut self, want: usize, buf: &mut [Vec<f32>], scratch: &mut [Vec<f32>], frames: usize) {
+    /// left alone and the line goes idle. The line and its tap observe themselves in sub-block
+    /// `sub` into `heard` (ADR 0072 definition 4 (a), (b)), which gains the delay the tap holds.
+    pub(crate) fn apply(&mut self, want: usize, buf: &mut [Vec<f32>], scratch: &mut [Vec<f32>], frames: usize, sub: u64, heard: &mut StripHeard) {
         if want == 0 && self.tap.holds() == 0 {
             self.line.idle();
+            self.seen = None;
             return;
         }
-        self.line.write(buf, frames);
-        let (from, to, done) = self.tap.step(want, false, &self.line, frames);
+        heard.changed |= self.line.write(buf, frames, sub);
+        heard.gap |= self.line.gap;
+        let read = self.tap.step(want, false, &self.line, frames, sub, &mut heard.changed);
+        self.seen = Some(read);
+        let (from, to, done) = (read.from, read.to, read.done);
+        heard.key_lines = heard.key_lines.saturating_add(self.tap.holds());
         if from == 0 && to == 0 {
             return;
         }
@@ -86,18 +101,21 @@ impl KeyLine {
     /// The line was not run this block: its history has a gap.
     pub(crate) fn idle(&mut self) {
         self.line.idle();
+        self.seen = None;
     }
 
-    /// Takes over `old`'s history (a plan that keeps the strip).
+    /// Takes over `old`'s history (a plan that keeps the strip). The new line's first step is
+    /// observed as a change (ADR 0072: no identity is carried across plans).
     pub(crate) fn take_history(&mut self, old: &KeyLine) {
         self.line.take_history(&old.line);
-        self.tap = old.tap;
+        self.tap = EdgeTap { sub: 0, ..old.tap };
     }
 
     /// Test seam (issue #210, #742): the line's history, its write position and its read.
     #[cfg(feature = "testing")]
     pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
-        let KeyLine { line, tap } = self;
+        // `seen` is the write observation (#614): it changes no audio.
+        let KeyLine { line, tap, seen: _ } = self;
         crate::fingerprint::line_record(line, w);
         crate::fingerprint::edge_record(tap, w);
     }
@@ -176,12 +194,18 @@ struct KeyEntry {
     /// (0: none). The delay runs when the strip renders ([`KeyBank::apply_pending`]), so a strip
     /// taken back unrendered leaves its line neither written nor idled (#174, found by #210).
     pending: usize,
+    /// What the entry's line observed (ADR 0072 definition 4), gathered after each sub-block. It
+    /// goes with the line when the entry is lent.
+    heard: StripHeard,
 }
 
 /// The key buffers of a plan.
 #[derive(Default)]
 pub(crate) struct KeyBank {
     entries: Vec<KeyEntry>,
+    /// The sub-block the bank's lines run in (ADR 0072 definition 4), set by the engine before
+    /// each sub-block and copied to a bank lent to.
+    pub(crate) sub: u64,
 }
 
 pub(crate) struct KeyAlignment {
@@ -196,7 +220,7 @@ pub(crate) struct KeyAlignment {
 
 impl KeyBank {
     /// A bank of no entries.
-    pub(crate) const EMPTY: KeyBank = KeyBank { entries: Vec::new() };
+    pub(crate) const EMPTY: KeyBank = KeyBank { entries: Vec::new(), sub: 0 };
 
     /// The entries for `specs`, each with a silent buffer of `block` frames and a delay line
     /// holding up to `cap_of(keyed strip)` samples.
@@ -213,10 +237,11 @@ impl KeyBank {
                     scratch: (0..ch).map(|_| Vec::with_capacity(block)).collect(),
                     want: 0,
                     pending: 0,
+                    heard: StripHeard::default(),
                 }
             })
             .collect();
-        KeyBank { entries }
+        KeyBank { entries, sub: 0 }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -226,7 +251,7 @@ impl KeyBank {
     /// An empty bank with room for `n` entries lent to it ([`KeyBank::lend`]), allocated now so a
     /// lend never allocates.
     pub(crate) fn with_room(n: usize) -> Self {
-        KeyBank { entries: Vec::with_capacity(n) }
+        KeyBank { entries: Vec::with_capacity(n), sub: 0 }
     }
 
     /// Lends the storage of every entry keyed at table index `keyed` to `to` (a render worker's
@@ -238,20 +263,23 @@ impl KeyBank {
         if !to.entries.is_empty() || to.entries.capacity() < n {
             return false;
         }
+        to.sub = self.sub;
         for e in self.entries.iter_mut().filter(|e| usize::from(e.spec.keyed) == keyed && !e.lent) {
             let mut v = KeyEntry {
                 spec: e.spec,
                 lent: false,
                 buf: Vec::new(),
-                line: KeyLine { line: DelayLine::placeholder(), tap: EdgeTap::default() },
+                line: KeyLine { line: DelayLine::placeholder(), tap: EdgeTap::default(), seen: None },
                 scratch: Vec::new(),
                 want: e.want,
                 pending: 0,
+                heard: StripHeard::default(),
             };
             std::mem::swap(&mut e.buf, &mut v.buf);
             std::mem::swap(&mut e.line, &mut v.line);
             std::mem::swap(&mut e.scratch, &mut v.scratch);
             std::mem::swap(&mut e.pending, &mut v.pending);
+            std::mem::swap(&mut e.heard, &mut v.heard);
             e.lent = true;
             to.entries.push(v);
         }
@@ -269,6 +297,7 @@ impl KeyBank {
             std::mem::swap(&mut e.line, &mut v.line);
             std::mem::swap(&mut e.scratch, &mut v.scratch);
             std::mem::swap(&mut e.pending, &mut v.pending);
+            std::mem::swap(&mut e.heard, &mut v.heard);
             e.lent = false;
         }
         from.entries.clear();
@@ -298,7 +327,8 @@ impl KeyBank {
     #[cfg(feature = "testing")]
     pub(crate) fn record_of(&self, keyed: usize, w: &mut transit_state_record::Writer<'_>) {
         for e in self.entries.iter().filter(|e| usize::from(e.spec.keyed) == keyed) {
-            let KeyEntry { spec, lent, buf, line, scratch: _, want, pending } = e;
+            // `heard` is the heard position's observation (ADR 0072): it changes no audio.
+            let KeyEntry { spec, lent, buf, line, scratch: _, want, pending, heard: _ } = e;
             let KeySpec { keyed, id, slot, from, pre, ch } = spec;
             w.u16(*keyed);
             w.u64(id.0);
@@ -404,16 +434,19 @@ impl KeyBank {
         // forward pass reads `st.latency`, so dropping it here made a frozen key source arrive early.
         // The MIDI effect chain's provisioned latency delays the strip's signal like the
         // instrument's own (ADR 0057, decision 7), so the keyed insert meets its key with it.
+        // Each term observes the figure counted here (ADR 0072 definition 4 (c)).
+        st.heard.terms = 0;
         let mut own = crate::head_latency(t, st, duplex, aligned).saturating_add(crate::strip::midi_latency(st));
         let mut short = 0usize;
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             // A hardware insert has no plug-in: its round trip is the latency before the next slot.
-            if let Some(l) = crate::hardware::slot_latency(ins, &st.hw, i, duplex, aligned) {
+            if let Some(l) = crate::hardware::slot_latency(ins, &mut st.hw, i, duplex, aligned, &mut st.heard) {
                 own = own.saturating_add(l);
                 continue;
             }
             let (Some(ins), Some(Some(slot))) = (ins, st.plugins.get_mut(i)) else { continue };
             if !ins.active || (ins.bypass || st.mode_bypass.get(i).copied().unwrap_or(false)) || slot.failed {
+                slot.counted.see(0, &mut st.heard);
                 continue;
             }
             // Block-start values only: processing sends the breakpoints inside the block.
@@ -430,6 +463,8 @@ impl KeyBank {
                     let d = key_at - here;
                     if d > k.line.cap() {
                         short = short.max(d);
+                        // A clamped read (ADR 0072 definition 4 (a)).
+                        st.heard.changed = true;
                     }
                     k.want = d.min(k.line.cap());
                     own = own.saturating_add(k.want);
@@ -438,11 +473,12 @@ impl KeyBank {
                     let d = here - key_at;
                     if d > e.line.cap() {
                         short = short.max(d);
+                        e.heard.changed = true;
                     }
                     e.want = d.min(e.line.cap());
                 }
             }
-            own = own.saturating_add(slot.plugin.latency());
+            own = own.saturating_add(slot.counted.see(slot.plugin.latency(), &mut st.heard));
         }
         st.latency = own.min(MAX_LATENCY);
         short
@@ -457,13 +493,15 @@ impl KeyBank {
     /// so far, by table index) and `busses`, over `frames` samples. A source that has not rendered
     /// (`strip` gives none) fills silence. An entry lent to a render worker's job is left alone.
     pub(crate) fn fill<'a>(&mut self, keyed: std::ops::Range<usize>, strip: impl Fn(usize) -> Option<&'a Strip>, busses: &BusTable, frames: usize) {
+        let sub = self.sub;
         for e in self.entries.iter_mut().filter(|e| keyed.contains(&usize::from(e.spec.keyed)) && !e.lent) {
             let src: Option<&[Vec<f32>]> = match e.spec.from {
                 KeyEnd::Strip(i) => strip(usize::from(i)).map(|st| if e.spec.pre { st.pre.as_slice() } else { st.buf.as_slice() }),
                 KeyEnd::Bus(b) => busses.bus(b).map(|b| b.buf.as_slice()),
             };
             transit_dsp::map_key_channels(src.unwrap_or(&[]), &mut e.buf, 0, frames);
-            e.line.apply(e.want, &mut e.buf, &mut e.scratch, frames);
+            e.heard.key_lines = 0;
+            e.line.apply(e.want, &mut e.buf, &mut e.scratch, frames, sub, &mut e.heard);
             e.pending = 0;
         }
     }
@@ -511,9 +549,20 @@ impl KeyBank {
     /// `None`), once, as the strip renders. Nothing for an entry that is not pending.
     /// Allocation-free.
     pub(crate) fn apply_pending(&mut self, keyed: Option<usize>) {
+        let sub = self.sub;
         for e in self.entries.iter_mut().filter(|e| e.pending > 0 && !e.lent && keyed.is_none_or(|k| usize::from(e.spec.keyed) == k)) {
             let frames = std::mem::take(&mut e.pending);
-            e.line.apply(e.want, &mut e.buf, &mut e.scratch, frames);
+            e.heard.key_lines = 0;
+            e.line.apply(e.want, &mut e.buf, &mut e.scratch, frames, sub, &mut e.heard);
+        }
+    }
+
+    /// Audio thread, after each sub-block: the entries' observations (ADR 0072 definition 4), one OR
+    /// and one addition per entry. The entries live outside the strips, so they are gathered here,
+    /// beside the strips' gather in `observe_raw`.
+    pub(crate) fn gather_heard(&mut self, sum: &mut HeardSum) {
+        for e in &mut self.entries {
+            sum.add(e.heard.take());
         }
     }
 }

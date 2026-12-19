@@ -27,6 +27,7 @@ fn offer(observer: &mut Observer) -> u64 {
             backend_frame_ns: host as i64,
             quality: Quality::BackendEstimate,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     ));
     host
@@ -165,6 +166,7 @@ fn an_unread_valid_snapshot_is_replaced_by_new_invalid_observations() {
             backend_frame_ns: 0,
             quality: Quality::Invalid,
             offset_uncertainty_ns: None,
+            discontinuity: false,
         },
     ));
     assert!(pump.step(|| Some(now + 5_000_000)));
@@ -274,6 +276,7 @@ fn callbacks_slower_than_four_worker_periods_still_get_recent_maps() {
                     backend_frame_ns: callback_at as i64,
                     quality: Quality::BackendEstimate,
                     offset_uncertainty_ns: None,
+                    discontinuity: false,
                 }
             ));
         }
@@ -331,4 +334,132 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
     assert!(fitted, "the actual native worker must maintain fits with no UI polling");
     assert!(woke, "stop must wake the parked native worker");
     assert!(audio.poll_with(|| Some(now)).map.is_none());
+}
+
+mod contract;
+mod contract_counterexamples;
+mod contract_displaced;
+mod contract_dropouts;
+mod contract_duplex;
+mod contract_excursion;
+mod contract_observed;
+mod contract_pending;
+mod contract_pinning;
+mod contract_startup;
+mod contract_three_outcomes;
+mod displaced;
+mod displaced_census;
+mod displaced_rig_tests;
+mod displaced_stream;
+mod displaced_sweep;
+mod displaced_widened;
+mod displaced_witness;
+mod observed_compare;
+mod observed_decide;
+mod observed_duty;
+mod observed_feed;
+mod observed_history;
+mod observed_intervals;
+mod observed_trace;
+mod output_unchanged;
+mod placement_isolation;
+
+/// The Measure again flicker (External Instrument card, Focusrite USB ASIO at 64 frames): a steady
+/// device must give every UI frame the same answer. The fitter rejects single fits when bunched
+/// arrivals put a callback more than 2 ms off the line, and its map comes and goes with them; that
+/// is not evidence of a changed clock (no invalid stamp, no discontinuity), so settled holds.
+#[test]
+fn a_steady_device_reports_one_settled_answer_at_every_ui_rate() {
+    let mut map_flips_seen = 0;
+    for service_ns in [0, 1_000_000, 2_000_000, 3_000_000] {
+        for jitter_ns in [100_000, 400_000] {
+            let stream = super::testing::steady_asio_stream(service_ns, jitter_ns, service_ns ^ jitter_ns ^ 0x9e37_79b9, 12);
+            for ui_hz in [60, 144] {
+                for phase_ns in [0, 1_700_000, 4_100_000, 11_300_000] {
+                    let reports = super::testing::ui_reports(&stream, ui_hz, phase_ns);
+                    let last = *reports.last().unwrap();
+                    let reads: Vec<(bool, bool)> = reports.iter().map(|r| (r.settled, r.map.is_some())).collect();
+                    let case = format!("service {service_ns} ns, jitter {jitter_ns} ns, UI {ui_hz} Hz, phase {phase_ns} ns");
+                    assert_eq!(last.fitting.invalidations(), 0, "{case}: a steady stream has no invalidation");
+                    let unsettled = reads.iter().filter(|(settled, _)| !settled).count();
+                    let flips = reads.windows(2).filter(|w| w[0].0 != w[1].0).count();
+                    assert_eq!((unsettled, flips), (0, 0), "{case}: of {} UI frames, unsettled in {unsettled}, flipped {flips} times", reads.len());
+                    map_flips_seen += reads.windows(2).filter(|w| w[0].1 != w[1].1).count();
+                }
+            }
+        }
+    }
+    assert!(map_flips_seen > 0, "the bunched 3 ms cadence must still make the fitter's map come and go (the case the card flickered on)");
+}
+
+/// Settled goes on evidence, at once: an invalid stamp (and comes back only after a second with
+/// no other), silence longer than the stated bound, the worker stopping.
+#[test]
+fn settled_goes_on_an_invalid_stamp_on_silence_and_on_stop() {
+    let (mut observer, mut pump, mut ui, _audio) = fixture();
+    let mut now = 0;
+    for _ in 0..32 {
+        now = offer(&mut observer);
+        assert!(pump.step(|| Some(now)));
+    }
+    assert!(ui.poll_with(|| Some(now)).settled, "a fitted steady stream is settled");
+    assert!(observer.record(
+        240,
+        Stamp {
+            host_callback_ns: now + 1,
+            backend_callback_ns: 0,
+            backend_frame_ns: 0,
+            quality: Quality::Invalid,
+            offset_uncertainty_ns: None,
+            discontinuity: false
+        },
+    ));
+    assert!(pump.step(|| Some(now + 1)));
+    assert!(!ui.poll_with(|| Some(now + 1)).settled, "an invalid stamp unsettles at once");
+    let invalid_at = now + 1;
+    let mut settled_again = None;
+    for _ in 0..400 {
+        now = offer(&mut observer);
+        assert!(pump.step(|| Some(now)));
+        let report = ui.poll_with(|| Some(now));
+        if report.settled && settled_again.is_none() {
+            assert!(report.map.is_some());
+            settled_again = Some(now);
+        }
+    }
+    let settled_again = settled_again.expect("a steady stream settles again");
+    assert!(settled_again - invalid_at >= SETTLE_QUIET_NS, "not before a quiet second: {} ns", settled_again - invalid_at);
+    assert!(settled_again - invalid_at <= SETTLE_QUIET_NS + 10_000_000, "and at it: {} ns", settled_again - invalid_at);
+    // Silence: callbacks stop, the worker goes on.
+    let last = now;
+    let mut unsettled_after = None;
+    for step in 1..200 {
+        let at = last + step * 5_000_000;
+        assert!(pump.step(|| Some(at)));
+        if !ui.poll_with(|| Some(at)).settled {
+            unsettled_after = Some(at - last);
+            break;
+        }
+    }
+    let unsettled_after = unsettled_after.expect("silence unsettles");
+    assert!(unsettled_after <= 100_000_000 + SETTLE_GAP_NS + 5_000_000, "within the stated bound: {unsettled_after} ns");
+    // Stop.
+    let (mut observer, mut pump, mut ui, _audio) = fixture();
+    for _ in 0..32 {
+        now = offer(&mut observer);
+        assert!(pump.step(|| Some(now)));
+    }
+    assert!(ui.poll_with(|| Some(now)).settled);
+    pump.state.stop.store(true, Ordering::Release);
+    assert!(!ui.poll_with(|| Some(now)).settled, "a stopped worker is never settled");
+    // A stalled worker: its last judgment ages out after the gap.
+    drop(pump);
+    let (mut observer, mut pump, mut ui, _audio) = fixture();
+    for _ in 0..32 {
+        now = offer(&mut observer);
+        assert!(pump.step(|| Some(now)));
+    }
+    assert!(ui.poll_with(|| Some(now + SETTLE_GAP_NS)).settled);
+    assert!(!ui.poll_with(|| Some(now + SETTLE_GAP_NS + 1)).settled, "a judgment older than the gap is not taken");
+    drop(pump);
 }

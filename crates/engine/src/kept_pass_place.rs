@@ -124,6 +124,8 @@ struct Outside {
     messages: Vec<String>,
     message_pushes: u64,
     short_laps: u64,
+    notices: crate::notice::NoticeLog,
+    local_passes: u64,
     journal_len: usize,
     tempo_gesture: Option<crate::TempoGesture>,
 }
@@ -136,6 +138,8 @@ impl Outside {
             messages: e.messages.clone(),
             message_pushes: e.message_pushes,
             short_laps: e.short_laps,
+            notices: e.notices.clone(),
+            local_passes: e.local_passes,
             journal_len: e.journal.len(),
             tempo_gesture: e.tempo_gesture.take(),
         }
@@ -144,6 +148,7 @@ impl Outside {
     /// Put back after the checkpoint's roll-back: the refused attempt said, logged and ended nothing.
     fn put_back(self, e: &mut Engine) {
         (e.messages, e.message_pushes, e.short_laps) = (self.messages, self.message_pushes, self.short_laps);
+        (e.notices, e.local_passes) = (self.notices, self.local_passes);
         e.journal.truncate(self.journal_len);
         e.tempo_gesture = self.tempo_gesture;
     }
@@ -158,20 +163,31 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
     };
     let to = |t: TrackId| map.get(&t).copied().unwrap_or(t);
     let mut audio = Vec::new();
-    for m in &v.manifest.members {
+    for (k, m) in v.manifest.members.iter().enumerate() {
         let Outcome::Source { id, frames, .. } = m.outcome else {
             return Err(Stop::Damaged(Damage(format!("the take {} was not kept as audio", m.file))));
         };
         let frames = usize::try_from(frames).map_err(|_| Stop::Damaged(Damage(format!("the take {} is too long", m.file))))?;
         let path = e.session().source(id).map(|s| PathBuf::from(&s.path)).unwrap_or_else(|| PathBuf::from(&m.file));
         let name = Path::new(&m.file).file_stem().and_then(|x| x.to_str()).unwrap_or("Take").to_string();
-        audio.push((to(m.track), KeptSource { src: id, frames, path, name }));
+        // Its origin from the retained plan's take of the same index (ADR 0073 rule 3.3): the
+        // members are the plan's takes in its order.
+        let lead = v.plan.takes.get(k).map_or(0, crate::io::Take::audio_lead);
+        audio.push((to(m.track), KeptSource { src: id, frames, path, name, lead }));
     }
     let events: Vec<_> = v.events.iter().map(|ev| crate::midi_take::RecEvent { track: to(ev.track), ..*ev }).collect();
+    // The live controller snapshot the folder's journal kept (ADR 0069 section 4.3, S1), on the
+    // tracks the pass goes to, so a punch-in's entry state is placed as Stop would have placed it.
+    let held: Vec<_> = v.journal.iter().flat_map(|j| &j.snapshot).map(|h| crate::midi_take::Held { track: to(h.track), ..*h }).collect();
     // The retained plan's timing only: its take paths and journal path are not used.
     let plan = Recording { end: v.manifest.end, takes: Vec::new(), midi_journal: None, midi_placed: false, ..v.plan.clone() };
+    // Each MIDI track's shift from the kept journal's header (ADR 0073 rule 3.12), mapped as its events are.
+    let shifts: Vec<_> =
+        v.journal.iter().flat_map(|j| &j.header.shifts).map(|s| crate::take_placement::TrackShift { track: to(s.track), ..*s }).collect();
     let midi = match (&v.manifest.journal, v.manifest.midi_stop) {
-        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle }),
+        (Some(_), Some(stop)) => {
+            Some(MidiPass { shifts: crate::take_placement::Shifts(&shifts), plan: &plan, events: &events, stop, wrap: plan.cycle, held: &held })
+        }
         (Some(_), None) => return Err(Stop::Damaged(Damage("the Stop held notes end at is not set".into()))),
         (None, _) => None,
     };

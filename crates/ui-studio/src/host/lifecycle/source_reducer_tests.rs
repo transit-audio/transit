@@ -62,7 +62,7 @@ impl Port<u64> for Quiet {
     fn host(&mut self, _effect: Effect, _requests: &Ledger<u64>) -> Vec<Submitted<u64>> {
         Vec::new()
     }
-    fn finish_pass(&mut self, _faulted: bool, _count_in: Option<CountIn>) -> Option<Submitted<u64>> {
+    fn finish_pass(&mut self, _faulted: bool, _count_in: Option<CountIn>, _record_off_sent: bool) -> Option<Submitted<u64>> {
         None
     }
     fn record_refused(&mut self, _start: RecordStart) {}

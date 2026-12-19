@@ -16,11 +16,9 @@ fn worker(queue: &MessageQueue) -> Worker {
         creating: AtomicBool::new(false),
         wedged: AtomicU64::new(0),
         running: AtomicBool::new(true),
-        movable: Mutex::new(Vec::new()),
         thread: OnceLock::new(),
         label: Mutex::new(Busy::any(call::START)),
         logged: Mutex::new((0, Duration::ZERO)),
-        abandoned: AtomicBool::new(false),
         os_thread: AtomicU32::new(0),
         hosted: AtomicUsize::new(0),
     }
@@ -128,7 +126,7 @@ fn a_mark_holds_while_its_section_runs_and_ends_with_it() {
 }
 
 fn probe() -> Arc<JobCell> {
-    Arc::new(JobCell { job: Mutex::new(Some(Box::new(|_: &mut Ctx| ()))), creation: false, busy: Busy::any(call::START), module: None })
+    Arc::new(JobCell { job: Mutex::new(Some(Box::new(|_: &mut Ctx| ()))), creation: false, busy: Busy::any(call::START) })
 }
 
 /// Issue #420: the shutdown job closes the job gate before it runs the shutdown hook (the

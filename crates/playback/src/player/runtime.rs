@@ -91,6 +91,22 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
         self.low_latency_limit = limit_ms;
         self.control.sessions.bridge.set_low_latency(if self.full_chain { None } else { limit_ms });
     }
+    /// The device's hosted block (`player::hosted_block`), once its buffer is known: hosted
+    /// instances made from now on are prepared for it and no render is longer.
+    pub fn set_hosted_block(&mut self, frames: usize) {
+        self.control.sessions.bridge.set_hosted_block(frames);
+    }
+    /// The device opened with `buffer` frames per callback at `device_rate`: its hosted block
+    /// (`player::hosted_block::bound` for this runtime's target) is set and returned.
+    pub fn follow_device(&mut self, buffer: u32, device_rate: u32) -> usize {
+        let frames = super::hosted_block::for_target(&self.control.sessions.target, buffer, device_rate);
+        self.set_hosted_block(frames);
+        frames
+    }
+    /// [`Self::set_hosted_block`]'s figure, `None` before it is set.
+    pub fn hosted_block(&self) -> Option<usize> {
+        self.control.sessions.bridge.hosted_block()
+    }
     pub fn full_chain(&mut self, full: bool) -> Result<SessionRequestId, PlayerError> {
         let request = self.update_session(Arc::clone(&self.requested));
         // A refused start must not suppress the machine preference. On exit, restore it
@@ -309,6 +325,18 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn strip_faults(&self) -> Option<transit_mix::StripFaults> {
         self.control.sessions.bridge.strip_faults()
     }
+    /// See [`crate::plan_bridge::Control::take_write_stamps`].
+    pub fn take_write_stamps(&self, out: &mut Vec<transit_mix::WriteStamp>) {
+        self.control.sessions.bridge.take_write_stamps(out);
+    }
+    /// See [`crate::plan_bridge::Control::write_stamps_dropped`].
+    pub fn write_stamps_dropped(&self) -> u64 {
+        self.control.sessions.bridge.write_stamps_dropped()
+    }
+    /// See [`crate::plan_bridge::Control::write_stamps_omissions`].
+    pub fn write_stamps_omissions(&self) -> transit_mix::WriteOmissions {
+        self.control.sessions.bridge.write_stamps_omissions()
+    }
     /// See [`crate::plan_bridge::Control::request_render_measurement`].
     pub fn request_render_measurement(&self, identity: u64) -> bool {
         self.control.sessions.bridge.request_render_measurement(identity)
@@ -457,12 +485,6 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn stuck_slots(&self) -> Vec<(TrackId, usize, String)> {
         self.handles.stuck_slots()
     }
-    pub fn retry_plugin(&mut self, track: TrackId, slot: usize) -> bool {
-        self.handles.request_retry(track, slot)
-    }
-    pub fn retry_all_plugins(&mut self) -> usize {
-        self.handles.request_retry_all()
-    }
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_slow_after(&mut self, slow_after: std::time::Duration) {
         self.handles.set_load_clock(std::sync::Arc::new(std::time::Instant::now), slow_after);
@@ -477,11 +499,8 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn plugin_host_stuck(&self) -> Vec<transit_plugin_host::StuckCall> {
         self.handles.host_stuck()
     }
-    pub fn give_up_on_plugin_host(&self) -> transit_plugin_host::GaveUp {
-        self.handles.give_up_host()
-    }
-    pub fn plugin_host_quarantined(&self) -> Vec<transit_plugin_host::Quarantined> {
-        self.handles.host_quarantined()
+    pub fn hide_stuck_plugin_windows(&self) -> transit_plugin_host::HiddenWindows {
+        self.handles.hide_stuck_windows()
     }
     pub fn take_editor_errors(&mut self) -> Vec<(TrackId, usize, String)> {
         self.handles.take_editor_errors()
@@ -494,6 +513,15 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     }
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.handles.has_key_input(track, slot)
+    }
+    pub fn plugin_outputs(&self, track: TrackId, slot: usize) -> Vec<transit_dsp::OutputDesc> {
+        self.handles.plugin_outputs(track, slot)
+    }
+    pub fn take_plugin_outputs_changed(&mut self) -> bool {
+        self.handles.take_outputs_changed()
+    }
+    pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
+        self.handles.could_not_start(track, slot)
     }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         self.handles.open_editor(track, slot)
@@ -673,5 +701,7 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
 mod delivery_tests;
 #[cfg(test)]
 mod late_tests;
+#[cfg(test)]
+mod outputs_tests;
 #[cfg(test)]
 mod tests;

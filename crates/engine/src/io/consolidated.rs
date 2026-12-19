@@ -1,6 +1,6 @@
 //! Consolidated per-track stems from session start, with editable MIDI beside them (#261 slice 3).
 
-use super::{Bounce, BounceOptions, EncodeOptions, EngineError, Path, PathBuf, Range, Result, Session, TrackId, TrackKind};
+use super::{Bounce, BounceOptions, EncodeOptions, EngineError, Path, PathBuf, Range, Result, Session, TrackId};
 use std::sync::Arc;
 
 const CMD: &str = "file.bounce_consolidated";
@@ -12,6 +12,8 @@ pub struct ConsolidatedBounced {
     pub midi_files: Vec<PathBuf>,
     pub tempo_file: PathBuf,
     pub notice: Option<String>,
+    /// What the stems' hosted inserts and instruments reported, one entry each (ADR 0018 E.4).
+    pub plugin_issues: Vec<String>,
 }
 
 struct TrackExport {
@@ -71,7 +73,8 @@ impl ConsolidatedBounce {
         let mut tracks = Vec::new();
         for track in &s.tracks {
             let external = track.external_instrument().is_some() && track.freeze.is_none();
-            let audible = matches!(track.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) && !external;
+            // A receiving track gets a stem of its own (ADR 0068 decision 5.5 (a)).
+            let audible = super::bounce::stem_track(track) && !external;
             let has_midi = track.kind.is_midi();
             if !audible && !has_midi {
                 continue;
@@ -143,10 +146,30 @@ impl ConsolidatedBounce {
     /// A stop/error report that names every file already completed.
     pub fn report_stopped(&self, reason: &str) -> String {
         let written = self.written();
-        if written.is_empty() {
+        let mut text = if written.is_empty() {
             reason.to_string()
         } else {
             format!("{reason}; completed files: {}", written.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))
+        };
+        // ADR 0018 D.4: and the stems not written. Only once a stem was written, so a stop before
+        // any file reads as it always did.
+        let left: Vec<String> = self.tracks.iter().skip(self.next).filter_map(|t| t.stem.as_ref()).map(|p| p.display().to_string()).collect();
+        if !written.is_empty() && !left.is_empty() {
+            text.push_str(&format!("; not written: {}", left.join(", ")));
+        }
+        text
+    }
+
+    /// What the current stem waits for ("Waiting for <plug-in>: …", ADR 0018 E.2).
+    pub fn waiting_for(&self) -> Option<String> {
+        self.current.as_ref().and_then(Bounce::waiting_for)
+    }
+
+    /// Blocks at most `max` (at most 50 ms) while the current stem waits for the plug-in main
+    /// thread; at once otherwise (the worker's wait between steps, ADR 0018 E.2).
+    pub fn settle(&self, max: std::time::Duration) {
+        if let Some(b) = &self.current {
+            b.settle(max);
         }
     }
 
@@ -173,12 +196,17 @@ impl ConsolidatedBounce {
                 && let Some(path) = self.tracks[self.next].stem.clone()
             {
                 let id = self.tracks[self.next].id;
-                let downstream = super::dawproject_export::downstream_tracks(&self.session, id);
                 let mut solo = Arc::new((*self.session).clone());
+                // Only the stem's track is soloed: implied solo hears every aux and folder on its
+                // downstream path (ADR 0058 decision 6, #658), and soloing a folder on that path would
+                // play the folder's other members too (#818). A source's stem is its main output
+                // alone (ADR 0068 decision 5.5 (c)): its receiving tracks are muted after every other
+                // mute is cleared.
+                let receivers: Vec<TrackId> = transit_model::audio_from::receivers(&self.session, id).map(|t| t.id).collect();
                 for track in &mut Arc::make_mut(&mut solo).tracks {
-                    track.mixer.solo = track.id == id || downstream.contains(&track.id);
+                    track.mixer.solo = track.id == id;
                     track.mixer.solo_safe = false;
-                    track.mixer.mute = false;
+                    track.mixer.mute = receivers.contains(&track.id);
                     track.inactive = false;
                 }
                 self.current = Some(Bounce::with_options(
@@ -194,6 +222,7 @@ impl ConsolidatedBounce {
                 match job.step(&mut more)? {
                     Some(_) => {
                         self.done.files.push(self.tracks[self.next].stem.clone().unwrap_or_default());
+                        super::offline_render::add_entries(&self.session, &job.plugin_issues(), &mut self.done.plugin_issues);
                         self.current = None;
                         finished_stem = true;
                     }
@@ -220,7 +249,7 @@ impl ConsolidatedBounce {
         loop {
             match self.step(|| true) {
                 Ok(Some(done)) => return Ok(done),
-                Ok(None) => {}
+                Ok(None) => self.settle(super::offline_render::WAIT),
                 Err(e) => return Err(EngineError::Io(self.report_stopped(&e.to_string()))),
             }
         }

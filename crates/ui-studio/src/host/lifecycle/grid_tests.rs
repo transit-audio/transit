@@ -72,6 +72,7 @@ pub(super) fn column_phase(col: Col, row: Row) -> TransportPhase {
         Col::Stz => TransportPhase::StopPending { then: AfterStop::Reset },
         Col::Rnd if matches!(row, Row::R6 | Row::E5) => TransportPhase::Rendering { job: RETIRED },
         Col::Rnd => TransportPhase::Rendering { job: RenderJob::Live },
+        Col::Re => TransportPhase::RecordEnding { latch: point(), count_in: Some(PLAN) },
     }
 }
 
@@ -154,6 +155,7 @@ fn phase_name(phase: &TransportPhase) -> &'static str {
         TransportPhase::StopPending { then: AfterStop::Reset } => "STz",
         TransportPhase::Rendering { job: RenderJob::Live } => "RND",
         TransportPhase::Rendering { job: RenderJob::Retired { .. } } => "RND retired",
+        TransportPhase::RecordEnding { .. } => "RE",
     }
 }
 
@@ -182,6 +184,9 @@ fn token(effect: &Effect) -> String {
         Effect::Hold(_) => "hold".into(),
         Effect::DropHeld => "held dropped".into(),
         Effect::Defer => "def".into(),
+        Effect::DeferRecord => "def record".into(),
+        Effect::CancelDeferredRecord => "record cancelled".into(),
+        Effect::SubmitRecordOff => "record-off".into(),
         Effect::DiscardDeferred => "deferred discarded".into(),
         Effect::ReleaseDeferred => "deferred released".into(),
         Effect::FinishPass => "!".into(),
@@ -220,7 +225,7 @@ fn token(effect: &Effect) -> String {
 }
 
 /// What `next` did, in the notation of `GRID`.
-fn render(before: &TransportPhase, step: &Step) -> String {
+pub(super) fn render(before: &TransportPhase, step: &Step) -> String {
     if let Err(refusal) = step.result {
         return format!("{refusal:?}");
     }
@@ -241,7 +246,8 @@ const GRID: [(Row, [&str; 11]); 49] = [
     (Row::C4, ["SP: new group, start", "STp: speed normal, Stop, group closed", "STp: speed normal, Stop", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: hold", "STr: def", "—", "Tn"]),
     (Row::C5, ["STp rtz: Stop", "STp: speed normal, Stop, group closed", "STp: speed normal, Stop", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp rtz: held dropped", "STp: Stop", "STz: Stop", "Tn"]),
     (Row::C6, ["—", "STp: speed normal, Stop, group closed", "STp: speed normal, Stop", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: held dropped", "STp: Stop", "—", "Tn"]),
-    (Row::C7, ["RP: Record", "RP: speed normal, Record", "RP: speed normal, Record", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: hold", "STp: Stop, deferred discarded", "—", "Tn"]),
+    // R: ADR 0069 section 9.6 changed the cell (was "STp: Stop, !, deferred discarded").
+    (Row::C7, ["RP: Record", "RP: speed normal, Record", "RP: speed normal, Record", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "STp: Stop, !, deferred discarded", "RE: record-off", "STp: hold", "STp: Stop, deferred discarded", "—", "Tn"]),
     (Row::C8, ["S: cursor:at, position:at, retained:at", "SP: cursor:at, retained:at", "P: Locate, cursor:at, retained:at", "STr: Stop, !, retained:at", "STr: Stop, !, retained:at", "STr: Stop, !, retained:at", "STr: Stop, !, retained:at", "STp target: cursor:at", "STr: retained:at", "—", "Tn"]),
     (Row::C9, ["SP: ½, new group, start", "SP: ½, start", "SP: ½, group closed, new group, start", "Th", "STp: Stop, !, deferred discarded", "Th", "Th", "STp: hold", "Th", "—", "Tn"]),
     (Row::C10, ["S: position:at", "SP: position:at", "P: position:at", "RP: position:at", "CI: position:at", "W: position:at", "R: position:at", "STp: position:at", "STr: position:at", "STz: position:at", "RND: position:at"]),
@@ -291,7 +297,8 @@ const GRID: [(Row, [&str; 11]); 49] = [
 fn transport_phase_matrix() {
     let mut wrong = Vec::new();
     for (row, cells) in GRID {
-        for col in Col::ALL {
+        // RecordEnding's column (ADR 0069) is pinned on its own, in `record_ending_tests.rs`.
+        for col in Col::ALL.into_iter().filter(|c| *c != Col::Re) {
             let before = column_phase(col, row);
             let step = next(&before, &row_event(row, col), &row_facts(row));
             let got = render(&before, &step);

@@ -168,10 +168,15 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
     grid_input(app, ui, &map, grid, vel, &cv, &all, now, &mut layout);
-    if app.keys.cc.controller.is_none() {
+    // The lane's selector before the lane: a point at the lane's left edge takes its presses above
+    // the selector's fields (`cc::lane`).
+    ui.painter().rect_filled(vel_label, 0.0, TOKENS.panel);
+    cc::selector(app, ui, vel_label, &cv.ctrls, &mut layout.cc);
+    if app.keys.cc.kind == cc::LaneKind::Velocity {
         lane_input(app, ui, &map, vel, &all, &layout);
+        also::chip(app, ui, vel, &cv, &mut layout.also);
     } else {
-        cc::lane(app, ui, &map, vel, &cv, &mut layout.cc);
+        cc::lane(app, ui, &map, vel, &cv, &mut layout.cc, &mut layout.also);
     }
     paint_keyboard(app, ui, &map, keyboard);
     keyboard_input(app, ui, &map, keyboard, now);
@@ -213,16 +218,23 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         ui.ctx().request_repaint_after(delay);
     }
     layout.step_on = step_cur.is_some();
+    layout.playhead = None;
     if app.is_playing() {
-        let rel = to_rel(app.engine.transport.position);
+        // At the heard position: what Main plays now (ADR 0072 section 3).
+        let rel = to_rel(app.heard_position());
         let px = map.x(rel);
         p.line_segment([pos2(px, ruler.min.y), pos2(px, vel.max.y)], Stroke::new(1.5, TOKENS.accent));
+        layout.playhead = Some(px);
         // Page the view so the playhead stays on screen, only while it plays inside what the editor
         // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
         // its clip (#785).
         let w = f64::from(grid.width()) / ppt;
         let inside = (span_lo..span_hi).contains(&rel);
-        if app.keys.gesture.is_none() && inside && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll) {
+        if app.keys.gesture.is_none()
+            && !app.keys.cc.dragging()
+            && inside
+            && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll)
+        {
             app.keys.scroll = rel as f64 - w * 0.05;
         }
         ui.ctx().request_repaint();
@@ -240,9 +252,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         ),
         None => cp.text(corner.center(), Align2::CENTER_CENTER, &grid_text, FontId::proportional(9.5), TOKENS.text_dim),
     };
-    lp.rect_filled(vel_label, 0.0, TOKENS.panel);
     lp.line_segment([pos2(area.min.x, vel.min.y - 0.5), pos2(area.max.x, vel.min.y - 0.5)], Stroke::new(1.0, TOKENS.line));
-    cc::selector(app, ui, vel_label, &mut layout.cc);
 
     layout.active = app.keys.active;
     layout.ruler = r4(ruler);

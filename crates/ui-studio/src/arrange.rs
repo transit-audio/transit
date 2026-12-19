@@ -3,6 +3,9 @@
 //! Mac, or Alt-drag copies; clip drags snap to the visible grid, Shift bypasses it); dragging an edge trims it (the dragged edge snaps to the visible grid, Shift bypasses it); clicking empty timeline sets the
 //! cursor, and dragging across empty lane space draws a marquee that selects the clips it touches (`marquee`, Logic's convention; Shift adds, Ctrl/Cmd toggles). A drag of a selected clip previews and moves the whole selection (`drag_ghosts`). Every edit goes through engine commands (see `actions`).
 
+#[cfg(test)]
+mod clip_lock_tests;
+mod clip_locks;
 mod clips;
 mod copy_drag;
 mod drag_ghosts;
@@ -21,6 +24,7 @@ mod recording_preview;
 mod take_lanes;
 pub(crate) mod track_height;
 mod tracks;
+pub(crate) use clip_locks::LockGlyph;
 pub(crate) use clips::*;
 use take_lanes::takes;
 pub(crate) use take_lanes::takes_shown;
@@ -289,14 +293,26 @@ pub struct Layout {
     pub drop: Option<R4>,
     /// The clips a move/copy drag in progress would land, as painted (#218).
     pub drag_ghosts: Vec<drag_ghosts::DragGhost>,
+    /// Why the move or copy drag in progress would be refused on release (#819), its ghosts
+    /// hatched: the engine's notice, which the status line shows if the drop is made anyway.
+    pub drag_refused: Option<String>,
+    /// The hatch over the locked clip that blocks that drop, as drawn.
+    pub drag_blocker: Option<crate::widgets::hatch::HatchLayout>,
     /// The open mark on the clip the audio editor shows (ADR 0067 decision 8), as drawn.
     pub open_mark: Option<R4>,
+    /// The lock glyph of each locked clip that shows one, as drawn (#841).
+    pub clip_locks: Vec<LockGlyph>,
+    /// The timeline's widget, which the keyboard focuses to open the clip menu (#841).
+    #[serde(skip)]
+    pub timeline_id: Option<egui::Id>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
     pub fades: Vec<crate::fades::Paint>,
     /// The edge between the track headers and the timeline: its hit band, and its line while it
     /// is hovered or dragged (#516).
     pub header_edge: R4,
     pub header_edge_line: Option<R4>,
+    /// The moving playhead's x while playing, as drawn: the heard position (ADR 0072 section 3).
+    pub playhead: Option<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -536,6 +552,7 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     }
     group_summaries(app, ui, &s, map, tl, &mut layout);
     crate::keys::lane_hints(app, ui, tl, &layout.tracks);
+    layout.timeline_id = Some(ui.id().with("timeline"));
     timeline_input(app, ui, &s, map, tl, &rows, &geo, &layout);
     takes(app, ui, &s, map, tl, list, &rows, &geo, &layout);
     let vscroll = app.arrange.vscroll;
@@ -602,14 +619,14 @@ pub fn drag_copies(m: egui::Modifiers) -> bool {
 
 /// Where a dragged clip's start lands: `start` moved by `dx` (through `snap`, the session grid's
 /// snapped delta, unless Shift is held), never before `floor`: the clip's own floor, the session
-/// start for a MIDI clip and bar 1 for an audio clip (ADR 0052 decisions 7 and 11). Moves and
-/// copies share this.
+/// start for audio and MIDI clips alike (ADR 0052 decisions 7 and 18.1). Moves and copies share
+/// this.
 pub fn drop_start(start: Samples, dx: Samples, shift: bool, floor: Samples, snap: impl Fn(Samples) -> Samples) -> Samples {
     start.saturating_add(if shift { dx } else { snap(dx) }).max(floor)
 }
 
 /// The earliest start the dragged clip may preview at: where the first clip the drag carries
-/// reaches its own floor (`edit::lowest_delta`, the session start for MIDI and bar 1 for audio),
+/// reaches its own floor (`edit::lowest_delta`, the session start),
 /// so the whole group stops together, as `edit.move_clips` and `edit.copy_clips` stop it. A clip
 /// already before its floor (only from a hand-edited file) does not hold the others, as there.
 fn group_floor(app: &StudioApp, clip: ClipId, start: Samples) -> Samples {
@@ -709,6 +726,13 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
                 None => {}
             }
         }
+    }
+    // A locked clip's glyph says which lock it holds (#841).
+    if app.arrange.gesture.is_none()
+        && let Some(pos) = resp.hover_pos()
+        && let Some(g) = layout.clip_locks.iter().find(|g| pos.x >= g.rect[0] && pos.x <= g.rect[2] && pos.y >= g.rect[1] && pos.y <= g.rect[3])
+    {
+        resp.clone().on_hover_text(g.tip);
     }
     if app.arrange.gesture.is_none()
         && let Some(pos) = resp.hover_pos()
@@ -842,7 +866,16 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
     crate::fades::click_menu(app, ui);
     // The fade shapes are checkable rows: the menu has checks when the click was on a fade.
     let on_fade = app.arrange.menu_target.is_some_and(|(c, side)| side.is_some() && s.find_clip(c).is_some());
-    crate::chrome::context_menu(&resp, on_fade).show(|ui| {
+    // Shift+F10 on the focused timeline opens the clip menu for the selection, at the first
+    // selected clip shown (#841); with no clip shown selected, the lane's menu at the timeline's
+    // bottom left.
+    let first = layout.clips.iter().find(|c| s.edit.selected_clips.contains(&ClipId(c.id)));
+    let at = first.map_or(tl.left_bottom(), |c| pos2(c.rect[0].max(tl.min.x), c.rect[3].min(tl.max.y)));
+    let menu = crate::chrome::context_menu(&resp, on_fade).keyboard_at(&resp, at);
+    if menu.opened_by_keyboard() {
+        app.arrange.menu_target = first.map(|c| (ClipId(c.id), None));
+    }
+    menu.show(|ui| {
         // A clip's menu holds clip actions only (Ableton's and Logic's clip menus hold no track
         // creation); the "Add ... Track" rows are the empty lane's menu (#728).
         let on_clip = app.arrange.menu_target.is_some_and(|(c, _)| s.find_clip(c).is_some());
@@ -901,6 +934,8 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
                 let _ = app.run("clip.split_to_mono", json!({}));
                 ui.close();
             }
+            ui.separator();
+            clip_locks::menu_rows(app, ui);
         }
         ui.separator();
         crate::edit_tools::context_menu_items(app, ui);
@@ -1028,8 +1063,8 @@ fn next_clip_start(s: &Session, clip: ClipId) -> Option<Samples> {
     s.track(track)?.clips().iter().filter(|o| o.id != clip && o.start > c.start).map(|o| o.start).min()
 }
 
-/// Where an overwriting loop drag stops: the drop point, or the start of the edit-locked clip the
-/// commit will not run into (the same rule as `clip.loop_to`).
+/// Where an overwriting loop drag stops: the drop point, or the start of the locked clip (time- or
+/// edit-locked) the commit will not run into (the same rule as `clip.loop_to`, #819).
 fn overwrite_stop(s: &Session, l: &LoopDrag) -> Samples {
     let Some((track, _)) = s.find_clip(l.clip) else { return l.to };
     let lock = s
@@ -1037,14 +1072,14 @@ fn overwrite_stop(s: &Session, l: &LoopDrag) -> Samples {
         .map(|t| t.clips())
         .unwrap_or_default()
         .iter()
-        .filter(|o| o.edit_locked && o.id != l.clip && o.end() > l.from)
+        .filter(|o| transit_engine::edit::locked(o) && o.id != l.clip && o.end() > l.from)
         .map(|o| o.start.max(l.from))
         .min();
     lock.map_or(l.to, |x| l.to.min(x))
 }
 
-/// The spans of other clips on the track that an overwriting loop drag would cut into. An
-/// edit-locked clip stops the drag, so it and anything past it is not shaded.
+/// The spans of other clips on the track that an overwriting loop drag would cut into. A locked
+/// clip stops the drag, so it and anything past it is not shaded.
 fn overwritten(s: &Session, l: &LoopDrag) -> Vec<(Samples, Samples)> {
     if !l.overwrite || l.independent || l.to <= l.from {
         return Vec::new();
@@ -1054,7 +1089,7 @@ fn overwritten(s: &Session, l: &LoopDrag) -> Vec<(Samples, Samples)> {
     let to = overwrite_stop(s, l);
     t.clips()
         .iter()
-        .filter(|o| o.id != l.clip && !o.edit_locked)
+        .filter(|o| o.id != l.clip && !transit_engine::edit::locked(o))
         .filter(|o| o.start < to && o.end() > l.from)
         .map(|o| (o.start.max(l.from), o.end().min(to)))
         .collect()
@@ -1157,9 +1192,12 @@ fn overlays(app: &StudioApp, ui: &Ui, s: &Session, map: Map, ruler: Rect, tl: Re
     lp.line_segment([pos2(cx, ruler.min.y), pos2(cx, tl.max.y)], Stroke::new(1.0, TOKENS.cursor.gamma_multiply(0.8)));
     let tri = vec![pos2(cx - 5.0, ruler.max.y - 8.0), pos2(cx + 5.0, ruler.max.y - 8.0), pos2(cx, ruler.max.y - 1.0)];
     lp.add(egui::Shape::convex_polygon(tri, TOKENS.cursor, Stroke::NONE));
+    // The playhead is drawn at the heard position: what Main plays now (ADR 0072 section 3).
+    layout.playhead = None;
     if app.is_playing() {
-        let px = map.x(app.engine.transport.position);
+        let px = map.x(app.heard_position());
         lp.line_segment([pos2(px, ruler.min.y), pos2(px, tl.max.y)], Stroke::new(1.5, TOKENS.accent));
+        layout.playhead = Some(px);
     }
 }
 
@@ -1246,14 +1284,15 @@ fn scroll_and_zoom(app: &mut StudioApp, ui: &Ui, map: Map, full: Rect, tl: Rect,
     let _ = map;
 }
 
-/// While playing, page the view so the playhead stays on screen.
+/// While playing, page the view so the drawn (heard) playhead stays on screen (ADR 0072 section 3).
 fn follow_playhead(app: &mut StudioApp, map: Map, tl: Rect) {
     if !app.is_playing() || app.arrange.gesture.is_some() {
         return;
     }
-    let x = map.x(app.engine.transport.position);
+    let at = app.heard_position();
+    let x = map.x(at);
     if x > tl.max.x - 8.0 || x < tl.min.x {
-        let to = app.engine.transport.position - (f64::from(tl.width()) * map.spp * 0.05) as Samples;
+        let to = at - (f64::from(tl.width()) * map.spp * 0.05) as Samples;
         let to = crate::at_or_after_start(app.engine.session(), to);
         let _ = app.execute_ui("view.scroll", &json!({"to": to}));
     }

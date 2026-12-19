@@ -22,7 +22,7 @@ fn track_with_clip(session: u32, at: Samples, len: Samples) -> (Engine, TrackId,
     let len_frames = usize::try_from(len).unwrap();
     let source = add_source(s, "Old", AudioBuffer { sample_rate: session, channels: vec![vec![0.1; len_frames]] }, None, FileFormat::Wav);
     let clip = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(clip, "Old", source, 0, at, len));
+    assert!(crate::edit::place_clip(s, t, Clip::audio(clip, "Old", source, 0, at, len)));
     (e, t, clip)
 }
 

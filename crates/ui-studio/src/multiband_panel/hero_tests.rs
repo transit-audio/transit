@@ -28,8 +28,9 @@ fn the_window_is_the_device_window_at_the_design_width_and_content_sized() {
     assert_eq!(w(win), super::DESIGN_WIDTH, "the design width on a screen wider than it");
     assert_eq!((p.title.bar[0], p.title.bar[1], p.title.bar[2]), (win[0] + 1.0, win[1] + 1.0, win[2] - 1.0), "the shared A bar");
     assert_eq!(p.title.device, "Multiband Dynamics");
-    // The fresh insert names its factory default preset in the title bar.
-    assert_eq!((p.title.preset_group.as_str(), p.title.preset_name.as_str()), ("Factory", tokens::multiband::FACTORY_PRESET));
+    // The fresh insert names its factory default preset in the title bar: Neutral since #816 (it named
+    // Over the top, which is no longer applied on insert).
+    assert_eq!((p.title.preset_group.as_str(), p.title.preset_name.as_str()), ("Factory", tokens::multiband::DEFAULT_PRESET));
     // Content-sized: the title bar, the body (paddings, the hero, the gap and the collapsed Band
     // detail bar), the footer and the frame's edge.
     let hero = 2.0 * space::PANEL_PADDING[0] + mb::LABEL_ROW + mb::LABEL_ROW_GAP + 60.0 + mb::STRIP_GAP + 244.0 + knob::cell(knob::Size::M).y;
@@ -171,12 +172,15 @@ fn the_band_headers_print_the_ranges_of_the_used_crossovers() {
 #[test]
 fn the_band_detail_bar_summarizes_ratios_and_base_times_and_takes_no_input_until_it_can_open() {
     let (mut t, tr) = T::open();
+    // A fresh insert's ratios are 2:1 down and 1:1 up since #816 (the maintainer, 2026-12-13: "A freshly
+    // inserted instance should produce no audible change until the musician adjusts a control or
+    // deliberately selects a preset."); they were Over the top's 8:1 and 3:1.
     assert_eq!(
         t.panel(tr).summary,
-        "Low 8.0:1 / 3.0:1 · 35.0 ms / 120 ms   Mid 8.0:1 / 3.0:1 · 15.0 ms / 80.0 ms   High 8.0:1 / 3.0:1 · 5.00 ms / 40.0 ms"
+        "Low 2.0:1 / 1.0:1 · 35.0 ms / 120 ms   Mid 2.0:1 / 1.0:1 · 15.0 ms / 80.0 ms   High 2.0:1 / 1.0:1 · 5.00 ms / 40.0 ms"
     );
     t.set(tr, "mid_ratio_down", 4.0);
-    assert!(t.panel(tr).summary.contains("Mid 4.0:1 / 3.0:1"), "{}", t.panel(tr).summary);
+    assert!(t.panel(tr).summary.contains("Mid 4.0:1 / 1.0:1"), "{}", t.panel(tr).summary);
     // Nothing about the row suggests it opens until slice 5: no chevron is drawn (no line shape in
     // the room the kit's chevron takes), a click on its title changes nothing and takes no focus,
     // and it is not in the keyboard focus order.
@@ -262,4 +266,50 @@ fn both_token_sets_draw_the_panel() {
         assert_eq!(p.button("low_on").unwrap().ink, tokens.signal, "{theme:?}: a running band's power glyph");
     }
     assert_ne!(crate::theme::DARK.signal, crate::theme::LIGHT.signal, "negative control: the sets differ");
+}
+
+/// The neutral hint (#816; ADR 0053 amendment 2026-12-13, M1): a fresh insert's label row says the
+/// device applies no dynamics and that raising Depth begins, 12 after `BANDS` on the label row's
+/// center line and inside the hero, at both scales; it goes once Depth is up,
+/// comes back when Depth returns to 0 %, and stays away while raising Depth would do nothing.
+#[test]
+fn the_neutral_hint_shows_while_raising_depth_would_begin_and_only_then() {
+    for ppp in [1.0, 1.5] {
+        let (mut t, tr) = T::open();
+        t.ctx.set_pixels_per_point(ppp);
+        t.frames(3);
+        let p = t.panel(tr);
+        let (text, r) = p.neutral_hint.clone().expect("a fresh insert shows the hint");
+        assert_eq!(text, "No dynamics applied \u{b7} Raise Depth to begin");
+        let bands = p.labels.iter().find(|l| l.0 == "BANDS").unwrap().1;
+        assert!(close(r[0], bands[2] + mb::NEUTRAL_HINT_GAP), "12 after BANDS: {r:?} {bands:?}");
+        assert!(close((r[1] + r[3]) / 2.0, (bands[1] + bands[3]) / 2.0), "on the label row's center line");
+        assert!(r[2] <= p.hero[2] - space::PANEL_PADDING[1], "inside the hero: {r:?}");
+    }
+    let (mut t, tr) = T::open();
+    t.set(tr, "depth", 20.0);
+    assert!(t.panel(tr).neutral_hint.is_none(), "Depth up: processing is requested");
+    t.set(tr, "depth", 0.0);
+    assert!(t.panel(tr).neutral_hint.is_some(), "back at 0 %");
+    for b in ["low", "mid", "high"] {
+        t.set(tr, &format!("{b}_ratio_down"), 1.0);
+    }
+    assert!(t.panel(tr).neutral_hint.is_none(), "every ratio 1:1: raising Depth would do nothing");
+}
+
+/// A bypassed device shows nothing that invites action on its dynamics (#816 review): the neutral hint
+/// is gone while the insert is bypassed and back when the bypass is released. Control: the same fresh
+/// insert shows it before the click.
+#[test]
+fn the_neutral_hint_is_hidden_while_the_insert_is_bypassed() {
+    let (mut t, tr) = T::open();
+    assert!(t.panel(tr).neutral_hint.is_some(), "control: a fresh, enabled insert shows the hint");
+    let b = t.panel(tr).title.bypass;
+    t.click(mid(b), 1);
+    assert!(t.app.builtin_at((tr, SLOT)).unwrap().bypass, "the click bypassed the device");
+    assert!(t.panel(tr).neutral_hint.is_none(), "no hint while bypassed");
+    let b = t.panel(tr).title.bypass;
+    t.click(mid(b), 1);
+    assert!(!t.app.builtin_at((tr, SLOT)).unwrap().bypass);
+    assert!(t.panel(tr).neutral_hint.is_some(), "back once the bypass is released");
 }

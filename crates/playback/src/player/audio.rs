@@ -19,12 +19,17 @@ use phase::{HOLD_CHANNELS, History, Phase};
 mod align;
 pub mod applied;
 mod external;
+mod heard;
+/// A punch's press on the audio thread (ADR 0073 rule 3.13).
+mod press;
 #[cfg(test)]
 pub(in crate::player) use external::FRAME_CLOCK_BASE;
 #[cfg(feature = "test-hooks")]
 pub(in crate::player) use external::FRAME_PRESENTATION;
 #[cfg(test)]
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
+#[cfg(feature = "clock-follow-rig")]
+pub(in crate::player) mod follow;
 mod midi;
 mod render;
 mod tempo;
@@ -100,6 +105,13 @@ impl StartFailure {
 pub enum ActionResult {
     Applied,
     RecordingStarted(start::Point),
+    /// A record-off applied while a pass recorded (ADR 0069 section 1.5): the pass's record-start
+    /// `ticket` and the output frame it was applied at, the first frame the pass no longer
+    /// captures. A record-off with no pass recording answers [`ActionResult::Applied`].
+    RecordingStopped {
+        ticket: start::Ticket,
+        output_frame: u64,
+    },
     RecordingClock(device_clock::Unavailable),
     RecordingNotPlaying,
     /// The transport's applied speed stayed other than 1x for the whole wait (#522).
@@ -136,6 +148,13 @@ struct Transport {
     render_position: Samples,
     playing: bool,
     recording: bool,
+    /// The record-start ticket of the pass recording now, set with `recording` by its latch and
+    /// cleared by whatever clears `recording` (a record-off reports it, ADR 0069 section 1.5).
+    pass: Option<start::Ticket>,
+    /// The press of `pass`'s ticket, read at its latch (ADR 0073 rule 3.13): once latched, the
+    /// ticket is no longer pending, and this is how the press path still sees a press published
+    /// after its last look ([`Audio::follow_press`]). Read only with `pass`.
+    pass_press: Option<u64>,
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
@@ -145,15 +164,34 @@ struct Transport {
     /// sample), added at the next one (ADR 0066 rule 1.3); cleared by a Start, Locate, Wrap, Stop,
     /// End or count-in.
     remainder: f64,
+    /// The fingerprint of the tempo map the position is a sample of: the first plan's, then the
+    /// adopted plan's at every adoption that changes the tempos; published with the position.
+    map_fp: u64,
     discard_pending: bool,
     count_in: Option<Counting>,
     timeline_fault: Option<timeline_map::MapError>,
     record_start: start::Publisher,
+    /// The transport history copied for a pending punch press (ADR 0073 rule 3.13).
+    press: press::PressState,
     clock_key: ClockKey,
     clock_map: Option<device_clock::ClockMap>,
     clock_now: Option<u64>,
     /// A recording start waiting for the output clock to validate, retried each block.
     waiting: Option<Waiting>,
+    /// Clock follow (rig builds, S7): a Record from stopped while following, held (its ticket
+    /// Waiting, no deadline) until the followed start, where it latches.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_record: Option<Waiting>,
+    /// Clock follow (rig builds, S7): while following plays, the followed session sample the next
+    /// consumed output frame presents (the playhead's mapping); a punch latches there.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_at: Option<Samples>,
+    /// Clock follow (rig builds, S7 B2): the pass latched at a followed position (`follow_at`): its
+    /// ticket's sequence, the latch's output frame and session sample. While that pass records and
+    /// following plays, each captured MIDI event's frame is the frame a unit-rate clock from this
+    /// latch gives its followed position ([`follow::FollowStamp`]).
+    #[cfg(feature = "clock-follow-rig")]
+    follow_pass: Option<(u64, u64, Samples)>,
     /// How long such a start may wait, in output frames (one second).
     wait_frames: u64,
     /// The shown position while a start leads in (#725): until the output frame `until`, which
@@ -175,6 +213,8 @@ struct Transport {
     cause: Option<action_lane::Sequence>,
     /// The Record command that began the count-in under way, for its start's evidence.
     count_in_cause: Option<action_lane::Sequence>,
+    /// The heard position of this stream generation (ADR 0072): made on Main with the `Audio`.
+    heard: Box<heard::AudioHeard>,
 }
 
 /// See [`Transport::hold`].
@@ -204,6 +244,8 @@ struct Basis {
     host_ns: u64,
     /// The input frame chosen from the duplex stream's own position, when there is one.
     input_frame: Option<u64>,
+    /// The input frame the strip reads with that output block (the monitor reader's position).
+    read_frame: Option<u64>,
     approximate: bool,
 }
 
@@ -217,6 +259,8 @@ pub(super) struct Audio {
     external: Option<external::External>,
     /// Live MIDI copied out for a MIDI recording (preallocated by Main).
     capture: Option<crate::midi_capture::Sink>,
+    /// A punch's press on the MIDI side: its window and the replay ring (ADR 0073 rule 3.13).
+    press_midi: press::PressMidi,
     /// The hardware-insert round-trip probe (control arms it; this thread plays and records).
     probe: Option<Arc<crate::hardware_probe::HwProbe>>,
     /// The probe's plan frame at the start of the pending block, while it is running.
@@ -224,6 +268,19 @@ pub(super) struct Audio {
     /// The pending block's live input was read with the #709 term in force: only then does the
     /// probe's click go through the output converter's reader (elsewhere it is the click as before).
     probe_aligned: bool,
+    /// Converter restarts so far (tests read it: a re-anchor whose lead the timeline cannot
+    /// represent restarts the converter, [`Transport::re_anchor`]).
+    #[cfg(test)]
+    restarts: u64,
+    /// Test seam: the next fill fails after it rendered (a fault the callback reports), so what it
+    /// rendered was never presented.
+    #[cfg(test)]
+    fail_next_fill: bool,
+    /// Tests: a closure the callback runs at each point of its press path ([`PressHookAt`]),
+    /// standing in for Main acting between two of the callback's steps (kept, never dropped in it;
+    /// the closure decides at which points it acts).
+    #[cfg(test)]
+    pub(super) press_hook: Option<Box<dyn FnMut(PressHookAt) + Send>>,
     /// The External Instrument Measure (control arms it; this thread sends its notes through
     /// the MIDI output ring and records the return).
     ext_probe: Option<Arc<crate::external_probe::ExtProbe>>,
@@ -266,6 +323,34 @@ pub(super) struct Audio {
     panic_payload: RetainedPanic,
     clock_reader: Option<device_clock::service::SnapshotReader>,
     clock_origin: device_clock::HostOrigin,
+    /// Clock follow (rig builds, slice 1 checkpoint 1b): the followed source and transit's
+    /// arrangement position while following.
+    #[cfg(feature = "clock-follow-rig")]
+    follow: follow::Follow,
+}
+
+/// Tests: where [`Audio::press_hook`] runs.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PressHookAt {
+    /// In a look (`look`), just after it read the pending press.
+    AfterView,
+    /// In an actions service, after its `follow_press` and before its lanes.
+    BeforeLanes,
+    /// In the action lane's loop, just after a command changed the pass, recording or count-in
+    /// state (a latch publishes `Started` here) and before the look that follows it (T1'): review
+    /// delta4 section 2's stall.
+    BeforeTransitionLook,
+    /// In a MIDI service, after its `follow_press` read the press and owner and before its lane
+    /// (review delta4 section 3B's stall).
+    BeforeMidiService,
+    /// In a MIDI service, just before an admitted event is pushed into the capture (review 1A's
+    /// stall: Main drains the pass, then the push lands).
+    BeforeCapturePush,
+    /// In the action lane's loop, just after a Record latched or a record-off ended a pass and the
+    /// look that follows it (T1'), before the loop takes its next action: where Main could first
+    /// see the receipt (review delta3 items 1 and 2).
+    AfterRecordAction,
 }
 
 /// Payload ownership follows Audio back to Main. This separate field wrapper
@@ -345,7 +430,9 @@ impl Audio {
             Err(error) => return Err(InitError { error, ports: Box::new(ports) }),
         };
         let (record_control, record_start) = start::pair(transit_mix::EngineEpoch(key.generation));
+        let heard = Box::new(heard::AudioHeard::new(ports.plans.engine().max_block(), ports.plans.engine().active().generation.get()));
         let monitor = crate::monitor_path::MonitorStage::new(target.sample_rate, &shared.monitor);
+        let map_fp = ports.plans.engine().session().tempo.fingerprint();
         Ok((
             Self {
                 plans: ports.plans,
@@ -355,9 +442,16 @@ impl Audio {
                 midi_inbox: midi::Inbox::new(),
                 external: None,
                 capture: None,
+                press_midi: press::PressMidi::new(),
                 probe: None,
                 probe_block: None,
                 probe_aligned: false,
+                #[cfg(test)]
+                restarts: 0,
+                #[cfg(test)]
+                fail_next_fill: false,
+                #[cfg(test)]
+                press_hook: None,
                 ext_probe: None,
                 render_tap: None,
                 preview: None,
@@ -378,6 +472,8 @@ impl Audio {
                 panic_payload: RetainedPanic(None),
                 clock_reader: None,
                 clock_origin: device_clock::HostOrigin::default(),
+                #[cfg(feature = "clock-follow-rig")]
+                follow: follow::Follow::default(),
                 transport: Transport {
                     timeline,
                     history: timeline_map::History::default(),
@@ -389,19 +485,29 @@ impl Audio {
                     render_position: 0,
                     playing: false,
                     recording: false,
+                    pass: None,
+                    pass_press: None,
                     end: None,
                     looped: None,
                     loop_engaged: false,
                     loop_revision: 0,
                     remainder: 0.0,
+                    map_fp,
                     discard_pending: false,
                     count_in: None,
                     timeline_fault: None,
                     record_start,
+                    press: press::PressState::new(),
                     clock_key: key,
                     clock_map: None,
                     clock_now: None,
                     waiting: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_record: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_at: None,
+                    #[cfg(feature = "clock-follow-rig")]
+                    follow_pass: None,
                     wait_frames: u64::from(device_rate),
                     hold: None,
                     realign: false,
@@ -409,6 +515,7 @@ impl Audio {
                     applied: None,
                     cause: None,
                     count_in_cause: None,
+                    heard,
                 },
             },
             record_control,
@@ -418,6 +525,11 @@ impl Audio {
     pub(super) fn set_clock(&mut self, reader: Option<device_clock::service::SnapshotReader>, origin: device_clock::HostOrigin) {
         self.clock_reader = reader;
         self.clock_origin = origin;
+    }
+
+    /// Where the heard records go (ADR 0072 rule 2.12). Main, before the callback starts.
+    pub(super) fn set_heard(&mut self, input: triple_buffer::Input<crate::heard::HeardPublication>) {
+        self.transport.heard.set_output(input);
     }
 
     /// Install the applied-evidence publisher (ADR 0043 section 5). Main, before the callback starts.
@@ -501,6 +613,12 @@ impl Audio {
         self.capture = Some(capture);
     }
 
+    /// Main only, after callback quiescence: the live controller table, for the replacement of a
+    /// Player being dropped across an audio device reopen (ADR 0069 section 4.3, S1).
+    pub(super) fn take_live_controllers(&mut self) -> Option<crate::live_controllers::LiveControllers> {
+        self.capture.take().map(crate::midi_capture::Sink::into_table)
+    }
+
     /// Main only, after callback quiescence. Retained panic payloads are dropped
     /// here; plugin and session owners travel back through RuntimeControl::retire.
     pub(super) fn into_ports(self) -> AudioPorts<Command, ActionResult> {
@@ -508,7 +626,16 @@ impl Audio {
     }
     fn consumed(&mut self, frames: usize) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
+        // The frames just given to the device are presented, whatever happens to the rest of the
+        // block (#614, confirmed writes): the frontier is the render ordinal after the last one.
+        if frames > 0 && self.transport.playing && self.pending > 0 {
+            let step = u64::from(self.sample_rate) * u64::from(self.transport.speed);
+            let block = self.plans.engine().heard_block().ordinal;
+            self.plans.write_presented_to(block.saturating_add(self.read.last_consumed(step)).saturating_add(1));
+        }
         self.transport.consumed(frames, &self.shared)?;
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_playhead()?;
         if self.transport.playing
             && !self.transport.loop_engaged
             && let Some(end) = self.transport.end
@@ -522,7 +649,7 @@ impl Audio {
             self.restart_converter();
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(self.transport.epoch));
             self.plans.reset();
-            self.shared.position.store(end, Ordering::Relaxed);
+            self.shared.publish_position(end, self.transport.map_fp);
             self.shared.playing.store(false, Ordering::Relaxed);
         }
         Ok(())
@@ -553,6 +680,12 @@ impl Audio {
     /// converter on instead and lead in to the frame presenting their start (#725), unless the
     /// timeline cannot represent that lead.
     fn restart_converter(&mut self) {
+        #[cfg(test)]
+        {
+            self.restarts += 1;
+        }
+        // What was rendered past the presentation frontier is never presented (#614).
+        self.plans.write_discard_unpresented();
         self.pending = 0;
         self.read.reset();
         self.history.reset();
@@ -602,6 +735,12 @@ impl Audio {
         #[cfg(not(feature = "test-hooks"))]
         let skip = false;
         if !skip {
+            // A press is observed before the transport can consume it (N7 judgment 4.B): a punch
+            // whose Record latches in the first callback that sees its press still replays the
+            // ring and opens its window.
+            self.follow_press();
+            #[cfg(test)]
+            self.run_press_hook(PressHookAt::BeforeLanes);
             self.service_lanes(budget);
         }
         self.service_midi(budget);
@@ -620,11 +759,47 @@ impl Audio {
             self.faulted = true;
             self.plans.fault();
         }
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_latch_position();
         let transport = &mut self.transport;
         let sources = &self.sources;
         let requested = &self.shared.speed;
         let (read, pending, sample_rate) = (self.read, self.pending, u64::from(self.sample_rate));
+        // Clock follow (rig builds): while a source is followed its master owns the transport
+        // (Pattern mode), so a local Play or Locate does not move it; Stop still stops. Its cycle is
+        // the follow step's (read from the host's wanted cycle at every block, slice 3), so a
+        // SetLoop does not engage the timeline's own loop either.
+        #[cfg(feature = "clock-follow-rig")]
+        let following = self.follow.active();
+        #[cfg(feature = "clock-follow-rig")]
+        let follow_shared = &self.shared.follow_cycle;
+        // The master owns transport even while its source is missing (no follower runs).
+        #[cfg(feature = "clock-follow-rig")]
+        let owned = following || follow_shared.owned();
+        #[cfg(test)]
+        let press_hook = &mut self.press_hook;
+        let (press_midi, capture) = (&mut self.press_midi, &mut self.capture);
         let report = self.actions.service(budget, &mut self.plans, &mut |event, live| {
+            #[cfg(feature = "clock-follow-rig")]
+            if following
+                && matches!(event, action_lane::Event::Action { payload: Command::Play { .. } | Command::Locate(_) | Command::SetLoop(..), .. })
+            {
+                return ActionResult::Applied;
+            }
+            // S7 (rig builds): a Record from stopped while following does not start transit (the
+            // master owns the transport): it is held until the followed start and latches there
+            // (no count-in, no pre-roll). While following plays it is a punch at the followed
+            // position (a start the callback made before the host saw it playing).
+            #[cfg(feature = "clock-follow-rig")]
+            let event = match event {
+                action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if owned && !transport.playing => {
+                    return transport.follow_hold_record(ticket, sequence);
+                }
+                action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: Some(_), .. } } if following => {
+                    action_lane::Event::Action { sequence, payload: Command::Record { ticket, from: None, end: None, looped: None, count_in: None } }
+                }
+                other => other,
+            };
             if let action_lane::Event::Action { payload: Command::Note(note), .. } = event
                 && !sources.permits(note.source.port, note.source.generation)
             {
@@ -641,7 +816,39 @@ impl Audio {
             // after the pending block (#725); none is left once an earlier command of this pass
             // asked for a restart.
             let ahead = if transport.discard_pending { 0 } else { read.ahead_after(pending, sample_rate * u64::from(transport.speed)) };
-            transport.command(event, live, ahead)
+            let before = (transport.pass, transport.recording, transport.count_in.is_some());
+            let result = transport.command(event, live, ahead);
+            // S7 (rig builds): a punch-out while following also publishes its followed position.
+            #[cfg(feature = "clock-follow-rig")]
+            if let ActionResult::RecordingStopped { ticket, .. } = result {
+                transport.follow_record_off(ticket, follow_shared);
+            }
+            // T1', a look after every transition (ADR 0073 S5, review delta3 items 1 and 2): a
+            // command that changed the pass, recording or count-in state (a latch, a record-off, a
+            // count-in, a Stop) is followed by a press look here, before the loop takes another
+            // action and before this command's receipt can reach Main (the receipt is the value
+            // this closure returns). So two press transitions never happen without a look between
+            // them. No latency, no placement change: the look only reads the press and replays.
+            if (transport.pass, transport.recording, transport.count_in.is_some()) != before {
+                #[cfg(test)]
+                if let Some(hook) = press_hook.as_mut() {
+                    hook(PressHookAt::BeforeTransitionLook);
+                }
+                look(
+                    transport,
+                    press_midi,
+                    capture,
+                    #[cfg(test)]
+                    press_hook,
+                );
+            }
+            #[cfg(test)]
+            if matches!(result, ActionResult::RecordingStarted(_) | ActionResult::RecordingStopped { .. })
+                && let Some(hook) = press_hook.as_mut()
+            {
+                hook(PressHookAt::AfterRecordAction);
+            }
+            result
         });
         self.faulted |= report.faulted || self.transport.timeline_fault.is_some();
         self.converter_follows_starts();
@@ -654,12 +861,53 @@ impl Audio {
         self.shared.metro.count_in_left.store(left, Ordering::Relaxed);
     }
 
+    /// Tests: run the press hook at `at` (the closure decides whether it acts there).
+    #[cfg(test)]
+    fn run_press_hook(&mut self, at: PressHookAt) {
+        if let Some(hook) = &mut self.press_hook {
+            hook(at);
+        }
+    }
+
+    /// The capture's state and the press window, before the lanes, after every transition the lanes
+    /// apply ([`look`], T1') and again before a MIDI service (idempotent: a ticket's ring is
+    /// replayed once). Returns the press window.
+    ///
+    /// One look, one view: the press is read once here (the pending ticket's, else, once latched,
+    /// the recording pass's own), and the replay, the window, the capture start with its snapshot
+    /// and the retirement of the press's overrides all follow from that one read. A press Main
+    /// publishes after this read (with or without its Record, which may latch before the next
+    /// look) is handled whole at the next look, which always precedes the next MIDI service.
+    fn follow_press(&mut self) -> (Option<u64>, Option<start::Ticket>) {
+        look(
+            &self.transport,
+            &mut self.press_midi,
+            &mut self.capture,
+            #[cfg(test)]
+            &mut self.press_hook,
+        )
+    }
+
     fn service_midi(&mut self, budget: &mut action_lane::Budget) {
+        let (press, owner_ticket) = self.follow_press();
+        let owner = owner_ticket.map_or(0, start::Ticket::sequence);
+        #[cfg(test)]
+        self.run_press_hook(PressHookAt::BeforeMidiService);
+        // S7 B2 (rig builds): while a followed pass records, captured events carry its stamp.
+        #[cfg(feature = "clock-follow-rig")]
+        let stamp = self.follow_stamp();
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
         let inbox = &mut self.midi_inbox;
         let capture = &mut self.capture;
+        let press_midi = &mut self.press_midi;
+        #[cfg(test)]
+        let press_hook = &mut self.press_hook;
+        #[cfg(feature = "clock-follow-rig")]
+        let follow = &self.follow;
+        // Whether this service pushed an event for `owner` (K1 after the service, review 1A).
+        let mut pushed = false;
         let report = midi.service(budget, &mut self.plans, &mut |event, live| {
             let action_lane::Event::Action { payload: packet, .. } = event else {
                 live.all_notes_off();
@@ -670,6 +918,12 @@ impl Audio {
             if !sources.permits_sequence(packet.source.port, packet.source.generation, packet.raw.seq) {
                 return ActionResult::Event(transit_mix::EventOutcome::RevokedSource);
             }
+            // Every live controller updates its stream's row of the snapshot table, recording or
+            // not, whatever track the route feeds (S1); after the capture start, so a value sent at
+            // the start is an event, not an entry.
+            // The write keeps the slot's prior entry for a press not seen yet (G8 as amended).
+            let write =
+                capture.as_mut().and_then(|c| c.observe_at(packet.stream, packet.source.channel, &packet.message, packet.raw.host_arrival_ns));
             let mapped =
                 state.clock_map.zip(state.clock_now).and_then(|(map, now)| map.host_to_frame(state.clock_key, packet.raw.host_arrival_ns, now).ok());
             // Live playing remains available during warmup, invalid estimates or
@@ -696,18 +950,48 @@ impl Audio {
             // runs on through the count-in to the latch, so a pickup lands before the latch by
             // the count-in left when it was played. A rack's input is not recorded yet (ADR 0034,
             // slice 1): the rack holds no takes.
-            if matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate)
-                && packet.target.1 != transit_mix::RACK_SLOT
-                && (state.count_in.is_some() || (state.recording && state.playing))
+            let admitted =
+                matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate) && packet.target.1 != transit_mix::RACK_SLOT;
+            // Press lead: it arrived at or after the pass's press (ADR 0073 rule 3.13, judge 1.4:
+            // eligibility by arrival; never dropped for a negative placed offset).
+            let pressed = press.is_some_and(|at| packet.raw.host_arrival_ns >= at);
+            let event = crate::midi_capture::CapturedEvent {
+                frame: output,
+                track: packet.target.0,
+                channel: packet.source.channel,
+                message: packet.message,
+                approximate: result == ActionResult::MidiBufferedApproximate,
+                lead: packet.lookahead,
+                unmapped: mapped.is_none(),
+                press: pressed,
+                // The ticket whose pass captures it (T2 (c)); a replay names its own press's.
+                ticket: owner,
+            };
+            if admitted
+                && (state.count_in.is_some() || (state.recording && state.playing) || pressed)
                 && let Some(capture) = capture
             {
-                capture.push(crate::midi_capture::CapturedEvent {
-                    frame: output,
-                    track: packet.target.0,
-                    channel: packet.source.channel,
-                    message: packet.message,
-                    approximate: result == ActionResult::MidiBufferedApproximate,
-                });
+                #[cfg(test)]
+                if let Some(hook) = press_hook.as_mut() {
+                    hook(PressHookAt::BeforeCapturePush);
+                }
+                // S7 B2: at its followed position, measured from the pass's latch at the device rate.
+                #[cfg(feature = "clock-follow-rig")]
+                let event = crate::midi_capture::CapturedEvent {
+                    frame: stamp
+                        .and_then(|s| {
+                            let session = live.engine().session();
+                            s.frame(output, event.press, follow, &session.tempo, session.sample_rate)
+                        })
+                        .unwrap_or(event.frame),
+                    ..event
+                };
+                capture.push(event);
+                pushed = true;
+            } else if press.is_none() && (admitted || write.is_some()) {
+                // Kept for a mapped controller's press the audio thread has not seen yet: an
+                // admitted event to replay, a controller write observed only for its prior entry.
+                press_midi.keep(packet.raw.host_arrival_ns, event, admitted, write);
             }
             #[cfg(feature = "test-hooks")]
             if let Some(capture) = capture {
@@ -716,7 +1000,58 @@ impl Audio {
             result
         });
         self.faulted |= report.faulted;
+        // K1 and K2 (option B): was `owner`'s pass drained before this service's pushes landed (review
+        // 1A), and did a later pass's capture begin while this service acted for `owner`?
+        self.press_midi.check_service(owner_ticket, pushed, self.capture.as_ref(), &self.transport.record_start);
     }
+}
+
+/// One press look ([`Audio::follow_press`]), as a function of the parts it reads, so the action
+/// lane can also run it right after a transition (T1'): the capture's state, the press window and
+/// the sequence of the ticket the capture runs for (0: none).
+///
+/// One look, one view: the press is read once here (the pending ticket's, else, once latched, the
+/// recording pass's own), and the replay, the window, the capture start with its snapshot and the
+/// retirement of the press's overrides all follow from that one read.
+fn look(
+    transport: &Transport,
+    press_midi: &mut press::PressMidi,
+    capture: &mut Option<crate::midi_capture::Sink>,
+    #[cfg(test)] press_hook: &mut Option<Box<dyn FnMut(PressHookAt) + Send>>,
+) -> (Option<u64>, Option<start::Ticket>) {
+    // The capture runs during a record count-in and while recording plays; when it starts, the
+    // live controller table goes into it once (ADR 0069 section 4.3, S1).
+    let capturing = transport.count_in.is_some() || (transport.recording && transport.playing);
+    // A punch's press (ADR 0073 rule 3.13): while it is pending, and through its pass, events that
+    // arrive at or after it are captured as press lead; the capture starts at the press.
+    let view = transport.record_start.pending_press().or(transport.pass.zip(transport.pass_press));
+    // The ticket whose pass the capture runs for (T2 (b)): a pressed ticket from its press, else the
+    // recording pass's, else the count-in's; 0 for a pass without one.
+    let owner_ticket = view.map(|(ticket, _)| ticket).or(transport.pass).or(transport.count_in.as_ref().map(|c| c.ticket));
+    let owner = owner_ticket.map_or(0, start::Ticket::sequence);
+    #[cfg(test)]
+    if let Some(hook) = press_hook {
+        hook(PressHookAt::AfterView);
+    }
+    if let Some(capture) = capture.as_mut() {
+        // A table carried across a device reopen is in place before any message is observed.
+        capture.take_seed();
+    }
+    // The replay runs before the capture start, so a snapshot copied here holds each slot as it
+    // stood at the press (G8 as amended 2026-12-16); the overrides are spent after it.
+    let replayed = press_midi.replayed();
+    let window = press_midi.begin(view, &transport.record_start, transport.recording, capture.as_mut());
+    // This look replayed a new ticket's ring, or begins a capture (its snapshot) for its owner.
+    let mut fresh = press_midi.replayed() != replayed;
+    if let Some(capture) = capture.as_mut() {
+        let runs = capturing || window.is_some();
+        fresh |= runs && capture.capturing() != Some(owner);
+        capture.follow_capture_at(runs.then_some(owner), Some(press_midi.at_press()));
+    }
+    press_midi.retire();
+    // K1 and K2 (option B): a stall inside this look is reported on the take it cost.
+    press_midi.check_look(owner_ticket, fresh, capture.as_ref(), &transport.record_start);
+    (window, owner_ticket)
 }
 
 /// Tests: increasing loop revisions for the SetLoop commands tests send (ADR 0066 section 4).
@@ -726,5 +1061,31 @@ pub(crate) fn next_loop_revision() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_audio_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_cycle_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_external_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_join_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_order_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_press_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_rate_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_record_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_recovery_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_spp_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_step_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_stop_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_tests;
 #[cfg(test)]
 mod tests;

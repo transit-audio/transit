@@ -34,5 +34,8 @@ edges = []
 # Builds a binary that lists only the bus-limit classes (strict contract fixtures for the host's
 # audio bus negotiation and tables, see src/buses.rs; issue #298).
 buses = []
+# Builds a binary that lists only the multi-output instrument (ADR 0068 installment M3, see
+# src/outputs.rs): extra output buses of mono and stereo width, each carrying its own level.
+outputs = []
 
 [workspace]

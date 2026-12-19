@@ -54,7 +54,7 @@ fn notes(e: &mut Engine, t: TrackId, list: &[(u8, i64, i64)]) {
     }
     let s = e.session_mut();
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 8, seq));
+    assert!(crate::edit::place_clip(s, t, Clip::midi(cid, "notes", 0, 48_000 * 8, seq)));
 }
 
 fn render(e: &Engine, frames: i64) -> Vec<Vec<f32>> {
@@ -568,4 +568,27 @@ fn a_refused_command_leaves_the_prepared_import_for_the_corrected_call() {
     assert!(refused.is_err(), "{refused:?}");
     e.execute("mix.sampler_zone_source", &json!({"track": t, "zone": 1, "import": job, "playback": member([60, 60], 1)})).unwrap();
     assert!(e.execute("mix.sampler_zone_source", &json!({"track": t, "zone": 2, "import": job})).is_err(), "taken by the success");
+}
+
+/// A zone or slice-loop command refused by the checks after the command (its track frozen) leaves
+/// the prepared import staged (#819, as `file.commit_import`): the same call succeeds once the
+/// track is unfrozen.
+#[test]
+fn a_command_refused_after_it_ran_leaves_the_prepared_import() {
+    let d = Dir::new("import-frozen");
+    let wav = d.path("loop.wav");
+    tone(&wav, 330.0, 48_000, 0.1, 1);
+    let mut e = Engine::default();
+    let t = instrument(&mut e);
+    e.execute("mix.sampler_new_patch", &json!({"track": t})).unwrap();
+    let frozen = transit_model::Frozen { source: SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
+    for (id, p) in [("mix.sampler_slice_loop", json!({"track": t, "end": 2_400})), ("mix.sampler_zone_source", json!({"track": t, "zone": 2}))] {
+        let job = e.imports.prepare_here_for_testing(&s(&wav), crate::io::ImportRate::Native);
+        let mut p = p;
+        p["import"] = json!(job);
+        e.session_mut().track_mut(t).unwrap().freeze = Some(frozen.clone());
+        assert_eq!(e.execute(id, &p), Err(crate::EngineError::TrackFrozen), "{id}");
+        e.session_mut().track_mut(t).unwrap().freeze = None;
+        e.execute(id, &p).unwrap_or_else(|err| panic!("{id}: the job was lost: {err}"));
+    }
 }

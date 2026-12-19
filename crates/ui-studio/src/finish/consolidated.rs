@@ -33,7 +33,12 @@ impl ConsolidatedJob {
                 let until = std::time::Instant::now() + std::time::Duration::from_millis(30);
                 match job.step(|| !cancel.load(Ordering::Relaxed) && std::time::Instant::now() < until) {
                     Ok(Some(done)) => return Ok(done),
-                    Ok(None) => progress.store(job.progress().to_bits(), Ordering::Relaxed),
+                    Ok(None) => {
+                        progress.store(job.progress().to_bits(), Ordering::Relaxed);
+                        // Waiting for the plug-in main thread: a short wait, then the cancel flag
+                        // again (ADR 0018 E.2); at once while it renders.
+                        job.settle(std::time::Duration::from_millis(30));
+                    }
                     Err(e) => return Err(stopped_with(&job, e.to_string())),
                 }
                 if cancel.load(Ordering::Relaxed) {

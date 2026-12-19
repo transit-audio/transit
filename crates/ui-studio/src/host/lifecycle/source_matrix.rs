@@ -3,8 +3,8 @@
 //! installment 1f.
 //!
 //! [`source_row`] has one line per selected-source message (Start, Continue, Stop, Song Position)
-//! and eleven cells per line in the column order of ADR 0062's matrix ([`Col`]): S, SP, P, RP, CI,
-//! W, R, STp, STr, STz, RND. A cell either names ops of ADR 0062's matrix literally
+//! and twelve cells per line in the column order of ADR 0062's matrix ([`Col`]): S, SP, P, RP, CI,
+//! W, R, STp, STr, STz, RND, and RE (ADR 0069's RecordEnding). A cell either names ops of ADR 0062's matrix literally
 //! ([`SourceCell::Ops`]), refers to that matrix's C5 or C8 cell of the same column as the record
 //! does ("uses the corresponding C5 stopping and finalization behavior", "SPP uses C8's effects in
 //! every phase"), or is one of the two source-aware starts the main matrix has no op for.
@@ -88,15 +88,18 @@ const D: SourceCell = SourceCell::Ops(&[Op::Dash]);
 const TN: SourceCell = SourceCell::Ops(&[Op::Refuse(Refusal::Tn)]);
 const DROP_HELD: SourceCell = SourceCell::Ops(&[Op::DropHeld]);
 
-/// The cells of one selected-source row, in column order S, SP, P, RP, CI, W, R, STp, STr, STz, RND.
+/// The cells of one selected-source row, in column order S, SP, P, RP, CI, W, R, STp, STr, STz, RND,
+/// RE. RecordEnding (ADR 0069 section 9.7: hardware sync adds no cell there, a selected source's
+/// Stop is a Stop) reads as Recording does: Start and Continue no effect, Stop C5, Song Position
+/// C8 (RecordEnding's C8 defers; a source message carries no command to defer, so it is dropped).
 #[rustfmt::skip]
-pub fn source_row(row: SourceRow) -> [SourceCell; 11] {
+pub fn source_row(row: SourceRow) -> [SourceCell; 12] {
     match row {
-        //                          S           SP    P     RP    CI    W     R     STp        STr   STz   RND
-        SourceRow::Start        => [ExactStart, D,    D,    D,    D,    D,    D,    Hold,      D,    D,    TN],
-        SourceRow::Continue     => [ExactStart, D,    D,    D,    D,    D,    D,    Hold,      D,    D,    TN],
-        SourceRow::Stop         => [D,          AsC5, AsC5, AsC5, AsC5, AsC5, AsC5, DROP_HELD, AsC5, AsC5, TN],
-        SourceRow::SongPosition => [AsC8,       AsC8, AsC8, AsC8, AsC8, AsC8, AsC8, AsC8,      AsC8, AsC8, AsC8],
+        //                          S           SP    P     RP    CI    W     R     STp        STr   STz   RND   RE
+        SourceRow::Start        => [ExactStart, D,    D,    D,    D,    D,    D,    Hold,      D,    D,    TN,   D],
+        SourceRow::Continue     => [ExactStart, D,    D,    D,    D,    D,    D,    Hold,      D,    D,    TN,   D],
+        SourceRow::Stop         => [D,          AsC5, AsC5, AsC5, AsC5, AsC5, AsC5, DROP_HELD, AsC5, AsC5, TN,   AsC5],
+        SourceRow::SongPosition => [AsC8,       AsC8, AsC8, AsC8, AsC8, AsC8, AsC8, AsC8,      AsC8, AsC8, AsC8, AsC8],
     }
 }
 

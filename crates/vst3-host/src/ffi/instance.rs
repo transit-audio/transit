@@ -36,9 +36,54 @@ pub(crate) struct Layout {
     /// `setBusArrangements` call; the first `MAX_BUSES` get buffers, #298).
     pub declared_inputs: u32,
     pub declared_outputs: u32,
+    /// The declared name of each output bus that gets buffers (ADR 0068 decision 1.1; empty when
+    /// its `BusInfo` could not be read).
+    pub output_names: Vec<String>,
+    /// The extra output buses this configuration activated (ADR 0068 decision 4.1): bit `i` is
+    /// output bus `i`, the main bus (bit 0) never in it. A routed bus the plug-in refused to
+    /// activate is not in it.
+    pub active_outputs: u64,
+    /// The output buses whose `BusInfo` carries `kDefaultActive` (bit per bus), for the log: transit
+    /// activates by route, not by this flag (decision 4.1).
+    pub default_active: u64,
+    /// The output buses declared auxiliary (`kAux`; the others are main), bit per bus, for the log.
+    pub output_aux: u64,
+    /// The routed output buses the plug-in refused to activate, bit per bus (decision 4.1): each
+    /// stays connected and plays silence.
+    pub refused_outputs: u64,
 }
 
 impl Layout {
+    /// The one line logged per configuration: each output bus's index, name, width, type and
+    /// default-active flag, and the set this configuration activated.
+    pub fn outputs_line(&self, plugin: &str) -> String {
+        let bit = |m: u64, i: usize| u32::try_from(i).ok().and_then(|i| 1u64.checked_shl(i)).is_some_and(|b| m & b != 0);
+        let buses: Vec<String> = self
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, channels)| {
+                let name = self.output_names.get(i).map_or("", String::as_str);
+                let kind = if bit(self.output_aux, i) { "aux" } else { "main" };
+                let default = if bit(self.default_active, i) { "default-active" } else { "default-inactive" };
+                format!("{i} \"{name}\" {channels}ch {kind} {default}")
+            })
+            .collect();
+        format!("{plugin}: {} declared output buses [{}]; active extra outputs {:#x}", self.declared_outputs, buses.join("; "), self.active_outputs)
+    }
+
+    /// One warning per routed output bus the plug-in refused to activate, naming the plug-in and
+    /// the bus.
+    pub fn refusal_warnings(&self, plugin: &str) -> Vec<String> {
+        (1..self.outputs.len())
+            .filter(|&i| u32::try_from(i).ok().and_then(|i| 1u64.checked_shl(i)).is_some_and(|b| self.refused_outputs & b != 0))
+            .map(|i| {
+                let name = self.output_names.get(i).map_or("", String::as_str);
+                format!("{plugin}: the plug-in refused to activate its output bus {i} \"{name}\"; that output plays silence")
+            })
+            .collect()
+    }
+
     /// The warning for a component declaring more than `MAX_BUSES` audio buses in either
     /// direction (#298): it still activates, the buses past the first `MAX_BUSES` get no buffers
     /// and are never activated (VST3 buses start inactive), and the warning names it and the
@@ -348,6 +393,14 @@ impl Instance {
         }
     }
 
+    /// The `BusInfo` of one audio bus, `None` when the plug-in does not answer.
+    fn bus_info(&self, dir: sv::BusDirections, index: i32) -> Option<sv::BusInfo> {
+        // SAFETY: plain data; all-zero is valid.
+        let mut info: sv::BusInfo = unsafe { std::mem::zeroed() };
+        // SAFETY: valid component; index below the bus count; `info` is writable.
+        ok(unsafe { self.component.getBusInfo(sv::MediaTypes_::kAudio as sv::MediaType, dir as sv::BusDirection, index, &mut info) }).then_some(info)
+    }
+
     /// Whether the component declares an auxiliary audio input (a sidechain) to activate.
     pub fn declares_key_input(&self) -> bool {
         self.aux_input_bus(self.bus_count(sv::MediaTypes_::kAudio, sv::BusDirections_::kInput)).is_some()
@@ -382,7 +435,16 @@ impl Instance {
     /// plug-in may refuse and keep its own). For a bus that gets buffers the layout is then read
     /// again after the negotiation and refused if still unreadable; a trailing bus past
     /// `MAX_BUSES` is never activated and gets no buffers, so the proposal never sizes memory.
-    pub fn configure(&mut self, sample_rate: f64, max_frames: usize, mono: bool) -> Result<Configured, Vst3Error> {
+    ///
+    /// ADR 0068 (extra outputs): every output bus after the main one is proposed with the
+    /// arrangement it reports, so transit never asks a plug-in to change the width of an extra
+    /// output (a mono bus stays mono, a surround one keeps its channels), and a plug-in that
+    /// refuses the whole proposal keeps its own layout as above; the widths read after the
+    /// negotiation are the outputs' widths. Of the output buses after the main one, exactly those
+    /// in `routed` (bit per bus index, decision 4.1) are activated, whatever the plug-in's
+    /// `kDefaultActive` flags say; a routed bus the plug-in refuses to activate stays inactive (one
+    /// warning) and its output plays silence.
+    pub fn configure(&mut self, sample_rate: f64, max_frames: usize, mono: bool, routed: u64) -> Result<Configured, Vst3Error> {
         use transit_host_common::audio_buffers::{allocation_failure, channel_budget, try_collect, try_reserve};
         self.shutdown();
         let audio = sv::MediaTypes_::kAudio;
@@ -463,7 +525,20 @@ impl Instance {
         let out_bufs =
             BusBuffers::try_new(&outputs, max_frames).map_err(|_| Vst3Error::Refused(allocation_failure("output", out_total, max_frames)))?;
         let key_bus = aux.filter(|_| tried_ok).and_then(|i| usize::try_from(i).ok()).filter(|&i| inputs.get(i).is_some_and(|&c| c > 0));
-        let layout = Layout {
+        let infos: Vec<Option<sv::BusInfo>> = (0..nout).map(|i| self.bus_info(dout, i)).collect();
+        let output_names = infos.iter().map(|b| b.as_ref().map(|b| read_c16(&b.name)).unwrap_or_default()).collect();
+        #[allow(clippy::unnecessary_cast)] // SDK enum signedness differs by target.
+        let default_active = infos
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.as_ref().is_some_and(|b| b.flags & sv::BusInfo_::BusFlags_::kDefaultActive as u32 != 0))
+            .fold(0u64, |m, (i, _)| m | 1u64.checked_shl(u32::try_from(i).unwrap_or(u32::MAX)).unwrap_or(0));
+        let output_aux = infos
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.as_ref().is_some_and(|b| b.busType == sv::BusTypes_::kAux as sv::BusType))
+            .fold(0u64, |m, (i, _)| m | 1u64.checked_shl(u32::try_from(i).unwrap_or(u32::MAX)).unwrap_or(0));
+        let mut layout = Layout {
             inputs,
             outputs,
             event_input: self.bus_count(event, din) > 0,
@@ -471,15 +546,30 @@ impl Instance {
             key_bus,
             declared_inputs: declared_in.unsigned_abs(),
             declared_outputs: declared_out.unsigned_abs(),
+            output_names,
+            active_outputs: 0,
+            default_active,
+            output_aux,
+            refused_outputs: 0,
         };
-        // Main buses on, plus the sidechain bus when it has an arrangement; the other buses that
-        // get buffers off. Buses past `MAX_BUSES` are not visited: they start inactive and stay so.
+        // Main buses on, the sidechain bus when it has an arrangement, and the routed output buses
+        // (ADR 0068 decision 4.1); the other buses that get buffers off. Buses past `MAX_BUSES` are
+        // not visited: they start inactive and stay so.
         for (dir, n) in [(din, nin), (dout, nout)] {
             for i in 0..n {
-                let on = i == 0 || (dir == din && layout.key_bus == usize::try_from(i).ok());
+                let bit = 1u64.checked_shl(i.unsigned_abs()).unwrap_or(0);
+                let routed_out = dir == dout && i > 0 && routed & bit != 0;
+                let on = i == 0 || (dir == din && layout.key_bus == usize::try_from(i).ok()) || routed_out;
                 // SAFETY: valid component; index below the bus count; the component is inactive here
                 // (`shutdown` above, `setActive(1)` below), as the SDK requires for bus activation.
-                unsafe { self.component.activateBus(audio as sv::MediaType, dir as sv::BusDirection, i, u8::from(on)) };
+                let accepted = ok(unsafe { self.component.activateBus(audio as sv::MediaType, dir as sv::BusDirection, i, u8::from(on)) });
+                if routed_out {
+                    if accepted {
+                        layout.active_outputs |= bit;
+                    } else {
+                        layout.refused_outputs |= bit;
+                    }
+                }
             }
         }
         if layout.event_input {

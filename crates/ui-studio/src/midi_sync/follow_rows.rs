@@ -13,8 +13,13 @@ use super::follow::FollowView;
 use super::*;
 use crate::midi_transport::Drawn;
 
-/// The Follow row's segments.
-const SEGMENTS: [&str; 2] = ["Off", "Transport"];
+/// The Follow row's segments; Transport and Clock is drawn only where it is available (a rig
+/// build, clock follow slice 1).
+const SEGMENTS: [&str; 3] = ["Off", "Transport", "Transport and Clock"];
+
+fn segments() -> &'static [&'static str] {
+    if transit_model::midi_sync::clock_follow_available() { &SEGMENTS } else { &SEGMENTS[..2] }
+}
 
 /// The sync source line and, in state `ambiguous`, the warning card under it.
 pub(crate) fn source_line(ui: &mut egui::Ui, follow: &FollowView) -> Drawn {
@@ -76,11 +81,12 @@ pub(crate) fn follow_row(
                 let selected = match input.mode {
                     SyncMode::Off => 0,
                     SyncMode::Transport => 1,
+                    SyncMode::TransportAndClock if transit_model::midi_sync::clock_follow_available() => 2,
                     // Not offered in this build: no segment is selected.
                     SyncMode::TransportAndClock => usize::MAX,
                 };
                 let out = ui
-                    .add_enabled_ui(exclusive_ok, |ui| crate::widgets::segmented::show(ui, ui.id().with("segments"), &SEGMENTS, selected, None))
+                    .add_enabled_ui(exclusive_ok, |ui| crate::widgets::segmented::show(ui, ui.id().with("segments"), segments(), selected, None))
                     .inner;
                 let [x0, y0, x1, y1] = out.layout.track;
                 let track = egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
@@ -94,7 +100,11 @@ pub(crate) fn follow_row(
                 }
                 drawn.push((display.to_owned(), "sync_follow", track));
                 if exclusive_ok && let Some(i) = out.clicked {
-                    let mode = if i == 0 { "off" } else { "transport" };
+                    let mode = match i {
+                        0 => "off",
+                        1 => "transport",
+                        _ => "transport_and_clock",
+                    };
                     run = Some(json!({"port": port_json(&input.port), "mode": mode}));
                 }
             });

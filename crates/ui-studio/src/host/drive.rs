@@ -22,6 +22,8 @@ pub(crate) type HostLifecycle = lc::Lifecycle<Sequence, TransportRequest>;
 
 /// The 33rd deferred command's refusal (record section 4, U-3).
 pub(crate) const DEFERRED_FULL: &str = "The transport is finishing a take; try again in a moment.";
+/// Two Records while a take is finishing cancel each other (ADR 0069 section 9.5).
+pub(crate) const RECORD_CANCELLED: &str = "Record cancelled";
 /// E1 in Rendering (D-3).
 const RENDER_RUNNING: &str = "A real-time render is already running.";
 /// Tx.
@@ -40,6 +42,7 @@ fn applied(r: &transit_playback::action_lane::Receipt<transit_playback::PlayerCo
             Some(
                 ActionResult::Applied
                     | ActionResult::RecordingStarted(_)
+                    | ActionResult::RecordingStopped { .. }
                     | ActionResult::Event(
                         transit_mix::EventOutcome::Queued
                             | transit_mix::EventOutcome::QueuedLate { .. }
@@ -100,6 +103,7 @@ impl StudioApp {
                 step: lc::Step { phase: before, effects: Vec::new(), result: Ok(Disposition::NoEffect) },
             },
         };
+        log_stop_cause(&event, before, &applied);
         self.after_transition(before, &applied);
         applied
     }
@@ -113,6 +117,7 @@ impl StudioApp {
             lc::StartTargets { effective_cycle: self.wanted_loop(), session_start: self.engine.session().start(), retained: self.retained() };
         let (o, now) = (self.observed(), self.host_now);
         let applied = lc::admit_source_on(&mut PlayerPort::new(self), action, targets, o, now);
+        log_stop_cause(&action, before, &applied);
         self.after_transition(before, &applied);
         applied
     }
@@ -122,6 +127,7 @@ impl StudioApp {
         let before = self.lifecycle.phase;
         let (o, now) = (self.observed(), self.host_now);
         let applied = lc::deliver_on(&mut PlayerPort::new(self), tagged, o, now)?;
+        log_stop_cause(&tagged, before, &applied);
         self.after_transition(before, &applied);
         Some(applied)
     }
@@ -227,6 +233,7 @@ impl StudioApp {
                     self.player_requests.fail(&mut self.status, transit_playback::PlayerError::Faulted.to_string());
                 }
                 Effect::Message(Message::MidiTransportLost) => self.status.set(self.midi_transport_lost_text()),
+                Effect::Message(Message::RecordCancelled) => self.status.set(RECORD_CANCELLED),
                 _ => {}
             }
         }
@@ -242,6 +249,32 @@ impl StudioApp {
     pub(crate) fn state_text_now(&self) -> Option<&'static str> {
         if self.player.is_none() {
             return self.sim_count_in.is_some().then_some("Count-in");
+        }
+        // RecordEnding has no state text of its own; while commands wait for the take to be
+        // placed the line says so (ADR 0069 section 9.5).
+        if let TransportPhase::RecordEnding { .. } = self.lifecycle.phase
+            && let Some(text) = lc::finishing_text(self.lifecycle.deferred.len())
+        {
+            return Some(text);
+        }
+        // Clock follow (rig builds, slice 4): a local Play pending while the master owns transport.
+        #[cfg(feature = "clock-follow-rig")]
+        if self.lifecycle.phase == TransportPhase::Stopped && self.midi_sync.follow.clock_wait {
+            return Some(crate::midi_sync::follow_wait::WAITING_FOR_CLOCK);
+        }
+        #[cfg(feature = "clock-follow-rig")]
+        if self.lifecycle.phase == TransportPhase::Stopped
+            && let Some(wait) = self.follow_wait()
+        {
+            return Some(match wait {
+                crate::midi_sync::follow_wait::Wait::Join => "Play pending",
+                crate::midi_sync::follow_wait::Wait::External => crate::midi_sync::follow_wait::WAITING,
+            });
+        }
+        // S7: a Record held by the callback for the device's Start (Record pending, lit).
+        #[cfg(feature = "clock-follow-rig")]
+        if matches!(self.lifecycle.phase, TransportPhase::WaitingForClock { .. }) && self.master_owns_transport(self.followed_source().is_some()) {
+            return Some(crate::midi_sync::follow_wait::WAITING);
         }
         lc::state_text(&self.lifecycle.phase, self.lifecycle.requests.tracked().release)
     }
@@ -404,12 +437,21 @@ impl StudioApp {
                 None
             }
             PlayerNotice::Action(r) => {
+                // Option B (B3): a receipt follows the audio thread's look that marks its pass.
+                self.follow_press_interrupted();
                 let ok = applied(&r);
                 let kind = match r.handler_result {
                     _ if !ok => ReceiptKind::Refused,
                     Some(transit_playback::ActionResult::RecordingStarted(point)) => ReceiptKind::Started(point),
                     _ => ReceiptKind::Applied,
                 };
+                // The record-off that ended a pass reports the frame it was applied at: that pass's
+                // end (ADR 0069 section 1.5), taken before the receipt is delivered.
+                if let (true, Some(transit_playback::ActionResult::RecordingStopped { ticket, output_frame })) = (ok, r.handler_result) {
+                    self.note_record_off_applied(ticket, output_frame);
+                    #[cfg(feature = "clock-follow-rig")]
+                    self.note_follow_record_off(ticket);
+                }
                 let event = self.lifecycle.receipt(runtime, r.sequence, kind);
                 // A Record's refusal after its Failed or Cancelled stage already retired it shows
                 // nothing new for that ticket (section 4): the stage said why.
@@ -456,13 +498,21 @@ impl StudioApp {
     /// once, together, and publish them as the one pair every readout reads (B9). True when
     /// playback ended since the last publication.
     pub(crate) fn refresh_playback(&mut self) -> bool {
-        let Some(p) = &self.player else { return false };
-        let (playing, position) = (p.is_playing(), p.position());
+        let Some(p) = &self.player else {
+            self.refresh_heard();
+            return false;
+        };
+        let (playing, (position, map)) = (p.is_playing(), p.position_and_map());
         let ended = self.engine.transport.playing && !playing;
         if ended {
             p.set_speed(1.0);
         }
+        // A position the Player read under an earlier tempo map (the frames between a tempo edit
+        // and its re-anchor) is put on its beat under the document's map (ADR 0066, the stamp).
+        let position = self.played_position(position, map);
         self.publish_pair(playing, position);
+        // Right after the B9 pair (ADR 0072 rule 2.12).
+        self.refresh_heard();
         ended
     }
 
@@ -543,8 +593,47 @@ impl StudioApp {
         match self.lifecycle.phase {
             TransportPhase::RecordPending { count_in, from: Some(_), .. } | TransportPhase::WaitingForClock { count_in, .. } => count_in,
             TransportPhase::CountIn { plan, .. } => Some(plan),
-            TransportPhase::Recording { count_in, .. } => count_in,
+            TransportPhase::Recording { count_in, .. } | TransportPhase::RecordEnding { count_in, .. } => count_in,
             _ => None,
         }
+    }
+}
+
+/// Clock follow (rig builds): every host step that submits a Stop is logged with the event that
+/// caused it and the phase it was decided in (rig run 6, 2026-12-16: a release build's backtrace
+/// did not name the event reliably).
+fn log_stop_cause(event: &dyn std::fmt::Debug, before: TransportPhase, applied: &Applied<TransportRequest>) {
+    #[cfg(test)]
+    submissions::count(applied);
+    if transit_model::midi_sync::RIG_BUILD && applied.step.effects.iter().any(|e| matches!(e, Effect::SubmitStop | Effect::RetryOwedStop)) {
+        log::info!("clock follow (rig): host step for {event:?} in phase {before:?} submits a Stop (phase now {:?})", applied.step.phase);
+    }
+}
+
+/// Tests: the Play-family starts and the Stops the host submitted to the Player on this thread
+/// (the rig's frame-loop tests pin that following never makes the host command the callback).
+#[cfg(test)]
+pub(crate) mod submissions {
+    use super::{Applied, Effect, TransportRequest};
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
+
+    pub(super) fn count(applied: &Applied<TransportRequest>) {
+        for effect in &applied.step.effects {
+            let (starts, stops) = match effect {
+                Effect::SubmitStart(_) | Effect::SubmitRecord(_) | Effect::SubmitRenderPlay => (1, 0),
+                Effect::SubmitStop | Effect::RetryOwedStop => (0, 1),
+                _ => (0, 0),
+            };
+            COUNT.with(|c| c.set((c.get().0 + starts, c.get().1 + stops)));
+        }
+    }
+
+    /// (starts, stops) submitted since the last call; resets the count.
+    pub(crate) fn take() -> (u32, u32) {
+        COUNT.with(|c| c.replace((0, 0)))
     }
 }

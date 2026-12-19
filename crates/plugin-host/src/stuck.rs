@@ -77,9 +77,7 @@ pub struct StuckCall {
     pub call: &'static str,
     /// How long the call has run.
     pub stuck_for: Duration,
-    /// The user gave up on the thread ([`crate::Host::give_up`]): its plug-ins are quarantined.
-    pub given_up: bool,
-    /// How many plug-in instances the thread hosts (a Give up quarantines them all).
+    /// How many plug-in instances the thread hosts (every one of them waits for the call).
     pub hosted: usize,
 }
 
@@ -90,12 +88,11 @@ impl StuckCall {
         if self.call == call::CREATING { self.hosted } else { self.hosted.saturating_sub(1) }
     }
 
-    /// The diagnostics report's line: `Plug-in host: Guitar Rig 7 stuck in a window message (its
+    /// The diagnostics report's line: `Plug-in host: Tape Hiss Pro stuck in a window message (its
     /// editor or a dialog it opened) for 240 s`.
     #[must_use]
     pub fn line(&self) -> String {
-        let given_up = if self.given_up { " (given up: its plug-ins are quarantined until transit restarts)" } else { "" };
-        format!("Plug-in host: {} stuck in {} for {} s{given_up}", self.plugin, self.call, self.stuck_for.as_secs())
+        format!("Plug-in host: {} stuck in {} for {} s", self.plugin, self.call, self.stuck_for.as_secs())
     }
 }
 
@@ -103,19 +100,7 @@ impl StuckCall {
 #[must_use]
 pub fn first_line(busy: &Busy, thread: &str, budget: Duration) -> String {
     format!(
-        "plug-in host: {} has not returned from {} for {} s ({thread}); a new host thread takes over new plug-ins, and the old one's plug-ins are unreachable until it returns",
-        busy.plugin,
-        busy.call,
-        budget.as_secs()
-    )
-}
-
-/// The watchdog's line when a thread that already handed new plug-ins over (it wedged once and
-/// came back) runs past its budget again.
-#[must_use]
-pub fn older_line(busy: &Busy, thread: &str, budget: Duration) -> String {
-    format!(
-        "plug-in host: {} has not returned from {} for {} s ({thread}, an older host thread); its plug-ins are unreachable until it returns",
+        "plug-in host: {} has not returned from {} for {} s ({thread}); every plug-in waits until it returns",
         busy.plugin,
         busy.call,
         budget.as_secs()
@@ -135,8 +120,8 @@ pub fn relog_due(stuck_for: Duration, logged: Duration) -> bool {
     stuck_for.saturating_sub(logged) >= RELOG_EVERY
 }
 
-/// The names of the plug-ins whose editors are open, for a dispatch's label: `Guitar Rig 7`,
-/// `Guitar Rig 7, Pro-Q 3`, or [`NO_EDITOR`].
+/// The names of the plug-ins whose editors are open, for a dispatch's label: `Tape Hiss Pro`,
+/// `Tape Hiss Pro, Shelf EQ`, or [`NO_EDITOR`].
 #[must_use]
 pub fn open_editors_label(names: &[&str]) -> Arc<str> {
     if names.is_empty() { Arc::from(NO_EDITOR) } else { Arc::from(names.join(", ")) }
@@ -158,36 +143,31 @@ mod tests {
 
     #[test]
     fn the_lines_name_the_plug_in_and_the_call() {
-        let busy = Busy::new(&Arc::from("Guitar Rig 7"), call::WINDOW_MESSAGE);
+        let busy = Busy::new(&Arc::from("Tape Hiss Pro"), call::WINDOW_MESSAGE);
         assert_eq!(
             first_line(&busy, "plugin-host-0", Duration::from_secs(120)),
-            "plug-in host: Guitar Rig 7 has not returned from a window message (its editor or a dialog it opened) for 120 s (plugin-host-0); a new host thread takes over new plug-ins, and the old one's plug-ins are unreachable until it returns"
+            "plug-in host: Tape Hiss Pro has not returned from a window message (its editor or a dialog it opened) for 120 s (plugin-host-0); every plug-in waits until it returns"
         );
         assert_eq!(
             again_line(&busy, "plugin-host-0", Duration::from_secs(181)),
-            "plug-in host: Guitar Rig 7 still stuck in a window message (its editor or a dialog it opened) after 181 s (plugin-host-0)"
+            "plug-in host: Tape Hiss Pro still stuck in a window message (its editor or a dialog it opened) after 181 s (plugin-host-0)"
         );
         let stuck = StuckCall {
             thread: "plugin-host-0".into(),
-            plugin: Arc::from("Guitar Rig 7"),
+            plugin: Arc::from("Tape Hiss Pro"),
             call: call::PRESET_JOB,
             stuck_for: Duration::from_millis(240_900),
-            given_up: false,
             hosted: 6,
         };
         assert_eq!(stuck.others(), 5, "the stuck plug-in is one of them");
         assert_eq!(StuckCall { call: call::CREATING, ..stuck.clone() }.others(), 6, "a creation's is not hosted yet");
-        assert_eq!(stuck.line(), "Plug-in host: Guitar Rig 7 stuck in a preset save or load for 240 s");
-        assert_eq!(
-            StuckCall { given_up: true, ..stuck }.line(),
-            "Plug-in host: Guitar Rig 7 stuck in a preset save or load for 240 s (given up: its plug-ins are quarantined until transit restarts)"
-        );
+        assert_eq!(stuck.line(), "Plug-in host: Tape Hiss Pro stuck in a preset save or load for 240 s");
     }
 
     #[test]
     fn a_dispatch_names_the_open_editors() {
         assert_eq!(&*open_editors_label(&[]), NO_EDITOR);
-        assert_eq!(&*open_editors_label(&["Guitar Rig 7"]), "Guitar Rig 7");
-        assert_eq!(&*open_editors_label(&["Guitar Rig 7", "Pro-Q 3"]), "Guitar Rig 7, Pro-Q 3");
+        assert_eq!(&*open_editors_label(&["Tape Hiss Pro"]), "Tape Hiss Pro");
+        assert_eq!(&*open_editors_label(&["Tape Hiss Pro", "Shelf EQ"]), "Tape Hiss Pro, Shelf EQ");
     }
 }

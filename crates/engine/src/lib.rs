@@ -24,17 +24,28 @@ pub mod inspect;
 pub mod io;
 pub mod kept;
 pub mod kept_pass;
+pub mod locks;
 pub mod midi_journal;
 pub mod midi_take;
 mod midi_undo;
+pub mod notice;
+pub(crate) mod orphan_takes;
+/// MIDI output outcomes said to the musician as notices (ADR 0071 C2: withheld notes).
+pub mod output_notice;
 pub mod path_latency;
 mod plugin_hosts;
 pub mod presets;
+pub(crate) mod press_lead;
+mod punch_edges;
+pub mod recording_notice;
 pub mod retime;
 pub mod score;
+pub mod shifted_writing;
 pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
+pub(crate) mod take_origin;
+pub mod take_placement;
 pub mod takes;
 pub mod tempo_lock;
 pub mod zone_read;
@@ -77,6 +88,14 @@ pub enum EngineError {
     Refused(String),
 }
 
+/// A placement over a locked clip (#819) is refused with the notice naming the track as the whole
+/// message, as the status line shows the other refusals.
+impl From<edit::LockedDestination> for EngineError {
+    fn from(why: edit::LockedDestination) -> Self {
+        EngineError::Refused(why.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, EngineError>;
 
 /// Requests for the transport/audio engine, drained by the host app each frame.
@@ -103,7 +122,24 @@ pub enum TransportRequest {
 pub struct TransportStatus {
     pub playing: bool,
     pub recording: bool,
+    /// The render position (ADR 0072 definition 1): scheduling, recording, meters and the
+    /// metronome pulse read it.
     pub position: Samples,
+    /// The heard position while playing (ADR 0072 rules 2.12 and 2.14): where the playhead is
+    /// drawn, the position of Main's audio leaving the converter, through the document's tempo
+    /// map. `None` when the host has no playing heard record (no Player, the simulated transport,
+    /// the step a start straddles); readers then use `position`.
+    #[serde(rename = "heard_position")]
+    pub heard: Option<Samples>,
+}
+
+impl TransportStatus {
+    /// Where a command "at the playhead" acts while playing (ADR 0072 section 3): the drawn
+    /// playhead, the heard position, else the render position.
+    #[must_use]
+    pub fn playhead(&self) -> Samples {
+        self.heard.unwrap_or(self.position)
+    }
 }
 
 /// Clipboard contents: per-track clip copies relative to the copied range start.
@@ -200,7 +236,12 @@ pub struct Engine {
     /// Undo steps pushed since creation; unlike the history length it still counts at `history_limit`.
     undo_pushes: u64,
     pub history_limit: usize,
+    /// Commands write it with [`Engine::set_clipboard`], so a refused command leaves it as it was.
     pub clipboard: Clipboard,
+    /// The clipboard as it was before the command running now replaced it ([`Engine::set_clipboard`]).
+    clipboard_before: Option<Clipboard>,
+    /// How many commands are running, one inside another ([`Engine::execute_unspared`]).
+    exec_depth: u32,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
     /// The capabilities a host attached (ADR 0062 section 8); `None`: computed from `transport`.
@@ -243,6 +284,10 @@ pub struct Engine {
     /// Take files placed with a last lap too short to be a take (#634), counted since creation:
     /// exact however many messages the 100-entry list has dropped since.
     short_laps: u64,
+    /// What the engine said to the musician as notices (`notice`; recording outcomes first).
+    notices: notice::NoticeLog,
+    /// Ordinals given to recording passes without an identity, for their notices' occurrence.
+    local_passes: u64,
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
     /// Kept out of the document so selecting never marks the session modified.
     pub last_selection: Option<(transit_time::Range, Vec<TrackId>)>,
@@ -266,6 +311,9 @@ pub struct Engine {
     /// The `acid` tempo of each slice loop file read so far (not part of the document).
     acid_cache: cmd::AcidCache,
     plugin_discovery: cmd::PluginDiscovery,
+    /// The outputs each live instrument declares (ADR 0068), told by the host; per machine, never
+    /// part of the document (`Engine::set_plugin_outputs`).
+    plugin_outputs: cmd::PluginOutputs,
     /// Sampler slice detection candidates (one per track); never part of the document.
     pub(crate) slice_candidates: slice_detect::Candidates,
     /// Hosted plug-in slots whose stored state an undo or redo changed (issue #68: a preset load
@@ -323,8 +371,12 @@ impl Engine {
             undo_pushes: 0,
             message_pushes: 0,
             short_laps: 0,
+            notices: notice::NoticeLog::default(),
+            local_passes: 0,
             history_limit: 200,
             clipboard: Clipboard::default(),
+            clipboard_before: None,
+            exec_depth: 0,
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
             capabilities: None,
@@ -356,6 +408,7 @@ impl Engine {
             transient_cache: cmd::TransientCache::default(),
             acid_cache: cmd::AcidCache::default(),
             plugin_discovery: cmd::PluginDiscovery::default(),
+            plugin_outputs: cmd::PluginOutputs::default(),
             slice_candidates: slice_detect::Candidates::default(),
             state_restores: Vec::new(),
             state_marks: Vec::new(),
@@ -548,6 +601,46 @@ impl Engine {
             if let Some(t) = doc.track_mut(*id) {
                 t.mixer.touched.clone_from(ps);
             }
+        }
+    }
+
+    /// Runtime state (ADR 0058, amendment 2026-12-10, P.8): a write pass step names the lanes it is
+    /// writing on each listed track (`Mixer::writing`; every track not listed names none) and gives
+    /// the snapshot the step's number (`Session::write_serial`), so the mix reports where each named
+    /// lane's new value took effect. Not a document edit, as for [`Engine::set_touched`]: no undo
+    /// step, no journal entry, not dirty, no new revision; the new document pointer reaches the
+    /// audio thread with the next publish.
+    pub fn set_writing(&mut self, serial: u64, names: &[(TrackId, Vec<transit_model::AutoParam>)]) {
+        let named = |id: TrackId| names.iter().find(|(t, _)| *t == id).map_or(&[][..], |(_, ps)| ps.as_slice());
+        if self.doc.write_serial == serial && self.doc.tracks.iter().all(|t| t.mixer.writing == named(t.id)) {
+            return;
+        }
+        let doc = Arc::make_mut(&mut self.doc);
+        doc.write_serial = serial;
+        for t in &mut doc.tracks {
+            let ps = named(t.id);
+            if t.mixer.writing != ps {
+                t.mixer.writing = ps.to_vec();
+            }
+        }
+    }
+
+    /// The running write pass's floor (`Session::write_floor`: the render ordinal of the heard sample
+    /// where the pass began, ADR 0072 section 4.2), runtime state like [`Engine::set_writing`]: no
+    /// undo step, not dirty.
+    pub fn set_write_floor(&mut self, floor: i64) {
+        if self.doc.write_floor != floor {
+            Arc::make_mut(&mut self.doc).write_floor = floor;
+        }
+    }
+
+    /// A relative grab of `track`'s Volume control begins (`Some`) or ends (`None`) (ADR 0058 P.8
+    /// and P.11, the grab rule): runtime state like [`Engine::set_writing`], no undo step, not dirty.
+    pub fn set_grab(&mut self, track: TrackId, grab: Option<transit_model::Grab>) {
+        if self.doc.track(track).is_some_and(|t| t.mixer.grab != grab)
+            && let Some(t) = Arc::make_mut(&mut self.doc).track_mut(track)
+        {
+            t.mixer.grab = grab;
         }
     }
 
@@ -778,7 +871,11 @@ impl Engine {
         }
         let differs = |t: &transit_model::Track| {
             from.track(t.id).is_some_and(|f| {
-                f.mixer.record_arm != t.mixer.record_arm || f.mixer.input_monitor != t.mixer.input_monitor || f.mixer.touched != t.mixer.touched
+                f.mixer.record_arm != t.mixer.record_arm
+                    || f.mixer.input_monitor != t.mixer.input_monitor
+                    || f.mixer.touched != t.mixer.touched
+                    || f.mixer.writing != t.mixer.writing
+                    || f.mixer.grab != t.mixer.grab
             })
         };
         if self.doc.tracks.iter().any(differs) {
@@ -787,8 +884,19 @@ impl Engine {
                     t.mixer.record_arm = f.mixer.record_arm;
                     t.mixer.input_monitor = f.mixer.input_monitor;
                     t.mixer.touched.clone_from(&f.mixer.touched);
+                    t.mixer.writing.clone_from(&f.mixer.writing);
+                    t.mixer.grab = f.mixer.grab;
                 }
             }
+        }
+        // A write pass's step number is runtime state too (ADR 0058, amendment 2026-12-10, P.8).
+        if self.doc.write_serial != from.write_serial {
+            Arc::make_mut(&mut self.doc).write_serial = from.write_serial;
+        }
+        // So are a relative grab (above) and a pass's floor (ADR 0072 section 4.2): an undo or redo
+        // never brings back another gesture's grab or another pass's floor (review, B2).
+        if self.doc.write_floor != from.write_floor {
+            Arc::make_mut(&mut self.doc).write_floor = from.write_floor;
         }
     }
 
@@ -926,7 +1034,20 @@ impl Engine {
         self.execute_scoped(id, params, Some(mode))
     }
 
+    /// [`Engine::execute_unspared`], with the edit-locked clips of a selection left out of a
+    /// command that changes clips one by one, or the locked clips of one that moves them, and the
+    /// result's `notice` saying so (#819).
     fn execute_scoped(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
+        let Some((params, notice)) = locks::spare_locked(self, id, params)? else { return self.execute_unspared(id, params, mode) };
+        let mut v = self.execute_unspared(id, &params, mode)?;
+        if let Some(o) = v.as_object_mut() {
+            o.insert("notice".into(), notice.into());
+            o.insert("kept_locked".into(), true.into());
+        }
+        Ok(v)
+    }
+
+    fn execute_unspared(&mut self, id: &str, params: &Value, mode: Option<transit_model::EditMode>) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         self.check_enabled(spec, params)?;
         if spec.view {
@@ -938,6 +1059,8 @@ impl Engine {
         let dirty = self.dirty;
         self.state_marks.clear();
         self.profile_marks.clear();
+        let outer_clipboard = self.clipboard_before.take();
+        self.exec_depth += 1;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let scoped = mode.filter(|m| *m != before.edit.edit_mode).map(|m| {
                 Arc::make_mut(&mut self.doc).edit.edit_mode = m;
@@ -961,6 +1084,8 @@ impl Engine {
                 Ok(value)
             })
         });
+        self.exec_depth -= 1;
+        self.settle_clipboard(outer_clipboard, matches!(result, Ok(Ok(_))));
         let result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1005,11 +1130,44 @@ impl Engine {
         }
     }
 
+    /// Put `cb` on the clipboard from inside a command. If the command is refused or fails, the
+    /// clipboard goes back to what it was: a refused command changes nothing (#819).
+    pub(crate) fn set_clipboard(&mut self, cb: Clipboard) {
+        let old = std::mem::replace(&mut self.clipboard, cb);
+        if self.exec_depth > 0 && self.clipboard_before.is_none() {
+            self.clipboard_before = Some(old);
+        }
+    }
+
+    /// After a command ends: when it failed, the clipboard it replaced comes back; when it
+    /// succeeded inside another command, the clipboard to restore stays the outer one's
+    /// (`outer`, the oldest), so a refusal of the outer command still restores it.
+    fn settle_clipboard(&mut self, outer: Option<Clipboard>, ok: bool) {
+        let replaced = self.clipboard_before.take();
+        if !ok && let Some(old) = replaced {
+            self.clipboard = old;
+            self.clipboard_before = outer;
+        } else if self.exec_depth > 0 {
+            self.clipboard_before = outer.or(replaced);
+        }
+    }
+
+    /// The checks every edit gets after it runs ([`Engine::validate_edit`]), run now by a command
+    /// about to do what a refusal afterwards could not undo (take a staged import, push its own
+    /// undo step), so that the refusal comes first (#819).
+    pub(crate) fn validate_now(&self, id: &str, before: &Arc<Session>) -> Result<()> {
+        self.validate_edit(id, before, &Arc::clone(&self.saved))
+    }
+
     fn validate_edit(&self, id: &str, before: &Arc<Session>, saved: &Arc<Session>) -> Result<()> {
         // Opening a document replaces the saved snapshot too; existing route problems are
         // reported on open. Ordinary edits may introduce neither loops nor insert conflicts.
         if Arc::ptr_eq(before, &self.doc) || !Arc::ptr_eq(saved, &self.saved) {
             return Ok(());
+        }
+        // The edit lock (#819): no command changes or removes an edit-locked clip.
+        if let Some(refused) = locks::edit_lock_violation(id, before, &self.doc, self.retime_base.as_deref()) {
+            return Err(refused);
         }
         // ADR 0066 rule 1.10: the map is held while a take is engaged or a real-time render runs.
         if let Some(refused) = self.tempo_change_refused(before, &self.doc) {
@@ -1154,13 +1312,35 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod anchor_tests;
 #[cfg(test)]
+mod audio_zone_tests;
+#[cfg(test)]
 mod hidden_edge_activation_tests;
 #[cfg(test)]
 mod hidden_edge_tests;
 #[cfg(test)]
+mod lock_invariant_tests;
+#[cfg(test)]
+mod lock_mixed_tests;
+#[cfg(test)]
+mod lock_render_tests;
+#[cfg(test)]
+mod lock_rulings_tests;
+#[cfg(test)]
+mod lock_spared_order_tests;
+#[cfg(test)]
+mod lock_sweep_tests;
+#[cfg(test)]
+mod lock_table_tests;
+#[cfg(test)]
+mod locked_destination_tests;
+#[cfg(test)]
 mod loop_edit_tests;
 #[cfg(test)]
+mod merge_tests;
+#[cfg(test)]
 mod pre_count_tests;
+#[cfg(test)]
+mod refused_effects_tests;
 #[cfg(test)]
 mod tempo_playhead_tests;
 #[cfg(test)]
@@ -1175,143 +1355,10 @@ mod tests_pre_count_output;
 mod tests_zone_selection;
 #[cfg(test)]
 mod trim_floor_tests;
-#[cfg(test)]
-mod merge_tests {
-    use super::*;
-
-    #[test]
-    fn merged_gesture_is_one_undo_step() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        for db in [-1.0, -2.0, -3.0, -4.0] {
-            e.execute_merged("mix.volume", &json!({"track": t.0, "db": db}), "fader").unwrap();
-        }
-        e.end_merge();
-        assert_eq!(e.undo_history().len(), 1);
-        e.undo();
-        assert_eq!(e.session().track(t).unwrap().mixer.volume_db, 0.0);
-    }
-
-    #[test]
-    fn squash_undo_folds_the_last_steps_into_one_labeled_step() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        e.execute("mix.pan", &json!({"track": t.0, "pan": 0.5})).unwrap();
-        for db in [-1.0, -2.0, -3.0] {
-            e.execute("mix.volume", &json!({"track": t.0, "db": db})).unwrap();
-        }
-        assert_eq!(e.undo_history().len(), 4);
-        e.execute("edit.squash_undo", &json!({"n": 3, "label": "Take"})).unwrap();
-        assert_eq!((e.undo_history().len(), e.undo_label()), (2, Some("Take")));
-        assert_eq!(e.journal.last().map(|j| j.0.as_str()), Some("edit.squash_undo"));
-        e.undo();
-        let m = &e.session().track(t).unwrap().mixer;
-        assert_eq!((m.volume_db, m.pan.clone()), (0.0, vec![0.5]));
-        assert!(e.redo_label() == Some("Take"));
-        e.redo();
-        assert_eq!(e.session().track(t).unwrap().mixer.volume_db, -3.0);
-        e.undo();
-        e.execute("mix.pan", &json!({"track": t.0, "pan": 0.1})).unwrap();
-        assert!(!e.can_redo(), "squashing or editing clears redo");
-    }
-
-    #[test]
-    fn squash_undo_clears_redo_and_rejects_bad_counts() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        assert!(e.squash_undo(1, "x").is_err());
-        e.execute("mix.volume", &json!({"track": t.0, "db": -1.0})).unwrap();
-        e.execute("mix.volume", &json!({"track": t.0, "db": -2.0})).unwrap();
-        e.undo();
-        assert!(e.can_redo());
-        assert!(e.squash_undo(0, "x").is_err());
-        assert!(e.squash_undo(2, "x").is_err());
-        assert!(e.execute("edit.squash_undo", &json!({"n": 9, "label": "x"})).is_err());
-        assert!(e.can_redo(), "a rejected squash changes nothing");
-        e.squash_undo(1, "Solo").unwrap();
-        assert_eq!((e.undo_label(), e.can_redo()), (Some("Solo"), false));
-    }
-
-    #[test]
-    fn a_held_merge_joins_other_gestures_into_its_step() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        e.hold_merge(Some("pass"));
-        for db in [-1.0, -2.0, -3.0] {
-            e.execute_merged("mix.volume", &json!({"track": t.0, "db": db}), "fader").unwrap();
-            e.execute_merged("mix.pan", &json!({"track": t.0, "pan": db / 4.0}), "pan").unwrap();
-        }
-        assert_eq!(e.undo_history().len(), 1);
-        e.hold_merge(None);
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -6.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), 2);
-    }
-
-    #[test]
-    fn only_a_change_to_the_document_ends_a_gesture() {
-        let mut e = Engine::default();
-        let t = e.session_mut().add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Mono, None);
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -1.0}), "fader").unwrap();
-        e.execute("transport.stop", &json!({})).unwrap();
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -2.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), 1);
-        e.execute("mix.mute", &json!({"track": t.0})).unwrap();
-        e.execute_merged("mix.volume", &json!({"track": t.0, "db": -3.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), 3);
-    }
-}
 
 #[cfg(test)]
 #[path = "plugin_dirty_tests.rs"]
 mod plugin_dirty_tests;
 
 #[cfg(test)]
-mod dirty_tests {
-    use super::*;
-
-    #[test]
-    fn selecting_locating_and_zooming_leave_the_session_clean() {
-        let mut e = crate::demo::demo_engine();
-        for (id, p) in [
-            ("edit.select", json!({"tracks": ["Kick"], "start": 0, "end": 48_000})),
-            ("edit.select_none", json!({})),
-            ("transport.locate", json!({"at": 96_000})),
-            ("view.zoom_in", json!({})),
-            ("view.scroll", json!({"to": 48_000})),
-        ] {
-            e.execute(id, &p).unwrap();
-            assert!(!e.is_dirty(), "{id}");
-        }
-        e.execute("mix.mute", &json!({"track": "Kick"})).unwrap();
-        assert!(e.is_dirty());
-        e.undo();
-        assert!(!e.is_dirty());
-    }
-
-    /// #188: holding a control is runtime state. No undo step, not dirty, no journal entry, a
-    /// running gesture goes on, and undo keeps what is held now.
-    #[test]
-    fn a_held_control_is_runtime_state() {
-        use transit_model::AutoParam;
-        let mut e = crate::demo::demo_engine();
-        let t = e.session().tracks[0].id;
-        e.execute_merged("mix.volume", &json!({"tracks": [t.0], "db": -3.0}), "fader").unwrap();
-        let (undo, journal, rev) = (e.undo_history().len(), e.journal.len(), e.revision);
-        let before = e.session_arc();
-        e.set_touched(&[(t, vec![AutoParam::Volume])]);
-        assert!(!Arc::ptr_eq(&before, &e.session_arc()), "a new document pointer, so the next publish carries it");
-        assert_eq!(e.session().track(t).unwrap().mixer.touched, vec![AutoParam::Volume]);
-        assert_eq!((e.undo_history().len(), e.journal.len(), e.revision), (undo, journal, rev));
-        e.execute_merged("mix.volume", &json!({"tracks": [t.0], "db": -4.0}), "fader").unwrap();
-        assert_eq!(e.undo_history().len(), undo, "the drag is still one step");
-        e.mark_clean();
-        e.set_touched(&[(t, Vec::new())]);
-        assert!(!e.is_dirty(), "holding is not an edit");
-        e.set_touched(&[(t, vec![AutoParam::Volume])]);
-        e.undo();
-        assert_eq!(e.session().track(t).unwrap().mixer.touched, vec![AutoParam::Volume], "undo keeps what is held now");
-        let same = e.session_arc();
-        e.set_touched(&[(t, vec![AutoParam::Volume])]);
-        assert!(Arc::ptr_eq(&same, &e.session_arc()), "no change, no copy");
-    }
-}
+mod dirty_tests;

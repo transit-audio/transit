@@ -17,7 +17,7 @@
 //!   `restartComponent(kMidiCCAssignmentChanged)`; `LATENCY:<n>` reports `n` samples after the
 //!   next `setActive(true)` and calls `restartComponent(kLatencyChanged)`; `RESTART:<flags>`
 //!   calls `restartComponent` with those flags; `REFUSE` makes `setActive(true)` fail from then
-//!   on; `EVERY:<command>` runs the command at every `getState`; `ARM:<command>` runs the command
+//!   on, and `ACCEPT` makes it succeed again; `EVERY:<command>` runs the command at every `getState`; `ARM:<command>` runs the command
 //!   at the next `getState` instead (a main-thread call the host makes while the processor runs elsewhere,
 //!   like a learn in the plug-in's own window). Its component state is a report: the OS thread of
 //!   the `getState` call (`me=`) and the threads that ran `getMidiControllerAssignment`,
@@ -61,6 +61,7 @@ mod factory;
 mod generator;
 mod midi_mapping;
 mod notes;
+mod outputs;
 mod plug_view;
 
 use std::ffi::{c_char, c_int, c_void};
@@ -192,6 +193,14 @@ struct GainProcessor {
     arrangement: AtomicU64,
     /// The host context from `initialize` (alive while the component is initialized).
     host: AtomicPtr<FUnknown>,
+    /// The last `setupProcessing`'s `maxSamplesPerBlock`, and the most frames one `process` call
+    /// carried since (see [`blocks`]).
+    told: AtomicU64,
+    largest: AtomicU64,
+    /// Block mode for this instance alone, from a component state of -4.0 (see [`blocks`]): the
+    /// latency follows the maximum without `VST3_FIXTURE_BLOCKS`, so a host's own state restore
+    /// turns it on (a whole engine's tests share one process).
+    blocks_mode: AtomicBool,
     _live: Live,
 }
 
@@ -576,6 +585,7 @@ impl Synth {
             "ARM" => *self.armed.lock().unwrap() = Some(arg.to_string()),
             "EVERY" => *self.every.lock().unwrap() = Some(arg.to_string()),
             "REFUSE" => self.refuse.store(true, Ordering::SeqCst),
+            "ACCEPT" => self.refuse.store(false, Ordering::SeqCst),
             _ => return false,
         }
         true
@@ -627,13 +637,14 @@ impl Class for Factory {
 
 /// The classes this binary lists: the default four, or the sidechain pair (feature `sidechain`),
 /// or one of the scan-probe sets of `notes.rs` (features `notes`, `note-effects`, `probe-failures`,
-/// `edges`), or the bus-limit pair of `notes.rs` (feature `buses`, #298).
-#[cfg(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses"))]
+/// `edges`), or the bus-limit pair of `notes.rs` (feature `buses`, #298), or the multi-output
+/// instrument of `outputs.rs` (feature `outputs`, ADR 0068).
+#[cfg(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses", feature = "outputs"))]
 use notes::CLASSES;
-#[cfg(all(feature = "sidechain", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses"))))]
+#[cfg(all(feature = "sidechain", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses", feature = "outputs"))))]
 const CLASSES: [(TUID, &str, &str, &str); 2] =
     [(KEYED_CID, "Audio Module Class", "Fixture Sidechain", "Fx"), (PICKY_CID, "Audio Module Class", "Fixture Sidechain Picky", "Fx")];
-#[cfg(not(any(feature = "sidechain", feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses")))]
+#[cfg(not(any(feature = "sidechain", feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses", feature = "outputs")))]
 const CLASSES: [(TUID, &str, &str, &str); 4] = [
     (GAIN_CID, "Audio Module Class", "Fixture Gain", "Fx"),
     (GAIN_CTRL_CID, "Component Controller Class", "Fixture Gain", ""),
@@ -672,6 +683,22 @@ static ATTACH_GAIN: AtomicU64 = AtomicU64::new(u64::MAX);
 static ATTACH_FREQ: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Issue #153: that `attached` fails after its reports (a controller state's sixth f64).
 static ATTACH_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `VST3_FIXTURE_BLOCKS` set: Gain reports a latency of twice the `maxSamplesPerBlock` it was set
+/// up with (a plug-in whose internal buffering follows the host's maximum), and its second output
+/// channel carries, at frames 0 and 1, that maximum and the most frames one `process` call carried
+/// since (the block-size tests read both).
+fn blocks() -> bool {
+    static BLOCKS: AtomicU32 = AtomicU32::new(0);
+    match BLOCKS.load(Ordering::Relaxed) {
+        0 => {
+            let on = std::env::var_os("VST3_FIXTURE_BLOCKS").is_some();
+            BLOCKS.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+        n => n == 2,
+    }
+}
 
 fn probes() -> bool {
     match PROBES.load(Ordering::Relaxed) {

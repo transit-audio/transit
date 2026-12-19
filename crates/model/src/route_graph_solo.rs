@@ -3,8 +3,9 @@
 //! a soloed track is heard, #658), and so do the stem renders that isolate one track with its busses.
 //!
 //! The walk follows exactly the audio the render plays: the edges of [`EdgeKind::Output`],
-//! [`EdgeKind::Send`] (pre- and post-fader alike) and [`EdgeKind::Input`], and skips every edge the
-//! render drops ([`RouteScratch::dropped`]). A sidechain key and a MIDI route carry no audio to the
+//! [`EdgeKind::Send`] (pre- and post-fader alike), [`EdgeKind::Input`] and
+//! [`EdgeKind::InstrumentOutput`] (ADR 0068), and skips every edge the render drops
+//! ([`RouteScratch::dropped`]). A sidechain key and a MIDI route carry no audio to the
 //! keyed or destination track's output, so they are not on the path. The match over the edge kinds
 //! is exhaustive: a new kind of edge (an instrument output feeding a receiving track, ADR 0068) has
 //! to say here whether audio follows it.
@@ -42,7 +43,9 @@ impl RouteGraph {
             let (Some(&lo), Some(&hi)) = (sc.off.get(v), sc.off.get(v + 1)) else { continue };
             for &e in sc.adj.get(lo..hi).unwrap_or_default() {
                 let audio = match sc.edges.get(e).map(|x| x.kind) {
-                    Some(EdgeKind::Output | EdgeKind::Send { .. } | EdgeKind::Input) => true,
+                    // An instrument output carries its source's audio to the receiving track (ADR 0068
+                    // decision 5.2: the source's solo includes its receiving tracks and their busses).
+                    Some(EdgeKind::Output | EdgeKind::Send { .. } | EdgeKind::Input | EdgeKind::InstrumentOutput) => true,
                     Some(EdgeKind::Key { .. } | EdgeKind::Midi) | None => false,
                 };
                 let Some(&w) = sc.to.get(e) else { continue };

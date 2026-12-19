@@ -102,6 +102,9 @@ struct Core {
     out_main: Option<usize>,
     /// The sidechain input port (a non-main audio input), when the plug-in declares one.
     key_port: Option<usize>,
+    /// The output ports other than the main one, in port order (ADR 0068 decision 1.1): read with
+    /// the layout, on the main thread, so `Plugin::outputs` answers the layout the plug-in plays.
+    extra_outputs: Vec<transit_dsp::OutputDesc>,
     /// The key port holds key samples (not zeros) from the last block.
     key_live: bool,
     /// The block size and rate it is activated for (0 before the first `prepare`).
@@ -125,6 +128,7 @@ impl Core {
         self.out_main = None;
         self.key_port = None;
         self.key_live = false;
+        self.extra_outputs = Vec::new();
         if let Err(why) = self.size_buffers() {
             log::warn!("{}: {why}; the plug-in was not activated", info.name);
             return None;
@@ -134,7 +138,9 @@ impl Core {
                 // `clap_host_latency.changed` is only legal during `activate`: reading the latency
                 // now covers it.
                 self.inst.state().latency_changed.store(false, Ordering::Relaxed);
-                Some(self.inst.latency() as usize)
+                let latency = self.inst.latency() as usize;
+                log::info!("{}", transit_dsp::prepared_line(id, self.max_block, self.sample_rate, latency));
+                Some(latency)
             }
             Err(e) => {
                 log::warn!("{id}: {e}");
@@ -160,6 +166,7 @@ impl Core {
         self.in_main = pick_main(&ins);
         self.out_main = pick_main(&outs);
         self.key_port = pick_key(&ins, self.in_main);
+        self.extra_outputs = extra_outputs(&outs, self.out_main);
         self.inputs = inputs;
         self.outputs = outputs;
         Ok(())
@@ -178,6 +185,14 @@ pub(crate) struct Shared {
     latency: AtomicUsize,
     /// The plug-in has a sidechain input port (read at each activation).
     key_input: AtomicBool,
+    /// The last activation (at a preparation or a restart) was refused ([`Plugin::refused_activation`]).
+    refused: Arc<AtomicBool>,
+    /// The extra outputs the last successful activation found ([`Plugin::outputs`], and the host
+    /// side that shows them through [`Plugin::declared_outputs`]). A refused activation leaves it as
+    /// it was, as the VST3 host does: the plug-in's layout did not go away, the instance only failed
+    /// to start, and a failed instrument's receivers stay connected and silent (ADR 0068 decision
+    /// 3). The next successful activation publishes what it found.
+    declared: Arc<transit_dsp::DeclaredOutputs>,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
     /// An offline render processes it (ADR 0018, amendment section E.3): the live servicing
@@ -213,6 +228,9 @@ pub(crate) struct Shared {
     /// What the plug-in reported for each parameter, and the value the session got for it (#651;
     /// written on the main thread, read by the audio side's [`Echoes`]).
     reported: Reported,
+    /// Calls handed more frames than the plug-in was prepared for, each split to its maximum (never
+    /// expected: the host renders no longer block); reported by the main thread's service.
+    oversize: transit_host_common::oversize::Oversize,
 }
 
 /// A `params.rescan` of the values being serviced: the next parameter to re-read.
@@ -264,6 +282,9 @@ impl Shared {
         }
         if self.rescan() {
             out.rescans += 1;
+        }
+        if let Some(oversize) = self.oversize.due() {
+            log::warn!("{}: {oversize} process calls carried more frames than the plug-in was activated for; each was split", self.info.id);
         }
         if self.host.restart.load(Ordering::Acquire) {
             match self.restart_when_parked() {
@@ -399,7 +420,12 @@ impl Shared {
         self.host.restart.store(false, Ordering::Relaxed);
         core.inst.deactivate();
         let activated = core.activate(self.info);
+        // A refused activation keeps the outputs the last one found (see `declared`).
+        if activated.is_some() {
+            self.declared.set(core.extra_outputs.clone());
+        }
         self.publish_activation(core, activated.is_some());
+        self.refused.store(activated.is_none(), Ordering::Release);
         self.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
         let Some(latency) = activated else {
             self.latency.store(0, Ordering::Release);
@@ -468,6 +494,10 @@ pub struct ClapPlugin {
     reset_done: bool,
     /// Silence with fades for blocks the plug-in is not called for.
     gate: Gate,
+    /// The same fades for each taken output (ADR 0068), by output port index (index 0, the main
+    /// port, unused); sized for the ports declared at `prepare`. A port declared only after a
+    /// restart has no gate until the next `prepare`: its skipped blocks are plain silence.
+    tap_gates: Vec<Gate>,
     /// Timed parameter points refused by a full queue (the value went onto the parameter's
     /// latest queued point, so the last point wins, but at that point's earlier time).
     params_dropped: u64,
@@ -508,6 +538,7 @@ impl ClapPlugin {
                 in_main: None,
                 out_main: None,
                 key_port: None,
+                extra_outputs: Vec::new(),
                 key_live: false,
                 max_block: 0,
                 sample_rate: 48_000.0,
@@ -515,6 +546,8 @@ impl ClapPlugin {
             life: AtomicU8::new(RUNNING),
             latency: AtomicUsize::new(0),
             key_input: AtomicBool::new(key_input),
+            refused: Arc::new(AtomicBool::new(false)),
+            declared: Arc::default(),
             main: std::thread::current().id(),
             offline: AtomicBool::new(false),
             host: Arc::clone(&host),
@@ -530,6 +563,7 @@ impl ClapPlugin {
             loads: AtomicU64::new(0),
             life_out: note_out::LifeOut::default(),
             reported: Reported::new(ids.len()),
+            oversize: transit_host_common::oversize::Oversize::default(),
         });
         live::register(&shared);
         // #651: the plug-in's own values, held like echoes (see `Echoes::hold`).
@@ -560,6 +594,7 @@ impl ClapPlugin {
             reset_pending: false,
             reset_done: false,
             gate: Gate::new(),
+            tap_gates: Vec::new(),
             params_dropped: 0,
             process_errors: 0,
             loads_seen: 0,
@@ -719,6 +754,23 @@ fn pick_key(ports: &[crate::ffi::PortInfo], main: Option<usize>) -> Option<usize
     ports.iter().enumerate().position(|(i, p)| !p.main && p.channels > 0 && Some(i) != main)
 }
 
+/// The output ports a track can take (ADR 0068 decision 1.1): every declared port other than the
+/// main one, with its index, stable id, name and width. A port of no channels is listed too (its
+/// tap stays silent); a CLAP plug-in over the 64-port limit never gets here (#298).
+fn extra_outputs(ports: &[crate::ffi::PortInfo], main: Option<usize>) -> Vec<transit_dsp::OutputDesc> {
+    ports
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != main)
+        .map(|(i, p)| transit_dsp::OutputDesc {
+            index: u32::try_from(i).unwrap_or(u32::MAX),
+            id: Some(p.id),
+            name: p.name.clone(),
+            channels: u16::try_from(p.channels).unwrap_or(u16::MAX),
+        })
+        .collect()
+}
+
 fn pick_main(ports: &[crate::ffi::PortInfo]) -> Option<usize> {
     ports.iter().position(|p| p.main && p.channels > 0).or_else(|| ports.iter().position(|p| p.channels > 0))
 }
@@ -771,8 +823,9 @@ fn note_mode(p: Option<NotePort>) -> NoteMode {
 }
 
 impl ClapPlugin {
-    /// `process`, with the sidechain key when there is one.
-    fn process_keyed(&mut self, io: &mut [Vec<f32>], key: Option<&[Vec<f32>]>, frames: usize) {
+    /// `process`, with the sidechain key when there is one, writing the taken outputs `taps` in the
+    /// same call (ADR 0068 decision 2.3): every path that skips the block silences them too.
+    fn process_keyed(&mut self, io: &mut [Vec<f32>], key: Option<&[Vec<f32>]>, taps: &mut [transit_dsp::OutputTap], frames: usize) {
         let _t = trace::scope(Thread::Audio);
         let ch = self.channels.min(io.len());
         let frames = io.iter().take(ch).map(Vec::len).fold(frames, usize::min);
@@ -780,6 +833,7 @@ impl ClapPlugin {
         if frames == 0 || ch == 0 {
             collapse_params(&mut self.queue);
             self.delivery.carry();
+            transit_dsp::silence_taps(taps, frames);
             return;
         }
         // A second handle (no allocation), so the core's guard does not hold `self` borrowed.
@@ -799,6 +853,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 self.skip_calls(frames);
                 self.gate.skip(io, ch, frames);
+                self.skip_taps(taps, frames);
                 return;
             }
             _ => {
@@ -806,6 +861,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 self.skip_calls(frames);
                 self.gate.skip(io, ch, frames);
+                self.skip_taps(taps, frames);
                 return;
             }
         }
@@ -815,6 +871,7 @@ impl ClapPlugin {
             self.delivery.carry();
             self.skip_calls(frames);
             self.gate.skip(io, ch, frames);
+            self.skip_taps(taps, frames);
             return;
         };
         drop_before_load(&mut self.queue, &shared.loads, &mut self.loads_seen, &mut self.echoes, &shared.reported);
@@ -823,6 +880,7 @@ impl ClapPlugin {
             collapse_params(&mut self.queue);
             self.delivery.carry();
             self.skip_calls(frames);
+            transit_dsp::silence_taps(taps, frames);
             return; // never prepared
         }
         if !core.inst.is_active() {
@@ -832,6 +890,7 @@ impl ClapPlugin {
             self.skip_calls(frames);
             drop(guard);
             self.gate.skip(io, ch, frames);
+            self.skip_taps(taps, frames);
             return;
         }
         // Every change queued so far goes out in this block (parameter events are at time 0).
@@ -854,6 +913,10 @@ impl ClapPlugin {
             }
         }
         self.delivery.prepare(u32::try_from(frames).unwrap_or(u32::MAX));
+        if frames > core.max_block {
+            // The safeguard: split below; counted here, logged by the main thread's service.
+            shared.oversize.count();
+        }
         let mut start = 0usize;
         while start < frames {
             let n = (frames - start).min(core.max_block);
@@ -897,7 +960,9 @@ impl ClapPlugin {
             let events = self.queue.get(..k).unwrap_or(&[]);
             let read = shared.life_out.read_port();
             let notes = if shared.life_out.collecting() { Some(&mut self.note_out) } else { None };
-            let r = core.inst.process(n, self.steady, &mut core.inputs, &mut core.outputs, events, offset, self.transport.as_ref(), notes, read);
+            // Each native call is handed the transport at its own first frame (#820).
+            let transport = self.transport.map(|t| t.advanced(start, core.sample_rate));
+            let r = core.inst.process(n, self.steady, &mut core.inputs, &mut core.outputs, events, offset, transport.as_ref(), notes, read);
             if r == Err(crate::ffi::ProcessError::BeforeCall) {
                 self.skip_calls(frames - start);
                 // A reset that ran before this call is reported by the first call that processes.
@@ -909,6 +974,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 drop(guard);
                 self.gate.skip(io, ch, frames);
+                self.skip_taps(taps, frames);
                 return;
             }
             self.queue.drain(..k);
@@ -929,7 +995,7 @@ impl ClapPlugin {
                 // ADR 0059, Decision 2: every start the call handed owes its release (`finish`)
                 // and the rest of the block is silent too; the mix contains an instrument until
                 // Stop.
-                for dst in io.iter_mut().take(ch) {
+                for dst in io.iter_mut().take(ch).chain(taps.iter_mut().flat_map(|t| t.buf.iter_mut())) {
                     if let Some(dst) = dst.get_mut(start..frames) {
                         dst.fill(0.0);
                     }
@@ -952,6 +1018,23 @@ impl ClapPlugin {
                     }
                 }
             }
+            // The taken outputs, from the same call (ADR 0068 decision 2.3): channel for channel; a
+            // tap wider than its port (a width the plug-in changed since the plan) gets silence past
+            // the port's channels.
+            if r.is_ok() {
+                for tap in taps.iter_mut() {
+                    let port = tap.index as usize;
+                    // The main port is never a taken output (a hand-edited index naming it is silent).
+                    let oc = if Some(port) == core.out_main { 0 } else { core.outputs.channels(port) };
+                    for (c, dst) in tap.buf.iter_mut().enumerate() {
+                        let Some(dst) = dst.get_mut(start..start + n) else { continue };
+                        match core.outputs.channel(port, c).and_then(|s| s.get(..n)).filter(|_| c < oc) {
+                            Some(src) => dst.copy_from_slice(src),
+                            None => dst.fill(0.0),
+                        }
+                    }
+                }
+            }
             start += n;
         }
         shared.processed_gen.store(queued_up_to, Ordering::Release);
@@ -960,6 +1043,26 @@ impl ClapPlugin {
         self.queue.retain(|e| matches!(e, Event::Param { .. }));
         self.delivery.carry();
         self.gate.processed(io, ch, frames);
+        for tap in taps.iter_mut() {
+            if let Some(g) = self.tap_gates.get_mut(tap.index as usize) {
+                let ch = tap.buf.len();
+                g.processed(&mut tap.buf, ch, frames);
+            }
+        }
+    }
+
+    /// A block the plug-in is not called for, on the taken outputs: each fades out from its last
+    /// sample as the main output does ([`Gate`], same length and curve); one without a gate is silent.
+    fn skip_taps(&mut self, taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        for tap in taps.iter_mut() {
+            match self.tap_gates.get_mut(tap.index as usize) {
+                Some(g) => {
+                    let ch = tap.buf.len();
+                    g.skip(&mut tap.buf, ch, frames);
+                }
+                None => transit_dsp::silence_taps(std::slice::from_mut(tap), frames),
+            }
+        }
     }
 }
 
@@ -988,7 +1091,16 @@ impl Plugin for ClapPlugin {
         // A full (re)activation answers any restart request, including one left half done.
         self.host.restart.store(false, Ordering::Relaxed);
         let activated = core.activate(self.info);
+        // One gate per extra output port (`activate` already sized the port buffers here).
+        let ports = core.extra_outputs.iter().map(|o| o.index as usize + 1).max().unwrap_or(0);
+        self.tap_gates.resize_with(ports, Gate::new);
+        self.tap_gates.iter_mut().for_each(|g| g.set_rate(sr));
+        // A refused activation keeps the outputs the last one found (see `declared`).
+        if activated.is_some() {
+            shared.declared.set(core.extra_outputs.clone());
+        }
         shared.publish_activation(&core, activated.is_some());
+        shared.refused.store(activated.is_none(), Ordering::Release);
         self.take_dialect();
         let latency = activated.unwrap_or(0);
         shared.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
@@ -1058,7 +1170,19 @@ impl Plugin for ClapPlugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        self.process_keyed(io, None, frames);
+        self.process_keyed(io, None, &mut [], frames);
+    }
+
+    fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
+        self.shared.declared.get()
+    }
+
+    fn declared_outputs(&self) -> Option<Arc<transit_dsp::DeclaredOutputs>> {
+        Some(Arc::clone(&self.shared.declared))
+    }
+
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        self.process_keyed(io, None, taps, frames);
     }
 
     fn process_errors(&self) -> u64 {
@@ -1088,15 +1212,27 @@ impl Plugin for ClapPlugin {
     }
 
     fn process_with_key(&mut self, io: &mut [Vec<f32>], key: &[Vec<f32>], frames: usize) {
-        self.process_keyed(io, Some(key), frames);
+        self.process_keyed(io, Some(key), &mut [], frames);
     }
 
     fn has_key_input(&self) -> bool {
         self.shared.key_input.load(Ordering::Relaxed)
     }
 
+    fn refused_activation(&self) -> bool {
+        self.shared.refused.load(Ordering::Acquire)
+    }
+
+    fn activation_refusal(&self) -> Option<Arc<AtomicBool>> {
+        Some(Arc::clone(&self.shared.refused))
+    }
+
     fn latency(&self) -> usize {
         self.shared.latency.load(Ordering::Acquire)
+    }
+
+    fn prepared_max_block(&self) -> Option<usize> {
+        (self.block > 0).then_some(self.block)
     }
 
     /// What the plugin said after its last block, except that a pending request keeps it

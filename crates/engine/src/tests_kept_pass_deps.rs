@@ -67,7 +67,7 @@ impl Probe for Faulty {
 
 /// A recording plan naming one take at `path`.
 fn plan_naming(track: transit_model::TrackId, path: &Path) -> String {
-    serde_json::to_string(&Recording { takes: vec![Take { track, path: path.to_path_buf(), channels: 1 }], ..Recording::new(0) }).unwrap()
+    serde_json::to_string(&Recording { takes: vec![Take::new(track, path.to_path_buf(), 1)], ..Recording::new(0) }).unwrap()
 }
 
 /// Every failure of the file system but "not found" holds the folder as an unknown, for each

@@ -184,7 +184,7 @@ fn split_by_pitch() {
 #[test]
 fn sequence_helpers() {
     let mut seq = Sequence {
-        notes: vec![n(64, 100, 50), n(60, 100, 10), n(60, 100, 30), n(60, 0, 10), Note { channel: 2, ..n(60, 0, 10) }],
+        notes: vec![n(64, 100, 50), n(60, 100, 10), n(60, 100, 30), n(60, 0, 10), Note { channel: 2, ..n(60, 0, 10) }].into(),
         ctrls: vec![
             CtrlEvent { tick: 500, channel: 0, kind: CtrlKind::Cc(1), value: 1 },
             CtrlEvent { tick: 5, channel: 0, kind: CtrlKind::Cc(1), value: 2 },
@@ -210,7 +210,165 @@ fn sequence_helpers() {
 
 #[test]
 fn sequence_serde_round_trip() {
-    let seq = Sequence { notes: vec![n(60, 0, 1)], ctrls: vec![CtrlEvent { tick: 1, channel: 0, kind: CtrlKind::PolyPressure(60), value: 9 }] };
+    let seq =
+        Sequence { notes: vec![n(60, 0, 1)].into(), ctrls: vec![CtrlEvent { tick: 1, channel: 0, kind: CtrlKind::PolyPressure(60), value: 9 }] };
     let json = serde_json::to_string(&seq).unwrap();
     assert_eq!(serde_json::from_str::<Sequence>(&json).unwrap(), seq);
+}
+
+fn poly(tick: i64, channel: u8, key: u8) -> CtrlEvent {
+    CtrlEvent { tick, channel, kind: CtrlKind::PolyPressure(key), value: 50 }
+}
+
+#[test]
+fn follow_note_changes_moves_only_pressure_inside_the_span_on_the_channel_of_changed_notes() {
+    let before = vec![n(60, 0, 480), Note { channel: 1, ..n(60, 0, 480) }, n(64, 0, 480)];
+    let mut after = before.clone();
+    after[0].pitch = 62;
+    after[2].pitch = 127;
+    let mut ctrls = vec![poly(10, 0, 60), poly(10, 1, 60), poly(10, 0, 64), poly(480, 0, 60), poly(10, 0, 99)];
+    follow_note_changes(&mut ctrls, &before, &after);
+    let keys: Vec<_> = ctrls.iter().map(|c| c.kind).collect();
+    // Channel 0 key 60 and key 64 follow, and the event at the note's end tick (the release's 0,
+    // owned by the note that ends there); channel 1 (note unchanged) and the event no note owns stay.
+    assert_eq!(
+        keys,
+        vec![
+            CtrlKind::PolyPressure(62),
+            CtrlKind::PolyPressure(60),
+            CtrlKind::PolyPressure(127),
+            CtrlKind::PolyPressure(62),
+            CtrlKind::PolyPressure(99)
+        ]
+    );
+}
+
+/// Pressure at exactly a note's end tick belongs to that note when no note's span holds the tick
+/// (#676 review A2); when the next note on the key starts there, it is that note's.
+/// Fails before the fallback: the release's 0 stayed on the old key. Negative control: drop the
+/// `.or_else(..)` in `follow_note_changes`.
+#[test]
+fn pressure_at_a_notes_end_tick_follows_that_note_unless_the_next_note_starts_there() {
+    let before = vec![n(60, 0, 480), n(60, 480, 480), n(64, 0, 240), Note { channel: 2, ..n(64, 0, 240) }];
+    let mut after = before.clone();
+    after[0].pitch = 61;
+    after[1].pitch = 72;
+    after[2].pitch = 65;
+    let mut ctrls = vec![poly(480, 0, 60), poly(960, 0, 60), poly(240, 0, 64), poly(240, 2, 64), poly(241, 0, 64)];
+    follow_note_changes(&mut ctrls, &before, &after);
+    let keys: Vec<_> = ctrls.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        keys,
+        vec![
+            CtrlKind::PolyPressure(72),
+            CtrlKind::PolyPressure(72),
+            CtrlKind::PolyPressure(65),
+            CtrlKind::PolyPressure(64),
+            CtrlKind::PolyPressure(64)
+        ],
+        "480: the second note's start; 960 and 240: their notes' ends; channel 2 unchanged; 241: no owner"
+    );
+}
+
+/// The shared operation: an edit through `edit_notes` moves the aftertouch with the pitches it
+/// changed and sorts the sequence. Negative control: drop the `follow_note_changes` call in
+/// `edit_notes`.
+#[test]
+fn edit_notes_changes_pitches_with_their_aftertouch_and_sorts() {
+    let mut seq = Sequence { notes: vec![n(60, 480, 480), n(64, 0, 480)].into(), ctrls: vec![poly(500, 0, 60), poly(10, 0, 64)] };
+    let returned = edit_notes(&mut seq, |notes| {
+        notes[0].pitch = 48;
+        notes.len()
+    });
+    assert_eq!(returned, 2);
+    assert_eq!(seq.notes, vec![n(64, 0, 480), n(48, 480, 480)], "sorted");
+    assert_eq!(
+        seq.ctrls.iter().map(|c| (c.tick, c.kind)).collect::<Vec<_>>(),
+        vec![(10, CtrlKind::PolyPressure(64)), (500, CtrlKind::PolyPressure(48))]
+    );
+}
+
+#[test]
+fn split_ctrls_copies_channel_wide_events_and_moves_poly_pressure_in_range() {
+    let wide = |kind| CtrlEvent { tick: 0, channel: 0, kind, value: 1 };
+    let ctrls = vec![
+        wide(CtrlKind::PitchBend),
+        wide(CtrlKind::Program),
+        wide(CtrlKind::ChannelPressure),
+        wide(CtrlKind::Cc(64)),
+        poly(0, 0, 70),
+        poly(0, 0, 50),
+    ];
+    let (hit, rest) = split_ctrls(&ctrls, 127, 60);
+    assert_eq!(hit.len(), 5, "four channel-wide copies and the pressure for key 70");
+    assert!(hit.contains(&poly(0, 0, 70)) && !hit.contains(&poly(0, 0, 50)));
+    assert_eq!(rest.len(), 5, "four channel-wide events stay, with the pressure for key 50");
+    assert!(rest.contains(&poly(0, 0, 50)) && !rest.contains(&poly(0, 0, 70)));
+}
+
+/// Poly aftertouch moves in time with its note (#676, decided 2026-12-12): a diagonal move takes
+/// it to the new key AND the new time, so another note holding the new key at the old time does
+/// not receive it; a move in time alone and quantize carry it too. A trim or an extension of a
+/// note's edges is not a move: its pressure keeps its time.
+/// Negative control: make `moved_by` return the start's change unconditionally (the trim cases fail).
+#[test]
+fn poly_aftertouch_moves_in_time_with_its_note() {
+    // A left-edge trim is not a move (#676): C4 0..960 and C4 960..1920, pressure every 120 ticks on
+    // each; the first trimmed to start at 480 keeps every tick, so none of its pressure lands in the
+    // second C4. Fails with the unconditional shift (its events moved to 480..1320).
+    let pressure = |from: i64| (0..8).map(move |k| poly(from + 120 * k, 0, 60));
+    let two = Sequence { notes: vec![n(60, 0, 960), n(60, 960, 960)].into(), ctrls: pressure(0).chain(pressure(960)).collect() };
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[0].start = 480;
+        notes[0].length = 480;
+    });
+    assert_eq!(seq.ctrls, two.ctrls, "a left trim keeps every tick; the events before 480 stay where they were");
+    // A right-edge trim (end earlier): the events past the new end stay where they were.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| notes[0].length = 240);
+    assert_eq!(seq.ctrls, two.ctrls);
+    // Both edges trimmed: still not a move.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[0].start = 240;
+        notes[0].length = 480;
+    });
+    assert_eq!(seq.ctrls, two.ctrls);
+    // Extended at the start (end kept): not a move either.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[1].start = 900;
+        notes[1].length = 1020;
+    });
+    assert_eq!(seq.ctrls, two.ctrls);
+    // A move and a resize in one edit (start +1920, end +1440): both edges moved later, so the
+    // pressure keeps its place after the onset: +1920.
+    let mut seq = two.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[1].start = 960 + 1920;
+        notes[1].length = 480;
+    });
+    let moved: Vec<i64> = seq.ctrls.iter().map(|c| c.tick).filter(|t| *t >= 960).collect();
+    assert_eq!(moved, (0..8).map(|k| 2880 + 120 * k).collect::<Vec<_>>());
+    // A chord C4 + E4 at 0..480 with aftertouch on C4 at 100 and on E4 at 200.
+    let chord = Sequence { notes: vec![n(60, 0, 480), n(64, 0, 480)].into(), ctrls: vec![poly(100, 0, 60), poly(200, 0, 64)] };
+    // Diagonal: C4 one bar later and up to E4. Its pressure goes to E4 at 1920 + 100, not into the E4 that stayed.
+    let mut seq = chord.clone();
+    edit_notes(&mut seq, |notes| {
+        notes[0].pitch = 64;
+        notes[0].start = 1920;
+    });
+    let at: Vec<_> = seq.ctrls.iter().map(|c| (c.tick, c.kind)).collect();
+    assert_eq!(at, vec![(200, CtrlKind::PolyPressure(64)), (2020, CtrlKind::PolyPressure(64))]);
+    // In time only.
+    let mut seq = chord.clone();
+    edit_notes(&mut seq, |notes| notes[1].start = 960);
+    let at: Vec<_> = seq.ctrls.iter().map(|c| (c.tick, c.kind)).collect();
+    assert_eq!(at, vec![(100, CtrlKind::PolyPressure(60)), (1160, CtrlKind::PolyPressure(64))]);
+    // Quantize: a late note pulled to the grid takes its pressure along.
+    let mut seq = Sequence { notes: vec![n(60, 250, 200)].into(), ctrls: vec![poly(300, 0, 60), poly(450, 0, 60)] };
+    edit_notes(&mut seq, |notes| quantize(notes, &QuantizeOptions { grid_ticks: 240, ..QuantizeOptions::default() }));
+    assert_eq!(seq.notes[0].start, 240);
+    assert_eq!(seq.ctrls.iter().map(|c| c.tick).collect::<Vec<_>>(), vec![290, 440], "the release 0 at the end tick too");
 }

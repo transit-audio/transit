@@ -1,21 +1,24 @@
 //! The ASIO ABI, written by hand: the `#[repr(C)]` structures, the `IASIO` vtable, the error codes
 //! and the sample types. No code here is `unsafe`; the calls through the vtable are in [`crate::com`].
 //!
-//! Sources (the public ASIO SDK 2.3 headers, whose layout has been stable since ASIO 2.0):
-//! - `common/asio.h`: every structure below and the `ASIOError`, `ASIOSampleType` and
+//! What the declarations correspond to: the ASIO driver interface as published in Steinberg's
+//! headers, whose layout has been stable since ASIO 2.0. They are written by hand in Rust; this
+//! crate includes, compiles and downloads no SDK file.
+//! - `asio.h`: every structure below and the `ASIOError`, `ASIOSampleType` and
 //!   `AsioTimeInfoFlags` values. On Windows the header wraps its declarations in
 //!   `#pragma pack(push,4)` (under `_MSC_VER`), so structures holding a `double` or a pointer are
 //!   4-byte packed; that is why several types are `packed(4)` and why `ASIODriverInfo::sysRef`
 //!   sits at offset 164, not 168.
-//! - `common/asiosys.h`: on Windows `IEEE754_64FLOAT` is 1, so `ASIOSampleRate` is a plain `double`
+//! - `asiosys.h`: on Windows `IEEE754_64FLOAT` is 1, so `ASIOSampleRate` is a plain `double`
 //!   (passed by value in a floating-point register), and `NATIVE_INT64` is 0, so `ASIOSamples` and
 //!   `ASIOTimeStamp` are `{ unsigned long hi; unsigned long lo; }` pairs. `long` is 32 bits on
 //!   Windows (LLP64).
-//! - `common/iasiodrv.h`: `interface IASIO : public IUnknown` and the order of its 21 methods.
+//! - `iasiodrv.h`: `interface IASIO : public IUnknown` and the order of its 21 methods.
 //!
-//! The sizes and offsets are checked at compile time below. They were cross-checked against the
-//! layout tests that bindgen generates from the same headers in cpal's `asio-sys` (used only as a
-//! reference; this crate does not depend on it).
+//! The sizes and offsets are checked at compile time below. During development the declarations
+//! were cross-checked against cpal's `asio-sys` bindings: its hand-written Rust bindings and the
+//! layout tests that bindgen generates from Steinberg's headers. The SDK version behind those
+//! generated bindings was not recorded. This crate does not depend on `asio-sys`.
 //!
 //! Calling convention: the methods are C++ virtual functions (`thiscall` on 32-bit x86). On 64-bit
 //! Windows (x64 and ARM64) there is one C calling convention and `this` is the first argument, so
@@ -136,7 +139,7 @@ impl AsioTimeStamp {
     }
 }
 
-/// `ASIODriverInfo` (`asio.h`): filled by the SDK's `ASIOInit`; a direct `IASIO` host passes only
+/// `ASIODriverInfo` (`asio.h`): a direct `IASIO` host passes only
 /// `sysRef` (to `IASIO::init`) and reads the rest through the vtable.
 #[repr(C, packed(4))]
 #[derive(Clone, Copy)]
@@ -286,8 +289,9 @@ pub const DRIVER_NAME_BUFFER: usize = 128;
 /// The size of the message buffer `getErrorMessage` writes (124 in the SDK), with the same slack.
 pub const ERROR_MESSAGE_BUFFER: usize = 256;
 
-// Layout assertions. Sizes and offsets on 64-bit Windows; each matches the `asio.h` declaration
-// under `#pragma pack(push,4)` and the bindgen-generated layout tests of the same header.
+// Layout assertions. Sizes and offsets on 64-bit Windows; each corresponds to the `asio.h`
+// declaration under `#pragma pack(push,4)` and was cross-checked against the bindgen-generated
+// layout tests in cpal's `asio-sys` (SDK version not recorded).
 const _: () = {
     const PTR: usize = size_of::<*mut c_void>();
     assert!(PTR == 8, "the crate is built for 64-bit Windows only");

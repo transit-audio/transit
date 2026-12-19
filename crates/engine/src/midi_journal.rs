@@ -4,14 +4,16 @@
 //! Format: newline-delimited JSON. The first line is the [`Header`] (the record-start latch and
 //! what is needed to rebuild the clip); every other line is one [`Record`], or an overrun mark
 //! (`{"overrun":{"frame":..,"strips":..}}`, [`Overrun`]): a block in which render-worker strips
-//! were silence while the pass recorded (ADR 0029). Marks never change the rebuilt clip. A line
+//! were silence while the pass recorded (ADR 0029). Marks never change the rebuilt clip. The live
+//! controller snapshot taken when the pass's capture started (ADR 0069 section 4.3, S1) is one
+//! line of its own (`{"snapshot":[..]}`, [`Held`] entries), never a timed record. A line
 //! cut off by a crash fails to parse and ends the journal; everything before it is kept.
 //!
 //! The writer runs on the control thread (it is fed from the drained capture queue); the audio
 //! thread never touches it.
 
 use crate::io::{Recording, sanitize_name};
-use crate::midi_take::{Msg, RecEvent};
+use crate::midi_take::{Held, Msg, RecEvent};
 use crate::{Engine, EngineError, Result};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -51,6 +53,30 @@ pub struct Header {
     /// pickup (#327). Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_in: Option<Samples>,
+    /// The plan's [`Recording::punch_in`] (ADR 0069 section 4.3, S2), so recovery rebuilds the
+    /// same plan. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub punch_in: bool,
+    /// Each armed MIDI track's placement shift, latched with the start (ADR 0073 rule 3.12):
+    /// empty in a journal written before it existed, whose events place as before; until
+    /// activation every shift is 0. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifts: Vec<crate::take_placement::TrackShift>,
+    /// A punch's press lead (ADR 0073 rule 3.13): its pieces and the lead's length they were made
+    /// for, written with the header before anything is placed (rule 3.12), so recovery places the
+    /// press lead as Stop does. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press: Option<crate::take_placement::PassPress>,
+    /// The pass's identity (ADR 0039 amendment 2026-12-08, O.4.1), so recovery can tell this
+    /// pass's journal from another's (ADR 0073 amendment 2026-12-13, part 7). `None` in a journal
+    /// written before it existed. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_id: Option<transit_model::PassId>,
+    /// The transport identity of the latch the journal's offsets count from: the record start's
+    /// ticket and the latch's output-device frame, as a take file's origin carries them (part 7).
+    /// `None` in a journal written before it existed. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latch_id: Option<crate::take_placement::LatchId>,
 }
 
 /// The device and session side of a [`Header`].
@@ -77,7 +103,22 @@ impl Header {
             loop_range,
             tracks,
             count_in: plan.count_in,
+            punch_in: plan.punch_in,
+            shifts: Vec::new(),
+            press: plan.press.clone(),
+            pass_id: plan.pass_id,
+            latch_id: None,
         }
+    }
+
+    /// The header with the transport identity of its latch (part 7).
+    pub fn with_latch(self, latch_id: crate::take_placement::LatchId) -> Header {
+        Header { latch_id: Some(latch_id), ..self }
+    }
+
+    /// The header with each armed track's latched shift (ADR 0073 rule 3.12).
+    pub fn with_shifts(self, shifts: Vec<crate::take_placement::TrackShift>) -> Header {
+        Header { shifts, ..self }
     }
 }
 
@@ -90,6 +131,22 @@ pub struct Record {
     pub channel: u8,
     pub approximate: bool,
     pub msg: Msg,
+    /// The ingress lookahead the event was given, in output-device frames (ADR 0073 amendment A1):
+    /// `frame` is its delivery stamp, `frame - lead` its arrival. Absent (0) in a journal written
+    /// before it was recorded; never inferred.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lead: u32,
+    /// The event's own arrival had no device clock mapping: its frame is the fallback stamp.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmapped: bool,
+    /// It arrived at or after the pass's press (ADR 0073 rule 3.13): press lead, kept before the
+    /// latch when the header carries the press. Absent (false) in a journal written before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub press: bool,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// A block in which strips were silence because their render worker overran (ADR 0029), while
@@ -106,6 +163,12 @@ pub struct Overrun {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct OverrunLine {
     overrun: Overrun,
+}
+
+/// The journal line of the pass's live controller snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SnapshotLine {
+    snapshot: Vec<Held>,
 }
 
 /// Where a journal for the session called `name` goes: next to the audio takes, in `dir`
@@ -133,13 +196,15 @@ pub struct Writer {
     consumed: usize,
     /// How many of the pass's overrun marks are written.
     marks: usize,
+    /// The pass's live controller snapshot is written (once per pass).
+    held: bool,
     flushed: Instant,
     failed: bool,
 }
 
 impl Writer {
     pub fn new(path: PathBuf) -> Writer {
-        Writer { path, file: None, consumed: 0, marks: 0, flushed: Instant::now(), failed: false }
+        Writer { path, file: None, consumed: 0, marks: 0, held: false, flushed: Instant::now(), failed: false }
     }
 
     pub fn path(&self) -> &Path {
@@ -191,6 +256,21 @@ impl Writer {
 
     fn write(&mut self, header: &Header, records: &[Record]) -> std::io::Result<()> {
         self.write_lines(header, records)
+    }
+
+    /// Write the pass's live controller snapshot as one line, once per pass (none when it is
+    /// empty), creating the file with `header` first. A failure is returned once, as with
+    /// [`Writer::append`].
+    pub fn snapshot(&mut self, header: &Header, held: &[Held]) -> std::io::Result<()> {
+        if self.failed || self.held || held.is_empty() {
+            return Ok(());
+        }
+        self.held = true;
+        let written = self.write_lines(header, &[SnapshotLine { snapshot: held.to_vec() }]);
+        if written.is_err() {
+            self.failed = true;
+        }
+        written
     }
 
     /// How many of the pass's overrun marks the journal has taken.
@@ -257,6 +337,8 @@ pub struct Journal {
     pub records: Vec<Record>,
     /// The overrun marks, in file order.
     pub overruns: Vec<Overrun>,
+    /// The live controller snapshot, empty when the journal has none.
+    pub snapshot: Vec<Held>,
     /// The journal did not read whole to its end ([`read`] only; [`read_journal`] says which way).
     pub truncated: bool,
 }
@@ -292,6 +374,7 @@ struct Scan {
     header: Option<Header>,
     records: Vec<Record>,
     overruns: Vec<Overrun>,
+    snapshot: Vec<Held>,
     end: End,
 }
 
@@ -300,7 +383,7 @@ struct Scan {
 /// off only when it parses (it then has no records).
 fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
     let shown = path.display();
-    let mut out = Scan { header: None, records: Vec::new(), overruns: Vec::new(), end: End::Complete };
+    let mut out = Scan { header: None, records: Vec::new(), overruns: Vec::new(), snapshot: Vec::new(), end: End::Complete };
     let mut line = Vec::new();
     if let Err(e) = reader.read_until(b'\n', &mut line) {
         out.end = End::ReadError(format!("{shown}: {e}"));
@@ -341,6 +424,8 @@ fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
             out.records.push(r);
         } else if let Ok(m) = serde_json::from_slice::<OverrunLine>(body) {
             out.overruns.push(m.overrun);
+        } else if let Ok(s) = serde_json::from_slice::<SnapshotLine>(body) {
+            out.snapshot.extend(s.snapshot);
         } else {
             out.end = End::Malformed(format!("{shown}: line {n} is not a MIDI journal record"));
             return out;
@@ -361,8 +446,8 @@ pub fn read_journal(path: &Path) -> Reading {
 
 /// What a finished [`scan`] reads as.
 fn reading(scan: Scan) -> Reading {
-    let Scan { header, records, overruns, end } = scan;
-    let journal = |truncated| header.map(|header| Journal { header, records, overruns, truncated });
+    let Scan { header, records, overruns, snapshot, end } = scan;
+    let journal = |truncated| header.map(|header| Journal { header, records, overruns, snapshot, truncated });
     match end {
         End::Complete => journal(false).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::Complete),
         End::CutOff => journal(true).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::CutOff),
@@ -380,7 +465,7 @@ pub fn read(path: &Path) -> Result<Journal> {
     let scan = scan(BufReader::new(std::fs::File::open(path).map_err(io)?), path);
     let truncated = !matches!(scan.end, End::Complete);
     match (scan.header, scan.end) {
-        (Some(header), _) => Ok(Journal { header, records: scan.records, overruns: scan.overruns, truncated }),
+        (Some(header), _) => Ok(Journal { header, records: scan.records, overruns: scan.overruns, snapshot: scan.snapshot, truncated }),
         (None, End::Malformed(why) | End::ReadError(why)) => Err(EngineError::Io(why)),
         (None, End::Complete | End::CutOff) => Err(EngineError::Io(format!("{}: not a MIDI journal", path.display()))),
     }
@@ -398,6 +483,9 @@ impl Journal {
         self.records
             .iter()
             .filter(|r| h.tracks.contains(&r.track))
+            // With a press (ADR 0073 rule 3.13), what came before the latch is kept only when the
+            // capture flagged it as pressed: membership by arrival, never by a negative offset.
+            .filter(|r| h.press.is_none() || r.press || r.frame >= h.output_frame)
             .filter_map(|r| {
                 let frames = i128::from(r.frame) - i128::from(h.output_frame);
                 let samples = (frames * i128::from(h.session_rate) + rate / 2).div_euclid(rate);
@@ -448,12 +536,23 @@ pub struct JournalPass {
     /// The journal was cut off by a crash (O.5.2): how many complete records were read before the
     /// cut-off line. `None` for a complete journal.
     pub cut_off: Option<usize>,
+    /// The pass's live controller snapshot (ADR 0069 section 4.3, S1).
+    pub held: Vec<Held>,
+    /// Each armed track's placement shift, from the header (ADR 0073 rule 3.12).
+    pub shifts: Vec<crate::take_placement::TrackShift>,
 }
 
 impl JournalPass {
     /// The pass's MIDI side, for [`crate::io::place_pass`].
     pub fn midi(&self) -> crate::io::MidiPass<'_> {
-        crate::io::MidiPass { plan: &self.plan, events: &self.events, stop: self.stop, wrap: self.loop_range }
+        crate::io::MidiPass {
+            shifts: crate::take_placement::Shifts(&self.shifts),
+            plan: &self.plan,
+            events: &self.events,
+            stop: self.stop,
+            wrap: self.loop_range,
+            held: &self.held,
+        }
     }
 }
 
@@ -486,9 +585,18 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         cycle: h.loop_range,
         end: None,
         count_in: h.count_in,
-        pass_id: None,
+        // The pass and the latch the journal names (ADR 0073 amendment 2026-12-13, part 7).
+        pass_id: h.pass_id,
+        punch_in: h.punch_in,
+        press: h.press.clone(),
+        press_format: false,
+        midi_expected: false,
+        midi_tracks: Vec::new(),
+        latch_id: h.latch_id,
+        unplaced: None,
     };
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off })
+    let held = journal.snapshot.clone();
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone() })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips
@@ -558,12 +666,37 @@ mod tests {
             end: None,
             count_in: None,
             pass_id: None,
+            punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         };
         let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         Header::new(latch, &plan, None, tracks)
     }
     fn rec(frame: u64, msg: Msg) -> Record {
-        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg }
+        Record { frame, track: TrackId(1), channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false }
+    }
+    /// ADR 0073 amendment A1 (S1-λ): a record keeps its event's lookahead and whether its own
+    /// arrival was unmapped; a record without either writes exactly the line it wrote before (so a
+    /// zero journal reads identically with and without the fields), and a line written before the
+    /// fields existed reads them as 0 and false, never as an inferred 128. Control: a default of
+    /// 128 for an absent `lead` fails the last assertion.
+    #[test]
+    fn a_record_keeps_its_lookahead_and_mapping_quality_and_an_old_line_reads_without_them() {
+        let with = Record { lead: 128, unmapped: true, ..rec(50_240, Msg::NoteOn { pitch: 60, velocity: 100 }) };
+        let text = serde_json::to_string(&with).unwrap();
+        assert!(text.contains("\"lead\":128") && text.contains("\"unmapped\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), with);
+        let plain = rec(50_240, Msg::NoteOn { pitch: 60, velocity: 100 });
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("lead") && !text.contains("unmapped"), "a zero record writes the old line: {text}");
+        let old = text.clone();
+        let read: Record = serde_json::from_str(&old).unwrap();
+        assert_eq!((read.lead, read.unmapped), (0, false), "an old line has no lookahead to infer");
     }
     fn two_notes() -> Vec<Record> {
         vec![
@@ -778,12 +911,22 @@ mod tests {
             end: None,
             count_in: None,
             pass_id: None,
+            punch_in: false,
+            press: None,
+            latch_id: None,
+            press_format: false,
+            midi_expected: false,
+            midi_tracks: Vec::new(),
+            unplaced: None,
         };
         let latch = Latch { output_frame: 10_000, position: 96_000, device_rate: 48_000, session_rate: 48_000 };
         let header = Header::new(latch, &plan, loop_range, vec![t]);
         // Lap length 48,000: a note from 10,000 to 60,000 after the latch crosses one wrap, and a
         // controller lands in the second lap.
-        let records: Vec<Record> = msgs.iter().map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg }).collect();
+        let records: Vec<Record> = msgs
+            .iter()
+            .map(|&(frame, msg)| Record { frame, track: t, channel: 0, approximate: false, msg, lead: 0, unmapped: false, press: false })
+            .collect();
         let mut w = Writer::new(path.clone());
         w.append(&header, &records, records.len()).unwrap();
         w.flush().unwrap();

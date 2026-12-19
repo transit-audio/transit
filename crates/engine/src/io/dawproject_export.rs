@@ -5,7 +5,7 @@
 //! report names them.
 
 use super::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -78,110 +78,9 @@ fn refuse_existing_part(part: &Path) -> Result<()> {
     }
 }
 
-/// Export `e`'s session to `path`, adding `.dawproject` when it has no extension. The output is
-/// renamed into place only after every stem and the ZIP have completed. The command layer controls
-/// whether an existing output may be replaced.
-pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
-    let path = dawproject_file(path);
-    let name = path.file_name().map_or_else(|| "export.dawproject".into(), |n| n.to_string_lossy().into_owned());
-    let part = path.with_file_name(format!("{name}.part"));
-    crate::file_access::check_write(&path).map_err(EngineError::Io)?;
-    crate::file_access::check_write(&part).map_err(EngineError::Io)?;
-    refuse_existing_part(&part)?;
-    let stage = Stage::create(&path)?;
-    let s = e.session();
-    let range = dawproject_range(s);
-    check_bounce_range(s, range, CMD)?;
-    let opts = EncodeOptions {
-        format: FileFormat::Wav,
-        bit_depth: transit_audio_io::BitDepth::Float32,
-        dither: false,
-        bwf: None,
-        bitrate_kbps: None,
-        title: None,
-    };
-    let left_out = crate::cmd::external_in_render(s);
-    let mut stems = Vec::new();
-    let mut wide_mono = Vec::new();
-    let mut widths = Vec::new();
-    let mut solo = Arc::new(s.clone());
-    for (index, track) in s.tracks.iter().enumerate() {
-        let external = track.external_instrument().is_some() && track.freeze.is_none();
-        if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument)
-            || track.inactive
-            || track.mixer.mute
-            || track.clips().is_empty()
-            || external
-        {
-            continue;
-        }
-        let downstream = downstream_tracks(s, track.id);
-        let mono = track.channels() == 1;
-        let render = |solo: &mut Arc<Session>, hard_left: bool| {
-            for t in &mut Arc::make_mut(solo).tracks {
-                t.mixer.solo = t.id == track.id || downstream.contains(&t.id);
-                t.mixer.solo_safe = false;
-                if t.id == track.id || t.kind == TrackKind::Master {
-                    // The archive carries these static controls; printing them into the stem too
-                    // would apply them twice. Their lanes are omitted with the other mixer
-                    // automation. Clip processing, inserts, trim and sends still render into the
-                    // stem. A mono track renders hard left, where every pan law is exactly unity
-                    // on the left and silent on the right, so its left channel is the strip's
-                    // output with no pan law in it (the pre-fader print's technique).
-                    t.mixer.volume_db = 0.0;
-                    t.mixer.pan = if hard_left && t.id == track.id { vec![-1.0] } else { transit_model::Mixer::new(t.format).pan };
-                    t.automation.retain(|lane| !matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)));
-                }
-            }
-            Arc::clone(solo)
-        };
-        let disk = stage.path.join(format!("track-{index}.wav"));
-        let channels = bounce_layout(s, None, false).1.max(1);
-        let collapse = mono && straight_to_main(s, track, channels);
-        Bounce::with_options(render(&mut solo, collapse), &disk, range, &opts, BounceOptions::default())?.run()?;
-        let mut stem = Stem { track: track.id, path: format!("audio/track-{index}.wav"), disk, channels, declared: track.channels() };
-        if mono {
-            if collapse && mono_stem(&stem.disk, &opts) {
-                stem.channels = 1;
-            } else {
-                // Anything between the panner and the main output (a bus, an aux, a folder, a
-                // send, a VCA, the master's processing), or a right side that sounds anyway: the
-                // stem is the main mix's width at the track's own default pan, as before this
-                // branch, and its panned level is not guaranteed to come back the same.
-                if collapse {
-                    Bounce::with_options(render(&mut solo, false), &stem.disk, range, &opts, BounceOptions::default())?.run()?;
-                }
-                wide_mono.push(track.name.clone());
-            }
-        }
-        // The track declares the stem's final width, so the pair opens consistently: a mono
-        // stem, or the main output's width for anything else.
-        stem.declared = stem.channels;
-        if stem.declared != track.channels() {
-            widths.push(format!("{} ({} to {} channels)", track.name, track.channels(), stem.declared));
-        }
-        stems.push(stem);
-    }
-    let xml = project_xml(s, &stems);
-    write_archive(&part, &xml, &stems)?;
-    replace_with(&part, &path, Ok(()))?;
-    let tracks = s.tracks.iter().filter(|t| exported_track(t)).count();
-    let clips =
-        s.tracks.iter().filter(|t| exported_track(t)).flat_map(|t| t.clips()).filter(|c| matches!(&c.content, ClipContent::Midi { .. })).count();
-    let mut notes = export_notes(s, stems.len(), &left_out);
-    if !wide_mono.is_empty() {
-        notes.push(format!(
-            "Mono tracks exported with stereo stems (not routed straight to a plain main output, so their panned level may not come back the same): {}.",
-            wide_mono.join(", ")
-        ));
-    }
-    if !widths.is_empty() {
-        notes.push(format!("Tracks exported at their stem's channel count rather than their own: {}.", widths.join(", ")));
-    }
-    log::info!("DAWproject exported: path={:?} tracks={tracks} clips={clips} stems={} left_out=[{}]", path, stems.len(), left_out.join(", "));
-    let notice = super::midi::export_marker_notice(s, true);
-    Ok(DawprojectReport { path, tracks, clips, stems: stems.len(), notes, left_out, notice })
-}
+#[path = "dawproject_job.rs"]
+mod job;
+pub use job::{DawprojectJob, export_dawproject};
 
 /// Whether a mono track's stem may be its strip's output alone (one channel, no pan law): the track
 /// goes straight to a stereo main output with no send and no VCA, and the master, if any, has no
@@ -322,14 +221,15 @@ fn exported_track(track: &transit_model::Track) -> bool {
     !track.inactive && exported_kind(track.kind)
 }
 
-/// Auxes and folders downstream of `source`: every one its audio reaches by outputs, sends and bus
-/// inputs, at any depth, as the render plays it. The same route-graph walk resolves implied solo in
-/// the mix (#658), so soloing these with the source is what implied solo already hears; marking them
-/// keeps the stem's chain explicit.
-pub(crate) fn downstream_tracks(s: &Session, source: TrackId) -> HashSet<TrackId> {
-    let Some(src) = s.track_index(source) else { return HashSet::new() };
-    let on = s.route_graph().downstream(|i| i == src, |_| true);
-    s.tracks.iter().zip(on).filter(|(_, on)| *on).map(|(t, _)| t.id).collect()
+/// Whether `track` takes an instrument output of a track this export writes (ADR 0068 decision
+/// 5.5): it is written as an audio track with its stem as its one clip and its own lane.
+fn exported_receiver(s: &Session, track: &transit_model::Track) -> bool {
+    !track.inactive && track.audio_from.as_ref().is_some_and(|a| !a.parked && a.source().and_then(|id| s.track(id)).is_some_and(exported_track))
+}
+
+/// Every track the export writes: the kinds it carries, and the receiving tracks of those.
+fn exported(s: &Session, track: &transit_model::Track) -> bool {
+    exported_track(track) || exported_receiver(s, track)
 }
 
 fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
@@ -342,7 +242,7 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
     if !left_out.is_empty() {
         notes.push("External Instrument audio is not rendered offline; those tracks' MIDI clips are included.".into());
     }
-    let non_media = s.tracks.iter().filter(|t| !exported_kind(t.kind)).count();
+    let non_media = s.tracks.iter().filter(|t| !exported_kind(t.kind) && !exported_receiver(s, t)).count();
     if non_media > 0 {
         notes.push(format!(
             "{non_media} aux, VCA and folder tracks are not exported separately; their audible contributions are included in the stems."
@@ -353,7 +253,7 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
         notes.push(format!("{inactive} inactive tracks are omitted and are not reactivated by the archive."));
     }
     if s.tracks.iter().any(|t| {
-        exported_track(t) && t.automation.iter().any(|lane| matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)))
+        exported(s, t) && t.automation.iter().any(|lane| matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)))
     }) {
         notes.push("Track and master volume/pan automation is omitted; the static mixer values are kept.".into());
     }
@@ -363,7 +263,7 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
             "{locations} stored selections, view locations and track markers are not DAWproject arrangement markers and were not exported."
         ));
     }
-    let panners = s.tracks.iter().filter(|t| exported_track(t) && !balance(&t.mixer.pan).1).count();
+    let panners = s.tracks.iter().filter(|t| exported(s, t) && !balance(&t.mixer.pan).1).count();
     if panners > 0 {
         notes.push(format!("{panners} stereo or surround panners were reduced to a single DAWproject balance value."));
     }
@@ -491,7 +391,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
     );
     out.push_str("  <Structure>\n");
     let any_solo = s.tracks.iter().any(|t| !t.inactive && t.mixer.solo);
-    for (index, t) in s.tracks.iter().filter(|t| exported_track(t)).enumerate() {
+    for (index, t) in s.tracks.iter().filter(|t| exported(s, t)).enumerate() {
         let content = match t.kind {
             TrackKind::Instrument if by_track.contains_key(&t.id) => "audio notes",
             TrackKind::Instrument | TrackKind::Midi => "notes",
@@ -514,7 +414,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
         );
     }
     out.push_str("  </Structure>\n  <Arrangement>\n    <Lanes timeUnit=\"beats\">\n");
-    for (index, t) in s.tracks.iter().filter(|t| exported_track(t)).enumerate() {
+    for (index, t) in s.tracks.iter().filter(|t| exported(s, t)).enumerate() {
         let stem = by_track.get(&t.id);
         if stem.is_none() && t.clips().iter().all(|c| !matches!(&c.content, ClipContent::Midi { .. })) {
             continue;

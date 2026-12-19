@@ -14,6 +14,7 @@
 //! Audio is planar `f32`: `io[channel][frame]`.
 
 pub mod biquad;
+mod declared_outputs;
 pub mod editor_header;
 pub mod editor_scale;
 pub mod event;
@@ -41,6 +42,11 @@ mod smoother_tests;
 #[cfg(test)]
 mod pages_tests;
 
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod transport_tests;
+
+pub use declared_outputs::DeclaredOutputs;
 pub use editor_header::{EditorHeader, HeaderAction, JobPoll, LoadedValues, StateJob};
 pub use editor_scale::{EditorScale, ScaleMode, ScaleStep};
 pub use offline::FadeShape;
@@ -271,6 +277,34 @@ pub struct Transport {
     pub bar: i64,
 }
 
+impl Transport {
+    /// The transport `frames` samples (at `sample_rate`) into the block it describes, for a host that
+    /// cuts one block into several native calls: a playing transport advances at its tempo (constant
+    /// within a block, as the block's transport says), crossing bar lines of its meter; a stopped one
+    /// stays where it is.
+    pub fn advanced(&self, frames: usize, sample_rate: f64) -> Transport {
+        if !self.playing || frames == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+            return *self;
+        }
+        let n = frames as f64;
+        let quarters = self.quarters + n * self.tempo / 60.0 / sample_rate;
+        let bar_len = f64::from(self.numerator.max(1)) * 4.0 / f64::from(self.denominator.max(1));
+        let (mut bar_start, mut bar) = (self.bar_start, self.bar);
+        while quarters >= bar_start + bar_len {
+            bar_start += bar_len;
+            bar += 1;
+        }
+        Transport {
+            samples: self.samples.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)),
+            seconds: self.seconds + n / sample_rate,
+            quarters,
+            bar_start,
+            bar,
+            ..*self
+        }
+    }
+}
+
 /// What a plug-in needs after a `process` call, as CLAP reports it (`clap_process_status`); hosts
 /// of other formats derive it (VST3: from the tail). The mixer uses it to leave a plug-in
 /// unprocessed while its input is silent and it has said that is fine.
@@ -455,12 +489,13 @@ pub fn builtin_takes_key(id: &str) -> bool {
     id == plugins::dynamics::COMP_INFO.id || id == plugins::dynamics::GATE_INFO.id || id == plugins::modulator::MODULATOR_INFO.id
 }
 
-/// The factory preset built-in `id` loads on insert (ADR 0053 decision 9): its values are the
-/// parameter defaults, so a fresh insert is that preset with no preset load, and `mix.insert` without
-/// `params` names it in the insert's `preset`. `Some("Over the top")` for Multiband Dynamics, `None`
-/// for every other device.
+/// The factory preset a fresh insert of built-in `id` is (ADR 0053 decision 9's mechanism; #816): its
+/// values are the parameter defaults, so a fresh insert is that preset with no preset load, and
+/// `mix.insert` without `params` names it in the insert's `preset`. `Some("Neutral")` for Multiband
+/// Dynamics (a new instance applies no dynamics; "Over the top" is a separate factory preset, never
+/// applied on insert), `None` for every other device.
 pub fn builtin_default_preset(id: &str) -> Option<&'static str> {
-    (id == plugins::multiband::MULTIBAND_INFO.id).then_some("Over the top")
+    (id == plugins::multiband::MULTIBAND_INFO.id).then_some("Neutral")
 }
 
 /// A device-specific check of one parameter write (ADR 0053 decision 2.4, "checked when set"): `Err`
@@ -545,6 +580,91 @@ pub fn map_key_channels(src: &[Vec<f32>], dst: &mut [Vec<f32>], start: usize, n:
     }
 }
 
+/// One audio output a plug-in declares beyond its main one (ADR 0068 decision 1.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDesc {
+    /// Its index among the plug-in's declared output buses, the main one included (the main is 0).
+    pub index: u32,
+    /// The CLAP port's stable id; `None` for formats without one.
+    pub id: Option<u32>,
+    /// Its declared name.
+    pub name: String,
+    /// Its declared width.
+    pub channels: u16,
+}
+
+/// A taken output's buffers for one call of [`Plugin::process_outputs`]: planned by the mix at plan
+/// time (one planar buffer of the output's width and the plan's largest block), never resized on the
+/// audio thread.
+#[derive(Debug, Default)]
+pub struct OutputTap {
+    /// The declared output to write (an [`OutputDesc::index`]).
+    pub index: u32,
+    /// Its channels, each at least the block long.
+    pub buf: Vec<Vec<f32>>,
+}
+
+/// The outputs the session routes from one instance (ADR 0068 decision 4.1), by declared index: bit
+/// `i` is output bus `i`. The main bus (index 0) is never in it, and an index of 64 or more cannot be
+/// (#298: a host takes the first 64 buses per direction, so a route past them stays disconnected).
+/// A plain value: copied to the audio thread with no allocation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct OutputSet(u64);
+
+impl OutputSet {
+    /// No extra output routed.
+    pub const NONE: OutputSet = OutputSet(0);
+
+    /// The set of `indices`, leaving out the main bus (0) and every index past the first 64.
+    pub fn from_indices(indices: impl IntoIterator<Item = u32>) -> OutputSet {
+        OutputSet::from_bits(indices.into_iter().filter_map(|i| 1u64.checked_shl(i)).fold(0, |a, b| a | b))
+    }
+
+    /// The set of the bits of `bits`, the main bus's (bit 0) left out.
+    #[must_use]
+    pub const fn from_bits(bits: u64) -> OutputSet {
+        OutputSet(bits & !1)
+    }
+
+    /// One bit per output bus index (bit 0 always clear).
+    #[must_use]
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// Whether output bus `index` is in the set.
+    #[must_use]
+    pub fn contains(self, index: u32) -> bool {
+        1u64.checked_shl(index).is_some_and(|b| self.0 & b != 0)
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Zeroes the first `frames` of every channel of every tap (the silence a skipped block writes).
+/// Allocation-free.
+pub fn silence_taps(taps: &mut [OutputTap], frames: usize) {
+    for t in taps {
+        for c in &mut t.buf {
+            let n = frames.min(c.len());
+            if let Some(c) = c.get_mut(..n) {
+                c.fill(0.0);
+            }
+        }
+    }
+}
+
+/// The INFO line a hosted plug-in's host writes each time it prepares (activates) the plug-in: the
+/// most frames per call it was told, the sample rate, the processing mode (always realtime, offline
+/// renders included) and the latency the plug-in then reports, so a log shows both.
+#[must_use]
+pub fn prepared_line(id: &str, max_block: usize, sample_rate: f64, latency: usize) -> String {
+    format!("plug-in prepared: id={id} max_block={max_block} frames sample_rate={sample_rate} Hz mode=realtime latency={latency} samples")
+}
+
 /// A realtime audio processor or instrument.
 ///
 /// Contract: `process` never allocates or panics. It processes `min(frames, io[c].len())` frames
@@ -586,9 +706,54 @@ pub trait Plugin: Send {
     fn has_key_input(&self) -> bool {
         false
     }
+    /// The plug-in's declared audio outputs beyond the main one (ADR 0068 decision 2.3), in the
+    /// format's order, each with its key, name and width. Asked on the control thread (it
+    /// allocates), after the instance is prepared and its saved state restored, so the routes are
+    /// resolved against the layout it will play (decision 4.5). The default, and every built-in:
+    /// none.
+    fn outputs(&self) -> Vec<OutputDesc> {
+        Vec::new()
+    }
+    /// The live list behind [`Plugin::outputs`] when the format's list can change after creation (a
+    /// re-preparation, a layout change the plug-in asks for): the host side that shows the outputs
+    /// follows it instead of the list read once at creation. `None` (the default, every built-in):
+    /// the list read at creation stays true.
+    fn declared_outputs(&self) -> Option<std::sync::Arc<DeclaredOutputs>> {
+        None
+    }
+    /// [`Plugin::process`] that also writes the taken outputs (ADR 0068 decision 2.3): each tap's
+    /// buffers receive the declared output `tap.index`, `frames` samples per channel, in the same
+    /// call as the main output in `io`. Every tap is written every call: a host that skips the
+    /// block (parked, busy, inactive, failed, contained) writes silence into every tap, as it does
+    /// into the main output. Same real-time contract as `process`. The default processes the main
+    /// output and silences every tap (a plug-in that declares no outputs is never given one).
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [OutputTap], frames: usize) {
+        self.process(io, frames);
+        silence_taps(taps, frames);
+    }
+    /// The outputs the session routes from this instance (ADR 0068 decision 4.1): every output some
+    /// track's route names and resolves to this instance, whatever that track's state (connected,
+    /// frozen, inactive, muted), which may hold more than the taps a block is given. A format that
+    /// activates its outputs (VST3) keeps exactly these active beside its main and sidechain buses,
+    /// and applies a changed set by re-preparing the instance on its main thread (decision 4.2),
+    /// silent meanwhile. Called before `prepare` when the instance is made, so its first preparation
+    /// already has the set and no re-preparation follows (decision 4.5), and at the start of every
+    /// block the mix renders the instance's slot. Same real-time contract as `process`: an unchanged
+    /// set costs a comparison. The default, every built-in and CLAP (whose ports stay active,
+    /// decision 4.3): nothing.
+    fn route_outputs(&mut self, outputs: OutputSet) {
+        let _ = outputs;
+    }
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
         0
+    }
+    /// The most frames one `process` call may carry, as the last `prepare` told a hosted plug-in
+    /// (its host splits a longer call, counting it). The engine never renders a longer block for
+    /// it; the plug-in host's proxy asserts that in debug builds. `None` (the default): no such
+    /// limit is enforced here (built-ins take any block up to their `prepare`).
+    fn prepared_max_block(&self) -> Option<usize> {
+        None
     }
     /// How long the output keeps ringing after the input stops, in samples.
     fn tail_samples(&self) -> usize {
@@ -815,6 +980,22 @@ pub trait Plugin: Send {
     /// decisions 3 and 6). Audio thread, after `process`; no allocation. The default: nothing.
     fn take_note_output(&mut self, _out: &mut dyn FnMut(hosted_out::HostedOut) -> bool) -> hosted_out::CallReport {
         hosted_out::CallReport::default()
+    }
+    /// Whether the plug-in refused its last activation (a hosted plug-in: VST3 `setActive` or
+    /// `setupProcessing` failed, CLAP `activate` returned false, or the host refused its port
+    /// layout before activating it): it stays inactive and its slot silent until an activation
+    /// succeeds. A host-side flag read after [`Plugin::prepare`], on any thread (no native call);
+    /// an offline render reports it (ADR 0018 amendment E.4). The default: never refused.
+    fn refused_activation(&self) -> bool {
+        false
+    }
+    /// The flag [`Plugin::refused_activation`] reads, shared, so a holder that does not hold the
+    /// instance (the slot's display, while the instance is in a render plan) follows every later
+    /// activation result too: a restart or reactivation that is refused sets it, one that succeeds
+    /// clears it. `None` (the default): the plug-in has no such flag; read
+    /// [`Plugin::refused_activation`] once instead.
+    fn activation_refusal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        None
     }
     /// The instance's lifecycle generation and whether it is active (ADR 0064, decision 6). Two
     /// atomic reads, not one snapshot: the generation can be an activation older than the flag.
@@ -1213,6 +1394,17 @@ mod trait_default_tests {
         let mut p = Fake;
         p.set_input_silent(true);
         assert_eq!(p.process_status(), ProcessStatus::Continue);
+    }
+
+    /// ADR 0068 decision 4.1 and #298: the main bus and every index past the first 64 are never in
+    /// a routed set.
+    #[test]
+    fn an_output_set_holds_no_main_bus_and_nothing_past_sixty_four() {
+        let s = OutputSet::from_indices([0, 1, 3, 63, 64, 1000]);
+        assert_eq!(s.bits(), (1 << 1) | (1 << 3) | (1 << 63));
+        assert!(!s.contains(0) && s.contains(1) && !s.contains(2) && s.contains(63) && !s.contains(64));
+        assert_eq!(OutputSet::from_bits(1), OutputSet::NONE);
+        assert!(OutputSet::default().is_empty());
     }
 
     #[test]

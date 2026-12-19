@@ -1,0 +1,15 @@
+monitored-automation
+writes
+block 1: w  journals [] wavs 0
+block 10: mix.automation_mode
+block 10: transport.record
+block 11: w plan(takes 1, journal false, placed false) journals [] wavs 1
+block 35: transport.stop
+block 36: w  journals [] wavs 1
+status Thinned the write pass: 6 points removed
+output not compared: transcendental gains (fader dB or click)
+track Bed Audio active playlist 0
+track Take Audio active playlist 0
+  p0 audio at 0 len 6144 off 0 name Take_01: bytes 49268 fnv 6a2de2a37f086c6d ch1 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256 | ch2 12x256 13x256 14x256 15x256 16x256 17x256 18x256 19x256 20x256 21x256 22x256 23x256 24x256 25x256 26x256 27x256 28x256 29x256 30x256 31x256 32x256 33x256 34x256 35x256
+  auto Volume 0:c188e376 160:c191e882 416:c19dd232 672:c1a7749c 928:c1aec165 1184:c1b3d103 1440:c1b6dcc0 1952:c1b824b7 2720:c1b28920 3743:c1a5252d
+unplaced 0

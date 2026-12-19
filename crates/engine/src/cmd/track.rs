@@ -115,6 +115,9 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.playlist_select", "Select Playlist", [], None, "{track?, index | name}", has_selection, select_playlist),
         cmd!("track.playlist_delete_unused", "Delete Unused Playlists", [], None, "{track?}", has_selection, |e, p| {
             let tracks = tracks_required(e, "track.playlist_delete_unused", p)?;
+            if let Some(name) = holding_edit_locked(e.session(), &tracks, |(i, t)| i != t.active_playlist) {
+                return Err(EngineError::Refused(format!("{name} has an edit-locked clip: unlock it to delete the playlist")));
+            }
             let s = e.session_mut();
             let mut n = 0;
             for t in tracks {
@@ -187,11 +190,19 @@ pub fn specs() -> Vec<CommandSpec> {
                     tr.active_playlist = active;
                 }
                 let _ = src;
-                let ids = crate::edit::paste(s, t, r.start, &clips, r.len(), false).unwrap_or_default();
+                let ids = crate::edit::paste(s, t, r.start, &clips, r.len(), false).map_err(|why| paste_refused("track.playlist_promote", why))?;
                 Ok(json!({"clips": ids}))
             }
         ),
-        cmd!("track.input", "Track Input", [], None, "{tracks?, input: none|bus name|hardware name}", has_selection, |e, p| route(e, p, true)),
+        cmd!(
+            "track.input",
+            "Track Input",
+            [],
+            None,
+            "{tracks?, input: none|bus name|hardware name} or {track, from: {track, slot?: instrument, output: 2 to 64 or name} | null} — an instrument output (ADR 0068)",
+            has_selection,
+            |e, p| if p.get("from").is_some() { super::track_outputs::input_from(e, p) } else { route(e, p, true) }
+        ),
         cmd!("track.output", "Track Output", [], None, "{tracks?, output: main|none|bus name|output path name}", has_selection, |e, p| route(
             e, p, false
         )),
@@ -331,6 +342,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
         (bool_or(p, "playlists", true), bool_or(p, "automation", true), bool_or(p, "inserts", true), bool_or(p, "sends", true));
     let s = e.session_mut();
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for t in tracks {
         let Some(idx) = s.track_index(t) else { continue };
         let Some(mut nt) = s.tracks.get(idx).cloned() else { continue };
@@ -362,8 +374,11 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             h.disabled = Some(why.clone());
         }
         out.push(nt.id);
+        copies.push((t, nt.id));
         s.tracks.insert((idx + 1).min(s.tracks.len()), nt);
     }
+    // ADR 0068 decision 3a: a copied receiving track follows its copied source, else it is parked.
+    transit_model::audio_from::follow_copies(s, &copies);
     s.edit.selected_tracks = out.clone();
     Ok(json!({"tracks": out}))
 }
@@ -590,6 +605,10 @@ fn change_width(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.delete", p)?;
+    // A track's edit-locked clips are not deleted with it (#819, ruling 3a): unlock them first.
+    if let Some(name) = holding_edit_locked(e.session(), &tracks, |_| true) {
+        return Err(EngineError::Refused(format!("{name} has an edit-locked clip: unlock it to delete the track")));
+    }
     let s = e.session_mut();
     // Promote children of deleted folders and repair only routes that used the deleted
     // folder's own bus. Custom outputs remain untouched.
@@ -622,6 +641,13 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         g.members.retain(|t| !tracks.contains(t));
     }
     Ok(json!({"deleted": tracks.len()}))
+}
+
+/// The name of the first of `tracks` with an edit-locked clip on a playlist `which` picks, given
+/// (playlist index, track).
+fn holding_edit_locked(s: &Session, tracks: &[TrackId], which: impl Fn((usize, &Track)) -> bool) -> Option<String> {
+    let held = |t: &Track| t.playlists.iter().enumerate().any(|(i, p)| which((i, t)) && p.clips.iter().any(|c| c.edit_locked));
+    tracks.iter().filter_map(|t| s.track(*t)).find(|t| held(t)).map(|t| t.name.clone())
 }
 
 fn rename(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -714,6 +740,7 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     let source = super::clip_bounce::source_param(p)?;
     let span = super::clip_bounce::range_param(e, p)?;
     crate::io::validate_bounce_destination(e.session(), &tracks, destination)?;
+    crate::io::refuse_deactivating(e.session(), "track.commit", &tracks, source)?;
     // Refused before anything renders, so a refusal leaves every track as it was.
     for t in &tracks {
         if let Some(tr) = e.session().track(*t) {
@@ -727,20 +754,24 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     // the source is also silenced, a track's part before bar 1 stops playing, and the reply says
     // so instead of leaving it silent without a word (#700, ADR 0052 decision 10).
     let silenced = !matches!(source, crate::io::BounceSource::Leave);
-    let mut out = Vec::new();
+    let (mut out, mut issues) = (Vec::new(), Vec::new());
     let mut left_out = false;
+    let mut taken = Vec::new();
     for t in tracks {
         let zone = silenced && e.session().track(t).is_some_and(super::clip_bounce::has_unmuted_zone);
-        if let Some(id) = crate::io::bounce_track_range(e, t, destination, source, span)? {
+        let note = transit_model::audio_from::bounce_note(e.session(), t);
+        if let Some(id) = crate::io::bounce_track_range(e, t, destination, source, span, &mut issues)? {
             out.push(id);
             left_out |= zone;
+            taken.extend(note);
         }
     }
     let mut reply = json!({"tracks": out});
-    if left_out {
-        reply["notice"] = json!(super::clip_bounce::ZONE_LEFT_OUT_NOTICE);
+    let zone = left_out.then_some(super::clip_bounce::ZONE_LEFT_OUT_NOTICE);
+    if let Some(notice) = super::clip_bounce::bounce_notice(zone, &taken) {
+        reply["notice"] = json!(notice);
     }
-    Ok(reply)
+    Ok(crate::io::offline_render::with_entries(reply, &issues))
 }
 
 fn show_hidden(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -806,7 +837,9 @@ fn new_playlist(e: &mut Engine, p: &Value, dup: bool) -> Result<Value> {
             clips = tr.clips().to_vec();
         }
         for c in &mut clips {
+            let from = c.id;
             c.id = s.new_clip_id();
+            crate::locks::copy_owned(s, from, c.id);
         }
         if let Some(tr) = s.track_mut(*t) {
             let n = name.clone().unwrap_or_else(|| format!("{}.{:02}", tr.name, tr.playlists.len() + 1));
@@ -902,6 +935,8 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
         if let Some(tr) = s.track_mut(*t) {
             if input {
                 tr.mixer.input = r.clone();
+                // A bus, hardware or no input replaces an instrument output (ADR 0068 decision 1.3).
+                tr.audio_from = None;
             } else {
                 tr.mixer.output = r.clone();
             }

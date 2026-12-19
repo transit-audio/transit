@@ -123,7 +123,7 @@ impl T {
 
     fn notes(&self) -> Vec<Note> {
         match &self.app.engine.session().find_clip(self.clip).unwrap().1.content {
-            ClipContent::Midi { sequence } => sequence.notes.clone(),
+            ClipContent::Midi { sequence } => sequence.notes.to_vec(),
             _ => Vec::new(),
         }
     }
@@ -916,6 +916,9 @@ impl T {
     fn step_on(&mut self) {
         self.key("S", json!({}));
         assert!(self.app.keys.layout.step_on, "Step is on");
+        // Step entry's clock stands still unless a test moves it: a tap is never a hold because
+        // the machine was slow (#817).
+        self.app.keys.step_pin = Some(0);
     }
 
     fn played(&mut self, pitch: u8, velocity: u8, on: bool) {

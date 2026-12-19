@@ -33,7 +33,22 @@ pub(super) struct Rig {
     steps: u32,
     /// The settings folder's parent (kept for the rig's life).
     _dir: transit_test_support::TestDir,
+    /// When some: every block's left channel, appended by [`Self::step`].
+    pub(super) out: Option<Vec<f32>>,
+    /// Output frames the host's phase has been Stopped for, before the next block.
+    stopped_for: u64,
+    /// Consecutive blocks the callback played while the host's phase was Stopped.
+    unadopted: u32,
+    /// One [`Self::step`]'s output frames ([`BLOCK`] unless the rig was made with another).
+    block: u64,
 }
+
+/// How long a stop may still sound (its own block and a decaying click blip) before the host's
+/// Stopped phase requires silence: 0.1 s.
+const STOP_SETTLE: u64 = 4_800;
+/// Blocks a followed start may play before the host adopts it as Playing (it observes the
+/// callback's published state at its next step).
+const ADOPT_BLOCKS: u32 = 2;
 
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -54,24 +69,67 @@ impl Rig {
     /// The app on the device-free Player with MIDI on `fake` (its ports already added) and its
     /// settings folder in a fresh test folder.
     pub(super) fn new(fake: Fake, name: &str) -> Self {
+        Self::with_engine(fake, name, transit_engine::Engine::default())
+    }
+
+    /// [`Self::new`] on `engine` (its session as the Player opens it).
+    pub(super) fn with_engine(fake: Fake, name: &str, engine: transit_engine::Engine) -> Self {
         let dir = transit_test_support::TestDir::new(name);
         std::fs::create_dir_all(dir.join("Autosave")).unwrap();
-        let engine = transit_engine::Engine::default();
         let mut player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
         let clock = player.enable_midi_stepped_for_test(fake.io(), T0);
         transit_playback::Player::present_device_free_by_frame(Some(T0));
         let mut app = StudioApp::new(engine, Some(player), Services::default());
         app.autosave_dir = Some(dir.join("Autosave"));
-        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir }
+        Self { app, fake, clock, frames: 0, steps: 0, _dir: dir, out: None, stopped_for: 0, unadopted: 0, block: BLOCK }
+    }
+
+    /// [`Self::new`] whose [`Self::step`] renders `block` output frames (a device's callback size).
+    pub(super) fn with_block(fake: Fake, name: &str, block: u64) -> Self {
+        let mut rig = Self::new(fake, name);
+        rig.block = block;
+        rig
     }
 
     /// One audio block, then one host step, then the output thread's clock at the next frame's
     /// presentation time and one whole pass of it.
     pub(super) fn step(&mut self) {
+        // The host and the callback never disagree audibly for long, while the output is recorded
+        // (sessions of clips, no tails): (1) a host phase Stopped for longer than a stop's settle
+        // while the callback is stopped means every sample the callback hands the device is
+        // silent, whoever stopped the transport; (2) a callback the master started is adopted by
+        // the host (Playing) within ADOPT_BLOCKS blocks: until then the host shows Stopped while
+        // transit sounds (the observer's lag; the host submits nothing for a followed start).
+        let stopped = self.app.lifecycle.phase == crate::host::lifecycle::TransportPhase::Stopped;
         if let Some(player) = &self.app.player {
-            player.step_device_free();
+            let block = player.step_device_free_output(self.block as usize);
+            let callback_playing = player.is_playing();
+            if let Some(out) = &mut self.out {
+                let settled = stopped && self.stopped_for >= STOP_SETTLE && !callback_playing;
+                let loud = block.iter().position(|x| *x != 0.0);
+                if settled && let Some(i) = loud {
+                    // The panic hook of the app may swallow the assertion's text: said here too.
+                    eprintln!(
+                        "STOPPED-BUT-SOUNDING: host Stopped {} frames, block at frame {}, sample {i} = {}",
+                        self.stopped_for, self.frames, block[i]
+                    );
+                }
+                assert!(
+                    !settled || loud.is_none(),
+                    "the host's phase is Stopped ({} frames) but the callback emits sound: sample {loud:?} of block at frame {}",
+                    self.stopped_for,
+                    self.frames
+                );
+                self.unadopted = if stopped && callback_playing { self.unadopted + 1 } else { 0 };
+                if self.unadopted > ADOPT_BLOCKS {
+                    eprintln!("UNADOPTED: the callback plays, the host shows Stopped for {} blocks (frame {})", self.unadopted, self.frames);
+                }
+                assert!(self.unadopted <= ADOPT_BLOCKS, "the callback plays but the host shows Stopped for {} blocks", self.unadopted);
+                out.extend(block.iter().step_by(2));
+            }
         }
-        self.frames += BLOCK;
+        self.stopped_for = if stopped { self.stopped_for + self.block } else { 0 };
+        self.frames += self.block;
         self.steps += 1;
         let now = crate::host::testing::FRAME * self.steps;
         self.app.step_host(now.as_secs_f64(), crate::host::testing::FRAME.as_secs_f64(), now);
@@ -105,6 +163,11 @@ impl Rig {
         self.clock.step_to(at);
     }
 
+    /// Output frames rendered so far.
+    pub(super) fn frames(&self) -> u64 {
+        self.frames
+    }
+
     pub(super) fn steps(&mut self, n: usize) {
         for _ in 0..n {
             self.step();
@@ -122,6 +185,25 @@ impl Rig {
                 transit_rt::testing::stall::stalled(&format!("did not reach: {what} (status: {})", self.app.status));
             }
             self.step();
+            std::thread::yield_now();
+        }
+    }
+
+    /// Waits until the real ingress worker has taken a whole pass begun after this call (two
+    /// completed passes past the count read here), so everything delivered to the fake inputs
+    /// before it is scanned, followed and published before the next [`Self::step`] runs the
+    /// callback. Without it, which block first sees a delivery depends on the worker thread's
+    /// schedule (gq8, 2026-12-17: a loaded machine saw a followed Start, Stop and Continue 5 to
+    /// 6 Clocks late). Only the shared stall bound ends the wait otherwise.
+    pub(super) fn settle_ingress(&mut self) {
+        let passes = || self.app.player.as_ref().and_then(transit_playback::Player::midi_ingress_passes_for_test);
+        let Some(from) = passes() else { return };
+        // timing: stall-bound the shared stall bound catches a stuck ingress worker; success requires the two passes
+        let deadline = transit_rt::testing::stall::deadline();
+        while passes().is_some_and(|now| now < from + 2) {
+            if Instant::now() >= deadline {
+                transit_rt::testing::stall::stalled("the MIDI ingress worker took no pass");
+            }
             std::thread::yield_now();
         }
     }
@@ -194,6 +276,31 @@ fn a_renamed_identified_port_sends_shows_its_fault_and_is_resynced() {
     assert_eq!((row.fault, row.caption), (None, None), "resolved: the card goes");
     r.steps(4);
     assert_eq!(r.bytes(&back), [vec![STOP]], "while stopped nothing more is sent: no Start or Continue");
+}
+
+/// The rig never steps the MIDI clock past records the output worker has not read: `step` settles
+/// a whole pass of the worker before it moves the clock, so with the worker held (the test-hooks
+/// seam) a step cannot finish and the clock stays where it was; let go, the same step goes through.
+/// The held step is cut short by a short stall bound injected for this one wait (the shared stall
+/// module's negative-control use), never by a bound of the test's own. Base: holds (the settle
+/// added by the rig change). Control: the settle removed from `step` (the clock moves while held).
+#[test]
+fn the_rig_does_not_step_the_midi_clock_past_records_the_worker_has_not_read() {
+    let fake = Fake::default();
+    let _out = fake.add_output("Seq");
+    let mut r = Rig::new(fake, "sync-rig-held");
+    r.steps(2);
+    r.app.player.as_ref().unwrap().hold_midi_output_for_test(true);
+    transit_rt::testing::stall::until("the output worker held", || r.app.player.as_ref().unwrap().midi_output_held_for_test());
+    let before = r.clock.now_ns();
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        transit_rt::testing::stall::with_bound(std::time::Duration::from_millis(200), || r.step());
+    }));
+    assert!(held.is_err(), "a step with the worker held does not finish");
+    assert_eq!(r.clock.now_ns(), before, "the clock did not move past the records the worker has not read");
+    r.app.player.as_ref().unwrap().hold_midi_output_for_test(false);
+    r.step();
+    assert!(r.clock.now_ns() > before, "let go, the step goes through");
 }
 
 /// Song Position `n` as its bytes.

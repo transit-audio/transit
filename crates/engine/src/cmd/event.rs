@@ -168,6 +168,13 @@ fn insert_time(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let s = e.session_mut();
     let ids: Vec<_> = s.tracks.iter().map(|t| t.id).collect();
+    // A locked clip is neither split nor shifted (#819): refused whole, on every track.
+    let point = transit_time::Range::point(r.start);
+    if let Some(refused) =
+        crate::locks::range_refusal(s, &ids, point, &std::collections::HashSet::new()).or_else(|| crate::locks::shift_refusal(s, &ids, r.start))
+    {
+        return Err(refused);
+    }
     for t in ids {
         crate::edit::insert_silence(s, t, r);
         if let Some(tr) = s.track_mut(t) {
@@ -192,6 +199,12 @@ fn cut_time(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let s = e.session_mut();
     let ids: Vec<_> = s.tracks.iter().map(|t| t.id).collect();
+    // A locked clip is neither cut into nor shifted (#819): refused whole, on every track.
+    if let Some(refused) =
+        crate::locks::range_refusal(s, &ids, r, &std::collections::HashSet::new()).or_else(|| crate::locks::shift_refusal(s, &ids, r.end))
+    {
+        return Err(refused);
+    }
     for t in ids {
         crate::edit::clear_range(s, t, r, false);
         crate::edit::shift_from(s, t, r.end, -r.len());
@@ -221,12 +234,16 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note])) -> 
             let hides = transit_mix::left_edge_hides(c);
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
             // Only the visible notes (ADR 0052 decision 17): what the left edge hides is untouched.
-            let (hidden, mut visible): (Vec<_>, Vec<_>) = std::mem::take(&mut sequence.notes).into_iter().partition(|x| hides && x.start < 0);
-            f(&mut visible);
-            n += visible.len();
-            sequence.notes = hidden;
-            sequence.notes.extend(visible);
-            sequence.sort();
+            // Poly aftertouch follows the notes whose pitch changed (a transpose).
+            n += transit_midi::ops::edit_notes(sequence, |notes| {
+                let shown: Vec<usize> = (0..notes.len()).filter(|&i| !(hides && notes[i].start < 0)).collect();
+                let mut visible: Vec<_> = shown.iter().map(|&i| notes[i]).collect();
+                f(&mut visible);
+                for (&i, v) in shown.iter().zip(&visible) {
+                    notes[i] = *v;
+                }
+                visible.len()
+            });
         }
     }
     Ok(json!({"notes": n}))
@@ -290,10 +307,11 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
             && let Some(clip) = e.session_mut().find_clip_mut(clips[0])
             && let ClipContent::Midi { sequence } = &mut clip.content
         {
-            for (index, note) in indices.iter().zip(&notes) {
-                sequence.notes[*index] = *note;
-            }
-            sequence.sort();
+            transit_midi::ops::edit_notes(sequence, |all| {
+                for (index, note) in indices.iter().zip(&notes) {
+                    all[*index] = *note;
+                }
+            });
         }
         return Ok(json!({"notes": notes.len(), "selected_notes": notes}));
     }
@@ -363,7 +381,8 @@ fn add_marker(e: &mut Engine, p: &Value) -> Result<Value> {
         (Some(a), _, _) => (a, a),
         (None, Some(a), Some(b)) => (a, b),
         _ if kind == MarkerKind::Selection => (sel.start, sel.end),
-        _ => (if e.transport.playing { e.transport.position } else { sel.start }, sel.start),
+        // While playing, under the drawn playhead (ADR 0072 section 3).
+        _ => (if e.transport.playing { e.transport.playhead() } else { sel.start }, sel.start),
     };
     let s = e.session_mut();
     let n = s.markers.len() + 1;

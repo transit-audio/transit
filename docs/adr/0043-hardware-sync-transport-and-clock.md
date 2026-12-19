@@ -689,7 +689,7 @@ slots drained per block, retaining the newest applicable generation. A full queu
 on the producer; the callback keeps its previous complete snapshot and checks expiry from
 device frames if the worker stalls. No seqlock spin/retry loop, lock, allocation, destructor,
 sort, estimator or OS send on the callback. Control retires owned storage. Any necessary new
-unsafe stays within [ADR 0013](0013-unsafe-only-in-soundcraft-rt.md)'s allowlist and review rules.
+unsafe stays within [ADR 0013](0013-unsafe-only-in-transit-rt.md)'s allowlist and review rules.
 
 ## Implementation
 
@@ -1000,7 +1000,7 @@ selected-source FA follows section 2 exactly once, including its first-following
 | FC Stop; MMC 01 Stop; learned Stop | Ignore; never invoke the host's second-Stop Return to Zero behavior. | `transport.stop`: cancel pending start/count-in, finalize the take, retain position for Continue. |
 | MMC 04 Fast Forward / 05 Rewind | `transport.fast_forward` / `transport.rewind`, `seconds: 1`. | Same one-second locate; use section 2's take-safe locate sequence if recording. No held-repeat timer. |
 | MMC 06 Record Strobe | `transport.record`, through the UI Record path. | Record if playing without recording; ignore if Record is already engaged/pending. |
-| MMC 07 Record Exit | Ignore. | If recording or Record pending, `transport.record` to end/cancel it through the existing Record-button stop/finalization path; otherwise ignore. This scope stops playback too, not punch-out-and-keep-playing. |
+| MMC 07 Record Exit | Ignore. | If recording or Record pending, `transport.record` to end/cancel it through the existing Record-button stop/finalization path; otherwise ignore. This scope stops playback too, not punch-out-and-keep-playing. *Superseded 2026-12-11 by ADR 0069 section 1.4: Exit follows the Record button, so a latched pass punches out and playback continues; Exit is ignored while the take finishes (RecordEnding).* |
 | MMC 09 Pause; learned Pause | Ignore. | `transport.pause`, cancel/finalize and retain position; never toggle. |
 | MMC 44 Locate; F2 SPP | `transport.locate` at the decoded position; remain stopped. | Locate without adding a Play; retain running state, finalize/resume passes by section 2 when recording. |
 | Learned Record | `transport.record`. | `transport.record`, same toggle/end behavior as the UI Record button. |
@@ -1053,6 +1053,8 @@ The Record refusal replaces its success text and uses the same line limit; its h
 appears. Ignored bytes and no-op duplicates produce no success text.
 Controller-facing help says **MMC Record Exit ends recording and stops playback; it does not
 punch out and continue playing.** This exposes the table's Record-button compatibility choice.
+*Superseded 2026-12-11 by ADR 0069 section 1.4: the help says Exit punches out and playback
+continues, as the Record button does.*
 
 **Conflicts:** section 5's same-device send guard applies before dispatch. Coalesce an MMC
 Play/Deferred Play plus FA (or MMC Stop plus FC) from the same device in one control dispatch
@@ -1111,7 +1113,7 @@ Implementation section as amended on 2026-12-05.
 |---|---|---|
 | C1: Deferred Play contradicts clock-follow waiting | Accepted. Section 2 requires local Play to wait for the selected source; the table's unqualified "no F8 wait" contradicted it. | Qualified MMC 02/03 by mode in section 2 and the amendment; standalone MMC on either port and learned Play wait in Transport and Clock, while paired selected-source FA retains section 2's first-following-F8 rule. Gate covers standalone commands on both ports, F8 without a source start, source Start/Continue then F8, one admitted start, and paired messages in both orders. |
 | M1: Command forwarding does not preserve the requested position | Accepted. `cmd/transport.rs` queues Locate then Play; `ui-studio/src/host/transport.rs::play_from_cursor` substitutes cycle start/pre-roll and `complete_stop` restores the cursor. | Named the host touch point, exact-position start path and independent retained-position state; added cycle/pre-roll and differing-cursor fixtures. Record keeps its existing UI path. |
-| M2: Record Exit limitation needs controller-facing help | Accepted. The table deliberately routes 07 through the existing Record toggle, whose host handler stops playback and finalizes recording. | Required help to state that Record Exit stops playback rather than punching out and continuing; added its text to the deterministic gate. |
+| M2: Record Exit limitation needs controller-facing help | Accepted. The table deliberately routes 07 through the existing Record toggle, whose host handler stops playback and finalizes recording. | Required help to state that Record Exit stops playback rather than punching out and continuing; added its text to the deterministic gate. *Superseded 2026-12-11 by ADR 0069 section 1.4 (Exit punches out and playback continues; ignored in RecordEnding).* |
 
 ## Amendment 2026-12-05: the final transport lifecycle and the pre-count zone
 
@@ -2485,7 +2487,7 @@ The cost of requiring eight arrivals: a real lost tick is corrected about 0.17 s
 ### 6. Recording while following
 
 1. **Allowed.** A take with the source's Start or Continue from XS{Record} (section 2: Record engaged and a track armed), and a punch-in while following (C7 in Playing, unchanged). The count-in and pre-roll are bypassed for a source start (section 2). Freewheel, Missing and Position uncertain never end a take (section 3).
-2. **Placement is musical.** Captured events and audio are stamped against device frames as today (section 4). The recording placement consumes the Start, Locate, Wrap, Stop and Follow records of the pass and maps a device frame d to unwrapped q by the record in force at d (`q = q_rec + (d - d_rec)*v_seg`), then to the wrapped address p and lap L. A take's stored positions are the saved map's positions of p, whatever the track's timebase: a MIDI event at `saved(p_event)` in its lap's take (rounded to model ticks with section 4's minimum-duration rules), an audio take's start at `round(saved(p_latch))`, each cycle lap's take starting at the saved position of the cycle start, its events at their wrapped addresses (never one lap beyond the cycle end). Audio keeps its device-aligned samples and duration; it is not stretched. Replayed while following the same clock, item 4.3 starts each take at its bar and plays its audio as recorded; replayed without following, it sits at the saved map's position of the bar where it was played. This replaces section 4's "Samples-timebase placement remains sample based" while following. A punch-in changes no playback position (item 4.3).
+2. **Placement is musical.** Captured events and audio are stamped against device frames as today (section 4). The recording placement consumes the Start, Locate, Wrap, Stop and Follow records of the pass and maps a device frame d to unwrapped q by the record in force at d (`q = q_rec + (d - d_rec)*v_seg`), then to the wrapped address p and lap L. A take's stored positions are the saved map's positions of p, whatever the track's timebase: a MIDI event at `saved(p_event)` in its lap's take (rounded to model ticks with section 4's minimum-duration rules), an audio take's start at `round(saved(p_latch))`, each cycle lap's take starting at the saved position of the cycle start, its events at their wrapped addresses (never one lap beyond the cycle end). Audio keeps its device-aligned samples and duration; it is not stretched. Replayed while following the same clock, item 4.3 starts each take at its bar and plays its audio as recorded; replayed without following, it sits at the saved map's position of the bar where it was played. This replaces section 4's "Samples-timebase placement remains sample based" while following. A punch-in changes no playback position (item 4.3). A punch-out on the fly while following ends the pass at two ends that say the same musical thing in their own units (coordinator ruling, 2026-12-18): the MIDI ends, and keeps every event captured before it, at the saved position of the record-off's applied frame mapped as above, while the audio keeps the frames captured from the latch to the record-off at their real length, unstretched, its clip ending where that length puts it (with following off, ADR 0069 section 1.5's one end is unchanged).
 3. **The journal** stores the pass's Follow records with its event batches, in section 4's additive, versioned journal extension, so recovery places events by the same records. A delayed drain gives the same placement as an immediate one (section 4).
 4. **ADR 0066 rule 1.10** (tempo-map changes refused while a take is engaged) is not involved: the followed tempo is not a document change (ADR 0066 rule 1.11), and its changes during a take are placed by the Follow records.
 

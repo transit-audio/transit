@@ -27,7 +27,7 @@ mod health;
 mod instrument;
 mod midi;
 mod midi_chord;
-mod midi_effect;
+pub(crate) mod midi_effect;
 pub(crate) use midi_effect::{hosted_load_notes, silent_stage_entry};
 mod midi_input;
 mod midi_map;
@@ -42,7 +42,6 @@ mod more_util;
 mod multiband_tests;
 mod options;
 mod plugin_presets;
-mod plugin_retry;
 mod plugin_scan;
 mod plugin_state;
 mod query;
@@ -69,6 +68,7 @@ mod takes;
 pub(crate) mod track;
 mod track_height;
 mod track_more;
+mod track_outputs;
 mod track_preset_kit;
 mod transport;
 mod view;
@@ -77,7 +77,7 @@ mod vst3;
 mod zoom_toggle;
 
 pub use external_instrument::{external_in_consolidated, external_in_render, measure_blocker as external_measure_blocker};
-pub use file::{bounce_consolidated_job, bounce_job, bounce_paths_job};
+pub use file::{bounce_consolidated_job, bounce_job, bounce_paths_job, bounce_stems_job, dawproject_reply, export_dawproject_job, stems_reply};
 pub use realtime_render::{RealtimePlan, RealtimeStem, RenderMode, realtime_plan, realtime_plan_mode};
 
 pub(crate) use edit::remember_selection;
@@ -87,6 +87,7 @@ pub(crate) use sampler_patch::frames_at;
 pub(crate) use sampler_slice_detect::ready_sampler_patch;
 pub(crate) use sampler_slices::{AtTempo, TempoOrigin, grid_tempo, usable_acid};
 pub(crate) use tab::TransientCache;
+pub(crate) use track_outputs::PluginOutputs;
 
 /// Explicit targets satisfy selection predicates only; command handlers validate their values.
 #[derive(Default)]
@@ -198,6 +199,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(midi_sync::specs());
         v.extend(view_more::specs());
         v.extend(track_more::specs());
+        v.extend(track_outputs::specs());
         v.extend(clip_more::specs());
         v.extend(clip_bounce::specs());
         v.extend(clip_split::specs());
@@ -209,7 +211,6 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(surround::specs());
         v.extend(plugin_state::specs());
         v.extend(plugin_presets::specs());
-        v.extend(plugin_retry::specs());
         v.extend(instrument::specs());
         v.extend(external_instrument::specs());
         v.extend(sampler::specs());
@@ -281,6 +282,14 @@ pub fn has_clipboard(e: &Engine) -> std::result::Result<(), String> {
 
 pub fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams(cmd.to_string(), msg.into())
+}
+
+/// A refused paste as `cmd`'s error: Shuffle's reason as before, a locked destination as its notice.
+pub fn paste_refused(cmd: &str, why: crate::edit::PasteRefused) -> EngineError {
+    match why {
+        crate::edit::PasteRefused::Shuffle(why) => bad(cmd, why),
+        crate::edit::PasteRefused::Locked(why) => why.into(),
+    }
 }
 
 pub fn f64_or(p: &Value, key: &str, d: f64) -> f64 {

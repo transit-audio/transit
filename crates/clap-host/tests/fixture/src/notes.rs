@@ -68,7 +68,7 @@ static PROBE_ESCAPE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.pr
 static PROBE_HELPER_CRASH_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-helper-crash", c"Fixture Probe Helper Crash", &EFFECT);
 static PROBE_CHATTER_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-chatter", c"Fixture Probe Chatter", &EFFECT);
 static PROBE_LONG_LINE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-long-line", c"Fixture Probe Long Line", &EFFECT);
-static PORTS_DESCS: [clap_plugin_descriptor; 11] = {
+static PORTS_DESCS: [clap_plugin_descriptor; 12] = {
     let p = &crate::ports::PLUGINS;
     [
         desc(p[0].0, p[0].1, &INSTRUMENT),
@@ -82,6 +82,7 @@ static PORTS_DESCS: [clap_plugin_descriptor; 11] = {
         desc(p[8].0, p[8].1, &INSTRUMENT),
         desc(p[9].0, p[9].1, &INSTRUMENT),
         desc(p[10].0, p[10].1, &INSTRUMENT),
+        desc(p[11].0, p[11].1, &INSTRUMENT),
     ]
 };
 
@@ -118,7 +119,7 @@ pub(crate) static DESCS: [&clap_plugin_descriptor; 9] = [
 ];
 
 #[cfg(all(feature = "ports", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges"))))]
-pub(crate) static DESCS: [&clap_plugin_descriptor; 11] = [
+pub(crate) static DESCS: [&clap_plugin_descriptor; 12] = [
     &PORTS_DESCS[0],
     &PORTS_DESCS[1],
     &PORTS_DESCS[2],
@@ -130,6 +131,7 @@ pub(crate) static DESCS: [&clap_plugin_descriptor; 11] = [
     &PORTS_DESCS[8],
     &PORTS_DESCS[9],
     &PORTS_DESCS[10],
+    &PORTS_DESCS[11],
 ];
 
 /// The ports a plug-in declares.
@@ -417,7 +419,11 @@ unsafe extern "C" fn audio_get(p: *const clap_plugin, index: u32, is_input: bool
     // SAFETY: the host passes a writable clap_audio_port_info.
     let info = unsafe { &mut *info };
     info.id = index + if is_input { 1000 } else { 1 };
-    write_name(&mut info.name, if is_input { c"in" } else { c"out" });
+    let named = match n.shape {
+        Shape::Ports(layout) => layout.dir(is_input).name_of(index),
+        _ => None,
+    };
+    write_name(&mut info.name, named.unwrap_or(if is_input { c"in" } else { c"out" }));
     info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
     info.channel_count = channels;
     info.port_type = if channels == 2 { CLAP_PORT_STEREO.as_ptr() } else { std::ptr::null() };

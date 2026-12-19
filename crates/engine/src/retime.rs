@@ -222,6 +222,16 @@ fn move_clip(c: &mut Clip, at: &dyn Fn(Samples) -> Samples) -> Result<(), Squeez
     Ok(())
 }
 
+/// `c` as a tempo change from `conv` places it when it follows its bars (a clip that is not
+/// time-locked on a ticks-timebase track), before any neighbor trims it: the one result the
+/// edit lock accepts besides the clip unchanged ([`crate::locks`]). `None` when the change would
+/// squeeze it.
+pub(crate) fn followed(c: &Clip, conv: &Conversion) -> Option<Clip> {
+    let mut c = c.clone();
+    move_clip(&mut c, &|x| conv.at(x)).ok()?;
+    Some(c)
+}
+
 /// Why a retime was refused: a clip squeezed to nothing, or a loop squeezed under the minimum cycle.
 enum Squeezed {
     Clip(String),

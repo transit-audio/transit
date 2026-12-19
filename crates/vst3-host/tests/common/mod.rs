@@ -1,6 +1,8 @@
 //! Shared by the integration tests: builds the fixture plugin (a cdylib outside the workspace)
 //! and installs it as a `.vst3` bundle in a temp folder.
 
+pub mod transport;
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -49,6 +51,14 @@ pub fn note_effects_fixture_dir() -> &'static Path {
 pub fn buses_fixture_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-install", 13))
+}
+
+/// Builds the fixture with its `outputs` feature once and returns a folder containing
+/// `Fixture.vst3` with the multi-output instrument of its `src/outputs.rs` (ADR 0068).
+#[allow(dead_code)]
+pub fn outputs_fixture_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| install(&["--features", "outputs"], "vst3-outputs-fixture-target", "vst3-outputs-install", 1))
 }
 
 /// The same `buses` build for the private-FFI unit tests, not registered (see

@@ -202,7 +202,7 @@ pub(super) fn track_header(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     if resp.drag_started() {
-        app.arrange.gesture = Some(Gesture::Volume { track: t.id, start_db: db });
+        begin_header_volume(app, t.id, db);
     }
     if resp.dragged()
         && let Some(Gesture::Volume { track, start_db }) = app.arrange.gesture.clone()
@@ -214,8 +214,10 @@ pub(super) fn track_header(
         let _ = app.execute_ui_merged("mix.volume", &json!({"tracks": [t.id.0], "db": target}), &crate::mixer::fader_key(t.id));
         crate::automation::note_pass_edit(app);
     }
-    if resp.drag_stopped() {
-        app.arrange.gesture = None;
+    if resp.drag_stopped()
+        && let Some(Gesture::Volume { track, .. }) = app.arrange.gesture.take()
+    {
+        crate::automation::grab::end(app, track);
     }
     if crate::widgets::reset_click(&resp) {
         let _ = app.run("mix.volume", json!({"tracks": [t.id.0], "db": 0.0}));
@@ -646,3 +648,16 @@ fn meter_pos(lin: f32) -> f32 {
 #[cfg(test)]
 #[path = "group_bar_tests.rs"]
 mod group_bar_tests;
+
+/// A drag of a track header's volume readout begins at `db`: the gesture is taken, unless writing
+/// it beside a take that may be shifted is refused (ADR 0073 Part 4 as amended for v0.8.0), before
+/// anything changes. Returns whether it began.
+pub(crate) fn begin_header_volume(app: &mut StudioApp, track: TrackId, db: f32) -> bool {
+    if app.refuse_shifted_write(track, None) {
+        return false;
+    }
+    app.arrange.gesture = Some(Gesture::Volume { track, start_db: db });
+    // In Touch or Latch the drag is a grab (the grab rule, `automation::grab`).
+    crate::automation::grab::begin(app, track, db);
+    true
+}

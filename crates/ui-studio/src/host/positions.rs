@@ -10,6 +10,10 @@
 //! does not change the retained position and publishes nothing. The host hands it to the hosted
 //! transport sender for stopped SPP ([`StudioApp::stopped_sync_locate_unless`]); every position is written
 //! as before, and with every sync output forced Off before the record's activation nothing is sent.
+//!
+//! ADR 0066 rule 1.9 (2026-12-11): the retained position and the stopped publication keep their bar
+//! and beat across a tempo edit, as the edit cursor does: each is kept with the tempo map it was
+//! written under and read through [`kept_on_its_beat`].
 
 use crate::StudioApp;
 use crate::host::lifecycle::TransportPhase;
@@ -45,22 +49,59 @@ pub(crate) fn kept_on_its_beat(placed: &TempoMap, session: &Session, at: Samples
 #[derive(Debug, Default)]
 pub(crate) struct Positions {
     /// Where MIDI Continue starts (record section 9: Locate, PlayExact, a Park completion, a
-    /// natural end and a session reset write it).
+    /// natural end and a session reset write it), as written: read through [`kept_on_its_beat`]
+    /// from `retained_map`.
     retained: Samples,
-    /// The latest stopped-position publication.
+    /// The tempo map `retained` was written under (ADR 0066 rule 1.9, 2026-12-11: a tempo edit
+    /// keeps the retained position on its bar and beat, as it keeps the edit cursor).
+    retained_map: TempoMap,
+    /// The latest stopped-position publication, its position as written (read through
+    /// [`kept_on_its_beat`] from `stopped_map`).
     stopped: Option<StoppedPosition>,
+    /// The tempo map the stopped publication's position was written under.
+    stopped_map: TempoMap,
+    /// The document's latest tempo maps with their fingerprints, newest first, at most
+    /// [`PLAYED_MAPS`]: the maps a position the Player publishes may still be a sample of
+    /// ([`StudioApp::played_position`]).
+    played_maps: std::collections::VecDeque<(u64, TempoMap)>,
 }
 
+/// How many of the document's latest tempo maps are kept for converting the Player's position: a
+/// re-anchor follows its edit within a frame or two, a tempo drag makes a map a frame.
+const PLAYED_MAPS: usize = 8;
+
 impl StudioApp {
-    /// The retained position: where MIDI Continue starts.
+    /// A position the Player published, a sample of the tempo map with fingerprint `map` (0: the
+    /// Player has played no plan that changed the tempos), on the document's map: kept on its bar
+    /// and beat ([`kept_on_its_beat`]) when the Player read it under an earlier map, in the frames
+    /// between a tempo edit (the document's map changes at once) and the re-anchor the Player then
+    /// applies. Every reader of the transport position (the write pass's automation stamps, the
+    /// playhead) gets the musical moment the audio was at. A map no longer kept: as read.
+    pub(crate) fn played_position(&mut self, at: Samples, map: u64) -> Samples {
+        let session = self.engine.session();
+        let current = session.tempo.fingerprint();
+        let maps = &mut self.positions.played_maps;
+        if maps.front().is_none_or(|(f, _)| *f != current) {
+            maps.push_front((current, session.tempo.clone()));
+            maps.truncate(PLAYED_MAPS);
+        }
+        if map == 0 || map == current {
+            return at;
+        }
+        maps.iter().find(|(f, _)| *f == map).map_or(at, |(_, placed)| kept_on_its_beat(placed, session, at))
+    }
+
+    /// The retained position: where MIDI Continue starts, on the bar and beat it was written at
+    /// whatever tempo edits came since (ADR 0066 rule 1.9, 2026-12-11).
     pub(crate) fn retained(&self) -> Samples {
-        self.positions.retained
+        kept_on_its_beat(&self.positions.retained_map, self.engine.session(), self.positions.retained)
     }
 
     /// Write the retained position. In the Stopped phase, while playback is not observed, this is
     /// a completed stopped position effect (a stopped Locate, a Park completion) and is published.
     pub(crate) fn retain(&mut self, at: Samples) {
         self.positions.retained = at;
+        self.positions.retained_map.clone_from(&self.engine.session().tempo);
         self.publish_stopped(at);
     }
 
@@ -87,17 +128,24 @@ impl StudioApp {
             return;
         }
         let reset_generation = self.admission.reset_generation;
-        let changed = self.positions.stopped.is_none_or(|s| s.position != at || s.reset_generation != reset_generation);
+        // Compared on the beat: a position written again at the sample a tempo edit moved the
+        // published one to is the same position.
+        let changed = self.stopped_position().is_none_or(|s| s.position != at || s.reset_generation != reset_generation);
         if changed {
             let revision = self.positions.stopped.map_or(0, |s| s.revision.wrapping_add(1));
             self.positions.stopped = Some(StoppedPosition { position: at, reset_generation, revision });
+            self.positions.stopped_map.clone_from(&self.engine.session().tempo);
         }
     }
 
     /// The latest stopped-position publication (ADR 0043 section 5), read by the sync sender from
-    /// the record's activation on.
+    /// the record's activation on: its position on the bar and beat it was published at, whatever
+    /// tempo edits came since (ADR 0066 rule 1.9, 2026-12-11), so the Song Position it names is the
+    /// one already sent and a tempo edit while stopped publishes nothing new.
     pub fn stopped_position(&self) -> Option<StoppedPosition> {
-        self.positions.stopped
+        self.positions
+            .stopped
+            .map(|s| StoppedPosition { position: kept_on_its_beat(&self.positions.stopped_map, self.engine.session(), s.position), ..s })
     }
 
     /// The latest stopped-position publication as the hosted transport sender takes it, while it
@@ -114,7 +162,7 @@ impl StudioApp {
         &self,
         taken: impl FnOnce(u64, u64) -> bool,
     ) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {
-        let stopped = self.positions.stopped?;
+        let stopped = self.stopped_position()?;
         if self.engine.transport.playing
             || !matches!(self.lifecycle.phase, TransportPhase::Stopped)
             || stopped.reset_generation != self.admission.reset_generation
@@ -134,7 +182,7 @@ impl StudioApp {
     /// tempo at the retained position, which is the published stopped position while stopped.
     pub(crate) fn sync_idle_tempo(&self) -> f64 {
         let session = self.engine.session();
-        transit_playback::player::midi_out::sync::idle_tempo(&session.tempo, session.sample_rate, self.positions.retained)
+        transit_playback::player::midi_out::sync::idle_tempo(&session.tempo, session.sample_rate, self.retained())
     }
 
     /// [`Self::stopped_sync_locate_unless`] for a sender that has nothing yet (tests).

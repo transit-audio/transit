@@ -1,7 +1,8 @@
 //! The hidden-content trim floor (ADR 0052 decision 7, slice 6b): a MIDI clip's start trim reaches
 //! back to the earlier of the session start and the clip's own hidden content, never further; a
-//! looped clip's negative ticks are loop material, so its floor is the session start; an audio
-//! clip's floor stays at bar 1. Every trim here goes through the real `edit.trim_clip` command.
+//! looped clip's negative ticks are loop material, so its floor is the session start (an audio
+//! clip's floor is its file start: `audio_zone_tests`). Every trim here goes through the real
+//! `edit.trim_clip` command.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -40,7 +41,7 @@ fn cc(tick: i64, value: i32) -> CtrlEvent {
 /// (tick 0), before the first note; notes before and after bar 1.
 fn take() -> Sequence {
     Sequence {
-        notes: vec![note(48, Q / 4, Q), note(52, 2 * Q, Q), note(60, BAR_TICKS, Q), note(64, BAR_TICKS + 2 * Q, Q)],
+        notes: vec![note(48, Q / 4, Q), note(52, 2 * Q, Q), note(60, BAR_TICKS, Q), note(64, BAR_TICKS + 2 * Q, Q)].into(),
         ctrls: vec![cc(0, 127), cc(BAR_TICKS + Q, 0)],
     }
 }
@@ -53,7 +54,7 @@ fn engine(clips: Vec<(Samples, Samples, Sequence)>) -> (Engine, Vec<TrackId>, Ve
     for (start, length, seq) in clips {
         let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
         let id = s.new_clip_id();
-        crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", start, length, seq));
+        assert!(crate::edit::place_clip(&mut s, t, Clip::midi(id, "m", start, length, seq)));
         tracks.push(t);
         ids.push(id);
     }
@@ -74,8 +75,7 @@ fn seq_of(c: &Clip) -> &Sequence {
 /// `seq` with every event moved later by `ticks`.
 fn later(seq: &Sequence, ticks: i64) -> Sequence {
     let mut s = seq.clone();
-    s.notes.iter_mut().for_each(|n| n.start += ticks);
-    s.ctrls.iter_mut().for_each(|c| c.tick += ticks);
+    s.retime(|start, length| (start + ticks, length), |tick| tick + ticks);
     s
 }
 
@@ -112,7 +112,7 @@ fn with_a_longer_zone_the_trim_back_reaches_the_session_start_and_keeps_every_ev
 
 #[test]
 fn without_hidden_content_a_trim_back_stops_at_the_session_start_with_a_zone_and_at_bar_1_without() {
-    let one = || Sequence { notes: vec![note(60, 0, Q)], ctrls: Vec::new() };
+    let one = || Sequence { notes: vec![note(60, 0, Q)].into(), ctrls: Vec::new() };
     // No zone: bar 1, as before this slice.
     let (mut e, _, ids) = engine(vec![(2 * BAR, BAR, one())]);
     trim(&mut e, ids[0], FAR);
@@ -135,11 +135,11 @@ fn across_a_tempo_change_the_floor_is_found_in_ticks() {
     s.tempo.set_tempo(BAR_TICKS, 60.0).unwrap();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
-    crate::edit::place_clip(
+    assert!(crate::edit::place_clip(
         &mut s,
         t,
-        Clip::midi(id, "m", -BEAT, 360_000, Sequence { notes: vec![note(60, 0, Q), note(64, 9_600, Q)], ctrls: Vec::new() }),
-    );
+        Clip::midi(id, "m", -BEAT, 360_000, Sequence { notes: vec![note(60, 0, Q), note(64, 9_600, Q)].into(), ctrls: Vec::new() }),
+    ));
     let mut e = Engine::new(s);
     let original = clip(&e, id).clone();
     trim(&mut e, id, 288_000);
@@ -151,26 +151,18 @@ fn across_a_tempo_change_the_floor_is_found_in_ticks() {
 
 #[test]
 fn a_looped_clips_negative_ticks_are_loop_material_so_its_floor_is_the_session_start() {
-    let seq = Sequence { notes: vec![note(55, -Q, Q), note(60, 0, Q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(55, -Q, Q), note(60, 0, Q)].into(), ctrls: Vec::new() };
     let mut s = Session::default();
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     let id = s.new_clip_id();
     let mut c = Clip::midi(id, "m", 0, 2 * BAR, seq);
     c.looping = Some(ClipLoop { start: 0, end: BAR });
-    crate::edit::place_clip(&mut s, t, c);
+    assert!(crate::edit::place_clip(&mut s, t, c));
     let mut e = Engine::new(s);
     let original = clip(&e, id).clone();
     assert_eq!(start_trim_floor(e.session(), &original), 0, "not the material's position, a beat before bar 1");
     trim(&mut e, id, FAR);
     assert_eq!(clip(&e, id), &original, "the start stays at bar 1");
-}
-
-#[test]
-fn an_audio_clips_start_trim_floor_stays_at_bar_1_with_a_zone() {
-    let (e, ..) = engine(vec![(-2 * BAR, BAR, Sequence::default())]);
-    let audio = Clip::audio(ClipId(999), "a", transit_model::SourceId(1), 0, BAR, BAR);
-    assert_eq!(e.session().start(), -2 * BAR);
-    assert_eq!(start_trim_floor(e.session(), &audio), 0, "ADR 0052 decision 11");
 }
 
 #[test]
@@ -181,7 +173,7 @@ fn a_neighbor_on_the_track_still_stops_the_trim_back() {
     // A clip on the same track ending half a bar before the take's hidden content stops it there.
     let s = e.session_mut();
     let n = s.new_clip_id();
-    crate::edit::place_clip(s, tracks[0], Clip::midi(n, "n", -3 * BAR, BAR + BAR / 2, Sequence::default()));
+    assert!(crate::edit::place_clip(s, tracks[0], Clip::midi(n, "n", -3 * BAR, BAR + BAR / 2, Sequence::default())));
     assert_eq!(start_trim_floor(e.session(), clip(&e, id)), -3 * BAR, "the zone reaches the neighbor's start");
     trim(&mut e, id, FAR);
     assert_eq!(clip(&e, id).start, -3 * BAR + BAR + BAR / 2);

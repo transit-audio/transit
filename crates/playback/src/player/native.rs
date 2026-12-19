@@ -13,7 +13,10 @@ use transit_model::{MidiInput, MidiOutPort, MidiPort};
 
 type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
-const LOOKAHEAD: u32 = 128;
+/// The ingress lookahead every native MIDI input route gives its events, in output-device frames.
+pub(crate) const LOOKAHEAD: u32 = 128;
+#[cfg(feature = "clock-follow-rig")]
+mod follow_log;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;
@@ -31,6 +34,9 @@ pub struct Status {
     pub timing_quality: Option<crate::device_clock::Quality>,
     /// The bound of a `Measured` map: the calibration's uncertainty in nanoseconds.
     pub timing_uncertainty_ns: Option<u64>,
+    /// The output device clock has settled ([`crate::device_clock::ClockReport::settled`]): one
+    /// steady answer while single fits come and go. What the External Instrument's Measure gates on.
+    pub timing_settled: bool,
     /// External MIDI destinations (#61): output ports, per-track state, counters.
     pub output: midi_out::OutputStatus,
     /// Input ports muted by the feedback storm detector (#99), until the user re-enables them.
@@ -299,6 +305,11 @@ pub(super) struct Native {
     guard_view: transport::GuardTransition,
     /// Closes the device thread's full queue refused at a handover, sent again before any open.
     closing: Vec<u64>,
+    /// The followed source last handed to the ingress worker for clock follow (slice 1).
+    follow_sent: Option<ingress::FollowConfig>,
+    /// Clock follow (rig builds): the rig's log of the followed source and the callback.
+    #[cfg(feature = "clock-follow-rig")]
+    follow_log: follow_log::FollowLog,
 }
 
 impl Native {
@@ -335,6 +346,9 @@ impl Native {
             closing: Vec::new(),
             sync_guard: None,
             guard_view: transport::GuardTransition::default(),
+            follow_sent: None,
+            #[cfg(feature = "clock-follow-rig")]
+            follow_log: follow_log::FollowLog::default(),
         })
     }
 
@@ -342,6 +356,15 @@ impl Native {
     /// maps of the runtime's issued plans from `book` (ADR 0043 section 5).
     pub(super) fn bind_sync(&mut self, lane: super::applied::Consumer, book: Arc<crate::plan_bridge::MapBook>) {
         self.out.sync_bind(lane, book);
+    }
+
+    /// Clock follow (rig builds): the followed source publishes to `slot`, this runtime's callback
+    /// slot (one per Player: no other Player's callback reads it). A follower already handed to
+    /// the worker is handed over again, so it publishes there too.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(super) fn bind_follow_slot(&mut self, slot: Option<Arc<crate::player::audio::follow::FollowSlot>>) {
+        self.worker.set_follow_slot(slot);
+        self.follow_sent = None;
     }
 
     /// The sync outputs and their switches (none absent: [`Self::configure_sync_absent`]).
@@ -383,6 +406,25 @@ impl Native {
     pub(super) fn ingress_scan_held_for_test(&self) -> bool {
         self.worker.scan_held()
     }
+    /// Tests: the ingress worker's completed passes; a wake for its next one.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn ingress_passes_for_test(&self) -> u64 {
+        self.worker.passes()
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn wake_ingress_for_test(&self) {
+        self.worker.wake();
+    }
+    /// Tests: the output worker is held at the top of its loop (`true`) until let go; whether it
+    /// is held there now.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn hold_output_for_test(&self, hold: bool) {
+        self.out.stall(hold);
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn output_held_for_test(&self) -> bool {
+        self.out.stalled()
+    }
 
     /// The current output worker's instance.
     pub(super) fn sync_instance(&self) -> u64 {
@@ -402,6 +444,12 @@ impl Native {
     /// The host's idle tempo, for idle clock.
     pub(super) fn sync_idle_tempo(&mut self, bpm: f64) {
         self.out.sync_idle_tempo(bpm);
+    }
+
+    /// The wire rate of each named output port (the rest DIN), for the controller chase's
+    /// restoration estimate; an unchanged list is not sent again.
+    pub(super) fn wire_rates(&mut self, rates: Vec<(MidiOutPort, midi_out::WireRate)>) {
+        self.out.wire_rates(rates);
     }
 
     pub(super) fn sync_stopped_taken(&self, reset_generation: u64, revision: u64) -> bool {
@@ -446,6 +494,20 @@ impl Native {
     /// Release what `track` holds on its MIDI destination, through the output thread.
     pub(super) fn release_track(&self, track: transit_model::TrackId) {
         self.out.release_track(track);
+    }
+
+    /// The routes live input reaches `tracks` through, as the controller snapshot gives its
+    /// entries to tracks (ADR 0069 section 4.3, S1): each attached input's stream identity and the
+    /// channels the route admits.
+    pub(super) fn snapshot_routes(&self, tracks: &[transit_model::TrackId]) -> Vec<crate::live_controllers::Route> {
+        let mut out = Vec::new();
+        for input in &self.inputs {
+            let Some((stream, _)) = &input.attached else { continue };
+            for binding in input.routes.iter().filter(|binding| tracks.contains(&binding.route.target.0)) {
+                out.push(crate::live_controllers::Route { track: binding.route.target.0, stream: *stream, channels: binding.route.channels });
+            }
+        }
+        out
     }
 
     pub(super) fn take_notes(&self) -> Vec<super::PlayedNote> {
@@ -637,6 +699,11 @@ impl Native {
     pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
         // The hosted transport sender's guard request (the maps reach it through the book).
         self.settle_sync_guard();
+        // Clock follow (rig builds): the rig's log line.
+        #[cfg(feature = "clock-follow-rig")]
+        if let Some(slot) = self.worker.follow_slot() {
+            self.follow_log.service(self.follow_sent.map(|c| (c.input, c.generation)), slot);
+        }
         // No route of this runtime before the worker has taken all of it (#760).
         if !self.bind() {
             return;
@@ -726,12 +793,18 @@ impl Native {
                 // needs no instrument binding.
                 let external = track.midi_output.is_external() && !track.is_rack();
                 // A rack (ADR 0034) has no instrument: the engine fans its input out to the members.
+                // A track whose instrument has no binding (loading, being replaced, failed, or none)
+                // keeps its input through a capture-only route, as an external destination does: its
+                // input stays open, a recording takes what is played and the controller state stays
+                // current, and nothing is delivered (#760: input ownership follows the selection).
+                let bound = if track.is_rack() || external { None } else { owner.binding(track.id, INSTRUMENT_SLOT) };
+                let capture_only = !track.is_rack() && !external && bound.is_none();
                 let target = if track.is_rack() {
                     Some(transit_mix::rack_binding(track.id))
-                } else if external {
+                } else if external || capture_only {
                     Some((track.id, INSTRUMENT_SLOT, SlotGen::VACANT))
                 } else {
-                    owner.binding(track.id, INSTRUMENT_SLOT)
+                    bound
                 };
                 // No self-echo (#99): the echo is held back per input port when it is the same
                 // device as the destination, unless the track allows it.
@@ -747,7 +820,7 @@ impl Native {
                             target,
                             channels,
                             lookahead: LOOKAHEAD,
-                            deliver: !external,
+                            deliver: !external && !capture_only,
                             echo: external,
                             self_echo: false,
                         },

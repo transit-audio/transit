@@ -370,6 +370,44 @@ impl Native {
         }
     }
 
+    /// Clock follow (slice 1): `wanted` is control's choice for the effective source (`Some` with
+    /// item 1.4's provisional period in nanoseconds per tick while its mode is Transport and Clock,
+    /// else `None`). The ingress worker follows the in-force source's attached opening under the
+    /// in-force source generation, so a source is followed only once its guard revision is in force;
+    /// a change of the opening or the generation (or of the choice) hands the worker a new follower,
+    /// a newly opened source. The provisional period is taken when the follower is made and does not
+    /// reopen it. Control calls this every frame: an equal source changes nothing, and a hand-over
+    /// the worker's queue refused is tried again.
+    pub(crate) fn configure_clock_follow(&mut self, wanted: Option<Option<u64>>) {
+        if wanted.is_none() && self.follow_sent.is_none() {
+            // Nothing wanted and nothing handed over (every frame without a followed clock, every
+            // frame of a default build): the guard view is not built.
+            return;
+        }
+        let view = self.guard_view();
+        let config = wanted.and_then(|provisional| {
+            let source = view.source.as_ref()?;
+            let (input, _) = view.source_opening?;
+            Some(super::ingress::FollowConfig { input, generation: source.generation, provisional_ns_per_tick: provisional })
+        });
+        let identity = |c: &Option<super::ingress::FollowConfig>| c.map(|c| (c.input, c.generation));
+        if identity(&config) != identity(&self.follow_sent) && self.worker.set_follow(config).is_ok() {
+            self.follow_sent = config;
+        }
+    }
+
+    /// The followed source's state as the ingress worker last published it.
+    pub(crate) fn followed_clock(&self) -> Option<crate::player::follow::publish::FollowState> {
+        self.worker.followed()
+    }
+
+    /// Clock follow (rig builds, slice 6): the source generation whose followed playback the
+    /// callback stopped at Clock Lost, until a start or another source.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) fn follow_clock_lost(&self) -> Option<u64> {
+        self.worker.follow_slot().and_then(|s| s.rendered().clock_lost)
+    }
+
     /// The input port of the attached opening `id` (`None`: closed, lost or unknown).
     pub(crate) fn input_port(&self, id: u64) -> Option<PortKey> {
         self.inputs.iter().find(|i| !i.closed && !i.lost && i.attached.as_ref().is_some_and(|(open, _)| *open == id)).map(|i| i.key.clone())
@@ -505,6 +543,11 @@ impl Native {
 
     pub(crate) fn take_buttons(&mut self) -> (bool, Vec<ButtonEvent>) {
         let (mut lost, events) = self.worker.take_transport();
+        #[cfg(feature = "clock-follow-rig")]
+        if lost {
+            // A loss stops the transport (V5), so the log names which lane overflowed.
+            log::warn!("MIDI transport: the worker's transport ring overflowed");
+        }
         if self.before_boundary() {
             // Offered while no runtime was open (#760): the boundary's cutoffs refuse the rest.
             return (false, Vec::new());
@@ -512,6 +555,10 @@ impl Native {
         for input in &self.inputs {
             if let Some((_, boundary)) = &input.attached {
                 let input_lost = boundary.take_transport_loss();
+                #[cfg(feature = "clock-follow-rig")]
+                if input_lost {
+                    log::warn!("MIDI transport: the transport lane of input {} overflowed", input.key.name);
+                }
                 lost |= input_lost && self.buttons.enabled(&input.key);
             }
         }

@@ -207,25 +207,17 @@ impl StudioApp {
                 return Err(why);
             }
         }
-        let result = if f.clips.is_empty() {
-            self.run("track.bounce", json!({"tracks": [t.0], "destination": destination, "source": f.source.param()}))?
+        let (id, params) = if f.clips.is_empty() {
+            ("track.bounce", json!({"tracks": [t.0], "destination": destination, "source": f.source.param()}))
         } else {
             let clips: Vec<u64> = f.clips.iter().map(|c| c.0).collect();
-            self.run("clip.bounce", json!({"clips": clips, "destination": destination, "source": f.source.param()}))?
+            ("clip.bounce", json!({"clips": clips, "destination": destination, "source": f.source.param()}))
         };
-        if let Some(id) = result["tracks"][0].as_u64() {
-            let dest = TrackId(id);
-            self.focus(dest);
-            let what = if f.clips.is_empty() || sources.len() == 1 { name } else { format!("{} tracks", sources.len()) };
-            let mut said = format!("Bounced {what} to {} (source {})", self.track_name(dest), f.source.status());
-            // The engine's notice when the part before bar 1 stops playing (ADR 0052 decision 10).
-            if let Some(notice) = result["notice"].as_str() {
-                said.push_str(&format!(". {notice}"));
-            }
-            self.status.set(said);
-        } else {
-            self.status.set(format!("Nothing to bounce on {name}: it has no clips"));
-        }
+        let what = if f.clips.is_empty() || sources.len() == 1 { name.clone() } else { format!("{} tracks", sources.len()) };
+        // Rendered a slice per frame in the progress window (ADR 0018 G.2); the printed track is
+        // focused and the status line says so when the bounce applied (one undo step).
+        let then = crate::finish::render_jobs::Then::BounceInPlace { what: what.clone(), source: f.source.status(), name };
+        let result = self.start_render(id, params, format!("Bouncing {what}"), then)?;
         self.dialog = None;
         Ok(result)
     }

@@ -167,7 +167,9 @@ fn record_refusal_uses_device_text_lifetime_and_arrival_rate_limit() {
     a.dispatch_midi_buttons(vec![event(&mmc(6), 2_000_000_000)]);
     assert!(a.record_engaged(), "Strobe cannot toggle off a take");
     a.dispatch_midi_buttons(vec![event(&mmc(7), 3_000_000_000)]);
-    assert!(!a.record_engaged() && !a.is_playing(), "Exit ends and stops");
+    // ADR 0069 section 1.4: Record Exit follows the Record button, so it punches out and the
+    // (simulated) transport plays on.
+    assert!(!a.record_engaged() && a.is_playing(), "Exit ends the take and playback continues");
 }
 
 #[test]
@@ -396,4 +398,94 @@ fn the_served_sync_outputs_are_the_first_entry_of_each_connected_port() {
             .collect::<Vec<_>>(),
         [("Out", true, false, false, false, 4.0), ("Clock only", false, false, true, true, 0.0)]
     );
+}
+
+/// ADR 0069 section 1.4: MMC Record Exit follows the Record button. During a latched pass it
+/// punches out and playback continues (RecordEnding, then the take placed while playing); a second
+/// Exit in the same batch is not taken as a new Record.
+#[test]
+fn record_exit_punches_out_and_playback_continues() {
+    use crate::host::lifecycle::TransportPhase;
+    let engine = Engine::default();
+    let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+    let mut a = StudioApp::new(engine, Some(player), Services::default());
+    let track = a.run("track.new", json!({"kind":"midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    a.run("mix.record_arm", json!({"tracks":[track],"value":true})).unwrap();
+    let step = |a: &mut StudioApp| {
+        a.player.as_ref().unwrap().step_device_free();
+        let at = a.host_now;
+        a.step_host(0.0, 0.0, at);
+    };
+    // timing: stall bounds on device-free blocks; each wait requires the named phase.
+    a.run("transport.play", json!({})).unwrap();
+    for _ in 0..40 {
+        if a.lifecycle.phase == TransportPhase::Playing {
+            break;
+        }
+        step(&mut a);
+    }
+    a.run("transport.record", json!({})).unwrap();
+    for _ in 0..40 {
+        if matches!(a.lifecycle.phase, TransportPhase::Recording { .. }) {
+            break;
+        }
+        step(&mut a);
+    }
+    assert!(matches!(a.lifecycle.phase, TransportPhase::Recording { .. }), "{:?}", a.lifecycle.phase);
+    a.player.as_ref().unwrap().hold_notices(true);
+    a.dispatch_midi_buttons(vec![event(&mmc(7), 0), event(&mmc(7), 1)]);
+    assert!(matches!(a.lifecycle.phase, TransportPhase::RecordEnding { .. }), "{:?}", a.lifecycle.phase);
+    assert!(a.lifecycle.deferred.is_empty(), "the second Exit is not a deferred Record");
+    a.player.as_ref().unwrap().hold_notices(false);
+    for _ in 0..10 {
+        step(&mut a);
+    }
+    assert_eq!(a.lifecycle.phase, TransportPhase::Playing);
+    assert!(a.player.as_ref().unwrap().is_playing() && !a.record_engaged());
+}
+
+/// MMC Record Exit arriving while the take finishes (RecordEnding, in a later batch than the Exit
+/// that punched out, as a duplicate from a second port would) is ignored: it is not deferred as a
+/// Record, so nothing punches in again after the take is placed (ADR 0069 section 9, ADR 0043).
+/// Control: the Exit gate back to `recording` alone (the late Exit becomes a deferred Record).
+#[test]
+fn record_exit_while_the_take_finishes_is_ignored() {
+    use crate::host::lifecycle::TransportPhase;
+    let engine = Engine::default();
+    let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+    let mut a = StudioApp::new(engine, Some(player), Services::default());
+    let track = a.run("track.new", json!({"kind":"midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    a.run("mix.record_arm", json!({"tracks":[track],"value":true})).unwrap();
+    let step = |a: &mut StudioApp| {
+        a.player.as_ref().unwrap().step_device_free();
+        let at = a.host_now;
+        a.step_host(0.0, 0.0, at);
+    };
+    // timing: stall bounds on device-free blocks; each wait requires the named phase.
+    a.run("transport.play", json!({})).unwrap();
+    for _ in 0..40 {
+        if a.lifecycle.phase == TransportPhase::Playing {
+            break;
+        }
+        step(&mut a);
+    }
+    a.run("transport.record", json!({})).unwrap();
+    for _ in 0..40 {
+        if matches!(a.lifecycle.phase, TransportPhase::Recording { .. }) {
+            break;
+        }
+        step(&mut a);
+    }
+    assert!(matches!(a.lifecycle.phase, TransportPhase::Recording { .. }), "{:?}", a.lifecycle.phase);
+    a.player.as_ref().unwrap().hold_notices(true);
+    a.dispatch_midi_buttons(vec![event(&mmc(7), 0)]);
+    assert!(matches!(a.lifecycle.phase, TransportPhase::RecordEnding { .. }), "{:?}", a.lifecycle.phase);
+    a.dispatch_midi_buttons(vec![event(&mmc(7), 1)]);
+    assert!(a.lifecycle.deferred.is_empty(), "the late Exit is not a deferred Record");
+    a.player.as_ref().unwrap().hold_notices(false);
+    for _ in 0..10 {
+        step(&mut a);
+    }
+    assert_eq!(a.lifecycle.phase, TransportPhase::Playing);
+    assert!(a.player.as_ref().unwrap().is_playing() && !a.record_engaged(), "no second punch-in");
 }

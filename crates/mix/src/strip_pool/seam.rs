@@ -128,7 +128,10 @@ impl StripPool {
                 if !self.gate.get(i).copied().unwrap_or(false) {
                     return deadline;
                 }
-                if self.set.workers() > 0 && self.set.jobs().slot(i).is_some_and(|s| s.state() != State::Claimed) {
+                // Claimed or already Done: resolved for this wait (the poll consumes a Done strip).
+                // Counting Done as unclaimed spun forever once a gated strip that was not held
+                // finished before this loop saw its claim: nothing here consumes it.
+                if self.set.workers() > 0 && self.set.jobs().slot(i).is_some_and(|s| !matches!(s.state(), State::Claimed | State::Done)) {
                     unclaimed = true;
                 } else {
                     claimed += 1;

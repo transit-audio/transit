@@ -507,11 +507,11 @@ pub(crate) fn bound(at: &mut Samples) {
 }
 
 pub(crate) fn bound_sequence(s: &mut Sequence) {
-    for n in &mut s.notes {
-        bound(&mut n.start);
-        n.length = n.length.clamp(1, MAX_POSITION);
-    }
-    s.ctrls.iter_mut().for_each(|c| bound(&mut c.tick));
+    let at = |mut t: i64| {
+        bound(&mut t);
+        t
+    };
+    s.retime(|start, length| (at(start), length.clamp(1, MAX_POSITION)), at);
 }
 
 /// The value in dB of the clip gain envelope `env` at clip sample `at` (ADR 0058, decisions 2 and 13),

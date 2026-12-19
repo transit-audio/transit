@@ -22,6 +22,12 @@ pub struct InstanceSpec {
     /// a patch made or removed or a new seed makes a fresh instance (`None`: every other slot,
     /// including a one-sample Sampler, which keeps its legacy renderer).
     pub sampler_core: Option<u32>,
+    /// The outputs the session routes from this instrument (ADR 0068 decision 4.1,
+    /// [`Session::routed_outputs`](transit_model::Session::routed_outputs)): handed to the instance
+    /// before its first `prepare`, so a host that activates outputs (VST3) is prepared with them and
+    /// opening a session re-prepares nothing (decision 4.5). Empty for every other slot. Not part of
+    /// the instance's identity: a changed set keeps the instance, which re-prepares itself.
+    pub outputs: transit_dsp::OutputSet,
 }
 
 /// Every third-party plugin slot (inserts and instruments) of a session, with the channel count
@@ -70,7 +76,7 @@ fn specs(s: &Session, with_state: bool) -> Vec<InstanceSpec> {
         }
     };
     let mut out = Vec::new();
-    for t in s.tracks.iter().filter(|t| s.frozen_audio(t).is_none()) {
+    for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| s.frozen_audio(t).is_none()) {
         let ch = strip_channels(t, main_ch);
         let mut seen: Vec<u64> = Vec::new();
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
@@ -80,7 +86,16 @@ fn specs(s: &Session, with_state: bool) -> Vec<InstanceSpec> {
                 let uid = ins.uid.get();
                 let uid = if seen.contains(&uid) { 0 } else { uid };
                 seen.push(uid);
-                out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch, state: state(ins), uid, sampler_core: None });
+                out.push(InstanceSpec {
+                    track: t.id,
+                    slot: i,
+                    id: ins.plugin.clone(),
+                    ch,
+                    state: state(ins),
+                    uid,
+                    sampler_core: None,
+                    outputs: transit_dsp::OutputSet::NONE,
+                });
             }
         }
         // An External Instrument has no plug-in instance (the plan reads its return, `external.rs`).
@@ -93,6 +108,7 @@ fn specs(s: &Session, with_state: bool) -> Vec<InstanceSpec> {
                 state: state(ins),
                 uid: ins.uid.get(),
                 sampler_core: sampler_core(ins),
+                outputs: transit_dsp::OutputSet::from_indices(s.routed_outputs(ti)),
             });
         }
         // Hosted MIDI effect stages of an instrument track's own chain (ADR 0064, 8.2): one
@@ -102,7 +118,16 @@ fn specs(s: &Session, with_state: bool) -> Vec<InstanceSpec> {
             for (i, fx) in t.midi_effects.iter().enumerate().filter(|(_, fx)| is_third_party(&fx.plugin)) {
                 if let Some(slot) = midi_fx_slot(i) {
                     let state = fx.state_bytes().filter(|_| with_state).map(Into::into);
-                    out.push(InstanceSpec { track: t.id, slot, id: fx.plugin.clone(), ch: 2, state, uid: fx.uid.get(), sampler_core: None });
+                    out.push(InstanceSpec {
+                        track: t.id,
+                        slot,
+                        id: fx.plugin.clone(),
+                        ch: 2,
+                        state,
+                        uid: fx.uid.get(),
+                        sampler_core: None,
+                        outputs: transit_dsp::OutputSet::NONE,
+                    });
                 }
             }
         }
@@ -111,7 +136,16 @@ fn specs(s: &Session, with_state: bool) -> Vec<InstanceSpec> {
                 let (eq, comp) = clip_fx_modules(s, clip.id.0);
                 for (want, is_comp, id) in [(eq, false, CLIP_EQ), (comp, true, CLIP_COMP)] {
                     if let Some(slot) = clip_fx_slot(clip.id.0, is_comp).filter(|_| want) {
-                        out.push(InstanceSpec { track: t.id, slot, id: id.to_string(), ch, state: None, uid: 0, sampler_core: None });
+                        out.push(InstanceSpec {
+                            track: t.id,
+                            slot,
+                            id: id.to_string(),
+                            ch,
+                            state: None,
+                            uid: 0,
+                            sampler_core: None,
+                            outputs: transit_dsp::OutputSet::NONE,
+                        });
                     }
                 }
             }
@@ -200,7 +234,7 @@ pub fn create_instance(id: &str, state: Option<&[u8]>, sample_rate: f32, max_blo
 /// decision 3); every other slot is made exactly as [`create_instance_with`] makes it.
 pub fn create_instance_for(spec: &InstanceSpec, sample_rate: f32, max_block: usize, restoring: impl FnOnce()) -> Option<NewInstance> {
     let collect = midi_fx_of_slot(spec.slot).is_some();
-    create(&spec.id, spec.state.as_deref(), sample_rate, max_block, spec.ch, collect, restoring)
+    create(&spec.id, spec.state.as_deref(), sample_rate, max_block, spec.ch, collect, spec.outputs, restoring)
 }
 
 /// [`create_instance`] that calls `restoring` once the plugin exists and its stored state is
@@ -213,10 +247,13 @@ pub fn create_instance_with(
     ch: usize,
     restoring: impl FnOnce(),
 ) -> Option<NewInstance> {
-    create(id, state, sample_rate, max_block, ch, false, restoring)
+    create(id, state, sample_rate, max_block, ch, false, transit_dsp::OutputSet::NONE, restoring)
 }
 
-/// The one creation path: `collect` enables note-output collection before `prepare`.
+/// The one creation path: `collect` enables note-output collection before `prepare`, and `outputs`
+/// (ADR 0068 decision 4.5) is handed over after the stored state is restored and before `prepare`, so
+/// the first preparation activates the routed outputs of the layout the restored plug-in declares.
+#[allow(clippy::too_many_arguments)]
 fn create(
     id: &str,
     state: Option<&[u8]>,
@@ -224,6 +261,7 @@ fn create(
     max_block: usize,
     ch: usize,
     collect: bool,
+    outputs: transit_dsp::OutputSet,
     restoring: impl FnOnce(),
 ) -> Option<NewInstance> {
     let _creating = CreatingGuard::enter();
@@ -239,6 +277,9 @@ fn create(
     }
     if collect {
         plugin.collect_note_output(true);
+    }
+    if !outputs.is_empty() {
+        plugin.route_outputs(outputs);
     }
     plugin.prepare(sample_rate, max_block, ch);
     log::info!("{}", creation_line(id, started.elapsed(), true, state.is_some()));

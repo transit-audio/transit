@@ -38,6 +38,9 @@ pub struct AuPlugin {
     channels: usize,
     latency: usize,
     tail: usize,
+    /// The last `prepare` could not configure and initialize the unit
+    /// ([`Plugin::refused_activation`]).
+    refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AuPlugin {
@@ -57,6 +60,7 @@ impl AuPlugin {
             channels: 2,
             latency: 0,
             tail: 0,
+            refused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -92,17 +96,28 @@ impl Plugin for AuPlugin {
             Ok(_) => {
                 self.latency = self.inst.latency();
                 self.tail = self.inst.tail();
+                log::info!("{}", transit_dsp::prepared_line(self.info.id, self.inst.max_frames(), sr, self.latency));
+                self.refused.store(false, std::sync::atomic::Ordering::Release);
             }
             Err(e) => {
                 log::warn!("{}: {e}", self.info.id);
                 self.latency = 0;
                 self.tail = 0;
+                self.refused.store(true, std::sync::atomic::Ordering::Release);
             }
         }
         // Re-send every value so a re-initialized unit matches the session.
         for (&id, &v) in self.ids.iter().zip(&self.values) {
             self.inst.set_param(id, v);
         }
+    }
+
+    fn refused_activation(&self) -> bool {
+        self.refused.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn activation_refusal(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        Some(std::sync::Arc::clone(&self.refused))
     }
 
     fn reset(&mut self) {
@@ -201,6 +216,10 @@ impl Plugin for AuPlugin {
 
     fn latency(&self) -> usize {
         self.latency
+    }
+
+    fn prepared_max_block(&self) -> Option<usize> {
+        self.inst.is_ready().then_some(self.inst.max_frames())
     }
 
     fn set_transport(&mut self, transport: &Transport) {

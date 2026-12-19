@@ -20,11 +20,41 @@ use transit_time::{Range, Samples};
 #[path = "takes_migration.rs"]
 pub mod migration;
 
-/// Why a take edit did nothing.
-pub type Refusal = String;
+/// Why a take edit did nothing: a lock (#819), said whole as it is, or any other reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    Locked(String),
+    Other(String),
+}
+
+impl From<String> for Refusal {
+    fn from(m: String) -> Self {
+        Refusal::Other(m)
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(m: &str) -> Self {
+        Refusal::Other(m.to_string())
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Locked(m) | Refusal::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+/// A clip the edit would remove is edit-locked (#819, ruling 3b): refused, naming the track.
+fn removes_edit_locked(t: &transit_model::Track, removed: &[(usize, ClipId)]) -> Result<(), Refusal> {
+    let locked = removed.iter().any(|(pl, id)| t.playlists.get(*pl).and_then(|p| p.clip(*id)).is_some_and(|c| c.edit_locked));
+    if locked { Err(Refusal::Locked(format!("{} has an edit-locked clip: unlock it to delete it", t.name))) } else { Ok(()) }
+}
 
 fn stacks(s: &Session, track: TrackId) -> Result<Vec<TakeStack>, Refusal> {
-    s.track(track).map(transit_model::Track::take_stacks).ok_or_else(|| format!("no track {}", track.0))
+    s.track(track).map(transit_model::Track::take_stacks).ok_or_else(|| format!("no track {}", track.0).into())
 }
 
 /// Write the numbers of `stack`'s takes onto its clips that have none, so they stay what they are
@@ -50,6 +80,12 @@ pub fn activate_clip(s: &mut Session, track: TrackId, clip: ClipId) -> Result<bo
         return Ok(false);
     }
     let range = t.playlists.get(from).and_then(|p| p.clip(clip)).map(transit_model::Clip::range).unwrap_or_default();
+    // A comp edit is a substitution: either lock refuses it whole, on the material going out or the
+    // take coming in (ADR 0039 A.8, #819 ruling 4).
+    let outgoing = t.playlists.get(active).is_some_and(|p| p.clips.iter().any(|c| crate::edit::locked(c) && c.range().overlaps(&range)));
+    if outgoing || t.playlists.get(from).and_then(|p| p.clip(clip)).is_some_and(crate::edit::locked) {
+        return Err(Refusal::Locked(format!("{} has a locked clip in the comp edit", t.name)));
+    }
     join::cut(s, track, range.start);
     join::cut(s, track, range.end);
     let t = s.track_mut(track).ok_or_else(|| format!("no track {}", track.0))?;
@@ -85,8 +121,9 @@ pub fn activate_clip(s: &mut Session, track: TrackId, clip: ClipId) -> Result<bo
 /// moved onto the active playlist.
 pub fn set_active(s: &mut Session, track: TrackId, index: usize, number: u32) -> Result<usize, Refusal> {
     let all = stacks(s, track)?;
-    let stack =
-        all.get(index).ok_or_else(|| format!("the track has {}; there is no stack {index}", transit_model::counted(all.len(), "take stack")))?;
+    let stack = all
+        .get(index)
+        .ok_or_else(|| Refusal::from(format!("the track has {}; there is no stack {index}", transit_model::counted(all.len(), "take stack"))))?;
     let take = stack.take(number).ok_or_else(|| format!("stack {index} has no take {number}"))?;
     materialize(s, track, stack);
     let active = s.track(track).map_or(0, |t| t.active_playlist);
@@ -158,7 +195,7 @@ fn chosen(all: Vec<TakeStack>, index: Option<usize>) -> Result<Vec<TakeStack>, R
             all.into_iter()
                 .nth(i)
                 .map(|s| vec![s])
-                .ok_or_else(|| format!("the track has {}; there is no stack {i}", transit_model::counted(n, "take stack")))
+                .ok_or_else(|| format!("the track has {}; there is no stack {i}", transit_model::counted(n, "take stack")).into())
         }
     }
 }
@@ -169,8 +206,11 @@ fn chosen(all: Vec<TakeStack>, index: Option<usize>) -> Result<Vec<TakeStack>, R
 pub fn flatten(s: &mut Session, track: TrackId, index: Option<usize>) -> Result<usize, Refusal> {
     let chosen = chosen(stacks(s, track)?, index)?;
     let had = had_clips(s, track);
-    let Some(t) = s.track_mut(track) else { return Err(format!("no track {}", track.0)) };
+    let Some(t) = s.track_mut(track) else { return Err(format!("no track {}", track.0).into()) };
     let active = t.active_playlist;
+    let going: Vec<(usize, ClipId)> =
+        chosen.iter().flat_map(|st| st.takes.iter().flat_map(|k| k.clips.iter().copied())).filter(|(pl, _)| *pl != active).collect();
+    removes_edit_locked(t, &going)?;
     let mut removed = 0;
     for st in &chosen {
         for take in &st.takes {
@@ -196,16 +236,18 @@ pub fn flatten(s: &mut Session, track: TrackId, index: Option<usize>) -> Result<
 pub fn delete_take(s: &mut Session, track: TrackId, number: u32, index: Option<usize>) -> Result<usize, Refusal> {
     let chosen: Vec<TakeStack> = chosen(stacks(s, track)?, index)?.into_iter().filter(|st| st.take(number).is_some()).collect();
     if chosen.is_empty() {
-        return Err(format!("there is no take {number}"));
+        return Err(format!("there is no take {number}").into());
     }
     if chosen.iter().any(|st| st.take(number).is_some_and(transit_model::StackTake::is_active)) {
-        return Err(format!("take {number} is playing; choose another take there first, or flatten"));
+        return Err(format!("take {number} is playing; choose another take there first, or flatten").into());
     }
     for st in &chosen {
         materialize(s, track, st);
     }
     let had = had_clips(s, track);
-    let Some(t) = s.track_mut(track) else { return Err(format!("no track {}", track.0)) };
+    let Some(t) = s.track_mut(track) else { return Err(format!("no track {}", track.0).into()) };
+    let going: Vec<(usize, ClipId)> = chosen.iter().flat_map(|st| st.take(number).map(|k| k.clips.clone()).unwrap_or_default()).collect();
+    removes_edit_locked(t, &going)?;
     let mut removed = 0;
     for st in &chosen {
         for (pl, id) in st.take(number).map(|t| t.clips.as_slice()).unwrap_or_default() {
@@ -266,14 +308,15 @@ pub fn number_covered(s: &mut Session, track: TrackId, coverage: &[Range], previ
 /// lap; `None` for a first recording over nothing) on `track`: the playlist the track played
 /// before the passes (`base`) plays again, the new clips carry their numbers, and each is made to
 /// play in turn, so the newest plays over its range and an earlier, longer one around it (Live's
-/// main lane; Logic's newest take).
-pub fn settle_new_takes(s: &mut Session, track: TrackId, base: usize, new: &[(ClipId, Option<u32>)]) {
-    let Some(t) = s.track_mut(track) else { return };
+/// main lane; Logic's newest take). A take that cannot be made to play (a locked clip under it,
+/// #819) refuses the whole pass: the caller rolls it back and keeps the take unplaced.
+pub fn settle_new_takes(s: &mut Session, track: TrackId, base: usize, new: &[(ClipId, Option<u32>)]) -> Result<(), Refusal> {
+    let Some(t) = s.track_mut(track) else { return Ok(()) };
     if base < t.playlists.len() {
         t.active_playlist = base;
     }
     if new.iter().all(|(_, n)| n.is_none()) {
-        return;
+        return Ok(());
     }
     for (id, n) in new {
         if let Some(c) = t.playlists.iter_mut().find_map(|p| p.clip_mut(*id)) {
@@ -281,8 +324,9 @@ pub fn settle_new_takes(s: &mut Session, track: TrackId, base: usize, new: &[(Cl
         }
     }
     for (id, _) in new {
-        let _ = activate_clip(s, track, *id);
+        activate_clip(s, track, *id)?;
     }
+    Ok(())
 }
 
 #[path = "takes_pass.rs"]

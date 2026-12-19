@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A minimal installer for the signing smoke test (.github/workflows/signing-smoke.yml): one
+     file, no shortcuts. It exists only so an MSI can be signed and verified without
+     building transit. It is never published. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="transit signing smoke test" Manufacturer="transit" Version="0.0.1"
+           UpgradeCode="6f0d7a52-3c1e-4b7e-9a55-2d0f4c6b8e11" Scope="perMachine">
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="transit-signing-smoke">
+        <Component Id="SmokeExe" Guid="*">
+          <File Id="SmokeExe" Source="$(var.BinDir)\transit-signing-smoke.exe" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main">
+      <ComponentRef Id="SmokeExe" />
+    </Feature>
+  </Package>
+</Wix>

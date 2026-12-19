@@ -155,7 +155,7 @@ fn the_event_window_counts_the_last_512_frames_and_never_less() {
 fn a_note_off_left_behind_by_a_five_fold_slowdown_is_sent_at_the_boundary() {
     let (probe, _) = session(113.0, 0, 1, Sequence::default());
     let (tick, r) = tick_before_whole(&probe, 0.1, 0.5, |_| true);
-    let seq = Sequence { notes: vec![note(60, 0, tick)], ..Default::default() };
+    let seq = Sequence { notes: vec![note(60, 0, tick)].into(), ..Default::default() };
     let (old, t) = session(113.0, 0, 4 * r, seq);
     let new = retimed(&old, 113.0 / 5.0);
     let at = converted(&old, &new, r);
@@ -178,7 +178,7 @@ fn a_note_off_left_behind_by_a_five_fold_slowdown_is_sent_at_the_boundary() {
 fn a_note_sent_before_a_five_fold_speedup_is_not_sent_again() {
     let (probe, _) = session(113.0, 0, 1, Sequence::default());
     let (tick, r) = tick_before_whole(&probe, 0.55, 0.95, |r| r % 5 == 0);
-    let seq = Sequence { notes: vec![note(60, tick, 960)], ..Default::default() };
+    let seq = Sequence { notes: vec![note(60, tick, 960)].into(), ..Default::default() };
     let (old, t) = session(113.0, 0, 8 * r, seq);
     let new = retimed(&old, 113.0 * 5.0);
     let at = converted(&old, &new, r);
@@ -200,7 +200,7 @@ fn a_note_sent_before_a_five_fold_speedup_is_not_sent_again() {
 fn a_pedal_release_and_a_grid_end_off_on_the_boundary_are_sent_once_at_a_five_fold_step() {
     let (probe, _) = session(113.0, 0, 1, Sequence::default());
     let (tick, r) = tick_before_whole(&probe, 0.1, 0.5, |_| true);
-    let seq = Sequence { notes: vec![note(60, 0, 4 * tick)], ctrls: vec![cc(10, CC_SUSTAIN, 127)] };
+    let seq = Sequence { notes: vec![note(60, 0, 4 * tick)].into(), ctrls: vec![cc(10, CC_SUSTAIN, 127)] };
     let (old, t) = session(113.0, 0, r, seq);
     let new = retimed(&old, 113.0 / 5.0);
     let at = converted(&old, &new, r);
@@ -216,8 +216,8 @@ fn a_pedal_release_and_a_grid_end_off_on_the_boundary_are_sent_once_at_a_five_fo
 /// One note per sixteenth (pitch 20 + k, at tick 240 k, 120 ticks long) on a track with a MIDI Track
 /// Offset of +100 ms; the edit at R = 2 s.
 fn offset_case(bpm: f64, to: f64) -> (Session, Session, TrackId, Samples, Samples) {
-    let notes = (0..40).map(|k| note(20 + k as u8, 240 * k, 120)).collect();
-    let (mut old, t) = session(bpm, 0, 48_000 * 30, Sequence { notes, ..Default::default() });
+    let notes = (0..40).map(|k| note(20 + k as u8, 240 * k, 120)).collect::<Vec<_>>();
+    let (mut old, t) = session(bpm, 0, 48_000 * 30, Sequence { notes: notes.into(), ..Default::default() });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, to);
     let r = 96_000;
@@ -225,20 +225,16 @@ fn offset_case(bpm: f64, to: f64) -> (Session, Session, TrackId, Samples, Sample
     (old, new, t, r, at)
 }
 
-/// Every clip event once, except both edges of each note owed whole; every on followed by its off;
-/// owed events in clip order (non-decreasing ticks).
-fn check_once(c: &Consumer, owed_whole: impl Fn(u8) -> bool, label: &str) {
+/// Every clip event once (a note owed whole too, since item 18 changed); every on followed by its
+/// off; owed events in clip order (non-decreasing ticks).
+fn check_once(c: &Consumer, label: &str) {
     let got = c.events();
     for k in 0..40u8 {
         let p = 20 + k;
         let ons: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::On(p)).map(|(i, _)| i).collect();
         let offs: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::Off(p)).map(|(i, _)| i).collect();
-        if owed_whole(p) {
-            assert!(ons.is_empty() && offs.is_empty(), "{label}: note {p} owed whole is dropped, got {ons:?} {offs:?}");
-        } else {
-            assert_eq!((ons.len(), offs.len()), (1, 1), "{label}: note {p} once");
-            assert!(ons[0] < offs[0], "{label}: note {p} on before off");
-        }
+        assert_eq!((ons.len(), offs.len()), (1, 1), "{label}: note {p} once");
+        assert!(ons[0] < offs[0], "{label}: note {p} on before off");
     }
     let pitches: Vec<u8> = got
         .iter()
@@ -252,27 +248,20 @@ fn check_once(c: &Consumer, owed_whole: impl Fn(u8) -> bool, label: &str) {
 
 /// Section 3 with a MIDI Track Offset across a large step, a slowdown and a speedup, to the
 /// instrument path (rack walk) and to an external output (own clips only): every clip event once
-/// except the two edges of each note owed whole, every on followed by its off, owed events in
-/// order. Base failure: on the slowdown the notes between the two maps' images of R - o are never
-/// sent and their offs lost (on the speedup, sent twice). Control: as above.
+/// (a note owed whole too, since item 18 changed on 2026-12-11), every on followed by its off,
+/// owed events in order. Base failure: on the slowdown the notes between the two maps' images of
+/// R - o are never sent and their offs lost (on the speedup, sent twice). Control: as above.
 #[test]
-fn a_track_with_a_midi_track_offset_sends_every_clip_event_once_except_notes_owed_whole_across_a_large_step() {
+fn a_track_with_a_midi_track_offset_sends_every_clip_event_once_across_a_large_step() {
     for (to, label) in [(60.0, "slowdown"), (240.0, "speedup")] {
         let (old, new, t, r, at) = offset_case(120.0, to);
-        // The ticks the old plan placed before R and the new one before R', after the offset.
-        let sr = old.sample_rate;
-        let (then, now) = (old.tempo.samples_to_ticks(r - 4_800, sr), new.tempo.samples_to_ticks(at - 4_800, sr));
-        let whole = |p: u8| {
-            let on = 240 * i64::from(p - 20);
-            to < 120.0 && on > then && on + 120 < now
-        };
         for rack in [true, false] {
             for block in BLOCKS {
                 let mut c = Consumer::new(&old, t, rack);
                 c.play(&old, 0, r, block);
                 c.re_anchor(&old, &new, r, at);
                 c.play(&new, at, at + 48_000 * 8, block);
-                check_once(&c, whole, &format!("{label}, rack walk {rack}, block {block}"));
+                check_once(&c, &format!("{label}, rack walk {rack}, block {block}"));
             }
         }
     }
@@ -295,7 +284,7 @@ fn a_second_re_anchor_inside_an_ownership_window_sends_nothing_twice() {
         assert!(c.own.holding(), "block {block}: the first cursors are still in force");
         c.re_anchor(&mid, &last, r2, at2);
         c.play(&last, at2, at2 + 48_000 * 8, block);
-        check_once(&c, |_| false, &format!("block {block}"));
+        check_once(&c, &format!("block {block}"));
     }
 }
 
@@ -304,8 +293,8 @@ fn a_second_re_anchor_inside_an_ownership_window_sends_nothing_twice() {
 /// lost at a boundary. Control: as above.
 #[test]
 fn ownership_cursors_survive_three_re_anchors_across_two_loop_cycles() {
-    let notes = (0..4).map(|k| note(60 + k as u8, 960 * k, 480)).collect();
-    let (mut s0, t) = session(120.0, 0, 48_000 * 20, Sequence { notes, ..Default::default() });
+    let notes = (0..4).map(|k| note(60 + k as u8, 960 * k, 480)).collect::<Vec<_>>();
+    let (mut s0, t) = session(120.0, 0, 48_000 * 20, Sequence { notes: notes.into(), ..Default::default() });
     s0.edit.values.insert(format!("midi.offset.{}", t.0), 2_400.0);
     let bar = 4 * 24_000;
     s0.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].looping = Some(ClipLoop { start: 0, end: bar });
@@ -349,7 +338,7 @@ fn ownership_cursors_survive_three_re_anchors_across_two_loop_cycles() {
 fn backlog_case(n: usize, tick: i64) -> (Session, Session, TrackId, Samples, Samples) {
     let ctrls = (0..n).map(|i| cc(tick, 1, (i % 128) as i32)).collect();
     let notes = vec![note(90, tick + 30, 30)];
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let r = 96_000;
@@ -428,7 +417,7 @@ fn three_hundred_twenty_owed_releases_drain_within_512_frames_and_none_hangs() {
             ctrls.push(CtrlEvent { channel: ch, ..cc(3_700, k, 0) });
         }
     }
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -472,43 +461,88 @@ fn a_second_re_anchor_with_a_backlog_pending_sends_the_backlog_first() {
     }
 }
 
-/// Section 3 (item 18): a note whose on and off are both owed at different new-plan samples is
-/// dropped, both edges, while the note after it, whose off is not owed, sounds. A zero-length note
-/// (its edges at one sample) is never owed whole, so it is sent, on before off, by the walk's order;
-/// a note plays at least one tick (`played_note`) and a tick is longer than a sample at every
-/// supported rate and tempo, so that case is checked on the rule itself. Base failure: neither note
-/// is sent. Control: `owed_whole` returns false (the note owed whole is sent as a blip).
+/// Section 3, item 18 as changed 2026-12-11 (a drum hit must not vanish because the tempo was
+/// touched): a one-shot whose on and off both fall in the span a slowdown's re-anchor jumps over
+/// (here: a +100 ms MIDI Track Offset, 120 to 60 BPM, so the notes between the two maps' images of
+/// R - o are owed) sounds once: its on, then its off, both at the first frame of the block at the
+/// boundary, to the instrument path (rack walk) and to an external output, at every block size; the
+/// note after it, whose off is not owed, sounds once as before. Base failure: neither edge of the
+/// one-shot is sent (dropped). Control: the owed walk skips an owed event whose note is owed whole
+/// (`owed_whole` restored).
 #[test]
-fn a_note_owed_whole_is_dropped_and_a_zero_length_note_is_sent_on_before_off() {
+fn a_one_shot_inside_the_span_a_re_anchor_jumps_over_sounds_once_at_the_boundary() {
     let notes = vec![note(70, 3_660, 20), note(71, 3_690, 100)];
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ..Default::default() });
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ..Default::default() });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
-    for block in BLOCKS {
-        let mut c = Consumer::new(&old, t, true);
-        c.play(&old, 0, r, block);
-        c.re_anchor(&old, &new, r, at);
-        c.play(&new, at, at + 8192, block);
-        assert!(!c.events().contains(&Ev::On(70)) && !c.events().contains(&Ev::Off(70)), "block {block}: owed whole dropped");
-        assert_eq!(c.events(), vec![Ev::On(71), Ev::Off(71)], "block {block}");
+    // Both edges of note 70 lie before R' under the new plan (after the offset), so it is owed whole.
+    let sr = old.sample_rate;
+    assert!(new.tempo.tick_to_samples(3_680, sr) + 4_800 < at, "the one-shot lies in the skipped span");
+    assert!(old.tempo.tick_to_samples(3_660, sr) + 4_800 >= r, "and was not sent before the boundary");
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            c.re_anchor(&old, &new, r, at);
+            c.play(&new, at, at + 8192, block);
+            assert_eq!(c.events(), vec![Ev::On(70), Ev::Off(70), Ev::On(71), Ev::Off(71)], "rack walk {rack}, block {block}");
+            let one_shot: Vec<(Samples, u64)> = c.got.iter().filter(|g| matches!(g.2, Ev::On(70) | Ev::Off(70))).map(|g| (g.0, g.1)).collect();
+            let boundary = c.got.iter().find(|g| g.2 == Ev::On(70)).unwrap().1;
+            assert_eq!(one_shot, vec![(at, boundary), (at, boundary)], "rack walk {rack}, block {block}: on and off at the boundary's first frame");
+        }
     }
-    // The rule at one sample: a zero-length owed note is not owed whole.
-    let mut c = Consumer::new(&old, t, true);
-    c.play(&old, 0, r, 512);
-    c.re_anchor(&old, &new, r, at);
-    let key = |tick| ClipKey { tick, seed: Seed::note_on(0) };
-    let item = |pair_at| Item {
-        at: 1_000,
-        key: key(3_660),
-        pair: Some(ClipKey { tick: 3_660, seed: Seed::note_off(0, true) }),
-        pair_at,
-        slot: 0,
-        rack: false,
-        event: ClipEvent::On(70, 100, 64, 0),
-    };
-    assert!(c.own.owed_whole(&item(1_100)));
-    assert!(!c.own.owed_whole(&item(1_000)));
+}
+
+/// Item 18 across a long sweep: a drum pattern (a 30-tick one-shot every sixteenth) on a track with a
+/// +200 ms MIDI Track Offset, played through 200 tempo steps alternating 80 and 120 BPM, one step
+/// every 1000 samples, so each slowdown owes the one-shots between the two maps' images of R - o
+/// (about 128 ticks) whole and each speedup has sent events ahead.
+/// Every one-shot the playhead passes sounds exactly once, on before off: nothing doubled, nothing
+/// dropped, at every block size, to the instrument path and to an external output. Base failure:
+/// the one-shots owed whole at the slowdowns are missing. Control: as above.
+#[test]
+fn a_200_step_sweep_over_a_drum_pattern_doubles_and_drops_no_one_shot() {
+    let notes: Vec<Note> = (0..160).map(|k| note(20 + (k % 100) as u8, 240 * k as i64, 30)).collect();
+    let (mut base, t) = session(120.0, 0, 48_000 * 60, Sequence { notes: notes.into(), ..Default::default() });
+    base.edit.values.insert(format!("midi.offset.{}", t.0), 9_600.0);
+    let bpm = |i: usize| if i.is_multiple_of(2) { 80.0 } else { 120.0 };
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let mut c = Consumer::new(&base, t, rack);
+            let mut s = base.clone();
+            let mut pos = 0;
+            c.play(&s, 0, 48_000, block);
+            pos += 48_000;
+            for i in 0..200 {
+                let next = retimed(&s, bpm(i));
+                let at = converted(&s, &next, pos);
+                c.re_anchor(&s, &next, pos, at);
+                c.play(&next, at, at + 1_000, block);
+                (s, pos) = (next, at + 1_000);
+            }
+            c.play(&s, pos, pos + 4_096, block);
+            // The last tick the final plan has played (after the offset): every one-shot whose on
+            // lies before it has sounded once, on before off.
+            let played = s.tempo.samples_to_ticks(pos + 4_096 - 9_600, s.sample_rate);
+            let got = c.events();
+            for k in 0..160usize {
+                let on_tick = 240 * k as i64;
+                let (p, label) = (20 + (k % 100) as u8, format!("rack walk {rack}, block {block}, one-shot {k}"));
+                let ons: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::On(p)).map(|(i, _)| i).collect();
+                let offs: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::Off(p)).map(|(i, _)| i).collect();
+                // Pitches repeat every 100 one-shots: count this one's occurrence among them.
+                let nth = k / 100;
+                let same = |j: &usize| j % 100 == k % 100;
+                let expected_ons = (0..160usize).filter(|j| same(j) && 240 * (*j as i64) < played).count();
+                let expected_offs = (0..160usize).filter(|j| same(j) && 240 * (*j as i64) + 30 < played).count();
+                assert_eq!((ons.len(), offs.len()), (expected_ons, expected_offs), "{label}: each sounds once");
+                if on_tick + 30 < played {
+                    assert!(ons[nth] < offs[nth], "{label}: on before off");
+                }
+            }
+        }
+    }
 }
 
 /// Section 3 (revision 7): owed events never reorder, so an owed release never precedes its own
@@ -521,7 +555,7 @@ fn an_owed_release_never_precedes_its_own_owed_start() {
     let mut ctrls: Vec<CtrlEvent> = (0..384).map(|i| cc(3_700, 1, i % 128)).collect();
     ctrls.push(cc(3_701, 1, 5));
     let notes = vec![note(80, 3_702, 50)];
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -541,10 +575,10 @@ fn an_owed_release_never_precedes_its_own_owed_start() {
 /// made at the old edge (`then` not filtered for a time-locked clip) owes those events at once.
 #[test]
 fn a_time_locked_midi_clip_the_playhead_jumps_into_sends_nothing_late() {
-    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect();
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: vec![note(30, 0, 30_000)], ..Default::default() });
+    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect::<Vec<_>>();
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: vec![note(30, 0, 30_000)].into(), ..Default::default() });
     let id = old.new_clip_id();
-    let mut locked = Clip::midi(id, "locked", 100_000, 96_000, Sequence { notes, ..Default::default() });
+    let mut locked = Clip::midi(id, "locked", 100_000, 96_000, Sequence { notes: notes.into(), ..Default::default() });
     locked.time_locked = true;
     old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(locked);
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
@@ -629,8 +663,8 @@ fn removing_a_clip_with_a_backlog_releases_its_notes_and_pedals_and_drops_its_cu
 /// test dropped): the second half fails.
 #[test]
 fn a_track_whose_events_change_side_nowhere_takes_no_cursors() {
-    let notes = (0..20).map(|k| note(40 + k as u8, 240 * k, 120)).collect();
-    let (old, t) = session(120.0, 0, 48_000 * 10, Sequence { notes, ..Default::default() });
+    let notes = (0..20).map(|k| note(40 + k as u8, 240 * k, 120)).collect::<Vec<_>>();
+    let (old, t) = session(120.0, 0, 48_000 * 10, Sequence { notes: notes.into(), ..Default::default() });
     for block in BLOCKS {
         let mut c = Consumer::new(&old, t, true);
         c.play(&old, 0, 48_000, block);
@@ -657,10 +691,10 @@ fn a_track_whose_events_change_side_nowhere_takes_no_cursors() {
 #[test]
 fn a_re_anchor_and_a_carry_on_a_track_of_two_thousand_midi_clips_are_linear_in_its_clips() {
     const N: usize = 2_000;
-    let (mut old, t) = session(120.0, 0, 480, Sequence { notes: vec![note(60, 0, 120)], ..Default::default() });
+    let (mut old, t) = session(120.0, 0, 480, Sequence { notes: vec![note(60, 0, 120)].into(), ..Default::default() });
     for k in 1..N {
         let id = old.new_clip_id();
-        let seq = Sequence { notes: vec![note(60, 0, 120)], ..Default::default() };
+        let seq = Sequence { notes: vec![note(60, 0, 120)].into(), ..Default::default() };
         old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "m", 1_000 * k as i64, 480, seq));
     }
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
@@ -707,8 +741,8 @@ fn within_the_event_bound(got: &Got, label: &str) {
 fn a_dense_block_after_an_owed_backlog_waits_for_the_window_and_keeps_its_order() {
     let ctrls = (0..384).map(|i| cc(3_700, 1, i % 128)).collect();
     // On time under the new plan: its edge R' - o is tick 3744, a tick is 50 samples at 60 BPM.
-    let notes = (0..6).map(|k| note(70 + k as u8, 3_746 + k, 1)).collect();
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    let notes = (0..6).map(|k| note(70 + k as u8, 3_746 + k, 1)).collect::<Vec<_>>();
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -742,14 +776,14 @@ fn a_dense_block_after_an_owed_backlog_waits_for_the_window_and_keeps_its_order(
 /// `make_entries` returning false (44 and 45 lost).
 #[test]
 fn a_time_locked_midi_clip_at_a_second_re_anchor_with_cursors_held_sends_nothing_late() {
-    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect();
+    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect::<Vec<_>>();
     let ctrls = (0..600).map(|i| cc(3_700, 1, i % 128)).collect();
     // The backlog's clip ends before the locked clip's continued read point at the second boundary
     // under every plan (94 000 samples at 120 BPM, 376 000 at 30), so it does not end the entry
     // there as a clip under the playhead would (section 7).
     let (mut old, t) = session(120.0, 0, 94_000, Sequence { ctrls, ..Default::default() });
     let id = old.new_clip_id();
-    let mut locked = Clip::midi(id, "locked", 100_000, 480_000, Sequence { notes, ..Default::default() });
+    let mut locked = Clip::midi(id, "locked", 100_000, 480_000, Sequence { notes: notes.into(), ..Default::default() });
     locked.time_locked = true;
     old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(locked);
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
@@ -788,11 +822,11 @@ fn a_time_locked_midi_clip_at_a_second_re_anchor_with_cursors_held_sends_nothing
 /// the second boundary. Control: the time-locked advance in `MidiOwnership::re_anchor` removed.
 #[test]
 fn a_time_locked_midi_clip_not_sounding_at_a_second_re_anchor_with_cursors_held_sends_nothing_late() {
-    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect();
+    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect::<Vec<_>>();
     let ctrls = (0..600).map(|i| cc(3_700, 1, i % 128)).collect();
     let (mut old, t) = session(120.0, 0, 94_000, Sequence { ctrls, ..Default::default() });
     let id = old.new_clip_id();
-    let mut locked = Clip::midi(id, "locked", 300_000, 480_000, Sequence { notes, ..Default::default() });
+    let mut locked = Clip::midi(id, "locked", 300_000, 480_000, Sequence { notes: notes.into(), ..Default::default() });
     locked.time_locked = true;
     old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(locked);
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
@@ -808,7 +842,7 @@ fn a_time_locked_midi_clip_not_sounding_at_a_second_re_anchor_with_cursors_held_
         c.play(&mid, at, r2, block);
         assert!(c.own.holding(), "block {block}: the backlog keeps the cursors");
         c.re_anchor(&mid, &last, r2, at2);
-        assert_eq!(c.own.entry_ids(), [None, None], "block {block}: not sounding at either boundary, so not continued");
+        assert!(c.own.entry_ids().iter().all(Option::is_none), "block {block}: not sounding at either boundary, so not continued");
         c.play(&last, at2, at2 + 300_000, block);
         let got = c.events();
         assert!(!got.iter().any(|e| matches!(e, Ev::On(40 | 41) | Ev::Off(40 | 41))), "block {block}: nothing passed sent late: {got:?}");
@@ -846,7 +880,7 @@ fn an_owed_backlog_drained_at_one_sample_keeps_the_same_time_order() {
     // the new edge (not owed whole).
     let t0 = 3_700;
     let notes = vec![note(60, 3_600, 100), note(70, t0, 400)];
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls: same_time_ctrls(t0) });
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls: same_time_ctrls(t0) });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -875,8 +909,8 @@ fn an_owed_backlog_drained_at_one_sample_keeps_the_same_time_order() {
 fn a_window_that_blocks_inside_one_sample_loses_no_note_on() {
     let (t0, n) = (3_700, 600);
     let ctrls = (0..n).map(|i| cc(t0, 1, (i % 128) as i32)).collect();
-    let notes = (0..4).map(|k| note(80 + k, t0, 400)).collect();
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    let notes = (0..4).map(|k| note(80 + k, t0, 400)).collect::<Vec<_>>();
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
@@ -914,7 +948,7 @@ fn a_window_that_blocks_inside_one_sample_loses_no_note_on() {
 fn a_recording_latch_while_an_entry_holds_pedals_down_releases_them_at_the_next_block() {
     let pedals = [CC_SUSTAIN, CC_SOSTENUTO, CC_SOFT];
     let ctrls = pedals.iter().flat_map(|&p| [cc(960, p, 127), cc(4_800, p, 0)]).collect();
-    let (mut old, t) = session(120.0, 432_000, 48_000 * 20, Sequence { notes: vec![note(60, 480, 5_280)], ctrls });
+    let (mut old, t) = session(120.0, 432_000, 48_000 * 20, Sequence { notes: vec![note(60, 480, 5_280)].into(), ctrls });
     old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].time_locked = true;
     let new = retimed(&old, 60.0);
     let (r, at) = (480_000, converted(&old, &new, 480_000));
@@ -933,5 +967,123 @@ fn a_recording_latch_while_an_entry_holds_pedals_down_releases_them_at_the_next_
         let after: Vec<(Samples, Ev)> = c.got[mark..].iter().map(|g| (g.0, g.2)).collect();
         let ups: Vec<(Samples, Ev)> = pedals.iter().map(|&p| (at + 2_048, Ev::Cc(p, 0, 0))).collect();
         assert_eq!(after, ups, "block {block}: each pedal up once at the next block's first frame");
+    }
+}
+
+/// Known limit (g) as the record states it (section 3, "the grid-end key collision"), searched: a clip's
+/// grid-end off keyed at the nearest tick of its sample could share its key tick with an on or a
+/// controller up to half a tick before it, so that a block boundary between them while cursors are
+/// held would advance the cursor past the off and leave the note held. Searched here: a clip whose
+/// end lies d samples off its last tick's sample (d of 0, 1, 12 and 13 either way at 25 samples a
+/// tick; 97.3 and 143.9 BPM after the edit, which move it a further sample or two), a note
+/// crossing the end (its off cut at the grid end), a controller on each of the clip's last three
+/// ticks (and on every tick before them, so the cursors stay in force over the end), a sustain pedal held to the end (its clip-end release), unlooped and looped (a one-bar
+/// loop whose cycles cross the re-anchor), with a +100 ms MIDI Track Offset; a slowdown or a speedup
+/// re-anchors a few hundred frames before the clip's end, so the cursors are in force there; blocks
+/// of 1 and 97 frames, so a block boundary falls between every two samples. Every note on is
+/// followed by its off, the pedal ends up, and nothing is sent twice: the collision was not
+/// reached. Why (read): `grid_end` snaps the clip's end to its nearest tick's sample, or keeps an end
+/// that lies before that sample; in the first case no event of that tick sounds (each is at or past
+/// the grid end), in the second the off's nearest tick is the tick after the last one that sounds,
+/// so the off's key is above every event placed before it; a loop's seams are snapped to ticks
+/// (`loop_frame_in`). Since 2026-12-11 the keys no longer rely on that snapping: every event of the
+/// shared walk is keyed at the first tick placed at or after its sample (`first_tick_at_or_after`),
+/// so an unsnapped cut keys above every event placed before it. Base: holds. Controls: the grid end
+/// left unsnapped (`grid_end` returns `clip.end()`) with the nearest-tick keys of the base: note 60
+/// hangs (the collision); the same with the new keys: holds.
+#[test]
+fn a_grid_end_off_after_a_controller_on_the_clips_last_tick_is_never_skipped_while_cursors_are_held() {
+    let mut cases = 0;
+    for looped in [false, true] {
+        for to in [97.3, 143.9] {
+            for d in [-13i64, -12, -1, 0, 1, 12, 13] {
+                // 120 BPM: 25 samples a tick. The clip ends d samples off tick 7680's sample (two bars).
+                let end = 7_680 * 25 + d;
+                // A controller on every tick before the last three, so the re-anchor always owes
+                // some (a slowdown) or has sent some ahead (a speedup): the cursors stay in force
+                // over the clip's end.
+                // Looped: the events sit at the end of the one-bar loop, whose last cycle ends where
+                // the clip does.
+                let last = if looped { 3_840 } else { 7_680 };
+                let mut ctrls: Vec<CtrlEvent> = (last - 280..last - 3).map(|k| cc(k, 2, (k % 100) as i32)).collect();
+                ctrls.extend([cc(last - 3, 1, 10), cc(last - 2, 1, 20), cc(last - 1, 1, 30), cc(0, CC_SUSTAIN, 127)]);
+                let notes = vec![note(60, last - 680, 2_000), note(61, last - 2_000, 1_000)];
+                let (mut old, t) = session(120.0, 0, end, Sequence { notes: notes.into(), ctrls });
+                old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+                if looped {
+                    let clip = &mut old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0];
+                    clip.looping = Some(ClipLoop { start: 0, end: 3_840 * 25 });
+                    clip.length = 4 * 3_840 * 25 + d;
+                }
+                let new = retimed(&old, to);
+                let clip_end = new.track(t).unwrap().clips()[0].end() + 4_800;
+                for lead in [150i64, 400] {
+                    // R chosen so the clip's end lies `lead` frames after R' under the new plan.
+                    let r = (clip_end - lead) as f64 * to / 120.0;
+                    let r = r.round() as i64;
+                    let at = converted(&old, &new, r);
+                    for block in [1usize, 97] {
+                        let mut c = Consumer::new(&old, t, true);
+                        c.play(&old, 0, r, block);
+                        c.re_anchor(&old, &new, r, at);
+                        c.play(&new, at, clip_end + 2_000, block);
+                        let what = format!("looped {looped}, 120 to {to} BPM, end {d} off its tick, lead {lead}, block {block}");
+                        for p in [60u8, 61] {
+                            let (mut sounding, mut ons) = (false, 0);
+                            for e in c.events() {
+                                match e {
+                                    Ev::On(q) if q == p => {
+                                        assert!(!sounding, "{what}: note {p} on twice without an off");
+                                        (sounding, ons) = (true, ons + 1);
+                                    }
+                                    Ev::Off(q) if q == p => sounding = false,
+                                    _ => {}
+                                }
+                            }
+                            assert!(!sounding && ons > 0, "{what}: note {p} hangs (or never sounded): {:?}", c.events());
+                        }
+                        let last_pedal = c.events().into_iter().rev().find_map(|e| match e {
+                            Ev::Cc(CC_SUSTAIN, v, _) => Some(v),
+                            _ => None,
+                        });
+                        assert_eq!(last_pedal, Some(0), "{what}: the pedal ends up");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 2 * 2 * 7 * 2 * 2);
+}
+
+/// A note owed whole split by the event window (ADR 0066 decision 18 as changed, and limit (c)):
+/// 383 controller points, 128 pedal-ups and a short note (ticks 3 700 to 3 710) all lie in the span
+/// the 120 to 60 BPM re-anchor jumps over (the old edge tick 3 648, the new 3 744, `backlog_case`), so
+/// all are owed. The first window takes 384 non-releases (the points and the note's on) and 512
+/// events in all (the pedal-ups); the note's off, the 513th, waits for a later window. The note sounds once: its on in the first block, its off in a later
+/// one, never dropped, never twice, never before its on. Base: holds (guard of the split). Control:
+/// `room` unbounded: the off goes in the first block with its on (fails the later-block assertion).
+#[test]
+fn an_owed_whole_note_split_by_the_event_window_sounds_once_with_its_off_in_a_later_block() {
+    // 383 points, then (with the note's on) the window's 384 non-releases; 128 pedal-ups (releases)
+    // at tick 3 705 fill its 512 events; the note's off at tick 3 710 is the 513th.
+    let ctrls = (0..383).map(|i| cc(3_700, 1, i % 128)).chain((0..128).map(|_| cc(3_705, CC_SUSTAIN, 0))).collect();
+    let notes = vec![note(90, 3_700, 10)];
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes: notes.into(), ctrls });
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let new = retimed(&old, 60.0);
+    let r = 96_000;
+    let at = converted(&old, &new, r);
+    for block in [32, 97, 512] {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        let base = c.frame;
+        c.re_anchor(&old, &new, r, at);
+        c.play(&new, at, at + 48_000, block);
+        let on: Vec<u64> = c.got.iter().filter(|g| g.2 == Ev::On(90)).map(|g| g.1).collect();
+        let off: Vec<u64> = c.got.iter().filter(|g| g.2 == Ev::Off(90)).map(|g| g.1).collect();
+        assert_eq!(on, [base], "block {block}: the on once, in the first window");
+        assert_eq!(off.len(), 1, "block {block}: the off once: {off:?}");
+        assert!(off[0] > base, "block {block}: the off in a later block than its on ({} against {base})", off[0]);
     }
 }

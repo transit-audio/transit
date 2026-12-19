@@ -23,7 +23,7 @@ fn session(clips: &[(i64, i64, Vec<Note>)]) -> (Session, TrackId) {
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
     for (start, length, notes) in clips {
         let cid = s.new_clip_id();
-        let seq = Sequence { notes: notes.clone(), ..Default::default() };
+        let seq = Sequence { notes: notes.clone().into(), ..Default::default() };
         s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "m", *start, *length, seq));
     }
     let track = s.track_mut(t).unwrap();
@@ -31,9 +31,36 @@ fn session(clips: &[(i64, i64, Vec<Note>)]) -> (Session, TrackId) {
     (s, t)
 }
 
-fn notes_mut(s: &mut Session, cid: ClipId) -> &mut Vec<Note> {
+/// Clip `cid`'s notes as a plain list, written back whole when dropped: an outside editor that
+/// rewrites the session's notes directly (the stored notes are read-only outside `edit_notes`).
+struct NotesMut<'a> {
+    seq: &'a mut Sequence,
+    notes: Vec<Note>,
+}
+
+impl std::ops::Deref for NotesMut<'_> {
+    type Target = Vec<Note>;
+    fn deref(&self) -> &Vec<Note> {
+        &self.notes
+    }
+}
+
+impl std::ops::DerefMut for NotesMut<'_> {
+    fn deref_mut(&mut self) -> &mut Vec<Note> {
+        &mut self.notes
+    }
+}
+
+impl Drop for NotesMut<'_> {
+    fn drop(&mut self) {
+        self.seq.notes = std::mem::take(&mut self.notes).into();
+    }
+}
+
+fn notes_mut(s: &mut Session, cid: ClipId) -> NotesMut<'_> {
     let ClipContent::Midi { sequence } = &mut s.find_clip_mut(cid).unwrap().content else { panic!("a MIDI clip") };
-    &mut sequence.notes
+    let notes = Vec::from(std::mem::take(&mut sequence.notes));
+    NotesMut { seq: sequence, notes }
 }
 
 fn clip_ids(s: &Session, t: TrackId) -> Vec<ClipId> {
@@ -203,7 +230,7 @@ fn trim_start(s: &mut Session, cid: ClipId, to: i64) {
     c.trim_start_to(to);
     if let ClipContent::Midi { sequence } = &mut c.content {
         sequence.notes.retain(|n| n.start + n.length > ticks);
-        sequence.notes.iter_mut().for_each(|n| n.start -= ticks);
+        transit_midi::ops::edit_notes(sequence, |notes| notes.iter_mut().for_each(|n| n.start -= ticks));
     }
 }
 
@@ -217,19 +244,22 @@ fn apply(kind: usize, s: &mut Session, t: TrackId, cid: ClipId, n: usize, rng: &
         "delete clip" => s.track_mut(t).unwrap().playlist_mut().unwrap().clips.retain(|c| c.id != cid),
         "mute clip" => s.find_clip_mut(cid).unwrap().muted = true,
         "change pitch" => {
-            let p = &mut notes_mut(s, cid)[n].pitch;
+            let mut notes = notes_mut(s, cid);
+            let p = &mut notes[n].pitch;
             *p = if rng.below(2) == 0 { *p + 1 + rng.below(4) as u8 } else { *p - 1 - rng.below(4) as u8 };
         }
         "transpose track" => {
             s.edit.values.insert(key("rtp") + ".transpose", [12.0, -12.0, 1.0, -3.0][rng.below(4) as usize]);
         }
         "shorten note" => {
-            let x = &mut notes_mut(s, cid)[n];
+            let mut notes = notes_mut(s, cid);
+            let x = &mut notes[n];
             x.length = rng.range(1, x.length.max(2));
         }
         "lengthen note" => notes_mut(s, cid)[n].length += rng.range(1, 200),
         "move note" => {
-            let x = &mut notes_mut(s, cid)[n];
+            let mut notes = notes_mut(s, cid);
+            let x = &mut notes[n];
             x.start = (x.start + rng.range(-80, 80)).max(0);
         }
         "move clip" => s.find_clip_mut(cid).unwrap().start = (clip.start + rng.range(-3000, 3000)).max(0),

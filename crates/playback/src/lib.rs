@@ -23,6 +23,8 @@ pub mod device_clock;
 pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
+pub mod heard;
+pub mod live_controllers;
 pub mod loop_probe;
 pub mod midi_capture;
 pub mod monitor_path;
@@ -43,6 +45,9 @@ pub mod telemetry;
 pub mod timeline_map;
 
 #[cfg(test)]
+mod no_machine_scan_tests;
+
+#[cfg(test)]
 pub(crate) use backend::cpal::OutputCallback;
 pub use devices::{AudioConfig, Backend, LoopbackCalibration};
 pub use player::ButtonEvent;
@@ -57,11 +62,17 @@ pub use player::{MapHeard, MapSpec};
 /// What a reopen holds of the device's links between the old Player and its replacement
 /// ([`Player::snapshot_links`]).
 pub use transit_audio_backend::LinkSnapshot;
+/// How a backend's output stamps know the output delay ([`Player::output_provenance`], ADR 0072
+/// rule 2.15).
+pub use transit_audio_backend::OutputProvenance;
 pub use transit_midi_io::TRANSPORT_CAPACITY;
-pub use transit_plugin_host::{GaveUp, LoadPhase, Quarantined, RELOG_EVERY, StuckCall, loading_text, seconds_text};
+pub use transit_plugin_host::{HiddenWindows, LoadPhase, RELOG_EVERY, StuckCall, loading_text, seconds_text};
 /// ADR 0018 F.2 (macOS): the process main thread becomes the plug-in main thread, and the UI frame
 /// runs what other threads queued for it.
-pub use transit_plugin_host::{adopt_main_thread as adopt_plugin_main_thread, run_main_thread_jobs as run_plugin_main_thread_jobs};
+pub use transit_plugin_host::{
+    adopt_main_thread as adopt_plugin_main_thread, run_main_thread_jobs as run_plugin_main_thread_jobs,
+    set_main_thread_wake as set_plugin_main_thread_wake,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -87,6 +98,12 @@ pub type EditorEdit = (TrackId, usize, String, f32);
 
 struct Shared {
     position: AtomicI64,
+    /// The fingerprint of the tempo map `position` is a sample of ([`TempoMap::fingerprint`]; 0
+    /// before the first plan with a tempo change), published with it under `position_seq`.
+    position_map: AtomicU64,
+    /// Odd while the audio thread writes `position` and `position_map`: a reader takes the pair
+    /// only between two equal even values ([`Shared::publish_position`], [`Shared::read_position`]).
+    position_seq: AtomicU64,
     /// The output frame the transport's timeline has consumed to (`Timeline::next_output`),
     /// stored beside `position` at each consumed-progress publication, which occurs at render
     /// boundaries, including zero-progress calls, and at the end of each conversion chunk:
@@ -109,6 +126,131 @@ struct Shared {
     /// just after it.
     #[cfg(feature = "test-hooks")]
     skip_actions: AtomicBool,
+    /// Clock follow (rig builds): the cycle Play would loop now, kept current by the host every
+    /// frame; the callback loops it while following (ADR 0043 follow amendment 5.6).
+    #[cfg(feature = "clock-follow-rig")]
+    follow_cycle: FollowCycle,
+}
+
+/// The host's wanted cycle for the callback while following (clock follow slice 3): a sequence
+/// lock written by control only, read by the callback without waiting (a read that overlaps a
+/// write returns nothing and the callback keeps the last cycle it read).
+#[cfg(feature = "clock-follow-rig")]
+#[derive(Default)]
+struct FollowCycle {
+    /// Odd while control writes.
+    seq: AtomicU64,
+    /// Bit 0: a cycle is wanted.
+    present: AtomicU64,
+    start: AtomicI64,
+    end: AtomicI64,
+    /// The host's local Play requests while following (slice 4, ADR 0043 follow amendment 5.8):
+    /// counted; the callback joins a running master at the first boundary after a new one.
+    joins: AtomicU64,
+    /// S7, a punch-out while following: the record-off that ended a pass latched at a followed
+    /// position, applied while following played: its ticket's sequence (0: none, or a write under
+    /// way) and the FOLLOWED session sample of the frame it was applied at, the MIDI's end (the
+    /// audio's is the receipt's frame). Written by the callback only.
+    record_off_ticket: AtomicU64,
+    record_off_sample: AtomicI64,
+    /// The host follows a source under Transport and Clock (its master owns transport), the source
+    /// present or missing: a Record from stopped waits for the master's Start even while no
+    /// follower runs. Written by control every frame.
+    owned: AtomicBool,
+}
+
+#[cfg(feature = "clock-follow-rig")]
+impl FollowCycle {
+    /// Control: the wanted cycle (none: Cycle off or an empty range). Stores only a change.
+    fn set(&self, cycle: Option<transit_time::Range>) {
+        if self.read() == Some(cycle) {
+            return;
+        }
+        let seq = self.seq.load(Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.present.store(u64::from(cycle.is_some()), Ordering::Relaxed);
+        self.start.store(cycle.map_or(0, |c| c.start), Ordering::Relaxed);
+        self.end.store(cycle.map_or(0, |c| c.end), Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The wanted cycle; `None` when the read overlapped a write.
+    fn read(&self) -> Option<Option<transit_time::Range>> {
+        let before = self.seq.load(Ordering::Acquire);
+        let (present, start, end) = (self.present.load(Ordering::Relaxed), self.start.load(Ordering::Relaxed), self.end.load(Ordering::Relaxed));
+        std::sync::atomic::fence(Ordering::Acquire);
+        (before.is_multiple_of(2) && self.seq.load(Ordering::Relaxed) == before)
+            .then(|| (present & 1 == 1 && start < end).then_some(transit_time::Range { start, end }))
+    }
+
+    /// Control: whether the master owns transport (a source followed under Transport and Clock,
+    /// present or missing).
+    fn set_owned(&self, owned: bool) {
+        self.owned.store(owned, Ordering::Relaxed);
+    }
+
+    /// The callback: [`FollowCycle::set_owned`]'s latest value.
+    fn owned(&self) -> bool {
+        self.owned.load(Ordering::Relaxed)
+    }
+
+    /// Control: a local Play while following (the join's request).
+    fn request_join(&self) {
+        self.joins.fetch_add(1, Ordering::Release);
+    }
+
+    /// The callback: the local Play requests made so far.
+    fn joins(&self) -> u64 {
+        self.joins.load(Ordering::Acquire)
+    }
+
+    /// The callback: the record-off of the pass `ticket` (its sequence, never 0) was applied at
+    /// the followed session sample `sample` (the ticket cleared, the sample, then the ticket: plain
+    /// stores, never a wait).
+    fn set_record_off(&self, ticket: u64, sample: transit_time::Samples) {
+        self.record_off_ticket.store(0, Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.record_off_sample.store(sample, Ordering::Relaxed);
+        self.record_off_ticket.store(ticket, Ordering::Release);
+    }
+
+    /// Control: the followed session sample the record-off of the pass `ticket` was applied at;
+    /// `None` when the newest one published is another pass's, none is, or the read overlapped a
+    /// write.
+    fn record_off(&self, ticket: u64) -> Option<transit_time::Samples> {
+        let before = self.record_off_ticket.load(Ordering::Acquire);
+        let sample = self.record_off_sample.load(Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Acquire);
+        (ticket != 0 && before == ticket && self.record_off_ticket.load(Ordering::Relaxed) == ticket).then_some(sample)
+    }
+}
+
+impl Shared {
+    /// The audio thread publishes the transport position with the fingerprint of the tempo map it
+    /// is a sample of (a sequence lock: plain atomic stores, never a wait).
+    fn publish_position(&self, position: i64, map: u64) {
+        let seq = self.position_seq.load(Ordering::Relaxed);
+        self.position_seq.store(seq.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.position.store(position, Ordering::Relaxed);
+        self.position_map.store(map, Ordering::Relaxed);
+        self.position_seq.store(seq.wrapping_add(2), Ordering::Release);
+    }
+
+    /// The position and its map's fingerprint as one pair (control side: retries while the audio
+    /// thread is between its two stores, a few instructions).
+    fn read_position(&self) -> (i64, u64) {
+        loop {
+            let before = self.position_seq.load(Ordering::Acquire);
+            let pair = (self.position.load(Ordering::Relaxed), self.position_map.load(Ordering::Relaxed));
+            std::sync::atomic::fence(Ordering::Acquire);
+            if before.is_multiple_of(2) && self.position_seq.load(Ordering::Relaxed) == before {
+                return pair;
+            }
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// The click's level and the record count-in, shared between Main and the audio thread. Plain

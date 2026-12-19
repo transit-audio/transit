@@ -83,7 +83,7 @@ pub(crate) fn render_read_fx(s: &Session, strip: &mut Strip, read: &ClipRead<'_>
 /// playing asks for itself when its ring runs short ([`render_clip`]). `block` is where the strip
 /// reads its material; the cycle is the render position's, which a wrap returns to the stored
 /// places (`cont`'s offset and suppression go there). A suppressed clip is not cued ahead.
-fn cue_disk_clips(s: &Session, t: &Track, block: Range, cont: &crate::continuation::Continuation) {
+pub(crate) fn cue_disk_clips(s: &Session, t: &Track, block: Range, cont: &crate::continuation::Continuation) {
     if !s.pool.has_disk() {
         return;
     }

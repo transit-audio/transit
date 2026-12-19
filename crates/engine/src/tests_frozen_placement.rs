@@ -92,7 +92,13 @@ fn midi_merged_or_placed_on_a_frozen_track_refuses_the_whole_pass() {
         let journal = dir.join(format!("Audio Files/Song_{n}.midijournal"));
         let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
         let events = notes(m, &[0], 1_000);
-        let placed = place_pass(&mut e, &p, vec![fa.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+        let placed = place_pass(
+            &mut e,
+            &p,
+            vec![fa.clone()],
+            true,
+            Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+        );
         let why = frozen_why(&e, m);
         assert_eq!(placed.midi, MidiOutcome::Refused, "under {under}");
         assert!(e.session().track(a).unwrap().clips().is_empty(), "under {under}: the audio is not placed alone");
@@ -115,10 +121,7 @@ fn stop_checks_destinations_of_unreadable_and_empty_takes() {
             let journal = dir.join("Audio Files/Song.midijournal");
             std::fs::write(&journal, b"retained journal").unwrap();
             let p = Recording {
-                takes: vec![
-                    crate::io::Take { track: a, path: fa.1.clone(), channels: 1 },
-                    crate::io::Take { track: b, path: fb.1.clone(), channels: 1 },
-                ],
+                takes: vec![crate::io::Take::new(a, fa.1.clone(), 1), crate::io::Take::new(b, fb.1.clone(), 1)],
                 midi_journal: Some(journal.clone()),
                 ..plan(0, None, L)
             };
@@ -131,7 +134,13 @@ fn stop_checks_destinations_of_unreadable_and_empty_takes() {
             let before = e.session().clone();
             let events = notes(m, &[0], 1_000);
             let placed = crate::file_access::confine(roots.as_ref(), || {
-                place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }))
+                place_pass(
+                    &mut e,
+                    &p,
+                    vec![fa.clone(), fb.clone()],
+                    true,
+                    Some(MidiPass { shifts: Default::default(), plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+                )
             });
             if frozen {
                 assert_eq!(e.session().tracks, before.tracks, "all playlists, clips and take numbers stay unchanged");
@@ -169,10 +178,7 @@ fn recovery_checks_destinations_of_failed_and_empty_repairs() {
             let fa = take(&folder, a, 1, L);
             let fb = take(&folder, b, 1, if empty { 0 } else { L });
             let p = Recording {
-                takes: vec![
-                    crate::io::Take { track: a, path: fa.1.clone(), channels: 1 },
-                    crate::io::Take { track: b, path: fb.1.clone(), channels: 1 },
-                ],
+                takes: vec![crate::io::Take::new(a, fa.1.clone(), 1), crate::io::Take::new(b, fb.1.clone(), 1)],
                 end: None,
                 ..plan(0, None, L)
             };

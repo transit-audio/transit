@@ -86,6 +86,9 @@ pub use session::{AUTO_CONNECT_ENV, JackBackend, auto_connect_from, server_name}
 
 /// The system name every endpoint of this backend carries (the one saved configurations use).
 pub const SYSTEM: &str = "JACK";
+/// The output stamp is the cycle start with no port latency until ADR 0021 slice 3 adds
+/// `playback_latency.max` (ADR 0072 rule 2.15): not reported.
+pub const OUTPUT_PROVENANCE: transit_audio_backend::OutputProvenance = transit_audio_backend::OutputProvenance::NotReported;
 /// What the system says when `libjack.so.0` does not load.
 pub const LIBRARY_MISSING: &str = "JACK library not found: install pipewire-jack (PipeWire) or JACK";
 /// What the system says when no JACK or PipeWire server answers (none is ever started).

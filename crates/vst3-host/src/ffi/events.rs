@@ -418,6 +418,11 @@ impl BusBuffers {
         BusBuffers::try_new(channels, frames).expect("test buffers")
     }
 
+    /// How many buses it holds buffers for.
+    pub fn buses(&self) -> usize {
+        self.data.len()
+    }
+
     pub fn channels(&self, bus: usize) -> usize {
         self.data.get(bus).map_or(0, Vec::len)
     }
@@ -447,6 +452,13 @@ impl BusBuffers {
     /// The planar channels of one bus.
     pub fn bus_mut(&mut self, bus: usize) -> Option<&mut [Vec<f32>]> {
         self.data.get_mut(bus).map(Vec::as_mut_slice)
+    }
+
+    /// The `silenceFlags` of one bus as the last `process` left them (an output bus's are the
+    /// plug-in's: a set bit says that channel is silent, whatever its buffer holds); 0 past the last
+    /// bus.
+    pub fn silence_of(&self, bus: usize) -> u64 {
+        self.bufs.get(bus).map_or(0, |b| b.silenceFlags)
     }
 
     /// Points the VST3 tables at the current data (no allocation).

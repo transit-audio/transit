@@ -252,36 +252,58 @@ impl Rig {
         if self.stepped {
             self.app.player.as_ref().unwrap().step_device_free();
         } else {
-            // The audio side runs by itself: pace the frames so it gets a turn (a handshake loop,
-            // bounded by the frame count, not a timing assertion).
+            // The audio side runs by itself: pace the frames so it gets a turn (the waits end on
+            // its handshake, bounded by the shared stall guard, not by a frame count: [`Self::until`]).
             std::thread::sleep(Duration::from_millis(1));
         }
         let mut out = self.ctx.run_ui(egui::RawInput::default(), |ui| self.app.logic(ui.ctx()));
         out.textures_delta.clear();
     }
 
-    /// Frames until `n` instances were made and the newest is in the plan.
-    fn until_loaded(&mut self, n: usize) {
-        for _ in 0..200 {
+    /// Frames until `ready` holds; `failed` says what did not happen. A stepped rig runs its audio
+    /// side inside its frames, so 200 frames bound the wait. Otherwise the audio side is the
+    /// player's own thread, which a loaded machine may leave unscheduled for any number of frames
+    /// (the plan, and with it the hosted instance, waits for that thread's first callbacks): the
+    /// wait ends on the state the thread produces, and only the shared stall guard ends it
+    /// otherwise.
+    fn until(&mut self, ready: impl Fn(&Self) -> bool, failed: impl Fn(&Self) -> String) {
+        if self.stepped {
+            for _ in 0..200 {
+                self.frame();
+                if ready(self) {
+                    return;
+                }
+            }
+            panic!("{}", failed(self));
+        }
+        // timing: stall-bound the device-free player's own audio thread takes the plans (these tests prove the wait for that thread: a save waits for the plan it applies); success always needs the awaited state
+        let deadline = transit_rt::testing::stall::deadline();
+        loop {
             self.frame();
-            let loaded = self.app.player.as_ref().unwrap().live_name(self.t, 0).is_some()
-                || self.app.player.as_ref().unwrap().live_name(self.t, transit_mix::INSTRUMENT_SLOT).is_some();
-            if self.made.count() >= n && loaded && self.app.player.as_ref().unwrap().plays(&self.app.engine.session_arc()) {
+            if ready(self) {
                 return;
             }
+            if Instant::now() >= deadline {
+                transit_rt::testing::stall::stalled(&failed(self));
+            }
         }
-        panic!("instance {n} did not load (made {})", self.made.count());
+    }
+
+    /// Frames until `n` instances were made and the newest is in the plan.
+    fn until_loaded(&mut self, n: usize) {
+        self.until(
+            |r| {
+                let player = r.app.player.as_ref().unwrap();
+                let loaded = player.live_name(r.t, 0).is_some() || player.live_name(r.t, transit_mix::INSTRUMENT_SLOT).is_some();
+                r.made.count() >= n && loaded && player.plays(&r.app.engine.session_arc())
+            },
+            |r| format!("instance {n} did not load (made {})", r.made.count()),
+        );
     }
 
     /// Frames until `n` instances were made and `ready` holds.
     fn wait_made(&mut self, n: usize, ready: impl Fn(&StudioApp) -> bool) {
-        for _ in 0..200 {
-            self.frame();
-            if self.made.count() >= n && ready(&self.app) {
-                return;
-            }
-        }
-        panic!("instance {n} was not made (made {})", self.made.count());
+        self.until(|r| r.made.count() >= n && ready(&r.app), |r| format!("instance {n} was not made (made {})", r.made.count()));
     }
 
     fn frames(&mut self, n: usize) {

@@ -62,11 +62,13 @@ pub enum TestRefusal {
     CloseEditors,
     /// `set_io`, the input and output table.
     SetIo,
+    /// `update_session` and `replace_session`: the session's publication.
+    UpdateSession,
 }
 
 #[cfg(feature = "test-hooks")]
 impl TestRefusal {
-    const COUNT: usize = 8;
+    const COUNT: usize = 9;
 }
 
 #[cfg(feature = "test-hooks")]

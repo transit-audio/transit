@@ -1,5 +1,5 @@
 //! The granular oracle's residual floor against itself (#199): the same sweep with the same seed
-//! renders bit-identical output twice in one process and again in a second process.
+//! renders bit-identical output in a second process, and the center points twice in one process.
 //!
 //! A failure here means the reference itself is unstable on this runner (an uninitialized read,
 //! state leaking between renders, a floating-point mode that differs between processes); the port
@@ -35,28 +35,24 @@ fn the_firmware_constants_match() {
     }
 }
 
-#[test]
-fn same_seed_twice_is_bit_identical() {
-    let session = Session::lock();
-    let input = input_signal(longest_point_frames());
-    let mut compared = 0usize;
-    for quality in Quality::ALL {
-        for point in points() {
-            let a = render_point(&session, quality, &point, &input).unwrap();
-            let b = render_point(&session, quality, &point, &input).unwrap();
-            let r = residual_i16(&flat(&a), &flat(&b)).unwrap();
-            assert!(r.is_exact(), "{} {}: {r}", quality.label(), point.label());
-            compared += 1;
-        }
-    }
-    assert_eq!(compared, Quality::ALL.len() * points().len());
-}
-
+/// One sweep in this process, after a render of every quality's center points, against the same
+/// sweep rendered alone in a second process; and each center point against its own render in the
+/// sweep. A render that leaks state into the next (a seed not reset, a buffer not cleared) changes
+/// the sweep here, behind the extra renders, and not in the child, which renders nothing before it;
+/// the center points' repeat is the same-seed-twice check in this process.
 #[test]
 fn a_second_process_renders_the_same_bits() {
-    let here = {
+    let (repeats, here) = {
         let session = Session::lock();
-        granular_sweep::digest_lines(&session).unwrap()
+        let input = input_signal(longest_point_frames());
+        let mut repeats = Vec::new();
+        for quality in Quality::ALL {
+            for point in points().into_iter().filter(|p| p.base == center()) {
+                let out = render_point(&session, quality, &point, &input).unwrap();
+                repeats.push(format!("{} {} {:016x}", quality.label(), point.label(), granular_sweep::digest_frames(&out)));
+            }
+        }
+        (repeats, granular_sweep::digest_lines(&session).unwrap())
     };
     let exe = std::env::current_exe().unwrap();
     let output = std::process::Command::new(exe)
@@ -72,6 +68,8 @@ fn a_second_process_renders_the_same_bits() {
     assert_eq!(there.len(), here.len(), "the child printed {} digest lines, expected {}", there.len(), here.len());
     let differing: Vec<_> = here.iter().zip(&there).filter(|(a, b)| a.as_str() != **b).map(|(a, b)| format!("here  {a}\nthere {b}")).collect();
     assert!(differing.is_empty(), "{} of {} points differ between processes:\n{}", differing.len(), here.len(), differing.join("\n"));
+    let unmatched: Vec<&String> = repeats.iter().filter(|r| !here.contains(r)).collect();
+    assert!(!repeats.is_empty() && unmatched.is_empty(), "center points render differently twice in one process:\n{unmatched:#?}");
 }
 
 /// The second process of `a_second_process_renders_the_same_bits`. Does nothing unless that test

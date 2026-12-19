@@ -35,19 +35,10 @@ pub(crate) fn run(worker: &Arc<Worker>, rx: mpsc::Receiver<Msg>, queue: &Message
     let mut last_tick = Instant::now();
     while !ctx.exit {
         take_arrived(&rx, &mut jobs, &mut entries);
-        if worker.is_abandoned() {
-            park(worker, rx, queue, ctx, jobs, entries);
-        }
         offline::run_entries(worker, &mut ctx, &mut entries);
-        if worker.is_abandoned() {
-            park(worker, rx, queue, ctx, jobs, entries);
-        }
         run_one_job(worker, &mut ctx, &mut jobs);
         if ctx.exit {
             break;
-        }
-        if worker.is_abandoned() {
-            park(worker, rx, queue, ctx, jobs, entries);
         }
         let window_message = Busy::new(&ctx.open_editors, call::WINDOW_MESSAGE);
         // A window message for a plug-in's window runs its code (a click in its editor).
@@ -56,16 +47,10 @@ pub(crate) fn run(worker: &Arc<Worker>, rx: mpsc::Receiver<Msg>, queue: &Message
             catch_unwind(AssertUnwindSafe(|| queue.dispatch(256))).is_ok()
         });
         seams::loop_step(seams::STEP_DISPATCH);
-        if worker.is_abandoned() {
-            park(worker, rx, queue, ctx, jobs, entries);
-        }
         if last_tick.elapsed() >= config.tick {
             last_tick = Instant::now();
             worker.busy_as(Section::Job, Busy::any(call::SERVICING), || catch_unwind(AssertUnwindSafe(|| tick(config, &mut ctx))).is_ok());
             seams::loop_step(seams::STEP_TICK);
-            if worker.is_abandoned() {
-                park(worker, rx, queue, ctx, jobs, entries);
-            }
         }
         take_arrived(&rx, &mut jobs, &mut entries);
         if jobs.is_empty() && entries.is_empty() {
@@ -99,16 +84,11 @@ fn take_arrived(rx: &mpsc::Receiver<Msg>, jobs: &mut VecDeque<Arc<JobCell>>, ent
     }
 }
 
-/// Runs the oldest queued job that is still this thread's to run (a creation moved to another
-/// thread meanwhile, or handed on to its module's thread, is skipped), at most one.
+/// Runs the oldest queued job that is still to run (one cancelled before it started is skipped), at
+/// most one.
 fn run_one_job(worker: &Arc<Worker>, ctx: &mut Ctx, jobs: &mut VecDeque<Arc<JobCell>>) {
     while let Some(cell) = jobs.pop_front() {
-        // A creation runs on its module's thread; one for a module bound elsewhere is handed on.
-        let job = match ctx.host.upgrade() {
-            Some(inner) => module_thread::take(&inner, worker, &cell),
-            None => cell.take(),
-        };
-        let Some(job) = job else { continue };
+        let Some(job) = cell.take() else { continue };
         worker.busy_as(if cell.creation { Section::Creation } else { Section::Job }, cell.busy.clone(), || {
             let _call = transit_dsp::host_call::enter();
             // A job with no instance to name (the editor-windows apply) runs plug-in code
@@ -121,20 +101,6 @@ fn run_one_job(worker: &Arc<Worker>, ctx: &mut Ctx, jobs: &mut VecDeque<Arc<JobC
         seams::loop_step(seams::STEP_JOB);
         return;
     }
-}
-
-/// Given up on (issue #205): what was queued never runs or drops, and the thread parks.
-fn park(
-    worker: &Worker,
-    rx: mpsc::Receiver<Msg>,
-    queue: &MessageQueue,
-    ctx: Ctx,
-    jobs: VecDeque<Arc<JobCell>>,
-    entries: VecDeque<Arc<offline::Entry>>,
-) -> ! {
-    std::mem::forget(jobs);
-    std::mem::forget(entries);
-    give_up::park(worker, rx, queue, ctx)
 }
 
 /// One tick: the formats' request servicing and every editor's `idle`. Never inside a host call

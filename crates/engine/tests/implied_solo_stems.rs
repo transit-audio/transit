@@ -78,7 +78,7 @@ fn exported_stems_carry_their_track_through_two_auxes_and_nothing_else() {
     check_stems("file.bounce_stems", &files(&result));
 }
 
-/// The consolidated export solos each track with `downstream_tracks`, now the route graph's walk.
+/// The consolidated export solos each track alone; implied solo walks the route graph from it.
 #[test]
 fn consolidated_stems_still_isolate_a_track_on_a_shared_bus() {
     let dir = scratch("implied-solo-consolidated");

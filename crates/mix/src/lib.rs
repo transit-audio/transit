@@ -70,7 +70,11 @@ use transit_model::{
 use transit_time::{Range, Samples, TICKS_PER_QUARTER};
 
 mod active;
+#[cfg(test)]
+mod audit_1212_tests;
 mod automation;
+/// The external output's controller chase (ADR 0071 C2): what must be in force at a position.
+mod chase;
 /// Metronome: a short synthesized blip on every beat of the tempo map, accented on beat 1 of
 /// each bar. Settings come from `setup.click_countoff` (`click.*` values).
 mod click;
@@ -84,6 +88,8 @@ mod clip_loop_tests;
 mod clips;
 mod compile;
 mod continuation;
+pub use continuation::continuation_overflow_total;
+mod delay_line;
 #[cfg(test)]
 mod disk_tests;
 mod events;
@@ -99,15 +105,29 @@ mod fingerprint;
 #[cfg(test)]
 mod fm_loop_wrap_tests;
 #[cfg(test)]
+mod follow_automation_tests;
+mod follow_clips;
+#[cfg(test)]
+mod follow_clips_tests;
+#[cfg(test)]
+mod follow_midi_tests;
+#[cfg(test)]
+mod follow_plugin_tests;
+#[cfg(test)]
 mod frozen_state_tests;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod grab_adoption_tests;
 mod graph;
 #[cfg(test)]
 mod grid_end_tests;
 mod hand;
 mod hardware;
+mod heard;
+#[cfg(test)]
+mod heard_tests;
 mod input_meter;
 #[cfg(test)]
 mod input_meter_tests;
@@ -116,13 +136,18 @@ mod key;
 #[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
+mod pace;
 #[cfg(test)]
 mod pan_tests;
 mod render_path;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
+mod solo_group_tests;
+#[cfg(test)]
 mod solo_tests;
+#[cfg(test)]
+mod solo_vca_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
 mod meter_rms;
@@ -149,6 +174,15 @@ pub use parameter_delivery::ParameterDelivery;
 mod device_pages_tests;
 #[cfg(test)]
 mod midi_latency_tests;
+/// #808: a receiving track moved between same-width outputs plays the new one.
+#[cfg(test)]
+mod output_switch_tests;
+/// ADR 0068 installment M1 with sidechain keys: a taken output keys a compressor on an FX channel.
+#[cfg(test)]
+mod outputs_key_tests;
+/// ADR 0068 installment M1: taken instrument outputs in the mix.
+#[cfg(test)]
+mod outputs_tests;
 #[cfg(test)]
 mod parameter_delivery_tests;
 mod plan;
@@ -165,7 +199,11 @@ mod plan_render_tests;
 #[cfg(test)]
 mod plan_tests;
 mod rack;
+mod read_pos;
 mod render_pool;
+/// ADR 0068 installment M3: the routed outputs handed to the instrument.
+#[cfg(test)]
+mod route_outputs_tests;
 mod routing;
 #[cfg(test)]
 mod same_time_order_tests;
@@ -182,6 +220,7 @@ pub use sampler_link::{check_sampler_patch, silent_sampler_zones};
 mod sched_seam;
 mod scope;
 mod sink;
+mod stamp_ord;
 mod strip;
 mod strip_pool;
 mod tail;
@@ -191,8 +230,27 @@ mod tests;
 mod touch;
 #[cfg(test)]
 mod touch_tests;
+mod write_observe;
+#[cfg(test)]
+mod write_observe_tests;
+/// The independent write oracle (#614, design j.1): reachable only with the `oracle` feature, for
+/// the interface's real-writer property; not an API.
+#[cfg(any(test, feature = "oracle"))]
+#[doc(hidden)]
+pub mod write_oracle;
+mod write_paths;
+mod write_stamp;
 
-use automation::{apply_params, transport_at};
+use automation::apply_params;
+#[cfg(test)]
+use automation::transport_at;
+pub use chase::{
+    BankProgram, BankProgramSent, CHANNEL_COST, CHASE_PER_BLOCK, CHASE_PORTS, CHASE_SCAN_PER_BLOCK, ControllerKind, ExternalChase, GROUP_PLACES,
+    HISTORY_LOOKS, Jump, PASSES_PER_UNIT, Restore, SCAN_COST, SentState, TRACK_COST, any_solo, external_silent, port_key,
+};
+#[cfg(feature = "testing")]
+pub use chase::{chase_history_clips, chase_passed_events, chase_scanned_events};
+
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which
 /// builds with the dev-dependency on this crate that turns `testing` on); not an API.
@@ -202,6 +260,7 @@ pub use clips::render_clip;
 pub use clips::render_clips;
 use clips::{clip_fx_params, render_audio_clips};
 pub use compile::{CompileError, CompileMode, MIN_DELAY_CAPACITY, PlanCompiler, PlanLimits};
+use delay_line::{DelayLine, EdgeTap};
 pub use events::{
     Arrival, Due, EngineEpoch, EventLimits, EventOutcome, EventStatus, InstrumentEvent, MAX_OPEN, MAX_PEDALS, MAX_PORTS, Message, NoteId,
     PluginEvent, QUEUE_CAP, RenderFrame, Shed, ShedCounts, Source, TapRecord, TransportEpoch,
@@ -210,8 +269,11 @@ pub use external::{ExternalReport, ExternalState, external_report};
 pub use external_midi::{ExternalMidi, external_midi_events, external_midi_events_owned, external_notes_across, external_notes_across_owned};
 #[cfg(feature = "testing")]
 pub use fingerprint::{AudioFact, MidiFact, Nudge, Poison, PrintHasher, StripFacts, StripPrint};
+#[cfg(feature = "testing")]
+pub use graph::SwitchGuard;
 pub use graph::TailWhy;
 pub use hardware::{HardwareReport, HardwareState, hardware_report};
+pub use heard::{EDGE_CROSSFADE, HeardBlock};
 pub use instance::{
     InstanceSpec, NewInstance, create_instance, create_instance_for, create_instance_with, creating_instance, creation_line, hosted_instance_keys,
     instance_specs, realtime_instance_specs,
@@ -229,7 +291,8 @@ pub use midi_fx::{
 };
 pub use midi_own::{ExternalOwnership, MidiOwnership};
 pub use offline::{
-    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, render_bus, render_range, render_track_pre_fader, render_track_pre_fader_timed, source_channels,
+    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, prepare_track_pre_fader, render_bus, render_range, render_track_pre_fader,
+    render_track_pre_fader_timed, source_channels,
 };
 pub use plan::{
     Adoption, DeviceGeneration, EnvelopeState, PlanEnvelope, PlanGeneration, PlanIdentity, PlanStatus, PreparedPlan, RejectReason, Rejected,
@@ -253,10 +316,12 @@ pub use sched_seam::Mute;
 pub use scope::{INSTRUMENT_UID, LiveReading, SCOPE_FRAMES, ScopeHub, ScopeTap};
 use sink::Sink;
 pub use sink::{MAX_SINK_CHANNELS, SinkPlan, SinkSpec, plan_sinks, unresolved_routes};
+pub use stamp_ord::{AppliedOrd, OutputOrd, SourceOrd};
 use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_master, process_strip};
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
 use touch::TouchRamps;
+pub use write_stamp::{AppId, EvRef, Stage, StampKind, StampLane, WRITE_STAMPS, WriteOmissions, WriteStamp, WriteStamps};
 
 /// Default (stereo) main mix width. The actual width is [`main_channels`].
 pub const MAIN_CHANNELS: usize = 2;
@@ -571,6 +636,9 @@ struct PluginSlot {
     parameter_pass: bool,
     /// The slot's identity across plans.
     generation: SlotGen,
+    /// The figure the strip's latency sum last counted for this slot (ADR 0072 definition 4 (c)),
+    /// apart from `raw_latency`.
+    counted: heard::Term,
     /// Plan mode: channel-format code of the strip it was prepared for.
     layout: u16,
     /// Plan mode, instruments: the event queue and the open notes and pedals (F10), prepared by
@@ -613,6 +681,7 @@ impl PluginSlot {
             woken: false,
             parameter_pass: false,
             generation: SlotGen::VACANT,
+            counted: heard::Term::default(),
             layout: 0,
             events: None,
             note_delay,
@@ -661,6 +730,9 @@ struct Strip {
     /// transport-scoped, its offset and clip entries moved with the strip, its suppression flags
     /// taken from each adopted plan.
     cont: continuation::Continuation,
+    /// Clock follow: the audio clips sounding while following (transport-scoped, moved with the
+    /// strip; cleared by a jump).
+    follow: follow_clips::FollowClips,
     /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
     /// strip and moved with it), and this block's strip gate for its routing.
     gains: gate::StripGains,
@@ -693,6 +765,14 @@ struct Strip {
     pdc_pos: usize,
     /// Each edge's read of the delay lines: 0 the output, 1 + i send i.
     edges: [EdgeTap; SEND_SLOTS + 1],
+    /// What the strip's lines, taps and latency terms observed (ADR 0072 definition 4), gathered
+    /// on the audio thread after each sub-block.
+    heard: heard::StripHeard,
+    /// The last counted figures of the strip's own latency terms: a frozen track's chain and the
+    /// MIDI effect chain's provisioned latency (the slots, hardware inserts and the External
+    /// Instrument keep their own).
+    frozen_term: heard::Term,
+    midi_term: heard::Term,
     /// Compiled sink indices for output and send edges.
     sink_routes: Vec<Option<usize>>,
     /// Plan mode: the device input channel each strip channel monitors for a named input route
@@ -716,6 +796,21 @@ struct Strip {
     hw: Vec<hardware::HwSlot>,
     /// Plan mode: the External Instrument in the instrument slot (ADR 0020), made by the compiler.
     ext: Option<external::ExtSlot>,
+    /// Plan mode: the instrument's taken outputs (ADR 0068 decision 2.2), one planar buffer of the
+    /// receiving bus's width and the plan's largest block each, made by the compiler and counted in
+    /// its storage measure. The instrument writes them in the same call as its main output; the
+    /// strip's routing copies each into the bus in `out_busses` (same order) that its receiving
+    /// track reads. Empty for every strip whose instrument feeds no track.
+    outs: Vec<transit_dsp::OutputTap>,
+    out_busses: Vec<BusId>,
+    /// Plan mode: every output the session routes from its instrument (ADR 0068 decision 4.1), a
+    /// superset of `outs`' indices (a frozen receiver's or a loop-cut route's output is routed but
+    /// not read). Handed to the instrument at the start of every block it renders
+    /// ([`Plugin::route_outputs`]), so a host that activates outputs follows a route made or cleared.
+    out_set: transit_dsp::OutputSet,
+    /// This block's latency at the instrument slot (its MIDI effect chain's provisioned figure and
+    /// the instrument's own, ADR 0068 decision 2.5): the arrival of every taken output.
+    head: usize,
     /// A panic out of this strip's processing in phase 1, caught by [`guarded`] on the thread that
     /// rendered the strip (moving the box allocates nothing). The render re-raises the first one to
     /// its caller; any other stays here until a later render re-raises it, or leaves with the
@@ -727,186 +822,26 @@ struct Strip {
     touch: TouchRamps,
     /// An audio track's ramp between its live input and its clips (#730, [`monitor_gate`]).
     monitor: MonitorGate,
+    /// A relative grab's origin on the fader stage (ADR 0058 P.8 and P.11, the grab rule).
+    grab: crate::fader::GrabState,
+    /// The write pass reports' run (ADR 0073 rule 3.10 as amended, item 5): carried across
+    /// adoptions with the strip.
+    stamp_run: write_stamp::StripRun,
+    /// A master's inserts' latency this block as Main is delayed by them (its `latency` with delay
+    /// compensation on, the chain's figure `M` counts with it off; ADR 0072 rule 2.16): the delay
+    /// after the level stage of every master before it (#614, `D_after`). 0 for every other strip.
+    master_chain: usize,
+    /// What the strip's routing and its processing executed, for confirmed writes across paths
+    /// (#614 design a.6, a.8): made with the strip on the control thread, written by the render,
+    /// read by nothing that decides yet. The routing part stays in the table while the strip is
+    /// away (with the lines and taps), the processing part moves with the strip.
+    obs_route: Box<write_observe::RouteObs>,
+    obs_proc: Box<write_observe::ProcObs>,
 }
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
 /// at most this, whatever its plugins claim, so a bogus value can't stall offline renders.
 const MAX_LATENCY: usize = 1 << 20;
-
-/// A multichannel multi-tap delay line: a strip writes each block once, and every edge it feeds
-/// (its output, each send) reads it back at its own delay. The ring holds one block more than the
-/// longest delay, so a tap of up to `len` samples reads the block just written.
-#[derive(Default)]
-struct DelayLine {
-    bufs: Vec<Vec<f32>>,
-    /// Next write position in the ring.
-    idx: usize,
-    /// Longest delay a tap can read.
-    len: usize,
-    /// A stand-in in a strip shell, whose live line moves in with the strip state.
-    placeholder: bool,
-    /// The ring holds the strip's recent blocks: it was written every block since it was zeroed.
-    live: bool,
-    /// Samples of continuous history the ring holds (at most its length).
-    written: usize,
-    /// The line started this block (it was idle): its taps start at their delay, from silence.
-    fresh: bool,
-}
-
-/// Samples over which an edge crossfades from its old delay to a new one.
-const XFADE: usize = 256;
-
-impl DelayLine {
-    /// A stand-in in a strip shell whose live lines move in with the strip state.
-    fn placeholder() -> Self {
-        DelayLine { placeholder: true, ..DelayLine::default() }
-    }
-
-    fn is_placeholder(&self) -> bool {
-        self.placeholder && self.bufs.is_empty()
-    }
-
-    /// A delay line serving delays up to `cap` samples, in blocks up to `block`. Its storage is
-    /// sized off the audio thread and never resized; a longer delay is clamped to `cap`.
-    fn with_capacity(ch: usize, cap: usize, block: usize) -> Self {
-        DelayLine { bufs: vec![vec![0.0; cap.saturating_add(block)]; ch], len: cap, ..DelayLine::default() }
-    }
-
-    fn ring(&self) -> usize {
-        self.bufs.first().map_or(0, Vec::len)
-    }
-
-    /// Audio side: whether the line holds a delay of `need`. Never allocates: a longer delay is
-    /// read clamped to the line's capacity, and the delay asked for is returned (else 0) so the
-    /// shortfall can be reported and the line grown by the next plan.
-    fn fit(&self, need: usize) -> usize {
-        let need = need.min(MAX_LATENCY);
-        if need > self.len { need } else { 0 }
-    }
-
-    /// Takes over `old`'s history (its most recent samples, in order), so the delay continues
-    /// across a replacement. Copies only; allocates nothing.
-    fn take_history(&mut self, old: &DelayLine) {
-        let (size, osize) = (self.ring(), old.ring());
-        let n = old.written.min(osize).min(size);
-        for (c, ring) in self.bufs.iter_mut().enumerate() {
-            ring.fill(0.0);
-            let Some(src) = old.bufs.get(c).filter(|_| osize > 0) else { continue };
-            for k in 0..n {
-                if let (Some(d), Some(x)) = (ring.get_mut(size - n + k), src.get((old.idx + osize - n + k) % osize)) {
-                    *d = *x;
-                }
-            }
-        }
-        self.idx = 0;
-        self.written = n;
-        self.live = old.live && n > 0;
-        self.fresh = false;
-    }
-
-    /// Appends one block. A line that was idle is zeroed first, so no stale audio comes back.
-    fn write(&mut self, src: &[Vec<f32>], frames: usize) {
-        let size = self.ring();
-        if size == 0 || frames > size {
-            return;
-        }
-        self.fresh = !self.live;
-        if !self.live {
-            self.clear();
-            self.idx = 0;
-            self.written = 0;
-            self.live = true;
-        }
-        let start = self.idx;
-        for (ring, ch) in self.bufs.iter_mut().zip(src.iter()) {
-            let mut i = start;
-            for x in ch.iter().take(frames) {
-                if let Some(r) = ring.get_mut(i) {
-                    *r = *x;
-                }
-                i += 1;
-                if i >= size {
-                    i = 0;
-                }
-            }
-        }
-        self.idx = (start + frames) % size;
-        self.written = self.written.saturating_add(frames).min(size);
-    }
-
-    /// Nothing reads this block delayed: the line is not written, and is zeroed before it is next.
-    fn idle(&mut self) {
-        self.live = false;
-    }
-
-    /// The block just written, `from` samples late and crossfading to `to` samples late (each
-    /// clamped to the line's longest delay), `done` samples into the crossfade (`from == to`: a
-    /// plain read), into `dst` (each channel resized to `frames`, within its capacity).
-    fn read_x(&self, from: usize, to: usize, done: usize, dst: &mut [Vec<f32>], frames: usize) {
-        let size = self.ring();
-        let (a, b) = (from.min(self.len), to.min(self.len));
-        let base = |d: usize| if size == 0 { 0 } else { (self.idx + 2 * size - (frames % size) - (d % size)) % size };
-        let (sa, sb) = (base(a), base(b));
-        for (c, out) in dst.iter_mut().enumerate() {
-            out.clear();
-            out.resize(frames.min(out.capacity()), 0.0);
-            let Some(ring) = self.bufs.get(c).filter(|_| self.live && size > 0) else { continue };
-            for (i, x) in out.iter_mut().enumerate() {
-                let va = ring.get((sa + i) % size).copied().unwrap_or(0.0);
-                *x = if a == b {
-                    va
-                } else {
-                    let vb = ring.get((sb + i) % size).copied().unwrap_or(0.0);
-                    let g = ((done + i) as f32 / XFADE as f32).min(1.0);
-                    va + (vb - va) * g
-                };
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        self.bufs.iter_mut().for_each(|b| b.fill(0.0));
-        self.written = 0;
-    }
-}
-
-/// One edge's read of its strip's delay line (F05): the delay it plays now and, while it moves to
-/// a new one, the crossfade. A longer delay waits until the line holds the history it needs (a
-/// delay jump never reads silence the line never held); a shorter one starts at once.
-#[derive(Debug, Clone, Copy, Default)]
-struct EdgeTap {
-    eff: usize,
-    from: usize,
-    left: usize,
-    pre: bool,
-    init: bool,
-}
-
-impl EdgeTap {
-    /// This block's read for target delay `d` on `line` (written this block): (from, to, done).
-    fn step(&mut self, d: usize, pre: bool, line: &DelayLine, frames: usize) -> (usize, usize, usize) {
-        let d = d.min(line.len);
-        if !self.init || self.pre != pre || line.fresh || !line.live {
-            *self = EdgeTap { eff: d, from: d, left: 0, pre, init: true };
-        }
-        if self.left == 0 && d != self.eff && (d < self.eff || line.written >= d.saturating_add(frames)) {
-            self.from = self.eff;
-            self.eff = d;
-            self.left = XFADE;
-        }
-        let r = (self.from, self.eff, XFADE - self.left.min(XFADE));
-        self.left = self.left.saturating_sub(frames);
-        if self.left == 0 {
-            self.from = self.eff;
-        }
-        r
-    }
-
-    /// The longest delay this edge may still read (its current and crossfade-from delays).
-    fn holds(&self) -> usize {
-        if self.init { self.eff.max(self.from) } else { 0 }
-    }
-}
 
 /// Clip Effects: an EQ and a compressor per clip, configured from `edit.values`
 /// (`clip_fx.<clip>.eq.<param>`, `clip_fx.<clip>.comp.<param>`, `clip_fx.<clip>.gain`).
@@ -959,6 +894,7 @@ impl Strip {
             edited: false,
             own: MidiOwnership::default(),
             cont: continuation::Continuation::default(),
+            follow: follow_clips::FollowClips::default(),
             gains: gate::StripGains::default(),
             ramps: Box::default(),
             chunk: Vec::new(),
@@ -973,6 +909,9 @@ impl Strip {
             pdc_out: 0,
             pdc_pos: 0,
             edges: [EdgeTap::default(); SEND_SLOTS + 1],
+            heard: heard::StripHeard::default(),
+            frozen_term: heard::Term::default(),
+            midi_term: heard::Term::default(),
             sink_routes: Vec::new(),
             input_route: None,
             failures: PluginFailures::default(),
@@ -983,10 +922,19 @@ impl Strip {
             meter: StripMeter::default(),
             hw: Vec::new(),
             ext: None,
+            outs: Vec::new(),
+            out_busses: Vec::new(),
+            out_set: transit_dsp::OutputSet::NONE,
+            head: 0,
             panic: None,
             rendered: strip_pool::Stamp::default(),
             touch: TouchRamps::default(),
             monitor: MonitorGate::default(),
+            grab: crate::fader::GrabState::default(),
+            stamp_run: write_stamp::StripRun::default(),
+            master_chain: 0,
+            obs_route: Box::default(),
+            obs_proc: Box::default(),
         }
     }
 }
@@ -1023,6 +971,11 @@ pub struct MixEngine {
     pub input_aligned: bool,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
+    /// Clock follow (rig builds, slice 1 checkpoint 1b): the session samples the next block covers
+    /// when the followed rate makes them differ from its frames. Click onsets and MIDI clip events
+    /// are placed by musical position inside it; audio clips are silent; the block is not split at
+    /// tempo changes. `None` (always outside following): the block covers its frames.
+    pub follow_span: Option<i64>,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
     /// Options > Monitor Armed Tracks (a per-machine preference, on by default): a record-armed audio
@@ -1037,6 +990,8 @@ pub struct MixEngine {
     pub metronome: bool,
     /// Linear trim on the click level (the transport's metronome control). Not part of the session.
     pub metronome_gain: f32,
+    /// While following: the click blip still ringing, continued in output frames (`click::Ring`).
+    click_ring: click::Ring,
     /// A record count-in in progress: the click sounds while the transport is parked (see
     /// [`CountInClick`]), whatever Options > Click says.
     pub count_in: Option<CountInClick>,
@@ -1055,6 +1010,14 @@ pub struct MixEngine {
     /// The next block's strip deadline from the callback's entry ([`MixEngine::set_block_deadline`]);
     /// taken by the next `render_active`.
     block_deadline: Option<std::time::Instant>,
+    /// The heard position's observation (ADR 0072): the sub-block counter and the host block's
+    /// report ([`MixEngine::heard_block`]).
+    heard: heard::EngineHeard,
+    /// The render ordinal and the source positions' pieces (ADR 0058, amendment 2026-12-10, #614):
+    /// where each stage reads its lanes behind the latency before it.
+    history: read_pos::History,
+    /// The write stamp ring's producer, once [`MixEngine::write_stamps`] made it (#614, P.8).
+    stamps: Option<write_stamp::StampWriter>,
     /// Test seam (issue #210): the next serial block's muted strips ([`MixEngine::mute_next_block`]).
     #[cfg(feature = "testing")]
     mutes: sched_seam::Mutes,
@@ -1095,11 +1058,13 @@ impl MixEngine {
             input: Vec::new(),
             input_aligned: false,
             monitor_only: false,
+            follow_span: None,
             recording: false,
             monitor_armed: true,
             no_suspend: false,
             metronome: false,
             metronome_gain: 1.0,
+            click_ring: click::Ring::default(),
             count_in: None,
             serial: false,
             marker: None,
@@ -1108,6 +1073,9 @@ impl MixEngine {
             pool: None,
             strip_deadline: None,
             block_deadline: None,
+            heard: heard::EngineHeard::default(),
+            history: read_pos::History::default(),
+            stamps: None,
             #[cfg(feature = "testing")]
             mutes: sched_seam::Mutes::default(),
         }
@@ -1177,12 +1145,24 @@ impl MixEngine {
         }
     }
 
-    /// Stop or panic: releases every instrument event source, live and clip (every open note's
-    /// off and held pedal's up go to the plug-in), then resets all plugin state. Plug-in hosts
+    /// The end of playback (a Stop, a count-in entered while playing, the end of the range):
+    /// releases every instrument event source, live and clip (every open note's off and held
+    /// pedal's up go to the plug-in), then resets all plugin state. Plug-in hosts
     /// keep those releases through their reset. For a locate or loop wrap during playback use
     /// [`MixEngine::set_transport_epoch`] and the position jump in [`MixEngine::render_active`]
     /// instead, which release only what the clips play (see the `events` module).
     pub fn reset(&mut self) {
+        // The render ordinal starts again at 0 and no source position is kept (#614, P.4).
+        self.history.clear();
+        // The play ends here, not at a later stopped block (#614, P.8): its runs end at their last
+        // reads and the Stopped report follows, so a Play applied in the same callback, with no
+        // stopped block between, begins a new write.
+        if let Some(w) = self.stamps.as_mut() {
+            w.stopped();
+            // The delay lines are cleared and the render ordinals begin again: what was not
+            // presented of the play never will be (#614, confirmed writes).
+            w.end_play();
+        }
         if let Some(plan) = self.plan.as_deref_mut() {
             render_pool::panic_checkpoint(&mut plan.tables.strips, self.pool.as_ref());
         }

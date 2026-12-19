@@ -61,7 +61,7 @@ fn a_stop_is_submitted_before_the_finalization_and_its_record_off_with_a_block_b
     let stop = tracked(port.submit(Submission::Stop));
     // A callback between the two submissions.
     port.app.player.as_ref().unwrap().step_device_free();
-    let record_off = tracked(port.finish_pass(false, None).unwrap());
+    let record_off = tracked(port.finish_pass(false, None, false).unwrap());
     assert!(stop < record_off, "the Stop is submitted first");
     assert!(app.take_plan.is_none(), "the take is finalized");
     let clips_after = app.engine.session().tracks.iter().map(|t| t.clips().len()).sum::<usize>();
@@ -93,7 +93,7 @@ fn the_stop_family_is_faulted_on_a_faulted_runtime() {
     for submission in [Submission::Stop, Submission::Locate(48_000), Submission::Release, Submission::SetLoop, Submission::RecordOff] {
         assert_eq!(port.submit(submission), Submitted::Faulted, "{submission:?}");
     }
-    assert_eq!(port.finish_pass(true, None), Some(Submitted::Faulted));
+    assert_eq!(port.finish_pass(true, None, false), Some(Submitted::Faulted));
 }
 
 /// A session publication that refuses with `Faulted` inside the Start preconditions comes back
@@ -177,6 +177,10 @@ fn on(frame: u64, track: TrackId, key: u8) -> transit_playback::midi_capture::Ca
         channel: 0,
         message: transit_mix::Message::NoteOn { key, velocity: 100, id: transit_mix::NoteId::NONE },
         approximate: false,
+        lead: 0,
+        unmapped: false,
+        press: false,
+        ticket: 0,
     }
 }
 
@@ -233,7 +237,7 @@ fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
         let mut port = PlayerPort::new(&mut app);
         tracked(port.submit(Submission::Stop));
         between(port.app);
-        tracked(port.finish_pass(false, None).unwrap());
+        tracked(port.finish_pass(false, None, false).unwrap());
     } else {
         app.test_before_finish = Some(Box::new(between));
         app.run("transport.stop", json!({})).unwrap();
@@ -267,8 +271,9 @@ const BASE_PUBLICATION_REFUSAL: &str =
     "session request results must be collected before another update; session request results must be collected before another update";
 
 /// A session publication refused without a fault inside the Start preconditions: the start the
-/// command runs and the port called directly both answer the base's text for the same failure, not
-/// the still-updating sentence the status line shows last.
+/// command runs and the port called directly both answer the base's text for the same failure, and
+/// since the D8 amendment (2026-12-12: the user is told why the Play did not start) the status line
+/// ends on that cause too, no longer on the still-updating sentence.
 #[test]
 fn a_refused_publication_answers_the_bases_first_diagnostic() {
     // Session changes published without collecting their results until the Player's bounded
@@ -288,14 +293,14 @@ fn a_refused_publication_answers_the_bases_first_diagnostic() {
         app
     };
     // The command's start (through the lifecycle), run at the same point (no drain in between, as
-    // the port is called): its result answers the first refusal noted, while the status line ends
-    // on the still-updating sentence.
+    // the port is called): its result answers the first refusal noted, and the status line ends on
+    // that same cause.
     let mut command = setup();
     command.admission.clear_accounting_for_test();
     let (from, end, looped) = command.cursor_start();
     command.start_play(from, end, looped);
     let command_text = command.admission.refusal_for_test().expect("the command's start was refused").to_owned();
-    assert_eq!(command.status, super::super::plugin_state::STILL_UPDATING, "the status line's last sentence");
+    assert_eq!(command.status.last_text(), command_text, "the status line's last sentence is the cause");
     assert_eq!(command_text, BASE_PUBLICATION_REFUSAL, "the command answers the base's text");
     let mut app = setup();
     let mut port = PlayerPort::new(&mut app);

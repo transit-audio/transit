@@ -189,6 +189,9 @@ struct Fx {
     restart_at: Option<(u64, u32)>,
     /// `activate` fails (requests plugin, `CMD:restart-fail-now`).
     refuse_activate: bool,
+    /// Block mode (gain plugin, state `CMD:blocks`): each `activate` takes a latency of twice its
+    /// `max_frames_count`, as a plug-in whose buffering follows the host's maximum.
+    blocks: bool,
     /// Deterministic #219 seam: reject one processing start before accepting events.
     refuse_start_once: bool,
     events_errored: bool,
@@ -274,6 +277,7 @@ fn on_io_thread(host: *const clap_host, f: impl FnOnce(HostPtr) + Send + 'static
 /// `CMD:process-now`, `CMD:process-after:<ms>`, `CMD:flush-now`, `CMD:callback-now`,
 /// `CMD:restart-now:<latency>`, `CMD:restart-at:<process call>:<latency>`,
 /// `CMD:restart-fail-now` (asks for a restart whose `activate` then fails),
+/// `CMD:restart-ok-now` (asks for a restart whose `activate` succeeds again),
 /// `CMD:rescan-every-block` (each `process` calls `params.rescan(VALUES)`),
 /// `CMD:rescan-values:<gain>`, `CMD:rescan-all:<gain>`. The `-now` requests come from another thread (an "IO" thread),
 /// joined before this returns; `process-after` leaves that thread running; `restart-at` asks from
@@ -317,6 +321,13 @@ fn requests_command(f: &mut Fx, cmd: &str) -> bool {
             });
         }
         Some("restart-at") => f.restart_at = num(1).zip(num(2).map(|l| l as u32)),
+        Some("restart-ok-now") => {
+            f.refuse_activate = false;
+            on_io_thread(f.host, |h| {
+                let host = unsafe { &*h.0 };
+                unsafe { (host.request_restart.unwrap())(h.0) };
+            });
+        }
         Some("restart-fail-now") => {
             f.refuse_activate = true;
             on_io_thread(f.host, |h| {
@@ -373,6 +384,10 @@ unsafe extern "C" fn activate(p: *const clap_plugin, sr: f64, min: u32, max: u32
     }
     f.active = true;
     note(f, "activate");
+    if f.blocks {
+        // Read by the host right after `activate`, as any latency.
+        f.latency = 2 * max;
+    }
     if let Some(l) = f.next_latency.take() {
         // CLAP: the latency may change only while the plugin is (being) activated.
         f.latency = l;
@@ -881,6 +896,11 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
             break;
         }
     }
+    // Block mode (see `Fx::blocks`).
+    if std::str::from_utf8(&bytes[..got]).ok() == Some("CMD:blocks") {
+        f.blocks = true;
+        return true;
+    }
     // The gain plugin takes one command too: `CMD:rescan-values:<gain>`.
     if let Some(cmd) = std::str::from_utf8(&bytes[..got]).ok().and_then(|t| t.strip_prefix("CMD:"))
         && cmd.starts_with("rescan-")
@@ -1256,6 +1276,7 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         next_latency: None,
         restart_at: None,
         refuse_activate: false,
+        blocks: false,
         refuse_start_once: false,
         events_errored: false,
         events_error_armed: false,

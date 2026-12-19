@@ -36,6 +36,9 @@ impl IPluginFactoryTrait for Factory {
                 gain: AtomicU64::new(0.25f64.to_bits()),
                 arrangement: AtomicU64::new(SpeakerArr::kStereo),
                 host: AtomicPtr::new(std::ptr::null_mut()),
+                told: AtomicU64::new(0),
+                largest: AtomicU64::new(0),
+                blocks_mode: AtomicBool::new(false),
                 _live: Live::new(&OBJECTS),
             })
             .to_com_ptr::<FUnknown>()
@@ -58,7 +61,7 @@ impl IPluginFactoryTrait for Factory {
         } else if cid == EVENTS_CID {
             ComWrapper::new(Synth { events: true, ..Synth::new() }).to_com_ptr::<FUnknown>()
         } else {
-            notes::create(&cid)
+            notes::create(&cid).or_else(|| outputs::create(&cid))
         };
         match unknown {
             Some(u) => {

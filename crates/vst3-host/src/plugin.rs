@@ -61,6 +61,7 @@ mod editor;
 mod live;
 mod note_out;
 mod offline;
+mod outputs;
 mod state;
 #[cfg(feature = "test-hooks")]
 pub(crate) use live::{destroyed_on, on_pass, while_held};
@@ -160,6 +161,8 @@ struct Core {
     key_bus: Option<usize>,
     /// The key bus holds key samples (not zeros) from the last block.
     key_live: bool,
+    /// The extra output buses the current configuration activated (ADR 0068, `outputs.rs`).
+    active_outputs: u64,
     /// The block size it is set up for, and 0 while it is not (failed or never prepared).
     max_block: usize,
     /// What `prepare` asked for, to set it up again the same way.
@@ -183,8 +186,18 @@ pub(crate) struct Shared {
     event_input: AtomicBool,
     /// The plug-in takes a sidechain key (declared at creation, confirmed by each activation).
     key_input: AtomicBool,
+    /// The last activation was refused ([`Plugin::refused_activation`]).
+    refused: Arc<AtomicBool>,
     /// Bumped by every (re)activation: the audio side then sends the values the host set again.
     activation: AtomicU64,
+    /// The outputs the session routes from this instance (ADR 0068 decision 4.1; bit per output bus,
+    /// `outputs.rs`), written by the audio side, read by every activation; `outputs_changed`: it
+    /// changed since the last activation, so the main thread re-prepares.
+    routed: AtomicU64,
+    outputs_changed: AtomicBool,
+    /// The extra outputs the last activation found (main thread writes; `Plugin::outputs` and the
+    /// host side that shows them, through `Plugin::declared_outputs`, read).
+    outputs: Arc<transit_dsp::DeclaredOutputs>,
     /// Live state loads (#78): the audio side drops what it queued before one.
     loads: Loads,
     /// The lifecycle (ADR 0064, decision 6): bumped while holding `core` at every activation
@@ -221,6 +234,9 @@ pub(crate) struct Shared {
     /// What the plug-in reported for each parameter, and the plain value the session got for it
     /// (#651; written on the main thread, read by the audio side's [`Echoes`]).
     reported: Reported,
+    /// Calls handed more frames than the plug-in was prepared for, each split to its maximum (never
+    /// expected: the host renders no longer block); reported by the main thread's service.
+    oversize: transit_host_common::oversize::Oversize,
 }
 
 fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
@@ -247,18 +263,33 @@ impl Shared {
         self.host.latency_changed.store(false, Ordering::Relaxed);
         self.host.io_changed.store(false, Ordering::Relaxed);
         self.host.midi_cc_changed.store(false, Ordering::Relaxed);
+        self.outputs_changed.store(false, Ordering::Relaxed);
         core.max_block = 0;
+        core.active_outputs = 0;
         // The old buffers go first: never both sets at once (#298).
         core.inputs = BusBuffers::empty();
         core.outputs = BusBuffers::empty();
         core.has_input = false;
         core.has_output = false;
         core.key_bus = None;
-        match core.inst.configure(core.sample_rate, core.block, core.mono) {
+        match core.inst.configure(core.sample_rate, core.block, core.mono, self.routed.load(Ordering::Acquire)) {
             Ok(Configured { layout, inputs, outputs }) => {
                 if let Some(w) = layout.bus_limit_warning(self.info.name) {
                     log::warn!("{w}");
                 }
+                log::info!("{}", layout.outputs_line(self.info.name));
+                for w in layout.refusal_warnings(self.info.name) {
+                    log::warn!("{w}");
+                }
+                if layout.default_active & !1 != 0 {
+                    log::debug!(
+                        "{}: output buses flagged active by default {:#x}; transit activates the routed ones only",
+                        self.info.name,
+                        layout.default_active
+                    );
+                }
+                core.active_outputs = layout.active_outputs;
+                self.outputs.set(outputs::descriptions(&layout));
                 core.inputs = inputs;
                 core.outputs = outputs;
                 core.has_input = layout.inputs.first().is_some_and(|&c| c > 0);
@@ -269,12 +300,15 @@ impl Shared {
                 core.max_block = core.block;
                 self.event_input.store(layout.event_input, Ordering::Relaxed);
                 // VST3: getLatencySamples returns the new latency after setActive(true).
-                self.latency.store(core.inst.latency() as usize, Ordering::Release);
+                let latency = core.inst.latency() as usize;
+                self.latency.store(latency, Ordering::Release);
+                log::info!("{}", transit_dsp::prepared_line(self.info.id, core.block, core.sample_rate, latency));
                 self.tail.store(core.inst.tail() as usize, Ordering::Relaxed);
                 self.map.publish(&core.inst.midi_mapping());
                 self.activation.fetch_add(1, Ordering::Release);
                 self.event_outputs.store(layout.event_outputs, Ordering::Relaxed);
                 self.next_generation(true);
+                self.refused.store(false, Ordering::Release);
                 true
             }
             Err(e) => {
@@ -286,6 +320,7 @@ impl Shared {
                 self.latency.store(0, Ordering::Release);
                 self.activation.fetch_add(1, Ordering::Release);
                 self.next_generation(false);
+                self.refused.store(true, Ordering::Release);
                 false
             }
         }
@@ -341,18 +376,32 @@ impl Shared {
         if synced && self.rescan_values() {
             out.value_rescans += 1;
         }
-        if h.latency_changed.load(Ordering::Acquire) || h.io_changed.load(Ordering::Acquire) {
-            match try_lock(&self.core).map(|mut core| self.activate(&mut core)) {
-                Some(true) => out.restarted += 1,
-                Some(false) => out.failed += 1,
+        // ADR 0068 decision 4.2: a changed routed set takes the path of a `kIoChanged`. An instance
+        // never prepared has nothing to re-prepare: its first `prepare` takes the set.
+        let routing = self.outputs_changed.load(Ordering::Acquire);
+        if h.latency_changed.load(Ordering::Acquire) || h.io_changed.load(Ordering::Acquire) || routing {
+            match try_lock(&self.core).map(|mut core| if core.block == 0 { None } else { Some(self.activate(&mut core)) }) {
+                Some(Some(true)) => {
+                    out.restarted += 1;
+                    if routing {
+                        out.outputs_updated += 1;
+                        log::info!("{}: outputs updated", self.info.name);
+                    }
+                }
+                Some(Some(false)) => out.failed += 1,
+                Some(None) => {}
                 None => out.restarts_waiting += 1,
             }
+        }
+        if let Some(oversize) = self.oversize.due() {
+            log::warn!("{}: {oversize} process calls carried more frames than the plug-in was set up for; each was split", self.info.id);
         }
         let rescanning = lock(&self.values).active || !synced;
         if h.midi_cc_changed.load(Ordering::Relaxed)
             || h.values_changed.load(Ordering::Relaxed)
             || h.latency_changed.load(Ordering::Relaxed)
             || h.io_changed.load(Ordering::Relaxed)
+            || self.outputs_changed.load(Ordering::Relaxed)
             || rescanning
         {
             out.pending += 1;
@@ -517,6 +566,9 @@ pub struct Vst3Plugin {
     silent: bool,
     /// Silence with fades for blocks the plug-in is not called for.
     gate: Gate,
+    /// The same fades for each taken output (ADR 0068), by output bus index (0, the main bus,
+    /// unused); sized for the buses of the last `prepare` (`outputs.rs`).
+    tap_gates: Vec<Gate>,
     position: i64,
     transport: Option<Transport>,
 }
@@ -567,6 +619,7 @@ impl Vst3Plugin {
                 has_output: false,
                 key_bus: None,
                 key_live: false,
+                active_outputs: 0,
                 max_block: 0,
                 block: 0,
                 sample_rate: 48_000.0,
@@ -576,7 +629,11 @@ impl Vst3Plugin {
             tail: AtomicUsize::new(0),
             event_input: AtomicBool::new(false),
             key_input: AtomicBool::new(key_input),
+            refused: Arc::new(AtomicBool::new(false)),
             activation: AtomicU64::new(0),
+            routed: AtomicU64::new(0),
+            outputs_changed: AtomicBool::new(false),
+            outputs: Arc::default(),
             loads: Loads::default(),
             generation: AtomicU64::new(0),
             alive: AtomicBool::new(false),
@@ -592,6 +649,7 @@ impl Vst3Plugin {
             view,
             to_controller: ids.iter().map(|_| AtomicBool::new(false)).collect::<Vec<_>>().into(),
             link,
+            oversize: transit_host_common::oversize::Oversize::default(),
             reported: Reported::new(ids.len()),
         });
         live::register(&shared);
@@ -624,6 +682,7 @@ impl Vst3Plugin {
             channels: 2,
             silent: false,
             gate: Gate::new(),
+            tap_gates: Vec::new(),
             position: 0,
             transport: None,
             ids,
@@ -839,8 +898,10 @@ impl Vst3Plugin {
 }
 
 impl Vst3Plugin {
-    /// `process`, with the sidechain key when there is one.
-    fn process_keyed(&mut self, io: &mut [Vec<f32>], key: Option<&[Vec<f32>]>, frames: usize) {
+    /// `process`, with the sidechain key when there is one, writing the taken outputs `taps` in the
+    /// same call (ADR 0068 decision 2.3, `outputs.rs`): every path that skips the block silences or
+    /// fades them as it does the main output.
+    fn process_keyed(&mut self, io: &mut [Vec<f32>], key: Option<&[Vec<f32>]>, taps: &mut [transit_dsp::OutputTap], frames: usize) {
         let _t = trace::scope(Thread::Audio);
         // The main thread reactivated it (`kLatencyChanged`, `kIoChanged`): send the values the
         // host set again, as after `prepare`.
@@ -862,6 +923,7 @@ impl Vst3Plugin {
             self.pending.fold_timed(&self.ids, &mut self.timed);
             // A skipped call keeps its events at offset 0 in arrival order (ADR 0059, 3a).
             self.delivery.carry();
+            transit_dsp::silence_taps(taps, frames);
             return;
         }
         // A second handle (no allocation), so the core's guard does not hold `self` borrowed.
@@ -872,6 +934,7 @@ impl Vst3Plugin {
             self.delivery.carry();
             self.note_out.skipped(transit_dsp::hosted_out::calls_due(frames, self.block));
             self.gate.skip(io, ch, frames);
+            self.skip_taps(taps, frames);
             return;
         };
         drop_before_load(&mut self.pending, &shared.loads, &mut self.timed, &mut self.host_set, &mut self.echoes, &shared.reported);
@@ -885,10 +948,17 @@ impl Vst3Plugin {
                 // (review N2).
                 drop(guard);
                 self.gate.skip(io, ch, frames);
+                self.skip_taps(taps, frames);
+            } else {
+                transit_dsp::silence_taps(taps, frames);
             }
             return;
         }
         core.inputs.set_silent(self.silent);
+        if frames > core.max_block {
+            // The safeguard: split below; counted here, logged by the main thread's service.
+            shared.oversize.count();
+        }
         let last = u32::try_from(frames - 1).unwrap_or(u32::MAX);
         self.delivery.prepare(u32::try_from(frames).unwrap_or(u32::MAX));
         for c in &mut self.timed {
@@ -954,16 +1024,10 @@ impl Vst3Plugin {
                 }
             }
             let reset = self.stage_reset(core);
-            let r = core.inst.process(
-                n,
-                &mut core.inputs,
-                &mut core.outputs,
-                &mut self.points,
-                &self.notes,
-                offset,
-                self.position,
-                self.transport.as_ref(),
-            );
+            // Each native call is handed the transport at its own first frame (#820).
+            let transport = self.transport.map(|t| t.advanced(start, core.sample_rate));
+            let r =
+                core.inst.process(n, &mut core.inputs, &mut core.outputs, &mut self.points, &self.notes, offset, self.position, transport.as_ref());
             self.points.clear();
             self.notes.clear();
             let r = self.note_call(core, r, reset, offset, n);
@@ -990,6 +1054,7 @@ impl Vst3Plugin {
                 }
                 Ok(_) => {}
                 Err(_) => {
+                    Self::silence_taps_from(taps, start, frames);
                     // A processing error (ADR 0059, Decision 2): counted, this call and the rest
                     // of the block silent, every start it handed owed its release (`finish`); the
                     // mix contains the instrument until Stop.
@@ -1004,6 +1069,9 @@ impl Vst3Plugin {
                     break;
                 }
             }
+            if r.is_ok() {
+                Self::write_taps(core, taps, start, n);
+            }
             start += n;
         }
         drop(guard);
@@ -1011,6 +1079,7 @@ impl Vst3Plugin {
         self.timed.clear();
         self.seq = 0;
         self.gate.processed(io, ch, frames);
+        self.taps_processed(taps, frames);
     }
 }
 
@@ -1032,7 +1101,9 @@ impl Plugin for Vst3Plugin {
         core.mono = self.channels == 1;
         self.block = mb;
         shared.activate(&mut core);
+        let buses = core.outputs.buses();
         drop(core);
+        self.size_tap_gates(buses, sr);
         self.activation_seen = shared.activation.load(Ordering::Acquire);
         // Re-send the values the host set, so a re-activated plugin matches the session. Values only
         // read from the plugin are left alone: some plugins report 0 for everything until they load
@@ -1125,19 +1196,47 @@ impl Plugin for Vst3Plugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        self.process_keyed(io, None, frames);
+        self.process_keyed(io, None, &mut [], frames);
     }
 
     fn process_with_key(&mut self, io: &mut [Vec<f32>], key: &[Vec<f32>], frames: usize) {
-        self.process_keyed(io, Some(key), frames);
+        self.process_keyed(io, Some(key), &mut [], frames);
+    }
+
+    fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
+        self.shared.outputs.get()
+    }
+
+    fn declared_outputs(&self) -> Option<Arc<transit_dsp::DeclaredOutputs>> {
+        Some(Arc::clone(&self.shared.outputs))
+    }
+
+    fn route_outputs(&mut self, outputs: transit_dsp::OutputSet) {
+        self.shared.route(outputs);
+    }
+
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        self.process_keyed(io, None, taps, frames);
     }
 
     fn has_key_input(&self) -> bool {
         self.shared.key_input.load(Ordering::Relaxed)
     }
 
+    fn refused_activation(&self) -> bool {
+        self.shared.refused.load(Ordering::Acquire)
+    }
+
+    fn activation_refusal(&self) -> Option<Arc<AtomicBool>> {
+        Some(Arc::clone(&self.shared.refused))
+    }
+
     fn latency(&self) -> usize {
         self.shared.latency.load(Ordering::Acquire)
+    }
+
+    fn prepared_max_block(&self) -> Option<usize> {
+        (self.block > 0).then_some(self.block)
     }
 
     fn set_transport(&mut self, transport: &Transport) {
@@ -1291,7 +1390,7 @@ impl Plugin for Vst3Plugin {
     }
 
     fn main_thread_requests_pending(&self) -> bool {
-        offline::pending(&self.shared.host)
+        offline::pending(&self.shared)
     }
 }
 

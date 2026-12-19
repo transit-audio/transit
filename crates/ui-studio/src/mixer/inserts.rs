@@ -4,7 +4,7 @@
 //! a 1 px `line` and radius 4: the device name on the left (Sans 500 11, ellipsis) and the 12 px
 //! power glyph on the right, `signal` while the insert is on and `text.faint` while bypassed (the
 //! name then `text.muted`). A click on the glyph toggles bypass; a click on the name opens the
-//! device; a right-click offers the editor, Retry, bypass and Remove.
+//! device; a right-click offers the editor, bypass and Remove.
 
 use super::anatomy;
 use super::channel::{CONTROL, SMALL_VALUE, text_in};
@@ -83,27 +83,25 @@ fn insert_slot(
     p.rect_filled(rr, cs::INSERT_SLOT_RADIUS, fill);
     p.rect_stroke(rr, cs::INSERT_SLOT_RADIUS, Stroke::new(1.0, TOKENS.line), egui::StrokeKind::Inside);
     // While the plug-in is on its way: "Loading…", "Loading… (slow) 12 s", "Not responding"
-    // with a Retry button before the glyph (issue #82).
+    // (issue #82; no Retry, ADR 0018 amendment D.2).
     let load = app.player.as_ref().and_then(|pl| pl.slot_load(id, slot));
-    let stuck = matches!(load, Some(transit_playback::SlotLoad::NotResponding { .. }));
     let last = app.last_load_time(&ins.plugin);
-    let mut status = load.map(|l| crate::devices::load_text(l, last)).unwrap_or_default();
+    let behind = app.stuck_plugin();
+    let mut status = load.map(|l| crate::devices::load_text(l, last, behind.as_deref())).unwrap_or_default();
     // A loaded plug-in that does not answer (#213): the same marker as the device card.
     let hang = if load.is_none() { app.slot_hang(id, slot, &ins.plugin) } else { None };
     if hang.is_some() {
         status = crate::devices::UNRESPONSIVE.to_string();
     }
+    // A live plug-in that refused to activate when it was made (ADR 0018 E.4): silent, and said.
+    let refused = load.is_none() && hang.is_none() && app.player.as_ref().is_some_and(|pl| pl.could_not_start(id, slot));
+    if refused {
+        status = crate::devices::COULD_NOT_START.to_string();
+    }
     // A plug-in that does not answer reads by its glyph (the circle-alert in the power glyph's
     // place, Strip details 13) and its tooltip; a load in progress still says so after the name.
     let shown = if status.is_empty() || hang.is_some() { name.clone() } else { format!("{name} ({status})") };
-    let mut text_r = Rect::from_min_max(pos2(rr.min.x + 8.0, rr.min.y), pos2(power.min.x, rr.max.y));
-    let mut retry = R4::default();
-    if stuck {
-        let rb = Rect::from_center_size(pos2(power.min.x - 8.0, rr.center().y), vec2(14.0, 14.0));
-        text_r.max.x = rb.min.x - 2.0;
-        crate::devices::retry_button(app, ui, p, clip, rb, ui.id().with(("insert_retry", id.0, slot)), id, slot, &name);
-        retry = r4(rb);
-    }
+    let text_r = Rect::from_min_max(pos2(rr.min.x + 8.0, rr.min.y), pos2(power.min.x, rr.max.y));
     // The glyph is the state: `signal` on, `text.faint` bypassed (by the user or the Low
     // Latency mode), the name dimmed to `text.muted` with it.
     let mode = app.mode_bypassed(ins.uid.get());
@@ -144,11 +142,14 @@ fn insert_slot(
         resp.clone().on_hover_text(tip);
     }
     let state = if ins.bypass { " (bypassed)" } else { "" };
-    let why = hang.map_or(String::new(), |h| format!(" {}", app.hang_tip(h, &name)));
+    let why = match hang {
+        Some(h) => format!(" {}", app.hang_tip(h, &name)),
+        None if refused => format!(" {}", crate::devices::could_not_start_tip(&name)),
+        None => String::new(),
+    };
     let resp = resp.on_hover_text(format!("{name}{state}. Click for its window, right-click for more.{why}"));
     let bypass = ins.bypass;
     let editor_open = app.ui.plugin_windows.contains(&(id, slot));
-    let retry_name = name.clone();
     crate::chrome::context_menu(&resp, false).id(resp.id.with("insert_ctx")).show(|ui| {
         let label = if editor_open { "Close editor" } else { "Open editor" };
         let b = ui.add_enabled(enabled, crate::chrome::MenuRow::new(label));
@@ -156,14 +157,6 @@ fn insert_slot(
         if b.clicked() {
             app.toggle_editor((id, slot));
             ui.close();
-        }
-        if stuck {
-            let b = ui.add(crate::chrome::MenuRow::new("Retry")).on_hover_text(format!("Retry loading {retry_name}"));
-            menu.push(MenuItem::at(ui, "Retry".into(), "retry".into(), b.rect));
-            if b.clicked() {
-                let _ = app.retry_plugin(id, slot);
-                ui.close();
-            }
         }
         let label = if bypass { "Turn On" } else { "Bypass" };
         let b = ui.add(crate::chrome::MenuRow::new(label));
@@ -191,7 +184,6 @@ fn insert_slot(
         glyph_color: glyph_ink.to_array(),
         name_color: name_ink.to_array(),
         status,
-        retry,
         alert: hang.is_some(),
     }
 }

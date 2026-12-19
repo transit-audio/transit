@@ -51,7 +51,7 @@ fn features_session() -> Session {
         let mut clip = Clip::audio(cid, name, src, 0, beat, 4800);
         clip.fade_in = Fade { len: 480, shape: FadeShape::SCurve, curvature: 0.25 };
         clip.fade_out = Fade { len: 960, shape: FadeShape::SCurve, curvature: 0.0 };
-        transit_engine::edit::place_clip(&mut s, t, clip);
+        assert!(transit_engine::edit::place_clip(&mut s, t, clip));
         audio.push(t);
     }
     // An instrument track with a looped MIDI clip.
@@ -64,7 +64,7 @@ fn features_session() -> Session {
     let cid = s.new_clip_id();
     let mut midi = Clip::midi(cid, "Loop", 0, beat * 8, seq);
     midi.set_loop(Some(ClipLoop { start: 0, end: beat * 4 }));
-    transit_engine::edit::place_clip(&mut s, inst, midi);
+    assert!(transit_engine::edit::place_clip(&mut s, inst, midi));
     if let Some(t) = s.track_mut(inst) {
         t.instrument = Some(Insert::new(transit_model::DEFAULT_INSTRUMENT));
     }
@@ -132,7 +132,7 @@ fn add_v076_features(s: &mut Session, src: transit_engine::model::SourceId, synt
     clip.stretch = 2.0;
     clip.trim_start_to(beat * 8 + 1200);
     assert_ne!(clip.anchor(), 0, "a start trim at half speed keeps an anchor");
-    transit_engine::edit::place_clip(s, track, clip);
+    assert!(transit_engine::edit::place_clip(s, track, clip));
     let routed = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Routed"));
     if let Some(t) = s.track_mut(routed) {
         t.instrument = Some(Insert::new(transit_model::DEFAULT_INSTRUMENT));
@@ -171,7 +171,7 @@ fn add_v073_features(s: &mut Session) {
     seq.sort();
     let cid = s.new_clip_id();
     let clip = Clip::midi(cid, "Pickups", -beat * 4, beat * 6, seq);
-    transit_engine::edit::place_clip(s, track, clip);
+    assert!(transit_engine::edit::place_clip(s, track, clip));
     if let Some(t) = s.track_mut(track) {
         t.instrument = Some(Insert::new(transit_model::DEFAULT_INSTRUMENT));
     }

@@ -13,24 +13,38 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 /// One direction of a layout: `ports` ports of `channels` channels, then (when `extra > 0`) one
-/// more port of `extra` channels.
+/// more port of `extra` channels; or, when `table` is not empty, one port per entry of that many
+/// channels, named by `names` (ADR 0068's multi-output fixture).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Dir {
     pub ports: u32,
     pub channels: u32,
     pub extra: u32,
+    pub table: &'static [u32],
+    pub names: &'static [&'static CStr],
 }
 
 impl Dir {
-    const NONE: Dir = Dir { ports: 0, channels: 0, extra: 0 };
-    const MAIN_STEREO: Dir = Dir { ports: 1, channels: 2, extra: 0 };
+    const NONE: Dir = Dir { ports: 0, channels: 0, extra: 0, table: &[], names: &[] };
+    const MAIN_STEREO: Dir = Dir { ports: 1, channels: 2, extra: 0, table: &[], names: &[] };
 
     pub(crate) fn count(self) -> u32 {
+        if !self.table.is_empty() {
+            return self.table.len() as u32;
+        }
         self.ports + u32::from(self.extra > 0)
+    }
+
+    /// The name of port `index` when the layout names its ports.
+    pub(crate) fn name_of(self, index: u32) -> Option<&'static CStr> {
+        self.names.get(index as usize).copied()
     }
 
     /// The channels of port `index`; `None` past the last port.
     pub(crate) fn channels_of(self, index: u32) -> Option<u32> {
+        if !self.table.is_empty() {
+            return self.table.get(index as usize).copied();
+        }
         if index < self.ports {
             Some(self.channels)
         } else if index == self.ports && self.extra > 0 {
@@ -55,17 +69,25 @@ impl Layout {
 }
 
 const fn outs(ports: u32, channels: u32, extra: u32) -> Layout {
-    Layout { ins: Dir::NONE, outs: Dir { ports, channels, extra } }
+    Layout { ins: Dir::NONE, outs: Dir { ports, channels, extra, table: &[], names: &[] } }
 }
 const fn ins(ports: u32, channels: u32, extra: u32) -> Layout {
-    Layout { ins: Dir { ports, channels, extra }, outs: Dir::MAIN_STEREO }
+    Layout { ins: Dir { ports, channels, extra, table: &[], names: &[] }, outs: Dir::MAIN_STEREO }
 }
 const fn both(ports: u32, channels: u32) -> Layout {
-    Layout { ins: Dir { ports, channels, extra: 0 }, outs: Dir { ports, channels, extra: 0 } }
+    let d = Dir { ports, channels, extra: 0, table: &[], names: &[] };
+    Layout { ins: d, outs: d }
 }
 
+/// ADR 0068's multi-output instrument: a stereo main output and three extra outputs (mono, stereo,
+/// stereo), each carrying its own constant level (`port + 1`: 1, 2, 3 and 4).
+const MULTI_OUT: Layout = Layout {
+    ins: Dir::NONE,
+    outs: Dir { ports: 0, channels: 0, extra: 0, table: &[2, 1, 2, 2], names: &[c"Main", c"Snare", c"Hat", c"Tom"] },
+};
+
 /// Every plug-in of the set: id, name and layout.
-pub(crate) const PLUGINS: [(&CStr, &CStr, Layout); 11] = [
+pub(crate) const PLUGINS: [(&CStr, &CStr, Layout); 12] = [
     (c"org.soundcraft.test.ports-32", c"Fixture Ports 32", outs(32, 2, 0)),
     (c"org.soundcraft.test.ports-64", c"Fixture Ports 64", outs(64, 2, 0)),
     (c"org.soundcraft.test.ports-65", c"Fixture Ports 65", outs(65, 2, 0)),
@@ -78,6 +100,7 @@ pub(crate) const PLUGINS: [(&CStr, &CStr, Layout); 11] = [
     (c"org.soundcraft.test.budget-in-1025", c"Fixture Budget In 1025", ins(16, 64, 1)),
     // Two stereo ports each way; a port's information can be made unreadable (see `command`).
     (c"org.soundcraft.test.ports-query", c"Fixture Ports Query", both(2, 2)),
+    (c"org.soundcraft.test.multi-out", c"Fixture Multi Out", MULTI_OUT),
 ];
 
 /// What the strict `process` found wrong, before touching any buffer; `None` when the host kept

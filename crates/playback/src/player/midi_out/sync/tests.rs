@@ -394,6 +394,7 @@ fn observing_and_dispatching_allocate_nothing() {
     assert_eq!(sender.status(0, 4 * H0), Status::Fault);
 }
 
+mod audit_1212;
 mod clock;
 mod clock_anchor;
 mod clock_bridge;
@@ -403,16 +404,22 @@ mod clock_continuity;
 mod clock_device;
 mod clock_edit;
 mod clock_handover;
+mod clock_held;
 mod clock_idle;
 mod clock_jump;
+mod clock_kept;
 mod clock_late;
+mod clock_limits;
 mod clock_owed;
+mod clock_predict;
 mod clock_recovery;
 mod clock_refit;
 mod clock_restart;
 mod clock_review;
 mod clock_seam;
 mod clock_tempo;
+mod clock_transition;
+mod clock_wait;
 mod faults;
 mod pattern;
 mod pattern_bars;
@@ -420,4 +427,5 @@ mod pattern_late;
 mod pattern_replan;
 mod recovery;
 mod slots;
+mod song_late;
 mod stopped;

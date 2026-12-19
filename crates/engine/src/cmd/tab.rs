@@ -227,7 +227,7 @@ mod tests {
         let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
         for &(start, len) in clips {
             let id = s.new_clip_id();
-            crate::edit::place_clip(s, t, Clip::audio(id, name, src, 0, at(start), at(len)));
+            assert!(crate::edit::place_clip(s, t, Clip::audio(id, name, src, 0, at(start), at(len))));
         }
         t
     }
@@ -296,7 +296,7 @@ mod tests {
         let mut seq = Sequence::default();
         seq.notes.push(Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 4 * TICKS_PER_QUARTER, length: TICKS_PER_QUARTER });
         let id = s.new_clip_id();
-        crate::edit::place_clip(&mut s, keys, Clip::midi(id, "Keys", 0, at(4.0), seq));
+        assert!(crate::edit::place_clip(&mut s, keys, Clip::midi(id, "Keys", 0, at(4.0), seq)));
         let a = audio_track(&mut s, "A", &[(0.0, 4.0)], hits(&[1.0, 3.0], 4.0));
         let b = audio_track(&mut s, "B", &[(0.0, 4.0)], hits(&[2.2], 4.0));
         let note = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);

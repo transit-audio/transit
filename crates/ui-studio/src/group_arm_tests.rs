@@ -3,7 +3,7 @@
 //! on; nested groups; a group with MIDI and audio members; a group with nothing to arm; the state
 //! after a member is pressed on its own; a record edit group reaching outside the folder; the
 //! command on a selected group; a press during a recording; the header's controls apart at the
-//! narrowest header.
+//! narrowest header. Also the header's S (#818), which is the folder's own solo, unlike R and I.
 #![allow(clippy::unwrap_used)]
 
 use crate::StudioApp;
@@ -418,5 +418,25 @@ fn the_group_buttons_name_eligible_members_and_the_arm_commands_claim_no_shortcu
     // Nothing binds Shift+R or Shift+I to these commands, so the registry claims no key for them.
     for id in ["mix.record_arm", "mix.input_monitor"] {
         assert_eq!(transit_engine::find_command(id).unwrap().shortcut, None, "{id}");
+    }
+}
+
+/// #818: the group header's S is the folder's own solo, not a shortcut for the members' S like R
+/// and I: a click sets the folder's solo alone (the solo rule makes every member heard), so each
+/// member's S keeps showing its own state; a second click clears it, and a member soloed on its
+/// own before stays soloed.
+#[test]
+fn the_group_headers_s_solos_the_folder_alone_and_leaves_the_members_own_solos() {
+    for zoom in [1.0, 1.5] {
+        let mut b = band(zoom);
+        let soloed = |r: &Rig| -> Vec<TrackId> { r.app.engine.session().tracks.iter().filter(|t| t.mixer.solo).map(|t| t.id).collect() };
+        b.r.click(b.r.row(b.snare).solo);
+        assert_eq!(soloed(&b.r), [b.snare], "{zoom}x: Snare soloed on its own");
+        b.r.click(b.r.row(b.band).solo);
+        let mut want = vec![b.band, b.snare];
+        want.sort_by_key(|t| b.r.app.engine.session().track_index(*t));
+        assert_eq!(soloed(&b.r), want, "{zoom}x: the group's S sets the folder's solo and no member's");
+        b.r.click(b.r.row(b.band).solo);
+        assert_eq!(soloed(&b.r), [b.snare], "{zoom}x: released, Snare's own solo stands");
     }
 }

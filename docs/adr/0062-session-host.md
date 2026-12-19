@@ -43,6 +43,7 @@ pub enum TransportPhase {
     CountIn { ticket: Ticket, from: Samples, plan: CountIn },
     WaitingForClock { ticket: Ticket, from: Option<Samples>, count_in: Option<CountIn> },
     Recording { latch: Point, count_in: Option<CountIn> },
+    RecordEnding { latch: Point, count_in: Option<CountIn> },  // ADR 0069 section 9
     StopPending { then: AfterStop },
     Rendering { job: RenderJob },
 }
@@ -92,7 +93,8 @@ A request becomes a tracked fact when its submission returns a sequence; prepara
 | RecordPending | from stopped nothing, or earlier queued playback still running; punch playback | Count-in when a count-in was sent, else Record pending | off | Toggle, Stop, Pause, Record (cancel); Locate (take-safe) |
 | CountIn | the click | Count-in | pulses while the published counter runs (`transport.rs:193-197`) | the starts, Toggle, Stop, Pause, Record, HalfSpeed cancel; Locate take-safe |
 | WaitingForClock | from stopped nothing, or earlier queued playback still running; punch playback | Record pending (B1) | lit | Toggle, Stop, Pause, Record (cancel); Locate (take-safe) |
-| Recording | playback and capture | none (outcome "Recording") | lit | Toggle, Stop, Pause, Record (take finalized); Locate (take-safe) |
+| Recording | playback and capture | none (outcome "Recording") | lit | Toggle, Stop, Pause (take finalized); Record (punch out: RecordEnding, ADR 0069); Locate (take-safe) |
+| RecordEnding (ADR 0069 section 9) | playback; capture ended where the record-off was applied | none; "Finishing the take" while commands wait | off | Toggle, Stop, Pause (take finalized, deferred discarded); the starts, Record and Locate deferred (up to 32; a second Record cancels a deferred one); the take placed when the record-off's receipt arrives |
 | StopPending Park | playback until the audio thread applies Stop | Stop pending | off | one held start (a newer one, Toggle or Record replaces it); Stop sets return to zero; Locate sets the target; Pause drops the held start |
 | StopPending Resume | as Park | Stop pending | off | Stop, Pause, Record drop the resume; ResetSession turns it into Reset; Locate retargets; AllNotesOff and Scrub at once; HalfSpeed refused; the rest deferred (up to 32) |
 | StopPending Reset | as Park | none | off | Stop re-sends Stop; AllNotesOff is sent; Scrub applies; everything else has no effect |
@@ -162,7 +164,7 @@ The engine gains `capabilities: Option<Capabilities>` and `Engine::capabilities(
 
 | Field | With a host | With no host (`from_status`) |
 |---|---|---|
-| `record_engaged` | RecordPending, CountIn, WaitingForClock, Recording, StopPending Resume | `recording` |
+| `record_engaged` | RecordPending, CountIn, WaitingForClock, Recording, RecordEnding (ADR 0069), StopPending Resume | `recording` |
 | `finalizing` | a take plan, a recorder take pending, a MIDI pass prepared, or record-off tracked | `recording` |
 | `work_outstanding` | any tracked request, owed Stop, held or deferred command | the request queue is not empty |
 | `exclusive_ok` | Stopped, nothing tracked, owed, held or deferred, not `finalizing`, not `faulted`, no render | not (`playing` or `recording`) |
@@ -526,4 +528,4 @@ Found while building slice S2b. Judged by the coordinator, with an independent c
 
 ## Ruling (2026-12-11): `options.low_latency` waits for `sync_allowed()`
 
-A question carried since slice S2d, whether `options.low_latency` should wait for `sync_allowed()` rather than immediately superseding the plan a pending start, Locate or Record awaits, is resolved by the maintainer: "Wait for sync_allowed()." The option is applied only when `sync_allowed()` holds (section 8: no start, Locate, Record or record-off tracked, no owed Stop, no render in progress); it no longer supersedes the plan of a request that is still pending. Not built; the build is a task line on #739.
+A question carried since slice S2d, whether `options.low_latency` should wait for `sync_allowed()` rather than immediately superseding the plan a pending start, Locate or Record awaits, is resolved by the maintainer: "Wait for sync_allowed()." The option is applied only when `sync_allowed()` holds (section 8: no start, Locate, Record or record-off tracked, no owed Stop, no render in progress); it no longer supersedes the plan of a request that is still pending. Built 2026-12-12 (commits 12002f1a, 53c88815 and 86be2d3e before landing): `set_low_latency` and `set_monitor_armed` publish only when `sync_allowed()` holds, the frame step's gated sync publishing a waiting change once the request retires; a capture for a save, export or bounce while `sync_allowed()` does not hold is refused only when the document changed since the Player's requested session, and otherwise publishes nothing, since Low Latency and Monitor Armed Tracks are preferences, not document state. One exception: a start admitted while the option waits (a second start in StartPending) publishes it with its own session through the start's preconditions; that closes the earlier start's group, so only a closed group's start is superseded. While `record_engaged` holds (section 8, whatever phases it names) the option does not wait: it is refused (ADR 0073 rule 3.7), on every route including `ui.set`; the wait applies only outside `record_engaged`, so it never applies a Low Latency change during a take.

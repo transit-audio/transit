@@ -94,6 +94,9 @@ pub struct FakeBackend {
     /// as JACK's one client: a chosen input that is not there then opens no input (ADR 0015,
     /// amendment for #431, rule 4). Without, the trait's default.
     jack_like: bool,
+    /// The duplex input's capture and the render run on callbacks of their own (native WASAPI's
+    /// two loops), not one driver cycle: [`Backend::capture_precedes_render`] is false.
+    independent: bool,
 }
 
 impl FakeBackend {
@@ -107,6 +110,7 @@ impl FakeBackend {
             attempts: vec![request],
             capture_channels: 0,
             duplex: false,
+            independent: false,
             names: (Vec::new(), Vec::new()),
             latency: None,
             strict: false,
@@ -237,6 +241,12 @@ impl FakeBackend {
     /// The device has this many inputs, and (with `duplex`) they open together with the output.
     pub fn with_capture(mut self, channels: u16, duplex: bool) -> Self {
         (self.capture_channels, self.duplex) = (channels, duplex);
+        self
+    }
+    /// The duplex input's capture and the render run on callbacks of their own, as native
+    /// WASAPI's capture and render loops (no one-cycle pairing).
+    pub fn with_independent_callbacks(mut self) -> Self {
+        self.independent = true;
         self
     }
     /// The next open of either direction fails with `error`.
@@ -419,7 +429,7 @@ impl Backend for FakeBackend {
     }
     /// A duplex fake is pumped as one driver cycle: the test delivers the capture, then the render.
     fn capture_precedes_render(&self, endpoint: &Endpoint) -> bool {
-        self.capture_with_render(endpoint)
+        !self.independent && self.capture_with_render(endpoint)
     }
     fn channel_names(&self, endpoint: &Endpoint, direction: Direction) -> Vec<String> {
         match direction {

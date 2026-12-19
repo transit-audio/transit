@@ -329,6 +329,8 @@ fn play(session: u32, device: u32, speed: u32, callbacks: &[usize], frames: usiz
     let (doc, input) = ramp_session(session, input_frames(session, device, speed, frames) + 1024);
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
+        position_map: std::sync::atomic::AtomicU64::new(0),
+        position_seq: std::sync::atomic::AtomicU64::new(0),
         output_frame: std::sync::atomic::AtomicU64::new(0),
         playing: AtomicBool::new(false),
         speed: AtomicU32::new(speed),
@@ -338,6 +340,8 @@ fn play(session: u32, device: u32, speed: u32, callbacks: &[usize], frames: usiz
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: session, max_block: 512, out_channels: 0, in_channels: 0 };
     let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };

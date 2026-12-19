@@ -26,9 +26,17 @@ pub type PlayerNotice = Notice<Command, ActionResult>;
 /// opens the machine's real devices.
 const TEST_PLAYER_INPUT: &str = "this test Player has no audio input device";
 /// A prepared MIDI recording pass.
+/// The live controller table of a Player being dropped, on its way to the replacement that carries
+/// its MIDI inputs (ADR 0069 section 4.3, S1; #760). Control thread only.
+pub(super) type CarriedTable = Arc<std::sync::Mutex<Option<Box<crate::live_controllers::LiveControllers>>>>;
+
 struct MidiPass {
     reader: record::start::Reader,
     tracks: Vec<TrackId>,
+    /// The routes live input reached the pass's tracks through when it was prepared: the
+    /// controller snapshot's entries go to the tracks by them, with the routes at the pass's end
+    /// (ADR 0069 section 4.3, S1).
+    routes: Vec<crate::live_controllers::Route>,
 }
 
 /// What a MIDI recording pass captured.
@@ -42,6 +50,9 @@ pub struct MidiTake {
     /// Events lost to a full queue.
     pub dropped: u64,
     pub device_rate: u32,
+    /// The live controller snapshot written when the pass's capture started (ADR 0069 section
+    /// 4.3, S1), in sending order: a record of its own, never timed.
+    pub snapshot: Vec<crate::live_controllers::SnapshotEntry>,
 }
 
 impl MidiTake {
@@ -81,12 +92,23 @@ pub struct Player {
     midi_error: Option<String>,
     /// The host's lane of this runtime's application evidence (ADR 0043 section 5).
     applied: RefCell<Option<super::applied::Consumer>>,
+    /// The heard records of the open output (ADR 0072 rule 2.12): the reader of the triple buffer
+    /// the callback writes once per callback.
+    heard: RefCell<Option<triple_buffer::Output<crate::heard::HeardPublication>>>,
+    /// The heard reader's map book and watermark (ADR 0072 rule 2.13), with the open output.
+    heard_maps: Option<heard_api::HeardMaps>,
     /// The External Instrument tracks the last plan was told have no MIDI port (ADR 0020).
     external_off: RefCell<Vec<TrackId>>,
     record_start: RefCell<Option<record::start::Control>>,
     /// MIDI recording capture (control side) and the pass it is collecting.
     capture: RefCell<Option<crate::midi_capture::Capture>>,
+    /// Where this Player's live controller table goes when it is dropped, set when its MIDI inputs
+    /// are taken for a replacement ([`Self::take_midi_inputs`]): the table travels with them.
+    carried_table: RefCell<Option<CarriedTable>>,
     midi_pass: RefCell<Option<MidiPass>>,
+    /// The last record-start ticket issued when the next MIDI pass's capture was begun
+    /// ([`Self::begin_midi_capture`]), until the pass is prepared on it.
+    midi_capture_begun: Cell<Option<u64>>,
     state: Option<Anchor<Audio>>,
     #[cfg(feature = "test-hooks")]
     test_output: RefCell<Option<DeviceOutput>>,
@@ -121,6 +143,9 @@ pub struct Player {
     fake_only: bool,
     /// The output stream's latency as the backend reported it at open (ASIO: `getLatencies`).
     pub output_latency: Option<std::time::Duration>,
+    /// How the open backend's output stamps know the output delay (ADR 0072 rule 2.15): what the
+    /// Audio Devices Output latency line says of the figure. Not reported for the silent clock.
+    pub output_provenance: ab::OutputProvenance,
     /// The device sample format the output stream converts to.
     pub output_sample: Option<ab::SampleFormat>,
     /// The names of the open device's output and input channels, in channel order, where the
@@ -195,10 +220,14 @@ impl Player {
         self.null_device
     }
     pub fn update_session(&self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::UpdateSession)?;
         self.owner()?.update_session(session)
     }
     /// Restore an explicitly replaced document without reopening a same-rate device.
     pub fn replace_session(&self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::UpdateSession)?;
         self.owner()?.replace_session(session)
     }
     /// Whether the session last requested holds the same tempo events as `tempo` (ADR 0066 section
@@ -398,6 +427,35 @@ impl Player {
     pub fn speed(&self) -> f32 {
         self.shared.speed.load(Ordering::Relaxed) as f32 / 1000.0
     }
+    /// Clock follow (rig builds, slice 3): the cycle Play would loop now (`wanted_loop`), handed
+    /// over every frame; while following, the callback starts at its start and loops it (ADR 0043
+    /// follow amendment 5.6). Plain atomic stores, only on a change.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_follow_cycle(&self, cycle: Option<transit_time::Range>) {
+        self.shared.follow_cycle.set(cycle);
+    }
+    /// Clock follow (rig builds): the host follows a source under Transport and Clock, present or
+    /// missing (its master owns transport). One atomic store.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_master_owns_transport(&self, owned: bool) {
+        self.shared.follow_cycle.set_owned(owned);
+    }
+    /// Clock follow (rig builds, slice 4): a local Play while following a running master. The
+    /// callback joins it on its grid at the first block boundary after the request (ADR 0043
+    /// follow amendment 5.8); with no running master the request is dropped there (the host shows
+    /// the wait). One atomic increment.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn request_follow_join(&self) {
+        self.shared.follow_cycle.request_join();
+    }
+    /// Clock follow (rig builds, S7): the FOLLOWED session sample at which the record-off that
+    /// ended the pass `ticket` was applied, when that pass latched at a followed position and
+    /// following played then (the MIDI's end of a punch-out while following; the audio's is the
+    /// receipt's frame). `None` otherwise. Read with that record-off's receipt.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn follow_record_off(&self, ticket: record::start::Ticket) -> Option<Samples> {
+        self.shared.follow_cycle.record_off(ticket.sequence())
+    }
     /// The click's level in dB, on top of Setup > Click/Countoff. Reaches the audio thread with
     /// one atomic store; no session change, no undo.
     pub fn set_metronome_db(&self, db: f32) {
@@ -417,12 +475,46 @@ impl Player {
     pub fn position(&self) -> Samples {
         self.shared.position.load(Ordering::Relaxed)
     }
+    /// The position with the fingerprint of the tempo map it is a sample of
+    /// ([`transit_time::TempoMap::fingerprint`]; 0 before the first plan that changed the tempos),
+    /// read as one pair: a host that edits the tempo converts a position read under an older map
+    /// (ADR 0066, the automation stamp).
+    pub fn position_and_map(&self) -> (Samples, u64) {
+        self.shared.read_position()
+    }
+    /// The newest heard record (ADR 0072 rule 2.12): the position of the audio leaving Main, with
+    /// its plan, heard frame, play state and whether it is approximate. `None` without an open
+    /// output stream. Control side, once per step: never blocks the callback. The host reads it
+    /// with its plan's map through [`Self::heard_reading`].
+    pub fn heard(&self) -> Option<crate::heard::HeardRecord> {
+        self.heard.borrow_mut().as_mut().map(|out| out.read().record)
+    }
+    /// The compensation entries the newest heard record was computed from, each with its output
+    /// frames, accumulated bound and unknown flag (ADR 0072 rule 2.2 as built; read by ADR 0073's
+    /// take placement): look up the entry containing an output frame with
+    /// [`crate::heard::CompensationRing::entry_at`]. Control side; `None` without an open output.
+    pub fn heard_ring(&self) -> Option<crate::heard::CompensationRing> {
+        self.heard.borrow_mut().as_mut().map(|out| out.read().ring)
+    }
+    /// The newest heard record and the compensation ring it was computed from, from one read of
+    /// the buffer (rule 2.12): calling [`Player::heard`] and [`Player::heard_ring`] apart can pair a
+    /// record with a later callback's ring. Control side; `None` without an open output.
+    pub fn heard_publication(&self) -> Option<crate::heard::HeardPublication> {
+        self.heard.borrow_mut().as_mut().map(|out| *out.read())
+    }
     /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
     /// the transport has consumed to: how far a pass has run, laps included, read from the clock
     /// the audio thread already keeps, so no wrap between two reads is missed (#522). The MIDI
     /// take's offsets are measured the same way ([`MidiTake::timed`]).
     pub fn samples_since(&self, latch: record::start::Point, session_rate: u32) -> Option<Samples> {
         latch_offset(self.shared.output_frame.load(Ordering::Relaxed), latch.output_frame, self.device_rate, session_rate)
+    }
+    /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
+    /// `frame`, by the conversion [`Player::samples_since`] uses: a record-off's applied frame
+    /// ([`ActionResult::RecordingStopped`]) becomes the pass's latch-relative end (ADR 0069
+    /// section 1.5).
+    pub fn samples_to(&self, latch: record::start::Point, frame: u64, session_rate: u32) -> Option<Samples> {
+        latch_offset(frame, latch.output_frame, self.device_rate, session_rate)
     }
     /// The browser's preview player (#211): outside the plan and the session.
     pub fn preview(&self) -> Option<&crate::preview::Preview> {
@@ -535,7 +627,13 @@ impl Drop for Player {
         // Retained endpoints can only produce silence. Their eventual teardown
         // may free the empty handoff allocation, outside timed rendering; it
         // cannot destroy Audio, plug-ins or retained panic payloads.
-        let audio = self.state.take().map(Anchor::take);
+        let mut audio = self.state.take().map(Anchor::take);
+        // The live controller table goes with the MIDI inputs a replacement carries (#760).
+        if let (Some(slot), Some(audio)) = (self.carried_table.get_mut().take(), audio.as_mut())
+            && let (Some(table), Ok(mut held)) = (audio.take_live_controllers(), slot.lock())
+        {
+            *held = Some(Box::new(table));
+        }
         if let (Some(owner), Some(audio)) = (self.owner.get_mut().take(), audio) {
             owner.retire(audio.into_ports());
         }
@@ -608,6 +706,7 @@ impl DeviceOutput {
         let mut actions = action_lane::callback_scope();
         let (access, fault, shared, channels) = (&mut self.access, &*self.fault, &*self.shared, self.channels);
         let (probe, position, frames) = (self.loop_probe.as_deref(), block.device_position, block.frames);
+        plans.set_output_delay(block.stamp);
         let mut offset = 0u64;
         block.render(&mut |buffer| {
             // The live input's anchor pairs the callback's last frame, not a chunk's (#709).
@@ -745,6 +844,7 @@ mod golden;
 pub use drain::TestRefusal;
 mod external_measure;
 mod fault_api;
+mod heard_api;
 mod input_api;
 mod links_api;
 mod low_latency;

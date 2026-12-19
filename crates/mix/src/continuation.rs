@@ -22,13 +22,13 @@
 //! ([`MixEngine::clear_continuation`]); never by a Tempo, Rate, Loop, Basis or Span change. A
 //! track whose timebase changes in an adopted plan is cleared at that adoption.
 //!
-//! Storage: the offset and the two entry slots are scalars in the track's [`Strip`] (moved with it
+//! Storage: the offset and the [`ENTRIES`] entry slots are scalars in the track's [`Strip`] (moved with it
 //! across plans); the suppression flags are a per-plan shell, one flag per clip of the track's
 //! active playlist, made with every plan on the control thread ([`Continuations::prepare`]) and
 //! swapped into the strip at adoption, flags carried by clip identity ([`Continuations::adopt`]);
 //! the displaced shells return in the envelope. Written only at adoption or by the strip's own
 //! render. Real-time: no allocation, no lock; the work per adoption is bounded by the tracks' clips,
-//! per block by two entries and a binary search per overlapping clip.
+//! per block by [`ENTRIES`] entries and a binary search per overlapping clip.
 
 use super::*;
 use crate::clips::ClipRead;
@@ -179,15 +179,47 @@ impl Suppression {
     }
 }
 
+/// The most clips one track continues at once (ADR 0066 section 7): its audio entries, and the
+/// time-locked MIDI clips one consumer continues ([`crate::midi_own`]). Two sound inside a
+/// crossfade; a stack of layered takes or doubled parts on one track adds a few more (an entry keeps
+/// up to [`LAYERS`] of them apart from its next-clip rule); eight covers a crossfade into a
+/// four-layer stack with room to spare, at a few kilobytes per strip, allocated with the strip, and
+/// a loop over eight slots per block. A clip sounding at a re-anchor beyond them is not continued:
+/// it plays on as the adopted plan places it (it jumps within its own content), and it is counted
+/// ([`continuation_overflow_total`]), never silent.
+pub(crate) const ENTRIES: usize = 8;
+
+/// Clips that sounded at a re-anchor but found no free entry slot ([`ENTRIES`]), since the process
+/// started: the reported count of continuations not made.
+static CONTINUATION_OVERFLOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts `n` clips not continued for lack of a slot (audio thread: one relaxed atomic add).
+pub(crate) fn count_overflow(n: u64) {
+    if n > 0 {
+        CONTINUATION_OVERFLOW.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Clips (audio and time-locked MIDI) that sounded at a tempo re-anchor beyond the [`ENTRIES`] a
+/// track continues, and so played on at their retimed place, since the process started.
+#[must_use]
+pub fn continuation_overflow_total() -> u64 {
+    CONTINUATION_OVERFLOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A strip's continuation state (see the module docs).
 #[derive(Debug, Default)]
 pub(crate) struct Continuation {
     /// A samples-timebase track's time offset: added to the render position where the strip reads
     /// its material. 0 on a ticks-timebase track.
     pub(crate) offset: Samples,
-    /// A ticks-timebase track's continued clips (two sound inside a crossfade).
-    pub(crate) entries: [Option<Entry>; 2],
+    /// A ticks-timebase track's continued clips (two sound inside a crossfade; at most [`ENTRIES`]).
+    pub(crate) entries: [Option<Entry>; ENTRIES],
     pub(crate) suppressed: Suppression,
+    /// The strip's own history of its source positions (ADR 0058 #614, P.4 and P.7). Kept by
+    /// [`Continuation::clear`] (the jump it makes is a piece the next block pushes); cleared at Stop
+    /// and panic.
+    pub(crate) src: crate::read_pos::Source,
 }
 
 impl Continuation {
@@ -200,7 +232,7 @@ impl Continuation {
     /// A clearing change: every offset, entry and suppression goes (the flags' storage stays).
     pub(crate) fn clear(&mut self) {
         self.offset = 0;
-        self.entries = [None; 2];
+        self.entries = [None; ENTRIES];
         self.suppressed.clear();
     }
 
@@ -208,7 +240,8 @@ impl Continuation {
     /// `old` played up to `was`, and the adopted plan plays `t` on from `at`. A samples-
     /// timebase track's offset grows by `was - at`; on a ticks-timebase track every entry keeps its
     /// read point, and each unfollowing audio clip sounding at `was` under `old` that has none (and
-    /// is not suppressed) gets one while a slot is free, copied from `old`'s clip, and is suppressed.
+    /// is not suppressed) gets one while a slot is free, copied from `old`'s clip, and is suppressed;
+    /// one beyond the free slots is counted ([`count_overflow`]) and plays on as the new plan places it.
     pub(crate) fn re_anchor(&mut self, old: &Session, t: &Track, was: Samples, at: Samples) {
         if !t.ticks_timebase {
             self.offset = self.offset.saturating_add(was.saturating_sub(at));
@@ -219,12 +252,16 @@ impl Continuation {
         if was == at {
             return;
         }
+        // The strip's lanes move to the new map: its history is cleared (ADR 0058 #614, P.7); its reads
+        // then run on in beats, and the interface moves the lane's run (P.8).
+        self.src.re_anchored();
         let delta = at.saturating_sub(was);
         for e in self.entries.iter_mut().flatten() {
             e.start = e.start.saturating_add(delta);
         }
         if let Some(ot) = old.track(t.id) {
             let mut finder = ClipFinder::default();
+            let mut made = [false; ENTRIES];
             for (i, c) in ot.clips().iter().enumerate() {
                 let sounding = !c.muted && c.is_audio() && c.start <= was && was < c.end();
                 if !sounding || self.suppressed.is_on(c.id) || self.entries.iter().flatten().any(|e| e.id == c.id) {
@@ -233,11 +270,35 @@ impl Continuation {
                 // A clip the adopted plan no longer holds is not continued (its entry would end now).
                 let Some((index, _)) = finder.find(t.clips(), i, c.id) else { continue };
                 let Some(map) = StreamMap::of(c) else { continue };
-                let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) else { break };
+                let Some(free) = self.entries.iter().position(Option::is_none) else {
+                    count_overflow(1);
+                    continue;
+                };
                 let start = at.saturating_sub(was.saturating_sub(c.start));
-                let layers = layers_of(old, ot.clips(), c.id, |x| x.start <= was && was < x.end());
-                *slot = Some(Entry { id: c.id, index, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0, layers });
+                if let (Some(slot), Some(m)) = (self.entries.get_mut(free), made.get_mut(free)) {
+                    *slot = Some(Entry {
+                        id: c.id,
+                        index,
+                        start,
+                        map,
+                        fade_in: c.fade_in,
+                        fade_out: c.fade_out,
+                        until: Samples::MAX,
+                        shift: 0,
+                        layers: [None; LAYERS],
+                    });
+                    *m = true;
+                }
                 self.suppressed.set(c.id);
+            }
+            // The layers of each new entry: the clips sounding with it at the boundary that are not
+            // continued themselves (those are `held` by the next-clip rule already), so the few
+            // [`LAYERS`] slots go to the clips beyond the entry capacity.
+            let held = self.entries.map(|e| e.map(|e| e.id));
+            for (slot, _) in self.entries.iter_mut().zip(made).filter(|(_, m)| *m) {
+                if let Some(e) = slot {
+                    e.layers = layers_of(old, ot.clips(), e.id, |x| x.start <= was && was < x.end() && !held.contains(&Some(x.id)));
+                }
             }
         }
         self.refresh(t, at);
@@ -427,9 +488,9 @@ impl MixEngine {
     /// The clips `track`'s strip continues (ADR 0066 section 7), for tests.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
-    pub fn continued_clips(&self, track: TrackId) -> [Option<ClipId>; 2] {
+    pub fn continued_clips(&self, track: TrackId) -> [Option<ClipId>; ENTRIES] {
         let st = self.plan.as_deref().and_then(|p| p.tables.strips.iter().find(|st| st.id == track));
-        st.map_or([None; 2], |st| st.cont.entries.map(|e| e.map(|e| e.id)))
+        st.map_or([None; ENTRIES], |st| st.cont.entries.map(|e| e.map(|e| e.id)))
     }
 }
 

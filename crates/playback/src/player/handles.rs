@@ -12,9 +12,8 @@
 //! (the vacant slot is made again, `PlanCompiler::retry_vacant`). That wait only decides what the
 //! slot shows and how long the request's other edits wait. Only the plug-in host's wedge
 //! detection (its creation budget, ADR 0018) makes the slot read "Not responding", and even then
-//! a creation that returns is adopted. A "Not responding" slot can be retried
-//! ([`Handles::request_retry`]): a new creation on the host's current thread, restoring the state
-//! the session stores for the slot.
+//! a creation that returns is adopted: a "Not responding" slot loads by itself when the call
+//! returns (there is no Retry, ADR 0018 amendment D.2).
 use super::*;
 use crate::{EditorEdit, PluginStates};
 use std::collections::BTreeMap;
@@ -79,8 +78,12 @@ pub enum SlotLoad {
     /// on without it, and it joins the next plan when it is ready.
     Slow { elapsed: Duration },
     /// Its creation ran past the plug-in host's creation budget and its thread is wedged (ADR
-    /// 0018): "Not responding", with Retry. If the creation still returns, it is adopted.
+    /// 0018): "Not responding". When the creation returns, it is adopted.
     NotResponding { elapsed: Duration },
+    /// Queued on the plug-in main thread behind another plug-in's call that is not responding
+    /// (ADR 0018 F.1: one thread): "Waiting: <that plug-in> is not responding". It loads when that
+    /// call returns.
+    Behind { elapsed: Duration },
 }
 
 impl SlotLoad {
@@ -88,7 +91,9 @@ impl SlotLoad {
     #[must_use]
     pub fn elapsed(self) -> Duration {
         match self {
-            SlotLoad::Loading { elapsed } | SlotLoad::Slow { elapsed } | SlotLoad::NotResponding { elapsed } => elapsed,
+            SlotLoad::Loading { elapsed } | SlotLoad::Slow { elapsed } | SlotLoad::NotResponding { elapsed } | SlotLoad::Behind { elapsed } => {
+                elapsed
+            }
         }
     }
 }
@@ -96,8 +101,8 @@ impl SlotLoad {
 /// Which ids go to the plug-in host thread (the rest are made in the compile).
 pub type Deferred = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Test seams for the hosted-instance path of a real Player (the UI tests drive the slot text and
-/// Retry through them): the host, the factory, which ids go to the host, the display clock and
+/// Test seams for the hosted-instance path of a real Player (the UI tests drive the slot text
+/// through them): the host, the factory, which ids go to the host, the display clock and
 /// budget.
 #[cfg(any(test, feature = "test-hooks"))]
 pub struct PluginTestHooks {
@@ -112,6 +117,19 @@ pub struct PluginTestHooks {
 /// uid and channels), whatever state they restore.
 fn same_instance(a: &InstanceSpec, b: &InstanceSpec) -> bool {
     a.track == b.track && a.slot == b.slot && a.id == b.id && a.uid == b.uid && a.ch == b.ch
+}
+
+/// The most frames per call an instance of plug-in `id` is prepared for: a hosted (third-party)
+/// plug-in the device's hosted block once it is known (`hosted`, `player::hosted_block`: what one
+/// call can carry, so the plug-in is told the size it is actually given), every other instance,
+/// and a hosted one before the device's buffer is known, the engine's buffers (`target`), which no
+/// render exceeds.
+pub(super) fn prepared_block(id: &str, target: RenderTarget, hosted: Option<usize>) -> usize {
+    let engine = (target.max_block as usize).max(1);
+    match hosted {
+        Some(frames) if transit_mix::is_third_party(id) => frames.clamp(1, engine),
+        _ => engine,
+    }
 }
 
 /// What a creation job on the host thread returns: `Err` when the factory unwound.
@@ -146,6 +164,12 @@ struct Entry {
     refused: bool,
     /// The plug-in has a sidechain input (read once, at creation).
     key_input: bool,
+    /// The outputs it declares beyond its main one (ADR 0068), read at creation: after its stored
+    /// state is restored and it is prepared, so they are the layout it plays (decision 4.5); then
+    /// following the format's live list when it has one (`declared`, a re-preparation or a layout
+    /// change the plug-in asks for), with the list's version this copy was read at.
+    outputs: Vec<transit_dsp::OutputDesc>,
+    declared: Option<(Arc<transit_dsp::DeclaredOutputs>, u64)>,
     /// The plug-in's name, for the status line.
     name: &'static str,
     /// The session holds a state for it: restored at creation, or captured since. Until then a
@@ -153,6 +177,27 @@ struct Entry {
     stored: bool,
     /// Texture reads its state only at an audio block boundary.
     needs_callback: bool,
+    /// It refused its activation ([`transit_dsp::Plugin::refused_activation`]): its slot is silent
+    /// and reads "Could not start". The format's shared flag when it has one, so every later
+    /// activation result (a restart, a reactivation) sets or clears it; else the result at creation.
+    refusal: Refusal,
+}
+
+/// Whether a bound plug-in refused its activation (see [`Entry`]'s `refusal`).
+enum Refusal {
+    /// The format's flag, kept up to date at every activation.
+    Live(Arc<std::sync::atomic::AtomicBool>),
+    /// No shared flag: the result at creation.
+    AtCreation(bool),
+}
+
+impl Refusal {
+    fn refused(&self) -> bool {
+        match self {
+            Refusal::Live(flag) => flag.load(std::sync::atomic::Ordering::Acquire),
+            Refusal::AtCreation(refused) => *refused,
+        }
+    }
 }
 
 /// Where a third-party instance the next plan needs is on its way to being made.
@@ -170,19 +215,20 @@ enum Stage {
 struct Staged {
     spec: InstanceSpec,
     stage: Stage,
-    /// When it was first asked for (or retried), on the handles' clock.
+    /// When it was first asked for (or made again for a new state), on the handles' clock.
     since: Instant,
     /// The phases its creation has passed through (issue #67).
     phases: Arc<PhaseLog>,
     /// Its creation ran past the host's creation budget: the slot reads "Not responding".
     stuck: bool,
-    /// The user asked to retry it ([`Handles::request_retry`]); done on the next service.
-    retry: bool,
+    /// Its slot changed state while it loads: it is made again for the new spec on the next
+    /// service ([`Handles::restart`]).
+    remake: bool,
 }
 
 impl Staged {
     fn new(spec: InstanceSpec, stage: Stage, since: Instant) -> Staged {
-        Staged { spec, stage, since, phases: PhaseLog::new(since), stuck: false, retry: false }
+        Staged { spec, stage, since, phases: PhaseLog::new(since), stuck: false, remake: false }
     }
     fn at(&self, track: TrackId, slot: usize) -> bool {
         self.spec.track == track && self.spec.slot == slot
@@ -213,6 +259,10 @@ pub struct Handles {
     /// host thread.
     #[cfg(any(test, feature = "test-hooks"))]
     test_factory: Option<(Factory, Deferred)>,
+    /// Test seam: runs inside [`Self::capture_stored`] between its two reads of the instance's
+    /// outputs (the version and the list), where the plug-in host thread can finish an activation.
+    #[cfg(test)]
+    pub(crate) between_output_reads: Option<Box<dyn FnMut()>>,
     /// Why editors that accepted an open request then failed, for the status line.
     editor_errors: Vec<(TrackId, usize, String)>,
     /// Plug-ins taken into a plan since the UI last asked ([`Self::take_loaded`]).
@@ -222,6 +272,10 @@ pub struct Handles {
     /// A plug-in in the plan said its own state changed since the UI last asked (issue #574,
     /// [`Self::take_state_changed`]).
     state_changed: bool,
+    /// What [`Self::plugin_outputs`] answers changed since the UI last asked
+    /// ([`Self::take_outputs_changed`], ADR 0068): an instance that declares extra outputs came into
+    /// the playing plan or left it, or a bound instance's live list changed.
+    outputs_changed: bool,
     /// Where the next timed read ([`Self::capture_states_timed`]) starts in the plan's slots.
     timed_cursor: usize,
     /// How long one [`Self::capture_states`] may wait for plug-ins in all.
@@ -255,10 +309,13 @@ impl Handles {
             clock: Arc::new(Instant::now),
             #[cfg(any(test, feature = "test-hooks"))]
             test_factory: None,
+            #[cfg(test)]
+            between_output_reads: None,
             editor_errors: Vec::new(),
             loaded: Vec::new(),
             editor_opened: Vec::new(),
             state_changed: false,
+            outputs_changed: false,
             timed_cursor: 0,
             save_deadline: DEFAULT_SAVE_DEADLINE,
             unrefreshed: Vec::new(),
@@ -294,9 +351,10 @@ impl Handles {
     /// built-ins (cheap) on this, the owner thread, during the compile.
     pub fn service<T: Copy, R: Copy>(&mut self, control: &mut Control<T, R>) {
         let target = control.sessions.target;
+        let hosted = control.sessions.bridge.hosted_block();
         let factory: Factory = Arc::new(move |spec: &InstanceSpec| {
             let restoring = || transit_plugin_host::report_phase(LoadPhase::Restoring);
-            transit_mix::create_instance_for(spec, target.sample_rate as f32, target.max_block as usize, restoring)
+            transit_mix::create_instance_for(spec, target.sample_rate as f32, prepared_block(&spec.id, target, hosted), restoring)
         });
         // The test seam makes only the ids it sends to the host thread; the rest as always.
         #[cfg(any(test, feature = "test-hooks"))]
@@ -368,8 +426,7 @@ impl Handles {
         self.retrying.retain(|st| st.spec != *spec);
         let since = self.now();
         let mut staged = Staged::new(spec.clone(), Stage::Queued, since);
-        let pending =
-            self.host.submit_for(&spec.id, creation(spec.clone(), Arc::clone(factory), Arc::clone(&staged.phases), Arc::clone(&self.clock)));
+        let pending = self.host.submit(creation(spec.clone(), Arc::clone(factory), Arc::clone(&staged.phases), Arc::clone(&self.clock)));
         match pending.poll() {
             Status::Ready(Ok(made)) => {
                 // Made before this call returned (a quick plug-in, or the inline host): taken by
@@ -390,21 +447,19 @@ impl Handles {
         }
     }
 
-    /// Runs the retries the user asked for ([`Self::request_retry`]): each slot's creation starts
-    /// again on the host's current thread (a fresh one took over from the wedged thread, ADR
-    /// 0018), from the spec the request holds, so the stored state is restored. The abandoned
-    /// creation, if it ever returns, is destroyed on its own thread.
+    /// Makes again the instances whose slot changed state while they load ([`Self::stage`]): each
+    /// creation starts again from the new spec, queued behind the old one on the plug-in host's
+    /// thread. The old creation, when it returns, is destroyed on its thread.
     fn restart(&mut self, factory: &Factory) {
         let now = self.now();
-        for st in self.retrying.iter_mut().filter(|st| st.retry) {
-            log::info!("{}: retrying; a new instance is made with the stored state", st.spec.id);
+        for st in self.retrying.iter_mut().filter(|st| st.remake) {
+            log::info!("{}: made again for its slot's new state", st.spec.id);
             st.phases = PhaseLog::new(now);
-            st.stage = Stage::Requested(
-                self.host.submit_for(&st.spec.id, creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))),
-            );
+            st.stage =
+                Stage::Requested(self.host.submit(creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))));
             st.since = now;
             st.stuck = false;
-            st.retry = false;
+            st.remake = false;
         }
     }
 
@@ -439,7 +494,7 @@ impl Handles {
                 }
                 Status::Stuck if !st.stuck => {
                     log::error!(
-                        "{}: not responding: not made after {:.0} s; the slot offers Retry, and the instance is still taken if it returns",
+                        "{}: not responding: not made after {:.0} s; the instance is taken when it returns",
                         st.spec.id,
                         elapsed.as_secs_f64()
                     );
@@ -516,7 +571,7 @@ impl Handles {
                     Some(spec) => {
                         log::info!("{}: its slot changed while it loads; it is made again for the new state", spec.id);
                         st.spec = spec.clone();
-                        st.retry = true;
+                        st.remake = true;
                         true
                     }
                 });
@@ -547,9 +602,8 @@ impl Handles {
         // Inline (macOS) runs each job where it is submitted: one per call, as before.
         let inline = self.host.is_inline();
         for st in self.staged.iter_mut().filter(|st| matches!(st.stage, Stage::Announced)) {
-            st.stage = Stage::Requested(
-                self.host.submit_for(&st.spec.id, creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))),
-            );
+            st.stage =
+                Stage::Requested(self.host.submit(creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))));
             if inline {
                 break;
             }
@@ -608,13 +662,17 @@ impl Handles {
 
     /// What this slot shows while its plug-in is on its way (`None`: nothing pending for it):
     /// "Loading…", "Loading… (slow)" past the display budget, "Not responding" once the host's
-    /// creation budget ran out (issue #82).
+    /// creation budget ran out (issue #82), and "Waiting" while its creation is queued behind
+    /// another plug-in's call that is not responding (review N3 of G.3).
     pub fn slot_load(&self, track: TrackId, slot: usize) -> Option<SlotLoad> {
         let now = self.now();
         let st = self.staged.iter().filter(|st| st.waiting()).chain(&self.retrying).find(|st| st.at(track, slot))?;
         let elapsed = now.saturating_duration_since(st.since);
+        let queued = matches!(&st.stage, Stage::Requested(pending) if pending.is_queued());
         Some(if st.stuck {
             SlotLoad::NotResponding { elapsed }
+        } else if queued && self.host.wedged() > 0 {
+            SlotLoad::Behind { elapsed }
         } else if elapsed >= self.slow_after {
             SlotLoad::Slow { elapsed }
         } else {
@@ -628,7 +686,7 @@ impl Handles {
     }
 
     /// Whether this slot's plug-in did not finish loading within the host's creation budget: the
-    /// slot is empty and the UI says it is not responding, with Retry.
+    /// slot is empty and the UI says it is not responding until the creation returns.
     pub fn stuck(&self, track: TrackId, slot: usize) -> bool {
         self.retrying.iter().any(|st| st.at(track, slot) && st.stuck)
     }
@@ -638,32 +696,9 @@ impl Handles {
         self.retrying.iter().any(|st| st.stuck)
     }
 
-    /// The slots that are not responding: (track, slot, plug-in id), for the status line's
-    /// "Retry all".
+    /// The slots that are not responding: (track, slot, plug-in id), for the status line.
     pub fn stuck_slots(&self) -> Vec<(TrackId, usize, String)> {
         self.retrying.iter().filter(|st| st.stuck).map(|st| (st.spec.track, st.spec.slot, st.spec.id.clone())).collect()
-    }
-
-    /// Asks for a new instance for a slot that is not responding (issue #82): on the next
-    /// service its creation starts again on the host's current thread with the state the session
-    /// stores. Not a document change. False when the slot is not stuck.
-    pub fn request_retry(&mut self, track: TrackId, slot: usize) -> bool {
-        let mut any = false;
-        for st in self.retrying.iter_mut().filter(|st| st.at(track, slot) && st.stuck) {
-            st.retry = true;
-            any = true;
-        }
-        any
-    }
-
-    /// [`Self::request_retry`] for every slot that is not responding; how many.
-    pub fn request_retry_all(&mut self) -> usize {
-        let mut n = 0;
-        for st in self.retrying.iter_mut().filter(|st| st.stuck) {
-            st.retry = true;
-            n += 1;
-        }
-        n
     }
 
     /// How many plug-in host threads are not responding now (the status line says so); it goes
@@ -677,15 +712,10 @@ impl Handles {
         self.host.stuck()
     }
 
-    /// Gives up on the stuck host threads (issue #205, [`Host::give_up`]): their plug-ins are
-    /// quarantined and keep the state the session stores; their windows are asked to hide.
-    pub fn give_up_host(&self) -> transit_plugin_host::GaveUp {
-        self.host.give_up()
-    }
-
-    /// The given-up host threads whose call returned, with the plug-ins they keep quarantined.
-    pub fn host_quarantined(&self) -> Vec<transit_plugin_host::Quarantined> {
-        self.host.quarantined()
+    /// Asks the stuck host threads' windows to hide (ADR 0018 F.6, [`Host::hide_stuck_windows`]):
+    /// no job is sent and nothing is quarantined; the plug-ins answer again when the call returns.
+    pub fn hide_stuck_windows(&self) -> transit_plugin_host::HiddenWindows {
+        self.host.hide_stuck_windows()
     }
 
     /// How many instances the compile did not predict are being made or wait for their
@@ -727,10 +757,29 @@ impl Handles {
         let editor = made.plugin.editor();
         let state = made.plugin.state_reader();
         let key_input = made.plugin.has_key_input();
+        // Raised when the binding plays (`refresh`): before then `plugin_outputs` cannot answer.
+        // The version is read BEFORE the list, from the same live list: a layout the plug-in host
+        // thread publishes between the two reads then has a newer version than `seen`, and the next
+        // `follow_outputs` reads it. Read the other way round, the old list would be kept under the
+        // new version for good (review N1).
+        let declared = made.plugin.declared_outputs().map(|d| {
+            let seen = d.version();
+            (d, seen)
+        });
+        #[cfg(test)]
+        if let Some(between) = &mut self.between_output_reads {
+            between();
+        }
+        let outputs = declared.as_ref().map_or_else(|| made.plugin.outputs(), |(d, _)| d.get());
         let name = made.plugin.info().name;
         // Frozen state the audio callback answers (the Texture insert, the Texture Synth, #241).
         let needs_callback = matches!(made.plugin.info().id, "texture" | "texture_synth");
-        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, name, stored, needs_callback });
+        if made.plugin.refused_activation() {
+            log::warn!("{name}: could not start (it refused to activate); its slot is silent");
+        }
+        let refusal = made.plugin.activation_refusal().map_or_else(|| Refusal::AtCreation(made.plugin.refused_activation()), Refusal::Live);
+        self.entries
+            .insert(key, Entry { editor, state, refused: made.refused_state, key_input, outputs, declared, name, stored, needs_callback, refusal });
         Some(made)
     }
 
@@ -738,20 +787,47 @@ impl Handles {
         self.release(sessions.take_released());
         let generation = sessions.bridge.active();
         if generation != self.generation {
-            self.active.clear();
+            let before = std::mem::take(&mut self.active);
             for (track, slot, generation) in sessions.active_bindings() {
                 self.active.insert((track, slot), generation);
             }
             self.generation = generation;
+            // ADR 0068: `plugin_outputs` answers through the playing bindings, so a binding whose
+            // instance declares outputs that came or went changes its answer (#365: the capture
+            // alone came before the audio side played the plan, and the answer was lost).
+            let moved = |a: &BTreeMap<(TrackId, usize), SlotGen>, b: &BTreeMap<(TrackId, usize), SlotGen>| {
+                a.iter().filter(move |&(k, g)| b.get(k) != Some(g)).map(|(&(track, _), &g)| (track, g)).collect::<Vec<_>>()
+            };
+            let changed = moved(&self.active, &before).into_iter().chain(moved(&before, &self.active));
+            if changed.into_iter().any(|key| self.entries.get(&key).is_some_and(|e| !e.outputs.is_empty())) {
+                self.outputs_changed = true;
+            }
+        }
+        self.follow_outputs();
+    }
+
+    /// Each instance's outputs follow its format's live list (ADR 0068 decision 3's layout row and
+    /// 4.2: a re-preparation or a layout change the plug-in asks for), read only when it moved.
+    fn follow_outputs(&mut self) {
+        for entry in self.entries.values_mut() {
+            if let Some((list, seen)) = &mut entry.declared {
+                let now = list.version();
+                if now != *seen {
+                    *seen = now;
+                    entry.outputs = list.get();
+                    self.outputs_changed = true;
+                }
+            }
         }
     }
 
     pub fn release(&mut self, bindings: impl IntoIterator<Item = SlotBinding>) {
         for binding in bindings {
-            if let Some(mut entry) = self.entries.remove(&(binding.0, binding.2))
-                && let Some(editor) = &mut entry.editor
-            {
-                editor.close();
+            if let Some(mut entry) = self.entries.remove(&(binding.0, binding.2)) {
+                self.outputs_changed |= !entry.outputs.is_empty();
+                if let Some(editor) = &mut entry.editor {
+                    editor.close();
+                }
             }
             self.active.retain(|&(track, _), generation| (track, *generation) != (binding.0, binding.2));
         }
@@ -777,6 +853,20 @@ impl Handles {
     /// Whether the live plug-in in this slot has a sidechain input.
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.entry(track, slot).is_some_and(|entry| entry.key_input)
+    }
+    /// The outputs the live plug-in in this slot declares beyond its main one (ADR 0068).
+    pub fn plugin_outputs(&self, track: TrackId, slot: usize) -> Vec<transit_dsp::OutputDesc> {
+        self.entry(track, slot).map_or_else(Vec::new, |entry| entry.outputs.clone())
+    }
+    /// Whether an instance that declares outputs came or went since the last call (ADR 0068).
+    pub fn take_outputs_changed(&mut self) -> bool {
+        std::mem::take(&mut self.outputs_changed)
+    }
+    /// Whether this slot's live plug-in refused its last activation (at creation, or a later
+    /// restart or reactivation): it is silent and the slot reads "Could not start" (ADR 0018 E.4,
+    /// live use).
+    pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
+        self.entry(track, slot).is_some_and(|entry| entry.refusal.refused())
     }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         let entry = self.entry_mut(track, slot).ok_or_else(|| "this plugin instance is not active".to_owned())?;
@@ -991,7 +1081,7 @@ impl Handles {
     }
 
     /// Whether this slot's live plug-in is unresponsive: its host thread is stuck past the
-    /// watchdog budget or was given up on (#205, #213). Read from the state reader, else the
+    /// watchdog budget (#205, #213). Read from the state reader, else the
     /// editor. A slot with neither, or none live, is not.
     pub fn slot_unresponsive(&self, track: TrackId, slot: usize) -> bool {
         let Some(entry) = self.entry(track, slot) else { return false };
@@ -1018,7 +1108,7 @@ impl Handles {
     /// The default state of plug-in `id` (Reset to Default, issue #68): a fresh instance made on
     /// the plug-in host thread, its state read and the instance destroyed there.
     pub fn begin_default_state(&self, id: &str, ch: usize) -> StateJob<Option<Vec<u8>>> {
-        let pending = self.host.submit_for(id, {
+        let pending = self.host.submit({
             let id = id.to_owned();
             move |_ctx| transit_mix::create_instance(&id, None, 48_000.0, 512, ch.max(1)).and_then(|mut made| made.plugin.save_state())
         });

@@ -4,8 +4,11 @@ use super::*;
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
         self.applied_basis();
+        let before = (self.transport.pass, self.transport.recording, self.transport.count_in.is_some());
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
+            #[cfg(feature = "clock-follow-rig")]
+            self.follow_latch_position();
             let mut live = self.plans.processing();
             let ahead = self.read.ahead(u64::from(self.sample_rate) * u64::from(self.transport.speed));
             // A failure is published through the ticket's stage (ADR 0062 section 6).
@@ -31,10 +34,26 @@ impl Audio {
             self.converter_follows_starts();
             self.publish_count_in();
         }
+        // T1' at the two render-time latches (a waiting start, a count-in's end; qualifying review
+        // 3): the look that follows every transition runs here too, before this callback ends and
+        // before Main can act on the `Started` either latch published, so the pass's capture starts
+        // in the callback that latched it (a later first look would find the ticket already consumed
+        // by an ordinary Stop and mark an interruption that never happened). It only reads the press
+        // and starts the capture: nothing it does moves a placement.
+        if (self.transport.pass, self.transport.recording, self.transport.count_in.is_some()) != before {
+            self.follow_press();
+        }
         let gain = f32::from_bits(self.shared.metro.gain.load(Ordering::Relaxed));
         let gain = if gain.is_finite() { gain.clamp(0.0, 8.0) } else { 1.0 };
+        // Clock follow (rig builds): while a source is followed the cycle is the follow step's
+        // (`follow_boundary`, on musical addresses); the timeline's own loop is never engaged.
+        #[cfg(feature = "clock-follow-rig")]
+        let local = !self.follow.active();
+        #[cfg(not(feature = "clock-follow-rig"))]
+        let local = true;
         let state = &mut self.transport;
-        if state.playing
+        if local
+            && state.playing
             && state.loop_engaged
             && let Some(range) = state.looped
             && state.render_position >= range.end
@@ -44,13 +63,20 @@ impl Audio {
             // consumed position/iteration when issuing the new event identity.
             state.change(None, state.playing, state.looped)?;
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(state.epoch));
+            // A loop wrap, not a locate: the external chase there is quiet (ADR 0071 C2).
+            if let Some(external) = &mut self.external {
+                external.mark_wrap(range.end);
+            }
             state.render_position = range.start;
             state.remainder = 0.0;
             let next = state.timeline.next_output();
             state.publish(applied::AppliedKind::Wrap, None, None, next);
         }
-        let mut frames = quantum.clamp(1, self.plans.engine().max_block());
-        if state.playing
+        // Never longer than the hosted plug-ins were prepared for (`player::hosted_block`): the
+        // cuts below only shorten the block.
+        let mut frames = quantum.clamp(1, self.plans.render_cap());
+        if local
+            && state.playing
             && state.loop_engaged
             && let Some(range) = state.looped
         {
@@ -69,6 +95,17 @@ impl Audio {
                 frames = frames.min(usize::try_from(end - state.render_position).map_err(|_| timeline_map::MapError::Arithmetic)?);
             }
         }
+        // Clock follow (rig builds): a start or stop by the followed source at this boundary, and
+        // the session samples the block covers while following plays.
+        #[cfg(feature = "clock-follow-rig")]
+        let follow_span = match self.follow_boundary(frames)? {
+            Some((span, cut)) => {
+                frames = cut;
+                Some(span)
+            }
+            None => None,
+        };
+        let state = &mut self.transport;
         let counting = state.count_in;
         if let Some(c) = counting {
             frames = frames.min(usize::try_from(c.left).unwrap_or(usize::MAX));
@@ -80,6 +117,8 @@ impl Audio {
         // is not delay-compensated and is never part of a bounce (ADR 0027 decision 1).
         let gain = if self.render_tap.as_ref().is_some_and(|t| t.busy()) { 0.0 } else { gain };
         self.plans.set_metronome(gain, click);
+        #[cfg(feature = "clock-follow-rig")]
+        self.plans.set_follow_span(follow_span);
         if let Some(marker) = &self.marker {
             marker.enter(crate::telemetry::Phase::MidiDispatch, None);
         }
@@ -95,6 +134,8 @@ impl Audio {
         let external_block = if self.external.is_some() {
             let block = self.external_block(frames);
             if let Some(external) = &mut self.external {
+                #[cfg(feature = "clock-follow-rig")]
+                external.set_follow_span(follow_span);
                 let (session, mut own) = self.plans.external_midi();
                 external.block_owned(session, &mut own, block);
             }
@@ -104,6 +145,9 @@ impl Audio {
         };
         let state = &mut self.transport;
         let block_output = state.timeline.next_output();
+        // The heard position's compensation key (ADR 0072 rule 2.2): with no block pending, the
+        // output frame presenting this block's first render sample, at the speed in force for it.
+        let heard_key = block_output.saturating_add(self.read.ahead(u64::from(self.sample_rate) * u64::from(state.speed)));
         // The render workers' deadline counts from the device callback's entry, not from here,
         // at the engine's share (#172): the device's callback reaches the engine first, so the
         // share follows the buffer the device runs (a compare when it is unchanged).
@@ -111,6 +155,11 @@ impl Audio {
         // The mixer owns each processor's suspension rules. A completed note
         // release does not prove that its envelope or any downstream tail ended.
         self.plans.render(state.render_position, frames);
+        #[cfg(test)]
+        {
+            state.heard.log_epoch = state.epoch;
+        }
+        state.heard.rendered(heard_key, frames, self.plans.engine().heard_block());
         if let Some(publisher) = &mut state.applied {
             // The compensation the engine measured in this block belongs to this plan.
             let engine = self.plans.engine();
@@ -168,9 +217,14 @@ impl Audio {
             self.publish_count_in();
         }
         let state = &mut self.transport;
+        // While following plays the block covers the session samples of its musical span.
+        #[cfg(feature = "clock-follow-rig")]
+        let covered = follow_span.unwrap_or(frames as i64);
+        #[cfg(not(feature = "clock-follow-rig"))]
+        let covered = frames as i64;
         if state.playing {
             state.render_position =
-                state.render_position.checked_add(frames as i64).filter(|p| *p <= MAX_POSITION).ok_or(timeline_map::MapError::Arithmetic)?;
+                state.render_position.checked_add(covered).filter(|p| *p <= MAX_POSITION).ok_or(timeline_map::MapError::Arithmetic)?;
         }
         Ok(())
     }
@@ -228,6 +282,17 @@ impl Audio {
         if !was_faulted && error.is_none() && (self.faulted || self.plans.faulted()) {
             error = Some(self.transport.timeline_fault.map_or(RenderError::HandlerFault, RenderError::Timeline));
         }
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_next_fill) && error.is_none() {
+            error = Some(RenderError::HandlerFault);
+        }
+        // A write report is published only after the fill that rendered it succeeded (the #614
+        // judgment's C1 fast path): a failed fill presented nothing, so its reports are omitted.
+        if was_faulted || error.is_some() {
+            self.plans.write_fill_failed();
+        } else {
+            self.plans.release_write_stamps();
+        }
         if was_faulted || error.is_some() {
             if let Some(publisher) = &mut self.transport.applied {
                 // A faulted runtime publishes nothing more: its consumers treat it as loss.
@@ -262,16 +327,26 @@ impl Audio {
     ) -> Result<(), timeline_map::MapError> {
         // fill() excludes an already-faulted local state before entering here.
         out.fill(0.0);
+        // The callback's first output frame, for the heard record without a map (rule 2.4).
+        let first_output = plans.callback_start(self.transport.timeline.next_output());
         if let Some(reader) = &mut self.clock_reader {
             self.transport.clock_map = reader.poll().map;
             self.transport.clock_now = self.clock_origin.now_ns();
         }
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(base) = external::FRAME_PRESENTATION.get() {
+            #[cfg(test)]
+            let map = match external::FRAME_NS.get() {
+                Some(per) => crate::device_clock::ClockMap::linear_ns_for_test(self.transport.clock_key, base, per),
+                None => crate::device_clock::ClockMap::linear_for_test(self.transport.clock_key, base, self.device_rate),
+            };
+            #[cfg(not(test))]
             let map = crate::device_clock::ClockMap::linear_for_test(self.transport.clock_key, base, self.device_rate);
             self.transport.clock_now = map.frame_to_host(self.transport.clock_key, self.transport.timeline.next_output(), 0).ok();
             self.transport.clock_map = Some(map);
         }
+        #[cfg(feature = "clock-follow-rig")]
+        self.follow_entry();
         if let Some(external) = &mut self.external {
             let now = self.transport.clock_now.or_else(|| self.clock_origin.now_ns());
             #[cfg(test)]
@@ -320,7 +395,7 @@ impl Audio {
                 // Only what this callback still reads (#724): up to the converter's reach at its
                 // last frame, never a whole callback started mid-callback, so the block ends with
                 // the callback and its live input is not held one callback late.
-                let quantum = self.read.reach(callback_frames - at, step, self.plans.engine().max_block())?;
+                let quantum = self.read.reach(callback_frames - at, step, self.plans.render_cap())?;
                 let coordinates = self.input_coordinates(last, callback_frames - at - 1 + rest, step);
                 self.plans.set_input_coordinates(coordinates);
                 self.render_next(quantum, actions)?;
@@ -405,6 +480,11 @@ impl Audio {
             return Ok(());
         }
         self.consumed(consumed)?;
+        // The heard record, once per callback: in its last chunk's last `consumed` (ADR 0072 rule
+        // 2.1), when the history holds every frame the callback produced.
+        if plans.rest() == 0 {
+            self.transport.publish_heard(plans.output_delay(), first_output);
+        }
         Ok(())
     }
 }

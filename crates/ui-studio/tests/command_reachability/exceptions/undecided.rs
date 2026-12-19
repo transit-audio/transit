@@ -173,8 +173,6 @@ pub const UNDECIDED: &[(&str, &str)] = &[
     ("track.playlist_promote", "undecided, found by the gate: Promote to Main Playlist; no menu path and no control [first pass: B control only; builder: D orphan]"),
     ("track.timebase", "undecided, found by the gate: Track Timebase; no menu path and no control [first pass: B control only; builder: D orphan]"),
     ("track.elastic", "undecided, found by the gate: Elastic Audio; no menu path and no control [first pass: B control only; builder: D orphan]"),
-    ("clip.edit_lock", "undecided, found by the gate: Edit Lock/Unlock; registered menu path Clip that no menu draws [first pass: B control only; builder: D orphan]"),
-    ("clip.time_lock", "undecided, found by the gate: Time Lock/Unlock; registered menu path Clip that no menu draws [first pass: B control only; builder: D orphan]"),
     ("clip.group", "undecided, found by the gate: Group; registered menu path Clip that no menu draws [first pass: B control only; builder: D orphan]"),
     ("clip.ungroup", "undecided, found by the gate: Ungroup; registered menu path Clip that no menu draws [first pass: B control only; builder: D orphan]"),
     ("clip.set_loop", "undecided, found by the gate: Set Loop; no menu path and no control [first pass: B control only; builder: D orphan]"),

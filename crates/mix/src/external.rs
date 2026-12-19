@@ -134,11 +134,14 @@ pub fn external_report(s: &Session, io: &IoMap, in_channels: u16, duplex: bool, 
 /// An External Instrument's state in a running strip.
 pub(crate) struct ExtSlot {
     pub(crate) spec: ExtSpec,
+    /// The figure the strip's latency sum last counted for the device (ADR 0072 definition 4
+    /// (c)). A slot rebuilt by a structural plan starts with none.
+    pub(crate) counted: crate::heard::Term,
 }
 
 impl ExtSlot {
     pub(crate) fn new(spec: ExtSpec) -> Self {
-        ExtSlot { spec }
+        ExtSlot { spec, counted: crate::heard::Term::default() }
     }
 
     /// Test seam (feature `testing`; ADR 0029, amendment for #742, section 14): the slot holds only
@@ -147,7 +150,8 @@ impl ExtSlot {
     /// the strip's.
     #[cfg(feature = "testing")]
     pub(crate) fn record_config(&self, w: &mut transit_state_record::Writer<'_>) {
-        let ExtSlot { spec } = self;
+        // `counted` is the heard position's observation (ADR 0072): it changes no audio.
+        let ExtSlot { spec, counted: _ } = self;
         let ExtSpec { src, latency, aligned_latency } = spec;
         w.usize(src.len());
         src.iter().for_each(|&c| w.u16(c));
@@ -251,6 +255,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 0,
             normalized_frames: None,
+            unsteady: false,
         };
         assert_eq!(spec_of(s.track(t).unwrap(), &io, 2, 48_000, &[]).unwrap().latency, 0, "not measured");
         io.set_external_latency(measured);
@@ -349,6 +354,7 @@ mod tests {
             input_ports: Vec::new(),
             device_rate: 44_100,
             normalized_frames: Some(921),
+            unsteady: false,
         });
         io.device_rate = Some(48_000);
         let slot = ExtSlot::new(spec_of(s.track(t).unwrap(), &io, 2, 48_000, &[]).unwrap());

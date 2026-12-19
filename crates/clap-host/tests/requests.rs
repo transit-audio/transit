@@ -395,12 +395,16 @@ fn a_restart_whose_activation_fails_is_faded_silence() {
         io
     };
     let wet = block(&mut p)[0][BLOCK - 1];
+    // Review G-1 of G.3: the shared activation flag follows the restart, not only the creation.
+    let refusal = p.activation_refusal().expect("the CLAP adapter shares its activation flag");
+    assert!(!refusal.load(std::sync::atomic::Ordering::Acquire), "activated at creation");
     assert!(p.load_state(b"CMD:restart-fail-now"));
     assert_eq!(transit_clap_host::service_requests().restarts_waiting, 1);
     let mut out = block(&mut p)[0].clone(); // parks
     let s = transit_clap_host::service_requests();
     assert_eq!((s.restarted, s.failed), (0, 1), "{s:?}");
     assert_eq!(p.latency(), 0);
+    assert!(refusal.load(std::sync::atomic::Ordering::Acquire) && p.refused_activation(), "the refused restart sets it");
     for _ in 0..3 {
         out.extend(block(&mut p)[0].iter().copied());
     }
@@ -408,6 +412,35 @@ fn a_restart_whose_activation_fails_is_faded_silence() {
         let want = if i < FADE { wet * (1.0 - i as f32 / FADE as f32) } else { 0.0 };
         assert!((x - want).abs() < 1e-6, "sample {i}: {x}, want {want} (never the 0.5 input)");
     }
+}
+
+/// Review T3 of G.3: a later restart whose activation succeeds clears the shared activation flag
+/// a refused one set, so a slot that read "Could not start" reads its plug-in again.
+/// Negative control: `Shared::restart` storing only a refusal (`if activated.is_none()`): the flag
+/// stays set after the successful restart.
+#[test]
+fn a_later_successful_restart_clears_the_shared_refusal_flag() {
+    let (mut p, _reader, _) = new_requests();
+    p.set_input_silent(false);
+    let block = |p: &mut Box<dyn Plugin>| {
+        let mut io = vec![vec![0.5f32; BLOCK]; 2];
+        p.process(&mut io, BLOCK);
+    };
+    block(&mut p);
+    let refusal = p.activation_refusal().expect("the CLAP adapter shares its activation flag");
+    // As in `a_restart_whose_activation_fails_is_faded_silence`: a service asks the audio side to
+    // park, a block parks, the next service restarts.
+    assert!(p.load_state(b"CMD:restart-fail-now"));
+    assert_eq!(transit_clap_host::service_requests().restarts_waiting, 1);
+    block(&mut p); // parks
+    let s = transit_clap_host::service_requests();
+    assert_eq!((s.restarted, s.failed), (0, 1), "{s:?}");
+    assert!(refusal.load(std::sync::atomic::Ordering::Acquire), "refused");
+    // The refused instance is not processing, so the next service restarts it at once.
+    assert!(p.load_state(b"CMD:restart-ok-now"));
+    let s = transit_clap_host::service_requests();
+    assert_eq!((s.restarted, s.failed), (1, 0), "the second restart activated: {s:?}");
+    assert!(!refusal.load(std::sync::atomic::Ordering::Acquire) && !p.refused_activation(), "the successful restart clears it");
 }
 
 /// Review N3: a value the host set that the plug-in has not processed yet (no block since, e.g.

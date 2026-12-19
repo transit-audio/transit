@@ -8,6 +8,8 @@ pub(crate) struct State {
     pub pending: bool,
     notice: Option<bool>,
     pub bypass: BTreeSet<u64>,
+    /// The transport button's fill and glyph as last painted, and whether it was refused then.
+    pub drawn: Option<(egui::Color32, egui::Color32, bool)>,
 }
 
 pub(crate) fn deserialize_limit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
@@ -19,6 +21,13 @@ pub(crate) fn deserialize_limit<'de, D: serde::Deserializer<'de>>(d: D) -> Resul
 impl StudioApp {
     pub(crate) fn set_low_latency(&mut self, p: &Value) -> Result<Value, String> {
         let invalid = |why: &str| format!("options.low_latency: {why}");
+        // Refused while a record operation is under way (ADR 0073 rule 3.7): the take's placement
+        // is latched against the delay of the plan it started with, so the plan's latency must
+        // not change under it. The limit is refused with the switch: it changes the same plan.
+        if self.record_engaged() {
+            self.status.set(REFUSED_RECORDING);
+            return Err(REFUSED_RECORDING.into());
+        }
         let limit = match p.get("limit_ms") {
             None => self.ui.low_latency_limit_ms,
             Some(v) => v.as_f64().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| invalid("limit_ms must be finite and nonnegative"))?,
@@ -37,8 +46,15 @@ impl StudioApp {
             self.low_latency.revision = self.low_latency.revision.wrapping_add(1);
             self.low_latency.pending = self.player.is_some();
             self.save_audio_preferences();
-            self.sync_player_session();
-            self.poll_low_latency();
+            // Applied only when `sync_allowed()` holds (ADR 0062, ruling of 2026-12-11): while a
+            // start, Locate, Record or record-off is tracked, a Stop is owed or a render runs, the
+            // publication would supersede the plan that request awaits. The frame step's session
+            // sync, gated the same way, publishes it once the request retires; until then the
+            // control shows pending.
+            if self.sync_allowed() {
+                self.sync_player_session();
+                self.poll_low_latency();
+            }
         }
         Ok(json!({"value": self.ui.low_latency, "limit_ms": self.ui.low_latency_limit_ms}))
     }
@@ -57,7 +73,12 @@ impl StudioApp {
                 let _ = player.set_monitor_armed(value);
             }
             self.save_audio_preferences();
-            self.sync_player_session();
+            // Like Low Latency, only when `sync_allowed()` holds (ADR 0062, ruling of 2026-12-11):
+            // the sync would publish a waiting Low Latency change or a pending edit and supersede
+            // the plan a pending request awaits. The setting itself is already on the Player.
+            if self.sync_allowed() {
+                self.sync_player_session();
+            }
         }
         Ok(json!({"value": self.ui.monitor_armed}))
     }
@@ -118,21 +139,29 @@ impl StudioApp {
         use crate::icons::{self, Icon};
         // An icon button the size of its neighbors, so it is the same width in every
         // state and never moves what sits to its right (#417).
-        let (r, b) = ui.allocate_exact_size(crate::transport::BUTTON_SIZE, egui::Sense::click());
-        let (fill, glyph) = look(self.ui.low_latency, self.low_latency.pending, b.hovered());
+        // While a take records the switch is refused (ADR 0073 rule 3.7): the button is drawn
+        // disabled (its look at egui's disabled alpha, the disabled-with-reason pattern), takes no
+        // click and says why in its hover.
+        let refused = self.record_engaged();
+        let sense = if refused { egui::Sense::hover() } else { egui::Sense::click() };
+        let (r, b) = ui.allocate_exact_size(crate::transport::BUTTON_SIZE, sense);
+        let (fill, glyph) = look(self.ui.low_latency, self.low_latency.pending, b.hovered() && !refused);
+        let (fill, glyph) = if refused { disabled(fill, glyph) } else { (fill, glyph) };
+        self.low_latency.drawn = Some((fill, glyph, refused));
         ui.painter().rect_filled(r, crate::theme::RADIUS, fill);
         icons::paint_in(ui.painter(), r, Icon::Zap, glyph);
         self.arrange.layout.transport.insert("low_latency".into(), [r.min.x, r.min.y, r.max.x, r.max.y]);
         self.arrange.layout.transport_icons.insert("low_latency".into(), Icon::Zap.name().into());
         crate::help::hover(ui, &b, crate::help::Id::TransportLowLatency);
         let tip = format!(
-            "{}
+            "{}{}
 {}
 Shared/Main path, including device output latency",
             self.low_latency_title(),
+            if refused { format!("\n{REFUSED_RECORDING}") } else { String::new() },
             self.engine.path_latency.text()
         );
-        if b.on_hover_text(tip).clicked() {
+        if b.on_hover_text(tip).clicked() && !refused {
             let _ = self.run("options.low_latency", json!({}));
         }
     }
@@ -141,8 +170,13 @@ Shared/Main path, including device output latency",
         ui.horizontal(|ui| {
             ui.label("Low Latency limit");
             let mut limit = self.ui.low_latency_limit_ms;
-            let b = crate::chrome::field(ui, |ui| ui.add(egui::DragValue::new(&mut limit).range(0.0..=f64::MAX).speed(0.1).suffix(" ms")));
+            // Refused with the switch while a take records (ADR 0073 rule 3.7).
+            let refused = self.record_engaged();
+            let b = crate::chrome::field(ui, |ui| {
+                ui.add_enabled(!refused, egui::DragValue::new(&mut limit).range(0.0..=f64::MAX).speed(0.1).suffix(" ms"))
+            });
             crate::help::hover(ui, &b, crate::help::Id::AudioDevicesLowLatencyLimit);
+            let b = b.on_disabled_hover_text(REFUSED_RECORDING);
             if b.changed() {
                 let _ = self.run("options.low_latency", json!({"limit_ms": limit}));
             }
@@ -154,6 +188,10 @@ Shared/Main path, including device output latency",
 
 const LABEL: &str = "Low Latency";
 const LABEL_PENDING: &str = "Low Latency (pending)";
+
+/// The refusal while a take records (ADR 0073 rule 3.7), the command's error, the status line and
+/// the controls' disabled hover alike.
+pub(crate) const REFUSED_RECORDING: &str = "Low Latency can't change during a take.";
 
 /// The button's fill and glyph. Off: the standard transport button with a `text` glyph. On: the
 /// metronome's lit look, `signal` glyph on a 35 percent `signal` fill. Pending: the lit look "half lit"
@@ -168,6 +206,11 @@ pub(crate) fn look(on: bool, pending: bool, hovered: bool) -> (egui::Color32, eg
     } else {
         (if hovered { TOKENS.button_hover } else { TOKENS.button }, TOKENS.text)
     }
+}
+
+/// A look at the disabled alpha egui dims a disabled widget by (`theme::DISABLED_ALPHA`).
+pub(crate) fn disabled(fill: egui::Color32, glyph: egui::Color32) -> (egui::Color32, egui::Color32) {
+    (fill.gamma_multiply(crate::theme::DISABLED_ALPHA), glyph.gamma_multiply(crate::theme::DISABLED_ALPHA))
 }
 
 fn notice(on: bool, count: usize, saved: f64) -> String {

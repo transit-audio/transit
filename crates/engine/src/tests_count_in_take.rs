@@ -149,7 +149,15 @@ fn a_merge_into_a_clip_two_bars_earlier_sounds_the_takes_count_in_controller() {
     assert_eq!(c.start, BAR);
     let ctrls = sequence(&e, first).ctrls;
     // Half a beat before bar 4 is two bars less half a beat into the clip, which starts at bar 2.
-    assert_eq!(ctrls, vec![CtrlEvent { tick: 8 * 960 - 480, channel: 0, kind: CtrlKind::Cc(64), value: 127 }]);
+    // The take ends a beat into bar 4 with its pedal still down, where the clip's own material
+    // resumes with its pedal up: the pedal is released there (ADR 0069 section 4.3).
+    assert_eq!(
+        ctrls,
+        vec![
+            CtrlEvent { tick: 8 * 960 - 480, channel: 0, kind: CtrlKind::Cc(64), value: 127 },
+            CtrlEvent { tick: 9 * 960, channel: 0, kind: CtrlKind::Cc(64), value: 0 },
+        ]
+    );
 }
 
 /// A record start in the zone that runs into a cycle in the zone still cuts its laps (`laps` used

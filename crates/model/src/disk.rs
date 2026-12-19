@@ -753,6 +753,40 @@ pub fn prime_session(s: &Session, pos: Samples) -> usize {
     late
 }
 
+/// Control side, while transit follows an external clock and is stopped (clock follow slice 3): a
+/// master Start or Continue landing at `pos` enters each disk-backed clip under it at the content
+/// it would have played since its start at the followed tempo (ADR 0043 item 4.3), so prime it
+/// there: at `bpm` (the tracked tempo), less `margin` samples for a tempo that moves before the
+/// start and for the Continue's snap to the master's beat; a ring holds [`WINDOW_SECS`] from
+/// there, so an entry up to that much later is still ready. Clips starting within a ring's length
+/// after `pos` are primed from their top, as [`prime_session`] does. Returns how many clips are not
+/// ready (0 when all are, or there are none).
+pub fn prime_followed(s: &Session, pos: Samples, bpm: f64, margin: Samples) -> usize {
+    if !s.pool.has_disk() || !(bpm.is_finite() && bpm > 0.0) {
+        return 0;
+    }
+    let sr = s.sample_rate;
+    // Session samples of content per session tick at the followed tempo.
+    let per_tick = sr.as_f64() * 60.0 / (bpm * transit_time::TICKS_PER_QUARTER as f64);
+    let ticks = |x: Samples| s.tempo.samples_to_ticks_f(x, sr);
+    let mut late = 0;
+    for t in s.tracks.iter().filter(|t| !t.inactive) {
+        for clip in t.clips().iter().filter(|c| !c.muted) {
+            let Some(d) = clip.source().and_then(|id| s.pool.get(id)).and_then(|a| a.disk.as_deref()) else { continue };
+            let Some(map) = StreamMap::of(clip) else { continue };
+            let ahead = Range::new(pos, pos.saturating_add(d.window() as i64));
+            if !clip.range().overlaps(&ahead) {
+                continue;
+            }
+            let entry = if clip.start < pos { ((ticks(pos) - ticks(clip.start)) * per_tick).floor() as Samples } else { 0 };
+            if !d.prime(&map, entry.saturating_sub(margin).max(0)) {
+                late += 1;
+            }
+        }
+    }
+    late
+}
+
 #[cfg(test)]
 mod tests;
 

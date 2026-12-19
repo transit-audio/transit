@@ -157,11 +157,39 @@ pub(crate) fn decode(bytes: &[u8], id: u8, session: &transit_model::Session) -> 
     Some(Action::Locate(tc.to_samples(rate, session.sample_rate).saturating_sub(session.timecode_start).max(0)))
 }
 
+/// A transport message as a device sends it: the system real-time Start, Continue and Stop, Song
+/// Position (complete or malformed) and MMC. Learned notes and controllers are not: they are the
+/// musician's own controls.
+fn is_transport_message(bytes: &[u8]) -> bool {
+    !matches!(crate::host::lifecycle::decode(bytes), crate::host::lifecycle::Decoded::Other) || bytes.first() == Some(&0xf0)
+}
+
 impl StudioApp {
+    /// Clock follow (rig builds; ADR 0043's three authority domains as the maintainer ruled them
+    /// on 2026-12-16): while a source is followed (`followed`: [`Self::followed_source`] is some)
+    /// under Transport and Clock, the MASTER owns transport. No MIDI input's transport message
+    /// reaches the host lifecycle as a transport button: not the followed source's (its Start,
+    /// Continue and Stop act in the audio callback from the received unit) and not any other
+    /// input's (a follower connected over USB echoes the master's Start, Stop and Continue, and
+    /// such an echo must never start or stop transit: rig run 6). Transit's own controls still
+    /// act: its Stop stops; its Play and Locate do nothing while following. When following ends
+    /// the buttons path is as before.
+    pub(crate) fn master_owns_transport(&self, followed: bool) -> bool {
+        transit_model::midi_sync::RIG_BUILD && followed && self.following_clock()
+    }
+
     /// V5: the offers cancelled, held and deferred work cleared, `recovering`, and the Stop the
     /// row requires; the message says "stopping" while that Stop is submitted or owed (record
     /// section 10).
     fn midi_transport_loss(&mut self) {
+        // While the followed master owns transport the button lane drives nothing, so its loss
+        // cannot have lost a transport instruction: the offers are cancelled and nothing stops (no
+        // V5 Stop: rig run 6, 2026-12-16).
+        if self.master_owns_transport(self.followed_source().is_some()) {
+            log::warn!("clock follow (rig): MIDI transport messages lost while following; offers cancelled, transit keeps following");
+            self.cancel_midi_offers();
+            return;
+        }
         if self.player.is_some() {
             let outer = std::mem::replace(&mut self.admission.active, true);
             self.lifecycle_admit(crate::host::lifecycle::Event::MidiTransportLost, None);
@@ -221,6 +249,10 @@ impl StudioApp {
         // Idle clock's tempo: the session tempo at the published stopped position (where Continue
         // resumes); the output worker latches a change at its next idle tick.
         player.idle_tempo_midi_sync(self.sync_idle_tempo());
+        // The controller chase's restoration estimate (ADR 0071 C2): each output's wire, the rest
+        // DIN; the Player sends only a changed list.
+        let rates = self.ui.midi_sync.wire_rates().into_iter().map(|(port, wire)| (port, wire_rate(wire))).collect();
+        player.configure_midi_wire_rates(rates);
         let (lost, events) = player.take_midi_buttons();
         #[cfg(test)]
         let events = [events, std::mem::take(&mut self.test_midi_buttons)].concat();
@@ -257,6 +289,7 @@ impl StudioApp {
         let followed = self.followed_source();
         let paths: Vec<crate::midi_sync::source_input::Path> = ordered.iter().map(|e| self.source_path(e, followed.as_ref())).collect();
         let skip = coalesced_with_source(&ordered, &paths, self);
+        let owns = self.master_owns_transport(followed.is_some());
         let mut queued = false;
         // A followed Stop's ingress cutoff was taken in this batch: the button messages after it
         // in the batch were taken before that cutoff, so each is judged by it again.
@@ -278,6 +311,15 @@ impl StudioApp {
                     }
                     running = self.running_for_buttons();
                     recording = self.record_engaged_for_buttons();
+                    continue;
+                }
+                Path::Buttons if owns && is_transport_message(event.raw.message()) => {
+                    log::info!(
+                        "clock follow (rig): {:02x?} from input {} (opening {}) dropped: the followed master owns transport",
+                        event.raw.message(),
+                        event.device,
+                        event.generation
+                    );
                     continue;
                 }
                 Path::Buttons if skip[i] => continue,
@@ -318,7 +360,7 @@ impl StudioApp {
                 Action::Stop if running || recording => ("transport.stop", json!({})),
                 Action::Pause if running || recording => ("transport.pause", json!({})),
                 Action::Strobe if !recording => ("transport.record", json!({})),
-                Action::Exit if recording => ("transport.record", json!({})),
+                Action::Exit if recording && !self.record_ending() => ("transport.record", json!({})),
                 Action::Record => ("transport.record", json!({})),
                 Action::FastForward => ("transport.fast_forward", json!({"seconds": 1})),
                 Action::Rewind => ("transport.rewind", json!({"seconds": 1})),
@@ -328,9 +370,14 @@ impl StudioApp {
                 _ => continue,
             };
             let refused = command == "transport.record" && !recording && !self.engine.session().tracks.iter().any(|t| t.mixer.record_arm);
+            // A mapped controller's Record presses at its arrival (ADR 0073 definition 1.6).
+            if command == "transport.record" {
+                self.press_pass.controller_arrival = Some(event.raw.host_arrival_ns);
+            }
             self.midi_transport.dispatching = true;
             let result = self.run(command, params);
             self.midi_transport.dispatching = false;
+            self.press_pass.controller_arrival = None;
             // An unarmed Record is refused; it keeps its own line below. Other refusals end here.
             if result.is_err() && !refused {
                 continue;
@@ -342,9 +389,16 @@ impl StudioApp {
                 continue;
             }
             match action {
-                Action::Stop | Action::Pause | Action::Exit => {
+                Action::Stop | Action::Pause => {
                     running = false;
                     recording = false;
+                }
+                // Record Exit follows the Record button (ADR 0069 section 1.4): a latched pass is
+                // punched out and playback continues. It ends recording for the rest of the batch,
+                // so a second Exit there is not taken as a new Record.
+                Action::Exit => {
+                    recording = false;
+                    running = self.running_after_record();
                 }
                 Action::Play | Action::Continue => {
                     running = self.running_after_start();
@@ -506,7 +560,7 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
     if changed {
         app.midi_transport_prefs_changed();
     }
-    let note = ui.add(egui::Label::new("MMC Record Exit ends recording and stops playback; it does not punch out and continue playing.").wrap());
+    let note = ui.add(egui::Label::new("MMC Record Exit punches out and playback continues, as Record does while recording.").wrap());
     drawn.push((String::new(), "midi_note", note.rect));
     ui.separator();
     // The outputs (ADR 0043 amendment 2026-12-07 (2), item 5, layout A), then the Learn block.
@@ -522,6 +576,15 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
         }
     }
     drawn
+}
+
+/// The output worker's rate for a stored wire: DIN, or the fast (USB) rate, whose figure is
+/// assumed until measured ([`transit_playback::player::midi_out::FAST_BYTE_NS`]).
+fn wire_rate(wire: transit_model::midi_sync::OutputWire) -> transit_playback::player::midi_out::WireRate {
+    match wire {
+        transit_model::midi_sync::OutputWire::Din => transit_playback::player::midi_out::WireRate::Din,
+        transit_model::midi_sync::OutputWire::Usb => transit_playback::player::midi_out::WireRate::Fast,
+    }
 }
 
 #[cfg(test)]

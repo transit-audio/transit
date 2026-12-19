@@ -30,6 +30,8 @@ pub mod debug_log;
 pub mod device_editor;
 pub mod device_window;
 pub mod devices;
+pub(crate) mod devices_outputs;
+pub(crate) mod devices_outputs_model;
 pub mod devices_row;
 pub mod diagnostics;
 pub mod drops;
@@ -37,6 +39,8 @@ pub mod edit_tools;
 mod editor_group;
 mod editor_scale;
 mod editors;
+mod external_card;
+mod external_card_model;
 mod external_instrument;
 mod external_measure;
 pub mod fades;
@@ -79,6 +83,7 @@ pub mod modal;
 pub mod modal_voice_panel;
 pub mod modulator_panel;
 pub mod multiband_panel;
+mod os_dialog;
 pub mod panel;
 pub mod panel_matrix;
 pub mod plugin_header;
@@ -89,6 +94,9 @@ pub mod presets;
 pub mod rack_panel;
 pub mod random_sequencer_panel;
 pub mod recent;
+pub mod redaction;
+#[cfg(test)]
+mod redaction_tests;
 pub mod render_measurement;
 pub mod resonator_panel;
 pub mod sampler_panel;
@@ -203,6 +211,11 @@ pub enum Dialog {
     HiddenTracks,
     /// Delete a take (#25): the take lane menu's Delete Take asks first.
     DeleteTake { track: TrackId, take: u32 },
+    /// Quit while a render runs (#781, `closing::quit_question`): one question that says Quit
+    /// cancels it, with the save choice when there are unsaved changes (`dirty`). Nothing is
+    /// cancelled until a quitting choice; Cancel puts `back`, the dialog it covered, back. `noun`
+    /// names the render ("export"), `phase` where it stands.
+    QuitRendering { dirty: bool, back: Option<Box<Dialog>>, noun: &'static str, phase: closing::QuitPhase },
 }
 
 /// An editor asked for (by `ui.set` or a menu) and not open yet: retried until the plug-in is
@@ -229,6 +242,8 @@ pub struct StudioApp {
     player_requests: host::PlayerRequests,
     /// What the host keeps across admissions: the reset generation and its barriers (ADR 0062).
     pub(crate) admission: host::Admission,
+    /// The heard position as the host last read it (ADR 0072 rules 2.12 to 2.14).
+    pub(crate) heard: host::heard::HeardView,
     /// The typed transport lifecycle (ADR 0062): the phase, the tracked requests, held and
     /// deferred work, `faulted`. The one authority for what the transport is doing.
     pub(crate) lifecycle: host::HostLifecycle,
@@ -251,11 +266,34 @@ pub struct StudioApp {
     /// `finish_pass`), whichever command or event ended the pass.
     #[cfg(test)]
     test_before_finish: Option<Box<dyn FnOnce(&mut StudioApp)>>,
+    /// Runs once in `place_pass` just before the audio take writer is joined (`Recorder::finish`):
+    /// what is on disk by then, a writer that blocks in its disk write cannot hold back.
+    #[cfg(test)]
+    test_at_writer_join: Option<Box<dyn FnOnce(&StudioApp)>>,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
     #[cfg(test)]
     finished_test_takes: Option<transit_playback::record::Takes>,
+    /// Tests: what a refused start kept, in place of the recorder's (with `finished_test_takes`).
+    #[cfg(test)]
+    finished_test_refused: Option<transit_playback::record::Unplaced>,
+    /// The writer's press lead beside `finished_test_takes` (no recorder in that seam): what
+    /// `Recorder::press_lead` would have said, so the plan's pieces are kept as production keeps
+    /// them when the writer wrote its lead.
+    #[cfg(test)]
+    pub(crate) test_press_lead: Option<transit_playback::record::press::PressLead>,
+    /// The input's round trip `T` the host reads in place of the recorder's: `Some(None)` never
+    /// known (as for an input opened on another device than the output, so an External
+    /// Instrument's return keeps its shift unknown until Stop), `Some(Some((T, exact)))` known.
+    #[cfg(test)]
+    pub(crate) test_round_trip: Option<Option<(transit_time::Samples, bool)>>,
+    /// The lines the External Instrument return's recognition and placement logged.
+    #[cfg(test)]
+    pub(crate) external_return_log: Vec<String>,
+    /// Stands in for the recorder's reason its finished takes cannot be placed (#846).
+    #[cfg(test)]
+    finished_test_unplaced: Option<String>,
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
@@ -264,6 +302,11 @@ pub struct StudioApp {
     #[cfg(test)]
     checkpoints: Vec<(std::sync::Arc<transit_model::Session>, Option<transit_engine::io::Recording>)>,
     record_start: Samples,
+    /// The press of a punch in on the fly and its lead (ADR 0073 rule 3.13).
+    press_pass: host::press::PressPass,
+    /// The pass's audio takes recording an External Instrument's return (ADR 0073 amendment
+    /// 2026-12-16), resolved at the press.
+    external_return: Vec<host::external_return::ExternalReturn>,
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
     record_clock: Option<host::RecordClock>,
@@ -275,8 +318,30 @@ pub struct StudioApp {
     midi_live_tick: u32,
     /// The MIDI take journal of the pass under way (crash recovery, K11).
     pub(crate) midi_journal: Option<transit_engine::midi_journal::Writer>,
-    /// The journal of a finished pass, until the autosave holds its clips (K13).
-    pub(crate) placed_journal: Option<host::PlacedJournal>,
+    /// The record start's ticket the MIDI pass under way latches by: with the latch's output frame,
+    /// the transport identity its journal's header names (ADR 0073 amendment 2026-12-13, part 7).
+    pub(crate) midi_ticket: Option<u64>,
+    /// The journals of finished passes, oldest first, each until a durable save holds its clips
+    /// (K13; the invariant is on `hold_journal`).
+    pub(crate) held_journals: Vec<host::PlacedJournal>,
+    /// The input opening ([`transit_playback::record::Recorder::opening`]) with the session it was
+    /// said in (the admission's reset generation: an input held open across a session replacement
+    /// keeps its opening while the new session's track ids start again), and the tracks on which
+    /// an estimated start was said there: said once per opened input on each track of a session,
+    /// recorded every time.
+    estimated_said: (Option<(u64, u64)>, Vec<TrackId>),
+    /// Since when the started audio pass's input placement has been pending, and whether the
+    /// pending notice is shown (design commit 14: said after 300 ms, gone when decided).
+    placement_pending_since: Option<(std::time::Instant, bool)>,
+    /// Stands in for the recorder's input opening in tests.
+    #[cfg(test)]
+    test_input_opening: Option<u64>,
+    /// Stands in for the recorder's pending placement in tests.
+    #[cfg(test)]
+    test_placement_pending: Option<bool>,
+    /// Every take's start outcome as recorded in the log, in order (tests read it).
+    #[cfg(test)]
+    start_outcomes: Vec<String>,
     /// Makes the next Stop see an approximate start, standing in for the recorder's latch.
     #[cfg(test)]
     test_approximate_start: bool,
@@ -360,6 +425,8 @@ pub struct StudioApp {
     loop_seen: Option<Range>,
     record_hint: Option<(f64, String)>,
     midi_transport: midi_transport::State,
+    /// Notes the MIDI output withheld, said once per track and port per playing run (ADR 0071 C2).
+    withheld: host::output_notice::Withheld,
     /// Sending sync to MIDI devices (ADR 0043 section 5): the interface's state between frames.
     midi_sync: midi_sync::State,
     /// The positions the host owns (ADR 0062 section 9, B11).
@@ -405,13 +472,11 @@ pub struct StudioApp {
     editor_group: editor_group::EditorGroup,
     /// Plug-in host threads not responding, as last reported in the status line (ADR 0018).
     host_wedged_shown: usize,
-    /// The message for a plug-in host thread stuck in a plug-in, with Save and Give up (#205).
+    /// The message for a plug-in host thread stuck in a plug-in, with Save now, Hide <plug-in>'s
+    /// windows and Later (#205; ADR 0018 F.6).
     pub host_hang: host_hang::HostHang,
     /// Slots reading "Not responding", as last reported in the status line (issue #82).
     stuck_shown: usize,
-    /// The status line's "Retry all" (glyph and label) as last drawn: shown while more than one
-    /// slot reads "Not responding" (issue #82).
-    pub retry_all_rect: Option<egui::Rect>,
     /// The hosted editor windows' header strips: preset operations under way (issue #68).
     pub plugin_header: plugin_header::HeaderState,
     /// The arrangement: gesture in progress, scroll, and last frame's layout (for `ui.inspect`).
@@ -478,6 +543,7 @@ impl StudioApp {
             player,
             player_requests: host::PlayerRequests::default(),
             admission: host::Admission::default(),
+            heard: host::heard::HeardView::default(),
             lifecycle: host::HostLifecycle::default(),
             host_now: std::time::Duration::ZERO,
             mono_epoch: std::time::Instant::now(),
@@ -489,21 +555,44 @@ impl StudioApp {
             test_fault_before_record_off: false,
             #[cfg(test)]
             test_before_finish: None,
+            #[cfg(test)]
+            test_at_writer_join: None,
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]
             finished_test_takes: None,
             #[cfg(test)]
+            finished_test_refused: None,
+            #[cfg(test)]
+            test_press_lead: None,
+            #[cfg(test)]
+            test_round_trip: None,
+            #[cfg(test)]
+            external_return_log: Vec::new(),
+            #[cfg(test)]
+            finished_test_unplaced: None,
+            #[cfg(test)]
             finished_test_midi: None,
             #[cfg(test)]
             checkpoints: Vec::new(),
             record_start: 0,
+            press_pass: Default::default(),
+            external_return: Vec::new(),
             record_clock: None,
             take_cycle: None,
             midi_live: None,
             midi_live_tick: 0,
             midi_journal: None,
-            placed_journal: None,
+            midi_ticket: None,
+            held_journals: Vec::new(),
+            estimated_said: (None, Vec::new()),
+            placement_pending_since: None,
+            #[cfg(test)]
+            test_input_opening: None,
+            #[cfg(test)]
+            test_placement_pending: None,
+            #[cfg(test)]
+            start_outcomes: Vec::new(),
             #[cfg(test)]
             test_approximate_start: false,
             #[cfg(test)]
@@ -554,6 +643,7 @@ impl StudioApp {
             loop_seen: None,
             record_hint: None,
             midi_transport: midi_transport::State::default(),
+            withheld: host::output_notice::Withheld::default(),
             midi_sync: midi_sync::State::default(),
             positions: host::Positions::default(),
             quit_requested: false,
@@ -583,7 +673,6 @@ impl StudioApp {
             host_wedged_shown: 0,
             host_hang: host_hang::HostHang::default(),
             stuck_shown: 0,
-            retry_all_rect: None,
             plugin_header: plugin_header::HeaderState::default(),
             arrange: arrange::ArrangeState::default(),
             copied: Vec::new(),
@@ -687,61 +776,25 @@ impl StudioApp {
         let wedged = p.plugin_host_wedged();
         let stuck = p.stuck_slots();
         if stuck.len() > self.stuck_shown {
-            // Issue #82: name the plug-in and the way back.
+            // Issue #82, ADR 0018 D.2: name the plug-in; it loads by itself when the call returns.
             let said = match stuck.as_slice() {
                 [(_, slot, id)] => format!(
-                    "{} is not responding (it has not finished loading); Retry on its slot loads it again",
+                    "{} is not responding (it has not finished loading); it loads when the plug-in host returns",
                     self.plugin_name(id, *slot == transit_mix::INSTRUMENT_SLOT)
                 ),
-                many => format!("{} plug-ins are not responding (they have not finished loading); Retry all loads them again", many.len()),
+                many => {
+                    format!("{} plug-ins are not responding (they have not finished loading); they load when the plug-in host returns", many.len())
+                }
             };
             self.status.set(said);
         } else if wedged > self.host_wedged_shown && stuck.is_empty() {
-            self.status.set("A plug-in is not responding; the live state of the plug-ins on its thread is not saved until it responds again");
+            let plugin = p.plugin_host_stuck().first().map_or_else(|| "A plug-in".to_string(), |s| s.plugin.to_string());
+            self.status.set(format!("{plugin} is not responding; every plug-in waits for it, and their live state is not saved until it returns"));
         } else if wedged == 0 && self.host_wedged_shown > 0 {
-            self.status.set("The plug-in that was not responding has returned; its state is saved again");
+            self.status.set("The plug-in that was not responding has returned; every plug-in answers again and its state is saved again");
         }
         self.host_wedged_shown = wedged;
         self.stuck_shown = stuck.len();
-    }
-
-    /// Makes a "Not responding" slot's plug-in again (issue #82): `plugin.retry`, as the slot's
-    /// Retry button and context menu run it.
-    pub fn retry_plugin(&mut self, t: TrackId, slot: usize) -> Result<Value, String> {
-        let slot = if slot == transit_mix::INSTRUMENT_SLOT { json!("instrument") } else { json!(slot) };
-        self.run("plugin.retry", json!({"track": t.0, "slot": slot}))
-    }
-
-    /// `plugin.retry` and `plugin.retry_all`: checked by the engine (the slot exists; not a
-    /// document change), then the player makes the plug-ins again.
-    fn retry_plugins(&mut self, id: &str, params: &Value) -> Result<Value, String> {
-        let checked = self.execute_ui(id, params).map_err(|e| {
-            self.status.set(e.to_string());
-            e.to_string()
-        })?;
-        let Some(p) = &self.player else {
-            self.status.set("Retry: no audio engine is running");
-            return Err(self.status.last_text());
-        };
-        if id == "plugin.retry_all" {
-            let n = p.retry_all_plugins();
-            self.status.set(match n {
-                0 => "No plug-in is waiting for a retry".into(),
-                1 => "Retrying 1 plug-in".into(),
-                n => format!("Retrying {n} plug-ins"),
-            });
-            return Ok(json!({"retried": n}));
-        }
-        let track = TrackId(checked["track"].as_u64().unwrap_or_default());
-        let slot = checked["slot"].as_u64().and_then(|s| usize::try_from(s).ok()).unwrap_or(transit_mix::INSTRUMENT_SLOT);
-        let plugin = checked["plugin"].as_str().unwrap_or_default().to_owned();
-        let name = self.plugin_name(&plugin, slot == transit_mix::INSTRUMENT_SLOT);
-        if !self.player.as_ref().is_some_and(|p| p.retry_plugin(track, slot)) {
-            self.status.set(format!("{name} is not waiting for a retry (only a slot that reads Not responding is)"));
-            return Err(self.status.last_text());
-        }
-        self.status.set(format!("Retrying {name}"));
-        Ok(json!({"retried": 1}))
     }
 
     /// Playback observed, as published (ADR 0062 B9): every readout reads the one published
@@ -784,6 +837,7 @@ impl StudioApp {
                 Dialog::BounceInPlace => "bounce_in_place",
                 Dialog::HiddenTracks => "hidden_tracks",
                 Dialog::DeleteTake { .. } => "delete_take",
+                Dialog::QuitRendering { .. } => "quit_rendering",
             }),
             "frame_ms": self.frame_ms,
             "audio_device": self.player.as_ref().map(|p| p.device_name.clone()),
@@ -821,6 +875,10 @@ impl StudioApp {
             "recent_menu": self.recent_menu,
             "theme": if theme::current() == egui::Theme::Light { "light" } else { "dark" },
         });
+        // ADR 0072 rule 2.12: the heard position beside the render position, and whether the host
+        // shows it as approximate.
+        v["heard_position"] = json!(self.engine.transport.heard);
+        v["heard_approximate"] = json!(self.heard.shown.map(|h| h.approximate));
         v["bounce_in_place"] = json!(self.bounce_place.layout);
         // Added apart from the literal: it is at the macro's recursion limit.
         v["midi_learn"] = midi_learn::inspect(self);
@@ -860,13 +918,37 @@ mod context_menu_reclick_tests;
 #[cfg(test)]
 mod context_menu_tests;
 #[cfg(test)]
+mod crash_enum_audio_tests;
+#[cfg(test)]
+mod crash_enum_journal_lines_tests;
+#[cfg(test)]
+mod crash_enum_journal_tests;
+#[cfg(test)]
+mod crash_enum_laps_tests;
+#[cfg(test)]
+mod crash_enum_passes_tests;
+#[cfg(test)]
+mod crash_enum_rates_tests;
+#[cfg(test)]
+mod crash_enum_return_tests;
+#[cfg(test)]
+mod crash_enum_saved_tests;
+#[cfg(test)]
+mod crash_enum_stop_tests;
+#[cfg(test)]
 mod dialog_chrome_tests;
+#[cfg(test)]
+mod external_card_tests;
 #[cfg(test)]
 mod external_measure_tests;
 #[cfg(test)]
 mod external_typing_tests;
 #[cfg(test)]
 mod groups_tests;
+#[cfg(test)]
+mod heard_player_tests;
+#[cfg(test)]
+mod heard_readers_tests;
 #[cfg(test)]
 mod help_tests;
 #[cfg(test)]
@@ -930,6 +1012,8 @@ mod pass_number_tests;
 #[cfg(test)]
 mod pre_count_ui_tests;
 #[cfg(test)]
+mod press_reasons_report_tests;
+#[cfg(test)]
 mod rack_panel_tests;
 #[cfg(test)]
 mod recent_tests;
@@ -937,6 +1021,8 @@ mod recent_tests;
 mod record_reveal_tests;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod refused_start_tests;
 #[cfg(test)]
 mod retention_failure_tests;
 #[cfg(test)]
@@ -974,11 +1060,19 @@ mod arrange_edit_tests;
 #[cfg(test)]
 mod arrange_ghost_tests;
 #[cfg(test)]
+mod arrange_locked_drop_tests;
+#[cfg(test)]
 mod arrange_loop_tests;
 #[cfg(test)]
 mod arrange_marquee_tests;
 #[cfg(test)]
 mod devices_chain_tests;
+#[cfg(test)]
+mod devices_outputs_button_tests;
+#[cfg(test)]
+mod devices_outputs_live_tests;
+#[cfg(test)]
+mod devices_outputs_model_tests;
 #[cfg(test)]
 mod devices_row_clip_tests;
 #[cfg(test)]

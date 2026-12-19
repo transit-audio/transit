@@ -126,7 +126,7 @@ fn a_join_keeps_hidden_notes_hidden_and_refuses_a_later_piece_that_holds_one() {
     let tc = super::TimeCtx::of(&s);
     let q = TICKS_PER_QUARTER;
     let note = |pitch, start, length| Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length };
-    let seq = Sequence { notes: vec![note(61, -q, q / 2), note(60, 0, q), note(64, 5 * q, q)], ctrls: Vec::new() };
+    let seq = Sequence { notes: vec![note(61, -q, q / 2), note(60, 0, q), note(64, 5 * q, q)].into(), ctrls: Vec::new() };
     let mut whole = Clip::midi(ClipId(1), "A", 96_000, 192_000, seq);
     whole.take = Some(1);
     let (left, right) = super::split_clip(&whole, 192_000, ClipId(2), tc).unwrap();

@@ -43,6 +43,7 @@ pub static FACTORY: &[(&str, &str, &str)] = factory![
     "compressor" / "Gentle",
     "expander_gate" / "Tight Drums",
     "expander_gate" / "Light Gate",
+    "multiband_dynamics" / "Neutral",
     "multiband_dynamics" / "Over the top",
     "eq_7band" / "Flat",
     "eq_7band" / "Low Cut",
@@ -212,9 +213,15 @@ impl StudioApp {
         let (t, slot) = key;
         // A recall is one instantaneous gesture on each parameter it changes (automation capture).
         let current = self.builtin_at(key).map(|i| i.params).unwrap_or_default();
+        let changes =
+            |id: &str, v: f32| current.get(id).copied().or_else(|| info.param(id).map(|p| p.default)).is_none_or(|c| (c - v).abs() > f32::EPSILON);
+        // Refused beside a take that may be shifted before anything changes (ADR 0073 Part 4): a
+        // parameter the recall changes would begin writing.
+        if values.iter().any(|(id, v)| changes(id, *v) && self.refuse_shifted_param(t, slot, id)) {
+            return;
+        }
         for (id, v) in &values {
-            let was = current.get(id).copied().or_else(|| info.param(id).map(|p| p.default));
-            if was.is_none_or(|c| (c - v).abs() > f32::EPSILON) {
+            if changes(id, *v) {
                 self.touch_param(t, slot, id, false);
             }
         }

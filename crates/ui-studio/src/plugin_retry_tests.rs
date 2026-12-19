@@ -1,4 +1,5 @@
-//! Issue #82 (escape E48): what a hosted plug-in's slot says while it loads, and Retry. A real
+//! Issue #82 (escape E48): what a hosted plug-in's slot says while it loads (no Retry since ADR 0018
+//! amendment D.2; the file keeps its name for the records that cite it). A real
 //! device-free Player whose hosted instances are made on a real plug-in host thread by a factory
 //! the test holds (a heavy instrument on a loaded machine); the display budget runs on a manual
 //! clock where the text is checked to the second.
@@ -17,6 +18,8 @@ use transit_plugin_host::{Config, Host};
 /// the stored state reaches the factory. The factory makes the built-in synth for it.
 const HOSTED: &str = "clap:transit.test.retry82";
 const SLOT: usize = transit_mix::INSTRUMENT_SLOT;
+/// A second hosted plug-in, made by the same factory, for a test that must tell two apart.
+const WAITING: &str = "clap:transit.test.waiting";
 
 #[derive(Default)]
 struct Gate {
@@ -24,6 +27,45 @@ struct Gate {
     states: Mutex<Vec<Option<Vec<u8>>>>,
     open: Mutex<bool>,
     opened: Condvar,
+    /// The plug-ins made from now on report their activation through `refused` (ADR 0018 E.4,
+    /// live use).
+    refuse: std::sync::atomic::AtomicBool,
+    /// Their shared activation flag, as a format keeps it: set while the last activation was
+    /// refused.
+    refused: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A made plug-in whose activation result is the test's flag (as a hosted plug-in whose `activate`
+/// failed or later succeeded).
+struct Refuses(Box<dyn transit_dsp::Plugin>, Arc<std::sync::atomic::AtomicBool>);
+
+impl transit_dsp::Plugin for Refuses {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, sr: f32, max_block: usize, channels: usize) {
+        self.0.prepare(sr, max_block, channels);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.0.set_param(id, value)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        for c in io.iter_mut() {
+            c.iter_mut().take(frames).for_each(|s| *s = 0.0);
+        }
+    }
+    fn refused_activation(&self) -> bool {
+        self.1.load(Ordering::SeqCst)
+    }
+    fn activation_refusal(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        Some(Arc::clone(&self.1))
+    }
 }
 
 impl Gate {
@@ -48,7 +90,11 @@ fn gated(gate: &Arc<Gate>, hold: usize) -> Factory {
                 open = gate.opened.wait(open).unwrap();
             }
         }
-        transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch)
+        let made = transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch)?;
+        if gate.refuse.load(Ordering::SeqCst) {
+            return Some(transit_mix::NewInstance { plugin: Box::new(Refuses(made.plugin, Arc::clone(&gate.refused))), ..made });
+        }
+        Some(made)
     })
 }
 
@@ -56,7 +102,6 @@ struct T {
     app: StudioApp,
     ctx: egui::Context,
     time: f64,
-    shapes: Vec<egui::epaint::ClippedShape>,
     gate: Arc<Gate>,
 }
 
@@ -78,14 +123,14 @@ impl T {
         player.set_plugin_test_hooks(PluginTestHooks {
             host: Host::new(Config { timeout, creation_timeout: creation, inline: false, ..Config::default() }),
             factory: gated(&gate, hold),
-            deferred: Arc::new(|id: &str| id == HOSTED),
+            deferred: Arc::new(|id: &str| id == HOSTED || id == WAITING),
             clock,
             slow_after,
         });
         let mut app = StudioApp::new(engine, Some(player), Services::default());
         app.ui.show_mixer = true;
         app.ui.show_devices = true;
-        let mut t = T { app, ctx: egui::Context::default(), time: 0.0, shapes: Vec::new(), gate };
+        let mut t = T { app, ctx: egui::Context::default(), time: 0.0, gate };
         t.frames(3);
         t
     }
@@ -106,7 +151,6 @@ impl T {
                 app.ui(ui);
             });
             out.textures_delta.clear();
-            self.shapes = out.shapes;
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -161,7 +205,12 @@ impl T {
     /// Puts the hosted plug-in, with stored state `state`, in `t`'s instrument slot or insert
     /// `slot`, as a reopened session holds it.
     fn host_plugin(&mut self, t: TrackId, slot: Option<usize>, state: &[u8]) {
-        let mut insert = Insert::new(HOSTED);
+        self.host_plugin_as(HOSTED, t, slot, state);
+    }
+
+    /// [`Self::host_plugin`] for plug-in `id`.
+    fn host_plugin_as(&mut self, id: &str, t: TrackId, slot: Option<usize>, state: &[u8]) {
+        let mut insert = Insert::new(id);
         insert.state = Some(transit_model::b64::encode(state));
         let s = self.app.engine.session_mut();
         let tr = s.track_mut(t).unwrap();
@@ -194,19 +243,6 @@ impl T {
     /// while the hosted one loads (the compile waits for it, #56), so `bound` holds from the start.
     fn hosted_taken(&self) -> bool {
         self.app.last_load_time(HOSTED).is_some()
-    }
-
-    /// Whether the last frame painted the retry glyph (its arc's signature) inside `r`.
-    fn retry_glyph_in(&self, r: [f32; 4]) -> bool {
-        fn arc(shape: &egui::Shape, r: egui::Rect) -> bool {
-            match shape {
-                egui::Shape::Path(p) => p.points.len() == crate::devices::RETRY_ARC_POINTS && p.points.iter().all(|q| r.contains(*q)),
-                egui::Shape::Vec(v) => v.iter().any(|s| arc(s, r)),
-                _ => false,
-            }
-        }
-        let r = egui::Rect::from_min_max(egui::pos2(r[0], r[1]), egui::pos2(r[2], r[3]));
-        self.shapes.iter().any(|s| arc(&s.shape, r))
     }
 }
 
@@ -254,7 +290,6 @@ fn the_slot_reads_loading_then_slow_then_the_plug_in_once_the_late_instance_is_a
     note(&t, &mut seen);
     assert_eq!(t.card().status, "Loading… (slow) 11 s");
     assert!(!t.card().editor_enabled, "no editor while it loads");
-    assert_eq!(t.card().retry_button, [0.0; 4], "no Retry while it is only slow");
     t.gate.open();
     assert!(t.frames_until(Duration::from_secs(10), |t| t.bound(track, SLOT) && t.card().status == "CLAP instrument"));
     note(&t, &mut seen);
@@ -263,71 +298,77 @@ fn the_slot_reads_loading_then_slow_then_the_plug_in_once_the_late_instance_is_a
     assert!(!t.app.status.contains("not responding"), "{}", t.app.status);
 }
 
-/// Issue #82: a creation past the host's creation budget reads "Not responding" on the card and
-/// the mixer row, each with a Retry button, and the status line names it. The card's Retry button
-/// makes it again with its stored state; the mixer row's context menu has Retry too.
+/// Issue #82 and ADR 0018 amendment D.2: a creation past the host's creation budget reads "Not
+/// responding" on the card and the status line names it, with no Retry anywhere (no button, no
+/// context-menu entry, no "Retry all"); when the creation returns, the slot loads by itself with its
+/// stored state, made once.
+/// Base failure: the card had a Retry button and the status line said "Retry on its slot loads it
+/// again". Negative control: put the card's Retry context entry back: the menu lists "Retry".
 #[test]
-fn a_not_responding_slot_offers_retry_on_the_card_and_the_mixer_row() {
-    let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_millis(150), 2);
+fn a_not_responding_slot_has_no_retry_and_loads_when_its_creation_returns() {
+    let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_millis(150), 1);
+    let keys = t.track("instrument");
+    t.host_plugin(keys, None, &[1]);
+    t.app.focus(keys);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.stuck(keys, SLOT)), "it reads Not responding");
+    t.frames(2);
+    let name = t.app.plugin_name(HOSTED, true);
+    assert!(
+        t.app.status.contains(&format!("{name} is not responding (it has not finished loading); it loads when the plug-in host returns")),
+        "{}",
+        t.app.status
+    );
+    let card = t.card();
+    assert_eq!(card.status, crate::devices::NOT_RESPONDING);
+    let history = |t: &mut T| t.app.engine.execute("engine.history", &json!({})).unwrap()["undo"].as_array().unwrap().len();
+    let undo = history(&mut t);
+    t.later();
+    t.click(card.rect, true);
+    assert!(!t.app.mixer.devices.menu.iter().chain(&t.app.mixer.layout.menu).any(|m| m.label == "Retry"), "no Retry entry anywhere");
+    assert!(t.app.engine.execute("plugin.retry", &json!({"track": keys.0, "slot": "instrument"})).is_err(), "the command is gone");
+    // The held creation returns: the slot loads by itself, with its stored state.
+    t.gate.open();
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.hosted_taken() && !t.stuck(keys, SLOT)), "it loaded when the call returned");
+    assert_eq!(t.card().status, "CLAP instrument");
+    assert_eq!(t.gate.calls(), 1, "made once");
+    assert_eq!(*t.gate.states.lock().unwrap(), vec![Some(vec![1])], "with its stored state");
+    assert_eq!(history(&mut t), undo, "nothing was an undo step");
+}
+
+/// ADR 0018 E.4 in live use (ruling D1, 2026-12-12): a hosted plug-in that refused to activate when
+/// it was made is said on its slot: the device card and the mixer row read "Could not start", and the
+/// tip names the plug-in and says it renders silent.
+/// Base failure: the slot read its kind ("CLAP instrument") and the row nothing; the refusal was only
+/// logged. Negative control: `Handles::capture_stored` storing `could_not_start: false`: the card
+/// reads "CLAP instrument".
+#[test]
+fn a_plug_in_that_refused_to_activate_reads_could_not_start_on_its_card_and_row() {
+    let mut t = T::new(Duration::from_secs(10), Duration::from_secs(20), Arc::new(Instant::now), Duration::from_secs(10), 0);
+    t.gate.refuse.store(true, Ordering::SeqCst);
+    t.gate.refused.store(true, Ordering::SeqCst);
     let keys = t.track("instrument");
     t.host_plugin(keys, None, &[1]);
     let fx = t.track("audio");
     t.host_plugin(fx, Some(0), &[2]);
-    t.app.focus(keys);
-    // The full mixer window: full-height strips list the insert rows (the docked pane is short).
     t.app.ui.mixer_full = true;
-    assert!(t.frames_until(Duration::from_secs(10), |t| t.stuck(keys, SLOT) && t.stuck(fx, 0)), "both read Not responding");
-    t.frames(2);
-    assert!(t.app.status.contains("2 plug-ins are not responding"), "{}", t.app.status);
-    assert!(t.app.retry_all_rect.is_some(), "Retry all shows while more than one slot is not responding");
-    let card = t.card();
-    assert_eq!(card.status, crate::devices::NOT_RESPONDING);
-    assert_ne!(card.retry_button, [0.0; 4], "the card has a Retry button");
-    assert!(t.retry_glyph_in(card.retry_button), "the card's Retry button is the painted circular arrow");
-    let row = t.row(fx, 0);
-    assert_eq!(row.status, crate::devices::NOT_RESPONDING);
-    assert_ne!(row.retry, [0.0; 4], "the mixer row has a Retry button");
-    assert!(t.retry_glyph_in(row.retry), "the row's Retry button is the painted circular arrow");
-    let history = |t: &mut T| t.app.engine.execute("engine.history", &json!({})).unwrap()["undo"].as_array().unwrap().len();
-    let undo = history(&mut t);
-    t.later();
-
-    // The card's Retry button: made again with its stored state.
-    t.click(card.retry_button, false);
-    assert!(t.frames_until(Duration::from_secs(10), |t| t.bound(keys, SLOT) && !t.stuck(keys, SLOT)), "the instrument was made again");
-    assert_eq!(t.gate.states.lock().unwrap().iter().filter(|s| s.as_deref() == Some(&[1][..])).count(), 2, "made again with its stored state");
-    assert_eq!(t.card().status, "CLAP instrument");
-    assert!(t.app.retry_all_rect.is_none(), "one slot left: no Retry all");
-    assert_eq!(history(&mut t), undo, "Retry is not an undo step");
-
-    // The mixer row's context menu.
-    t.click(t.row(fx, 0).rect, true);
-    let retry = t.app.mixer.layout.menu.iter().find(|m| m.label == "Retry").cloned().expect("a Retry entry in the row's menu");
-    t.click(retry.rect, false);
-    assert!(t.frames_until(Duration::from_secs(10), |t| t.bound(fx, 0) && !t.stuck(fx, 0)), "the effect was made again");
-    assert_eq!(t.gate.states.lock().unwrap().iter().filter(|s| s.as_deref() == Some(&[2][..])).count(), 2);
-    assert_eq!(t.row(fx, 0).status, "");
-    assert_eq!(t.gate.calls(), 4);
-}
-
-/// Issue #82: the status line's "Retry all" retries every slot that is not responding.
-#[test]
-fn retry_all_in_the_status_line_makes_every_not_responding_plug_in_again() {
-    let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_millis(150), 2);
-    let a = t.track("instrument");
-    t.host_plugin(a, None, &[5]);
-    let b = t.track("instrument");
-    t.host_plugin(b, None, &[6]);
-    assert!(t.frames_until(Duration::from_secs(10), |t| t.stuck(a, SLOT) && t.stuck(b, SLOT)));
-    t.frames(2);
-    t.later();
-    let r = t.app.retry_all_rect.expect("Retry all");
-    t.click([r.min.x + 6.0, r.min.y, r.min.x + 6.0, r.max.y], false);
-    assert!(t.frames_until(Duration::from_secs(10), |t| t.bound(a, SLOT) && t.bound(b, SLOT)), "both were made again");
-    assert!(!t.app.player.as_ref().unwrap().any_stuck());
-    assert_eq!(t.gate.calls(), 4);
-    let states = t.gate.states.lock().unwrap().clone();
-    assert_eq!(states[2..].iter().filter(|s| matches!(s.as_deref(), Some([5] | [6]))).count(), 2, "with their stored states: {states:?}");
+    t.app.focus(keys);
+    assert!(
+        t.frames_until(Duration::from_secs(10), |t| {
+            let p = t.app.player.as_ref().unwrap();
+            p.could_not_start(keys, SLOT) && p.could_not_start(fx, 0)
+        }),
+        "both refused"
+    );
+    t.frames(3);
+    assert_eq!(t.card().status, crate::devices::COULD_NOT_START);
+    assert!(t.row(fx, 0).status.ends_with(crate::devices::COULD_NOT_START), "{}", t.row(fx, 0).status);
+    let name = t.app.plugin_name(HOSTED, true);
+    assert_eq!(
+        crate::devices::could_not_start_tip(&name),
+        format!(
+            "{name} could not start: it refused to activate, so its slot renders silent. Remove or replace it, or reopen the session to try again."
+        )
+    );
 }
 
 /// Issue #75 follow-up: the Play button pulses only while the wait is on the normal path. A
@@ -360,21 +401,72 @@ fn play_pulses_while_loading_is_normal_and_goes_steady_once_the_load_is_slow() {
 }
 
 /// Issue #75 follow-up: with Play pending on a plug-in that is not responding, the button is
-/// steady and the tooltip points at Retry; after Retry loads it, the wait is over.
+/// steady and the tooltip says it loads when the plug-in host returns (no Retry, ADR 0018 D.2);
+/// once it has loaded, the wait is over.
 #[test]
-fn play_is_steady_with_the_retry_hint_while_a_plug_in_is_not_responding() {
+fn play_is_steady_with_the_not_responding_reason_until_the_plug_in_loads() {
     let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_millis(150), 1);
     let track = t.track("instrument");
     t.host_plugin(track, None, &[1]);
     assert!(t.frames_until(Duration::from_secs(10), |t| t.stuck(track, SLOT)));
     crate::host::testing::set_play_pending(&mut t.app, true);
     let name = t.app.plugin_name(HOSTED, true);
-    assert_eq!(t.app.transport_wait(), Some((format!("{name} not responding: Retry in the mixer"), false)));
+    assert_eq!(t.app.transport_wait(), Some((format!("{name} not responding: it loads when the plug-in host returns"), false)));
     crate::host::testing::set_play_pending(&mut t.app, false);
-    t.app.retry_plugin(track, SLOT).unwrap();
-    assert!(t.frames_until(Duration::from_secs(10), |t| t.bound(track, SLOT)));
+    t.gate.open();
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.hosted_taken() && !t.stuck(track, SLOT)));
     t.frames(2);
-    assert_eq!(t.app.transport_wait(), None, "retried and loaded: Play is ready");
+    assert_eq!(t.app.transport_wait(), None, "loaded: Play is ready");
+}
+
+/// Review G-1 of G.3: "Could not start" follows every activation result, not the one at creation:
+/// a plug-in that loads fine and then refuses a reactivation (a restart, a route or rate change)
+/// reads "Could not start", and one that later activates again clears it.
+/// Base failure: `could_not_start` was a snapshot taken when the slot was bound: the card kept
+/// reading "CLAP instrument". Negative control: `capture_stored` storing `Refusal::AtCreation`
+/// whatever the plug-in offers: the card never reads "Could not start".
+#[test]
+fn could_not_start_follows_a_later_refused_reactivation_and_clears_when_it_activates() {
+    let mut t = T::new(Duration::from_secs(10), Duration::from_secs(20), Arc::new(Instant::now), Duration::from_secs(10), 0);
+    t.gate.refuse.store(true, Ordering::SeqCst);
+    let keys = t.track("instrument");
+    t.host_plugin(keys, None, &[1]);
+    t.app.focus(keys);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.hosted_taken()), "it loads");
+    t.frames(3);
+    assert_eq!(t.card().status, "CLAP instrument", "activated at creation");
+    // A reactivation the plug-in refuses.
+    t.gate.refused.store(true, Ordering::SeqCst);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.card().status == crate::devices::COULD_NOT_START), "{}", t.card().status);
+    // It activates again later.
+    t.gate.refused.store(false, Ordering::SeqCst);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.card().status == "CLAP instrument"), "{}", t.card().status);
+}
+
+/// Review G-2 of G.3: while a plug-in's creation hangs and another waits behind it on the one
+/// plug-in main thread, Play is steady and its tooltip names the plug-in that is not responding,
+/// instead of pulsing "Waiting for plug-ins to load".
+/// The two plug-ins have distinct ids, so the reason is shown to name the stuck one, not the one
+/// waiting (review T1).
+/// Base failure: `load_trouble` counted only `Slow`, so the queued slot (`Behind`) gave the pulsing
+/// generic reason. Negative control: drop the `Behind` arm of `load_trouble`: the reason is
+/// "Waiting for plug-ins to load", pulsing.
+#[test]
+fn play_names_the_stuck_plug_in_while_another_waits_behind_it() {
+    let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_secs(60), 1);
+    let first = t.track("instrument");
+    t.host_plugin(first, None, &[1]);
+    let second = t.track("instrument");
+    t.host_plugin_as(WAITING, second, None, &[2]);
+    let behind = t.frames_until(Duration::from_secs(10), |t| {
+        let p = t.app.player.as_ref().unwrap();
+        p.stuck(first, SLOT) && matches!(p.slot_load(second, SLOT), Some(transit_playback::SlotLoad::Behind { .. }))
+    });
+    let reason = t.app.transport_wait();
+    t.gate.open();
+    assert!(behind, "the first reads Not responding and the second waits behind it");
+    assert_eq!(reason, Some((format!("Waiting: {HOSTED} is not responding; plug-ins load when it returns"), false)));
+    assert!(!reason.is_some_and(|(r, _)| r.contains(WAITING)), "the plug-in that waits is not the one named");
 }
 
 /// ADR 0062 B6 ("the plug-in loading override stays"): a Record from stopped is not a pending
@@ -393,7 +485,7 @@ fn a_stopped_record_keeps_the_not_responding_reason_until_its_receipt() {
     t.app.run("transport.record", json!({})).unwrap();
     assert!(crate::host::testing::record_tracked(&t.app), "the Record's receipt is outstanding");
     let name = t.app.plugin_name(HOSTED, true);
-    assert_eq!(t.app.transport_wait(), Some((format!("{name} not responding: Retry in the mixer"), false)));
+    assert_eq!(t.app.transport_wait(), Some((format!("{name} not responding: it loads when the plug-in host returns"), false)));
 }
 
 /// Issue #67: a load over 2 s is reported once in the status line when the plug-in binds, every
@@ -446,9 +538,17 @@ fn the_loading_readout_shows_the_last_load_time_and_the_tooltip_the_phase() {
     // The tooltip: elapsed, phase and the last time.
     let tip = crate::devices::load_tip(
         SlotLoad::Loading { elapsed: Duration::from_millis(12_300) },
-        "Jup-8 V",
+        "Poly Eight",
         Some(LoadPhase::Creating),
         Some(Duration::from_secs(14)),
+        None,
     );
-    assert_eq!(tip, "Loading Jup-8 V… 12.3 s (creating instance); last time 14 s");
+    assert_eq!(tip, "Loading Poly Eight… 12.3 s (creating instance); last time 14 s");
+    // Review N3 of G.3: a slot queued behind a call that is not responding names the stuck plug-in.
+    let behind = SlotLoad::Behind { elapsed: Duration::from_secs(42) };
+    assert_eq!(crate::devices::load_text(behind, None, Some("Tape Hiss Pro")), "Waiting: Tape Hiss Pro is not responding");
+    assert_eq!(
+        crate::devices::load_tip(behind, "Poly Eight", None, None, Some("Tape Hiss Pro")),
+        "Poly Eight waits behind Tape Hiss Pro, which is not responding (42 s so far); it loads when that call returns"
+    );
 }

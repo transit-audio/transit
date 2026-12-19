@@ -1,5 +1,6 @@
 //! Incremental mix and track-stem bounces.
 
+use super::offline_render::{Next, OfflineRender};
 use super::*;
 
 /// A bounce of the main mix, or of one bus, over a range, written to its file block by block so no
@@ -7,9 +8,6 @@ use super::*;
 /// progress. The file appears at its path only once complete; a bounce that fails, or is dropped
 /// unfinished, leaves any older file there alone.
 pub struct Bounce {
-    /// Offline mode for hosted plugins: they sample their parameter curves at creation, since no
-    /// editor `idle` runs during a render.
-    _offline: transit_vst3_host::OfflineScope,
     session: Arc<Session>,
     path: PathBuf,
     part: PathBuf,
@@ -19,7 +17,9 @@ pub struct Bounce {
     normalize: bool,
     /// Measuring the peak to normalize to, the first of two passes.
     measuring: bool,
-    render: transit_mix::RangeRender,
+    /// Through the plug-in main thread (ADR 0018 E): preparing, then a block at a time with the
+    /// servicing check between blocks.
+    render: OfflineRender,
     block: Vec<Vec<f32>>,
     done: usize,
     gain: f32,
@@ -82,13 +82,10 @@ impl Bounce {
             let _ = std::fs::remove_file(&part);
             EngineError::Io(format!("{}: {err}", path.display()))
         })?;
-        // Hosted plug-ins are created while the render is compiled: offline mode must already be on.
-        let offline = transit_vst3_host::offline_scope();
-        let render = transit_mix::RangeRender::try_new(&s, bus, r, 1024)
-            .map_err(|err| EngineError::Io(format!("{}: the session could not be prepared for rendering: {err:?}", path.display())))?;
+        // Hosted plug-ins are made on the plug-in main thread, in offline mode there (ADR 0018 E.1, E.7).
+        let render = OfflineRender::start(transit_mix::RangeRender::prepare(&s, bus, r, 1024), "Export");
         let meter = transit_dsp::meter::LoudnessMeter::new(s.sample_rate.as_f64() as f32, channels);
         Ok(Bounce {
-            _offline: offline,
             session: s,
             path: path.to_path_buf(),
             part,
@@ -119,7 +116,25 @@ impl Bounce {
     /// The hosted MIDI effect stages silent for part of the render so far (ADR 0064, 7.5; see
     /// [`transit_mix::RangeRender::silent_midi_effects`]): read after the bounce finished.
     pub fn silent_midi_effects(&self) -> Vec<transit_mix::SilentStage> {
-        self.render.silent_midi_effects()
+        self.render.render().map(transit_mix::RangeRender::silent_midi_effects).unwrap_or_default()
+    }
+
+    /// What the hosted inserts and instruments reported (ADR 0018 E.4, first class): read after
+    /// the bounce finished (the last pass's render, the one written).
+    pub fn plugin_issues(&self) -> Vec<PluginIssue> {
+        self.render.issues()
+    }
+
+    /// What the bounce waits for ("Waiting for <plug-in>: …"), while it prepares or its instances
+    /// are serviced.
+    pub fn waiting_for(&self) -> Option<String> {
+        self.render.waiting_for()
+    }
+
+    /// Blocks at most `max` (at most 50 ms) while the bounce waits for the plug-in main thread; at
+    /// once otherwise. For a bounce stepped off the UI thread (ADR 0018 E.2).
+    pub fn settle(&self, max: std::time::Duration) {
+        self.render.settle(max);
     }
 
     /// How far along the bounce is, from 0 to 1.
@@ -132,12 +147,16 @@ impl Bounce {
         }
     }
 
-    /// Renders blocks until `more` returns false (at least one per call). Returns the finished
-    /// bounce once its file is complete.
+    /// Renders blocks until `more` returns false (at least one per call, unless the render waits
+    /// for the plug-in main thread: then it returns at once, see [`Bounce::waiting_for`]). Returns
+    /// the finished bounce once its file is complete.
     pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<Bounced>> {
         loop {
-            match self.render.next_block() {
-                Some((chunk, n)) => {
+            let context = self.path.display().to_string();
+            match self.render.next_step().map_err(|e| e.into_engine(&context))? {
+                Next::Waiting => return Ok(None),
+                Next::RunIn => {}
+                Next::Block(chunk, n) => {
                     fill(&mut self.block, chunk, n, self.fold, self.gain);
                     self.done += n;
                     self.peak = self.peak.max(transit_dsp::offline::peak(&self.block));
@@ -148,16 +167,15 @@ impl Bounce {
                         }
                     }
                 }
-                None if self.measuring => {
+                Next::Done if self.measuring => {
                     self.gain = if self.peak > 0.0 { transit_dsp::db_to_gain(-0.1) / self.peak } else { 1.0 };
                     self.peak = 0.0;
                     self.done = 0;
                     self.measuring = false;
-                    self.render = transit_mix::RangeRender::try_new(&self.session, self.bus, self.range, 1024).map_err(|err| {
-                        EngineError::Io(format!("{}: the session could not be prepared for rendering: {err:?}", self.path.display()))
-                    })?;
+                    // A second render with its own instances (one render id per render).
+                    self.render = OfflineRender::start(transit_mix::RangeRender::prepare(&self.session, self.bus, self.range, 1024), "Export");
                 }
-                None => return self.finish().map(Some),
+                Next::Done => return self.finish().map(Some),
             }
             if !more() {
                 return Ok(None);
@@ -165,12 +183,23 @@ impl Bounce {
         }
     }
 
-    /// Renders the whole bounce (see [`Bounce::step`]).
+    /// Renders the whole bounce on this thread (see [`Bounce::step`]), waiting for the plug-in main
+    /// thread in waits of at most 50 ms (ADR 0018 E.2). Not for the studio's UI thread.
     pub fn run(mut self) -> Result<Bounced> {
+        self.run_until(&|| false).map(|(done, _)| done)
+    }
+
+    /// [`Bounce::run`] that stops with "Export cancelled" once `cancelled` says so (checked between
+    /// waits and blocks); also returns the plug-in report.
+    pub fn run_until(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(Bounced, Vec<PluginIssue>)> {
         loop {
-            if let Some(done) = self.step(|| true)? {
-                return Ok(done);
+            if cancelled() {
+                return Err(EngineError::Io("Export cancelled".into()));
             }
+            if let Some(done) = self.step(|| !cancelled())? {
+                return Ok((done, self.plugin_issues()));
+            }
+            self.settle(super::offline_render::WAIT);
         }
     }
 
@@ -231,6 +260,27 @@ fn fill(block: &mut Vec<Vec<f32>>, chunk: &[Vec<f32>], n: usize, fold: Option<Ch
     }
 }
 
+/// Whether `t` gets a stem of its own: an audio, instrument or MIDI track, or a track that takes an
+/// instrument output (ADR 0068 decision 5.5 (a): a receiving track is an aux, but it is a part of the
+/// performance, not a return). Every stem path selects with this; each still skips by the track's
+/// own mute and active state as it does.
+pub(crate) fn stem_track(t: &transit_model::Track) -> bool {
+    matches!(t.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) || t.audio_from.as_ref().is_some_and(|a| !a.parked)
+}
+
+/// Sets `copy` (a render copy of `s`) up for the stem of `id` (ADR 0068 decision 5.5): only `id`
+/// soloed, solo-safe cleared on every track (b), and the tracks that take `id`'s instrument outputs
+/// muted (c), so a source's stem is its main output alone and a receiving track's stem leaves its
+/// source soloed out at its fader, its instrument still running. Every other mute is the session's.
+pub(crate) fn isolate_stem(s: &Session, copy: &mut Session, id: TrackId) {
+    let receivers: Vec<TrackId> = transit_model::audio_from::receivers(s, id).map(|t| t.id).collect();
+    for (t, orig) in copy.tracks.iter_mut().zip(&s.tracks) {
+        t.mixer.solo = t.id == id;
+        t.mixer.solo_safe = false;
+        t.mixer.mute = orig.mixer.mute || receivers.contains(&t.id);
+    }
+}
+
 /// Bounce one file per audio/instrument track (each soloed, so its sends and auxes are included)
 /// into `dir`. Returns the written paths.
 pub fn bounce_stems(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions) -> Result<Vec<String>> {
@@ -239,28 +289,11 @@ pub fn bounce_stems(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions) -> Re
 
 /// [`bounce_stems`] in the main format, or folded down to stereo when `fold_stereo`.
 pub fn bounce_stems_with(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions, fold_stereo: bool) -> Result<Vec<String>> {
-    let s = e.session();
-    check_bounce_range(s, r, "file.bounce_stems")?;
-    let stems: Vec<(TrackId, String)> = s
-        .tracks
-        .iter()
-        .filter(|t| matches!(t.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) && !t.inactive && !t.mixer.mute)
-        .map(|t| (t.id, t.name.clone()))
-        .collect();
-    // Refused before the first stem is written; each stem's bounce checks its own render again.
-    let ids: Vec<TrackId> = stems.iter().map(|x| x.0).collect();
-    DiskReads::refuse(s, "file.bounce_stems", Some(&ids), r)?;
-    make_dir(dir)?;
-    let ext = transit_audio_io::encode_extension(opts.format);
-    let mut out = Vec::new();
-    let mut solo = Arc::new(s.clone());
-    for (id, name) in stems {
-        for t in &mut Arc::make_mut(&mut solo).tracks {
-            t.mixer.solo = t.id == id;
-        }
-        let path = Path::new(dir).join(format!("{} - {}.{ext}", sanitize_name(&s.name), sanitize_name(&name)));
-        Bounce::with_options(Arc::clone(&solo), &path, r, opts, BounceOptions { fold_stereo, ..BounceOptions::default() })?.run()?;
-        out.push(path.to_string_lossy().into_owned());
-    }
-    Ok(out)
+    bounce_stems_reporting(e, dir, r, opts, fold_stereo).map(|(files, _)| files)
+}
+
+/// [`bounce_stems_with`], and the plug-in report's entries of every stem (ADR 0018 E.4, each once):
+/// [`super::StemsJob`] run to completion on this thread (the command form).
+pub fn bounce_stems_reporting(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions, fold_stereo: bool) -> Result<(Vec<String>, Vec<String>)> {
+    super::StemsJob::new(e, dir, r, opts, fold_stereo)?.run()
 }

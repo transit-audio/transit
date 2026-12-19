@@ -78,6 +78,16 @@ pub(crate) struct Admission {
     pub(crate) record_from_stopped: bool,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
+    /// The pass's end, in session samples since its latch, from the receipt of the record-off that
+    /// ended it while playback continued (ADR 0069 section 1.5): the frame the audio thread applied
+    /// it at. Set only for the pass whose ticket the receipt names; the placement takes it.
+    pub(crate) pass_end: Option<Samples>,
+    /// Clock follow (rig builds, S7): the same record-off's FOLLOWED position, latch-relative in
+    /// session samples, when the pass latched at a followed position and following played: the
+    /// MIDI's end and cut (the audio's stays `pass_end`). Rewritten at every receipt that sets
+    /// `pass_end`; the placement takes it only with `pass_end`.
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) follow_midi_end: Option<Samples>,
     /// The application evidence reader (ADR 0043 section 5): the runtime it reads and the newest
     /// publication it applied to the ledger.
     pub(crate) evidence: lifecycle::EvidenceIntake,
@@ -136,6 +146,11 @@ impl Admission {
         if let Some(first @ None) = &mut self.noted_during {
             *first = Some(text.to_owned());
         }
+    }
+
+    /// The first refusal noted in the admission under way, if any (its cause).
+    pub(crate) fn noted_cause(&self) -> Option<&str> {
+        self.noted_during.as_ref().and_then(|n| n.as_deref())
     }
 
     /// A refusal of the session publication, the nested reopen's returned error, or a start
@@ -484,6 +499,12 @@ impl StudioApp {
                 self.apply_sim_request(r, &mut reqs);
                 continue;
             }
+            // Clock follow (rig builds, slice 4): while the followed master owns transport a local
+            // Play joins it or waits for its Start; the Player is not commanded.
+            #[cfg(feature = "clock-follow-rig")]
+            if self.follow_local_request(&r) {
+                continue;
+            }
             match r {
                 TransportRequest::ResetSession => self.reset_session(),
                 TransportRequest::Record => {
@@ -619,7 +640,12 @@ impl StudioApp {
                 }
             }
             TransportRequest::Record => {
-                if self.record_engaged() {
+                if self.engine.transport.recording && self.is_playing() && self.sim_count_in.is_none() {
+                    // Tables B (ADR 0069 section 9.9): Record while a pass records punches out at
+                    // once; the simulation keeps playing.
+                    self.admission.note_submitted();
+                    self.finish_recording();
+                } else if self.record_engaged() {
                     self.stop_play();
                 } else {
                     self.start_recording();
@@ -677,3 +703,7 @@ impl StudioApp {
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 mod admission_tests;
+
+#[cfg(test)]
+#[path = "admission_fence_tests.rs"]
+mod admission_fence_tests;

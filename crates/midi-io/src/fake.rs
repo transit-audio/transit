@@ -183,6 +183,12 @@ impl Fake {
         Self::push_input(&mut state, name, id)
     }
 
+    /// Plugs in an input with the given id, as a device that comes back after an unplug with the
+    /// same interface path, and returns its key.
+    pub fn add_input_with_id(&self, name: &str, id: &str) -> PortKey {
+        Self::push_input(&mut lock(&self.state), name, id.to_owned())
+    }
+
     /// Plugs in an input with no id (a backend with unstable ids) and returns its key.
     pub fn add_input_anonymous(&self, name: &str) -> PortKey {
         Self::push_input(&mut lock(&self.state), name, String::new())

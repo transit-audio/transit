@@ -113,7 +113,7 @@ pub fn replace_line(reply: &Value) -> String {
 }
 
 pub(crate) fn pick(app: &mut StudioApp, dev: Dev) {
-    let Some(folder) = app.services.pick_open.as_ref().and_then(|pick| pick("folder", None)) else { return };
+    let Some(folder) = app.os_pick_open("folder", None) else { return };
     let loaded_pads = super::patch_at(app.engine.session(), dev.key).is_some_and(|p| p.pads.iter().any(|q| q.zone.is_some()));
     if !loaded_pads {
         let Some(reply) = command(app, dev, &folder, true, false) else { return };

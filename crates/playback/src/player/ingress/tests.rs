@@ -19,6 +19,7 @@ fn monitor_sysex_capture_reaches_unrouted_monitor_with_loss_counts_and_no_ingres
     let key = fake.add_input("SysEx capture");
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 3,
@@ -79,6 +80,7 @@ fn sysex_sent_once_the_routes_are_acknowledged_reaches_the_monitor() {
     let key = fake.add_input("Acknowledged");
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 3,
@@ -115,6 +117,7 @@ fn sysex_sent_once_the_routes_are_acknowledged_reaches_a_monitor_switched_on_bet
     let key = fake.add_input("Switched on later");
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 3,
@@ -155,6 +158,7 @@ fn monitored_with(enabled: bool, config: InputConfig) -> (monitor::Hub, Pump, Fa
     let key = fake.add_input("Zero cost");
     let (handle, consumer) = fake.io().open_input(&key, config).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 3,
@@ -329,6 +333,8 @@ pub(super) fn pump(lane: action_lane::Control<Packet, ActionResult>) -> (SyncSen
             maps: None,
             map_out: rtrb::RingBuffer::new(MAP_CAPACITY).0,
             resumed: 0,
+            follow: None,
+            follow_readout: Arc::default(),
             between_check_and_push: None,
             after_routes_applied: None,
         },
@@ -336,6 +342,7 @@ pub(super) fn pump(lane: action_lane::Control<Packet, ActionResult>) -> (SyncSen
 }
 fn input(consumer: InputConsumer, permit: sources::Permit) -> Update {
     Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,
@@ -780,6 +787,7 @@ fn one_raw_consumer_fans_out_with_independent_channels_and_identical_timestamps(
     let a = route();
     let b = Route { target: (TrackId(8), transit_mix::INSTRUMENT_SLOT, SlotGen::VACANT), channels: 1 << 1, ..a };
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,
@@ -831,6 +839,7 @@ fn reconfiguration_retires_only_removed_routes_and_new_routes_skip_old_raw_offer
     let (handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     let target = route();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,
@@ -886,6 +895,7 @@ fn pending_initial_route_preserves_post_boundary_input_until_acknowledged() {
     let key = fake.add_input("Initial route pending");
     let (handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,
@@ -933,6 +943,7 @@ fn monitor_on_a_route_attached_later_keeps_its_backlog_and_the_monitor_sees_each
     let key = fake.add_input("Monitored, route pending");
     let (handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,
@@ -984,6 +995,7 @@ fn monitor_on_a_port_without_an_admitting_route_is_trimmed_past_512_pending() {
     let key = fake.add_input("Unrouted flood");
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,
@@ -1060,6 +1072,7 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     let echoing = Route { echo: true, ..route() };
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: 1,

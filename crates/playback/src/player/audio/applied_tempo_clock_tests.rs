@@ -204,13 +204,26 @@ fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_lo
         assert_on_the_beat_counting(&name, &trace, 200.0, !song, true, 280, 1.0);
         // The count is exact: once the sweep is over every Clock is on transit's beat again.
         let last_tempo = trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).map(|r| r.0).max().unwrap();
+        let (mut early, mut late) = (0.0f64, 0.0f64);
         for (at, pulse, transit) in counted(&trace, 200.0, !song) {
             let d = pulse as f64 - transit;
             let off = if song { d } else { d - 96.0 * (d / 96.0).round() };
+            (early, late) = (early.max(off), late.max(-off));
             if at > last_tempo + 500_000_000 {
                 assert!(off.abs() < 0.1, "{name}: after the sweep the receiver's pulse {pulse} at {at} against transit's {transit}");
             }
         }
+        // Limit (a) through the callback (a rising sweep, so each dropped span speeds up): a bridge
+        // clock comes early, never late (within the 0.1 pulse of the presentation rounding), and
+        // strictly less than a whole pulse early. That is the bound for any merged bridge whose
+        // span runs at one tempo or slows: n clocks spread evenly over crossings a pulse apart come
+        // at most (n - 1) / n of a pulse early, below 1 whatever n. It does NOT hold when the tempo
+        // rises 2x or more inside one bridged span (1 pulse at 2x, 1.125 at 2.5x, 1.5 at 4x, the
+        // count kept: `clock::bridge_tolerance_tests`); this sweep rises about 1.2x per bridge.
+        // Measured here: 0.746 early, 0.002 late, both modes; asserted: the bound, not the measure.
+        eprintln!("limit (a) through the callback, {name}: {early:.3} of a pulse early at worst, {late:.3} late");
+        assert!(late < 0.1, "{name}: a bridge clock {late} of a pulse late");
+        assert!(early < 1.0, "{name}: a bridge clock {early} of a pulse early");
     }
 }
 
@@ -270,10 +283,11 @@ fn a_tempo_edit_with_delay_compensation_keeps_audio_and_clock_on_the_same_beat()
         session.tempo.set_tempo(0, 120.0).unwrap();
         let sr = session.sample_rate;
         let t = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
-        let notes = (0..256).map(|b| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: b * Q, length: Q / 4 }).collect();
+        let notes =
+            (0..256).map(|b| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: b * Q, length: Q / 4 }).collect::<Vec<_>>();
         let end = session.tempo.tick_to_samples(256 * Q, sr);
         let tr = session.track_mut(t).unwrap();
-        tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "beats", 0, end, Sequence { notes, ..Default::default() }));
+        tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "beats", 0, end, Sequence { notes: notes.into(), ..Default::default() }));
         tr.instrument = Some(Insert::new("clap:test.impulse"));
         let held = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         session.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));

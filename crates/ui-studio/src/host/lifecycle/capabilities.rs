@@ -100,6 +100,13 @@ impl StudioApp {
         self.record_engaged()
     }
 
+    /// RecordEnding: a punch-out is finishing its take (ADR 0069 section 9). MMC Record Exit is
+    /// ignored there: the pass already ends, and an Exit taken as Record would be deferred and
+    /// punch in again after placement.
+    pub(crate) fn record_ending(&self) -> bool {
+        self.player.is_some() && matches!(self.lifecycle.phase, super::TransportPhase::RecordEnding { .. })
+    }
+
     /// The Record button is lit: WaitingForClock or Recording (tables C, the phase for display;
     /// the simulated transport: its recording flag).
     pub(crate) fn record_lit(&self) -> bool {

@@ -213,7 +213,7 @@ mod tests {
         seq.notes.push(Note { pitch: 93, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 2 * q });
         let s = e.session_mut();
         let cid = s.new_clip_id();
-        crate::edit::place_clip(s, t, Clip::midi(cid, "note", 0, 48_000 * 4, seq));
+        assert!(crate::edit::place_clip(s, t, Clip::midi(cid, "note", 0, 48_000 * 4, seq)));
         let out = transit_mix::render_range(e.session(), Range::new(0, 48_000 * secs), 512);
         let n = out[0].len().max(1) as f32;
         (out[0].iter().map(|x| x * x).sum::<f32>() / n).sqrt()

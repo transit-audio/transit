@@ -277,9 +277,26 @@ pub struct CallbackBudget {
     /// Frames of the device callback after the conversion chunk being filled (0 when the callback
     /// is one chunk): the live input's anchor pairs the callback's last frame (#709).
     rest: usize,
+    /// The output delay the callback's stamp claims, in nanoseconds (`None`: an invalid stamp), for
+    /// the heard record (ADR 0072 rules 2.4 and 2.12).
+    output_delay_ns: Option<u64>,
+    /// The output frame of the callback's first frame, set by its first chunk: rule 2.4's
+    /// presented frame without a map counts back from it, as the mapped form does.
+    first_output: Option<u64>,
 }
 
 impl CallbackBudget {
+    /// The device adapter, once per callback: the output delay its stamp claims.
+    pub(super) fn set_output_delay(&mut self, stamp: crate::device_clock::Stamp) {
+        let claimed = stamp.backend_frame_ns.checked_sub(stamp.backend_callback_ns).and_then(|d| u64::try_from(d).ok());
+        self.output_delay_ns = claimed.filter(|_| stamp.quality != crate::device_clock::Quality::Invalid);
+    }
+
+    /// The output delay the callback's stamp claims (`None`: no valid stamp in this callback).
+    pub(crate) fn output_delay(&self) -> Option<u64> {
+        self.output_delay_ns
+    }
+
     /// The device adapter, before each conversion chunk: the callback's frames after it.
     pub(super) fn set_rest(&mut self, frames: usize) {
         self.rest = frames;
@@ -289,12 +306,18 @@ impl CallbackBudget {
     pub(crate) fn rest(&self) -> usize {
         self.rest
     }
+
+    /// Each chunk, before it renders: `next_output` is its first output frame. The first chunk's
+    /// is kept, and returned for every chunk: the callback's first output frame.
+    pub(crate) fn callback_start(&mut self, next_output: u64) -> u64 {
+        *self.first_output.get_or_insert(next_output)
+    }
 }
 
 // Only the parent device adapter can mint production tokens. Tests are inside this
 // module so no public constructor or Default implementation is needed for fixtures.
 pub(super) fn callback_scope() -> CallbackBudget {
-    CallbackBudget { serviced: false, deferral_counted: false, rest: 0 }
+    CallbackBudget { serviced: false, deferral_counted: false, rest: 0, output_delay_ns: None, first_output: None }
 }
 
 #[derive(Default)]
@@ -305,6 +328,9 @@ struct Counters {
     deferred: AtomicU64,
     age: AtomicU64,
     maximum_age: AtomicU64,
+    /// The most frames one hosted `process` call carries on this device (`player::hosted_block`),
+    /// 0 until the device's buffer is known: written on control, read by every render.
+    hosted_block: AtomicUsize,
 }
 
 /// Identity of this actual pair, independent of numeric device/plan generations.
@@ -361,10 +387,9 @@ const NO_MARK: u64 = u64::MAX;
 /// can adopt a plan (and publish a record naming it) its map is here already.
 ///
 /// Retention (ADR 0066 section 6, "The map book"): the book keeps a plan's map until the readers
-/// have consumed every record that can name it. Each live reader holds a [`MapWatermark`]: set when
-/// it starts, before it reads its first record, to the plan the control side last named active
-/// (every record it can read names that plan or a newer one), then raised to the newest plan a
-/// record it consumed named; withdrawn when the reader ends. Besides the active plan's map and the
+/// have consumed every record that can name it. Each live reader holds a [`MapWatermark`]: at 0
+/// (every map kept) from when it starts until it consumes its first record, then raised to the
+/// newest plan a record it consumed named; withdrawn when the reader ends. Besides the active plan's map and the
 /// newest [`MAP_BOOK`] others, the book keeps every map at or after the lowest watermark, up to
 /// [`MAP_BOOK_BOUND`] maps besides the active plan's (the oldest go first, never the active plan's).
 /// A reader that asks for an evicted plan finds nothing and fails closed. Records name plans in
@@ -373,8 +398,6 @@ const NO_MARK: u64 = u64::MAX;
 /// lock, and a watermark is one atomic.
 pub struct MapBook {
     maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
-    /// The active plan the control side last named in [`Self::issue`].
-    active: AtomicU64,
     /// Each reader's watermark (a plan generation), [`NO_MARK`] for a free slot.
     marks: [AtomicU64; MAP_BOOK_READERS],
 }
@@ -385,7 +408,6 @@ impl Default for MapBook {
             // The bound, the active plan's map and the one pushed before an eviction: keeping
             // them never reallocates.
             maps: std::sync::Mutex::new(Vec::with_capacity(MAP_BOOK_BOUND + 2)),
-            active: AtomicU64::new(PlanGeneration::EMPTY.get()),
             marks: std::array::from_fn(|_| AtomicU64::new(NO_MARK)),
         }
     }
@@ -412,20 +434,20 @@ impl Drop for MapWatermark {
 }
 
 impl MapBook {
-    /// A reader starts: its watermark, set before it reads its first record to the plan the control
-    /// side last named active. The slot is claimed at generation 0 first (everything kept), so an
-    /// [`Self::issue`] running meanwhile either sees the claim or named its active plan before the
-    /// watermark reads it. `None` when every slot is held: that reader is kept for by issue order
-    /// only, as before the watermark.
+    /// A reader starts: its watermark, claimed at generation 0 (every map kept, within the bound)
+    /// and left there until the reader consumes its first record ([`MapWatermark::consumed`]). A
+    /// record published before the callback adopted the plan the control side last named active
+    /// names an older plan, so a watermark started at that active plan would not cover it (review
+    /// r2; ADR 0066 section 6, "The map book", 2026-12-11). `None` when every slot is held (one
+    /// output worker per book takes one, so only a ninth reader at once): that reader is kept for by
+    /// issue order only, as before the watermark.
     pub fn watch(self: &Arc<Self>) -> Option<MapWatermark> {
         let slot = self.marks.iter().position(|mark| mark.compare_exchange(NO_MARK, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok())?;
-        self.marks[slot].store(self.active.load(Ordering::SeqCst), Ordering::SeqCst);
         Some(MapWatermark { book: Arc::clone(self), slot })
     }
 
     /// The plan `plan` was issued with the tempo map `map`, while `active` is the active plan.
     pub fn issue(&self, plan: PlanGeneration, map: Arc<transit_time::TempoMap>, active: PlanGeneration) {
-        self.active.store(active.get(), Ordering::SeqCst);
         let low = self.marks.iter().map(|mark| mark.load(Ordering::SeqCst)).min().unwrap_or(NO_MARK);
         let mut maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         maps.retain(|(generation, _)| *generation != plan);
@@ -487,6 +509,10 @@ pub struct Control {
     /// The render measurement mailbox's one consumer (#174, the tail measurement), taken before the engine went to the
     /// audio side; control-side only (the lock is never touched by the callback).
     measurement: Option<std::sync::Mutex<transit_rt::worker_set::queue::MeasurementReader>>,
+    /// The live engine's write stamps (ADR 0058, amendment 2026-12-10, P.8): the consumer of the
+    /// ring the audio thread reports into, taken before the engine went to the audio side;
+    /// control-side only (the lock is never touched by the callback).
+    write_stamps: std::sync::Mutex<transit_mix::WriteStamps>,
 }
 
 /// Borrowed by audio, anchored by control until quiescence. The caller owns transport and
@@ -534,6 +560,10 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
     }
     let strip_faults = mix.strip_faults();
     let measurement = mix.render_measurement_reader().map(std::sync::Mutex::new);
+    let write_stamps = std::sync::Mutex::new(mix.write_stamps());
+    // This engine's presentation is confirmed by the Player's callback: its write reports are held
+    // until the fill that rendered them succeeded (ADR 0058 P.8, #614).
+    mix.confirm_write_stamps(true);
     (
         Control {
             compiler: PlanCompiler::new(target, limits),
@@ -555,6 +585,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
             counters: Arc::clone(&counters),
             strip_faults,
             measurement,
+            write_stamps,
         },
         Audio { port: audio_port, mix, buffers, status_tx, counters, deferred_age: 0, maximum_age: 0, coordinates: None },
     )
@@ -706,6 +737,19 @@ impl Control {
     pub(super) fn can_prepare(&self) -> bool {
         self.port.credits() != 0
     }
+    /// The most frames one hosted `process` call carries on this device (`player::hosted_block`),
+    /// once the device's buffer is known: hosted instances made from now on are prepared for it,
+    /// and from the next block on no render is longer ([`Audio::render_cap`]). Clamped to the
+    /// engine's buffers.
+    pub fn set_hosted_block(&mut self, frames: usize) {
+        let frames = frames.clamp(1, self.target.max_block as usize);
+        self.counters.hosted_block.store(frames, Ordering::Release);
+    }
+    /// [`Control::set_hosted_block`]'s figure; `None` until it is set (hosted instances are then
+    /// prepared for the engine's buffers, which no render exceeds).
+    pub fn hosted_block(&self) -> Option<usize> {
+        Some(self.counters.hosted_block.load(Ordering::Acquire)).filter(|&n| n > 0)
+    }
     pub(super) fn issued(&self) -> PlanGeneration {
         self.issued
     }
@@ -760,6 +804,31 @@ impl Control {
     /// Copies and acknowledges the render measurement response, if one has arrived.
     pub fn read_render_measurement(&self) -> Option<transit_rt::worker_set::queue::Measurement> {
         self.measurement.as_ref().and_then(|m| m.lock().ok().and_then(|mut r| r.read()))
+    }
+
+    /// Moves the write stamps the live engine has reported since the last call into `out`, oldest
+    /// first (ADR 0058 P.8). Control or interface side; never waits for the audio side.
+    pub fn take_write_stamps(&self, out: &mut Vec<transit_mix::WriteStamp>) {
+        if let Ok(mut r) = self.write_stamps.lock() {
+            r.drain(out);
+        }
+    }
+
+    /// The write stamps this engine dropped because its ring was full (limit L9; never reset).
+    pub fn write_stamps_dropped(&self) -> u64 {
+        self.write_stamps.lock().map_or(0, |r| r.dropped())
+    }
+
+    /// The write reports this engine omitted because their presentation could not be established
+    /// (#614; never reset).
+    pub fn write_stamps_omitted(&self) -> u64 {
+        self.write_stamps.lock().map_or(0, |r| r.omitted())
+    }
+
+    /// The write reports this engine omitted, by reason (#614: unconfirmed, a path that changed or
+    /// had not settled, an output that does not reach Main; never reset).
+    pub fn write_stamps_omissions(&self) -> transit_mix::WriteOmissions {
+        self.write_stamps.lock().map_or_else(|_| transit_mix::WriteOmissions::default(), |r| r.omissions())
     }
 
     /// The ids of the tracks whose strips a render worker has held past
@@ -829,6 +898,12 @@ pub struct Processing<'a> {
 }
 
 impl Processing<'_> {
+    /// Clock follow (rig builds, S7 B2): the active engine, read only (a captured event's followed
+    /// position reads the saved tempo map).
+    #[cfg(feature = "clock-follow-rig")]
+    pub(crate) fn engine(&self) -> &MixEngine {
+        self.audio.engine()
+    }
     /// A recording latch: the continuation state goes (ADR 0066 section 7).
     pub fn clear_continuation(&mut self) {
         if !self.audio.faulted() {
@@ -975,6 +1050,16 @@ impl Audio {
     pub fn engine(&self) -> &MixEngine {
         &self.mix
     }
+    /// The most frames one render may carry: the engine's buffers, or fewer once the device's
+    /// hosted block is set ([`Control::set_hosted_block`]), so no hosted plug-in is ever handed
+    /// more than it was prepared for. One relaxed load; the audio thread reads it per block.
+    pub fn render_cap(&self) -> usize {
+        let max = self.mix.max_block();
+        match self.counters.hosted_block.load(Ordering::Relaxed) {
+            0 => max,
+            n => n.min(max),
+        }
+    }
     /// Give the mix the phase marker its render writes (#162).
     pub fn set_phase_marker(&mut self, marker: Arc<transit_rt::phase_marker::PhaseMarker>) {
         self.mix.set_phase_marker(marker);
@@ -1013,6 +1098,22 @@ impl Audio {
     pub fn faulted(&self) -> bool {
         self.mix.faulted() || self.counters.faulted.load(Ordering::Acquire)
     }
+    /// Output render ordinals below `end` of the current play were given to the device (#614).
+    pub fn write_presented_to(&mut self, end: i64) {
+        self.mix.presented_to(end);
+    }
+    /// The converter restarts: what was rendered past the presentation frontier is discarded (#614).
+    pub fn write_discard_unpresented(&mut self) {
+        self.mix.discard_unpresented();
+    }
+    /// The callback's fill succeeded: the write reports it rendered are published (#614).
+    pub fn release_write_stamps(&mut self) {
+        self.mix.release_write_stamps();
+    }
+    /// The callback's fill failed: the write reports it rendered are omitted and counted (#614).
+    pub fn write_fill_failed(&mut self) {
+        self.mix.write_fill_failed();
+    }
     pub fn set_processing(&mut self, monitor_only: bool, recording: bool, editors_open: bool) {
         self.mix.monitor_only = monitor_only;
         self.mix.recording = recording;
@@ -1027,6 +1128,11 @@ impl Audio {
         self.mix.metronome_gain = gain;
         self.mix.count_in = count_in;
     }
+    /// Clock follow (rig builds): the session samples the next block covers while following plays.
+    #[cfg(feature = "clock-follow-rig")]
+    pub fn set_follow_span(&mut self, span: Option<i64>) {
+        self.mix.follow_span = span;
+    }
     pub fn reset(&mut self) {
         if !self.faulted() {
             self.mix.reset();
@@ -1039,6 +1145,7 @@ impl Audio {
     }
     pub fn flush_releases(&mut self, frames: usize) {
         if !self.faulted() {
+            let frames = frames.min(self.render_cap());
             self.mix.flush_releases(frames);
         }
     }

@@ -117,6 +117,45 @@ pub fn read_text(path: impl AsRef<Path>) -> Result<String> {
 /// Every path a session names (audio sources) goes through here before it reaches the
 /// file system. A relative path is taken from the session's folder, and only files on this
 /// computer or on the network share the session itself is on are opened (`craft_docpath`).
+/// What a folder entry is, its link not followed ([`list_dir`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryKind {
+    File,
+    Folder,
+    Other,
+}
+
+/// The entries of the folder `dir` (inside the automation read root when there is one), at most
+/// `most` of them, each with its kind (links not followed), and whether the folder holds more.
+pub(crate) fn list_dir(dir: &Path, most: usize) -> Result<(Vec<(PathBuf, EntryKind)>, bool)> {
+    crate::file_access::check_read(dir).map_err(EngineError::Io)?;
+    let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", dir.display()));
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(err)? {
+        if out.len() >= most {
+            return Ok((out, true));
+        }
+        let Ok(entry) = entry else { continue };
+        if let Ok(t) = entry.file_type() {
+            let kind = if t.is_file() {
+                EntryKind::File
+            } else if t.is_dir() {
+                EntryKind::Folder
+            } else {
+                EntryKind::Other
+            };
+            out.push((entry.path(), kind));
+        }
+    }
+    Ok((out, false))
+}
+
+/// The canonical form of `path` (inside the automation read root when there is one).
+pub(crate) fn canonical(path: &Path) -> Result<PathBuf> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    std::fs::canonicalize(path).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
+}
+
 /// Paths the person picks in this session (imports) are not stored paths and skip this.
 pub fn stored_path(stored: &str, session: &Path) -> std::result::Result<PathBuf, String> {
     let session = std::path::absolute(session).unwrap_or_else(|_| session.to_path_buf());
@@ -329,7 +368,7 @@ pub fn place_prepared(e: &mut Engine, prepared: PreparedAudio, target: Option<Tr
         None => s.add_track(TrackKind::Audio, ChannelFormat::for_channels(channels), Some(if stem.is_empty() { "Audio" } else { &stem })),
     };
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
+    crate::edit::try_place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames))?;
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
 }
 
@@ -364,7 +403,7 @@ pub use midi::{export_midi, import_midi_bytes};
 mod dawproject;
 pub use dawproject::{is_dawproject, open_dawproject, read_dawproject};
 mod dawproject_export;
-pub use dawproject_export::{DawprojectReport, dawproject_file, export_dawproject};
+pub use dawproject_export::{DawprojectJob, DawprojectReport, dawproject_file, export_dawproject};
 
 /// Dropped bytes as a Sampler zone's source (ADR 0041), one undo step.
 pub use crate::cmd::sampler_patch::load_zone_bytes;
@@ -375,8 +414,15 @@ pub(crate) use session_data::import_session_data;
 mod paths;
 pub use paths::{PathBounce, PathBounced, PathNormalize, PathStem, bounce_paths, is_routed, routed_paths};
 
+pub mod offline_render;
+mod print_job;
+pub use offline_render::{Issue as PluginIssueKind, PluginIssue, issue_entry};
+pub use print_job::{PRINT_COMMANDS, Print, PrintJob};
+
 mod bounce;
-pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_with};
+pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_reporting, bounce_stems_with};
+mod stems;
+pub use stems::StemsJob;
 mod consolidated;
 pub use consolidated::{ConsolidatedBounce, ConsolidatedBounced, bounce_consolidated, consolidated_range};
 
@@ -465,6 +511,10 @@ pub fn transients_in(s: &Session, cmd: &str, t: TrackId, r: Range, sens: f32) ->
 /// Strip Silence: keep only the non-silent ranges of clips inside `r`.
 pub fn strip_silence(s: &mut Session, t: TrackId, r: Range, thr: f32, min_len: Samples, pre: Samples, post: Samples) -> Result<usize> {
     let r = bounded_to_track(s, t, r);
+    // A range edit, refused over a locked clip before anything renders (#819).
+    if let Some(refused) = crate::locks::range_refusal(s, &[t], r, &std::collections::HashSet::new()) {
+        return Err(refused);
+    }
     let keep = non_silent(s, t, r, SilenceOptions { threshold: thr, min_len, pre, post })?;
     let mut cut_points = vec![r.start];
     for (a, b) in &keep {
@@ -557,6 +607,9 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
         return Err(crate::cmd::bad(cmd, format!("selection is too long to consolidate on `{}` (at most {secs:.0} s)", tr.name)));
     }
     let r = Range::new(start, start + len);
+    if let Some(why) = crate::edit::locked_destination(s, [(t, r)]) {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, cmd, Some(&[t]), r)?;
     let _offline = offline();
     let audio = transit_mix::render_clips(s, t, r);
@@ -570,13 +623,20 @@ pub fn consolidate(e: &mut Engine, cmd: &str, t: TrackId, r: Range) -> Result<bo
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
     crate::edit::clear_range(s, t, r, false);
     let cid = s.new_clip_id();
-    crate::edit::place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()));
+    crate::edit::try_place_clip(s, t, Clip::audio(cid, name, src, 0, r.start, r.len()))?;
     Ok(true)
 }
 
 /// The most frames of `channels`-channel audio one offline render holds.
 pub fn render_limit(channels: usize) -> usize {
     transit_mix::MAX_RENDER_SAMPLES / channels.max(1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Offline renders (track prints, generated audio, process in place) started on this thread: tests check that a
+    /// refusal comes before any render (#819).
+    pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Refuses `len` frames of `name` past `max`, where a render would cut the audio short.
@@ -645,6 +705,19 @@ pub enum BounceSource {
     Hide,
 }
 
+/// ADR 0068 decision 5.5: a source option that deactivates the source (`mute_deactivate`, `hide`)
+/// stops its instrument and would silence the tracks that take its outputs without a word, so it is
+/// refused for such a source, naming them, before anything renders. `mute` and `leave` stay allowed.
+pub(crate) fn refuse_deactivating(s: &Session, cmd: &str, tracks: &[TrackId], source: BounceSource) -> Result<()> {
+    if !matches!(source, BounceSource::MuteDeactivate | BounceSource::Hide) {
+        return Ok(());
+    }
+    match tracks.iter().find_map(|t| transit_model::audio_from::deactivate_refusal(s, *t)) {
+        Some(why) => Err(crate::cmd::bad(cmd, why)),
+        None => Ok(()),
+    }
+}
+
 /// The refusal for a source that is inactive: it would print silence without a word.
 pub fn inactive_source_refusal(name: &str) -> String {
     format!("{name} is inactive: Track > Make Active first")
@@ -675,20 +748,23 @@ pub(crate) fn zone_print_refusal(name: &str) -> String {
 /// Print through inserts, before the fader. Command callers validate every destination before
 /// rendering the first source; direct callers get the same validation here.
 pub fn bounce_track(e: &mut Engine, t: TrackId, destination: Option<TrackId>, source: BounceSource) -> Result<Option<TrackId>> {
-    bounce_track_range(e, t, destination, source, None)
+    bounce_track_range(e, t, destination, source, None, &mut Vec::new())
 }
 
 /// `bounce_track` of `span` only (`None`: the whole track plus a two-second tail, from bar 1). The
 /// printed clip sits at the span's start, or at bar 1 when the span starts before it; material of
-/// the destination outside the span stays.
+/// the destination outside the span stays. What the print's plug-ins reported is added to
+/// `issues` (ADR 0018 E.4).
 pub fn bounce_track_range(
     e: &mut Engine,
     t: TrackId,
     destination: Option<TrackId>,
     source: BounceSource,
     span: Option<Range>,
+    issues: &mut Vec<String>,
 ) -> Result<Option<TrackId>> {
     validate_bounce_destination(e.session(), &[t], destination)?;
+    refuse_deactivating(e.session(), "track.bounce", &[t], source)?;
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
     if !tr.kind.is_audio_path() || tr.kind == TrackKind::Master {
@@ -715,10 +791,17 @@ pub fn bounce_track_range(
     }
     // The track renders through a main mix of at least two channels.
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
+    // A locked clip on the destination refuses the print before anything renders (#819).
+    if let Some(d) = destination
+        && let Some(why) = crate::edit::locked_destination(s, [(d, Range::new(range.start.max(0), range.end))])
+    {
+        return Err(why.into());
+    }
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
-    let _offline = offline();
-    let audio = transit_mix::render_track_pre_fader(s, t, range);
+    // Through the plug-in main thread (ADR 0018 E), on this command's thread.
+    let Print { audio, issues: reported, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
     reads.verify("track.bounce")?;
+    offline_render::add_entries(s, &reported, issues);
     let name = format!("{} bounce", tr.name);
     let fmt = ChannelFormat::for_channels(audio.len().clamp(1, 2));
     let mixer = tr.mixer.clone();
@@ -748,7 +831,7 @@ pub fn bounce_track_range(
     let (offset, at) = if range.start < 0 { (range.start.saturating_neg(), 0) } else { (0, range.start) };
     // The same overwrite operation as edit.paste in Slip mode: retain the material outside
     // the printed range. A bounce stays on the timeline regardless of the current edit mode.
-    crate::edit::place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)));
+    crate::edit::try_place_clip(s, nt, Clip::audio(cid, name, src, offset, at, range.end.saturating_sub(at)))?;
     if let Some(old) = s.track_mut(t) {
         match source {
             BounceSource::Leave => {}
@@ -851,13 +934,16 @@ pub use disk::{add_disk_source, copy_path};
 mod disk_reads;
 pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
+mod refused_start;
+pub(crate) use refused_start::{list_left_refused, start_refused};
+pub use refused_start::{list_refused_start, refused_start_reason};
 mod save_media;
 pub use recording::{
-    BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take,
-    before_bar_one_note, frozen_refusal, inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording,
-    place_recording_take, plan_takes, plan_takes_with, takes_end,
+    KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take, audio_end, frozen_refusal,
+    inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
+    plan_takes_with, takes_end,
 };
-pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, unreadable_kept};
+pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, place_recovered_pass, unreadable_kept};
 
 #[cfg(test)]
 mod one_sample_tests;
@@ -885,7 +971,7 @@ mod name_tests {
     #[test]
     fn a_midi_track_name_is_cut_to_a_length_that_can_be_drawn() {
         let note = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
-        let sequence = transit_midi::Sequence { notes: vec![note], ..Default::default() };
+        let sequence = transit_midi::Sequence { notes: vec![note].into(), ..Default::default() };
         let smf = transit_midi::Smf { tracks: vec![transit_midi::SmfTrack { name: "n".repeat(1_000_000), sequence }], ..Default::default() };
         let mut e = Engine::default();
         let ids = import_midi_bytes(&mut e, &transit_midi::write_smf(&smf).unwrap(), 0, false).unwrap();
@@ -896,7 +982,7 @@ mod name_tests {
     #[test]
     fn midi_longer_than_a_day_is_refused() {
         let held = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: (1 << 28) - 1 };
-        let sequence = transit_midi::Sequence { notes: vec![held], ..Default::default() };
+        let sequence = transit_midi::Sequence { notes: vec![held].into(), ..Default::default() };
         let smf = transit_midi::Smf { tracks: vec![transit_midi::SmfTrack { name: String::new(), sequence }], ..Default::default() };
         let err = import_midi_bytes(&mut Engine::default(), &transit_midi::write_smf(&smf).unwrap(), 0, false).unwrap_err();
         assert!(err.to_string().contains("longer than 24 hours"), "{err}");
@@ -905,7 +991,7 @@ mod name_tests {
     #[test]
     fn midi_with_more_meter_changes_than_scores_have_is_refused() {
         let note = transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 };
-        let sequence = transit_midi::Sequence { notes: vec![note], ..Default::default() };
+        let sequence = transit_midi::Sequence { notes: vec![note].into(), ..Default::default() };
         let meters = (0..=midi::MAX_MIDI_METERS as i64).map(|bar| (bar * 3840, 4, 4)).collect();
         let smf = transit_midi::Smf { tracks: vec![transit_midi::SmfTrack { name: String::new(), sequence }], meters, ..Default::default() };
         let err = import_midi_bytes(&mut Engine::default(), &transit_midi::write_smf(&smf).unwrap(), 0, true).unwrap_err();
@@ -985,7 +1071,7 @@ mod strip_tests {
         let src = add_source(s, "tone", tone, None, FileFormat::Wav);
         for at in starts {
             let id = s.new_clip_id();
-            crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length));
+            assert!(crate::edit::place_clip(s, t, Clip::audio(id, "tone", src, 0, *at, length)));
         }
         (e, t)
     }

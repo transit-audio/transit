@@ -13,12 +13,27 @@ use transit_mix::{DeviceGeneration, InstanceSpec, NewInstance, SlotGen};
 use transit_model::Session;
 use transit_rt::testing::measure;
 
-fn fixture(device_rate: u32) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+pub(super) fn fixture(device_rate: u32) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     fixture_session(device_rate, Arc::new(Session::default()))
 }
 pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+    fixture_generation(device_rate, session, 1)
+}
+/// [`fixture_session`] on stream generation `generation` (a device change or reopen).
+pub(super) fn fixture_generation(device_rate: u32, session: Arc<Session>, generation: u64) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
+    fixture_rates(device_rate, 48_000, session, generation)
+}
+/// [`fixture_generation`] with the mix rendering at `render_rate` (the session rate).
+pub(super) fn fixture_rates(
+    device_rate: u32,
+    render_rate: u32,
+    session: Arc<Session>,
+    generation: u64,
+) -> (Control<Command, ActionResult>, Audio, Arc<Shared>) {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
+        position_map: std::sync::atomic::AtomicU64::new(0),
+        position_seq: std::sync::atomic::AtomicU64::new(0),
         output_frame: std::sync::atomic::AtomicU64::new(0),
         playing: AtomicBool::new(false),
         speed: AtomicU32::new(1000),
@@ -28,9 +43,11 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
-    let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 };
-    let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
+    let target = RenderTarget { device: DeviceGeneration(generation), sample_rate: render_rate, max_block: 512, out_channels: 0, in_channels: 0 };
+    let key = ClockKey { generation, domain: 1, direction: Direction::Output };
     let (mut control, audio) = pair(target, PlanLimits::default(), key, device_rate, Arc::clone(&shared)).unwrap();
     control.request(session, None).unwrap();
     control.service(&mut make);
@@ -39,8 +56,11 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
 pub(super) fn make(spec: &InstanceSpec, _: SlotGen) -> Option<NewInstance> {
     fakes::make(spec).or_else(|| transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch))
 }
+pub(super) use dirty_buffer::{assert_overwritten, dirty};
 pub(super) fn fill(audio: &mut Audio, out: &mut [f32]) {
+    dirty(out);
     audio.fill(out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
+    assert_overwritten(out);
 }
 
 pub(super) fn recording_clock(audio: &mut Audio, rate: u32) {
@@ -60,6 +80,7 @@ pub(super) fn recording_clock(audio: &mut Audio, rate: u32) {
                 backend_frame_ns: ns as i64,
                 quality: Quality::BackendEstimate,
                 offset_uncertainty_ns: None,
+                discontinuity: false,
             },
         });
     }
@@ -184,6 +205,8 @@ fn owner_fixture() -> (crate::player::RuntimeControl<Command, ActionResult>, Aud
     let key = ClockKey { generation: 73, domain: 73, direction: Direction::Output };
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
+        position_map: std::sync::atomic::AtomicU64::new(0),
+        position_seq: std::sync::atomic::AtomicU64::new(0),
         output_frame: std::sync::atomic::AtomicU64::new(0),
         playing: AtomicBool::new(false),
         speed: AtomicU32::new(1000),
@@ -193,6 +216,8 @@ fn owner_fixture() -> (crate::player::RuntimeControl<Command, ActionResult>, Aud
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let (mut owner, ports) = crate::player::RuntimeControl::new(Arc::new(session), None, target, PlanLimits::default()).unwrap();
     owner.service();
@@ -327,6 +352,8 @@ fn invalid_audio_initialization_returns_every_endpoint_for_main_thread_retiremen
         let key = ClockKey { generation, domain: generation, direction: Direction::Output };
         let shared = Arc::new(Shared {
             position: AtomicI64::new(0),
+            position_map: std::sync::atomic::AtomicU64::new(0),
+            position_seq: std::sync::atomic::AtomicU64::new(0),
             output_frame: std::sync::atomic::AtomicU64::new(0),
             playing: AtomicBool::new(false),
             speed: AtomicU32::new(1000),
@@ -336,6 +363,8 @@ fn invalid_audio_initialization_returns_every_endpoint_for_main_thread_retiremen
             monitor: Default::default(),
             #[cfg(feature = "test-hooks")]
             skip_actions: AtomicBool::new(false),
+            #[cfg(feature = "clock-follow-rig")]
+            follow_cycle: Default::default(),
         });
         let (mut owner, ports) = crate::player::RuntimeControl::new(session, None, target, PlanLimits::default()).unwrap();
         owner.service();
@@ -1045,6 +1074,8 @@ fn click_on_device(channels: usize, io: Option<transit_model::IoMap>) -> Vec<Vec
 fn play_on_device(session: Session, channels: usize, io: Option<transit_model::IoMap>) -> Vec<Vec<f32>> {
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
+        position_map: std::sync::atomic::AtomicU64::new(0),
+        position_seq: std::sync::atomic::AtomicU64::new(0),
         output_frame: std::sync::atomic::AtomicU64::new(0),
         playing: AtomicBool::new(false),
         speed: AtomicU32::new(1000),
@@ -1054,6 +1085,8 @@ fn play_on_device(session: Session, channels: usize, io: Option<transit_model::I
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: channels as u16, in_channels: 0 };
     let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };
@@ -1110,6 +1143,8 @@ fn a_path_table_edit_on_an_open_stream_moves_main_through_the_published_plan() {
     let session = Arc::new(session);
     let shared = Arc::new(Shared {
         position: AtomicI64::new(0),
+        position_map: std::sync::atomic::AtomicU64::new(0),
+        position_seq: std::sync::atomic::AtomicU64::new(0),
         output_frame: std::sync::atomic::AtomicU64::new(0),
         playing: AtomicBool::new(false),
         speed: AtomicU32::new(1000),
@@ -1119,6 +1154,8 @@ fn a_path_table_edit_on_an_open_stream_moves_main_through_the_published_plan() {
         monitor: Default::default(),
         #[cfg(feature = "test-hooks")]
         skip_actions: AtomicBool::new(false),
+        #[cfg(feature = "clock-follow-rig")]
+        follow_cycle: Default::default(),
     });
     let channels = 10;
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: channels as u16, in_channels: 0 };
@@ -1299,7 +1336,11 @@ fn an_audio_pass_on_a_duplex_device_without_a_clock_aligns_the_input_by_frame_or
     assert_eq!(point.host_ns, 0);
     // One block earlier than the newest input block's end: never a clipped start.
     assert_eq!(reader.fallback(), Some(start::Fallback { input_frame: Some(936), approximate: true }));
-    assert!(mapping.service(None, None));
+    // The clock worker's history holds the ordinal's block delivered, from its originating block
+    // (936, the newest published): the ordinal passes the history check.
+    let key = ClockKey { generation: 9, domain: 9, direction: Direction::Input };
+    let history = crate::record::start::observed::History::clean_for_test(key, 48_000, 64, 1_000_000_000, 1_256);
+    assert!(mapping.service(Some(&history), None));
     assert_eq!(input_start.frame(), Ok(Some(936)));
     control.retire(audio.plans, audio.actions);
 }
@@ -1434,12 +1475,20 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
     assert!(moved(false) > 0, "a bare MIDI-out track still moves with the delayed mix");
 }
 
+mod confirm_paths;
+mod confirm_play;
 mod converter;
 mod count_in;
+mod dirty_buffer;
 pub(super) mod fakes;
+mod hosted_block;
+mod hosted_prepare;
 mod loop_wrap;
 mod monitor_path;
 mod plain_start;
 mod pre_count;
+mod press_copy;
 mod preview;
+mod record_off;
 mod speed;
+mod write_play;

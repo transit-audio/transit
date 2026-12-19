@@ -65,6 +65,40 @@ Off and Read show only on a header 46 points or taller, while the lanes are open
 header under 46 points, hovering the name lists the mode too. A group's mode is its own bus's, not
 its members'.
 
+A ride on Volume, the trim lane or Mute is written where you heard it: transit waits until the
+audio carrying each move has reached the output, and writes only moves that were heard. Moves whose
+audio a Stop or a Locate cut off before it was heard are not written, and the automation there
+stays as it was. Where transit cannot prove a move was heard, it keeps the earlier automation in
+that stretch, ends the written ride cleanly on both sides of it, and says so once per pass on the
+status line:
+
+- while the signal path to Main changes (a plug-in changes its latency, delay compensation is
+  switched, a route changes), from the first move not yet heard until the path has settled again;
+- on a track whose output does not reach Main (no output, a direct hardware output, or a bus that
+  nothing reads): rides on such a track are not written at all;
+- when the audio device missed a callback or the write buffers were full.
+
+Two limits of this release: with delay compensation off, a track routed through an aux whose
+plug-ins add latency is judged by the master chain's latency alone, so around a Stop or a Locate up
+to that aux's latency of moves that were never heard can still be written; and a VCA with no active
+member writes its ride where you moved it, since nothing audible follows it.
+
+**Recording and writing automation on the same track (a limitation of this release).** When transit
+moves a take so it lines up with what you heard through plug-in delay, or a hardware synth's return by
+its External Instrument latency (see Recording a hardware synth), it does not write automation
+on that track while it records: record the take first, then write the ride in a separate pass.
+Record always starts. If the track is writing automation when you press it (Write mode, a control
+you hold, or a Latch that is still writing), the writing stops there, what was already written
+stays, and the status line says "Automation writing is unavailable on \<track> during
+latency-compensated recording." The track keeps its automation mode and writes again after
+recording stops. While recording, moving one of its mixer or device controls in Touch, Latch or
+Write is refused with the same message; a change made in a plug-in's own window is saved in the
+session (the plug-in and the session agree) but not written, and where that parameter already has
+automation, the automation takes control again at its next read, as in Read mode; a wheel turn, a
+typed value or switching the track to Write is made and not written. Other tracks, buses, playing back existing automation and
+drawing points are not affected. Writing automation while recording on such a track is planned for
+a later release (#829).
+
 ## Arrangement: track height
 
 Drag the bottom edge of a track header to resize its main row from 24 to 440 points. No track
@@ -102,6 +136,66 @@ beneath the clips and over them; the ruler keeps its ticks and bar numbers and s
 follows the grid, as when you hide the grid in Ableton Live or Logic Pro. It is saved in the
 session.
 
+## Locked clips
+
+Right-click a clip in the arrangement and choose **Lock Position** (a time lock) or **Lock
+Editing** (an edit lock); the same rows read **Unlock Position** and **Unlock Editing** while every
+selected clip holds that lock. They act on the selected clips: a right-click on a clip outside the
+selection selects it first, and a selection where only some clips hold the lock reads Lock and
+locks them all. Each is one undo step, and neither has a keyboard shortcut. With the arrangement
+focused, Shift+F10 opens the same menu for the selection. A locked clip shows a lock before its
+name; hovering it says which lock it holds (on a clip too narrow for both, the name keeps the
+room). Yes means the operation is allowed:
+
+| Operation | Time lock | Edit lock |
+|---|---|---|
+| Move it (drag, nudge, shift) | No | No |
+| Trim it, keeping its material in place | Yes | No |
+| A range edit that splits or shortens it | No | No |
+| Delete, Cut or Clear it when it is selected | Yes | No |
+| Edit its contents (MIDI notes, fades, loop) | Yes | No |
+| Rename it or color it | Yes | Yes |
+| Have another clip placed over it | No | No |
+
+Separate splits a time-locked clip and both pieces keep the lock; it is refused on an edit-locked
+clip. Heal will not join a time-locked piece with one that is not. A time-locked clip keeps its
+position in samples when the tempo changes; an edit-locked clip that is not also time-locked moves
+with its bars, its notes, fades and loop with it, and a tempo change that would trim or shorten it
+is refused. To change what a lock protects, unlock the clip first: there is no override.
+
+An operation that would break a lock is refused whole: nothing changes and the status line says
+why, naming the track: "Gtr has a locked clip where this would land" (a copy, paste, duplicate,
+repeat, drop from the browser, import, bounce or render landing on it), "Gtr has a locked clip in
+this range" (Cut or Clear over it), "Gtr has a locked clip in the comp edit" (choosing a take over
+it, or choosing a locked take), or "Gtr has an edit-locked clip: unlock it to change it".
+
+With a selection of locked and unlocked clips, an edit that changes each clip on its own applies
+to the others and the edit-locked clips stay as they are: Delete, Cut, MIDI note edits (Transpose,
+Quantize, velocity, duration), Separate, the trims, fades and Heal. It is one undo step, and the
+status line says how many clips were kept and on which tracks ("Kept 1 edit-locked clip on Gtr:
+unlock it to separate it"). Moves and nudges do the same with clips under either lock ("Kept 1
+locked clip on Gtr: unlock it to move it"). With only locked clips selected, the edit is refused.
+An edit made across clips together is refused whole when one of them is edit-locked, because
+applying it to the others alone would give a different result from the one asked for: a crossfade
+between a locked and an unlocked clip, or a Heal joining them.
+
+The edit lock protects musical content, position and playback behavior, not descriptive metadata:
+renaming and recoloring apply to every clip, locked or not.
+
+Cut and Copy of selected clips take only those clips, whole, never another clip between them. A Cut
+leaves the gaps empty.
+
+While you drag, the clips that would land on a locked clip are hatched, and so is the clip in the
+way. An overwriting loop drag stops at a locked clip.
+
+A copy of a locked clip is locked the same way.
+
+A recording pass that would land on a locked clip, in any of its loop passes, is not placed: the
+take is kept in the unplaced takes and the status line says "Gtr has a locked clip where this pass
+recorded". A MIDI overdub into an edit-locked clip is refused the same way; a time-locked clip
+takes it. A track that holds an edit-locked clip is not deleted, and Flatten and Delete
+Take never remove one: unlock it first.
+
 ## Piano roll
 
 Click the ruler above the notes to set the playhead; drag it up or down to zoom.
@@ -114,6 +208,11 @@ Clicking empty grid clears the selection and marks where step entry begins; it n
 - A new note goes to the clip whose span you draw it in, the foreground first. Outside every open clip it is refused, and a status line says so.
 - N toggles Focus Mode, or hold N for momentary focus: the other clips' notes dim, and only the foreground clip is edited. Double-click a note to focus its clip without deleting it. With one clip open, double-click still deletes the note.
 - Step entry, the controller lane and the clip-end handle work on the foreground clip.
+- A dialog (an in-app question, or a file picker or confirm box from the system) holds step entry like everything else: held keys, pedals, bound controls and chords are let go when it comes up, and nothing played or pressed behind it is entered. After it closes, press again: a key, pedal or controller still held does not resume, and a pedal still down must be pressed again to tie. A computer key held when the window loses focus is let go too, so press it again; MIDI step entry keeps working with another window in front.
+
+**Controller lane.** The lane under the notes shows Velocity, a control change (Sustain, Mod wheel, Expression or any CC number) or **Pitch bend**, picked from the menu at its left; a channel field beside it picks the MIDI channel. The menu lists what the clip already holds first, with a count ("Pitch bend · 42"), and choosing one moves to a channel that holds it. Opening, switching or closing the lane never changes what the clip holds. Click or drag empty space to draw a point, drag a point to move it, right-click a point to delete it; **Shift-drag** across empty space draws a straight ramp, the same in every lane: in a controller lane a point on each grid step, replacing that kind's points on the channel in the span; in the Velocity lane every note whose stem the line crosses takes the line's velocity. Each gesture is one undo step. In every lane with points (pitch bend and CC), looking at a point or pressing it never changes its value. Dragging a point locks to one axis by how the drag starts: the first couple of pixels of movement pick time (sideways) or value (up or down), and the whole drag then keeps to that axis, so a move in time keeps the exact value however the hand wanders, and a value change keeps the exact time. The readout at the lane's top left says which axis the drag took; if it picked the wrong one, press Escape before letting go (nothing changes) or undo. Hold **Ctrl** (Cmd on macOS) as you press to move a point in time and value at once (in the lane Ctrl does not copy, as it does for notes). **Double-click a point** to type its exact value: Enter applies it (one undo step), Escape cancels, and Enter on the value it opened with changes nothing; clicking elsewhere in the lane applies the value and draws nothing, and a click anywhere else applies it and that control acts as usual; a control change takes 0 to 127.
+- Pitch bend is drawn around a center line, the point of no bend, at its full 14-bit range (−8192 to 8191). A new point drawn on the center line is no bend; a drag that crosses the center line, or comes within a few pixels of it from farther out, snaps to no bend, and the readout says "snapped to center" while it does. A small bend already near the center is never snapped for being small: nudge it and it moves. Hold **Alt** to draw, drag or ramp without the center snap. The value field takes the raw value (−8192 to 8191), semitones (`1.5 st`, or `1,5 st`, stored as the nearest 14-bit value) when the instrument reports a Bend Range, or a percentage of full travel (`-25%`); beside the field it shows the value it will store. The readout at the lane's top left shows the bend under the pointer in semitones when the track's instrument has a **Bend Range** (the built-in Macro Oscillator, Resonator, Modal Voice and Texture Synth), otherwise as a percentage of full travel each way, followed by the raw value ("+1.00 st · 4096").
+- **Also in this clip.** When a clip holds performance data the lane does not show (pitch bend while the lane shows something else, channel aftertouch, poly aftertouch, program changes), a small chip at the lane's top right names each kind with its count ("Also: Bend 12 · Aftertouch 40"). Click it to show pitch bend in the lane, or to delete one kind from the clip on every channel (one undo step). Aftertouch and program change get their own lanes in a later version.
 
 ## Audio clip editor
 
@@ -153,7 +252,7 @@ it does not delete them. Drag the start edge back out and they return exactly wh
 played. The start edge drags back as far as the session start (bar 1, or the start of a zone before
 bar 1), or further when the clip's earliest hidden note or controller move is before that: then it
 stops exactly at that event. Another clip on the track in the way stops the trim at that clip. A
-looped clip's start stops at the session start. Trim Start to Insertion and Trim to Selection work the same way. A note
+looped clip's start stops at the session start. Edit > Trim Start to Cursor and Crop to Selection work the same way. A note
 that starts before the edge is silent as a whole, even if it is still held after the edge: a chord
 held across the edge stays silent until the edge is dragged back before it. The end edge already
 worked this way: notes past it stay in the clip and do not play. The end edge and the loop handle of
@@ -211,6 +310,53 @@ arriving, with the last measured tempo.
 **Copy last 100 lines** and **Copy report** copy what the list shows, with the same filters, clock
 setting and Pause; the report adds the port lines, the dropped-event counts and each line's bytes.
 
+### Log to File
+
+The window keeps the last 5000 lines, which is not enough for a timing report. **Log to File**
+writes them to a file instead. It is off by default and turns itself off: it stops when you turn
+it off, when you close the MIDI Monitor and when transit quits, and nothing is logged in the
+background. While it is on the button stays lit and shows the file's size as it grows.
+
+- **Where.** Each run makes a new file named `midi-monitor-<UTC date>-<UTC time>.log` in the
+  `logs` folder of transit's settings folder, beside `transit.log`. Turning it on again makes
+  another file; an old file is never appended to. **Logs are kept until you delete them**: transit
+  never removes or shortens one by itself, however many pile up.
+- **Show in folder** opens the file being written (or the last one) in your file manager, and
+  the logs folder when there is no log yet; it is there whether or not a log is running.
+- **Clear old logs…** deletes the MIDI Monitor's own logs, `midi-monitor-*.log`, in that
+  folder, and nothing else: not `transit.log`, not other files, and never the log being written.
+  The button shows how many files there are and their total size. Clicking it asks first, stating
+  the count and the size and that this cannot be undone; Cancel (or Escape) deletes nothing. When
+  the dialog is confirmed the window says what was deleted, and names any file it could not delete.
+- **Size limit.** A file stops at 64 MB. The window says so and the file's last lines say so.
+  Turn the toggle on again for a new file.
+- **Lines.** The same lines the window shows, each with its bytes in brackets and its host time
+  in nanoseconds (`host_ns`), as in Copy report. Clock pulses, received and sent, are always
+  written, whatever **Show clock pulses** and the other filters say, because a timing report
+  needs them; the window's list is unchanged. Filters, Pause and Learn never change the file.
+- **Header.** The file starts with what a troubleshooter asks for first: the transit version and
+  build, the operating system, the MIDI backend, every port with its direction, sync mode (for an
+  output, the sync messages it sends) and delay, the audio device in use with its audio system,
+  sample rate and buffer size, and the tempo and loop range when logging started. It also says
+  how to read the lines: the window's filters, Pause and Learn do not apply; the time column is
+  when the window took the event; `host_ns` is the event's own time (arrival for In, send for
+  Out); which Middle C names the notes; and that SysEx rows give the first 64 bytes. Hardware
+  names are written as the system reports them, with your account's user name, home folder and
+  computer name replaced (`<user>`, `~`, `<computer>`) in the header and in every line. The
+  header's **Hidden names** line lists which kinds were hidden (never the names themselves) and
+  says when the computer's name was not found. On macOS, where the computer name and the name in
+  front of its possessive ("Alex's MacBook") are also replaced, this has not been tested on a
+  Mac yet: before you share a log, read the Hidden names line and look through the port names in
+  the header and the lines for your computer's name or your own. Elsewhere, a device named
+  after you in another form than your account name (a Bluetooth device called by your first
+  name) keeps the name the system reports. It holds no folder path, and not its own location.
+- **When something goes wrong** the window and the status line say so with the system's reason:
+  the file cannot be created or written (a full disk, for one), or the file manager cannot open.
+- **Lost events.** Writing happens on its own thread, away from the audio and MIDI threads, so it
+  cannot disturb the timing it measures. If a line cannot be queued, or the Monitor's own buffer
+  dropped events before they reached the log, they are counted: the window shows how many are
+  missing from the file, and the file says the same where it happened and again in its last line.
+
 ## MIDI Mappings
 
 Window > MIDI Mappings lists every controller mapping: the session's, and this computer's
@@ -261,7 +407,7 @@ and Locate move without starting. Clock messages do not change tempo.
 In **Audio > Audio Devices > MIDI**, **Transport buttons** turns this off for one device.
 **MMC device ID** selects an addressed ID from 0 to 126; broadcast 127 is always accepted.
 Record still needs an armed track and uses the ordinary count-in and pre-roll.
-**MMC Record Exit ends recording and stops playback; it does not punch out and continue playing.**
+**MMC Record Exit punches out and playback continues, as Record does while recording.**
 
 For a controller that sends notes or CCs, choose **Learn Play**, **Learn Stop**, or another
 transport target in that MIDI section, then press the controller button. You can also right-click
@@ -419,6 +565,20 @@ note-off.
 Overlapping notes of one key inside a clip are the exception and keep their 0.7.0 behavior: the
 later note starts the key again and the first note-off ends it.
 
+## MIDI input on an armed track
+
+An armed or input-monitored MIDI or instrument track keeps the MIDI input it selects open for as
+long as it selects it, whatever its instrument is doing: while the instrument loads, while you
+replace it, if it failed to load, and when the track has none. A track without a working instrument
+records what you play, silently, as Logic Pro and Ableton Live do; you hear it once an instrument is
+in place. A track set to **All inputs** holds every connected MIDI input port while it is armed or
+monitored; on a system whose MIDI driver lets only one program open a port at a time, other programs
+cannot use those ports meanwhile. A port closes when no track, the MIDI Monitor, a MIDI mapping or a
+transport button needs it any more, or when it is unplugged.
+
+After you swap the instrument on an armed track, a pedal you are already holding is not passed to
+the new instrument until you move it again; the next take still knows it is held.
+
 ## Notes played during the count-in
 
 Notes you play on an armed MIDI or instrument track during the count-in are kept, as in Logic Pro,
@@ -436,8 +596,11 @@ a little darker, Return to Zero (Home) goes to its start, Play from there plays 
 audio or MIDI file export starts there. The zone lasts as long as a clip is in it: delete the clip
 or move it to bar 1 or later and the session starts at bar 1 again (undo brings it back). You can
 also record from the cursor in the zone, with a pre-roll that reaches into it, or with a cycle range
-that starts in it. Only MIDI clips sit before bar 1: an audio take that starts in the zone starts
-its clip at bar 1, the audio before bar 1 stays in the take file, and the status line says so.
+that starts in it. An audio take recorded from the zone is placed where it was recorded, before
+bar 1 too, and so is every lap of a cycle take in the zone. An audio clip's start edge drags back
+as far as the start of its file, into the zone too, and the zone grows to it. Moving, pasting or
+copying an audio clip stops at the zone's start, as it does for MIDI clips; it never makes the zone
+longer.
 
 Because the clip now covers the whole count-in, a take recorded right after an earlier clip on the
 same track overlaps it more often, and so merges into it (or starts a take stack) where it used to
@@ -453,6 +616,9 @@ recovery message says the same about the interrupted take.
 
 A session with clips before bar 1 lists the `pre_count` need: transit builds from before this
 feature warn when they open it, and moving its zone clips in one of those builds puts them on bar 1.
+A session with an audio clip before bar 1 also lists the `audio_pre_count` need: builds that know
+the zone only for MIDI warn when they open it, and moving that clip in one of them puts it on bar 1
+with its audio starting later than it should.
 
 ## Punching in while playing
 
@@ -463,17 +629,37 @@ in this case, because playback is already running; they apply when you press Rec
 
 Over empty space the recording is simply a new clip. Over clips already on the track it lands as
 a new take: audio keeps the old clips as the previous take, and the new take plays. MIDI merges
-into the clip under it when there is just one; over several clips, those stay as the previous
-take. With Cycle on, each lap is its own take. See [Takes and comping](#takes-and-comping).
+into the clip under it when there is just one and it is not looped; over several clips or a looped
+clip, those stay as the previous take. With Cycle on, each lap is its own take. See [Takes and comping](#takes-and-comping).
 
-**Stop** (**Space**), or **Record** again, ends the take and stops playback. There is no punch out
-that keeps playing. Record does not punch into a selection or a marked range by itself: it starts at
-the playhead and runs until you stop it.
+Press **Record** again while the take records to punch out: the take ends where you pressed it and
+playback carries on. Press Record once more for another take. **Stop** (**Space**) ends the take and
+stops playback.
+
+Placing the take takes a moment after you punch out. A command you give in that moment, such as
+Play from a position or a click in the ruler, waits for it and then applies, in the order you gave
+it; the status line says "Finishing the take" meanwhile. Pressing Record twice in that moment
+cancels both presses ("Record cancelled"), and playback carries on.
+
+Record does not punch into a selection or a marked range by itself: it starts at the playhead and
+runs until you punch out or stop.
+
+A MIDI take keeps your controller state at its edges. A pedal, the modulation wheel, pitch bend,
+pressure, any other controller or a program change you held or set before you punched in (also
+when you press Record while a loop plays) is part of the take from its first note, so it plays
+back as you played it. Where older material resumes after the take, in the clip it merged into or
+in the clip it was placed over, that material's own pedals, wheel, bend, pressure, other
+controllers and program are restored: a pedal you still held when you punched out is released
+there, and a pedal the old clip held is pressed again. Over a looped clip the take is a clip of its
+own, and nothing is restored into the loop after it. Transit knows a controller's state from the
+moment a track receives that MIDI input (armed or input-monitored), also across a reopen of the
+audio device. A value you sent while no track received the input is not part of the take: your
+instrument did not hear it either, so the take plays back as you heard it.
 
 ## Takes and comping
 
-With Cycle on, Record keeps a take per lap until Stop; recording over clips keeps the old clips as
-the previous take. Press Record while the loop is already playing, anywhere in it, and the first
+With Cycle on, Record keeps a take per lap until you press Record again (playback carries on) or
+Stop; recording over clips keeps the old clips as the previous take. Press Record while the loop is already playing, anywhere in it, and the first
 take runs from where you pressed it to the loop end, then each full lap is a take; audio and MIDI
 are cut the same way. One recording records up to 10,000 laps (over five hours of a one-bar loop
 in 4/4 at 120 BPM): when it completes its 10,000th lap, recording stops by itself as if you had
@@ -524,8 +710,8 @@ the newest when you stop. Takes work the same for audio and MIDI.
   from a later autosave does not place the take a second time.
 - **A recording that cannot be placed.** A recording that would need a take number past
   4,294,967,295, or whose audio or MIDI cannot go where it was recorded (its track was deleted, or it
-  would keep the material under it on a frozen track as the previous take, and a frozen track's
-  playlist cannot be copied, or it would go on a frozen track at all: transit never unfreezes a
+  would keep the material under it on a frozen track as the previous take, and a frozen track
+  cannot gain a take lane, or it would go on a frozen track at all: transit never unfreezes a
   track or renders it again for you), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
   says "Recording kept but not placed:" and why.
@@ -608,13 +794,10 @@ when its first clip starts mid-bar), so they line up when imported at one positi
 falls that many whole bars into each file: one bar in for a one-bar zone. Without a zone the files
 start at bar 1, as before.
 
-**File > Export > MIDI…** writes one Standard MIDI File with a track per MIDI or instrument track
-(`file.export_midi`). Each clip is written as it plays: a note that starts past the clip's end is
-left out, a note held over the end stops there, and a looped clip's repeats are written out. The
-notes are the clips' own: real-time properties, track offsets and MIDI effects are not applied.
-Muted clips are left out, since a MIDI file cannot mark them muted; muted tracks are included.
-MIDI file and consolidated exports move markers before the export start to the start and say how
-many were moved.
+The MIDI files of a consolidated export write each clip as it plays: a note that starts past the
+clip's end is left out, a note held over the end stops there, and a looped clip's repeats are
+written out. Muted tracks are included. Consolidated exports move markers before the export start to
+the start and say how many were moved.
 
 With Opus the bit depth row gives way to **Bitrate**: 96, 128, 160 (the default), 192 or 256 kb/s
 for stereo; a mono bus offers 96 (the default), 128 or 160 kb/s.
@@ -635,7 +818,7 @@ five above); a `path` ending in `.opus` picks Opus on its own.
 
 Choose **Track > Bounce in Place** (Commit, **Alt+Shift+C**) to print the focused track through
 its inserts, before its fader. The print starts at bar 1 and ends two seconds after the last clip
-on the active playlist. Until audio can sit before bar 1, this print (and Commit) leaves out
+on the track's playing take. Until prints can start before bar 1, this print (and Commit) leaves out
 anything a track plays in the pre-count zone before bar 1; the source keeps it. With the source set
 to Mute, Mute and deactivate, or Hide, the status line says when that part stops playing; choose
 Leave to keep it sounding. There is no notice if the source track or all its clips before bar 1
@@ -645,9 +828,9 @@ been running for a few seconds, as live play from a stop does, so a plug-in's st
 land in a print.
 
 - **Destination:** **New track** creates **\<name> bounce** directly under the source and copies its
-  volume, output and sends. **Existing track** adds the print to the active playlist of a visible,
+  volume, output and sends. **Existing track** adds the print to the playing take of a visible,
   unfrozen audio track other than the source. It overwrites material inside the printed range,
-  preserving material outside it, just like pasting over clips in Slip mode.
+  preserving material outside it.
 - **Source:** **Leave** keeps it unchanged. **Mute** (the default) mutes it only: it stays active
   and its plug-ins keep running; Mute means mute, as in Logic's Bounce in Place.
   **Mute and deactivate** mutes it and deactivates it, stopping its plug-ins while keeping it
@@ -670,8 +853,8 @@ or the **Edit** menu (Logic's Bounce Regions in Place). The form's second line g
 example "2 clips on 1 track, 1.1.1 to 9.1.1". On each track the print runs from the earliest
 selected clip's start to the latest one's end, plus a two-second tail, and starts at the span's
 start; clips outside the span are untouched. A span that starts in the pre-count zone prints from
-bar 1: the zone's part is in the printed file, hidden before the new clip's start (audio cannot sit
-before bar 1 yet), and what plays from bar 1 on, a held note's tail included, is what the source
+bar 1: the zone's part is in the printed file, hidden before the new clip's start (prints do not
+start before bar 1 yet; drag the start edge back to reveal it), and what plays from bar 1 on, a held note's tail included, is what the source
 played. With **Mute** (the default), **Mute and deactivate** or **Hide**, what the source played
 before bar 1 is no longer heard after the print, including unselected clips outside the printed
 span. The status line says so unless that content was already muted; choose **Leave** to keep it
@@ -686,6 +869,31 @@ The control channel offers `track.bounce` (alias `track.commit`) with
 defaults are `"new"`, `"mute"` and the whole track. `range` (session samples) prints only that span, placed at
 `start`. `clip.bounce {clips?, destination?, source?}` prints the selected clips' spans as described above. `track.show_hidden {tracks?}` shows the given tracks, or all hidden tracks
 when omitted. `track.hide {tracks, hidden: false}` also shows them.
+
+## Quitting while a render runs
+
+File > Quit or the window's close button while an export, a DAWproject export, a freeze, a flatten
+or a Bounce in Place is rendering asks first, and nothing is cancelled until you answer. With no
+unsaved changes the question is **Quit transit?**, with the line "An export is running. Quitting
+cancels it." (it names what runs: "Freezing Bass is running.", "A DAWproject export is running."),
+and **Quit** or **Cancel**. With unsaved changes it is the save question with the render named in
+it, **Save changes to "Song"?**, "An export is running. Quitting cancels it. Your changes are lost
+if you don't save them.", and **Don't Save**, **Cancel** or **Save and Quit**. Enter is the
+highlighted button and Escape is Cancel. **Cancel** leaves everything as it was: the render keeps
+going and the session is untouched (a take being recorded was stopped when you chose Quit, and is
+kept). **Quit**, **Don't Save** and **Save and Quit** cancel the render (nothing it would have
+applied is applied and no partial file stays), then save if asked and quit. If that save fails,
+transit stays open and the status line says so, for example "Not saved: \<reason>. The export was
+cancelled; transit stays open.": the cancelled render cannot be resumed, so start it again when you
+are ready.
+
+transit never quits on a question you have not answered. If the render finishes while the question
+is up, the question stays and says so ("The export finished.", "The freeze finished."); a finished
+freeze, flatten or bounce changes the session, so the question becomes the save question. During a
+freeze, flatten, bounce or real-time export the question goes by the changes the session has
+recorded; if, once the render is cancelled, transit finds a change only a plug-in held, it asks to
+save, saying "The freeze was cancelled.", with **Stay Open** in place of Cancel. The control
+channel's `app.quit` asks nothing: it cancels a running render and quits, as it always has.
 
 ## Audio setup
 
@@ -788,6 +996,36 @@ running, and Audio Devices and the status line say "The chosen input "..." is no
 opened. Use Reconnect when it is back." The Input list shows it as "... (not present: no input
 opens)". transit never records from another device instead. When it is back, press **Reconnect**.
 
+### The playhead and output latency
+
+While transit plays, the playhead and the position readouts show what Main is playing now: the
+audio leaving your interface, as far as the audio system reports its output delay. Plug-ins that
+report latency make transit render ahead of what you hear (delay compensation), and the interface
+adds its own output delay; the playhead sits behind the render by both, so it lines up with the
+sound. Commands that act "at the playhead" while playing act where the playhead is drawn: Add
+Marker, Cycle on, Rewind and Fast Forward, the tempo and meter fields, step entry, slice placement
+and the audio editor's zoom. A click on the ruler moves the playhead at once, and it waits there
+until the new place is heard.
+
+**Audio > Audio Devices > System** shows an **Output latency** line beside the Calibration line:
+the interface's output delay as the driver reports it (transit does not verify it) plus the plug-in
+delay compensation. When the audio system reports its buffer only, or no output delay at all, the
+line says so, and the playhead may run ahead of the sound by what is not reported. A loopback
+calibration times the round trip and is not used for the playhead.
+
+After a change of what delays the audio (inserting, removing, reordering or bypassing a device, a
+routing change, adding or deleting a track, freezing, Low Latency on or off, or a plug-in changing
+its own latency), the line says **(estimating: audio timing not settled)** for a moment, from
+under half a second in a small session to several seconds in a large one; meanwhile the playhead
+may be off the sound by up to the compensation involved, and it waits in place while the
+compensation grows. Fader, pan, mute, solo, parameter moves and clip edits change nothing here.
+With **Delay Compensation** off the line says so: the playhead follows Main through the master
+inserts only, and tracks with latent plug-ins sound later than it.
+
+Meters, the metronome's visual pulse and the MIDI Monitor still run slightly ahead of the playhead,
+and a punch in on the fly starts its take where the audio is rendered, up to the same delay after
+the drawn playhead.
+
 ### Input and output paths
 
 **Audio > Audio Devices > I/O paths** names channels of the open devices as paths ("In 1",
@@ -826,7 +1064,9 @@ A hardware insert or External Instrument measurement remembers the input it came
 is used only while that input is open; through another input, or one a figure from an older build
 cannot name, the card says **Measure again** and the insert counts no latency, as an unmeasured
 one does. A result waiting for **Keep** is dropped when the device, its input or the rate changes. Paths and measurements are saved on this
-machine in ui.json, never in the session.
+machine in ui.json, never in the session. So **Keep** is not an undo step, and Undo does not bring back a
+measurement that Keep replaced; on an External Instrument's card the manual latency, MIDI Out and
+Return are edits of the session, and each is one undo step.
 
 A measurement also remembers the rate the audio device ran at and how transit timed its input. On a
 device whose input and output run together (native ASIO, JACK) at 1x, transit lines the input up with
@@ -863,7 +1103,7 @@ Turn on **Low Latency** in the transport bar or **Options** when playing an inst
 
 Set **Low Latency limit** in **Audio > Audio Devices > System**. The limit is the cumulative added processing latency of each live route, in milliseconds; 0 ms removes all eligible positive-latency inserts. Instruments, MIDI effects, hardware inserts, and user bypass settings are preserved. Unrelated playback tracks stay compensated and can still determine the shared latency, so the limit is not a guarantee of total playing delay.
 
-The button is lit while enabled and says pending until the prepared plan applies. Dimmed insert chips and device cards show **bypassed by Low Latency** only after adoption. The status line reports the number of bypasses and the reduction in shared latency once per toggle. Manual bypass remains in effect when the mode is turned off, and toggling does not restart recording or change recorded input samples or placement.
+The button is lit while enabled and says pending until the prepared plan applies. Dimmed insert chips and device cards show **bypassed by Low Latency** only after adoption. The status line reports the number of bypasses and the reduction in shared latency once per toggle. Manual bypass remains in effect when the mode is turned off. Low Latency can't change during a take: while a recording is starting or under way, the button, the Options item and the limit are unavailable and say so, so the take keeps the timing it started with; change it before you record or after you stop.
 
 The button tooltip and diagnostics show **Path latency**, the adopted shared/Main engine latency plus the device's reported output latency. This is not a physical round-trip measurement or a latency promise for an unpadded cue. Unknown device output latency is shown as unknown; with Delay Compensation off the figure is unavailable because paths are not aligned. Copy diagnostics includes the same readout.
 
@@ -901,6 +1141,18 @@ in qpwgraph. macOS needs a virtual audio device for now.
 
 System Audio records what the computer plays, as a loopback cable would. You are responsible for
 the rights to what you record.
+
+## Instruments with more than one output
+
+Some instrument plug-ins, drum machines above all, have more outputs than the main one: a snare, a hat, a room. When an instrument declares them, its card in the Devices pane shows an **Outputs** button under the format line that says what is free: **9 extra outputs** while none is routed, **6 of 9 outputs free** once some have their own track, **All 9 outputs in use** when every one has. The card of an instrument with a single output has no button. The button is unavailable while the track is frozen, and reads **Feeds 3 tracks** when the plug-in is not loaded but tracks still wait for its outputs.
+
+Click the button (or press Enter or Space on it) for the **New Track from Output** list, which opens upward: one row per output ("2 · Snare (stereo)"), up to twelve at a time before it scrolls; the arrow keys move through it. Pick a row and transit adds a receiving track after the instrument's track. A receiving track is an aux track fed by that one output; put effects on it, mix it and route it like any aux track. An output that already has a receiving track shows that track's name and cannot be picked again.
+
+Things to know:
+
+- The plug-in's main output usually still carries everything, the outputs you took included, until you tell the plug-in itself to stop sending them there. Until then a sound can be heard twice, once on the instrument's own track and once on its receiving track. The plug-in's own window is where that is set.
+- Muting the instrument's own track keeps the receiving tracks playing. Mute a receiving track on its own to silence just that output.
+- A receiving track cannot be recorded to audio yet ([#319](https://github.com/transit-audio/transit/issues/319)).
 
 ## Plug-in windows
 
@@ -1017,7 +1269,7 @@ that path feeds ("Out 1-2 · Speakers"; the path alone while no device is open).
 
 ## A plug-in that stops responding
 
-If a plug-in stops responding (its editor turns white), transit names it in a message: audio keeps playing, **Save now** saves the session with the plug-in's last stored state, and **Give up on \<plug-in>** lets transit carry on without it until you restart; End Task on the plug-in's window would end transit ([troubleshooting](troubleshooting.md#a-plug-in-stopped-responding)).
+If a plug-in stops responding (its editor turns white), transit names it in a message. Plug-ins share one plug-in thread, so the others wait for it, and new plug-ins load one at a time after it. Audio keeps playing, **Save now** saves the session with each plug-in's last stored state, and **Hide \<plug-in>'s windows** hides the plug-in windows while transit waits; if the plug-in returns, everything works again and the hidden editors are closed (open them again from their slots), otherwise save and restart. End Task on the plug-in's window would end transit ([troubleshooting](troubleshooting.md#a-plug-in-stopped-responding)).
 
 ## Multicore mixer render
 
@@ -1917,6 +2169,18 @@ device are kept, as lanes and mappings with no assigned parameter, so they can b
 replacement device's parameter later. Nothing plays from them, and an unassigned MIDI mapping does
 not take over its controller, until you assign them.
 From the release that retires the first stage 2 device, replacing or removing a plug-in also leaves its automation lanes and the mappings to its former parameters explicitly unassigned. Flatten keeps retained unassigned lanes and their curves; it removes the plug-in automation it rendered into audio. Retained mappings appear as unassigned in MIDI Mappings and in the macro's target list, with the former device and parameter names, and can be assigned to a new parameter.
+
+## Recording a hardware synth
+
+Record the External Instrument's return on an armed audio track (its input set to the instrument's
+**Return**). With the instrument's latency on its card (measured with **Measure**, or set by hand), the
+take is placed by that latency, so a note on bar 2 lands on the bar 2 line, where the rest of the mix
+already plays it. A measurement taken at this rate, buffer and input timing places it without comment;
+a latency set by hand or measured at other settings places it too, and the status line says the
+timing is estimated and why. With no latency on the card the take is placed as before. An input on
+another device than the output has no round trip to place it by: the take is placed as before and a
+notice on it says so. Automation is not written on that track while it records (see Recording and
+writing automation on the same track): write it after the take.
 
 ## Tuning a hardware synth
 

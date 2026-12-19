@@ -70,6 +70,7 @@ impl StudioApp {
     /// Stop recording, keeping the take, when the input device or the disk fails.
     pub(crate) fn watch_input(&mut self) {
         let (recording, now) = (self.record_engaged(), self.watch_now());
+        self.watch_placement(recording, now);
         let Some(r) = &mut self.recorder else { return };
         let Some(trouble) = r.trouble_at(now) else {
             let lost = r.lost_ms();
@@ -83,14 +84,6 @@ impl StudioApp {
             }
             return;
         };
-        // A start before the retained input (#429): log both clocks' figures before Stop clears the
-        // applied start, so a tester's log tells which clock disagrees.
-        if let Trouble::Disk(what) = &trouble
-            && what.contains(transit_playback::record::start::OUTSIDE_HISTORY)
-        {
-            let output = self.player.as_ref().map(|p| (p.clock_report(), p.output_latency));
-            log::warn!("{}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
-        }
         if self.player.is_some() {
             // V2: a pass ends with its take kept (Stop first); otherwise the message only.
             self.device_event(lifecycle::Event::InputTrouble);
@@ -98,6 +91,13 @@ impl StudioApp {
             self.stop_play();
         }
         let (what, then) = match trouble {
+            // A refused recording start (its captured audio kept unplaced): the pass stops, Stop
+            // first, as for any input trouble, and the pass's report says once why and where the
+            // audio is. Never "the take is kept up to there" and never the disk.
+            Trouble::Clock(why) => {
+                log::warn!("recording: start refused: {why}");
+                return;
+            }
             Trouble::Device(what) => {
                 self.close_input();
                 self.input_failure = Some(what.clone());
