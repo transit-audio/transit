@@ -820,22 +820,29 @@ fn a_tracks_own_path_to_main_is_its_whole_route() {
 /// ADR 0073 rule 2.3's SENT shift for a hardware insert's return: the delay the plan executes
 /// before the send. First on an aux fed by a track carrying 2,400 (the record's example): the aux's
 /// bus arrival, 2,400 (a slots-only sum gives 0, 2,400 short). After a 300-sample insert on the same
-/// strip: 2,700 (the slots before it count; the slot after it does not). None for an empty slot.
+/// strip: 2,700 (the slots before it count; the slot after it does not). None for an empty slot,
+/// and for a hardware insert the renderer does not run (its send output absent here): it sends
+/// nothing, so nothing it sends is delayed (rule 2.3: never a figure for a stage the path does not
+/// run). The inserts run on a 4-in, 4-out interface with live input.
 #[test]
 fn a_hardware_inserts_send_delay_is_its_strips_arrival_and_the_slots_before_it() {
     let mut s = session();
     let src = impulse_track(&mut s, "Src");
     s.track_mut(src).unwrap().mixer.inserts[0] = Some(delay(2_400));
     let b = bus(&mut s, "B");
-    let first = aux(&mut s, "First", b, vec![Insert::hardware("Out 3", "In 3"), delay(50)], Route::Main);
-    let after = aux(&mut s, "After", b, vec![delay(300), Insert::hardware("Out 4", "In 4"), delay(50)], Route::Main);
+    let first = aux(&mut s, "First", b, vec![Insert::hardware("Out 3-4", "In 3"), delay(50)], Route::Main);
+    let after = aux(&mut s, "After", b, vec![delay(300), Insert::hardware("Out 3-4", "In 4"), delay(50)], Route::Main);
+    let absent = aux(&mut s, "Absent", b, vec![Insert::hardware("Out 9-10", "In 3"), delay(50)], Route::Main);
     s.track_mut(src).unwrap().mixer.output = Route::Bus(b);
-    let mut compiler = PlanCompiler::new(target(), PlanLimits::default());
+    let target = RenderTarget { out_channels: 4, in_channels: 4, ..target() };
+    let mut compiler = PlanCompiler::new(target, PlanLimits::default());
+    compiler.set_io(Arc::new(transit_model::IoMap::for_device("ASIO", "Fake", 4, 4)));
     let mut make = |spec: &InstanceSpec, _: transit_mix::SlotGen| instance(&s, spec).map(|plugin| NewInstance { plugin, refused_state: false });
     let mut env = compiler.compile(Arc::new(s.clone()), compiler.active(), PlanGeneration::from_raw(1), &mut make).unwrap();
-    let mut mix = MixEngine::realtime(target());
+    let mut mix = MixEngine::realtime(target);
     assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted);
     compiler.reclaim(env);
+    assert_eq!(compiler.hardware_send_delay(&s, absent, 0), None, "an insert whose send output is absent does not run");
     assert_eq!(compiler.hardware_send_delay(&s, first, 0), Some(2_400), "first on the aux: its bus arrival");
     assert_eq!(compiler.hardware_send_delay(&s, after, 1), Some(2_700), "after a 300 insert on the aux");
     assert_eq!(compiler.hardware_send_delay(&s, after, 3), None, "an empty slot");
