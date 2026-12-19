@@ -184,6 +184,9 @@ impl StudioApp {
         if let Some(heard) = self.heard_outlook(t) {
             return heard;
         }
+        if let Some(hardware) = self.hardware_outlook(t) {
+            return hardware;
+        }
         let Some(ret) = self.external_return.iter().find(|r| r.track == t) else { return ShiftedTake::default() };
         let latched = self
             .take_plan

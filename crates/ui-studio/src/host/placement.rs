@@ -62,6 +62,9 @@ pub(crate) struct PassPlacement {
     /// With the switch on: the pass's HEARD MIDI tracks (an external destination): placed by each
     /// event's arrival less `D_L` (amendment 2026-12-12, Part 1.1).
     heard_midi: Vec<TrackId>,
+    /// With the switch on: the pass's takes recording a hardware insert's return, each with its send
+    /// delay when the pass was prepared (the refusal's notice lookback).
+    hardware_returns: Vec<(TrackId, Samples)>,
     /// Every armed track's reference as the pass latched it at preparation (what its badge shows
     /// while the pass runs: a change of the setting applies to the next pass).
     latched: Vec<(TrackId, Option<Reference>)>,
@@ -167,6 +170,7 @@ impl StudioApp {
         self.placement.heard = None;
         self.placement.heard_tracks.clear();
         self.placement.heard_midi.clear();
+        self.placement.hardware_returns.clear();
         if !self.heard_shifts_applied() {
             return;
         }
@@ -185,6 +189,7 @@ impl StudioApp {
                     if let Some(shift) = self.hardware_return_shift(take.track) {
                         log::info!("recording: a hardware insert's return, shifted by its send delay {shift} samples (ADR 0073 rule 2.3)");
                         take.placement = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: Some(shift) });
+                        self.placement.hardware_returns.push((take.track, shift));
                     }
                 }
                 None => {}
@@ -331,6 +336,21 @@ impl StudioApp {
             .and_then(|take| take.placement)
             .and_then(|p| p.shift);
         Some(outlook(latched, self.placement.heard_lookback))
+    }
+
+    /// What the automation refusal's seam reports for a take of `t` recording a hardware insert's
+    /// return (switch on): placed with its send delay, so refused while that may be nonzero (the
+    /// ruling of 2026-12-14 covers SENT takes). None for any other track.
+    pub(super) fn hardware_outlook(&self, t: TrackId) -> Option<transit_engine::shifted_writing::ShiftedTake> {
+        let (_, prepared) = self.placement.hardware_returns.iter().find(|(id, _)| *id == t)?;
+        let latched = self
+            .take_plan
+            .as_ref()
+            .filter(|plan| plan.pass_id == self.pass_id)
+            .and_then(|plan| plan.takes.iter().find(|take| take.track == t))
+            .and_then(|take| take.placement)
+            .and_then(|p| p.shift);
+        Some(outlook(latched, *prepared))
     }
 
     /// A take's shift in `plan`, whatever its reference (HEARD's `D_L`, an External Instrument
