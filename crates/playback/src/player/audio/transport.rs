@@ -268,6 +268,15 @@ impl Transport {
         let press_output =
             pressed.and_then(|ns| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
         self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
+        // Clock follow (rig builds, B5): a punch latched at the followed position has its press lead
+        // history moved by the latch's distance from the unit-rate timeline, so the lead ends at it.
+        #[cfg(feature = "clock-follow-rig")]
+        if from.is_none()
+            && pressed.is_some()
+            && let Ok(unit) = self.timeline.position()
+        {
+            self.record_start.shift_press_lead(ticket, point.position.sample - unit.sample);
+        }
         if !self.record_start.start_placed_reading(ticket, point, basis.input_frame, basis.read_frame, basis.approximate) {
             return ActionResult::RecordingCancelled;
         }

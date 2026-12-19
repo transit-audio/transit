@@ -1069,6 +1069,8 @@ mod follow_join_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_order_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
+mod follow_press_tests;
+#[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_rate_tests;
 #[cfg(all(test, feature = "clock-follow-rig"))]
 mod follow_recovery_tests;
