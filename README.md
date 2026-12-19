@@ -308,6 +308,7 @@ Issues labeled good first issue are scoped and documented enough to start with. 
 - Stems by output path from the Export Audio dialog.
 - A take that could not be placed (a deleted track, an unreadable file) is listed under Unplaced takes with its reason and file, and Save As keeps the listing working. A hosted plug-in's own state changes mark the session modified, and transit autosaves the plug-ins' settings every two minutes. ASIO close, reopen and stop are safe against a driver or plug-in that misbehaves, and a recording says when and where a take lost input.
 - Bounce in Place turns a track's clips, or only the selected clips, into audio: to a new track or an existing one, with the source left, muted or hidden, and its clips and takes always kept.
+- Freeze, Flatten, Bounce in Place, Export Stems and the DAWproject export render in the export progress window, with a waiting line and Cancel, and the window stays usable. Quit asks one question before anything is cancelled, a render that is running can be left running by Cancel or ended first by Save and Quit, and a "Closing transit" dialog names the plug-in the close is waiting for.
 - Dialogs hold the app: a modal dialog opens centered and cannot be dragged, dims everything behind it, and keys, shortcuts, the transport and clicks behind it do nothing until you answer it; Escape and Enter answer only the top dialog.
 - Full undo history; every edit is a command.
 - Autosave, and sessions saved as versioned, human-readable JSON in `.transit` files.
