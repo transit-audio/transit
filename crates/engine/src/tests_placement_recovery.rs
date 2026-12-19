@@ -138,13 +138,22 @@ fn recovery_places_a_take_as_completion_does() {
 /// says so; a plan without placement (written before S1) says nothing. Negative control:
 /// `shift_of` treating a missing shift as present says nothing. An External Instrument's return
 /// (reference SENT, the amendment of 2026-12-16) says it in the amendment's terms instead: one
-/// notice on its track ("Vox"), never the plug-in-delay sentence; the other takes never say it.
+/// notice on its track ("Vox"), never the plug-in-delay sentence; the other takes never say it. A
+/// hardware insert's return (Vox recording the input a hardware insert returns on) says it in the
+/// insert's terms, never naming an External Instrument.
 #[test]
 fn a_take_recovered_without_its_shift_is_placed_at_zero_and_said() {
-    use crate::take_placement::{RETURN_RECOVERED_NOTE, Reference};
+    use crate::take_placement::{HARDWARE_RETURN_RECOVERED_NOTE, RETURN_RECOVERED_NOTE, Reference};
     let sent = Some(ResolvedPlacement { reference: Some(Reference::Sent), shift: None });
-    for (tag, placement) in [("missing", Some(ResolvedPlacement { reference: None, shift: None })), ("older", None), ("sent", sent)] {
-        let s = scene(&format!("unlatched-{tag}"), None);
+    let cases = [("missing", Some(ResolvedPlacement { reference: None, shift: None })), ("older", None), ("sent", sent), ("sent-hardware", sent)];
+    for (tag, placement) in cases {
+        let mut s = scene(&format!("unlatched-{tag}"), None);
+        if tag == "sent-hardware" {
+            let vox = s.e.session_mut().track_mut(s.audio).unwrap();
+            vox.mixer.input = transit_model::Route::Hardware("In 2".into());
+            vox.mixer.inserts[0] = Some(transit_model::Insert::hardware("Out 3", "In 2"));
+        }
+        let note = if tag == "sent-hardware" { HARDWARE_RETURN_RECOVERED_NOTE } else { RETURN_RECOVERED_NOTE };
         let mut p = plan(&s, None);
         p.takes[0].placement = placement;
         let w = Autosaver::new(s.root.clone());
@@ -164,14 +173,17 @@ fn a_take_recovered_without_its_shift_is_placed_at_zero_and_said() {
             .filter(|ev| ev.class.id == crate::recording_notice::LATENCY_NOT_APPLIED.id)
             .map(|ev| (format!("{:?}", ev.subject), ev.reason.clone()))
             .collect();
-        let want = if tag == "sent" {
-            vec![(format!("{:?}", crate::notice::Subject::Track { id: s.audio, name: "Vox".into() }), RETURN_RECOVERED_NOTE.to_string())]
+        let returned = tag.starts_with("sent");
+        let want = if returned {
+            vec![(format!("{:?}", crate::notice::Subject::Track { id: s.audio, name: "Vox".into() }), note.to_string())]
         } else {
             Vec::new()
         };
         assert_eq!(returns, want, "{tag}: the return's notice names its track, once");
-        let logged = r.messages_since(0).iter().filter(|m| *m == RETURN_RECOVERED_NOTE).count();
-        assert_eq!(logged, usize::from(tag == "sent"), "{tag}: logged once");
+        let logged = r.messages_since(0).iter().filter(|m| *m == note).count();
+        assert_eq!(logged, usize::from(returned), "{tag}: logged once");
+        let other = if note == RETURN_RECOVERED_NOTE { HARDWARE_RETURN_RECOVERED_NOTE } else { RETURN_RECOVERED_NOTE };
+        assert!(!r.messages_since(0).iter().any(|m| m == other), "{tag}: never the other kind of return's sentence");
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 }

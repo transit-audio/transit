@@ -682,18 +682,23 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
             unshifted.into_iter().map(|t| crate::recording_notice::Said::new(t, crate::recording_notice::Reason::ShiftNotApplied)).collect();
         e.say_recording_outcomes(pass_id, &said);
     }
-    let returns: Vec<crate::recording_notice::Said> = plan
+    let (returns, notes): (Vec<crate::recording_notice::Said>, Vec<&str>) = plan
         .takes
         .iter()
         .filter(|t| t.shift().missing && sent(t))
         .filter(|t| placed.audio.iter().any(|c| e.session().find_clip(*c).is_some_and(|(track, _)| track == t.track)))
         .map(|t| {
-            let reason = crate::recording_notice::Reason::LatencyNotApplied(crate::take_placement::RETURN_RECOVERED_NOTE.to_string());
-            crate::recording_notice::Said::new(t.track, reason).of_file(&t.path)
+            let note = crate::take_placement::return_recovered_note(e.session(), t.track);
+            let reason = crate::recording_notice::Reason::LatencyNotApplied(note.to_string());
+            (crate::recording_notice::Said::new(t.track, reason).of_file(&t.path), note)
         })
-        .collect();
+        .unzip();
     if placed.refused.is_none() && !returns.is_empty() {
-        e.warn(crate::take_placement::RETURN_RECOVERED_NOTE.to_string());
+        for note in [crate::take_placement::RETURN_RECOVERED_NOTE, crate::take_placement::HARDWARE_RETURN_RECOVERED_NOTE] {
+            if notes.contains(&note) {
+                e.warn(note.to_string());
+            }
+        }
         e.say_recording_outcomes(pass_id, &returns);
     }
     // A take placed by a figure that leaves its timing estimated (its shift written, above 0)

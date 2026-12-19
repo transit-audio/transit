@@ -169,6 +169,22 @@ pub const MISSING_SHIFT_NOTE: &str = "This take's timing was recovered without i
 /// [`MISSING_SHIFT_NOTE`].
 pub const RETURN_RECOVERED_NOTE: &str = "Recovered without the External Instrument's latency applied, so this take may sit late. Its file is kept.";
 
+/// What a crash-recovered hardware insert's return says when its shift was not written, in place
+/// of [`RETURN_RECOVERED_NOTE`].
+pub const HARDWARE_RETURN_RECOVERED_NOTE: &str =
+    "Recovered without the delay before the hardware insert applied, so this take may sit late. Its file is kept.";
+
+/// The sentence a crash-recovered SENT take on `track` says when its shift was not written: a
+/// hardware insert's return when the track's input names one and no External Instrument's, an
+/// External Instrument's return otherwise. Read from the recovered session (the plan does not
+/// record which kind of return the take recorded).
+pub fn return_recovered_note(session: &transit_model::Session, track: TrackId) -> &'static str {
+    let Some(transit_model::Route::Hardware(input)) = session.track(track).map(|t| &t.mixer.input) else { return RETURN_RECOVERED_NOTE };
+    let instrument = session.tracks.iter().any(|t| t.external_instrument().is_some_and(|e| &e.ret == input));
+    let insert = session.tracks.iter().any(|t| t.mixer.inserts.iter().flatten().any(|i| i.hardware.as_ref().is_some_and(|h| &h.ret == input)));
+    if insert && !instrument { HARDWARE_RETURN_RECOVERED_NOTE } else { RETURN_RECOVERED_NOTE }
+}
+
 /// The sentence a take placed by a figure that leaves its timing estimated says, live and at
 /// recovery alike (ADR 0073 amendment 2026-12-16, section 3): `track` the take's track, `source`
 /// the figure's source ([`crate::io::Take::estimated`], such as "Synth's latency set by hand").
