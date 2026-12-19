@@ -297,7 +297,8 @@ impl PressMidi {
             if !r.replay || r.write.is_some() || crate::live_controllers::held(&r.event.message) || r.arrival < from {
                 continue;
             }
-            capture.push(crate::midi_capture::CapturedEvent { ticket, frame: latch, ..r.event });
+            // Its arrival stamp is the latch too (no lead): a HEARD take is placed by arrival.
+            capture.push(crate::midi_capture::CapturedEvent { ticket, frame: latch, lead: 0, ..r.event });
         }
         self.filled = 0;
         self.evicted = None;

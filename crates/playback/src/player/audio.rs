@@ -982,15 +982,13 @@ impl Audio {
                 }
                 // S7 B2: at its followed position, measured from the pass's latch at the device rate.
                 #[cfg(feature = "clock-follow-rig")]
-                let event = crate::midi_capture::CapturedEvent {
-                    frame: stamp
-                        .and_then(|s| {
-                            let session = live.engine().session();
-                            s.frame(output, event.press, follow, &session.tempo, session.sample_rate)
-                        })
-                        .unwrap_or(event.frame),
-                    ..event
-                };
+                let event = stamp
+                    .and_then(|s| {
+                        let session = live.engine().session();
+                        let frame = s.frame(output, event.press, follow, &session.tempo, session.sample_rate)?;
+                        Some(crate::midi_capture::CapturedEvent { frame, lead: s.lead(frame, event.lead, event.press), ..event })
+                    })
+                    .unwrap_or(event);
                 capture.push(event);
                 pushed = true;
             } else if press.is_none() && (admitted || write.is_some()) {

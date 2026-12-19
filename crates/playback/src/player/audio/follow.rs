@@ -518,6 +518,13 @@ impl FollowStamp {
         let frame = (frame.is_finite() && frame >= 0.0).then(|| frame.round() as u64)?;
         Some(if press { frame } else { frame.max(self.latch_frame) })
     }
+
+    /// The lead of an event stamped at `frame` ([`FollowStamp::frame`]): its arrival stamp, `frame -
+    /// lead`, is not before the latch either (a HEARD take is placed by arrival), except for a press
+    /// lead, which keeps its own.
+    pub(in crate::player) fn lead(&self, frame: u64, lead: u32, press: bool) -> u32 {
+        if press { lead } else { lead.min(u32::try_from(frame.saturating_sub(self.latch_frame)).unwrap_or(u32::MAX)) }
+    }
 }
 
 /// The callback's follow state: the three domains as last adopted, kept apart, and transit's

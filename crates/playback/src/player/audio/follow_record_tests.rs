@@ -430,3 +430,45 @@ fn no_event_of_a_followed_take_is_placed_before_the_latch_or_out_of_arrival_orde
         }
     }
 }
+
+/// The same take read at its arrival stamps (`frame - lead`, how placement reads a HEARD track's
+/// events, ADR 0073 amendment 2026-12-12 Part 1.1): no live event's arrival is before the latch,
+/// a replayed event arrives exactly at it, and arrivals never decrease in arrival order.
+#[test]
+fn no_arrival_of_a_followed_take_is_before_the_latch_or_out_of_arrival_order() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        for bpm in [60.0, 120.0] {
+            let mut k = Keys::with(clock, 1, 64);
+            let first = callback_at(&k, 460) + 200_000;
+            let script = master(60e9 / (24.0 * bpm), first, 1_000_000, &[0], first + 600_000_000);
+            let mut keys = vec![(first + 300_000, 59, true), (first + 400_000, 59, false)];
+            for i in 0..5u8 {
+                let at = callback_at(&k, 461 + u64::from(i)) + 10_000;
+                keys.extend([(at, 60 + i, true), (at + 30_000_000, 60 + i, false)]);
+            }
+            let (_, latch, got, _) = record(&mut k, &script, &keys, first + 400_000_000);
+            let placed: Vec<_> = got.iter().map(|e| (e.frame, e.lead, e.message)).collect();
+            assert_eq!(got.len(), keys.len(), "{clock:?} {bpm}: every key captured: {placed:?}");
+            let mut arrived: Vec<(u64, u64)> = got
+                .iter()
+                .map(|e| {
+                    let (key, on) = match e.message {
+                        Message::NoteOn { key, .. } => (key, true),
+                        Message::NoteOff { key, .. } => (key, false),
+                        _ => (0, false),
+                    };
+                    let at = keys.iter().find(|k| k.1 == key && k.2 == on).map(|k| k.0).expect("a played key");
+                    let arrival = e.frame.saturating_sub(u64::from(e.lead));
+                    if key == 59 {
+                        assert_eq!(arrival, latch, "{clock:?} {bpm}: a replayed event arrives exactly at the latch: {placed:?}");
+                    }
+                    assert!(arrival >= latch, "{clock:?} {bpm}: an arrival before the latch {latch}: {placed:?}");
+                    (at, arrival)
+                })
+                .collect();
+            arrived.sort_by_key(|a| a.0);
+            eprintln!("{clock:?} {bpm}: latch {latch}; (arrival, arrival stamp) {arrived:?}");
+            assert!(arrived.windows(2).all(|w| w[0].1 <= w[1].1), "{clock:?} {bpm}: an arrival stamp decreases in arrival order: {arrived:?}");
+        }
+    }
+}
