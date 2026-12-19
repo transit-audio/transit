@@ -54,6 +54,14 @@ enum CountIn {
     CompressorsOn,
 }
 
+/// Whether the External Instrument on "Synth" is in use.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Instrument {
+    Active,
+    /// Its track made inactive (its instrument and return kept).
+    Inactive,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Setup {
     send: Send,
@@ -67,6 +75,10 @@ struct Setup {
     compressors_bypassed: bool,
     /// "Take" records "In 1" at the press (an ordinary input: HEARD on Auto).
     on_in_1: bool,
+    /// The hardware insert returns on "In 1-2" and "Take" is a stereo track recording "In 1-2".
+    stereo: bool,
+    /// "Synth", an External Instrument returning on "In 1" (22.8 ms set by hand).
+    instrument: Option<Instrument>,
     /// "Take"'s pan control held in Write mode from the press to Stop.
     pan_held: bool,
 }
@@ -113,11 +125,20 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     let _ = std::fs::remove_dir_all(&dir);
     t.app.autosave_dir = Some(dir.join("Autosave"));
     let fx = new_track(&mut t, "audio", "Fx", Some("mono"));
-    let take = new_track(&mut t, "audio", "Take", Some("mono"));
+    let take = new_track(&mut t, "audio", "Take", Some(if setup.stereo { "stereo" } else { "mono" }));
+    if let Some(instrument) = setup.instrument {
+        let synth = new_track(&mut t, "instrument", "Synth", None);
+        let p = json!({"track": synth.0, "port": {"backend": "winmm", "name": "Synth Out"}, "channel": 1, "return": "In 1", "manual_ms": 22.8});
+        t.app.run("instrument.external", p).unwrap();
+        if instrument == Instrument::Inactive {
+            t.app.run("track.make_inactive", json!({"tracks": [synth.0], "inactive": true})).unwrap();
+        }
+    }
     if setup.send == Send::Master {
         t.app.run("track.new", json!({"kind": "master"})).unwrap();
     }
-    let input = if setup.on_in_1 { "In 1" } else { "In 2" };
+    let ret = if setup.stereo { "In 1-2" } else { "In 2" };
+    let input = if setup.on_in_1 { "In 1" } else { ret };
     t.app.run("track.input", json!({"tracks": [take.0], "input": input})).unwrap();
     {
         let s = t.app.engine.session_mut();
@@ -127,7 +148,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
             m.inserts[k] = Some(transit_model::Insert { bypass: setup.compressors_bypassed, ..compressor() });
         }
         let send = if setup.send == Send::Unavailable { "Out 9-10" } else { "Out 1-2" };
-        let hardware = transit_model::Insert { bypass: setup.insert_bypassed, ..transit_model::Insert::hardware(send, "In 2") };
+        let hardware = transit_model::Insert { bypass: setup.insert_bypassed, ..transit_model::Insert::hardware(send, ret) };
         if setup.send == Send::Master {
             let master = s.tracks.iter_mut().find(|t| t.kind == transit_model::TrackKind::Master).expect("a master strip");
             master.mixer.inserts[0] = Some(hardware);
@@ -203,17 +224,19 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     let (shift, reference) = (placement.and_then(|p| p.shift), placement.and_then(|p| p.reference));
     let start = t.app.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).expect("recording started").position.sample;
     let after = points(&t);
+    let pan_points = |t: &T| -> Vec<Samples> {
+        t.app
+            .engine
+            .session()
+            .track(take)
+            .unwrap()
+            .lane(&transit_model::AutoParam::Pan(0))
+            .map_or_else(Vec::new, |l| l.points.iter().map(|p| p.at).collect())
+    };
     t.app.run("transport.stop", json!({})).unwrap();
     run(&mut t, 15, &mut outlooks);
     let unavailable = t.app.engine.notices().events().filter(|e| e.class.id == transit_engine::shifted_writing::UNAVAILABLE.id).count();
-    let pan: Vec<Samples> = t
-        .app
-        .engine
-        .session()
-        .track(take)
-        .unwrap()
-        .lane(&transit_model::AutoParam::Pan(0))
-        .map_or_else(Vec::new, |l| l.points.iter().map(|p| p.at).collect());
+    let pan = pan_points(&t);
     let pan = (pan.iter().filter(|&&at| at < start).count(), pan.iter().filter(|&&at| at >= start).count());
     Pass { outlooks, shift, points: (before, after), unavailable, reference, pan }
 }
@@ -296,6 +319,26 @@ fn a_delay_added_during_the_count_in_refuses_automation_from_the_recording_start
     let control = pass("pan-control", Setup { count_in: Some(CountIn::Plain), ..base });
     assert_eq!(control.shift.unwrap_or(0), 0, "control: no delay in force");
     assert!(control.pan.1 > 0, "control: the held pan writes after the start: {:?}", control.pan);
+}
+
+/// Only an External Instrument that would place the take keeps a hardware insert from placing it:
+/// one on an inactive track returning on "In 1" does not stop a running stereo hardware insert
+/// returning on "In 1-2" from shifting the stereo take of "In 1-2" by its send delay.
+#[test]
+fn an_inactive_external_instrument_on_part_of_the_return_leaves_the_hardware_shift() {
+    use transit_engine::take_placement::Reference;
+    let p = pass("inactive-instrument", Setup { stereo: true, instrument: Some(Instrument::Inactive), ..Setup::default() });
+    assert_eq!((p.reference, p.shift), (Some(Reference::Sent), Some(SEND)), "the hardware insert's send delay");
+}
+
+/// An active External Instrument returning on part of a hardware insert's return ("In 1" of
+/// "In 1-2") places the stereo take of "In 1-2" itself: by its own latency (22.8 ms set by hand,
+/// 1,094 samples, with no interface round trip in this rig), not by the insert's send delay.
+#[test]
+fn an_active_external_instrument_on_part_of_the_return_places_the_take() {
+    use transit_engine::take_placement::Reference;
+    let p = pass("active-instrument", Setup { stereo: true, instrument: Some(Instrument::Active), ..Setup::default() });
+    assert_eq!((p.reference, p.shift), (Some(Reference::Sent), Some(1_094)), "the External Instrument's latency");
 }
 
 /// A hardware insert on the master strip sends what reaches Main: the

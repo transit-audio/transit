@@ -161,17 +161,18 @@ impl StudioApp {
     /// The SENT shift of the take on `track` (rule 2.3's table): when the device channels its writer
     /// records are all a hardware insert's return and that insert runs in the active plan, the delay
     /// the plan executes before the insert sends, in session samples (the mix renders at the session
-    /// rate, whatever the device's: rule 3.3). None when they are no running insert's return, or an
-    /// External Instrument's return shares a channel with them (the External Instrument wins).
+    /// rate, whatever the device's: rule 3.3). None when they are no running insert's return, or the
+    /// take's preparation placed it as an External Instrument's return (the External Instrument
+    /// wins; only one that preparation would use counts, so an inactive one does not).
     fn captured_return_shift(&self, track: TrackId) -> Option<Samples> {
         use super::external_return::{Meets, return_meets};
+        if self.external_return.iter().any(|r| r.track == track) {
+            return None;
+        }
         let channels = &self.placement.captured.iter().find(|(t, _)| *t == track)?.1;
         let s = self.engine.session();
         let io = self.engine.io_map();
         let meets = |name: &str| io.available_input(name).map_or(Meets::Outside, |p| return_meets(channels, &p.channels));
-        if s.tracks.iter().any(|t| t.external_instrument().is_some_and(|e| meets(&e.ret) != Meets::Outside)) {
-            return None;
-        }
         let player = self.player.as_ref()?;
         let delay = s.tracks.iter().find_map(|t| {
             t.mixer.inserts.iter().enumerate().find_map(|(k, i)| {
