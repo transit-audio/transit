@@ -29,7 +29,7 @@ Two dependency checks use `deny.toml`: the `deny` job of `ci.yml` gates the lice
 
 ## Which checkout a gate checks
 
-A gate checks the checkout `cargo xtask` is run from, not the one the xtask binary was built in (#150): cargo reuses one binary across worktrees that share a `CARGO_TARGET_DIR`, so the root is resolved at run time. Every gate prints it as its first line, for example `layers: root E:/transit-wt-150`. Look for that line in a log before trusting a result.
+A gate checks the checkout `cargo xtask` is run from, not the one the xtask binary was built in (#150): cargo reuses one binary across worktrees that share a `CARGO_TARGET_DIR`, so the root is resolved at run time. Every gate prints it as its first line, for example `layers: root /work/transit-150`. Look for that line in a log before trusting a result.
 
 ## One target directory per checkout class
 

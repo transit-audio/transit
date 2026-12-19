@@ -243,7 +243,7 @@ audio-thread contract, unsafe policy or file-size budget.
 ### Appendix: source survey at `de79525d`
 
 Paths and line numbers below refer to that base, before any retrofit. Read-only inspection used
-`CARGO_TARGET_DIR=E:/transit-targets/codex-adr37` and `cargo tree --offline --locked -e no-dev -p
+`CARGO_TARGET_DIR` set to a private directory and `cargo tree --offline --locked -e no-dev -p
 transit-<crate>` for every candidate and the hosting owners. No build or test was run. The `std::`
 counts are files with literal matches anywhere under `src/`, including comments and tests; they
 are **not** counts of production blockers. Allocation entries mean no allocating operation found

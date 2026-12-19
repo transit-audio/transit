@@ -54,10 +54,10 @@ The table below is copied from the program. It ranks each model's largest **comb
 
 ## Second-pass reproduction and validation
 
-Run from the repository root with `CARGO_TARGET_DIR=E:/transit-targets/codex-716` and `CARGO_BUILD_JOBS=8` for every cargo command:
+Run from the repository root with `CARGO_TARGET_DIR=target-716` and `CARGO_BUILD_JOBS=8` for every cargo command:
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'E:/transit-targets/codex-716'
+$env:CARGO_TARGET_DIR = 'target-716'
 $env:CARGO_BUILD_JOBS = '8'
 cargo run --release --locked -p transit-dsp --example macro_osc_audit -j 8
 cargo clippy --locked -p transit-dsp --all-targets -j 8 -- -D warnings
@@ -66,7 +66,7 @@ cargo xtask layers
 cargo build --workspace --examples --locked -j 8
 ```
 
-The final release command completed successfully in **39.81 s**, including compilation. A direct repeat of `E:/transit-targets/codex-716/release/examples/macro_osc_audit.exe` took **37.10 s**. Both stdout files are byte-identical, SHA-256 `7245A3B033D771E6637F2BE96AB2DEBD14571C8404160552AFEE92516C44A005`. Times are measured by the surrounding command, never asserted or embedded in the deterministic signal output.
+The final release command completed successfully in **39.81 s**, including compilation. A direct repeat of `target-716/release/examples/macro_osc_audit.exe` took **37.10 s**. Both stdout files are byte-identical, SHA-256 `7245A3B033D771E6637F2BE96AB2DEBD14571C8404160552AFEE92516C44A005`. Times are measured by the surrounding command, never asserted or embedded in the deterministic signal output.
 
 Clippy with warnings denied, formatting, and layers passed. Layers also reported file-size and temporary-directory checks passing. The one workspace examples build passed without any warning, including no output filename collision after the module-directory split. No test suite ran, no device was opened, and all changes remain uncommitted. The first-pass development dependency is unchanged. Only the example and its modules, this record, and its README pointer changed.
 
@@ -90,7 +90,7 @@ The analyzer uses `transit_math::fft` and portable double-precision functions, f
 Run from the repository root:
 
 ```powershell
-$env:CARGO_TARGET_DIR = 'E:/transit-targets/codex-716'
+$env:CARGO_TARGET_DIR = 'target-716'
 $env:CARGO_BUILD_JOBS = '8'
 cargo run --release --locked -p transit-dsp --example macro_osc_audit -j 8
 cargo clippy --locked -p transit-dsp --all-targets -j 8 -- -D warnings

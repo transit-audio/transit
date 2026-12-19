@@ -10,7 +10,7 @@ take to a decision and implementation gates, not a completed shipping certificat
 
 `AW/` below means `plugins/LinuxVST/src/` in the supplied Airwindows checkout at
 `7fd5f5cae262a41e6dd7d9a83d60c46e84d3092a`, locally
-`E:/transit-targets/codex-deess/airwindows/`. Source citations use that pin's file:line.
+a directory outside the repository. Source citations use that pin's file:line.
 Both complete DeBess and DeEss directories were read, including both precision paths, headers,
 constructors and parameter handling. The production contract remains the **float** path.
 External repository links identify the inspected files; license findings are names and licenses,
