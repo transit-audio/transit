@@ -249,8 +249,11 @@ impl External {
         // Clock follow (rig builds): while following plays, the block's events are read over its
         // musical span and each goes out at its frame (as the internal instruments' are), and the
         // next block continues where that span ends: not a locate, nothing released or chased again.
+        // A block held at the follower's cap covers no session samples: it scans nothing, sends
+        // nothing new and the next block is expected where this one is, its notes held.
         #[cfg(feature = "clock-follow-rig")]
-        let (scan, warp) = match self.follow_span.filter(|n| *n != block.frames as i64 && *n > 0 && block.frames > 0) {
+        let (scan, warp) = match self.follow_span.filter(|n| *n != block.frames as i64 && *n >= 0 && block.frames > 0) {
+            Some(0) => (0, None),
             Some(span) => (usize::try_from(span).unwrap_or(block.frames), Some(span as f64 / block.frames as f64)),
             None => (block.frames, None),
         };
