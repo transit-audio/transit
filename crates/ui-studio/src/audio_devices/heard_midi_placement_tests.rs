@@ -242,8 +242,8 @@ fn a_heard_midi_journal_written_before_the_heard_delay_gets_its_latched_line() {
     assert_eq!(late, PLAYED as i64, "on the beat heard with D_L late to the host");
 }
 
-/// Review B1 (ADR 0073 Part 1.1 and Part 2.8, amended 2026-12-13): a MIDI track sending to an
-/// external port set As monitored is echoed at once, so its notes are placed at their arrival, with
+/// A MIDI track sending to an external port set As monitored (ADR 0073 Part 1.1 and Part 2.8,
+/// amended 2026-12-13) is echoed at once, so its notes are placed at their arrival, with
 /// shift 0: the note played `PLAYED` after the latch lands there (tick 40), in the live take and in
 /// the journal a crash would leave. Control (the delivery stamp, `ℓ` = 128 frames later): 1,128,
 /// 1,125 on the 25-sample tick grid.

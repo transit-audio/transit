@@ -218,7 +218,7 @@ fn pass(tag: &str, setup: Setup) -> Pass {
     Pass { outlooks, shift, points: (before, after), unavailable, reference, pan }
 }
 
-/// Review B6: a take recording a hardware insert's return that is shifted refuses automation
+/// A take recording a hardware insert's return that is shifted refuses automation
 /// writing on its track (the ruling of 2026-12-14): never known unshifted during the take, latched
 /// with the send delay, nothing written by the Write-mode ride, one notice.
 #[test]
@@ -231,7 +231,7 @@ fn a_shifted_hardware_return_refuses_automation_writing() {
     assert_eq!(p.unavailable, 1, "one refusal notice for the track and pass");
 }
 
-/// Review B4: the send delay is summed in session samples (the mix renders at the session rate),
+/// The send delay is summed in session samples (the mix renders at the session rate),
 /// so a 48 kHz session on a 96 kHz interface shifts the return by 960 session samples, not half.
 #[test]
 fn a_hardware_return_at_a_converted_rate_is_shifted_by_the_send_delay_in_session_samples() {
@@ -239,7 +239,7 @@ fn a_hardware_return_at_a_converted_rate_is_shifted_by_the_send_delay_in_session
     assert_eq!(p.shift, Some(SEND), "the send delay in session samples");
 }
 
-/// Review B5, first half: a hardware insert whose send output this interface lacks does not run,
+/// A hardware insert whose send output this interface lacks does not run,
 /// so nothing it would have sent is delayed: its return's take is not shifted.
 #[test]
 fn a_hardware_insert_that_does_not_send_shifts_nothing() {
@@ -247,7 +247,7 @@ fn a_hardware_insert_that_does_not_send_shifts_nothing() {
     assert_eq!(p.shift.unwrap_or(0), 0, "no send, no send delay");
 }
 
-/// Review B3: the shift is fixed at the latch: a compressor inserted before the hardware insert
+/// The shift is fixed at the latch: a compressor inserted before the hardware insert
 /// during the count-in is in force when recording begins, so the take is shifted by both.
 #[test]
 fn a_hardware_return_is_shifted_by_the_send_delay_at_the_latch() {
@@ -298,7 +298,7 @@ fn a_delay_added_during_the_count_in_refuses_automation_from_the_recording_start
     assert!(control.pan.1 > 0, "control: the held pan writes after the start: {:?}", control.pan);
 }
 
-/// Review B5, second half: a hardware insert on the master strip sends what reaches Main: the
+/// A hardware insert on the master strip sends what reaches Main: the
 /// compressors on "Fx" delay it by 960. A witness, not fixed: the send walk visits no master strip
 /// (masters process Main apart from the strips), so this return keeps today's position, late by
 /// Main's arrival; walking the master chain is a change to the compensation walk, not to placement.
