@@ -65,6 +65,10 @@ impl StudioApp {
     /// the frame time), the I/O and session sync once no play, locate or record admission is
     /// outstanding, autosave, and the live input a session needs.
     pub(crate) fn step_host_after(&mut self, held: bool, now: f64) {
+        // A shift latched this step is in the plan before the write pass decides whether to write,
+        // so the first recording step already refuses beside a shifted take (autosave below
+        // follows it again, which changes nothing once latched).
+        self.follow_heard_shifts();
         crate::automation::write_pass(self, held, now);
         if self.sync_allowed() {
             self.sync_io();

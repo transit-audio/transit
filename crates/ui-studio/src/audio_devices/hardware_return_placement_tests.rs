@@ -279,6 +279,25 @@ fn a_hardware_return_keeps_its_shift_when_the_input_changes_during_the_count_in(
     assert_eq!(toward.reference, Some(Reference::Heard), "control: it records In 1, an ordinary input");
 }
 
+/// A delay that becomes positive during the count-in is visible to the first recording step's
+/// write decision: a pan control held across the count-in and into recording writes nothing at or
+/// after the recording start, whether the take records a hardware insert's return (its send delay
+/// grows when the compressors before the insert turn on) or an ordinary input (its heard delay
+/// grows). What was written before recording began is kept. Control: the same hold with no delay
+/// added keeps writing after the start.
+#[test]
+fn a_delay_added_during_the_count_in_refuses_automation_from_the_recording_start() {
+    let base = Setup { count_in: Some(CountIn::CompressorsOn), compressors_bypassed: true, pan_held: true, ..Setup::default() };
+    let sent = pass("pan-sent", base);
+    let heard = pass("pan-heard", Setup { on_in_1: true, ..base });
+    assert_eq!(sent.shift, Some(SEND), "the return is shifted by the send delay at the latch");
+    assert!(heard.shift.is_some_and(|s| s > 0), "the heard take is shifted: {:?}", heard.shift);
+    assert_eq!((sent.pan.1, heard.pan.1), (0, 0), "no pan point at or after the recording start (hardware return, heard take)");
+    let control = pass("pan-control", Setup { count_in: Some(CountIn::Plain), ..base });
+    assert_eq!(control.shift.unwrap_or(0), 0, "control: no delay in force");
+    assert!(control.pan.1 > 0, "control: the held pan writes after the start: {:?}", control.pan);
+}
+
 /// Review B5, second half: a hardware insert on the master strip sends what reaches Main: the
 /// compressors on "Fx" delay it by 960. A witness, not fixed: the send walk visits no master strip
 /// (masters process Main apart from the strips), so this return keeps today's position, late by
