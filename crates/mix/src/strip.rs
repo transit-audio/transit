@@ -143,13 +143,13 @@ fn audio_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // While following, each clip by its bar at unit speed (clock follow slice 2).
     match live.follow_span {
         Some(span) if clip_frames > 0 && !live.monitor_only => {
-            crate::follow_clips::render(s, t, strip, pos, span, frames, clip_frames, live.frame);
+            crate::follow_clips::render(s, t, strip, pos, span, frames, clip_frames, live.frame, live.gains);
         }
         Some(_) => {}
         None => {
             strip.follow.clear();
             if clip_frames > 0 && !live.monitor_only {
-                render_audio_clips(s, t, strip, pos, clip_frames);
+                render_audio_clips(s, t, strip, pos, clip_frames, live.gains);
             }
         }
     }

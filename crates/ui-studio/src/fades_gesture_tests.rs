@@ -61,24 +61,103 @@ fn hit_zone_table_of_a_40_point_and_a_200_point_clip() {
     }
 }
 
+/// The fade overlay draws, at each of its points, the gain the render applies at the clip sample under
+/// that point (ADR 0058 decision 13, slice G3: one evaluator for the render and the drawing). Re-pinned
+/// from the screen-sampled `Fade::gain(t)`, which drew the half-open law's curve at arguments no clip
+/// sample has (so a fade-out's drawn end was 0 where the render ended above it).
 #[test]
 fn the_fade_curve_is_the_gain_function_of_its_shape() {
     use crate::fades::{Side, curve_points};
-    use transit_model::{Fade, FadeShape};
+    use transit_model::{Clip, ClipId, Fade, FadeShape, SourceId};
+    let length = 2000;
+    let clip = Clip::audio(ClipId(1), "c", SourceId(1), 0, 0, length);
+    let none = Fade { len: 0, ..Fade::default() };
     for shape in FadeShape::ALL {
         for curvature in [0.0, 0.6, -0.8] {
-            let f = Fade { len: 1000, shape, curvature };
-            for side in [Side::In, Side::Out] {
-                let pts = curve_points(f, side, 10.0, 110.0, 20.0, 80.0, 16);
-                assert_eq!(pts.len(), 17);
-                for (i, p) in pts.iter().enumerate() {
-                    let along = i as f32 / 16.0;
-                    // Fade-ins rise from the clip start; fade-outs fall to the clip end.
-                    let t = if side == Side::In { along } else { 1.0 - along };
-                    let gain = (80.0 - p.y) / 60.0;
-                    assert!((gain - f.gain(t)).abs() < 1e-5, "{shape:?} {curvature} {side:?} at {i}: {gain} vs {}", f.gain(t));
-                    assert!((p.x - (10.0 + 100.0 * along)).abs() < 1e-4);
+            for m in [1, 2, 7, 1000] {
+                let f = Fade { len: m, shape, curvature };
+                for side in [Side::In, Side::Out] {
+                    let pts = curve_points(length, f, side, 10.0, 110.0, 20.0, 80.0, 16);
+                    assert_eq!(pts.len(), 17);
+                    for (i, p) in pts.iter().enumerate() {
+                        let along = i as f32 / 16.0;
+                        let j = ((i as f64 / 16.0 * m as f64).floor() as i64).min(m - 1);
+                        let rendered = match side {
+                            Side::In => clip.gain_at_with_fades(j, f, none),
+                            Side::Out => clip.gain_at_with_fades(length - m + j, none, f),
+                        };
+                        assert_eq!(p.y, 80.0 - 60.0 * rendered, "{shape:?} {curvature} {m} {side:?} at {i}");
+                        assert!((p.x - (10.0 + 100.0 * along)).abs() < 1e-4);
+                    }
+                    if m >= 2 {
+                        // The closed law: a fade-in runs from exactly 0 to exactly 1, a fade-out ends at 0.
+                        let (first, last) = (pts[0].y, pts[16].y);
+                        let (silent, unity) = (80.0, 20.0);
+                        assert_eq!(
+                            (first, last),
+                            if side == Side::In { (silent, unity) } else { (unity, silent) },
+                            "{shape:?} {curvature} {m} {side:?}"
+                        );
+                    }
                 }
+            }
+        }
+    }
+}
+
+/// One evaluator (ADR 0058 decision 13, slice G3; ADR 0056 9.6 h): for the same clip sample, the
+/// render (`transit_mix::render_clips` of a constant 1.0 source), the waveform's gain, the gain a drag
+/// preview draws with temporary fades and the fade overlay's curve give the same value, bit for bit.
+#[test]
+fn the_render_the_waveform_the_overlay_and_a_drag_preview_read_one_clip_gain() {
+    use crate::fades::{Side, curve_points};
+    use crate::waveform::drawn_gain;
+    use std::sync::Arc;
+    use transit_audio_io::AudioBuffer;
+    use transit_model::{ChannelFormat, Clip, ClipId, Fade, FadeShape, Session, SourceAudio, SourceId, TrackKind};
+    let (start, length) = (1_000, 1_500);
+    // The clip alone on a mono track over a constant 1.0, rendered through the render's clip path.
+    let rendered = |c: &Clip| {
+        let mut s = Session::default();
+        s.pool.insert(SourceId(7), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![1.0; 2_000]] })));
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(c.clone());
+        transit_mix::render_clips(&s, t, transit_time::Range::new(start, start + length)).remove(0)
+    };
+    for (i, shape) in FadeShape::ALL.into_iter().enumerate() {
+        let mut clip = Clip::audio(ClipId(1), "c", SourceId(7), 0, start, length);
+        clip.gain_db = -2.5;
+        clip.gain_env = vec![(0, -150.0), (200, -6.0), (700, 3.0), (700, -12.0), (1_499, 0.0)];
+        clip.fade_in = Fade { len: 300, shape: FadeShape::Linear, curvature: 0.0 };
+        clip.fade_out = Fade { len: 200, shape: FadeShape::ALL[(i + 1) % 5], curvature: -0.4 };
+        // The drag in progress: temporary fades the clip does not hold yet.
+        let (fin, fout) = (Fade { len: 900, shape, curvature: 0.7 }, Fade { len: 650, shape, curvature: -0.9 });
+        let mut live = clip.clone();
+        live.fade_in = fin;
+        live.fade_out = fout;
+        let sound = rendered(&live);
+        let eval = live.gain_eval();
+        for k in 0..length {
+            let want = sound[k as usize].to_bits();
+            assert_eq!(clip.gain_at_with_fades(k, fin, fout).to_bits(), want, "{shape:?}: the drag preview at {k}");
+            assert_eq!(live.gain_at(k).to_bits(), want, "{shape:?}: the clip's own gain at {k}");
+            assert_eq!(drawn_gain(&eval, start, (start + k) as f64 + 0.5).to_bits(), want, "{shape:?}: the waveform at {k}");
+        }
+        // The overlay draws the fade factor alone: the render of the clip at 0 dB with no envelope.
+        for (fade, side) in [(fin, Side::In), (fout, Side::Out)] {
+            let mut bare = Clip::audio(ClipId(1), "c", SourceId(7), 0, start, length);
+            match side {
+                Side::In => bare.fade_in = fade,
+                Side::Out => bare.fade_out = fade,
+            }
+            let sound = rendered(&bare);
+            let m = fade.len;
+            // Unity at y 1, silence at y 0: a point's y is the factor itself.
+            let pts = curve_points(length, fade, side, 0.0, 100.0, 1.0, 0.0, 64);
+            for (p, pt) in pts.iter().enumerate() {
+                let j = ((p as f64 / 64.0 * m as f64).floor() as i64).min(m - 1);
+                let k = if side == Side::In { j } else { length - m + j };
+                assert_eq!(pt.y.to_bits(), sound[k as usize].to_bits(), "{shape:?} {side:?}: the overlay's point {p} at clip sample {k}");
             }
         }
     }

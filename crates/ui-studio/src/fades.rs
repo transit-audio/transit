@@ -19,8 +19,8 @@
 //! The trim and loop hot zones live in [`crate::arrange::zone`], which asks [`corner`] for the
 //! fade corners. This module holds what a fade gesture does: the pure mapping from the pointer to a fade length
 //! ([`fade_len`]), from a vertical drag to a curvature ([`curvature_after`]), the commands one
-//! gesture turns into ([`plan`]), the curve the clip draws ([`curve_points`], the same
-//! `Fade::gain` the engine renders with), and the shape menu.
+//! gesture turns into ([`plan`]), the curve the clip draws ([`curve_points`], the fade factor the
+//! render applies at each drawn clip sample, ADR 0058 decision 13), and the shape menu.
 //!
 //! Every gesture is one undo step: the commands run under one merge key (`composite`). Fades are
 //! set through the engine's clip-targeted `edit.fades_create` (`clip`, `side`, `length`, `shape`,
@@ -31,6 +31,7 @@ use crate::arrange::{DragKind, EDGE, Gesture, Layout, Map, R4};
 use crate::theme::CLIP_NAME_H;
 use egui::{Color32, Pos2, Stroke, Ui, pos2};
 use serde_json::{Value, json};
+use transit_model::fade_law::ClipFades;
 use transit_model::{Clip, ClipContent, ClipId, Fade, FadeShape, Session, TrackId};
 use transit_time::Samples;
 
@@ -117,18 +118,31 @@ pub fn region_at(rect: R4, in_w: f32, out_w: f32, pos: Pos2) -> Option<Side> {
 }
 
 /// The points of a fade's curve across `x0..x1` (the fade's extent on screen), between `bottom`
-/// (silence) and `top` (unity): `n + 1` points, from the clip edge inward... for a fade-in that is
-/// left to right with the gain rising; for a fade-out left to right with the gain falling.
-pub fn curve_points(fade: Fade, side: Side, x0: f32, x1: f32, top: f32, bottom: f32, n: usize) -> Vec<Pos2> {
+/// (silence) and `top` (unity), for a clip of `length` samples: `n + 1` points, left to right, a
+/// fade-in rising from the clip start and a fade-out falling to the clip end. Point `i`, at
+/// `x0 + (x1 - x0) · i / n`, draws the fade factor of the clip sample under it (the fade's sample
+/// `floor(i · m / n)` of its `m`, the last at `i = n`) by the closed fade law's factor function
+/// ([`ClipFades`], ADR 0058 decision 13), the function the render calls: a fade-in from exactly 0 to
+/// exactly 1, a fade-out ending at exactly 0.
+#[allow(clippy::too_many_arguments)]
+pub fn curve_points(length: Samples, fade: Fade, side: Side, x0: f32, x1: f32, top: f32, bottom: f32, n: usize) -> Vec<Pos2> {
     let n = n.max(1);
+    let length = length.max(1);
+    let m = fade.len.clamp(1, length);
+    let none = Fade { len: 0, ..fade };
+    let fades = match side {
+        Side::In => ClipFades::new(length, fade, none),
+        Side::Out => ClipFades::new(length, none, fade),
+    };
     (0..=n)
         .map(|i| {
-            let f = i as f32 / n as f32;
-            let t = match side {
-                Side::In => f,
-                Side::Out => 1.0 - f,
+            let f = i as f64 / n as f64;
+            let j = ((f * m as f64).floor() as Samples).clamp(0, m - 1);
+            let factor = match side {
+                Side::In => fades.at(j).0,
+                Side::Out => fades.at(length - m + j).1,
             };
-            pos2(x0 + (x1 - x0) * f, bottom - (bottom - top) * fade.gain(t))
+            pos2(x0 + (x1 - x0) * f as f32, bottom - (bottom - top) * factor as f32)
         })
         .collect()
 }
@@ -448,7 +462,7 @@ pub(crate) fn grab(c: &Clip, map: Map, rect: R4, pos: Pos2, corner_ok: bool) -> 
     let sides: Vec<(Side, f32, f32)> =
         [Side::In, Side::Out].into_iter().filter_map(|s| extent(c, map, rect[0], rect[2], s).map(|(a, b)| (s, a, b))).collect();
     for (side, x0, x1) in &sides {
-        if pos.x >= *x0 && pos.x <= *x1 && distance_to(&curve_points(side.of(c), *side, *x0, *x1, top, bottom, 24), pos) <= CURVE_HIT {
+        if pos.x >= *x0 && pos.x <= *x1 && distance_to(&curve_points(c.length, side.of(c), *side, *x0, *x1, top, bottom, 24), pos) <= CURVE_HIT {
             return Some(Grab { side: *side, part: Part::Curve });
         }
     }
@@ -539,7 +553,7 @@ fn geometry(c: &Clip, map: Map, rect: egui::Rect, body: egui::Rect) -> Vec<Geo> 
         .into_iter()
         .filter_map(|side| {
             let (x0, x1) = extent(c, map, rect.min.x, rect.max.x, side)?;
-            Some(Geo { side, x0, x1, pts: curve_points(side.of(c), side, x0, x1, body.min.y, body.max.y, 24) })
+            Some(Geo { side, x0, x1, pts: curve_points(c.length, side.of(c), side, x0, x1, body.min.y, body.max.y, 24) })
         })
         .collect()
 }
@@ -549,7 +563,7 @@ fn pt(p: Pos2) -> [f32; 2] {
 }
 
 /// Draw `c`'s fades over its body: the area they attenuate, with the waveform dimmed under it
-/// (`fill` is the clip color), the curve (the engine's own `Fade::gain`), and small marks at
+/// (`fill` is the clip color), the curve (the render's own fade factor), and small marks at
 /// the corners of a selected clip.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(p: &egui::Painter, c: &Clip, map: Map, rect: egui::Rect, body: egui::Rect, ink: Color32, fill: Color32, selected: bool) {
@@ -660,8 +674,8 @@ pub(crate) fn draw_cross(p: &egui::Painter, layout: &mut Layout, s: &Session, ma
         return;
     }
     let (a, b) = (map.x(o.start), map.x(o.end).max(map.x(o.start) + 2.0));
-    let out = curve_points(l.fade_out, Side::Out, map.x(l.end().saturating_sub(l.fade_out.len)), map.x(l.end()), top, bottom, 24);
-    let inc = curve_points(r.fade_in, Side::In, map.x(r.start), map.x(r.start.saturating_add(r.fade_in.len)), top, bottom, 24);
+    let out = curve_points(l.length, l.fade_out, Side::Out, map.x(l.end().saturating_sub(l.fade_out.len)), map.x(l.end()), top, bottom, 24);
+    let inc = curve_points(r.length, r.fade_in, Side::In, map.x(r.start), map.x(r.start.saturating_add(r.fade_in.len)), top, bottom, 24);
     let ink = crate::theme::TOKENS.text;
     p.rect_filled(egui::Rect::from_min_max(pos2(a, top), pos2(b, bottom)), 0.0, crate::theme::TOKENS.accent.gamma_multiply(0.25));
     p.add(egui::Shape::line(out.clone(), Stroke::new(1.5, ink)));

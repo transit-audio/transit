@@ -62,9 +62,20 @@ fn frame_of(s: &Session, x: Samples, ticks0: f64, ticks_per_frame: f64) -> f64 {
 
 /// The audio clips of `t` for one block while following: the block starts at render position `pos`
 /// and covers `span` session samples in `frames` output frames, the first of which is the mix's
-/// output frame `frame`; `clip_frames` of them carry the clips (the monitoring gate's share).
+/// output frame `frame`; `clip_frames` of them carry the clips (the monitoring gate's share). A clip
+/// with a gain envelope reads it through `gains`' group index, at its own clip time (unit speed).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, span: i64, frames: usize, clip_frames: usize, frame: u64) {
+pub(crate) fn render(
+    s: &Session,
+    t: &Track,
+    strip: &mut Strip,
+    pos: Samples,
+    span: i64,
+    frames: usize,
+    clip_frames: usize,
+    frame: u64,
+    gains: &crate::compile::GainIndexes,
+) {
     let f0 = i64::try_from(frame).unwrap_or(i64::MAX);
     let entering = strip.follow.next != Some(pos);
     strip.follow.next = Some(pos.saturating_add(span));
@@ -98,7 +109,7 @@ pub(crate) fn render(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, sp
             slot.index = index;
         }
         let n = usize::try_from(end.saturating_sub(f0)).unwrap_or(clip_frames).min(clip_frames);
-        crate::clips::render_read_fx(s, strip, &read, f0, n);
+        crate::clips::render_read_fx(s, strip, &read, f0, n, crate::clips::envelope_index(gains, t, clip));
     }
 }
 
