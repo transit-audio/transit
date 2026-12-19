@@ -52,6 +52,11 @@ fn journal_on_disk(t: &T) -> (transit_engine::midi_journal::Header, usize) {
 /// back), and a controller played after that is journaled with it known. Returns the note's placed
 /// position less the latch's position (samples).
 fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
+    pass_as(tag, latent, apply, late, None)
+}
+
+/// [`pass`] with "Keys"' recording timing set to `placement` when given.
+fn pass_as(tag: &str, latent: bool, apply: bool, late: bool, placement: Option<&str>) -> i64 {
     let driver = scarlett_driver();
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
@@ -68,6 +73,9 @@ fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
     t.app
         .run("midi.output", json!({"track": keys.0, "port": {"backend": "fake", "name": "Synth OUT", "ordinal": 0, "id": ""}, "channel": 1}))
         .unwrap();
+    if let Some(value) = placement {
+        t.app.run("mix.placement", json!({"track": keys.0, "value": value})).unwrap();
+    }
     t.app.run("mix.record_arm", json!({"tracks": [keys.0], "value": true})).unwrap();
     let mut block = 0u32;
     let mut pump = |t: &mut T| {
@@ -167,9 +175,7 @@ fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
             pump(&mut t);
             let path = t.app.midi_journal.as_ref().unwrap().path().to_path_buf();
             match transit_engine::midi_journal::read_journal(&path) {
-                transit_engine::midi_journal::Reading::Complete(j) => {
-                    j.header.pending.is_empty() && !j.header.shifts.is_empty() && j.header.arrival == vec![keys]
-                }
+                transit_engine::midi_journal::Reading::Complete(j) => j.header.pending.is_empty() && !j.header.shifts.is_empty(),
                 _ => false,
             }
         });
@@ -177,6 +183,7 @@ fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
         let transit_engine::midi_journal::Reading::Complete(j) = transit_engine::midi_journal::read_journal(&path) else { panic!("{tag}") };
         let want = vec![transit_engine::take_placement::TrackShift { track: keys, shift: if latent { i64::try_from(A).unwrap() } else { 0 } }];
         assert_eq!(j.header.shifts, want, "the journal's shift for Keys: {tag}");
+        assert_eq!(j.header.arrival, vec![keys], "the journal places Keys by arrival (recovery too): {tag}");
     }
     t.app.run("transport.stop", json!({})).unwrap();
     for _ in 0..15 {
@@ -217,4 +224,15 @@ fn a_heard_midi_note_played_to_the_presented_beat_lands_on_it() {
 fn a_heard_midi_journal_written_before_the_heard_delay_gets_its_latched_line() {
     let late = pass("heard-late", true, true, true);
     assert_eq!(late, PLAYED as i64, "on the beat heard with D_L late to the host");
+}
+
+/// Review B1 (ADR 0073 Part 1.1 and Part 2.8, amended 2026-12-13): a MIDI track sending to an
+/// external port set As monitored is echoed at once, so its notes are placed at their arrival, with
+/// shift 0: the note played `PLAYED` after the latch lands there (tick 40), in the live take and in
+/// the journal a crash would leave. Control (the delivery stamp, `ℓ` = 128 frames later): 1,128,
+/// 1,125 on the 25-sample tick grid.
+#[test]
+fn a_monitored_external_midi_note_is_placed_at_its_arrival() {
+    let monitored = pass_as("monitored-echo", false, true, false, Some("monitored"));
+    assert_eq!(monitored, PLAYED as i64, "at its arrival, not its delivery stamp ({} late)", monitored - PLAYED as i64);
 }

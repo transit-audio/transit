@@ -676,8 +676,9 @@ impl StudioApp {
         // Each take from its origin on (ADR 0073 rule 3.3), as crash recovery's end counts it.
         let files =
             finished.as_ref().map(|(takes, _)| transit_engine::io::audio_end(&self.engine, &plan, takes.iter().map(|(t, p)| (*t, p.as_path()))));
-        // A HEARD MIDI track's events at their arrival (ADR 0073 amendment 2026-12-12, Part 1.1).
-        let arrival = self.heard_midi_tracks().to_vec();
+        // A HEARD MIDI track's events, and a MONITORED one's echoed to an external port, at their
+        // arrival (ADR 0073 amendment 2026-12-12, Part 1.1 as amended 2026-12-13).
+        let arrival = self.arrival_midi_tracks().to_vec();
         let played = midi.as_ref().and_then(|m| m.timed_by(rate, &arrival).iter().map(|(offset, _)| offset.saturating_add(1)).max());
         plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let pushes = self.engine.undo_pushes();

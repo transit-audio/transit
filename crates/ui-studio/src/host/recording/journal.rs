@@ -32,8 +32,9 @@ impl StudioApp {
             .filter(|t| !pending.contains(t))
             .map(|&track| transit_engine::take_placement::TrackShift { track, shift: self.midi_shift(track) })
             .collect();
-        // The HEARD tracks' events are placed by their arrival (Part 1.5's activation marker).
-        let arrival: Vec<TrackId> = take.tracks.iter().copied().filter(|t| self.heard_midi_tracks().contains(t)).collect();
+        // The HEARD tracks' events, and a MONITORED external echo's, are placed by their arrival
+        // (Part 1.5's activation marker; Part 1.1 as amended 2026-12-13).
+        let arrival: Vec<TrackId> = take.tracks.iter().copied().filter(|t| self.arrival_midi_tracks().contains(t)).collect();
         let plan = &self.plan_midi_press(take, plan);
         // The written header's pending tracks, once `D_L` is known: their shifts and own press pieces.
         let latched = self.midi_journal.as_ref().filter(|j| known && !j.pending().is_empty()).map(|j| {

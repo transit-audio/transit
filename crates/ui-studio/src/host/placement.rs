@@ -62,6 +62,10 @@ pub(crate) struct PassPlacement {
     /// With the switch on: the pass's HEARD MIDI tracks (an external destination): placed by each
     /// event's arrival less `D_L` (amendment 2026-12-12, Part 1.1).
     heard_midi: Vec<TrackId>,
+    /// With the switch on: the MIDI tracks whose events are placed by their arrival: the HEARD ones,
+    /// and the MONITORED ones with an external destination, whose live input is echoed at once
+    /// (amendment 2026-12-12, Part 1.1 as amended 2026-12-13; their shift is 0).
+    arrival_midi: Vec<TrackId>,
     /// With the switch on: the pass's takes recording a hardware insert's return, each with its send
     /// delay when the pass was prepared (the refusal's notice lookback).
     hardware_returns: Vec<(TrackId, Samples)>,
@@ -171,10 +175,15 @@ impl StudioApp {
         self.placement.heard_tracks.clear();
         self.placement.heard_midi.clear();
         self.placement.hardware_returns.clear();
+        self.placement.arrival_midi.clear();
         if !self.heard_shifts_applied() {
             return;
         }
         self.placement.heard_midi = midi.iter().copied().filter(|id| tracks.iter().any(|(t, r)| t == id && *r == Some(Reference::Heard))).collect();
+        let echoed = |id: &TrackId| {
+            s.track(*id).is_some_and(|t| t.midi_output.is_external()) && tracks.iter().any(|(t, r)| t == id && *r == Some(Reference::Monitored))
+        };
+        self.placement.arrival_midi = midi.iter().copied().filter(|id| self.placement.heard_midi.contains(id) || echoed(id)).collect();
         for take in takes.iter_mut() {
             if take.placement.is_some_and(|p| p.reference == Some(Reference::Sent)) {
                 continue;
@@ -300,6 +309,12 @@ impl StudioApp {
     /// The HEARD MIDI tracks of the pass (switch on): their events are placed by arrival.
     pub(super) fn heard_midi_tracks(&self) -> &[TrackId] {
         &self.placement.heard_midi
+    }
+
+    /// The MIDI tracks of the pass placed by each event's arrival (switch on): the HEARD ones and the
+    /// MONITORED ones echoed to an external port.
+    pub(super) fn arrival_midi_tracks(&self) -> &[TrackId] {
+        &self.placement.arrival_midi
     }
 
     /// Track `track`'s MIDI shift: `D_L` for a HEARD MIDI track once known (0 when it never was,
