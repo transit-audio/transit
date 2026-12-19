@@ -401,9 +401,8 @@ impl Native {
         self.worker.followed()
     }
 
-    /// Clock follow (rig builds, slice 6): the source generation whose followed playback the
+    /// Clock follow (slice 6): the source generation whose followed playback the
     /// callback stopped at Clock Lost, until a start or another source.
-    #[cfg(feature = "clock-follow-rig")]
     pub(crate) fn follow_clock_lost(&self) -> Option<u64> {
         self.worker.follow_slot().and_then(|s| s.rendered().clock_lost)
     }
@@ -543,7 +542,6 @@ impl Native {
 
     pub(crate) fn take_buttons(&mut self) -> (bool, Vec<ButtonEvent>) {
         let (mut lost, events) = self.worker.take_transport();
-        #[cfg(feature = "clock-follow-rig")]
         if lost {
             // A loss stops the transport (V5), so the log names which lane overflowed.
             log::warn!("MIDI transport: the worker's transport ring overflowed");
@@ -555,7 +553,6 @@ impl Native {
         for input in &self.inputs {
             if let Some((_, boundary)) = &input.attached {
                 let input_lost = boundary.take_transport_loss();
-                #[cfg(feature = "clock-follow-rig")]
                 if input_lost {
                     log::warn!("MIDI transport: the transport lane of input {} overflowed", input.key.name);
                 }

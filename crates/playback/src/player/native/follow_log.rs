@@ -1,8 +1,7 @@
-//! Clock follow's rig log (rig builds only, feature `clock-follow-rig`): what the rig needs to see
-//! without a person at the screen. A line when the followed source changes, then a line at each
-//! change of the master's transport and of transit's starts and stops, and one a second while a
-//! source is followed. Control thread only; it reads the callback's slot, which the ingress
-//! worker's follower publishes.
+//! Clock follow's log: a line when the followed source changes, then a line at each change of the
+//! master's transport and of transit's starts and stops, and (debug level only) one a second
+//! while a source is followed. Control thread only; it reads the callback's slot, which the
+//! ingress worker's follower publishes.
 
 use crate::player::audio::follow::{FollowSlot, MasterTransport, Why};
 use crate::player::follow::received::bpm_of_period;
@@ -21,7 +20,7 @@ impl FollowLog {
         if self.following != following {
             self.following = following;
             self.last = None;
-            log::info!("clock follow (rig): following {following:?} (input, generation)");
+            log::info!("clock follow: following {following:?} (input, generation)");
         }
         if following.is_none() {
             return;
@@ -30,15 +29,19 @@ impl FollowLog {
         let rendered = slot.rendered();
         let key = (snapshot.map_or(MasterTransport::Stopped, |s| s.transport), rendered.starts, rendered.stops, rendered.why);
         let second = self.logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
-        if self.last == Some(key) && !second {
+        let changed = self.last != Some(key);
+        if !changed && !second {
             return;
         }
         self.last = Some(key);
         self.logged = Some(Instant::now());
         let tick = snapshot.and_then(|s| s.clock.ticks).map_or(-1, |n| n as i64 - 1);
         let bpm = snapshot.and_then(|s| s.clock.period_ns).map_or(0.0, bpm_of_period);
-        log::info!(
-            "clock follow (rig): master {:?} origin {} gen {} tick {tick} tempo {bpm:.2} BPM; callback gen {} blocks {} why {:?} presentation {:?} t-pulse {:.3} ms; transit starts {} stops {} position {:.2} ticks rate {:.6} ticks/frame phase error {:.3} ticks",
+        // A change is logged at info; the once-a-second line while nothing changed only at debug.
+        let level = if changed { log::Level::Info } else { log::Level::Debug };
+        log::log!(
+            level,
+            "clock follow: master {:?} origin {} gen {} tick {tick} tempo {bpm:.2} BPM; callback gen {} blocks {} why {:?} presentation {:?} t-pulse {:.3} ms; transit starts {} stops {} position {:.2} ticks rate {:.6} ticks/frame phase error {:.3} ticks",
             key.0,
             snapshot.map_or_else(
                 || "none".to_owned(),

@@ -80,10 +80,9 @@ impl Player {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::followed_clock))
     }
 
-    /// Clock follow (rig builds, slice 6): the source generation whose followed playback stopped at
+    /// Clock follow (slice 6): the source generation whose followed playback stopped at
     /// Clock Lost (no Clock for a beat while playing), until the next start or another source;
     /// `None` without MIDI, while busy, or when nothing was lost.
-    #[cfg(feature = "clock-follow-rig")]
     #[must_use]
     pub fn follow_clock_lost(&self) -> Option<u64> {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(crate::player::native::Native::follow_clock_lost))

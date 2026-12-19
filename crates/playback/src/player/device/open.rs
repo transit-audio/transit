@@ -218,7 +218,6 @@ impl Player {
             monitor: Default::default(),
             #[cfg(feature = "test-hooks")]
             skip_actions: AtomicBool::new(false),
-            #[cfg(feature = "clock-follow-rig")]
             follow_cycle: Default::default(),
         })
     }
@@ -374,9 +373,8 @@ impl Player {
         match owner.midi_lane() {
             Ok((control, endpoint)) => match super::native::Native::new(control, player.origin) {
                 Ok(mut native) => {
-                    // Clock follow (rig builds): this Player's callback slot, shared with its own
+                    // Clock follow: this Player's callback slot, shared with its own
                     // ingress worker only.
-                    #[cfg(feature = "clock-follow-rig")]
                     {
                         let slot = Arc::new(crate::player::audio::follow::FollowSlot::default());
                         audio.set_follow(Some(Arc::clone(&slot)));

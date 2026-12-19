@@ -1,5 +1,5 @@
 //! Clock follow slice 4, end to end: joining a running master with local Play (ADR 0043 follow
-//! amendment 5.8, rig builds only). The slice 1 harness (the ingress worker's follower, the
+//! amendment 5.8). The slice 1 harness (the ingress worker's follower, the
 //! callback's slot, `Audio::fill` block by block, the test's presentation line), the host's Play
 //! handed to the callback as the host hands it (`Shared::follow_cycle`'s join request). A 120 BPM
 //! session with the click on, followed at 180 and at 60, on a device at its nominal 48 kHz and on

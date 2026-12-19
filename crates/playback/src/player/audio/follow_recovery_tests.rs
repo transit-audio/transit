@@ -1,4 +1,4 @@
-//! Clock follow slice 6, recovery, end to end (rig builds only): Clock Lost under Transport and
+//! Clock follow slice 6, recovery, end to end : Clock Lost under Transport and
 //! Clock (its default Stop; the maintainer's follower model, 2026-12-16: "sudden loss of clock ->
 //! nothing to schedule against - immediate stop"). The slice 1 harness (the ingress worker's
 //! follower, the callback's slot, `Audio::fill` block by block from dirty buffers) on the three

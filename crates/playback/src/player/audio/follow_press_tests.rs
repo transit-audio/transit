@@ -1,4 +1,4 @@
-//! A punch's press lead while following a master at a tempo other than the session's (rig builds).
+//! A punch's press lead while following a master at a tempo other than the session's.
 //! The latch is the followed position (S7 B1); the press lead is placed back from the latch
 //! through the transport history the latch stages. While following, that history's unit-rate
 //! timeline runs from the followed start at one session sample per frame, so its positions are

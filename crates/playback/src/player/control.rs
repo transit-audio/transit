@@ -112,10 +112,6 @@ impl<T: Copy, R: Copy> Control<T, R> {
         if self.sessions.faulted() {
             return Err(PlayerError::Faulted);
         }
-        // Clock follow (rig builds): every Stop sent to the callback is logged with its call path, so
-        // a stop of followed playback that did not come from the master names its source.
-        #[cfg(feature = "clock-follow-rig")]
-        log::info!("clock follow (rig): Stop sent to the callback; from:\n{}", std::backtrace::Backtrace::force_capture());
         let sequence = self.actions.stop().map_err(PlayerError::Action)?;
         self.waiting.clear(); // stop() produced a receipt for every reserved action.
         Ok(sequence)

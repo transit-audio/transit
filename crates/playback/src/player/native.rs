@@ -15,7 +15,6 @@ type Owner = RuntimeControl<Command, ActionResult>;
 const POLL: Duration = Duration::from_millis(100);
 /// The ingress lookahead every native MIDI input route gives its events, in output-device frames.
 pub(crate) const LOOKAHEAD: u32 = 128;
-#[cfg(feature = "clock-follow-rig")]
 mod follow_log;
 mod handoff;
 mod transport;
@@ -307,8 +306,7 @@ pub(super) struct Native {
     closing: Vec<u64>,
     /// The followed source last handed to the ingress worker for clock follow (slice 1).
     follow_sent: Option<ingress::FollowConfig>,
-    /// Clock follow (rig builds): the rig's log of the followed source and the callback.
-    #[cfg(feature = "clock-follow-rig")]
+    /// Clock follow's log of the followed source and the callback.
     follow_log: follow_log::FollowLog,
 }
 
@@ -347,7 +345,6 @@ impl Native {
             sync_guard: None,
             guard_view: transport::GuardTransition::default(),
             follow_sent: None,
-            #[cfg(feature = "clock-follow-rig")]
             follow_log: follow_log::FollowLog::default(),
         })
     }
@@ -358,10 +355,9 @@ impl Native {
         self.out.sync_bind(lane, book);
     }
 
-    /// Clock follow (rig builds): the followed source publishes to `slot`, this runtime's callback
+    /// Clock follow: the followed source publishes to `slot`, this runtime's callback
     /// slot (one per Player: no other Player's callback reads it). A follower already handed to
     /// the worker is handed over again, so it publishes there too.
-    #[cfg(feature = "clock-follow-rig")]
     pub(super) fn bind_follow_slot(&mut self, slot: Option<Arc<crate::player::audio::follow::FollowSlot>>) {
         self.worker.set_follow_slot(slot);
         self.follow_sent = None;
@@ -699,8 +695,7 @@ impl Native {
     pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
         // The hosted transport sender's guard request (the maps reach it through the book).
         self.settle_sync_guard();
-        // Clock follow (rig builds): the rig's log line.
-        #[cfg(feature = "clock-follow-rig")]
+        // Clock follow's log line.
         if let Some(slot) = self.worker.follow_slot() {
             self.follow_log.service(self.follow_sent.map(|c| (c.input, c.generation)), slot);
         }

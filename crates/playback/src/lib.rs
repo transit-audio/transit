@@ -126,16 +126,14 @@ struct Shared {
     /// just after it.
     #[cfg(feature = "test-hooks")]
     skip_actions: AtomicBool,
-    /// Clock follow (rig builds): the cycle Play would loop now, kept current by the host every
+    /// Clock follow: the cycle Play would loop now, kept current by the host every
     /// frame; the callback loops it while following (ADR 0043 follow amendment 5.6).
-    #[cfg(feature = "clock-follow-rig")]
     follow_cycle: FollowCycle,
 }
 
 /// The host's wanted cycle for the callback while following (clock follow slice 3): a sequence
 /// lock written by control only, read by the callback without waiting (a read that overlaps a
 /// write returns nothing and the callback keeps the last cycle it read).
-#[cfg(feature = "clock-follow-rig")]
 #[derive(Default)]
 struct FollowCycle {
     /// Odd while control writes.
@@ -159,7 +157,6 @@ struct FollowCycle {
     owned: AtomicBool,
 }
 
-#[cfg(feature = "clock-follow-rig")]
 impl FollowCycle {
     /// Control: the wanted cycle (none: Cycle off or an empty range). Stores only a change.
     fn set(&self, cycle: Option<transit_time::Range>) {

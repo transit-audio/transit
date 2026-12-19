@@ -1,5 +1,4 @@
-//! Clock follow on the audio callback, slice 1 checkpoint 1b (coordination
-//! `plan-clock-follow-slices.md`, stage 4; rig builds only, feature `clock-follow-rig`): basic
+//! Clock follow on the audio callback, slice 1 checkpoint 1b: basic
 //! synchronized playback in a thin Pattern form. The master's Start begins playback from the top of
 //! the session at that Start's first Clock, on phase; the musical position then advances with the
 //! received Clocks, interpolated by the period, at the rate `v_seg = v + clamp(e/W, -1% v, +1% v)`
@@ -1047,7 +1046,6 @@ impl Follow {
     /// S7 B3: the master's start in host time: the arrival of the running count's first Clock as
     /// the follower received it, adopted in the same snapshot as the count. None without a
     /// running count.
-    #[cfg(feature = "clock-follow-rig")]
     fn origin_ns(&self) -> Option<u64> {
         let s = self.adopted?;
         s.clock.ticks.filter(|n| *n > 0)?;

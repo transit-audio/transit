@@ -7,7 +7,6 @@ impl Audio {
         let before = (self.transport.pass, self.transport.recording, self.transport.count_in.is_some());
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
-            #[cfg(feature = "clock-follow-rig")]
             self.follow_latch_position();
             let mut live = self.plans.processing();
             let ahead = self.read.ahead(u64::from(self.sample_rate) * u64::from(self.transport.speed));
@@ -45,12 +44,9 @@ impl Audio {
         }
         let gain = f32::from_bits(self.shared.metro.gain.load(Ordering::Relaxed));
         let gain = if gain.is_finite() { gain.clamp(0.0, 8.0) } else { 1.0 };
-        // Clock follow (rig builds): while a source is followed the cycle is the follow step's
+        // Clock follow: while a source is followed the cycle is the follow step's
         // (`follow_boundary`, on musical addresses); the timeline's own loop is never engaged.
-        #[cfg(feature = "clock-follow-rig")]
         let local = !self.follow.active();
-        #[cfg(not(feature = "clock-follow-rig"))]
-        let local = true;
         let state = &mut self.transport;
         if local
             && state.playing
@@ -95,9 +91,8 @@ impl Audio {
                 frames = frames.min(usize::try_from(end - state.render_position).map_err(|_| timeline_map::MapError::Arithmetic)?);
             }
         }
-        // Clock follow (rig builds): a start or stop by the followed source at this boundary, and
+        // Clock follow: a start or stop by the followed source at this boundary, and
         // the session samples the block covers while following plays.
-        #[cfg(feature = "clock-follow-rig")]
         let follow_span = match self.follow_boundary(frames)? {
             Some((span, cut)) => {
                 frames = cut;
@@ -118,7 +113,6 @@ impl Audio {
         // so a click already on its way when the render arms is silent too (#801).
         let gain = if self.render_tap.as_ref().is_some_and(|t| t.busy()) { 0.0 } else { gain };
         self.plans.set_metronome(gain, click);
-        #[cfg(feature = "clock-follow-rig")]
         self.plans.set_follow_span(follow_span);
         if let Some(marker) = &self.marker {
             marker.enter(crate::telemetry::Phase::MidiDispatch, None);
@@ -135,7 +129,6 @@ impl Audio {
         let external_block = if self.external.is_some() {
             let block = self.external_block(frames);
             if let Some(external) = &mut self.external {
-                #[cfg(feature = "clock-follow-rig")]
                 external.set_follow_span(follow_span);
                 let (session, mut own) = self.plans.external_midi();
                 external.block_owned(session, &mut own, block);
@@ -220,10 +213,7 @@ impl Audio {
         }
         let state = &mut self.transport;
         // While following plays the block covers the session samples of its musical span.
-        #[cfg(feature = "clock-follow-rig")]
         let covered = follow_span.unwrap_or(frames as i64);
-        #[cfg(not(feature = "clock-follow-rig"))]
-        let covered = frames as i64;
         if state.playing {
             state.render_position =
                 state.render_position.checked_add(covered).filter(|p| *p <= MAX_POSITION).ok_or(timeline_map::MapError::Arithmetic)?;
@@ -347,7 +337,6 @@ impl Audio {
             self.transport.clock_now = map.frame_to_host(self.transport.clock_key, self.transport.timeline.next_output(), 0).ok();
             self.transport.clock_map = Some(map);
         }
-        #[cfg(feature = "clock-follow-rig")]
         self.follow_entry();
         if let Some(external) = &mut self.external {
             let now = self.transport.clock_now.or_else(|| self.clock_origin.now_ns());

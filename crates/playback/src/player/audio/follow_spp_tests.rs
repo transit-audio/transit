@@ -1,5 +1,5 @@
 //! Clock follow, Song Position while following in Pattern mode (the only follow mode built, the
-//! default; rig builds only). The coordinator's ruling (i) of 2026-12-17, from the maintainer's three
+//! default). The coordinator's ruling (i) of 2026-12-17, from the maintainer's three
 //! authority domains (2026-12-16): in Pattern mode the master owns clock and transport, transit owns
 //! its arrangement position, so a Song Position neither relocates nor stops transit, stopped or
 //! running. A Song Position still states where the master is: after one, the master's beats fall on

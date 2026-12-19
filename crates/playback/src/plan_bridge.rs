@@ -913,9 +913,8 @@ pub struct Processing<'a> {
 }
 
 impl Processing<'_> {
-    /// Clock follow (rig builds, S7 B2): the active engine, read only (a captured event's followed
+    /// Clock follow (S7 B2): the active engine, read only (a captured event's followed
     /// position reads the saved tempo map).
-    #[cfg(feature = "clock-follow-rig")]
     pub(crate) fn engine(&self) -> &MixEngine {
         self.audio.engine()
     }
@@ -1143,8 +1142,7 @@ impl Audio {
         self.mix.metronome_gain = gain;
         self.mix.count_in = count_in;
     }
-    /// Clock follow (rig builds): the session samples the next block covers while following plays.
-    #[cfg(feature = "clock-follow-rig")]
+    /// Clock follow: the session samples the next block covers while following plays.
     pub fn set_follow_span(&mut self, span: Option<i64>) {
         self.mix.follow_span = span;
     }

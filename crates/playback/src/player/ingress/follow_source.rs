@@ -14,14 +14,13 @@
 //! Clock ordinals is counted for the diagnostics only, and a full list drops what does not fit
 //! (counted with the gaps).
 //!
-//! In a rig build (feature `clock-follow-rig`) the same publication also goes to the audio
+//! The same publication also goes to the audio
 //! callback's slot ([`FollowSlot`]) as a [`FollowSnapshot`]: one follower, one `Received`, read by
 //! both the display and playback.
 //!
 //! Nothing here allocates, locks or waits: the list's storage is reserved when control makes the
 //! follower, and the unit does constant work per input.
 
-#[cfg(feature = "clock-follow-rig")]
 use crate::player::audio::follow::{FollowSlot, FollowSnapshot, Run};
 #[cfg(test)]
 use crate::player::follow::publish::MasterPosition;
@@ -55,7 +54,6 @@ enum Item {
 /// unit's reference a new origin and anchor (`via`) while the Clocks before it stay counted
 /// (`offset`). See `audio::follow::Run`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(feature = "clock-follow-rig"), allow(dead_code))]
 struct Count {
     id: u64,
     via: u64,
@@ -63,8 +61,7 @@ struct Count {
     start_seq: Option<u64>,
     continue_seq: Option<u64>,
     offset: u64,
-    /// Rig builds: the arrival of the count's first Clock (where the master's start was observed).
-    #[cfg(feature = "clock-follow-rig")]
+    /// the arrival of the count's first Clock (where the master's start was observed).
     first_clock_ns: u64,
 }
 
@@ -81,7 +78,6 @@ pub(crate) struct FollowSource {
     /// The running count the callback follows (Pattern mode; see [`Count`]).
     run: Option<Count>,
     /// The newest Song Position received: its `seq` and address (Clock ticks).
-    #[cfg_attr(not(feature = "clock-follow-rig"), allow(dead_code))]
     song_position: Option<(u64, u64)>,
     /// The `seq` of a Start whose first Clock has not come yet.
     start_seq: Option<u64>,
@@ -91,8 +87,7 @@ pub(crate) struct FollowSource {
     /// The shown tempo's window (display only).
     shown: ShownTempo,
     readout: Arc<Readout>,
-    /// Rig builds: this Player's callback slot (none: the follower feeds the display only).
-    #[cfg(feature = "clock-follow-rig")]
+    /// this Player's callback slot (none: the follower feeds the display only).
     slot: Option<Arc<FollowSlot>>,
     /// Something was applied since the last publication.
     dirty: bool,
@@ -114,14 +109,12 @@ impl FollowSource {
             state: FollowState::opened(config.generation, config.input),
             shown: ShownTempo::default(),
             readout,
-            #[cfg(feature = "clock-follow-rig")]
             slot: None,
             dirty: true,
         }
     }
 
     /// Publishes to `slot` too: the callback slot of the Player whose worker runs this follower.
-    #[cfg(feature = "clock-follow-rig")]
     #[must_use]
     pub(in crate::player) fn with_slot(mut self, slot: Option<Arc<FollowSlot>>) -> Self {
         self.slot = slot;
@@ -131,14 +124,13 @@ impl FollowSource {
     /// This follower is replaced or withdrawn: the callback sees no source until the next one
     /// publishes (the display's readout is cleared by the worker when none follows).
     pub(in crate::player) fn withdraw(&self) {
-        #[cfg(feature = "clock-follow-rig")]
         if let Some(slot) = &self.slot {
             slot.clear();
         }
     }
 
     /// Tempo steps the unit adopted (slice 5; tests).
-    #[cfg(all(test, feature = "clock-follow-rig"))]
+    #[cfg(test)]
     pub(in crate::player) fn steps(&self) -> u64 {
         self.received.steps()
     }
@@ -191,7 +183,6 @@ impl FollowSource {
         if self.dirty {
             self.dirty = false;
             self.readout.publish(&self.state);
-            #[cfg(feature = "clock-follow-rig")]
             if let Some(slot) = &self.slot {
                 slot.publish(&FollowSnapshot::of(&self.state, self.received.phase(), self.run(), self.song_position));
             }
@@ -200,7 +191,6 @@ impl FollowSource {
 
     /// The running count the callback follows: published while the unit's anchor is the one the
     /// count is at (none while no usable anchor exists: stopped, a stall, a break).
-    #[cfg(feature = "clock-follow-rig")]
     fn run(&self) -> Option<Run> {
         let r = self.run.filter(|r| self.received.anchor() == Some(r.via))?;
         Some(Run {
@@ -243,16 +233,7 @@ impl FollowSource {
                             run.offset = run.offset.saturating_add(b.clocks);
                         }
                         _ => {
-                            self.run = Some(Count {
-                                id: new,
-                                via: new,
-                                origin,
-                                start_seq,
-                                continue_seq,
-                                offset: 0,
-                                #[cfg(feature = "clock-follow-rig")]
-                                first_clock_ns: stamp,
-                            });
+                            self.run = Some(Count { id: new, via: new, origin, start_seq, continue_seq, offset: 0, first_clock_ns: stamp });
                         }
                     }
                 }
@@ -355,10 +336,9 @@ mod tests {
         assert!(s.clock.tracked_ns.is_some(), "the clock domain keeps its tempo through the master's Stop: {s:?}");
     }
 
-    /// Rig builds: the callback's snapshot carries the arrival of the running count's first Clock,
+    /// the callback's snapshot carries the arrival of the running count's first Clock,
     /// published with the count it belongs to; a new Start has none until its own first Clock (after
     /// a Stop, and while running), so a second take never starts from the first one's.
-    #[cfg(feature = "clock-follow-rig")]
     #[test]
     fn the_snapshot_carries_the_first_clocks_arrival_and_every_start_renews_it() {
         use crate::player::audio::follow::FollowSlot;

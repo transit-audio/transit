@@ -1,6 +1,6 @@
 //! Clock follow slice 1, end to end: a scripted source through the ingress worker's follower
 //! (`ingress/follow_source.rs`, the one that also feeds the tempo display's readout) and the
-//! callback's slot into the real audio callback, block by block (rig builds only). The source: Clocks at 120 BPM with up to 0.5 ms of arrival jitter, the device's Start,
+//! callback's slot into the real audio callback, block by block . The source: Clocks at 120 BPM with up to 0.5 ms of arrival jitter, the device's Start,
 //! a step to 180 BPM, its Stop. The device clock is the test's linear presentation map (output
 //! frame `f` is presented at `BASE + f / 48 kHz`); each callback runs `LATENCY` before its first
 //! frame is presented and sees the inputs that arrived by then. No wall clock is read.

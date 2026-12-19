@@ -154,9 +154,8 @@ impl Native {
         carried.playback = fresh.playback.take();
         carried.monitor = std::mem::replace(&mut fresh.monitor, monitor::Hub::new().0);
         carried.unbound = fresh.unbound.take().map(|bind| Bind { handover: Some(carried.handovers), ..bind });
-        // Clock follow (rig builds): the carried worker's followers publish to the replacement
+        // Clock follow: the carried worker's followers publish to the replacement
         // runtime's callback slot from now on, never to the replaced one's.
-        #[cfg(feature = "clock-follow-rig")]
         carried.bind_follow_slot(fresh.worker.follow_slot().cloned());
         // The fresh worker and device thread hold nothing yet; they end here.
         drop(fresh);

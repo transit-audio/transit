@@ -604,12 +604,11 @@ impl Publisher {
         true
     }
 
-    /// Clock follow (rig builds, B5): `ticket`'s press lead history was just staged on the unit-rate
+    /// Clock follow (B5): `ticket`'s press lead history was just staged on the unit-rate
     /// timeline while its latch is the FOLLOWED position, `delta` samples from that timeline's: every
     /// staged segment's session position moves by `delta`, so the lead ends at its latch (its length
     /// stays the unit rate's: the accepted limit). Bounded atomic loads and stores; nothing for
     /// another ticket.
-    #[cfg(feature = "clock-follow-rig")]
     pub fn shift_press_lead(&mut self, ticket: Ticket, delta: i64) {
         if delta == 0 || self.live(ticket).is_none() {
             return;

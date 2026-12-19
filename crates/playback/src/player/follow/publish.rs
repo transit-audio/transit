@@ -15,7 +15,7 @@
 //! surfaces show is [`Clock::shown_ns`]: the same clock over the last second, refreshed four times
 //! a second (the maintainer at the rig: "should probably be some smoothing on it"; display only).
 //!
-//! In a rig build the follower publishes the same state to the audio callback's slot too
+//! The follower publishes the same state to the audio callback's slot too
 //! (`audio::follow::FollowSnapshot::of`): the display and playback read one publication.
 //!
 //! [`Received`]: super::received::Received

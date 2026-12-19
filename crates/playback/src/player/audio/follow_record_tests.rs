@@ -1,4 +1,4 @@
-//! Record from stopped while following (S7, rig builds), MIDI at the master's Start: the slice 1
+//! Record from stopped while following (S7), MIDI at the master's Start: the slice 1
 //! harness (the ingress worker's follower, the callback's slot, `Audio::fill` block by block; each
 //! callback runs 5 ms before its first frame is presented) with a played instrument, the MIDI lane
 //! and the capture. A note the musician plays together with the master's Start is heard (live

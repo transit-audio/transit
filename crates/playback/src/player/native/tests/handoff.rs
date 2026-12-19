@@ -155,10 +155,9 @@ fn an_open_in_flight_at_the_handover_gives_learn_nothing_from_the_gap() {
     new.finish();
 }
 
-/// Clock follow (rig builds): the carried MIDI side's followers publish to the replacement
+/// Clock follow: the carried MIDI side's followers publish to the replacement
 /// runtime's callback slot, never to the replaced one's (each Player has its own), and the
 /// followed source is handed to the worker again so its follower publishes there.
-#[cfg(feature = "clock-follow-rig")]
 #[test]
 fn a_carried_midi_side_follows_into_the_replacements_slot() {
     use crate::player::audio::follow::FollowSlot;

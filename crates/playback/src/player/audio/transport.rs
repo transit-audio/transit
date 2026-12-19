@@ -219,10 +219,9 @@ impl Transport {
                 return Err(ActionResult::RecordingNotPlaying);
             }
             let position = timeline.position().map_err(ActionResult::Timeline)?;
-            // Clock follow (rig builds, S7): a punch while following plays latches at the followed
+            // Clock follow (S7): a punch while following plays latches at the followed
             // position its frame presents, not the unit-rate timeline's (which runs on from the
             // followed start at one session sample per frame).
-            #[cfg(feature = "clock-follow-rig")]
             let position = match (from, self.follow_at) {
                 (None, Some(sample)) => timeline_map::Position { sample, fraction: 0, denominator: 1 },
                 _ => position,
@@ -268,9 +267,8 @@ impl Transport {
         let press_output =
             pressed.and_then(|ns| self.clock_map.zip(self.clock_now).and_then(|(map, now)| map.host_to_frame(self.clock_key, ns, now).ok()));
         self.press.stage(&mut self.record_start, ticket, &self.history, press_output);
-        // Clock follow (rig builds, B5): a punch latched at the followed position has its press lead
+        // Clock follow (B5): a punch latched at the followed position has its press lead
         // history moved by the latch's distance from the unit-rate timeline, so the lead ends at it.
-        #[cfg(feature = "clock-follow-rig")]
         if from.is_none()
             && pressed.is_some()
             && let Ok(unit) = self.timeline.position()
@@ -306,7 +304,6 @@ impl Transport {
         // its stored place (ADR 0066 sections 5 and 7).
         live.clear_continuation();
         // S7 B2: a pass latched at a followed position stamps its captured MIDI from this latch.
-        #[cfg(feature = "clock-follow-rig")]
         {
             self.follow_pass = match (from, self.follow_at) {
                 (None, Some(_)) => Some((ticket.sequence(), point.output_frame, point.position.sample)),
@@ -392,8 +389,7 @@ impl Transport {
         if let Some(counting) = self.count_in.take() {
             self.record_start.cancel(counting.ticket);
         }
-        // A Record held for the followed start (S7, rig builds) is withdrawn the same way.
-        #[cfg(feature = "clock-follow-rig")]
+        // A Record held for the followed start (S7) is withdrawn the same way.
         if let Some(held) = self.follow_record.take() {
             self.record_start.cancel(held.ticket);
         }

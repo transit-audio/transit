@@ -278,7 +278,7 @@ impl PressMidi {
         self.window
     }
 
-    /// Clock follow (rig builds): a Record held for the followed start just latched at output frame
+    /// Clock follow: a Record held for the followed start just latched at output frame
     /// `latch`. The MIDI serviced in this callback and before it while the Record waited found no
     /// recording and was kept here. What the musician played at or after the master's start
     /// (`from`, its host time: the arrival of the running count's first Clock) is heard, so it
@@ -289,7 +289,6 @@ impl PressMidi {
     /// unmatched release on its track, as for any note held across a Record press. Controller
     /// state stays with the live snapshot, as in a press replay. Bounded by the ring; no
     /// allocation, lock or wait.
-    #[cfg(feature = "clock-follow-rig")]
     pub(super) fn replay_from(&mut self, from: u64, latch: u64, ticket: u64, capture: &mut crate::midi_capture::Sink) {
         for k in 0..self.filled {
             let at = (self.next + RECENT - self.filled + k) % RECENT;
