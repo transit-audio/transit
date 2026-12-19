@@ -468,6 +468,18 @@ impl PlanCompiler {
         crate::low_latency::send_age(s, &self.io, target, &self.active.raw_latencies(self.live_input), &bypass, track, slot)
     }
 
+    /// The heard delay of the newest plan this compiler made (the pending plan, else the active
+    /// one) for session `s`: Main's compensation with Delay Compensation on, the master chain's
+    /// latency with it off (ADR 0073 definition 1.2), counted as Low Latency's walk counts it. What
+    /// a recording prepared now starts with, before any block of that plan is presented.
+    #[must_use]
+    pub fn planned_heard_delay(&self, s: &Session) -> usize {
+        let shadow = self.pending.as_ref().and_then(|p| p.shadow.as_ref()).unwrap_or(&self.active);
+        let bypass = shadow.desc.as_ref().map(|d| d.bypass.clone()).unwrap_or_default();
+        let target = RenderTarget { in_channels: if self.live_input { self.target.in_channels } else { 0 }, ..self.target };
+        crate::low_latency::heard_latency(s, &self.io, target, &shadow.raw_latencies(self.live_input), &bypass)
+    }
+
     /// A compiler for an engine made with [`MixEngine::realtime`]`(target)`.
     #[must_use]
     pub fn new(target: RenderTarget, limits: PlanLimits) -> Self {

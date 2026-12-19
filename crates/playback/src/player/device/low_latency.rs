@@ -47,10 +47,16 @@ impl Player {
     }
 
     /// The delay the active plan executes before the hardware insert at `slot` of `track` sends,
-    /// in device frames ([`transit_mix::PlanCompiler::hardware_send_delay`]). None without a
+    /// in session samples ([`transit_mix::PlanCompiler::hardware_send_delay`]). None without a
     /// runtime or a running insert there.
     pub fn hardware_send_delay(&self, session: &transit_model::Session, track: transit_model::TrackId, slot: usize) -> Option<usize> {
         self.owner().ok().and_then(|o| o.hardware_send_delay(session, track, slot))
+    }
+
+    /// The heard delay of the newest plan requested, in session samples
+    /// ([`transit_mix::PlanCompiler::planned_heard_delay`]). 0 without a runtime.
+    pub fn planned_heard_delay(&self, session: &transit_model::Session) -> usize {
+        self.owner().map(|o| o.planned_heard_delay(session)).unwrap_or(0)
     }
 
     pub fn latest_plan_state(&self) -> Option<super::super::RequestState> {

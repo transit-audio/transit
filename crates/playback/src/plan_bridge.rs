@@ -624,6 +624,11 @@ impl Control {
         self.compiler.hardware_send_delay(session, track, slot)
     }
 
+    /// See [`transit_mix::PlanCompiler::planned_heard_delay`].
+    pub fn planned_heard_delay(&self, session: &Session) -> usize {
+        self.compiler.planned_heard_delay(session)
+    }
+
     pub fn set_io(&mut self, io: Arc<IoMap>) {
         self.io = io;
     }

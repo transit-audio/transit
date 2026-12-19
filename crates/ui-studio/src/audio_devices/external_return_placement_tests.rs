@@ -568,8 +568,8 @@ fn refusal_pass_on(tag: &str, manual_ms: Option<f32>, resume: bool, ret: &str, t
 /// the notice names the track; a resumed pass (a take-safe locate) reports "may be shifted" again
 /// from its own preparation. Negative control: the same pass on an input no External Instrument
 /// returns on, recorded As monitored, is known unshifted, and Write writes. On Auto that take is
-/// HEARD (unmonitored): it may be shifted until `D_L` is latched, which in this rig (no plug-in
-/// delay) is 0, and its notice lookback is the compensation at the press, 0.
+/// HEARD (unmonitored), but the plan the Record starts with holds no delay (no plug-in in this rig):
+/// it is known unshifted from the press and its latch takes `D_L` = 0, so it stays so.
 #[test]
 fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_too() {
     use transit_engine::shifted_writing::ShiftOutlook::{KnownZero, Latched, Possible};
@@ -588,7 +588,7 @@ fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_to
     assert_eq!(resumed.outlooks.last(), Some(&Latched(C)), "and is latched again: {:?}", resumed.outlooks);
     assert_eq!(resumed.points.1, resumed.points.0, "nothing written across the resume");
     let heard = refusal_pass("plain-heard", None, false, "In 1");
-    assert_eq!(heard.outlooks, vec![Possible, Latched(0)], "an unmonitored take on Auto is HEARD: possible, then D_L = 0");
+    assert_eq!(heard.outlooks, vec![KnownZero], "an unmonitored take on Auto is HEARD, with no delay in the plan at the press and D_L = 0");
     assert_eq!(heard.lookback, 0, "no compensation at the press");
     let plain = refusal_pass_on("plain", None, false, "In 1", ("stereo", Input::In1), Some("monitored"));
     assert_eq!(plain.outlooks, vec![KnownZero], "a take As monitored is known unshifted");
@@ -596,6 +596,23 @@ fn a_return_take_refuses_automation_writing_from_the_press_and_a_resumed_pass_to
     assert!(plain.points.1 > plain.points.0, "Write writes beside an ordinary take ({:?})", plain.points);
     assert!(!plain.said.iter().any(|s| s.starts_with(notice)), "and nothing is refused: {:?}", plain.said);
     assert_eq!(plain.unavailable, 0);
+}
+
+/// In a session where nothing is shifted (no plug-in delay: the compensation is 0 when the pass is
+/// prepared), an unmonitored take on Auto (HEARD) never costs the musician an automation Write run:
+/// the seam answers it known unshifted from the press, the ride beside it is written and no refusal
+/// is said. Negative control: the same take answering "may be shifted" until its latch ends the run
+/// and says the refusal.
+#[test]
+fn a_heard_take_in_a_session_with_no_delay_keeps_its_write_run_and_says_nothing() {
+    use transit_engine::shifted_writing::ShiftOutlook::KnownZero;
+    let heard = refusal_pass("zero-delay-heard", None, false, "In 1");
+    assert_eq!(heard.lookback, 0, "no compensation at the press");
+    assert_eq!(heard.outlooks, vec![KnownZero], "nothing can shift the take: known unshifted from the press");
+    assert!(heard.points.1 > heard.points.0, "Write writes beside it ({:?})", heard.points);
+    let notice = "Automation writing is unavailable on Take";
+    assert!(!heard.said.iter().any(|s| s.starts_with(notice)), "nothing is refused: {:?}", heard.said);
+    assert_eq!(heard.unavailable, 0, "no refusal in the notice log");
 }
 
 /// A punch in on the fly: the return recorded from the press lands on the note too, its press

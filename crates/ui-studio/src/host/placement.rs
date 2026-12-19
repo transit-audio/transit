@@ -54,8 +54,9 @@ pub(crate) const APPLY_HEARD_SHIFTS: bool = true;
 pub(crate) struct PassPlacement {
     /// `D_L`, once the start published it.
     heard: Option<HeardDelay>,
-    /// With the switch on: the pass's HEARD tracks, and the compensation in force when the pass was
-    /// prepared (the largest shift such a take can be given: the refusal's notice lookback).
+    /// With the switch on: the pass's HEARD tracks, and the heard delay of the plan the Record starts
+    /// with (the largest shift such a take can be given: the refusal's notice lookback; 0: the take
+    /// is known unshifted until its latch says otherwise).
     heard_tracks: Vec<TrackId>,
     heard_lookback: Samples,
     /// With the switch on: the pass's HEARD MIDI tracks (an external destination): placed by each
@@ -189,7 +190,10 @@ impl StudioApp {
                 None => {}
             }
         }
-        self.placement.heard_lookback = self.heard.latency.map_or(0, |l| Samples::try_from(l.compensation).unwrap_or(0));
+        // The plan the Record starts with, not the newest presented block: a plug-in inserted in the
+        // step before the press is in it (the coordinator's ruling on the zero-latency refusal).
+        let planned = self.player.as_ref().map_or(0, |p| p.planned_heard_delay(self.engine.session()));
+        self.placement.heard_lookback = Samples::try_from(planned).unwrap_or(0);
     }
 
     /// Rule 3.2: when the pass arms a MIDI track with an external destination and an audio track
@@ -304,19 +308,17 @@ impl StudioApp {
 
     /// What the automation refusal's seam reports for a HEARD take of `t` (switch on): it may be
     /// shifted from its preparation until `D_L` is latched, then it is placed with that shift; the
-    /// notice lookback is the compensation in force when the pass was prepared. None for a track
-    /// that records no HEARD take (or with the switch off).
+    /// notice lookback is the heard delay of the plan the Record started with. When that is 0 the
+    /// take is known unshifted from the press, until a latch with a nonzero `D_L` (a delay added
+    /// after the press: the refusal then begins at the latch). None for a track that records no
+    /// HEARD take (or with the switch off).
     pub(super) fn heard_outlook(&self, t: TrackId) -> Option<transit_engine::shifted_writing::ShiftedTake> {
-        use transit_engine::shifted_writing::{ShiftOutlook, ShiftedTake};
         if !self.heard_shifts_applied() {
             return None;
         }
         if self.placement.heard_midi.contains(&t) && !self.placement.heard_tracks.contains(&t) {
             let latched = self.placement.heard.map(|d| Samples::try_from(d.latency).unwrap_or(0));
-            return Some(ShiftedTake {
-                outlook: latched.map_or(ShiftOutlook::Possible, ShiftOutlook::Latched),
-                press_lead: latched.unwrap_or(self.placement.heard_lookback),
-            });
+            return Some(outlook(latched, self.placement.heard_lookback));
         }
         if !self.placement.heard_tracks.contains(&t) {
             return None;
@@ -328,10 +330,7 @@ impl StudioApp {
             .and_then(|plan| plan.takes.iter().find(|take| take.track == t))
             .and_then(|take| take.placement)
             .and_then(|p| p.shift);
-        Some(ShiftedTake {
-            outlook: latched.map_or(ShiftOutlook::Possible, ShiftOutlook::Latched),
-            press_lead: latched.unwrap_or(self.placement.heard_lookback),
-        })
+        Some(outlook(latched, self.placement.heard_lookback))
     }
 
     /// A take's shift in `plan`, whatever its reference (HEARD's `D_L`, an External Instrument
@@ -368,6 +367,18 @@ pub(crate) fn related_timing_text(midi: &[(String, Reference)], audio: &[(String
         }
     }
     (!clauses.is_empty()).then(|| format!("{}; set them alike if they record one performance.", clauses.join("; ")))
+}
+
+/// The refusal seam's answer for a take whose shift is `latched` (None: not yet) and whose largest
+/// possible shift at preparation was `prepared`: known unshifted while both are 0.
+fn outlook(latched: Option<Samples>, prepared: Samples) -> transit_engine::shifted_writing::ShiftedTake {
+    use transit_engine::shifted_writing::{ShiftOutlook, ShiftedTake};
+    let outlook = match latched {
+        Some(0) | None if prepared == 0 => ShiftOutlook::KnownZero,
+        Some(s) => ShiftOutlook::Latched(s),
+        None => ShiftOutlook::Possible,
+    };
+    ShiftedTake { outlook, press_lead: latched.unwrap_or(prepared) }
 }
 
 fn reference_name(r: Reference) -> &'static str {

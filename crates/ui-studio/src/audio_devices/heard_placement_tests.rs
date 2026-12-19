@@ -53,7 +53,16 @@ enum Setup {
     Heard,
     /// The plug-in on "Take" itself, monitored through it (Monitor Armed Tracks on): MONITORED.
     Monitored,
+    /// No plug-in until the plug-in on "Bed" is inserted two host steps before the Record press,
+    /// with no block rendered between (its plan requested, none of it presented): "Take" HEARD.
+    DelayBeforePress,
+    /// A one-bar count-in; no plug-in at the press; the plug-in on "Bed" inserted during the
+    /// count-in, before the latch: "Take" HEARD.
+    DelayInCountIn,
 }
+
+/// Blocks of a one-bar count-in at 120 BPM (96,000 frames), and a margin.
+const COUNT_IN_BLOCKS: u32 = 400;
 
 /// What one pass left: Main's compensation while it recorded, and where the take's hit sits on the
 /// timeline (the clip's start plus the hit's file frame less the clip's source offset).
@@ -62,6 +71,8 @@ struct Landing {
     onset: i64,
     /// What the automation refusal's seam said for Take, from the press on, each change once.
     outlooks: Vec<ShiftOutlook>,
+    /// The notice-only lookback the seam gave at the press.
+    lookback: transit_time::Samples,
 }
 
 /// One pass of `setup` with the switch `apply`; the hit captured at device frame `onset_frame`.
@@ -76,7 +87,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     let bed = new_track(&mut t, "audio", "Bed", None);
     let take = new_track(&mut t, "audio", "Take", Some("stereo"));
     match setup {
-        Setup::Dry => {
+        Setup::Dry | Setup::DelayBeforePress | Setup::DelayInCountIn => {
             t.app.run("options.monitor_armed", json!({"value": false})).unwrap();
         }
         Setup::Heard => {
@@ -127,8 +138,26 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     };
     let mut idle = Vec::new();
     run(&mut t, IDLE, &mut compensation, &mut idle);
+    if setup == Setup::DelayBeforePress {
+        latent_inserts(&mut t, bed);
+        t.frames(2);
+    }
+    if setup == Setup::DelayInCountIn {
+        t.app.ui.count_in = true;
+        t.app.ui.count_in_bars = 1;
+    }
     t.app.run("transport.record", json!({})).unwrap();
     note(&t, &mut outlooks);
+    let lookback = t.app.shifted_take(take).press_lead;
+    if setup == Setup::DelayInCountIn {
+        run(&mut t, 10, &mut compensation, &mut outlooks);
+        assert!(
+            t.app.take_plan.as_ref().is_some_and(|p| p.takes.iter().all(|k| k.placement.is_some_and(|p| p.shift.is_none()))),
+            "still counting in"
+        );
+        latent_inserts(&mut t, bed);
+        run(&mut t, COUNT_IN_BLOCKS, &mut compensation, &mut outlooks);
+    }
     run(&mut t, 40, &mut compensation, &mut outlooks);
     if apply {
         // The heard delay reaches the plan on the host once the audio thread published it: waited
@@ -151,7 +180,7 @@ fn pass(tag: &str, setup: Setup, apply: bool, onset_frame: u64) -> Landing {
     let path = if path.is_absolute() { path } else { folder.join(path) };
     let (_, buffer) = transit_audio_io::decode(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
     let at = buffer.channels[0].iter().position(|x| x.abs() > 0.25).unwrap_or_else(|| panic!("the hit is in the take: {tag}"));
-    Landing { compensation, onset: c.start + i64::try_from(at).unwrap() - offset, outlooks }
+    Landing { compensation, onset: c.start + i64::try_from(at).unwrap() - offset, outlooks, lookback }
 }
 
 /// The hit played on the beat heard, monitoring off, a 20 ms plug-in on another track: it lands
@@ -172,7 +201,7 @@ fn a_heard_take_played_to_the_presented_beat_lands_on_it() {
     // shift and nothing is refused.
     assert_eq!(heard.outlooks, vec![ShiftOutlook::Possible, ShiftOutlook::Latched(960)], "switch on");
     assert_eq!(control.outlooks, vec![ShiftOutlook::KnownZero], "switch off");
-    assert_eq!(dry.outlooks, vec![ShiftOutlook::Possible, ShiftOutlook::Latched(0)], "no plug-in: D_L = 0, nothing refused once latched");
+    assert_eq!(dry.outlooks, vec![ShiftOutlook::KnownZero], "no plug-in in the plan at the press and D_L = 0: never refused");
 }
 
 /// MONITORED (the armed track monitored through its own latent plug-in): shift 0, so the take lands
@@ -185,4 +214,25 @@ fn a_monitored_take_is_placed_as_today() {
     let off = pass("monitored-off", Setup::Monitored, false, g + A);
     assert_eq!(u64::from(on.compensation), A);
     assert_eq!(on.onset, off.onset, "MONITORED keeps today's placement");
+}
+
+/// The automation refusal's seam at a press in a session whose plan holds no delay (the ruling on
+/// the zero-latency refusal: known unshifted when the compensation of the plan the Record starts
+/// with is 0). A plug-in inserted host steps before the press, none of it presented yet, is in that plan: the take
+/// may be shifted from the press (lookback 960), then is latched with it. One inserted during a
+/// count-in, after the press, is not: the take is known unshifted from the press and its latch takes
+/// the new delay, so the refusal begins at the latch (the known issue of a timing change during a
+/// take: a ride written from the press to the latch stays where it was written).
+#[test]
+fn a_delay_in_the_plan_at_the_press_may_shift_the_take_and_one_added_after_it_refuses_from_the_latch() {
+    let g = u64::from(IDLE + BEFORE_ONSET) * 256 + 100;
+    let before = pass("delay-before-press", Setup::DelayBeforePress, true, g + A);
+    assert_eq!(u64::from(before.compensation), A);
+    assert_eq!(u64::try_from(before.lookback).unwrap(), A, "the plan the Record starts with holds the plug-in");
+    assert_eq!(before.outlooks, vec![ShiftOutlook::Possible, ShiftOutlook::Latched(960)]);
+    let g = u64::from(IDLE + COUNT_IN_BLOCKS - 25 + BEFORE_ONSET) * 256 + 100;
+    let counted = pass("delay-in-count-in", Setup::DelayInCountIn, true, g + A);
+    assert_eq!(u64::from(counted.compensation), A);
+    assert_eq!(counted.lookback, 0, "no delay in the plan at the press");
+    assert_eq!(counted.outlooks, vec![ShiftOutlook::KnownZero, ShiftOutlook::Latched(960)], "known unshifted until the latch takes 960");
 }

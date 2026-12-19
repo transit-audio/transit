@@ -144,6 +144,15 @@ fn hardware_cost(t: &Track, io: &transit_model::IoMap, target: RenderTarget, sin
         .fold(0usize, |sum, h| sum.saturating_add(h.latency as usize))
 }
 
+/// The heard delay for the same raw snapshot (ADR 0072's `A(f)`): [`shared_latency`] with Delay
+/// Compensation on, the master chain's latency with it off. Used only on control.
+pub(crate) fn heard_latency(s: &Session, io: &transit_model::IoMap, target: RenderTarget, raw: &SlotLatencies, selected: &BTreeSet<u64>) -> usize {
+    if s.edit.delay_compensation {
+        return shared_latency(s, io, target, raw, selected);
+    }
+    Paths::new(s, io, target, true).costs(s, io, target, raw, selected, true).last().copied().unwrap_or(0)
+}
+
 /// Shared latency for the same raw snapshot, including key alignment. Used only on
 /// control; the readout's actual L and M always come from the audio status.
 pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: RenderTarget, raw: &SlotLatencies, selected: &BTreeSet<u64>) -> usize {

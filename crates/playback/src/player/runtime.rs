@@ -139,6 +139,9 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn hardware_send_delay(&self, session: &transit_model::Session, track: transit_model::TrackId, slot: usize) -> Option<usize> {
         self.control.sessions.bridge.hardware_send_delay(session, track, slot)
     }
+    pub fn planned_heard_delay(&self, session: &transit_model::Session) -> usize {
+        self.control.sessions.bridge.planned_heard_delay(session)
+    }
 
     pub fn update_session(&mut self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
         self.request_session(session, false)
