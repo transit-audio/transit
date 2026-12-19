@@ -273,3 +273,50 @@ fn two_tracks_on_one_keyboard_each_keep_a_short_note_played_with_the_masters_sta
         }
     }
 }
+
+/// The master's Start, Clock and downbeat note arrive together and four running Clocks reach
+/// transit before one 2,048-frame callback (48 kHz, 200 BPM, arrivals 0, 13, 24.5, 37.5 ms with
+/// ordinary jitter): the note that arrived with the first running Clock is in the take.
+#[test]
+fn a_note_with_the_first_clock_is_in_the_take_when_several_clocks_arrive_before_the_callback() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        let mut k = Keys::with(clock, 1, 2048);
+        let first = callback_at(&k, 12) + 2_000_000;
+        let running = [0, 13_000_000, 24_500_000, 37_500_000];
+        assert!(first + running[3] <= callback_at(&k, 13) && first + running[3] + 12_500_000 > callback_at(&k, 13));
+        let script = master(12_500_000.0, first, 100_000, &running, first + 600_000_000);
+        let keys = [(first, 60, true), (first + 100_000_000, 60, false)];
+        let (_, latch, got, adopted) = record(&mut k, &script, &keys, first + 400_000_000);
+        let reconstructed = adopted.and_then(|s| Some(s.clock.newest_ns? as f64 - s.clock.period_ns? * (s.clock.ticks? - 1) as f64));
+        eprintln!(
+            "{clock:?}: latch {latch}; adopted {adopted:?}; newest less the Clocks at the period: {:?} ns after the first Clock; captured {:?}",
+            reconstructed.map(|r| r - first as f64),
+            got.iter().map(|e| (e.frame, e.message)).collect::<Vec<_>>()
+        );
+        assert!(got.iter().any(|e| matches!(e.message, Message::NoteOn { key: 60, .. })), "{clock:?}: the downbeat note is in the take: {got:?}");
+    }
+}
+
+/// The opposite side: arrivals 0, 12, 25.5, 37.5 ms, the Start 0.1 ms before the first Clock and
+/// a note 0.2 ms before it (before the Start): that note is not in the take; the note with the
+/// first Clock is.
+#[test]
+fn a_note_before_the_start_stays_out_when_several_clocks_arrive_before_the_callback() {
+    for clock in [Presentation::Map, Presentation::Entry] {
+        let mut k = Keys::with(clock, 1, 2048);
+        let first = callback_at(&k, 12) + 2_000_000;
+        let running = [0, 12_000_000, 25_500_000, 37_500_000];
+        assert!(first + running[3] <= callback_at(&k, 13) && first + running[3] + 12_500_000 > callback_at(&k, 13));
+        let script = master(12_500_000.0, first, 100_000, &running, first + 600_000_000);
+        let keys = [(first - 200_000, 62, true), (first, 60, true), (first + 100_000_000, 60, false), (first + 120_000_000, 62, false)];
+        let (_, latch, got, adopted) = record(&mut k, &script, &keys, first + 400_000_000);
+        let reconstructed = adopted.and_then(|s| Some(s.clock.newest_ns? as f64 - s.clock.period_ns? * (s.clock.ticks? - 1) as f64));
+        eprintln!(
+            "{clock:?}: latch {latch}; adopted {adopted:?}; newest less the Clocks at the period: {:?} ns after the first Clock; captured {:?}",
+            reconstructed.map(|r| r - first as f64),
+            got.iter().map(|e| (e.frame, e.message)).collect::<Vec<_>>()
+        );
+        assert!(got.iter().any(|e| matches!(e.message, Message::NoteOn { key: 60, .. })), "{clock:?}: the note with the first Clock is in: {got:?}");
+        assert!(!got.iter().any(|e| matches!(e.message, Message::NoteOn { key: 62, .. })), "{clock:?}: the note before the Start is out: {got:?}");
+    }
+}

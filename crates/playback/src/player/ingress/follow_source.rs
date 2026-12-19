@@ -63,6 +63,9 @@ struct Count {
     start_seq: Option<u64>,
     continue_seq: Option<u64>,
     offset: u64,
+    /// Rig builds: the arrival of the count's first Clock (where the master's start was observed).
+    #[cfg(feature = "clock-follow-rig")]
+    first_clock_ns: u64,
 }
 
 /// The followed source's follower on the ingress worker.
@@ -200,7 +203,14 @@ impl FollowSource {
     #[cfg(feature = "clock-follow-rig")]
     fn run(&self) -> Option<Run> {
         let r = self.run.filter(|r| self.received.anchor() == Some(r.via))?;
-        Some(Run { anchor: r.id, origin: r.origin, start_seq: r.start_seq, continue_seq: r.continue_seq, offset: r.offset })
+        Some(Run {
+            anchor: r.id,
+            origin: r.origin,
+            start_seq: r.start_seq,
+            continue_seq: r.continue_seq,
+            offset: r.offset,
+            first_clock_ns: r.first_clock_ns,
+        })
     }
 
     fn step(&mut self, seq: u64, item: Item) {
@@ -232,7 +242,18 @@ impl FollowSource {
                             run.via = new;
                             run.offset = run.offset.saturating_add(b.clocks);
                         }
-                        _ => self.run = Some(Count { id: new, via: new, origin, start_seq, continue_seq, offset: 0 }),
+                        _ => {
+                            self.run = Some(Count {
+                                id: new,
+                                via: new,
+                                origin,
+                                start_seq,
+                                continue_seq,
+                                offset: 0,
+                                #[cfg(feature = "clock-follow-rig")]
+                                first_clock_ns: stamp,
+                            });
+                        }
                     }
                 }
             }
@@ -332,5 +353,49 @@ mod tests {
         let s = readout.read().unwrap();
         assert_eq!((s.transport, s.master_position, s.clock.ticks), (Observed::Stopped, MasterPosition::default(), None), "{s:?}");
         assert!(s.clock.tracked_ns.is_some(), "the clock domain keeps its tempo through the master's Stop: {s:?}");
+    }
+
+    /// Rig builds: the callback's snapshot carries the arrival of the running count's first Clock,
+    /// published with the count it belongs to; a new Start has none until its own first Clock (after
+    /// a Stop, and while running), so a second take never starts from the first one's.
+    #[cfg(feature = "clock-follow-rig")]
+    #[test]
+    fn the_snapshot_carries_the_first_clocks_arrival_and_every_start_renews_it() {
+        use crate::player::audio::follow::FollowSlot;
+        let slot = Arc::new(FollowSlot::default());
+        let config = FollowConfig { input: 3, generation: 9, provisional_ns_per_tick: None };
+        let mut f = FollowSource::new(config, Arc::new(Readout::default())).with_slot(Some(Arc::clone(&slot)));
+        let read = |slot: &FollowSlot| {
+            let s = slot.read().unwrap().unwrap();
+            (s.clock.ticks, s.clock.newest_ns, s.master.first_clock_ns)
+        };
+        // A Start and two Clocks in one pass: the count of two and its first Clock's arrival.
+        f.transport(&byte(1, 0xfa));
+        f.clock(clock(2, 1, 1_000_000_000));
+        f.clock(clock(3, 2, 1_020_000_000));
+        f.begin(4);
+        f.apply();
+        assert_eq!(read(&slot), (Some(2), Some(1_020_000_000), Some(1_000_000_000)));
+        f.clock(clock(4, 3, 1_041_000_000));
+        f.begin(5);
+        f.apply();
+        assert_eq!(read(&slot), (Some(3), Some(1_041_000_000), Some(1_000_000_000)), "the count runs on from its first Clock");
+        // Stop, then a second Start: none until its first Clock, then that Clock's arrival.
+        f.transport(&byte(5, 0xfc));
+        f.transport(&byte(6, 0xfa));
+        f.begin(7);
+        f.apply();
+        assert_eq!(read(&slot).2, None, "a new Start waiting for its first Clock has no start time");
+        f.clock(clock(7, 4, 2_000_000_000));
+        f.clock(clock(8, 5, 2_020_000_000));
+        f.begin(9);
+        f.apply();
+        assert_eq!(read(&slot), (Some(2), Some(2_020_000_000), Some(2_000_000_000)));
+        // A Start while running: from its first Clock on, that Clock's arrival.
+        f.transport(&byte(9, 0xfa));
+        f.clock(clock(10, 6, 2_040_000_000));
+        f.begin(11);
+        f.apply();
+        assert_eq!(read(&slot), (Some(1), Some(2_040_000_000), Some(2_040_000_000)), "a Start while running renews it");
     }
 }

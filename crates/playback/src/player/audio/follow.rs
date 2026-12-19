@@ -68,6 +68,11 @@ pub struct MasterPosition {
     /// The newest Song Position received on this opening: its `seq` and its address (Clock ticks
     /// from the master's song zero). Carried, never applied in Pattern mode (ruling (i)).
     pub song_position: Option<(u64, u64)>,
+    /// The arrival (host time) of the running count's first Clock, as observed where the Clocks
+    /// are received: where the master's start is for a take (S7 B3). Published with the count in
+    /// one snapshot; none without a running count, so a new Start has none until its own first
+    /// Clock.
+    pub first_clock_ns: Option<u64>,
 }
 
 /// The master's running count as the callback follows it in Pattern mode (the follower's, from
@@ -86,6 +91,8 @@ pub struct Run {
     /// Clocks of this count before the current reference's origin (0 until a running Song
     /// Position).
     pub offset: u64,
+    /// The arrival (host time) of this count's first Clock, as the follower received it.
+    pub first_clock_ns: u64,
 }
 
 /// One publication of the followed source to the callback.
@@ -115,15 +122,21 @@ impl FollowSnapshot {
         use crate::player::follow::received::Observed;
         let m = &state.master_position;
         let master = match run {
-            Some(r) => {
-                MasterPosition { origin: Some(r.origin), start_seq: r.start_seq, continue_seq: r.continue_seq, anchor: Some(r.anchor), song_position }
-            }
+            Some(r) => MasterPosition {
+                origin: Some(r.origin),
+                start_seq: r.start_seq,
+                continue_seq: r.continue_seq,
+                anchor: Some(r.anchor),
+                song_position,
+                first_clock_ns: Some(r.first_clock_ns),
+            },
             None => MasterPosition {
                 origin: m.origin.map(|o| o.tick),
                 start_seq: m.start_seq,
                 continue_seq: m.continue_seq,
                 anchor: m.anchor,
                 song_position,
+                first_clock_ns: None,
             },
         };
         let offset = run.map_or(0, |r| r.offset);
@@ -154,7 +167,7 @@ impl FollowSnapshot {
     }
 }
 
-const WORDS: usize = 11;
+const WORDS: usize = 12;
 const TRIES: usize = 16;
 const PRESENT: u64 = 1 << 63;
 
@@ -174,7 +187,8 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         | u64::from(m.start_seq.is_some()) << 6
         | u64::from(m.anchor.is_some()) << 7
         | u64::from(m.continue_seq.is_some()) << 8
-        | u64::from(m.song_position.is_some()) << 9;
+        | u64::from(m.song_position.is_some()) << 9
+        | u64::from(m.first_clock_ns.is_some()) << 10;
     [
         flags,
         s.generation,
@@ -187,6 +201,7 @@ fn encode(s: &FollowSnapshot) -> [u64; WORDS] {
         m.continue_seq.unwrap_or(0),
         m.song_position.map_or(0, |p| p.0),
         m.song_position.map_or(0, |p| p.1),
+        m.first_clock_ns.unwrap_or(0),
     ]
 }
 
@@ -211,6 +226,7 @@ fn decode(w: &[u64; WORDS]) -> Option<FollowSnapshot> {
             continue_seq: bit(8).then_some(w[8]),
             anchor: bit(7).then_some(w[7]),
             song_position: bit(9).then_some((w[9], w[10])),
+            first_clock_ns: bit(10).then_some(w[11]),
         },
     })
 }
@@ -1010,18 +1026,14 @@ impl Follow {
         }
     }
 
-    /// S7 B3: the master's start in host time as the follower counts it: the arrival of the running
-    /// count's first Clock (the newest Clock's stamp less the Clocks since it, at the period; that
-    /// stamp itself at the first Clock). None without a running count.
+    /// S7 B3: the master's start in host time: the arrival of the running count's first Clock as
+    /// the follower received it, adopted in the same snapshot as the count. None without a
+    /// running count.
     #[cfg(feature = "clock-follow-rig")]
     fn origin_ns(&self) -> Option<u64> {
         let s = self.adopted?;
-        let (ticks, stamp) = (s.clock.ticks.filter(|n| *n > 0)?, s.clock.newest_ns?);
-        if ticks == 1 {
-            return Some(stamp);
-        }
-        let back = s.clock.period_ns.filter(|p| p.is_finite() && *p > 0.0)? * (ticks - 1) as f64;
-        Some(stamp.saturating_sub(back.round() as u64))
+        s.clock.ticks.filter(|n| *n > 0)?;
+        s.master.first_clock_ns
     }
 
     /// [`Self::shown_q`] while following plays only (none when stopped).
