@@ -27,7 +27,7 @@ pub(crate) fn midi_offset(s: &Session, t: &Track) -> i64 {
 /// The events come through the track's [`MidiOwnership`] (ADR 0066 section 3): today's events
 /// while it holds no cursors, the owned ones across a tempo re-anchor.
 ///
-/// `span` (clock follow, rig builds): the block covers that many session samples instead of
+/// `span` (clock follow): the block covers that many session samples instead of
 /// `frames`; each event is delivered at the frame of its musical place in it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn schedule_notes(

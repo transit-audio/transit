@@ -493,7 +493,7 @@ impl MixEngine {
         let ActivePlan { id, session, gain_indexes, tables, status, .. } = plan;
         let sample_rate = id.target.sample_rate;
         let s: &Session = session;
-        // Clock follow (rig builds): the session samples this block covers; its frames otherwise.
+        // Clock follow: the session samples this block covers; its frames otherwise.
         let follow_span = self.follow_span.filter(|_| !self.monitor_only);
         // A seek or loop wrap releases what the clips play; live sources keep sounding (F10).
         if pos != self.last_end && !self.monitor_only {

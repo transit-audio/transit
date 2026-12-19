@@ -42,7 +42,7 @@ pub(crate) fn render_count_in(s: &Session, c: CountInClick, frames: usize, line:
     short
 }
 
-/// While following (clock follow, rig builds): whether a blip was written since the last start.
+/// While following (clock follow): whether a blip was written since the last start.
 /// The first followed block after a start may still enter the blip of a beat that began just
 /// before it (its first frame is a fraction of a tick after the downbeat); later blocks only write
 /// blips whose beat starts in them, so no beat sounds twice. A blip's tail is never derived again
@@ -55,7 +55,7 @@ pub struct Follow {
 
 /// The click's beats starting in the block of `frames` at `pos`, each written into `line` `delay`
 /// samples after its frame. Returns the delay asked for when the line could not hold it (else 0).
-/// `span` (clock follow, rig builds): the block covers that many session samples instead of
+/// `span` (clock follow): the block covers that many session samples instead of
 /// `frames`, and each beat sounds at its musical place in it, the blip itself at unit speed.
 pub(crate) fn render(s: &Session, pos: Samples, frames: usize, span: Option<i64>, line: &mut ClickLine, delay: usize, follow: &mut Follow) -> usize {
     if span.is_none() {

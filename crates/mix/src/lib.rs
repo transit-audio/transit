@@ -972,7 +972,7 @@ pub struct MixEngine {
     pub input_aligned: bool,
     /// Transport stopped: only monitored inputs sound (no clips).
     pub monitor_only: bool,
-    /// Clock follow (rig builds, slice 1 checkpoint 1b): the session samples the next block covers
+    /// Clock follow (slice 1 checkpoint 1b): the session samples the next block covers
     /// when the followed rate makes them differ from its frames. Click onsets and MIDI clip events
     /// are placed by musical position inside it; audio clips are silent; the block is not split at
     /// tempo changes. `None` (always outside following): the block covers its frames.

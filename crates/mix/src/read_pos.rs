@@ -203,7 +203,7 @@ pub(crate) struct Reads<'a> {
     pos: Samples,
     k_block: i64,
     stopped: bool,
-    /// While following an external clock (clock follow, rig builds): the block's frames spread over
+    /// While following an external clock (clock follow): the block's frames spread over
     /// its musical span from `pos` ([`crate::pace::Pace::Follow`]), read without the history or the
     /// stage's offset.
     pace: crate::pace::Pace,
