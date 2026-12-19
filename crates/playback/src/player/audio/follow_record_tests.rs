@@ -320,3 +320,46 @@ fn a_note_before_the_start_stays_out_when_several_clocks_arrive_before_the_callb
         assert!(!got.iter().any(|e| matches!(e.message, Message::NoteOn { key: 62, .. })), "{clock:?}: the note before the Start is out: {got:?}");
     }
 }
+
+/// One track's notes of key 60 as placement pairs them: the events in capture order, stably
+/// sorted by frame; a release closes the earliest held note of its key, one with none held is
+/// ignored. (note-on frame, release frame).
+fn pairs(got: &[crate::midi_capture::CapturedEvent], track: transit_model::TrackId) -> Vec<(u64, u64)> {
+    let mut mine: Vec<_> = got.iter().filter(|e| e.track == track).collect();
+    mine.sort_by_key(|e| e.frame);
+    let (mut held, mut out) = (Vec::new(), Vec::new());
+    for e in mine {
+        match e.message {
+            Message::NoteOn { key: 60, .. } => held.push(e.frame),
+            Message::NoteOff { key: 60, .. } if !held.is_empty() => out.push((held.remove(0), e.frame)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Two armed tracks, 64-frame callbacks, a 120 BPM session following a steady 60 BPM master, no
+/// device clock map (the callback-entry fallback): key 60 held from before the master's first
+/// running Clock, released after it but before the callback that latches the Record (its note-on
+/// is out, its release is replayed), then played again in the next callback interval and held
+/// 200 ms (0.2 beat, 4,800 session samples at 120 BPM as followed). On each track the new note
+/// keeps its own release: the replayed release of the excluded note sits at the take's start and
+/// does not close it.
+#[test]
+fn a_replayed_release_does_not_close_the_note_played_again_in_the_next_callback() {
+    let mut k = Keys::with(Presentation::Entry, 2, 64);
+    let first = callback_at(&k, 460) + 200_000;
+    let script = master(1e9 / 24.0, first, 1_000_000, &[0], first + 600_000_000);
+    let again = callback_at(&k, 461) + 500_000;
+    assert!(first + 500_000 < callback_at(&k, 461), "the release before the latching callback");
+    let keys = [(first - 100_000_000, 60, true), (first + 500_000, 60, false), (again, 60, true), (again + 200_000_000, 60, false)];
+    let (_, latch, got, _) = record(&mut k, &script, &keys, first + 400_000_000);
+    eprintln!("latch {latch}; captured {:?}", got.iter().map(|e| (e.track, e.frame, e.message)).collect::<Vec<_>>());
+    for track in k.targets.iter().map(|t| t.0).collect::<Vec<_>>() {
+        let notes = pairs(&got, track);
+        eprintln!("track {track:?}: notes {notes:?}");
+        assert_eq!(notes.len(), 1, "track {track:?}: one note, the one played again: {notes:?}");
+        let (on, off) = notes[0];
+        assert!((4_320..=5_280).contains(&(off - on)), "track {track:?}: the note played again keeps its own release (about 4,800): {notes:?}");
+    }
+}
