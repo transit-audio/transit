@@ -57,6 +57,12 @@ fn pass(tag: &str, latent: bool, apply: bool, late: bool) -> i64 {
 
 /// [`pass`] with "Keys"' recording timing set to `placement` when given.
 fn pass_as(tag: &str, latent: bool, apply: bool, late: bool, placement: Option<&str>) -> i64 {
+    pass_to(tag, latent, apply, late, placement, false)
+}
+
+/// [`pass_as`]; with `internal`, "Keys" keeps its internal output (it sends to no external port and,
+/// a MIDI track being no route source, reaches no instrument) instead of sending to an external port.
+fn pass_to(tag: &str, latent: bool, apply: bool, late: bool, placement: Option<&str>, internal: bool) -> i64 {
     let driver = scarlett_driver();
     let again = driver.clone();
     let mut t = asio_rig(&driver, move |session, cfg| transit_playback::Player::open_fake_native_asio(session, cfg, &again).unwrap());
@@ -70,9 +76,11 @@ fn pass_as(tag: &str, latent: bool, apply: bool, late: bool, placement: Option<&
         latent_inserts(&mut t, bed);
     }
     let keys = new_track(&mut t, "midi", "Keys");
-    t.app
-        .run("midi.output", json!({"track": keys.0, "port": {"backend": "fake", "name": "Synth OUT", "ordinal": 0, "id": ""}, "channel": 1}))
-        .unwrap();
+    if !internal {
+        t.app
+            .run("midi.output", json!({"track": keys.0, "port": {"backend": "fake", "name": "Synth OUT", "ordinal": 0, "id": ""}, "channel": 1}))
+            .unwrap();
+    }
     if let Some(value) = placement {
         t.app.run("mix.placement", json!({"track": keys.0, "value": value})).unwrap();
     }
@@ -181,9 +189,16 @@ fn pass_as(tag: &str, latent: bool, apply: bool, late: bool, placement: Option<&
         });
         let path = t.app.midi_journal.as_ref().unwrap().path().to_path_buf();
         let transit_engine::midi_journal::Reading::Complete(j) = transit_engine::midi_journal::read_journal(&path) else { panic!("{tag}") };
-        let want = vec![transit_engine::take_placement::TrackShift { track: keys, shift: if latent { i64::try_from(A).unwrap() } else { 0 } }];
+        // Keys is HEARD unless its output is internal or it is set as monitored.
+        let heard = !internal && placement != Some("monitored");
+        let want = vec![transit_engine::take_placement::TrackShift { track: keys, shift: if latent && heard { i64::try_from(A).unwrap() } else { 0 } }];
         assert_eq!(j.header.shifts, want, "the journal's shift for Keys: {tag}");
-        assert_eq!(j.header.arrival, vec![keys], "the journal places Keys by arrival (recovery too): {tag}");
+        let arrival = if internal { Vec::new() } else { vec![keys] };
+        assert_eq!(j.header.arrival, arrival, "the journal places Keys by arrival (recovery too) unless internal: {tag}");
+        if internal {
+            let outlook = t.app.placement_outlook(keys);
+            assert_eq!(outlook, transit_engine::shifted_writing::ShiftedTake::default(), "known unshifted: automation writing allowed: {tag}");
+        }
     }
     t.app.run("transport.stop", json!({})).unwrap();
     for _ in 0..15 {
@@ -235,4 +250,20 @@ fn a_heard_midi_journal_written_before_the_heard_delay_gets_its_latched_line() {
 fn a_monitored_external_midi_note_is_placed_at_its_arrival() {
     let monitored = pass_as("monitored-echo", false, true, false, Some("monitored"));
     assert_eq!(monitored, PLAYED as i64, "at its arrival, not its delivery stamp ({} late)", monitored - PLAYED as i64);
+}
+
+/// Rule 3.1 as amended 2026-12-18: "Keys" with its internal output resolves on `Auto` to MONITORED,
+/// which changes where nothing lands: with the 20 ms plug-in on "Bed" its note is placed at its
+/// delivery stamp with shift 0, exactly where main places it (the switch off) and where the same
+/// track set As monitored places it: `PLAYED + A + ℓ` = 2,088 samples, 2,100 on the 25-sample tick
+/// grid. Its journal says shift 0 and nothing placed by arrival, and the automation refusal's seam
+/// answers it known unshifted.
+#[test]
+fn a_midi_track_with_an_internal_output_keeps_its_notes_at_their_delivery() {
+    let auto = pass_to("internal-auto", true, true, false, None, true);
+    let monitored = pass_to("internal-monitored", true, true, false, Some("monitored"), true);
+    let main = pass_to("internal-off", true, false, false, None, true);
+    assert_eq!(main, 2_100, "main's placement: the delivery stamp, shift 0");
+    assert_eq!(auto, main, "on Auto: where main places it");
+    assert_eq!(monitored, main, "set As monitored: the same");
 }

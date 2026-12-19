@@ -46,7 +46,13 @@ fn auto_resolves_each_track_kind_and_the_setting_overrides_it() {
     assert_eq!(reference(&app, inst), Some(Reference::Heard), "an instrument track set as heard");
 
     let midi = add(&mut app, TrackKind::Midi);
-    assert_eq!(reference(&app, midi), None, "a MIDI track with no external destination: left as today (question)");
+    // Rule 3.1 as amended 2026-12-18: a MIDI track whose output is internal reaches no instrument
+    // (MIDI tracks are not route sources and hold none): MONITORED, its notes at their delivery as
+    // before. The setting decides over it.
+    assert_eq!(reference(&app, midi), Some(Reference::Monitored), "a MIDI track with no external destination");
+    app.engine.session_mut().track_mut(midi).unwrap().mixer.placement = Placement::Heard;
+    assert_eq!(reference(&app, midi), Some(Reference::Heard), "a MIDI track with no external destination set as heard");
+    app.engine.session_mut().track_mut(midi).unwrap().mixer.placement = Placement::Auto;
     app.engine.session_mut().track_mut(midi).unwrap().midi_output = transit_model::MidiOutput::External {
         port: transit_model::MidiOutPort { backend: "winmm".into(), name: "Synth Out".into(), ordinal: 0, id: String::new() },
         channel: Default::default(),
