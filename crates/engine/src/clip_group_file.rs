@@ -345,7 +345,7 @@ mod tests {
         let note = json!({"pitch": 60, "velocity": 100, "release_velocity": 64, "channel": 0, "start": i64::MAX, "length": i64::MAX});
         let clip =
             json!({"id": 1, "name": "far", "start": i64::MAX, "length": i64::MAX, "content": {"Midi": {"sequence": {"notes": [note], "ctrls": []}}}});
-        let file = json!({"format": "soundcraft.clipgroup", "version": 1, "sample_rate": 48000, "length": 1, "lanes": [[clip]], "audio": {}});
+        let file = json!({"format": "transit.clipgroup", "version": 1, "sample_rate": 48000, "length": 1, "lanes": [[clip]], "audio": {}});
         std::fs::write(&p, file.to_string()).unwrap();
         let mut e = crate::demo::demo_engine();
         let r = e.execute("file.import_clip_groups", &json!({"path": p.to_string_lossy()})).unwrap();
@@ -367,7 +367,7 @@ mod tests {
         std::fs::write(dir.join("k.wav"), transit_audio_io::encode(&audio, &transit_audio_io::EncodeOptions::default()).unwrap()).unwrap();
         let clip = |id: u64| json!({"id": id, "name": "k", "start": id * 1000, "length": 480, "content": {"Audio": {"source": id, "offset": 0}}});
         let audio_paths = json!({"1": "k.wav", "2": "./k.wav", "3": "k.wav"});
-        let file = json!({"format": "soundcraft.clipgroup", "version": 1, "sample_rate": 48000, "length": 4000, "lanes": [[clip(1), clip(2), clip(3)]], "audio": audio_paths});
+        let file = json!({"format": "transit.clipgroup", "version": 1, "sample_rate": 48000, "length": 4000, "lanes": [[clip(1), clip(2), clip(3)]], "audio": audio_paths});
         let p = dir.join("k.scgrp");
         std::fs::write(&p, file.to_string()).unwrap();
         let mut e = crate::demo::demo_engine();
@@ -384,7 +384,7 @@ mod tests {
         let p = dir.join("x.scgrp");
         std::fs::write(
             &p,
-            r#"{"format":"soundcraft.clipgroup","version":1,"sample_rate":48000,"length":1,"lanes":[],"audio":{"1":"../../etc/passwd"}}"#,
+            r#"{"format":"transit.clipgroup","version":1,"sample_rate":48000,"length":1,"lanes":[],"audio":{"1":"../../etc/passwd"}}"#,
         )
         .unwrap();
         let mut e = crate::demo::demo_engine();
