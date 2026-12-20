@@ -631,3 +631,14 @@ bullets = [
   "The metronome and count-in click now go through the same delay as the music, so the click sounds on the beat it counts.",
   "Two documented limits for now: a latency change during a take is not yet announced, and late notes while monitoring are not yet reported.",
 ]
+
+[[entries]]
+id = "landing-f8c81591"
+kind = "landing"
+date = 2026-12-20T01:11:11Z
+url = "https://github.com/transit-audio/transit/compare/92cb1c481baac6fa41226a270677815ac59a85a0...f8c81591e60524e6e32e1538ae29c4e59f664971"
+bullets = [
+  "transit now follows a hardware MIDI clock: choose Transport and Clock on a MIDI input and transit takes the device's tempo, Start, Stop and Continue, and records MIDI and audio while following (#733).",
+  "Checked by hand against a hardware drum machine: joining, tempo slides, Stop and Continue, MIDI and audio recording, punch in and out.",
+  "Known limit for now: following does not change the session's tempo, so audio recorded or played while following lines up with the grid only when the session tempo matches the device (#857).",
+]
