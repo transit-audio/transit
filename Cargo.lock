@@ -4126,6 +4126,7 @@ version = "0.8.0"
 dependencies = [
  "log",
  "transit-audio-backend",
+ "transit-audio-pcm",
  "transit-rt",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4160,11 +4161,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "transit-audio-pcm"
+version = "0.1.0"
+source = "git+https://github.com/transit-audio/transit-libs?rev=1bdc6ceb3e0f2cf5384136fd2efcae5f2d8f8668#1bdc6ceb3e0f2cf5384136fd2efcae5f2d8f8668"
+
+[[package]]
 name = "transit-audio-wasapi"
 version = "0.8.0"
 dependencies = [
  "log",
  "transit-audio-backend",
+ "transit-audio-pcm",
  "transit-rt",
  "windows 0.62.2",
  "windows-core 0.62.2",
