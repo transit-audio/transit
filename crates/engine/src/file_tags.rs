@@ -1,13 +1,13 @@
 //! Format tags of the side files transit writes: clip group files and track presets (ADR 0049).
 //!
 //! Each reader checks its file's `format` and `version` here before it uses anything else in the
-//! file or posts any message. The fork's tags are read through v0.7.x and refused from the v0.8.0
-//! tag with [`PRE_0_7_REFUSAL`]; any other tag and any newer version are refused with their own
+//! file or posts any message. The fork's tags were read through v0.7.x and are refused since v0.8.0
+//! with [`PRE_0_7_REFUSAL`]; any other tag and any newer version are refused with their own
 //! messages.
 
 use serde_json::Value;
 
-/// The refusal for a file saved by a version before transit 0.7.0, once its tag is no longer read.
+/// The refusal for a file saved by a version before transit 0.7.0, since v0.8.0, when its tag stopped being read.
 pub const PRE_0_7_REFUSAL: &str = "This file was saved by a version before transit 0.7.0. Open and save it in transit 0.7.0 first: https://github.com/transit-audio/transit/releases/tag/v0.7.0";
 
 /// The highest format `version` the readers understand, unless a reader's [`Tags::version`] is newer.
@@ -19,7 +19,7 @@ pub struct Tags {
     pub version: u64,
     /// What the writer writes.
     pub current: &'static str,
-    /// Read as well as `current`; a read tells the caller to write the file again.
+    /// Read as well as `current`. No reader has one since v0.8.0; the mechanism stays for the next retired tag.
     pub accepted_legacy: &'static [&'static str],
     /// Refused with [`PRE_0_7_REFUSAL`].
     pub refused_pre_0_7: &'static [&'static str],
@@ -68,12 +68,6 @@ impl Tags {
     }
 }
 
-/// The final path component of `path`, for the notice.
-#[must_use]
-pub fn file_name(path: &str) -> String {
-    std::path::Path::new(path).file_name().and_then(|x| x.to_str()).unwrap_or(path).to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +89,5 @@ mod tests {
         assert_eq!(TAGS.check(&json!({"format": 7, "version": 1})), Err(Refusal::Structural));
         assert_eq!(TAGS.check(&json!({"format": "new"})), Err(Refusal::Structural));
         assert_eq!(TAGS.check(&json!({"format": "new", "version": "1"})), Err(Refusal::Structural));
-        assert_eq!(file_name("a/b/Bass.json"), "Bass.json");
     }
 }

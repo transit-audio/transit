@@ -207,12 +207,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let first = tracks_param(e, id, p)?.first().copied();
             let imported = crate::clip_group_file::import(e, &path, first, at)?;
             e.session_mut().edit.selected_clips.clone_from(&imported.clips);
-            let mut out = json!({"clips": imported.clips.iter().map(|c| c.0).collect::<Vec<_>>()});
-            // A file saved before transit 0.7.0 (ADR 0049): the caller is told what to do.
-            if let Some(note) = imported.note {
-                out["note"] = json!(note);
-            }
-            Ok(out)
+            Ok(json!({"clips": imported.clips.iter().map(|c| c.0).collect::<Vec<_>>()}))
         }),
         cmd!(noundo "app.quit", "Quit", [], Some("Cmd+Q"), "{}", always, |_, _| Ok(json!({"quit": true}))),
     ]

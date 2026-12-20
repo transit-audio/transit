@@ -19,21 +19,15 @@ pub fn trim_param() -> AutoParam {
 const PRESET_FORMAT: &str = "transit-track-preset";
 /// Set on every path a preset is saved to (ADR 0049); the reader never checks it.
 pub const PRESET_EXTENSION: &str = "tpreset";
-/// The fork's tag (ADR 0049): read through v0.7.x; from the v0.8.0 tag it moves to `refused_pre_0_7`.
+/// The fork's tag (ADR 0049): read through v0.7.x, refused since v0.8.0 with `PRE_0_7_REFUSAL`.
 const LEGACY_PRESET_FORMAT: &str = "soundcraft-track-preset";
 const PRESET_TAGS: crate::file_tags::Tags = crate::file_tags::Tags {
     version: crate::file_tags::VERSION,
     current: PRESET_FORMAT,
-    accepted_legacy: &[LEGACY_PRESET_FORMAT],
-    refused_pre_0_7: &[],
+    accepted_legacy: &[],
+    refused_pre_0_7: &[LEGACY_PRESET_FORMAT],
     what: "track preset",
 };
-
-/// The notice for reading a track preset saved before transit 0.7.0 (ADR 0049).
-#[must_use]
-pub fn legacy_preset_note(path: &str) -> String {
-    format!("{}: saved before transit 0.7.0; load it and save it again to keep it opening in 0.8.0 and later", crate::file_tags::file_name(path))
-}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -296,11 +290,11 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let text = crate::io::read_text(&path)?;
     let v: Value = serde_json::from_str(&text).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     // The tag and version first (ADR 0049), so a refused file posts nothing.
-    let tag = match PRESET_TAGS.check(&v) {
-        Ok(tag) => tag,
+    match PRESET_TAGS.check(&v) {
+        Ok(_) => {}
         Err(crate::file_tags::Refusal::Message(m)) => return Err(EngineError::Io(format!("{path}: {m}"))),
         Err(crate::file_tags::Refusal::Structural) => return Err(EngineError::Io(format!("{path}: not a transit track preset"))),
-    };
+    }
     let mut mixer_value = v.get("mixer").cloned().unwrap_or(Value::Null);
     kit::drop_insert_patches(&mut mixer_value);
     let mut mixer: transit_model::Mixer = serde_json::from_value(mixer_value).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
@@ -358,12 +352,6 @@ fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     for line in lines.into_iter().chain(notice.clone()) {
         e.message(line);
-    }
-    // A preset saved before transit 0.7.0 (ADR 0049): the status line and the result say what to do.
-    if tag == crate::file_tags::Tag::Legacy {
-        let note = legacy_preset_note(&path);
-        e.message(note.clone());
-        return Ok(kit::with_notice(json!({"tracks": tracks, "note": note}), notice.as_deref()));
     }
     Ok(kit::with_notice(json!({"tracks": tracks}), notice.as_deref()))
 }
