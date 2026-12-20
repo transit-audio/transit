@@ -10,6 +10,7 @@ repository.workspace = true
 # No ASIO SDK, no C++ and no bindgen: the IASIO ABI is declared in `src/abi.rs`.
 [target.'cfg(all(windows, target_pointer_width = "64"))'.dependencies]
 transit-audio-backend.workspace = true
+transit-audio-pcm.workspace = true
 log.workspace = true
 windows-core.workspace = true
 windows = { workspace = true, features = [
@@ -24,7 +25,6 @@ windows = { workspace = true, features = [
 
 [target.'cfg(all(windows, target_pointer_width = "64"))'.dev-dependencies]
 transit-rt = { workspace = true, features = ["testing"] }
-transit-audio-pcm.workspace = true
 
 # ADR 0013 and the draft native-ASIO amendment: this crate may contain `unsafe` for COM, the
 # registry, the host thread's window and the IASIO vtable (`src/com.rs`), and for the driver's

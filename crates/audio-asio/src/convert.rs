@@ -2,17 +2,17 @@
 //! `f32` chunks. Allocation-free: the scratch is lent by the callback state, which allocated it at
 //! open. Runs on the driver's callback thread.
 //!
-//! The integer scaling is the one `transit-audio-wasapi`'s `convert.rs` (and through it cpal's
-//! `Sample` conversions) uses: the integer over its full-scale magnitude when reading, the float
-//! times that magnitude truncated toward zero and clamped when writing. That code is crate-private
-//! and works on interleaved bytes, so it is mirrored here per sample rather than shared; the tests
-//! below pin the same values. ASIO adds `Float64LSB` and the 32-bit containers whose 16, 18, 20 or
-//! 24 valid bits sit at the **least** significant end (sign-extended), unlike WASAPI's
-//! left-justified 24-in-32.
+//! 16-bit, packed 24-bit and full-width 32-bit samples convert through `transit-audio-pcm`, the
+//! conversions `transit-audio-wasapi`'s `convert.rs` also calls (#859): the integer over its
+//! full-scale magnitude when reading, the float times that magnitude truncated toward zero and
+//! saturated when writing. ASIO adds `Float64LSB` and the 32-bit containers whose 16, 18, 20 or 24
+//! valid bits sit at the **least** significant end (sign-extended), unlike WASAPI's left-justified
+//! 24-in-32; those stay here.
 #![deny(clippy::disallowed_macros, clippy::disallowed_methods)]
 
 use crate::driver::SampleType;
 use transit_audio_backend::{CaptureSource, RenderSink};
+use transit_audio_pcm::{decode_i16_le, decode_i24_le, decode_i32_le, encode_i16_le, encode_i24_le, encode_i32_le};
 
 /// The sample encodings the callback converts, with their byte width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,10 +55,9 @@ impl Wire {
     #[inline]
     pub(crate) fn read(self, x: &[u8]) -> f32 {
         match self {
-            Self::I16 => f32::from(i16::from_le_bytes([x[0], x[1]])) / 32_768.0,
-            // Sign-extend the packed 24-bit value through the top byte.
-            Self::I24 => (i32::from_le_bytes([0, x[0], x[1], x[2]]) >> 8) as f32 / 8_388_608.0,
-            Self::I32 => i32::from_le_bytes([x[0], x[1], x[2], x[3]]) as f32 / 2_147_483_648.0,
+            Self::I16 => decode_i16_le([x[0], x[1]]),
+            Self::I24 => decode_i24_le([x[0], x[1], x[2]]),
+            Self::I32 => decode_i32_le([x[0], x[1], x[2], x[3]]),
             Self::F32 => f32::from_le_bytes([x[0], x[1], x[2], x[3]]),
             Self::F64 => f64::from_le_bytes([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]) as f32,
             Self::I32Low(bits) => {
@@ -74,12 +73,9 @@ impl Wire {
     #[inline]
     pub(crate) fn write(self, x: f32, out: &mut [u8]) {
         match self {
-            Self::I16 => out.copy_from_slice(&((x * 32_768.0) as i16).to_le_bytes()),
-            Self::I24 => {
-                let v = ((x * 8_388_608.0) as i32).clamp(-8_388_608, 8_388_607);
-                out.copy_from_slice(&v.to_le_bytes()[..3]);
-            }
-            Self::I32 => out.copy_from_slice(&((x * 2_147_483_648.0) as i32).to_le_bytes()),
+            Self::I16 => out.copy_from_slice(&encode_i16_le(x)),
+            Self::I24 => out.copy_from_slice(&encode_i24_le(x)),
+            Self::I32 => out.copy_from_slice(&encode_i32_le(x)),
             Self::F32 => out.copy_from_slice(&x.to_le_bytes()),
             Self::F64 => out.copy_from_slice(&f64::from(x).to_le_bytes()),
             Self::I32Low(bits) => {
@@ -296,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_integer_scaling_is_the_wasapi_and_cpal_one() {
-        // The same expressions `transit-audio-wasapi`'s `convert.rs` pins against cpal.
+        // cpal's `Sample` expressions, which `transit-audio-wasapi` pins with a stored table.
         let x = input();
         for (wire, scale) in [(Wire::I16, 32_768.0f32), (Wire::I24, 8_388_608.0), (Wire::I32, 2_147_483_648.0)] {
             let planes = render(wire, &x, 1, 7);
