@@ -297,6 +297,12 @@ pub(crate) fn route(
 }
 
 impl StudioApp {
+    /// EXT is on (there is an effective source): a real-time render is refused with
+    /// [`RENDER_REFUSED`]. Admission and the Bounce question both ask this.
+    pub(crate) fn ext_refuses_render(&self) -> bool {
+        self.ui.midi_sync.effective_source().is_some()
+    }
+
     /// The derivation of item 3, rule 2 every following surface reads.
     pub(crate) fn follow_view(&self, world: &World) -> FollowView {
         let prefs = &self.ui.midi_sync;

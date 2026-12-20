@@ -169,6 +169,8 @@ pub struct Conditions {
     pub live: bool,
     pub duplex: bool,
     pub playing: bool,
+    /// EXT is on: there is an effective sync source, so transit does not run its own transport.
+    pub following: bool,
     /// A measurement runs (an External Instrument's, a hardware insert's, a loop calibration).
     pub measuring: bool,
     /// The External Instrument whose MIDI port is missing, by its port's label.
@@ -182,6 +184,8 @@ pub fn device_blocker(c: &Conditions) -> Option<String> {
         "No audio device".into()
     } else if !c.duplex {
         "Needs a duplex device".into()
+    } else if c.following {
+        crate::midi_sync::follow::RENDER_REFUSED.into()
     } else if c.playing {
         "Stop the transport to render in real time.".into()
     } else if c.measuring {
@@ -223,6 +227,7 @@ impl StudioApp {
             live: player.is_some(),
             duplex: player.is_some_and(transit_playback::Player::duplex),
             playing: self.exclusive_blocked(),
+            following: self.ext_refuses_render(),
             measuring: self.external_measure.running.is_some()
                 || self.audio_devices.measuring.is_some()
                 || player.is_some_and(|p| p.external_measure_running() || p.hardware_probe_running() || p.loop_calibration_running()),

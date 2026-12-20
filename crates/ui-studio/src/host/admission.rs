@@ -366,7 +366,7 @@ impl StudioApp {
             // ADR 0043 amendment 2026-12-07 (2), item 6: a real-time render needs transit on its own
             // transport; while there is an effective source (missing, pending or following) it is
             // refused before anything else. An inert stored request never blocks it.
-            Cause::RenderStart(_) if self.ui.midi_sync.effective_source().is_some() => {
+            Cause::RenderStart(_) if self.ext_refuses_render() => {
                 self.status.set(crate::midi_sync::follow::RENDER_REFUSED);
                 self.admission.note_refused(crate::midi_sync::follow::RENDER_REFUSED);
             }
