@@ -22,13 +22,6 @@ issue = 654
 
 [[item]]
 area = "Instruments and effects"
-title = "Multiband Dynamics"
-text = "A three-band compressor that works upward and downward."
-issue = 448
-adr = "docs/adr/0053-multiband-dynamics.md"
-
-[[item]]
-area = "Instruments and effects"
 title = "Parametric EQ"
 text = "A transparent equalizer with an interactive display and a spectrum overlay."
 issue = 233
@@ -43,7 +36,7 @@ issue = 443
 [[item]]
 area = "MIDI"
 title = "More piano roll lanes"
-text = "Lanes for pitch bend, aftertouch and program change, with several lanes open at once."
+text = "Lanes for aftertouch and program change, with several lanes open at once."
 issue = 676
 
 [[item]]
