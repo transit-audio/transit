@@ -642,3 +642,20 @@ bullets = [
   "Checked by hand against a hardware drum machine: joining, tempo slides, Stop and Continue, MIDI and audio recording, punch in and out.",
   "Known limit for now: following does not change the session's tempo, so audio recorded or played while following lines up with the grid only when the session tempo matches the device (#857).",
 ]
+
+[[entries]]
+id = "release-v0.8.0"
+kind = "release"
+date = 2026-12-20T17:08:33Z
+title = "transit v0.8.0"
+version = "v0.8.0"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.8.0"
+bullets = [
+  "Hardware sync, both ways. transit sends MIDI Clock, Transport and Song Position to each output, and follows a hardware clock's tempo, Start, Stop and Continue. You can record while following (#733).",
+  "Recordings land where you heard them. With plug-in latency in the session, takes are placed where they were heard, and the click and count-in sound on the beat they count. A take that cannot be placed is kept, never thrown away (#846).",
+  "Starting in the middle of a song sounds right on hardware. External synths get their controllers, pedals, bank and program before the first note (#791).",
+  "Recording tells you what it lost. A notice names the tracks and what was missed (#801).",
+  "Automation writes what you heard, even behind latency-heavy plug-ins, and a whole pass is one Undo (#614).",
+  "Audio editor, first step: double-click an audio clip to see its file on the song's timeline (#515).",
+  "Also new: a MIDI Mappings window you can edit in place, extra outputs of VST3 and CLAP instruments as tracks and stems, a pitch bend lane, and locked clips.",
+]
