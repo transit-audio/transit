@@ -172,10 +172,6 @@ impl CaptureSource for PlanarSource<'_> {
 }
 
 #[cfg(test)]
-#[path = "convert_pcm_equivalence.rs"]
-mod pcm_equivalence;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -360,6 +356,16 @@ mod tests {
             let got = capture(wire, &render(wire, &x, 2, 5), 3);
             assert!(got.iter().zip(&x).all(|(a, b)| (a - b).abs() <= lsb.max(f32::EPSILON)), "{wire:?}");
         }
+    }
+
+    #[test]
+    fn nan_and_negative_zero_write_silence_and_the_largest_32_bit_codes_read_as_one() {
+        for wire in [Wire::I16, Wire::I24, Wire::I32] {
+            assert!(render(wire, &[f32::NAN, -f32::NAN, -0.0], 1, 2)[0].iter().all(|b| *b == 0), "{wire:?}");
+        }
+        // 2^31 - 1 and 2^31 - 64 (a tie, to even) read as 1.0; 2^31 - 128 as the float just below it.
+        let plane: Vec<u8> = [i32::MAX, i32::MAX - 63, i32::MAX - 127].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(capture(Wire::I32, &[plane], 2), [1.0, 1.0, 1.0f32.next_down()]);
     }
 
     #[test]

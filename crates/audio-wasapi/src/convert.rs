@@ -116,10 +116,6 @@ impl CaptureSource for ConvertSource<'_> {
 }
 
 #[cfg(test)]
-#[path = "convert_pcm_equivalence.rs"]
-mod pcm_equivalence;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::convert_golden::{I16_READ, I16_WRITE, I24_READ, I24_WRITE, I32_READ, I32_WRITE, input};
@@ -271,6 +267,16 @@ mod tests {
         assert_eq!(ints(&bytes_of(Wire::I16, &x), 2), [32_767, 32_767, -32_768, -32_768, 32_767, -32_768]);
         assert_eq!(ints(&bytes_of(Wire::I24, &x), 3), [8_388_607, 8_388_607, -8_388_608, -8_388_608, 8_388_607, -8_388_608]);
         assert_eq!(ints(&bytes_of(Wire::I32, &x), 4), [i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MAX, i32::MIN]);
+    }
+
+    #[test]
+    fn nan_and_negative_zero_write_silence_and_the_largest_32_bit_codes_read_as_one() {
+        for wire in [Wire::I16, Wire::I24, Wire::I32] {
+            assert!(bytes_of(wire, &[f32::NAN, -f32::NAN, -0.0]).iter().all(|b| *b == 0), "{wire:?}");
+        }
+        // 2^31 - 1 and 2^31 - 64 (a tie, to even) read as 1.0; 2^31 - 128 as the float just below it.
+        let device: Vec<u8> = [i32::MAX, i32::MAX - 63, i32::MAX - 127].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(read_through(Wire::I32, &device, 1, 4), [1.0, 1.0, 1.0f32.next_down()]);
     }
 
     #[test]
