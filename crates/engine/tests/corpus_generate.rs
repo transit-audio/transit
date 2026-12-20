@@ -115,6 +115,7 @@ fn features_session() -> Session {
     add_v070_features(&mut s, audio[1]);
     add_v073_features(&mut s);
     add_v076_features(&mut s, src, inst);
+    add_v080_features(&mut s, src);
     add_v074_features(&mut s);
     s
 }
@@ -138,6 +139,22 @@ fn add_v076_features(s: &mut Session, src: transit_engine::model::SourceId, synt
         t.instrument = Some(Insert::new(transit_model::DEFAULT_INSTRUMENT));
         t.midi_from = Some(transit_engine::model::MidiFrom { track: synth, listen: false });
     }
+}
+
+/// What v0.8.0 serializes that v0.7.6 did not and a plain session can hold: an audio clip that starts
+/// before bar 1 (ADR 0052 decision 18.9, the `audio_pre_count` need), and a session identity (O.4.6; fixed,
+/// so a regenerated file is the same bytes, where the app draws one at random). The recording timing setting (`placement`), a route from a plug-in output
+/// (`audio_from`, the `plugin_outputs` need), the placed-pass list and a take's pass fields are left
+/// out: `tests/placement_setting.rs` pins every corpus session on the default timing, a route needs a
+/// plug-in with extra outputs, and an unplaced take's entry is a load note the corpus test does not want.
+fn add_v080_features(s: &mut Session, src: transit_engine::model::SourceId) {
+    s.id = Some(transit_engine::model::SessionId::from_bits(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef));
+    let beat = s.sample_rate.samples(0.5);
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pickup Audio"));
+    let cid = s.new_clip_id();
+    let clip = Clip::audio(cid, "Pickup Audio", src, 0, -beat * 2, 4800);
+    assert!(transit_engine::edit::place_clip(s, track, clip));
+    assert!(s.needs().contains(&"audio_pre_count"), "an audio clip before bar 1 lists its need");
 }
 
 /// What v0.7.4 serializes that v0.7.3 did not (#753): a built-in instrument stores its whole parameter

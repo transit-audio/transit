@@ -36,6 +36,8 @@ v0.7.5 adds its two files. The session format has no new content in this release
 
 v0.7.6 adds its two files. The v0.7.6 features session also carries an audio clip played at half speed whose start was trimmed, so it keeps a nonzero anchor (#554, the `clip_anchor` need), and an instrument track that takes MIDI from the Synth track with Listen off (ADR 0065, the `midi_routes` need). It carries no hosted MIDI effect (ADR 0064, the `hosted_midi_effects` need): no menu makes one in this release, and `tests/hosted_midi_effects.rs` checks that no corpus session holds one.
 
+v0.8.0 adds its two files. The v0.8.0 features session also carries an audio clip that starts before bar 1 (ADR 0052 decision 18.9, the `audio_pre_count` need) and a session identity (a fixed value, where the app draws one at random). It carries no recording timing setting (the `placement` need; `tests/placement_setting.rs` pins every corpus session on the default timing), no route from a plug-in output (the `plugin_outputs` need), no placed-pass list and no take with a pass identity (an unplaced take is a load note, which the corpus test does not allow).
+
 One file is hand-written, not saved by a build: `v0.3.2-video.transit` has an audio track, a Video
 track, a video clip and a `videos` entry. It pins the sanitize rule of ADR 0031 (it opens with the video
 dropped and one note) and is loaded by its own test, so the lossless round trip skips it (`SANITIZED`

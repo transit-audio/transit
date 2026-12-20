@@ -157,6 +157,8 @@ const INCOMPLETE: &[(&str, &[&str])] = &[
     ("v0.7.5-features.transit", &["sampler"]),
     ("v0.7.6-demo.transit", &[]),
     ("v0.7.6-features.transit", &["sampler"]),
+    ("v0.8.0-demo.transit", &[]),
+    ("v0.8.0-features.transit", &["sampler"]),
     ("returns-and-groups.transit", &[]),
 ];
 
