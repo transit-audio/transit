@@ -4163,7 +4163,7 @@ dependencies = [
 [[package]]
 name = "transit-audio-pcm"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=1bdc6ceb3e0f2cf5384136fd2efcae5f2d8f8668#1bdc6ceb3e0f2cf5384136fd2efcae5f2d8f8668"
+source = "git+https://github.com/transit-audio/transit-libs?rev=6dfb89fa89c16cb44842b419c1937a046e9a9ef9#6dfb89fa89c16cb44842b419c1937a046e9a9ef9"
 
 [[package]]
 name = "transit-audio-wasapi"
