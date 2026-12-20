@@ -2,10 +2,12 @@
 //! bytes of the endpoint's format. Allocation-free (scratch is lent by the stream thread) and
 //! byte-identical to the cpal adapter's conversion as of c5b93418 (cpal 0.16.0, the pinned fork at
 //! commit 31b5dd4) for samples in `[-1.0, 1.0)`: the tests compare against the table captured from
-//! it in `convert_golden.rs` (ADR 0046).
+//! it in `convert_golden.rs` (ADR 0046). The integer samples are `transit-audio-pcm`'s conversions
+//! (#859); `F32` is copied.
 #![deny(clippy::disallowed_macros, clippy::disallowed_methods)]
 
 use transit_audio_backend::{CaptureSource, RenderSink};
+use transit_audio_pcm::{decode_i16_le, decode_i24_le, decode_i32_le, encode_i16_le, encode_i24_le, encode_i32_le};
 
 /// The sample formats of a device buffer, shared or exclusive: 32-bit float, and PCM of 16, 24
 /// (packed in three bytes) and 32 (container) bits. 24 valid bits in a 32-bit container is `I32`
@@ -39,10 +41,9 @@ impl Wire {
         for (out, x) in to.iter_mut().zip(from.chunks_exact(width)) {
             *out = match self {
                 Self::F32 => f32::from_le_bytes([x[0], x[1], x[2], x[3]]),
-                Self::I16 => f32::from(i16::from_le_bytes([x[0], x[1]])) / 32_768.0,
-                // Sign-extend the packed 24-bit value through the top byte.
-                Self::I24 => (i32::from_le_bytes([0, x[0], x[1], x[2]]) >> 8) as f32 / 8_388_608.0,
-                Self::I32 => i32::from_le_bytes([x[0], x[1], x[2], x[3]]) as f32 / 2_147_483_648.0,
+                Self::I16 => decode_i16_le([x[0], x[1]]),
+                Self::I24 => decode_i24_le([x[0], x[1], x[2]]),
+                Self::I32 => decode_i32_le([x[0], x[1], x[2], x[3]]),
             };
         }
     }
@@ -53,12 +54,9 @@ impl Wire {
         for (x, out) in from.iter().zip(to.chunks_exact_mut(width)) {
             match self {
                 Self::F32 => out.copy_from_slice(&x.to_le_bytes()),
-                Self::I16 => out.copy_from_slice(&((x * 32_768.0) as i16).to_le_bytes()),
-                Self::I24 => {
-                    let v = ((x * 8_388_608.0) as i32).clamp(-8_388_608, 8_388_607);
-                    out.copy_from_slice(&v.to_le_bytes()[..3]);
-                }
-                Self::I32 => out.copy_from_slice(&((x * 2_147_483_648.0) as i32).to_le_bytes()),
+                Self::I16 => out.copy_from_slice(&encode_i16_le(*x)),
+                Self::I24 => out.copy_from_slice(&encode_i24_le(*x)),
+                Self::I32 => out.copy_from_slice(&encode_i32_le(*x)),
             }
         }
     }

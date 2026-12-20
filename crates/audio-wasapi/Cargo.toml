@@ -9,6 +9,7 @@ repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 transit-audio-backend.workspace = true
+transit-audio-pcm.workspace = true
 transit-rt.workspace = true
 log.workspace = true
 windows-core.workspace = true
@@ -27,7 +28,6 @@ windows = { workspace = true, features = [
 
 [target.'cfg(windows)'.dev-dependencies]
 transit-rt = { workspace = true, features = ["testing"] }
-transit-audio-pcm.workspace = true
 
 # ADR 0013, second amendment: this crate may contain `unsafe` for COM and WASAPI through the
 # `windows` crate only. Every `unsafe` block carries a `// SAFETY:` comment quoting the rule it
