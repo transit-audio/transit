@@ -295,3 +295,27 @@ fn progress_keeps_barline_boundaries_at_133_bpm() {
     app.finish.realtime.running.as_mut().unwrap().range.end += 1;
     assert_eq!(app.realtime_progress().map(|p| (p.0, p.1)), Some((1, 3)), "one sample past the bar line includes bar 5");
 }
+
+/// #864: with EXT on, a real-time render is refused up front, the transport stopped or not, and
+/// the question says why before anything starts. With EXT off the render starts.
+#[test]
+fn ext_on_refuses_a_realtime_render_while_stopped() {
+    let mut t = rig();
+    let port = transit_model::midi_sync::SyncPort { backend: "winmm".into(), name: "Drum".into(), ordinal: 0, id: "drum".into() };
+    let mode = transit_model::midi_sync::SyncMode::TransportAndClock;
+    t.app.ui.midi_sync.transact(&[transit_model::midi_sync::SyncChange::InputMode { port, mode }], true).unwrap();
+    t.app.ui.midi_sync.set_following(Some(true), true).unwrap();
+    assert!(t.app.ui.midi_sync.effective_source().is_some(), "EXT is on");
+    t.ask();
+    assert_eq!(t.app.finish.realtime_blocker.as_deref(), Some(crate::midi_sync::follow::RENDER_REFUSED));
+    assert!(t.app.bounce_in_realtime().is_err());
+    assert!(t.fake().started.is_empty(), "nothing started");
+    t.app.cancel_bounce();
+    // EXT off: the render starts again.
+    t.app.ui.midi_sync.set_following(Some(false), true).unwrap();
+    t.ask();
+    assert_eq!(t.app.finish.realtime_blocker, None);
+    t.app.run("instrument.external", json!({"track": t.track.0, "manual_ms": 20.0})).unwrap();
+    t.app.bounce_in_realtime().unwrap();
+    assert_eq!(t.fake().started.len(), 1);
+}
