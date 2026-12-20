@@ -118,6 +118,10 @@ impl CaptureSource for ConvertSource<'_> {
 }
 
 #[cfg(test)]
+#[path = "convert_pcm_equivalence.rs"]
+mod pcm_equivalence;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::convert_golden::{I16_READ, I16_WRITE, I24_READ, I24_WRITE, I32_READ, I32_WRITE, input};

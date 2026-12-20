@@ -176,6 +176,10 @@ impl CaptureSource for PlanarSource<'_> {
 }
 
 #[cfg(test)]
+#[path = "convert_pcm_equivalence.rs"]
+mod pcm_equivalence;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
