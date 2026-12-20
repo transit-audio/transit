@@ -2219,7 +2219,7 @@ kit if saved there.
 
 **What converts.** Any 0.7 release reads clip group files and track presets saved by older
 versions, and writes every new one in transit's format. Reading an old file does not change it, so
-the status line and the command's result (its `note` field) say what to do:
+in 0.7 the status line and the command's result (its `note` field) say what to do:
 
 - `Clip Group.scgrp: saved before transit 0.7.0; import it and export the clips again to keep it opening in 0.8.0 and later`
 - `Bass.json: saved before transit 0.7.0; load it and save it again to keep it opening in 0.8.0 and later`
