@@ -7,12 +7,12 @@
    and so had the gate branch run before the landing. No user-visible behavior was affected.
 2. **Mechanism.** The shift is latched once the interface round trip is known
    (`Recorder::latch_round_trip()`), and the device clock's service thread provides it on its own
-   schedule. The test read the shift two host frames after the heard delay was published, so on a
-   slow runner it ran before that thread had. In the product, at Stop the writer waits for
+   schedule. The test read the shift two host frames after the heard delay was published, and on the
+   macOS runner that was sometimes before that thread had run. In the product, at Stop the writer waits for
    placement and the latch is applied when recording finishes, so a take is never read early. The
    test assumed another thread had already run.
-3. **Why checks missed it.** The service thread keeps ahead of two host frames on every machine
-   where the test was run before the landing, so the order held there. A fixed count of host frames
+3. **Why checks missed it.** The test passed on every run before the landing, the gate branch's
+   macOS job included, so the order it depends on was never seen to fail. A fixed count of host frames
    looks like a wait but is not one (E49).
 4. **Regression test.** The same test, in the `Instrument::Active` case, now steps host frames
    through `transit_rt::testing::stall::until` until `latch_round_trip()` is `Some`, then reads the
