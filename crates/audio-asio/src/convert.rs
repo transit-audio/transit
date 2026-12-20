@@ -74,7 +74,12 @@ impl Wire {
     pub(crate) fn write(self, x: f32, out: &mut [u8]) {
         match self {
             Self::I16 => out.copy_from_slice(&encode_i16_le(x)),
-            Self::I24 => out.copy_from_slice(&encode_i24_le(x)),
+            Self::I24 => {
+                // A fixed three-byte destination lets the encoder store directly (transit-libs ADR 0002).
+                if let Ok(slot) = <&mut [u8; 3]>::try_from(out) {
+                    *slot = encode_i24_le(x);
+                }
+            }
             Self::I32 => out.copy_from_slice(&encode_i32_le(x)),
             Self::F32 => out.copy_from_slice(&x.to_le_bytes()),
             Self::F64 => out.copy_from_slice(&f64::from(x).to_le_bytes()),
