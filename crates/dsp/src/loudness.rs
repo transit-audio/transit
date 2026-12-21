@@ -17,7 +17,8 @@
 //! them, bit for bit, on the platforms CI runs.
 //!
 //! One `Integrated<16>` serves every main bus width: the channels past the bus's count carry zero
-//! samples at zero weight. Its histogram is held inline (about 29 KB), so the meter is built and
+//! samples at zero weight, and the library meter stops each frame at the last lane with a nonzero
+//! weight, so a narrow bus does not pay for the unused lanes. Its histogram is held inline (about 29 KB), so the meter is built and
 //! moved off the audio thread; the callback only feeds, resets and reads it in place.
 
 use crate::biquad::Biquad;
