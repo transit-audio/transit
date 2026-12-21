@@ -34,10 +34,10 @@ fn plain(s: &mut Script, g: &Gen, until: u64, every: u64) {
 #[test]
 fn replay871_steady_backend_estimate_output() {
     let mut s = Script::new("replay871_steady_backend_estimate_output", "a steady 48 kHz output, 256-frame callbacks, backend estimates");
-    let g = Gen::new("o", 11, Direction::Output, 48_000, 256, 113);
-    plain(&mut s, &g, OPENED + 800 * MS, 50 * MS);
-    s.at(OPENED + 400 * MS, READ, format!("f2h o now={} frame=19200 key=99/99/output", OPENED + 400 * MS));
-    s.at(OPENED + 400 * MS, READ, format!("h2f o now={} host={} key=11/11/input", OPENED + 400 * MS, OPENED + 400 * MS));
+    let g = Gen::new("o", 11, Direction::Output, 48_000, 256, 70);
+    plain(&mut s, &g, OPENED + 550 * MS, 50 * MS);
+    s.at(OPENED + 300 * MS, READ, format!("f2h o now={} frame=12800 key=99/99/output", OPENED + 300 * MS));
+    s.at(OPENED + 300 * MS, READ, format!("h2f o now={} host={} key=11/11/input", OPENED + 300 * MS, OPENED + 300 * MS));
     witness(&s);
 }
 
@@ -45,23 +45,23 @@ fn replay871_steady_backend_estimate_output() {
 /// larger uncertainty: the map's quality is the window's least, its uncertainty only Measured's.
 #[test]
 fn replay871_measured_and_arrival_quality() {
-    let mut s = Script::new("replay871_measured_and_arrival_quality", "Measured (50 us), Arrival from callback 60, Measured (80 us) from 100");
-    let mut g = Gen::new("o", 12, Direction::Output, 48_000, 256, 160);
+    let mut s = Script::new("replay871_measured_and_arrival_quality", "Measured (50 us), Arrival from callback 30, Measured (80 us) from 60");
+    let mut g = Gen::new("o", 12, Direction::Output, 48_000, 256, 140);
     g.quality = Quality::Measured;
     g.unc = Some(50_000);
-    g.mods = vec![(60, Mod::Quality(Quality::Arrival, None)), (100, Mod::Quality(Quality::Measured, Some(80_000)))];
-    plain(&mut s, &g, OPENED + 900 * MS, 50 * MS);
+    g.mods = vec![(30, Mod::Quality(Quality::Arrival, None)), (60, Mod::Quality(Quality::Measured, Some(80_000)))];
+    plain(&mut s, &g, OPENED + 800 * MS, 50 * MS);
     witness(&s);
 }
 
-/// A stepped clock: every stamp 3 ms later from callback 60 on, nothing declared. The fit fails its
+/// A stepped clock: every stamp 3 ms later from callback 30 on, nothing declared. The fit fails its
 /// residual, the newest four points restart it, and the map returns once they span 100 ms.
 #[test]
 fn replay871_stepped_clock() {
-    let mut s = Script::new("replay871_stepped_clock", "an undeclared +3 ms step of every stamp at callback 60");
-    let mut g = Gen::new("i", 13, Direction::Input, 48_000, 256, 160);
-    g.mods = vec![(60, Mod::Step(3_000_000))];
-    plain(&mut s, &g, OPENED + 900 * MS, 25 * MS);
+    let mut s = Script::new("replay871_stepped_clock", "an undeclared +3 ms step of every stamp at callback 30");
+    let mut g = Gen::new("i", 13, Direction::Input, 48_000, 256, 100);
+    g.mods = vec![(30, Mod::Step(3_000_000))];
+    plain(&mut s, &g, OPENED + 600 * MS, 25 * MS);
     witness(&s);
 }
 
@@ -69,10 +69,10 @@ fn replay871_stepped_clock() {
 /// the window (no outlier rejection), and the outlier handling of today is frozen as it is.
 #[test]
 fn replay871_late_callback_outlier() {
-    let mut s = Script::new("replay871_late_callback_outlier", "callback 50's host stamp 3 ms late (one outlier, #570)");
-    let mut g = Gen::new("o", 14, Direction::Output, 48_000, 256, 160);
-    g.mods = vec![(50, Mod::Host(3_000_000))];
-    plain(&mut s, &g, OPENED + 900 * MS, 25 * MS);
+    let mut s = Script::new("replay871_late_callback_outlier", "callback 30's host stamp 3 ms late (one outlier, #570)");
+    let mut g = Gen::new("o", 14, Direction::Output, 48_000, 256, 110);
+    g.mods = vec![(30, Mod::Host(3_000_000))];
+    plain(&mut s, &g, OPENED + 650 * MS, 25 * MS);
     witness(&s);
 }
 
@@ -81,12 +81,12 @@ fn replay871_late_callback_outlier() {
 /// step after the stall drains 128, the next the rest, and the gap is folded into the fit.
 #[test]
 fn replay871_lane_overflow() {
-    let mut s = Script::new("replay871_lane_overflow", "the worker stalls from 300 ms to 1100 ms: the 128-entry lane overflows");
-    let g = Gen::new("o", 15, Direction::Output, 48_000, 256, 260);
+    let mut s = Script::new("replay871_lane_overflow", "the worker stalls from 150 ms to 950 ms: the 128-entry lane overflows");
+    let g = Gen::new("o", 15, Direction::Output, 48_000, 256, 220);
     s.stream(g.clone(), g.start);
-    s.worker("o", OPENED + TICK, OPENED + 300 * MS, TICK);
-    s.worker("o", OPENED + 1_100 * MS, OPENED + 1_500 * MS, TICK);
-    for t in (1..=30).map(|k| OPENED + k * 50 * MS) {
+    s.worker("o", OPENED + TICK, OPENED + 150 * MS, TICK);
+    s.worker("o", OPENED + 950 * MS, OPENED + 1_250 * MS, TICK);
+    for t in (1..=12).map(|k| OPENED + k * 100 * MS) {
         probes(&mut s, &g, t);
     }
     witness(&s);
@@ -96,13 +96,13 @@ fn replay871_lane_overflow() {
 /// expire at its horizon, and the late drain refits from everything queued.
 #[test]
 fn replay871_delayed_drain() {
-    let mut s = Script::new("replay871_delayed_drain", "worker gaps of 60 ms (from 400 ms) and 160 ms (from 600 ms)");
-    let g = Gen::new("o", 16, Direction::Output, 48_000, 256, 180);
+    let mut s = Script::new("replay871_delayed_drain", "worker gaps of 60 ms (from 200 ms) and 160 ms (from 350 ms)");
+    let g = Gen::new("o", 16, Direction::Output, 48_000, 256, 110);
     s.stream(g.clone(), g.start);
-    s.worker("o", OPENED + TICK, OPENED + 400 * MS, TICK);
-    s.worker("o", OPENED + 460 * MS, OPENED + 600 * MS, TICK);
-    s.worker("o", OPENED + 760 * MS, OPENED + 1_000 * MS, TICK);
-    for t in (1..=40).map(|k| OPENED + 380 * MS + k * 10 * MS) {
+    s.worker("o", OPENED + TICK, OPENED + 200 * MS, TICK);
+    s.worker("o", OPENED + 260 * MS, OPENED + 350 * MS, TICK);
+    s.worker("o", OPENED + 510 * MS, OPENED + 650 * MS, TICK);
+    for t in (1..=22).map(|k| OPENED + 180 * MS + k * 20 * MS) {
         probes(&mut s, &g, t);
     }
     witness(&s);
@@ -113,8 +113,8 @@ fn replay871_delayed_drain() {
 #[test]
 fn replay871_callbacks_longer_than_the_horizon() {
     let mut s = Script::new("replay871_callbacks_longer_than_the_horizon", "8192-frame callbacks at 48 kHz: 170.7 ms each");
-    let g = Gen::new("o", 17, Direction::Output, 48_000, 8_192, 14);
-    plain(&mut s, &g, OPENED + 2_500 * MS, 25 * MS);
+    let g = Gen::new("o", 17, Direction::Output, 48_000, 8_192, 8);
+    plain(&mut s, &g, OPENED + 1_500 * MS, 40 * MS);
     witness(&s);
 }
 
@@ -192,14 +192,14 @@ fn replay871_rounding_at_a_half() {
     s.note("a: output 128 kHz 512-frame callbacks, presentation 2 ms after the callback (offset +2000000 ns)");
     s.note("b: input 128 kHz 512-frame callbacks, capture 4.5 ms before the callback (offset -4500000 ns)");
     s.note("c: input 8 kHz 32-frame callbacks, capture 4.5 ms before the callback (offset -4500000 ns)");
-    let a = Gen::new("a", 31, Direction::Output, 128_000, 512, 100);
-    let b = Gen::new("b", 32, Direction::Input, 128_000, 512, 100);
-    let c = Gen::new("c", 33, Direction::Input, 8_000, 32, 100);
+    let a = Gen::new("a", 31, Direction::Output, 128_000, 512, 86);
+    let b = Gen::new("b", 32, Direction::Input, 128_000, 512, 86);
+    let c = Gen::new("c", 33, Direction::Input, 8_000, 32, 86);
     for g in [&a, &b, &c] {
         s.stream(g.clone(), g.start);
-        s.worker(g.name, OPENED + TICK, OPENED + 400 * MS, TICK);
+        s.worker(g.name, OPENED + TICK, OPENED + 340 * MS, TICK);
     }
-    for now in [OPENED + 300 * MS, OPENED + 350 * MS] {
+    for now in [OPENED + 300 * MS, OPENED + 340 * MS] {
         let (fo, _) = origin(&a, now);
         s.read("a", now, &[fo, fo + 1, fo + 3, fo + 5], &[]);
         let (fo, _) = origin(&b, now);
@@ -216,18 +216,20 @@ fn replay871_rounding_at_a_half() {
 /// (WrongClock); the new map refuses the old key.
 #[test]
 fn replay871_restart_new_generation() {
-    let mut s = Script::new("replay871_restart_new_generation", "output generation 21 replaced by generation 22 at 400 ms");
-    let old = Gen::new("o1", 21, Direction::Output, 48_000, 256, 75);
-    let mut new = Gen::new("o2", 22, Direction::Output, 48_000, 256, 75);
-    new.start = OPENED + 400 * MS;
+    let mut s = Script::new("replay871_restart_new_generation", "output generation 21 replaced by generation 22 at 330 ms");
+    let old = Gen::new("o1", 21, Direction::Output, 48_000, 256, 60);
+    let mut new = Gen::new("o2", 22, Direction::Output, 48_000, 256, 60);
+    new.start = OPENED + 330 * MS;
     s.stream(old.clone(), old.start);
-    s.worker("o1", OPENED + TICK, OPENED + 400 * MS, TICK);
-    s.at(OPENED + 400 * MS, READ, format!("read o1 now={}", OPENED + 400 * MS));
-    s.at(OPENED + 401 * MS, CALLBACK, "close o1".to_string());
+    s.worker("o1", OPENED + TICK, OPENED + 320 * MS, TICK);
+    s.at(OPENED + 320 * MS, READ, format!("read o1 now={}", OPENED + 320 * MS));
+    s.at(OPENED + 321 * MS, CALLBACK, "close o1".to_string());
     s.stream(new.clone(), new.start);
-    s.worker("o2", new.start + TICK, OPENED + 900 * MS, TICK);
-    for now in [OPENED + 450 * MS, OPENED + 499 * MS, OPENED + 500 * MS, OPENED + 600 * MS, OPENED + 800 * MS] {
-        s.read("o2", now, &[19_200, 24_000], &[now]);
+    s.worker("o2", new.start + TICK, OPENED + 650 * MS, TICK);
+    // The old map's horizon: 100 ms after its last observation, and 1 ns past it.
+    let horizon = old.callback(old.callbacks - 1).0 + 100 * MS;
+    for now in [OPENED + 380 * MS, horizon, horizon + 1, OPENED + 500 * MS, OPENED + 640 * MS] {
+        s.read("o2", now, &[4_000, 8_000], &[now]);
         s.at(now, READ, format!("f2h o1 now={now} frame=19000"));
         s.at(now, READ, format!("f2h o1 now={now} frame=19000 key=22/22/output"));
         s.at(now, READ, format!("f2h o2 now={now} frame=4000 key=21/21/output"));
@@ -240,12 +242,12 @@ fn replay871_restart_new_generation() {
 #[test]
 fn replay871_drifting_input_and_output() {
     let mut s = Script::new("replay871_drifting_input_and_output", "input at +100 ppm, output at -50 ppm against host time");
-    let mut i = Gen::new("i", 41, Direction::Input, 48_000, 256, 300);
+    let mut i = Gen::new("i", 41, Direction::Input, 48_000, 256, 100);
     i.ppm = 100;
-    let mut o = Gen::new("o", 42, Direction::Output, 48_000, 256, 300);
+    let mut o = Gen::new("o", 42, Direction::Output, 48_000, 256, 100);
     o.ppm = -50;
     for g in [&i, &o] {
-        plain(&mut s, g, OPENED + 1_700 * MS, 100 * MS);
+        plain(&mut s, g, OPENED + 600 * MS, 100 * MS);
     }
     witness(&s);
 }

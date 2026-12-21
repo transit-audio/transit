@@ -12,6 +12,20 @@ use super::synth::{DAW, Gen, MS, Mod, OPENED, Script, TICK};
 use super::{first_difference, read_fixture, witness};
 use crate::device_clock::{Direction, Quality};
 
+/// Every placement case's lead-in: Record is sent this long after the streams open (enough input
+/// history for the observed decision's second before the start, and a settled output fit).
+pub(super) const LEAD: u64 = 400 * MS;
+/// How long a case runs after Record when its placement commits promptly: past the commit and a
+/// check.
+pub(super) const SETTLE: u64 = 300 * MS;
+/// How long a case runs after Record when it shows the one-second wait or placement deadline.
+pub(super) const DEADLINE: u64 = 1_150 * MS;
+
+/// The index of `g`'s first callback delivered at or after host time `t`.
+pub(super) fn callback_at(g: &Gen, t: u64) -> u64 {
+    (0..).find(|&k| g.callback(k).0 >= t).unwrap_or(0)
+}
+
 pub(super) const OUTPUT: u64 = 51;
 pub(super) const INPUT: u64 = 52;
 
@@ -42,17 +56,17 @@ impl Placement {
     pub(super) fn new(name: &'static str, note: &str) -> Self {
         let mut o = Gen::new("o", OUTPUT, Direction::Output, 48_000, 1_024, 0);
         o.domain = 1;
-        let i = Gen::new("i", INPUT, Direction::Input, 48_000, 512, 0);
+        let i = Gen::new("i", INPUT, Direction::Input, 48_000, 1_024, 0);
         let mut s = Script::new(name, note);
         s.note("o: the DAW's output, 48 kHz 1024-frame callbacks, presentation 2 ms after the callback; worker every 20 ms");
-        s.note("i: the recorded input, 48 kHz 512-frame callbacks, capture of a block's first frame stamped; worker every 10 ms");
+        s.note("i: the recorded input, 48 kHz 1024-frame callbacks, capture of a block's first frame stamped; worker every 10 ms");
         Self {
             s,
             o,
             i,
-            record: OPENED + 1_100 * MS,
+            record: OPENED + LEAD,
             from: "48000",
-            until: OPENED + 2_600 * MS,
+            until: OPENED + LEAD + SETTLE,
             input_ticks: Vec::new(),
             output_tick: 4 * TICK,
             duplex: false,
@@ -128,15 +142,16 @@ fn replay871_measured_input_placement() {
     witness(&p.build(false, "", |_| {}));
 }
 
-/// The estimated path: 256-frame input blocks, one capture stamp 2.05 ms late about half a second
-/// before the start: the second before the start spans more than 2 ms, so the start is Estimated on
-/// the observed level, never Exact.
+/// The estimated path: 256-frame input blocks, one capture stamp 2.05 ms late 300 ms before the
+/// start: the second before the start spans more than 2 ms, so the start is Estimated on the
+/// observed level, never Exact.
 #[test]
 fn replay871_estimated_on_a_displaced_capture() {
-    let mut p = Placement::new("replay871_estimated_on_a_displaced_capture", "input 256-frame blocks, callback 100's capture stamp 2.05 ms late");
+    let mut p =
+        Placement::new("replay871_estimated_on_a_displaced_capture", "input 256-frame blocks, one capture stamp 2.05 ms late 300 ms before Record");
     p.i.frames = 256;
-    p.record = OPENED + 1_000 * MS;
-    p.i.mods = vec![(100, Mod::Frame(2_050_000))];
+    let k = callback_at(&p.i, p.record - 300 * MS);
+    p.i.mods = vec![(k, Mod::Frame(2_050_000))];
     witness(&p.build(false, "", |_| {}));
 }
 
@@ -146,6 +161,7 @@ fn replay871_estimated_on_a_displaced_capture() {
 fn replay871_no_output_map_waits_then_fails() {
     let mut p = Placement::new("replay871_no_output_map_waits_then_fails", "every output stamp Invalid; a separate input");
     p.o.quality = Quality::Invalid;
+    p.until = p.record + DEADLINE;
     witness(&p.build(false, "", |_| {}));
 }
 
@@ -153,34 +169,41 @@ fn replay871_no_output_map_waits_then_fails() {
 /// latches on the first render with a map.
 #[test]
 fn replay871_record_while_warming_up() {
-    let mut p = Placement::new("replay871_record_while_warming_up", "the output opens 1.5 s after the input; Record 40 ms after the output opens");
-    p.o.start = OPENED + 1_500 * MS;
+    let mut p = Placement::new("replay871_record_while_warming_up", "the output opens 400 ms after the input; Record 40 ms after the output opens");
+    p.o.start = OPENED + LEAD;
     p.record = p.o.start + 40 * MS;
-    p.until = p.o.start + 1_600 * MS;
+    p.until = p.record + 150 * MS + SETTLE;
     witness(&p.build(false, "", |_| {}));
 }
 
 /// No validated output clock on an eligible duplex device: the latch carries the input ordinal
 /// (host time zero, approximate) and the placement falls back to it after the history check. Its
-/// geometry is synthetic: the two streams keep separate 1024- and 512-frame cadences, not the one
-/// shared callback of a real duplex driver (the `replay871_duplex_*` cases model that).
+/// geometry is synthetic: the two streams keep separate cadences (each 1024 frames, not aligned), not
+/// the one shared callback of a real duplex driver (the `replay871_duplex_*` cases model that).
 #[test]
 fn replay871_no_output_map_duplex_ordinal_fallback() {
     let mut p =
         Placement::new("replay871_no_output_map_duplex_ordinal_fallback", "every output stamp Invalid; the input publishes its duplex position");
-    p.s.note("synthetic duplex geometry: separate 1024- and 512-frame cadences, not one shared driver callback");
+    p.s.note("synthetic duplex geometry: separate, unaligned cadences, not one shared driver callback");
     p.o.quality = Quality::Invalid;
     p.duplex = true;
     witness(&p.build(false, "", |_| {}));
 }
 
-/// The output map expires around the latch: output observations from 1.0 s to 1.25 s are lost
-/// before publication (renders continue), so the start waits until a map is valid again.
+/// The output map expires around the latch: output observations from 120 ms before Record to
+/// 140 ms after it are lost before publication (renders continue), so the start waits until a map
+/// is valid again.
 #[test]
 fn replay871_output_map_expired_at_the_latch() {
-    let mut p = Placement::new("replay871_output_map_expired_at_the_latch", "output observations lost from 1.0 s to 1.25 s");
+    let mut p = Placement::new(
+        "replay871_output_map_expired_at_the_latch",
+        "Record at 1.1 s; output observations lost from callback 46 (0.98 s) to 58 (1.24 s)",
+    );
+    // This case keeps its original 1.1 s lead-in: the latch's host time it gives is the one a
+    // truncating conversion moves by 1 ns (a frozen take-level detection).
+    p.record = OPENED + 1_100 * MS;
     p.o.mods = (46..59).map(|k| (k, Mod::Lost)).collect();
-    p.until = OPENED + 2_700 * MS;
+    p.until = p.record + 800 * MS;
     witness(&p.build(false, "", |_| {}));
 }
 
@@ -188,11 +211,14 @@ fn replay871_output_map_expired_at_the_latch() {
 /// has committed; the take checked before and after is the same.
 #[test]
 fn replay871_refit_after_commit() {
-    let mut p = Placement::new("replay871_refit_after_commit", "both clocks step +5 ms at 2.65 s, after the placement committed at about 2.2 s");
-    p.until = OPENED + 3_200 * MS;
-    p.o.mods = vec![(124, Mod::Step(5_000_000))];
-    p.i.mods = vec![(248, Mod::Step(5_000_000))];
-    let script = p.build(false, "", |s| s.at(OPENED + 2_600 * MS, DAW, "daw.check".to_string()));
+    let mut p =
+        Placement::new("replay871_refit_after_commit", "the take checked 350 ms after Record; both clocks step +5 ms at 400 ms; checked again");
+    let step = p.record + 400 * MS;
+    p.until = step + 300 * MS;
+    p.o.mods = vec![(callback_at(&p.o, step), Mod::Step(5_000_000))];
+    p.i.mods = vec![(callback_at(&p.i, step), Mod::Step(5_000_000))];
+    let check = p.record + 350 * MS;
+    let script = p.build(false, "", |s| s.at(check, DAW, "daw.check".to_string()));
     witness(&script);
     // The committed take, checked before the refits and at the end, did not move.
     let expected = read_fixture("replay871_refit_after_commit.expected");
@@ -202,14 +228,17 @@ fn replay871_refit_after_commit() {
     assert!(first_difference(takes[0], takes[1]).is_none(), "the committed take moved:\n{}\n{}", takes[0], takes[1]);
 }
 
-/// A punch in on the fly: playing from 0, the press at 1.2 s, Record (punch) applied at the next
+/// A punch in on the fly: playing from 0, the press 10 ms before Record (punch), applied at the next
 /// render. The press's output frame (by the output clock) and input frame (on the latch's line).
 #[test]
 fn replay871_punch_in_on_the_fly() {
-    let mut p = Placement::new("replay871_punch_in_on_the_fly", "Play from 0 at 200 ms; press at 1.2 s; punch Record at 1.21 s");
+    let mut p = Placement::new("replay871_punch_in_on_the_fly", "Play from 0 at 200 ms; the press at 1.2 s; punch Record at 1.21 s");
+    // This case keeps its original lead-in: the latch's host time it gives is the one a truncating
+    // conversion moves by 1 ns (a frozen take-level detection).
     p.record = OPENED + 1_210 * MS;
+    p.until = p.record + SETTLE;
     p.from = "punch";
-    p.press = Some(OPENED + 1_200 * MS);
+    p.press = Some(p.record - 10 * MS);
     witness(&p.build(false, "", |s| s.at(OPENED + 200 * MS, DAW, "daw.play from=0".to_string())));
 }
 
@@ -217,8 +246,9 @@ fn replay871_punch_in_on_the_fly() {
 /// loop start, the pass wraps during the run.
 #[test]
 fn replay871_cycle_pass() {
-    let mut p = Placement::new("replay871_cycle_pass", "Record from 96000, loop 96000..120000");
+    let mut p = Placement::new("replay871_cycle_pass", "Record from 96000, loop 96000..120000, run past the first wrap");
     p.from = "96000 loop=96000..120000";
+    p.until = p.record + 600 * MS;
     witness(&p.build(false, "", |_| {}));
 }
 
@@ -232,13 +262,14 @@ fn replay871_drifting_clocks_placement() {
 }
 
 /// Missing and invalid input stamps, each with and without the discontinuity declaration, 300 ms
-/// before the start (input callback 75): the fit invalidates on each; the placement history reads
-/// the declaration (a new history scope) and an undeclared invalid stamp differently.
+/// before the start: the fit invalidates on each; the placement history reads the declaration (a
+/// new history scope) and an undeclared invalid stamp differently.
 fn invalid_input(name: &'static str, zero: bool, disc: bool) {
     let what = if zero { "an all-zero (missing) stamp" } else { "an Invalid stamp keeping its times" };
     let flag = if disc { "with" } else { "without" };
-    let mut p = Placement::new(name, &format!("input callback 75: {what}, {flag} the discontinuity declaration"));
-    p.i.mods = vec![(75, Mod::Invalid { zero, disc })];
+    let mut p = Placement::new(name, &format!("one input callback 300 ms before Record: {what}, {flag} the discontinuity declaration"));
+    let k = callback_at(&p.i, p.record - 300 * MS);
+    p.i.mods = vec![(k, Mod::Invalid { zero, disc })];
     witness(&p.build(false, "", |_| {}));
 }
 
@@ -262,21 +293,30 @@ fn replay871_invalid_input_stamp_with_declaration() {
     invalid_input("replay871_invalid_input_stamp_with_declaration", false, true);
 }
 
-/// A delayed drain at the latch: the input worker does not step from 1.0 s to 1.6 s, so the start's
-/// first service, its pin and its drain come late together.
+/// A delayed drain at the latch: the input worker does not step from 100 ms before Record to
+/// 500 ms after it, so the start's first service, its pin and its drain come late together.
 #[test]
 fn replay871_delayed_input_drain_at_the_latch() {
-    let mut p = Placement::new("replay871_delayed_input_drain_at_the_latch", "the input worker does not step from 1.0 s to 1.6 s");
-    p.input_ticks = vec![(OPENED + 2 * TICK, OPENED + 1_000 * MS), (OPENED + 1_600 * MS, p.until)];
+    let mut p =
+        Placement::new("replay871_delayed_input_drain_at_the_latch", "the input worker does not step from 100 ms before Record to 500 ms after it");
+    let resume = p.record + 500 * MS;
+    p.until = resume + SETTLE;
+    p.input_ticks = vec![(OPENED + 2 * TICK, p.record - 100 * MS), (resume, p.until)];
     witness(&p.build(false, "", |_| {}));
 }
 
-/// Input queue overflow at the latch: the input worker stalls 1.6 s (from 0.8 s), so the 128-entry
-/// lane overflows and observations around the start are dropped.
+/// Input queue overflow at the latch: the input worker stalls 1.6 s (from 300 ms before Record), so
+/// the 128-entry lane (1.37 s of 512-frame blocks) overflows and observations around the start are
+/// dropped.
 #[test]
 fn replay871_input_lane_overflow_at_the_latch() {
-    let mut p = Placement::new("replay871_input_lane_overflow_at_the_latch", "the input worker stalls from 0.8 s to 2.4 s: its lane overflows");
-    p.until = OPENED + 3_000 * MS;
-    p.input_ticks = vec![(OPENED + 2 * TICK, OPENED + 800 * MS), (OPENED + 2_400 * MS, p.until)];
+    let mut p =
+        Placement::new("replay871_input_lane_overflow_at_the_latch", "the input worker stalls 1.6 s from 300 ms before Record: its lane overflows");
+    // 512-frame input blocks, so 128 entries fill in 1.37 s.
+    p.i.frames = 512;
+    p.s.note("i here in 512-frame callbacks");
+    let (stall, resume) = (p.record - 300 * MS, p.record + 1_300 * MS);
+    p.until = resume + SETTLE;
+    p.input_ticks = vec![(OPENED + 2 * TICK, stall), (resume, p.until)];
     witness(&p.build(false, "", |_| {}));
 }

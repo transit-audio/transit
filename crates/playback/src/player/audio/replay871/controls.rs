@@ -127,22 +127,26 @@ fn replay871_control_placement_detects_a_moved_latch() {
 /// (the frozen placement line differs).
 #[test]
 fn replay871_control_placement_detects_changed_evidence() {
-    let d = perturbed("replay871_estimated_on_a_displaced_capture", |e| {
-        let hit = e.kind == "obs" && e.stream.as_deref() == Some("i") && e.fields["first_frame"] == "25600";
-        if hit {
-            shift(e, "bfr", -2_050_000);
-        }
-        hit
-    });
-    assert!(d.is_some(), "removing the displacement must change the frozen output");
     let name = "replay871_estimated_on_a_displaced_capture";
     let mut trace = parse(&read_fixture(&format!("{name}.trace")));
-    for e in trace.events.iter_mut().filter(|e| e.kind == "obs" && e.stream.as_deref() == Some("i") && e.fields["first_frame"] == "25600") {
-        shift(e, "bfr", -2_050_000);
-    }
+    // The displaced block: the one input observation whose callback-to-capture distance differs.
+    let gap = |e: &super::Event| e.fields["bcb"].parse::<i64>().unwrap() - e.fields["bfr"].parse::<i64>().unwrap();
+    let inputs: Vec<usize> =
+        (0..trace.events.len()).filter(|&i| trace.events[i].kind == "obs" && trace.events[i].stream.as_deref() == Some("i")).collect();
+    // The usual distance: the median of all.
+    let mut gaps: Vec<i64> = inputs.iter().map(|&i| gap(&trace.events[i])).collect();
+    gaps.sort_unstable();
+    let usual = gaps[gaps.len() / 2];
+    // Floored device times move the distance by a nanosecond; the displacement is 2.05 ms.
+    let displaced: Vec<usize> = inputs.iter().copied().filter(|&i| (gap(&trace.events[i]) - usual).abs() > 1_000_000).collect();
+    assert_eq!(displaced.len(), 1, "one displaced capture stamp");
+    shift(&mut trace.events[displaced[0]], "bfr", -2_050_000);
+    let got = replay(&trace);
+    let want = read_fixture(&format!("{name}.expected"));
+    assert!(first_difference(&want, &got).is_some(), "removing the displacement must change the frozen output");
     let placed =
         |text: &str| text.lines().filter(|l| l.contains(" daw.placed ")).map(|l| l.split_once(' ').unwrap().1.to_string()).collect::<Vec<_>>();
-    assert_ne!(placed(&replay(&trace)), placed(&read_fixture(&format!("{name}.expected"))), "the evidence line moved");
+    assert_ne!(placed(&got), placed(&want), "the evidence line moved");
 }
 
 /// The comparison itself: a perturbed expectation is reported at its line.
