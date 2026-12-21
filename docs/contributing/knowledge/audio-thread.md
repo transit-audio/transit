@@ -199,9 +199,10 @@ then see a missing pre-lock too.
 
 An allocation gate that renders unmeasured warm-up blocks before its measured window cannot see a
 first use: the warm-up makes it. Every allocation gate over a path that takes such a lock needs a
-variant that measures from the first block. For the render workers this is
-`crates/mix/tests/render_graph_first_block.rs`, which also measures the adoption of a plan that adds
-a strip.
+variant that measures from the first block. For the render workers these are
+`crates/mix/tests/render_graph_first_block.rs` (the task graph, which also measures the adoption of
+a plan that adds a strip) and the `from_the_first_block` tests in `render_workers.rs` (the plain
+pool path) and `render_tail.rs` (the tail graph).
 
 ## Worker threads
 

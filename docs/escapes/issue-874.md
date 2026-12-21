@@ -27,7 +27,11 @@
    plan used). Under the `testing` feature a cell's first lock makes a 64-byte box on every platform,
    as macOS does. Without the fix every case fails on Windows with `AllocStats { allocs: 6, frees: 0,
    bytes: 384 }` in block 0 (six strips), and the adoption case with `allocs: 1, bytes: 64` in its
-   first block after the adoption. For the CLAP host,
+   first block after the adoption. The plain pool path and the tail graph have the same variant:
+   `the_callback_allocates_nothing_with_render_workers_from_the_first_block`
+   (`crates/mix/tests/render_workers.rs`) and
+   `tail_callback_allocates_and_frees_nothing_from_the_first_block` (`crates/mix/tests/render_tail.rs`),
+   which failed without the fix with 6 and 8 allocations of 64 bytes. For the CLAP host,
    `the_first_process_that_reports_an_edit_allocates_nothing`
    (`crates/clap-host/src/ffi/process_first_use_tests.rs`) failed with `allocs: 1, bytes: 64`. The
    fixes take each lock once on the control thread: `StripPool::new` (through
