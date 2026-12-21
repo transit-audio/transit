@@ -438,3 +438,6 @@ fn parity_harness_discriminates() {
 
 #[path = "loudness_parity_reset_tests.rs"]
 mod reset;
+
+#[path = "loudness_parity_cost_tests.rs"]
+mod cost;
