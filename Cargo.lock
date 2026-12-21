@@ -4163,7 +4163,7 @@ dependencies = [
 [[package]]
 name = "transit-audio-loudness"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=272f8611ad48f37ecce5575cd1ba1071b33871d8#272f8611ad48f37ecce5575cd1ba1071b33871d8"
+source = "git+https://github.com/transit-audio/transit-libs?rev=9e5dd1c21809664b7d710fb42cbfacce532022ad#9e5dd1c21809664b7d710fb42cbfacce532022ad"
 dependencies = [
  "transit-math-portable",
 ]
@@ -4343,7 +4343,7 @@ dependencies = [
 [[package]]
 name = "transit-math-portable"
 version = "0.1.0"
-source = "git+https://github.com/transit-audio/transit-libs?rev=272f8611ad48f37ecce5575cd1ba1071b33871d8#272f8611ad48f37ecce5575cd1ba1071b33871d8"
+source = "git+https://github.com/transit-audio/transit-libs?rev=9e5dd1c21809664b7d710fb42cbfacce532022ad#9e5dd1c21809664b7d710fb42cbfacce532022ad"
 dependencies = [
  "libm",
 ]
