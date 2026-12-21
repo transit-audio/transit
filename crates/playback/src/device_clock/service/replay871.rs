@@ -13,7 +13,7 @@ use crate::device_clock::{
     ClockFitter, ClockKey, ClockMap, ClockReader, ClockReport, Direction, HostOrigin, OBSERVATIONS, Observation, Observations, Observer, Quality,
     Reader, SharedCounts, Stamp, Unavailable,
 };
-use crate::record::start::{mapping, observed::History};
+use crate::record::start::mapping;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,11 +157,6 @@ impl Lane {
         Arc::clone(&self.pump.state.finished)
     }
 
-    /// The worker's own input history (None for an output lane).
-    pub(crate) fn history(&self) -> Option<&History> {
-        self.pump.history.as_deref()
-    }
-
     /// One worker step at host time `now` (None: no host time). Lines: the step (observations
     /// drained, the pin taken before the drain), each drained observation's update outcome and the
     /// surviving map, any newly published map in full, and the counts.
@@ -209,4 +204,21 @@ impl Lane {
 /// A value or "none".
 pub(crate) fn opt(value: Option<u64>) -> String {
     value.map_or("none".to_string(), |v| v.to_string())
+}
+
+/// The compatibility profile as the device clock module's own constants give it, in the trace
+/// header's words. The two gates and the drain bound are literals in the code, read from its text.
+pub(crate) fn profile_from_code() -> String {
+    use crate::device_clock::{
+        FIT_POINTS, FIT_SPACING_NS, HORIZON_NS, MAX_ESTIMATE_BACKSTEP_NS, MAX_RESIDUAL_NS, MIN_FIT_SPAN_NS, STEP_RECOVERY_POINTS,
+    };
+    let code = include_str!("../../device_clock.rs");
+    let gates = "!(0.995..=1.005).contains(&(ns_per_frame / nominal_period)) || !(0.995..=1.005).contains(&host_line.slope)";
+    assert_eq!(code.matches(gates).count(), 2, "the rate and host-slope gates, in the fit and in the step check");
+    assert!(code.contains("for _ in 0..OBSERVATIONS {"), "a drain takes at most OBSERVATIONS");
+    assert!(MAX_RESIDUAL_NS.fract() == 0.0, "a whole number of nanoseconds");
+    format!(
+        "horizon_ns={HORIZON_NS} fit_points={FIT_POINTS} fit_spacing_ns={FIT_SPACING_NS} min_fit_span_ns={MIN_FIT_SPAN_NS} step_recovery_points={STEP_RECOVERY_POINTS} rate_gate=0.995..1.005 host_slope_gate=0.995..1.005 max_residual_ns={} max_estimate_backstep_ns={MAX_ESTIMATE_BACKSTEP_NS} lane={OBSERVATIONS} drain={OBSERVATIONS}",
+        MAX_RESIDUAL_NS as u64
+    )
 }

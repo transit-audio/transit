@@ -198,3 +198,26 @@ fn replay871_fixtures_are_synthetic_and_self_contained() {
     }
     assert!(names.len() >= 20, "{} traces", names.len());
 }
+
+/// The trace header's compatibility profile is the code's: a later change of a constant cannot be
+/// re-recorded under a stale header (the header and every fixture change with it).
+#[test]
+fn replay871_profile_header_matches_the_code() {
+    assert_eq!(super::synth::PROFILE, crate::device_clock::service::replay871::profile_from_code());
+    for entry in std::fs::read_dir(fixtures()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "trace") {
+            let text = read_fixture(path.file_name().unwrap().to_str().unwrap());
+            assert!(
+                text.contains(&format!(
+                    "
+profile {}
+",
+                    super::synth::PROFILE
+                )),
+                "{}: the profile line",
+                path.display()
+            );
+        }
+    }
+}

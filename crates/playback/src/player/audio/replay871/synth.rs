@@ -7,6 +7,14 @@ use super::{FORMAT, SOURCE};
 use crate::device_clock::service::replay871::{direction, quality};
 use crate::device_clock::{Direction, Quality, Stamp};
 
+/// The compatibility profile the expectations are frozen under (checked against the code's own
+/// constants by `replay871_profile_header_matches_the_code`).
+pub(super) const PROFILE: &str = concat!(
+    "horizon_ns=100000000 fit_points=64 fit_spacing_ns=4000000 min_fit_span_ns=100000000 ",
+    "step_recovery_points=4 rate_gate=0.995..1.005 host_slope_gate=0.995..1.005 max_residual_ns=2000000 ",
+    "max_estimate_backstep_ns=2000000 lane=128 drain=128"
+);
+
 /// Event classes at one host time, in the order they run.
 pub(super) const OPEN: u8 = 0;
 pub(super) const CALLBACK: u8 = 1;
@@ -232,10 +240,9 @@ impl Script {
         let mut items: Vec<(usize, &(u64, u8, String))> = self.items.iter().enumerate().collect();
         items.sort_by_key(|(i, (time, class, _))| (*time, *class, *i));
         let mut out = format!("format {FORMAT}\ncase {}\nsource {SOURCE}\nhost-origin synthetic\n", self.name);
-        out.push_str(concat!(
-            "profile horizon_ns=100000000 fit_points=64 fit_spacing_ns=4000000 min_fit_span_ns=100000000 ",
-            "step_recovery_points=4 rate_gate=0.995..1.005 host_slope_gate=0.995..1.005 max_residual_ns=2000000 ",
-            "max_estimate_backstep_ns=2000000 lane=128 drain=128\n"
+        out.push_str(&format!(
+            "profile {PROFILE}
+"
         ));
         out.push_str("preroll none\n");
         for note in &self.notes {
