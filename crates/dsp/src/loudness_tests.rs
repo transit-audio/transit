@@ -125,9 +125,14 @@ fn the_cached_reading_is_the_librarys_after_every_call() {
     assert!(recomputed > 0);
 }
 
-/// Same-count `set_channels`, also a request clamped onto the current count, leaves every field as it was.
+/// Same-count `set_channels`, also a request clamped onto the current count, made mid-step on a populated
+/// meter, changes nothing that can be observed. Checked two ways against an uncalled twin: the state `Debug`
+/// shows (rate, width, filter states, whether it measures, the cached pair) is equal, and the reading and the
+/// gated count stay equal after every single frame of a further program. The library meter's own state is
+/// private and not printed; its equality (step phase, partial sums, window, histogram) is shown by that
+/// frame-by-frame behavior, not compared field by field.
 #[test]
-fn a_same_count_request_changes_nothing() {
+fn a_same_count_request_changes_nothing_observable() {
     for (ch, request) in [(1usize, 1usize), (1, 0), (2, 2), (6, 6), (16, 16), (16, 99)] {
         let io = noise(7, ch, 0.3, 48_000 * 2 + 1_234);
         let (mut x, mut y) = (LiveLoudness::new(48_000.0, ch), LiveLoudness::new(48_000.0, ch));
@@ -136,11 +141,21 @@ fn a_same_count_request_changes_nothing() {
         assert!(x.gated_blocks() > 0);
         x.set_channels(request);
         assert_eq!(format!("{x:?}"), format!("{y:?}"), "{ch} request {request}");
-        assert_eq!(x.gated_blocks(), y.gated_blocks());
-        x.process(&io, usize::MAX);
-        y.process(&io, usize::MAX);
+        let before = x.gated_blocks();
+        assert_eq!(before, y.gated_blocks());
+        let more = noise(8, ch, 0.5, 48_000 * 3 / 2);
+        for n in 0..more[0].len() {
+            let frame: Vec<Vec<f32>> = more.iter().map(|c| vec![c[n]]).collect();
+            x.process(&frame, 1);
+            y.process(&frame, 1);
+            assert_eq!(
+                (x.integrated_lufs().map(f32::to_bits), x.gated_blocks()),
+                (y.integrated_lufs().map(f32::to_bits), y.gated_blocks()),
+                "{ch} request {request}, frame {n} after"
+            );
+        }
+        assert!(x.gated_blocks() >= before + 10, "{ch}: the continuation gated blocks");
         assert_eq!(format!("{x:?}"), format!("{y:?}"), "{ch} request {request}, continued");
-        assert_eq!((x.integrated_lufs().map(f32::to_bits), x.gated_blocks()), (y.integrated_lufs().map(f32::to_bits), y.gated_blocks()));
     }
 }
 
