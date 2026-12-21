@@ -83,6 +83,10 @@ plug-ins add latency is judged by the master chain's latency alone, so around a 
 to that aux's latency of moves that were never heard can still be written; and a VCA with no active
 member writes its ride where you moved it, since nothing audible follows it.
 
+Only Volume, trim and Mute lanes are read at the compensated position. Pan, send, plug-in parameter and
+master fader lanes still play at the uncompensated position behind a latent plug-in
+([known issue](known-issues/entries/issue-872.md), #872).
+
 **Recording and writing automation on the same track (a limitation of this release).** When transit
 moves a take so it lines up with what you heard through plug-in delay, or a hardware synth's return by
 its External Instrument latency (see Recording a hardware synth), it does not write automation

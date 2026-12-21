@@ -33,8 +33,8 @@ records one undo step. See [`commands.md`](contributing/knowledge/commands.md).
 
 The plan renderer serves realtime playback, bounces and freezes. (The old `MixEngine::render` path is gone.) The control
 side compiles a session into a preallocated `PreparedPlan`; the audio callback adopts it at a block
-boundary and renders without allocating or locking. Plug-in delay compensation aligns every path to
-the sinks. Details: [`plan-renderer.md`](contributing/knowledge/plan-renderer.md),
+boundary and renders without allocating or locking. Plug-in delay compensation aligns the audio paths to
+the sinks; the known gaps for what rides with the audio are in [`known-issues`](known-issues/README.md) (#872). Details: [`plan-renderer.md`](contributing/knowledge/plan-renderer.md),
 [`audio-thread.md`](contributing/knowledge/audio-thread.md).
 
 - Devices and timestamps: [`clocks.md`](contributing/knowledge/clocks.md).
