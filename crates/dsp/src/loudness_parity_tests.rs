@@ -484,3 +484,6 @@ mod reset;
 
 #[path = "loudness_parity_cost_tests.rs"]
 mod cost;
+
+#[path = "loudness_parity_callback_tests.rs"]
+mod callback;

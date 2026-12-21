@@ -97,15 +97,19 @@ impl Runner for KOnly {
     }
 }
 
-/// The library alone on pre-weighted frames (`Integrated<16>`, `active` lanes weighted), read per block.
+/// The library alone on pre-weighted frames (`Integrated<16>`, `active` lanes weighted). Read per block: with
+/// `cached` false, a full histogram walk every block (an uncached reader); with `cached` true, the same cached
+/// read `LiveLoudness` does (recomputed only when the gated count changed), so the row is the push cost.
 struct LibPre {
     active: usize,
     m: Box<Integrated<16>>,
     frames: Vec<[f32; 16]>,
+    cached: bool,
+    cache: (u64, Option<f32>),
 }
 
 impl LibPre {
-    fn new(raw: &Planar, active: usize) -> Self {
+    fn new(raw: &Planar, active: usize, cached: bool) -> Self {
         let [c1, c2] = k_weighting(SR as f32);
         let mut filt: Vec<[Biquad; 2]> = (0..active).map(|_| [Biquad::new(c1), Biquad::new(c2)]).collect();
         let frames: Vec<[f32; 16]> = (0..TOTAL)
@@ -124,13 +128,14 @@ impl LibPre {
         for f in &frames {
             m.push(f);
         }
-        Self { active, m, frames }
+        Self { active, m, frames, cached, cache: (0, None) }
     }
 }
 
 impl Runner for LibPre {
     fn name(&self) -> String {
-        format!("library Integrated<16> alone, pre-weighted, {} active, read per block", self.active)
+        let read = if self.cached { "cached read per block (push-only control)" } else { "uncached read per block" };
+        format!("library Integrated<16> alone, pre-weighted, {} active, {read}", self.active)
     }
     fn pass(&mut self, block: usize) -> u64 {
         let mut sink = 0u64;
@@ -138,7 +143,16 @@ impl Runner for LibPre {
             for f in chunk {
                 self.m.push(f);
             }
-            sink ^= u64::from(black_box(self.m.integrated_lufs()).map_or(0, f32::to_bits));
+            let read = if self.cached {
+                let count = self.m.gated_blocks();
+                if count != self.cache.0 {
+                    self.cache = (count, self.m.integrated_lufs());
+                }
+                self.cache.1
+            } else {
+                self.m.integrated_lufs()
+            };
+            sink ^= u64::from(black_box(read).map_or(0, f32::to_bits));
         }
         sink
     }
@@ -184,7 +198,8 @@ fn loudness_cost_report() {
         let [c1, c2] = k_weighting(SR as f32);
         let filt = (0..ch).map(|_| [Biquad::new(c1), Biquad::new(c2)]).collect();
         cases.push(Box::new(KOnly { ch, filt, raw: raw[..ch].to_vec(), acc: Box::new([0.0; 16]) }));
-        cases.push(Box::new(LibPre::new(&raw, ch)));
+        cases.push(Box::new(LibPre::new(&raw, ch, false)));
+        cases.push(Box::new(LibPre::new(&raw, ch, true)));
     }
     let mut sink = 0u64;
     for c in &mut cases {
