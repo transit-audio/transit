@@ -100,6 +100,8 @@ mod note_out;
 #[cfg(test)]
 mod port_limit_tests;
 mod probe;
+#[cfg(test)]
+mod process_first_use_tests;
 #[cfg(target_os = "linux")]
 mod run_loop;
 mod state;
