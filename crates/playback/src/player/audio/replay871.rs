@@ -12,15 +12,38 @@
 //!
 //! The production path, driven step by step with no thread and no wall clock:
 //! - each stream's callbacks through its own `Observer::record` into its observation lane;
-//! - the clock worker's own `Pump::step` (pin, drain, fit, settle, placement service, publish) at
-//!   the event's host time ([`crate::device_clock::service::replay871::Lane`]);
-//! - the audio thread's snapshot reader at the event's host time;
-//! - for the DAW events, the callback's own `Audio::fill`, which latches a Record through the
-//!   transport (`start_basis`, the wait and the fallback) with the map and host time the snapshot
-//!   gave, as `render.rs` sets them at the top of every callback;
-//! - the recording placement through the input worker's own `Mapping` (published to the take's
-//!   reader), with a replica [`observed::Start`] stepped over the worker's own history after each
-//!   step to name the evidence it chose (checked against what the reader published).
+//! - the clock worker's own `Pump::step` (pin, drain, fit, settle, placement service, publication)
+//!   at the event's host time ([`crate::device_clock::service::replay871::Lane`]);
+//! - the audio thread's own snapshot reader (`SnapshotReader::poll_with`) at the event's host time;
+//! - the callback's own `Audio::fill` for the DAW events: the transport's latch (`start_basis`,
+//!   the wait, the retry, the fallback), the heard record, live MIDI service and capture;
+//! - the input worker's own recording placement (`mapping::Mapping::service`), whose placing
+//!   start, committed placement and evidence are printed from the worker's own state
+//!   (`InputStart::placing_for_test`) and checked against what the take's reader published.
+//!
+//! WIRING REPRODUCED BY HAND, NOT WITNESSED (each line of production the harness stands in for):
+//! - the render's snapshot poll and clock set at the top of every callback (`player/audio/render.rs`
+//!   324-327): here one host time serves both the poll and `clock_now`, where production reads
+//!   the host clock twice;
+//! - the device adapter's output-delay hand-off and chunking (`player/device.rs` 711-722): here
+//!   `set_output_delay` with the stream's newest stamp and chunks of 512 frames with `set_rest`;
+//! - the output observation recorded before the render (`player/device.rs` 769-770): here the trace
+//!   orders the `obs` before its `daw.render`;
+//! - the input callback's duplex position publish (`record.rs` 380) and the monitor reader's read
+//!   publish (`record/monitor.rs` 357): here the `daw.input-progress` and `daw.read-progress`
+//!   events with values the generator chose;
+//! - the recording preparation (`record.rs` 713-725 and `device_clock/service.rs` 246-254:
+//!   `mark_audio`, `mapping::pair`, the placement queue push and the worker's unpark): here
+//!   `daw.arm` makes the same calls but the take writer, its history and `Recorder` are absent, and
+//!   the latch round trip is computed as `Recorder::latch_round_trip` computes it (`record.rs`
+//!   756-764);
+//! - the lane and worker construction (`device_clock.rs` 577-588 `stream_clock`,
+//!   `device_clock/service.rs` 173-197 `prepare` and 219-229 the worker thread's loop): here the
+//!   lane is built field by field with an explicit key, `prepare` is the production one, and the
+//!   worker's loop and park are replaced by the trace's `step` events;
+//! - the Audio state itself comes from the transport tests' fixture (`player/audio/tests.rs`
+//!   `fixture_on`), and live MIDI from the MIDI tests' rig set-up (`player/audio/midi/tests.rs`
+//!   `Rig::new`), not from a device open.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::tests::{fixture_on, make};
@@ -28,7 +51,7 @@ use super::*;
 use crate::device_clock::service::replay871::{Lane, Offered, conversion, key_text, opt, quality};
 use crate::device_clock::{ClockKey, ClockMap, Direction, Quality, Stamp};
 use crate::record::start::mapping::{self, InputStart};
-use crate::record::start::observed::{Basis, Decision, Ordinal, Placement, Start};
+use crate::record::start::observed::{Basis, Decision, Placement};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use transit_model::Session;
@@ -213,8 +236,8 @@ struct Take {
     reader: start::Reader,
     input: InputStart,
     lane: String,
-    /// The replica of the worker's placement: created at the step that first sees the start.
-    replica: Option<Start>,
+    /// The worker's placing start was printed.
+    placing: bool,
     placed: Option<Placement>,
     failed: bool,
 }
@@ -354,7 +377,7 @@ impl Replay {
                 let name = e.stream().to_string();
                 let lines = self.lane(e).step(seq, &name, e.now());
                 self.out.extend(lines);
-                self.after_step(seq, &name, e.now());
+                self.after_step(seq, &name);
             }
             "read" => {
                 let name = e.stream().to_string();
@@ -482,7 +505,7 @@ impl Replay {
         let input = input.with_lifetime(finished);
         self.lanes.get_mut(&lane_name).unwrap().arm(placement);
         let daw = self.daw.as_mut().expect("a DAW");
-        daw.take = Some(Take { reader, input, lane: lane_name.clone(), replica: None, placed: None, failed: false });
+        daw.take = Some(Take { reader, input, lane: lane_name.clone(), placing: false, placed: None, failed: false });
         daw.status = String::new();
         daw.heard_delay = false;
         self.out.push(format!("{seq} daw.arm {lane_name} press={}", opt(press.map(|p| p.host_ns))));
@@ -502,40 +525,33 @@ impl Replay {
         self.out.push(format!("{} daw.record sent", e.seq));
     }
 
-    /// After an input worker step: the replica placement on the worker's own history, the evidence
-    /// it chose, and the reader's published result checked against it.
-    fn after_step(&mut self, seq: u64, name: &str, now: Option<u64>) {
+    /// After an input worker step: the worker's own placing start (printed once it exists), its
+    /// committed placement with the observed decision it rests on, and the take's reader checked to
+    /// have published that placement.
+    fn after_step(&mut self, seq: u64, name: &str) {
         let Some(daw) = self.daw.as_mut() else { return };
         let Some(take) = daw.take.as_mut().filter(|t| t.lane == name) else { return };
-        let history = self.lanes[name].history().expect("an input lane keeps its history");
-        if take.placed.is_none() && !take.failed {
-            match take.reader.status() {
-                start::Status::Started(point) => {
-                    let reader = &take.reader;
-                    let replica = take.replica.get_or_insert_with(|| {
-                        let frame = reader.fallback().and_then(|f| f.input_frame);
-                        let ordinal = frame.zip(reader.duplex_origin()).map(|(frame, origin)| Ordinal { frame, origin });
-                        let start = Start::new(point.host_ns, ordinal, now);
-                        self.out.push(format!(
-                            "{seq} daw.placing t_ns={} ordinal={} deadline={}",
-                            point.host_ns,
-                            ordinal.map_or("none".to_string(), |o| format!("{} origin={}", o.frame, o.origin)),
-                            start.deadline_ns()
-                        ));
-                        start
-                    });
-                    let placement = replica.step(history, now);
-                    if placement != Placement::Pending {
-                        take.placed = Some(placement);
-                        let evidence = replica.observed().map_or("none".to_string(), decision_text);
-                        self.out.push(format!("{seq} daw.placed {} evidence=({evidence})", placement_text(placement)));
-                    }
-                }
-                start::Status::Failed(_) | start::Status::Cancelled => take.failed = true,
-                _ => {}
-            }
+        let (placing, placement) = take.input.placing_for_test();
+        if let Some(start) = placing.filter(|_| !take.placing) {
+            take.placing = true;
+            let (t_ns, ordinal) = start.latch_for_test();
+            self.out.push(format!(
+                "{seq} daw.placing t_ns={t_ns} ordinal={} deadline={}",
+                ordinal.map_or("none".to_string(), |o| format!("{} origin={}", o.frame, o.origin)),
+                start.deadline_ns()
+            ));
         }
-        // What the take's reader published is what the replica placed.
+        if take.placed.is_none()
+            && let Some(placement) = placement.filter(|p| *p != Placement::Pending)
+        {
+            take.placed = Some(placement);
+            let evidence = placing.and_then(|s| s.observed()).map_or("none".to_string(), decision_text);
+            self.out.push(format!("{seq} daw.placed {} evidence=({evidence})", placement_text(placement)));
+        }
+        if matches!(take.reader.status(), start::Status::Failed(_) | start::Status::Cancelled) {
+            take.failed = true;
+        }
+        // What the take's reader published is the placement the worker committed.
         let published = take.input.frame();
         let agrees = match (take.placed, published) {
             (None, Ok(None)) => true,
@@ -544,7 +560,7 @@ impl Replay {
             (Some(Placement::Refused(r)), Err(text)) => mapping::refusal_text(mapping::REFUSED + r.index()) == Some(text),
             _ => false,
         };
-        assert!(agrees, "seq {seq}: the reader published {published:?}, the replica placed {:?}", take.placed);
+        assert!(agrees, "seq {seq}: the reader published {published:?}, the worker placed {:?}", take.placed);
     }
 
     fn check(&mut self, seq: u64) {
