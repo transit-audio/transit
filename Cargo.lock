@@ -4161,6 +4161,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "transit-audio-loudness"
+version = "0.1.0"
+source = "git+https://github.com/transit-audio/transit-libs?rev=272f8611ad48f37ecce5575cd1ba1071b33871d8#272f8611ad48f37ecce5575cd1ba1071b33871d8"
+dependencies = [
+ "transit-math-portable",
+]
+
+[[package]]
 name = "transit-audio-pcm"
 version = "0.1.0"
 source = "git+https://github.com/transit-audio/transit-libs?rev=6dfb89fa89c16cb44842b419c1937a046e9a9ef9#6dfb89fa89c16cb44842b419c1937a046e9a9ef9"
@@ -4229,6 +4237,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
+ "transit-audio-loudness",
  "transit-dsp",
  "transit-granular",
  "transit-instrument-core",
@@ -4329,6 +4338,14 @@ dependencies = [
  "libm",
  "rustfft",
  "transit-rt",
+]
+
+[[package]]
+name = "transit-math-portable"
+version = "0.1.0"
+source = "git+https://github.com/transit-audio/transit-libs?rev=272f8611ad48f37ecce5575cd1ba1071b33871d8#272f8611ad48f37ecce5575cd1ba1071b33871d8"
+dependencies = [
+ "libm",
 ]
 
 [[package]]

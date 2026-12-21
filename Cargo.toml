@@ -92,6 +92,8 @@ midir = "=0.10.4"
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "82a24b006eefa036b43c09a67fb9a3fbd17ffe63" }
 # Signed little-endian PCM samples of the WASAPI and ASIO adapters (#859).
 transit-audio-pcm = { version = "0.1.0", git = "https://github.com/transit-audio/transit-libs", rev = "6dfb89fa89c16cb44842b419c1937a046e9a9ef9" }
+# Gated integrated loudness of the live loudness meter (#869).
+transit-audio-loudness = { version = "0.1.0", git = "https://github.com/transit-audio/transit-libs", rev = "272f8611ad48f37ecce5575cd1ba1071b33871d8" }
 
 # Windows SDK versions are shared; each consumer selects only the APIs it uses. The 0.54 and 0.56
 # `windows` copies in Cargo.lock come from dependencies and stay.
