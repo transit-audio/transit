@@ -1,0 +1,380 @@
+format transit-device-clock-replay/1
+case replay871_restart_new_generation
+source e55aa592
+host-origin synthetic
+profile horizon_ns=100000000 fit_points=64 fit_spacing_ns=4000000 min_fit_span_ns=100000000 step_recovery_points=4 rate_gate=0.995..1.005 host_slope_gate=0.995..1.005 max_residual_ns=2000000 max_estimate_backstep_ns=2000000 lane=128 drain=128
+preroll none
+note output generation 21 replaced by generation 22 at 400 ms
+stream o1 generation=21 domain=21 direction=output rate=48000 lane=128
+stream o2 generation=22 domain=22 direction=output rate=48000 lane=128
+events
+1 open o1
+2 obs o1 first_frame=0 frames=256 rate=48000 host=1000500000 bcb=1000500000 bfr=1002500000 quality=BackendEstimate unc=none disc=0
+3 step o1 now=1005000000
+4 obs o1 first_frame=256 frames=256 rate=48000 host=1005833333 bcb=1005833333 bfr=1007833333 quality=BackendEstimate unc=none disc=0
+5 step o1 now=1010000000
+6 obs o1 first_frame=512 frames=256 rate=48000 host=1011166666 bcb=1011166666 bfr=1013166666 quality=BackendEstimate unc=none disc=0
+7 step o1 now=1015000000
+8 obs o1 first_frame=768 frames=256 rate=48000 host=1016500000 bcb=1016500000 bfr=1018500000 quality=BackendEstimate unc=none disc=0
+9 step o1 now=1020000000
+10 obs o1 first_frame=1024 frames=256 rate=48000 host=1021833333 bcb=1021833333 bfr=1023833333 quality=BackendEstimate unc=none disc=0
+11 step o1 now=1025000000
+12 obs o1 first_frame=1280 frames=256 rate=48000 host=1027166666 bcb=1027166666 bfr=1029166666 quality=BackendEstimate unc=none disc=0
+13 step o1 now=1030000000
+14 obs o1 first_frame=1536 frames=256 rate=48000 host=1032500000 bcb=1032500000 bfr=1034500000 quality=BackendEstimate unc=none disc=0
+15 step o1 now=1035000000
+16 obs o1 first_frame=1792 frames=256 rate=48000 host=1037833333 bcb=1037833333 bfr=1039833333 quality=BackendEstimate unc=none disc=0
+17 step o1 now=1040000000
+18 obs o1 first_frame=2048 frames=256 rate=48000 host=1043166666 bcb=1043166666 bfr=1045166666 quality=BackendEstimate unc=none disc=0
+19 step o1 now=1045000000
+20 obs o1 first_frame=2304 frames=256 rate=48000 host=1048500000 bcb=1048500000 bfr=1050500000 quality=BackendEstimate unc=none disc=0
+21 step o1 now=1050000000
+22 obs o1 first_frame=2560 frames=256 rate=48000 host=1053833333 bcb=1053833333 bfr=1055833333 quality=BackendEstimate unc=none disc=0
+23 step o1 now=1055000000
+24 obs o1 first_frame=2816 frames=256 rate=48000 host=1059166666 bcb=1059166666 bfr=1061166666 quality=BackendEstimate unc=none disc=0
+25 step o1 now=1060000000
+26 obs o1 first_frame=3072 frames=256 rate=48000 host=1064500000 bcb=1064500000 bfr=1066500000 quality=BackendEstimate unc=none disc=0
+27 step o1 now=1065000000
+28 obs o1 first_frame=3328 frames=256 rate=48000 host=1069833333 bcb=1069833333 bfr=1071833333 quality=BackendEstimate unc=none disc=0
+29 step o1 now=1070000000
+30 step o1 now=1075000000
+31 obs o1 first_frame=3584 frames=256 rate=48000 host=1075166666 bcb=1075166666 bfr=1077166666 quality=BackendEstimate unc=none disc=0
+32 step o1 now=1080000000
+33 obs o1 first_frame=3840 frames=256 rate=48000 host=1080500000 bcb=1080500000 bfr=1082500000 quality=BackendEstimate unc=none disc=0
+34 step o1 now=1085000000
+35 obs o1 first_frame=4096 frames=256 rate=48000 host=1085833333 bcb=1085833333 bfr=1087833333 quality=BackendEstimate unc=none disc=0
+36 step o1 now=1090000000
+37 obs o1 first_frame=4352 frames=256 rate=48000 host=1091166666 bcb=1091166666 bfr=1093166666 quality=BackendEstimate unc=none disc=0
+38 step o1 now=1095000000
+39 obs o1 first_frame=4608 frames=256 rate=48000 host=1096500000 bcb=1096500000 bfr=1098500000 quality=BackendEstimate unc=none disc=0
+40 step o1 now=1100000000
+41 obs o1 first_frame=4864 frames=256 rate=48000 host=1101833333 bcb=1101833333 bfr=1103833333 quality=BackendEstimate unc=none disc=0
+42 step o1 now=1105000000
+43 obs o1 first_frame=5120 frames=256 rate=48000 host=1107166666 bcb=1107166666 bfr=1109166666 quality=BackendEstimate unc=none disc=0
+44 step o1 now=1110000000
+45 obs o1 first_frame=5376 frames=256 rate=48000 host=1112500000 bcb=1112500000 bfr=1114500000 quality=BackendEstimate unc=none disc=0
+46 step o1 now=1115000000
+47 obs o1 first_frame=5632 frames=256 rate=48000 host=1117833333 bcb=1117833333 bfr=1119833333 quality=BackendEstimate unc=none disc=0
+48 step o1 now=1120000000
+49 obs o1 first_frame=5888 frames=256 rate=48000 host=1123166666 bcb=1123166666 bfr=1125166666 quality=BackendEstimate unc=none disc=0
+50 step o1 now=1125000000
+51 obs o1 first_frame=6144 frames=256 rate=48000 host=1128500000 bcb=1128500000 bfr=1130500000 quality=BackendEstimate unc=none disc=0
+52 step o1 now=1130000000
+53 obs o1 first_frame=6400 frames=256 rate=48000 host=1133833333 bcb=1133833333 bfr=1135833333 quality=BackendEstimate unc=none disc=0
+54 step o1 now=1135000000
+55 obs o1 first_frame=6656 frames=256 rate=48000 host=1139166666 bcb=1139166666 bfr=1141166666 quality=BackendEstimate unc=none disc=0
+56 step o1 now=1140000000
+57 obs o1 first_frame=6912 frames=256 rate=48000 host=1144500000 bcb=1144500000 bfr=1146500000 quality=BackendEstimate unc=none disc=0
+58 step o1 now=1145000000
+59 obs o1 first_frame=7168 frames=256 rate=48000 host=1149833333 bcb=1149833333 bfr=1151833333 quality=BackendEstimate unc=none disc=0
+60 step o1 now=1150000000
+61 step o1 now=1155000000
+62 obs o1 first_frame=7424 frames=256 rate=48000 host=1155166666 bcb=1155166666 bfr=1157166666 quality=BackendEstimate unc=none disc=0
+63 step o1 now=1160000000
+64 obs o1 first_frame=7680 frames=256 rate=48000 host=1160500000 bcb=1160500000 bfr=1162500000 quality=BackendEstimate unc=none disc=0
+65 step o1 now=1165000000
+66 obs o1 first_frame=7936 frames=256 rate=48000 host=1165833333 bcb=1165833333 bfr=1167833333 quality=BackendEstimate unc=none disc=0
+67 step o1 now=1170000000
+68 obs o1 first_frame=8192 frames=256 rate=48000 host=1171166666 bcb=1171166666 bfr=1173166666 quality=BackendEstimate unc=none disc=0
+69 step o1 now=1175000000
+70 obs o1 first_frame=8448 frames=256 rate=48000 host=1176500000 bcb=1176500000 bfr=1178500000 quality=BackendEstimate unc=none disc=0
+71 step o1 now=1180000000
+72 obs o1 first_frame=8704 frames=256 rate=48000 host=1181833333 bcb=1181833333 bfr=1183833333 quality=BackendEstimate unc=none disc=0
+73 step o1 now=1185000000
+74 obs o1 first_frame=8960 frames=256 rate=48000 host=1187166666 bcb=1187166666 bfr=1189166666 quality=BackendEstimate unc=none disc=0
+75 step o1 now=1190000000
+76 obs o1 first_frame=9216 frames=256 rate=48000 host=1192500000 bcb=1192500000 bfr=1194500000 quality=BackendEstimate unc=none disc=0
+77 step o1 now=1195000000
+78 obs o1 first_frame=9472 frames=256 rate=48000 host=1197833333 bcb=1197833333 bfr=1199833333 quality=BackendEstimate unc=none disc=0
+79 step o1 now=1200000000
+80 obs o1 first_frame=9728 frames=256 rate=48000 host=1203166666 bcb=1203166666 bfr=1205166666 quality=BackendEstimate unc=none disc=0
+81 step o1 now=1205000000
+82 obs o1 first_frame=9984 frames=256 rate=48000 host=1208500000 bcb=1208500000 bfr=1210500000 quality=BackendEstimate unc=none disc=0
+83 step o1 now=1210000000
+84 obs o1 first_frame=10240 frames=256 rate=48000 host=1213833333 bcb=1213833333 bfr=1215833333 quality=BackendEstimate unc=none disc=0
+85 step o1 now=1215000000
+86 obs o1 first_frame=10496 frames=256 rate=48000 host=1219166666 bcb=1219166666 bfr=1221166666 quality=BackendEstimate unc=none disc=0
+87 step o1 now=1220000000
+88 obs o1 first_frame=10752 frames=256 rate=48000 host=1224500000 bcb=1224500000 bfr=1226500000 quality=BackendEstimate unc=none disc=0
+89 step o1 now=1225000000
+90 obs o1 first_frame=11008 frames=256 rate=48000 host=1229833333 bcb=1229833333 bfr=1231833333 quality=BackendEstimate unc=none disc=0
+91 step o1 now=1230000000
+92 step o1 now=1235000000
+93 obs o1 first_frame=11264 frames=256 rate=48000 host=1235166666 bcb=1235166666 bfr=1237166666 quality=BackendEstimate unc=none disc=0
+94 step o1 now=1240000000
+95 obs o1 first_frame=11520 frames=256 rate=48000 host=1240500000 bcb=1240500000 bfr=1242500000 quality=BackendEstimate unc=none disc=0
+96 step o1 now=1245000000
+97 obs o1 first_frame=11776 frames=256 rate=48000 host=1245833333 bcb=1245833333 bfr=1247833333 quality=BackendEstimate unc=none disc=0
+98 step o1 now=1250000000
+99 obs o1 first_frame=12032 frames=256 rate=48000 host=1251166666 bcb=1251166666 bfr=1253166666 quality=BackendEstimate unc=none disc=0
+100 step o1 now=1255000000
+101 obs o1 first_frame=12288 frames=256 rate=48000 host=1256500000 bcb=1256500000 bfr=1258500000 quality=BackendEstimate unc=none disc=0
+102 step o1 now=1260000000
+103 obs o1 first_frame=12544 frames=256 rate=48000 host=1261833333 bcb=1261833333 bfr=1263833333 quality=BackendEstimate unc=none disc=0
+104 step o1 now=1265000000
+105 obs o1 first_frame=12800 frames=256 rate=48000 host=1267166666 bcb=1267166666 bfr=1269166666 quality=BackendEstimate unc=none disc=0
+106 step o1 now=1270000000
+107 obs o1 first_frame=13056 frames=256 rate=48000 host=1272500000 bcb=1272500000 bfr=1274500000 quality=BackendEstimate unc=none disc=0
+108 step o1 now=1275000000
+109 obs o1 first_frame=13312 frames=256 rate=48000 host=1277833333 bcb=1277833333 bfr=1279833333 quality=BackendEstimate unc=none disc=0
+110 step o1 now=1280000000
+111 obs o1 first_frame=13568 frames=256 rate=48000 host=1283166666 bcb=1283166666 bfr=1285166666 quality=BackendEstimate unc=none disc=0
+112 step o1 now=1285000000
+113 obs o1 first_frame=13824 frames=256 rate=48000 host=1288500000 bcb=1288500000 bfr=1290500000 quality=BackendEstimate unc=none disc=0
+114 step o1 now=1290000000
+115 obs o1 first_frame=14080 frames=256 rate=48000 host=1293833333 bcb=1293833333 bfr=1295833333 quality=BackendEstimate unc=none disc=0
+116 step o1 now=1295000000
+117 obs o1 first_frame=14336 frames=256 rate=48000 host=1299166666 bcb=1299166666 bfr=1301166666 quality=BackendEstimate unc=none disc=0
+118 step o1 now=1300000000
+119 obs o1 first_frame=14592 frames=256 rate=48000 host=1304500000 bcb=1304500000 bfr=1306500000 quality=BackendEstimate unc=none disc=0
+120 step o1 now=1305000000
+121 obs o1 first_frame=14848 frames=256 rate=48000 host=1309833333 bcb=1309833333 bfr=1311833333 quality=BackendEstimate unc=none disc=0
+122 step o1 now=1310000000
+123 step o1 now=1315000000
+124 obs o1 first_frame=15104 frames=256 rate=48000 host=1315166666 bcb=1315166666 bfr=1317166666 quality=BackendEstimate unc=none disc=0
+125 step o1 now=1320000000
+126 obs o1 first_frame=15360 frames=256 rate=48000 host=1320500000 bcb=1320500000 bfr=1322500000 quality=BackendEstimate unc=none disc=0
+127 step o1 now=1325000000
+128 obs o1 first_frame=15616 frames=256 rate=48000 host=1325833333 bcb=1325833333 bfr=1327833333 quality=BackendEstimate unc=none disc=0
+129 step o1 now=1330000000
+130 obs o1 first_frame=15872 frames=256 rate=48000 host=1331166666 bcb=1331166666 bfr=1333166666 quality=BackendEstimate unc=none disc=0
+131 step o1 now=1335000000
+132 obs o1 first_frame=16128 frames=256 rate=48000 host=1336500000 bcb=1336500000 bfr=1338500000 quality=BackendEstimate unc=none disc=0
+133 step o1 now=1340000000
+134 obs o1 first_frame=16384 frames=256 rate=48000 host=1341833333 bcb=1341833333 bfr=1343833333 quality=BackendEstimate unc=none disc=0
+135 step o1 now=1345000000
+136 obs o1 first_frame=16640 frames=256 rate=48000 host=1347166666 bcb=1347166666 bfr=1349166666 quality=BackendEstimate unc=none disc=0
+137 step o1 now=1350000000
+138 obs o1 first_frame=16896 frames=256 rate=48000 host=1352500000 bcb=1352500000 bfr=1354500000 quality=BackendEstimate unc=none disc=0
+139 step o1 now=1355000000
+140 obs o1 first_frame=17152 frames=256 rate=48000 host=1357833333 bcb=1357833333 bfr=1359833333 quality=BackendEstimate unc=none disc=0
+141 step o1 now=1360000000
+142 obs o1 first_frame=17408 frames=256 rate=48000 host=1363166666 bcb=1363166666 bfr=1365166666 quality=BackendEstimate unc=none disc=0
+143 step o1 now=1365000000
+144 obs o1 first_frame=17664 frames=256 rate=48000 host=1368500000 bcb=1368500000 bfr=1370500000 quality=BackendEstimate unc=none disc=0
+145 step o1 now=1370000000
+146 obs o1 first_frame=17920 frames=256 rate=48000 host=1373833333 bcb=1373833333 bfr=1375833333 quality=BackendEstimate unc=none disc=0
+147 step o1 now=1375000000
+148 obs o1 first_frame=18176 frames=256 rate=48000 host=1379166666 bcb=1379166666 bfr=1381166666 quality=BackendEstimate unc=none disc=0
+149 step o1 now=1380000000
+150 obs o1 first_frame=18432 frames=256 rate=48000 host=1384500000 bcb=1384500000 bfr=1386500000 quality=BackendEstimate unc=none disc=0
+151 step o1 now=1385000000
+152 obs o1 first_frame=18688 frames=256 rate=48000 host=1389833333 bcb=1389833333 bfr=1391833333 quality=BackendEstimate unc=none disc=0
+153 step o1 now=1390000000
+154 step o1 now=1395000000
+155 obs o1 first_frame=18944 frames=256 rate=48000 host=1395166666 bcb=1395166666 bfr=1397166666 quality=BackendEstimate unc=none disc=0
+156 open o2
+157 step o1 now=1400000000
+158 read o1 now=1400000000
+159 obs o2 first_frame=0 frames=256 rate=48000 host=1400500000 bcb=1400500000 bfr=1402500000 quality=BackendEstimate unc=none disc=0
+160 close o1
+161 step o2 now=1405000000
+162 obs o2 first_frame=256 frames=256 rate=48000 host=1405833333 bcb=1405833333 bfr=1407833333 quality=BackendEstimate unc=none disc=0
+163 step o2 now=1410000000
+164 obs o2 first_frame=512 frames=256 rate=48000 host=1411166666 bcb=1411166666 bfr=1413166666 quality=BackendEstimate unc=none disc=0
+165 step o2 now=1415000000
+166 obs o2 first_frame=768 frames=256 rate=48000 host=1416500000 bcb=1416500000 bfr=1418500000 quality=BackendEstimate unc=none disc=0
+167 step o2 now=1420000000
+168 obs o2 first_frame=1024 frames=256 rate=48000 host=1421833333 bcb=1421833333 bfr=1423833333 quality=BackendEstimate unc=none disc=0
+169 step o2 now=1425000000
+170 obs o2 first_frame=1280 frames=256 rate=48000 host=1427166666 bcb=1427166666 bfr=1429166666 quality=BackendEstimate unc=none disc=0
+171 step o2 now=1430000000
+172 obs o2 first_frame=1536 frames=256 rate=48000 host=1432500000 bcb=1432500000 bfr=1434500000 quality=BackendEstimate unc=none disc=0
+173 step o2 now=1435000000
+174 obs o2 first_frame=1792 frames=256 rate=48000 host=1437833333 bcb=1437833333 bfr=1439833333 quality=BackendEstimate unc=none disc=0
+175 step o2 now=1440000000
+176 obs o2 first_frame=2048 frames=256 rate=48000 host=1443166666 bcb=1443166666 bfr=1445166666 quality=BackendEstimate unc=none disc=0
+177 step o2 now=1445000000
+178 obs o2 first_frame=2304 frames=256 rate=48000 host=1448500000 bcb=1448500000 bfr=1450500000 quality=BackendEstimate unc=none disc=0
+179 step o2 now=1450000000
+180 read o2 now=1450000000
+181 f2h o2 now=1450000000 frame=19200
+182 f2h o2 now=1450000000 frame=24000
+183 h2f o2 now=1450000000 host=1450000000
+184 f2h o1 now=1450000000 frame=19000
+185 f2h o1 now=1450000000 frame=19000 key=22/22/output
+186 f2h o2 now=1450000000 frame=4000 key=21/21/output
+187 obs o2 first_frame=2560 frames=256 rate=48000 host=1453833333 bcb=1453833333 bfr=1455833333 quality=BackendEstimate unc=none disc=0
+188 step o2 now=1455000000
+189 obs o2 first_frame=2816 frames=256 rate=48000 host=1459166666 bcb=1459166666 bfr=1461166666 quality=BackendEstimate unc=none disc=0
+190 step o2 now=1460000000
+191 obs o2 first_frame=3072 frames=256 rate=48000 host=1464500000 bcb=1464500000 bfr=1466500000 quality=BackendEstimate unc=none disc=0
+192 step o2 now=1465000000
+193 obs o2 first_frame=3328 frames=256 rate=48000 host=1469833333 bcb=1469833333 bfr=1471833333 quality=BackendEstimate unc=none disc=0
+194 step o2 now=1470000000
+195 step o2 now=1475000000
+196 obs o2 first_frame=3584 frames=256 rate=48000 host=1475166666 bcb=1475166666 bfr=1477166666 quality=BackendEstimate unc=none disc=0
+197 step o2 now=1480000000
+198 obs o2 first_frame=3840 frames=256 rate=48000 host=1480500000 bcb=1480500000 bfr=1482500000 quality=BackendEstimate unc=none disc=0
+199 step o2 now=1485000000
+200 obs o2 first_frame=4096 frames=256 rate=48000 host=1485833333 bcb=1485833333 bfr=1487833333 quality=BackendEstimate unc=none disc=0
+201 step o2 now=1490000000
+202 obs o2 first_frame=4352 frames=256 rate=48000 host=1491166666 bcb=1491166666 bfr=1493166666 quality=BackendEstimate unc=none disc=0
+203 step o2 now=1495000000
+204 obs o2 first_frame=4608 frames=256 rate=48000 host=1496500000 bcb=1496500000 bfr=1498500000 quality=BackendEstimate unc=none disc=0
+205 read o2 now=1499000000
+206 f2h o2 now=1499000000 frame=19200
+207 f2h o2 now=1499000000 frame=24000
+208 h2f o2 now=1499000000 host=1499000000
+209 f2h o1 now=1499000000 frame=19000
+210 f2h o1 now=1499000000 frame=19000 key=22/22/output
+211 f2h o2 now=1499000000 frame=4000 key=21/21/output
+212 step o2 now=1500000000
+213 read o2 now=1500000000
+214 f2h o2 now=1500000000 frame=19200
+215 f2h o2 now=1500000000 frame=24000
+216 h2f o2 now=1500000000 host=1500000000
+217 f2h o1 now=1500000000 frame=19000
+218 f2h o1 now=1500000000 frame=19000 key=22/22/output
+219 f2h o2 now=1500000000 frame=4000 key=21/21/output
+220 obs o2 first_frame=4864 frames=256 rate=48000 host=1501833333 bcb=1501833333 bfr=1503833333 quality=BackendEstimate unc=none disc=0
+221 step o2 now=1505000000
+222 obs o2 first_frame=5120 frames=256 rate=48000 host=1507166666 bcb=1507166666 bfr=1509166666 quality=BackendEstimate unc=none disc=0
+223 step o2 now=1510000000
+224 obs o2 first_frame=5376 frames=256 rate=48000 host=1512500000 bcb=1512500000 bfr=1514500000 quality=BackendEstimate unc=none disc=0
+225 step o2 now=1515000000
+226 obs o2 first_frame=5632 frames=256 rate=48000 host=1517833333 bcb=1517833333 bfr=1519833333 quality=BackendEstimate unc=none disc=0
+227 step o2 now=1520000000
+228 obs o2 first_frame=5888 frames=256 rate=48000 host=1523166666 bcb=1523166666 bfr=1525166666 quality=BackendEstimate unc=none disc=0
+229 step o2 now=1525000000
+230 obs o2 first_frame=6144 frames=256 rate=48000 host=1528500000 bcb=1528500000 bfr=1530500000 quality=BackendEstimate unc=none disc=0
+231 step o2 now=1530000000
+232 obs o2 first_frame=6400 frames=256 rate=48000 host=1533833333 bcb=1533833333 bfr=1535833333 quality=BackendEstimate unc=none disc=0
+233 step o2 now=1535000000
+234 obs o2 first_frame=6656 frames=256 rate=48000 host=1539166666 bcb=1539166666 bfr=1541166666 quality=BackendEstimate unc=none disc=0
+235 step o2 now=1540000000
+236 obs o2 first_frame=6912 frames=256 rate=48000 host=1544500000 bcb=1544500000 bfr=1546500000 quality=BackendEstimate unc=none disc=0
+237 step o2 now=1545000000
+238 obs o2 first_frame=7168 frames=256 rate=48000 host=1549833333 bcb=1549833333 bfr=1551833333 quality=BackendEstimate unc=none disc=0
+239 step o2 now=1550000000
+240 step o2 now=1555000000
+241 obs o2 first_frame=7424 frames=256 rate=48000 host=1555166666 bcb=1555166666 bfr=1557166666 quality=BackendEstimate unc=none disc=0
+242 step o2 now=1560000000
+243 obs o2 first_frame=7680 frames=256 rate=48000 host=1560500000 bcb=1560500000 bfr=1562500000 quality=BackendEstimate unc=none disc=0
+244 step o2 now=1565000000
+245 obs o2 first_frame=7936 frames=256 rate=48000 host=1565833333 bcb=1565833333 bfr=1567833333 quality=BackendEstimate unc=none disc=0
+246 step o2 now=1570000000
+247 obs o2 first_frame=8192 frames=256 rate=48000 host=1571166666 bcb=1571166666 bfr=1573166666 quality=BackendEstimate unc=none disc=0
+248 step o2 now=1575000000
+249 obs o2 first_frame=8448 frames=256 rate=48000 host=1576500000 bcb=1576500000 bfr=1578500000 quality=BackendEstimate unc=none disc=0
+250 step o2 now=1580000000
+251 obs o2 first_frame=8704 frames=256 rate=48000 host=1581833333 bcb=1581833333 bfr=1583833333 quality=BackendEstimate unc=none disc=0
+252 step o2 now=1585000000
+253 obs o2 first_frame=8960 frames=256 rate=48000 host=1587166666 bcb=1587166666 bfr=1589166666 quality=BackendEstimate unc=none disc=0
+254 step o2 now=1590000000
+255 obs o2 first_frame=9216 frames=256 rate=48000 host=1592500000 bcb=1592500000 bfr=1594500000 quality=BackendEstimate unc=none disc=0
+256 step o2 now=1595000000
+257 obs o2 first_frame=9472 frames=256 rate=48000 host=1597833333 bcb=1597833333 bfr=1599833333 quality=BackendEstimate unc=none disc=0
+258 step o2 now=1600000000
+259 read o2 now=1600000000
+260 f2h o2 now=1600000000 frame=19200
+261 f2h o2 now=1600000000 frame=24000
+262 h2f o2 now=1600000000 host=1600000000
+263 f2h o1 now=1600000000 frame=19000
+264 f2h o1 now=1600000000 frame=19000 key=22/22/output
+265 f2h o2 now=1600000000 frame=4000 key=21/21/output
+266 obs o2 first_frame=9728 frames=256 rate=48000 host=1603166666 bcb=1603166666 bfr=1605166666 quality=BackendEstimate unc=none disc=0
+267 step o2 now=1605000000
+268 obs o2 first_frame=9984 frames=256 rate=48000 host=1608500000 bcb=1608500000 bfr=1610500000 quality=BackendEstimate unc=none disc=0
+269 step o2 now=1610000000
+270 obs o2 first_frame=10240 frames=256 rate=48000 host=1613833333 bcb=1613833333 bfr=1615833333 quality=BackendEstimate unc=none disc=0
+271 step o2 now=1615000000
+272 obs o2 first_frame=10496 frames=256 rate=48000 host=1619166666 bcb=1619166666 bfr=1621166666 quality=BackendEstimate unc=none disc=0
+273 step o2 now=1620000000
+274 obs o2 first_frame=10752 frames=256 rate=48000 host=1624500000 bcb=1624500000 bfr=1626500000 quality=BackendEstimate unc=none disc=0
+275 step o2 now=1625000000
+276 obs o2 first_frame=11008 frames=256 rate=48000 host=1629833333 bcb=1629833333 bfr=1631833333 quality=BackendEstimate unc=none disc=0
+277 step o2 now=1630000000
+278 step o2 now=1635000000
+279 obs o2 first_frame=11264 frames=256 rate=48000 host=1635166666 bcb=1635166666 bfr=1637166666 quality=BackendEstimate unc=none disc=0
+280 step o2 now=1640000000
+281 obs o2 first_frame=11520 frames=256 rate=48000 host=1640500000 bcb=1640500000 bfr=1642500000 quality=BackendEstimate unc=none disc=0
+282 step o2 now=1645000000
+283 obs o2 first_frame=11776 frames=256 rate=48000 host=1645833333 bcb=1645833333 bfr=1647833333 quality=BackendEstimate unc=none disc=0
+284 step o2 now=1650000000
+285 obs o2 first_frame=12032 frames=256 rate=48000 host=1651166666 bcb=1651166666 bfr=1653166666 quality=BackendEstimate unc=none disc=0
+286 step o2 now=1655000000
+287 obs o2 first_frame=12288 frames=256 rate=48000 host=1656500000 bcb=1656500000 bfr=1658500000 quality=BackendEstimate unc=none disc=0
+288 step o2 now=1660000000
+289 obs o2 first_frame=12544 frames=256 rate=48000 host=1661833333 bcb=1661833333 bfr=1663833333 quality=BackendEstimate unc=none disc=0
+290 step o2 now=1665000000
+291 obs o2 first_frame=12800 frames=256 rate=48000 host=1667166666 bcb=1667166666 bfr=1669166666 quality=BackendEstimate unc=none disc=0
+292 step o2 now=1670000000
+293 obs o2 first_frame=13056 frames=256 rate=48000 host=1672500000 bcb=1672500000 bfr=1674500000 quality=BackendEstimate unc=none disc=0
+294 step o2 now=1675000000
+295 obs o2 first_frame=13312 frames=256 rate=48000 host=1677833333 bcb=1677833333 bfr=1679833333 quality=BackendEstimate unc=none disc=0
+296 step o2 now=1680000000
+297 obs o2 first_frame=13568 frames=256 rate=48000 host=1683166666 bcb=1683166666 bfr=1685166666 quality=BackendEstimate unc=none disc=0
+298 step o2 now=1685000000
+299 obs o2 first_frame=13824 frames=256 rate=48000 host=1688500000 bcb=1688500000 bfr=1690500000 quality=BackendEstimate unc=none disc=0
+300 step o2 now=1690000000
+301 obs o2 first_frame=14080 frames=256 rate=48000 host=1693833333 bcb=1693833333 bfr=1695833333 quality=BackendEstimate unc=none disc=0
+302 step o2 now=1695000000
+303 obs o2 first_frame=14336 frames=256 rate=48000 host=1699166666 bcb=1699166666 bfr=1701166666 quality=BackendEstimate unc=none disc=0
+304 step o2 now=1700000000
+305 obs o2 first_frame=14592 frames=256 rate=48000 host=1704500000 bcb=1704500000 bfr=1706500000 quality=BackendEstimate unc=none disc=0
+306 step o2 now=1705000000
+307 obs o2 first_frame=14848 frames=256 rate=48000 host=1709833333 bcb=1709833333 bfr=1711833333 quality=BackendEstimate unc=none disc=0
+308 step o2 now=1710000000
+309 step o2 now=1715000000
+310 obs o2 first_frame=15104 frames=256 rate=48000 host=1715166666 bcb=1715166666 bfr=1717166666 quality=BackendEstimate unc=none disc=0
+311 step o2 now=1720000000
+312 obs o2 first_frame=15360 frames=256 rate=48000 host=1720500000 bcb=1720500000 bfr=1722500000 quality=BackendEstimate unc=none disc=0
+313 step o2 now=1725000000
+314 obs o2 first_frame=15616 frames=256 rate=48000 host=1725833333 bcb=1725833333 bfr=1727833333 quality=BackendEstimate unc=none disc=0
+315 step o2 now=1730000000
+316 obs o2 first_frame=15872 frames=256 rate=48000 host=1731166666 bcb=1731166666 bfr=1733166666 quality=BackendEstimate unc=none disc=0
+317 step o2 now=1735000000
+318 obs o2 first_frame=16128 frames=256 rate=48000 host=1736500000 bcb=1736500000 bfr=1738500000 quality=BackendEstimate unc=none disc=0
+319 step o2 now=1740000000
+320 obs o2 first_frame=16384 frames=256 rate=48000 host=1741833333 bcb=1741833333 bfr=1743833333 quality=BackendEstimate unc=none disc=0
+321 step o2 now=1745000000
+322 obs o2 first_frame=16640 frames=256 rate=48000 host=1747166666 bcb=1747166666 bfr=1749166666 quality=BackendEstimate unc=none disc=0
+323 step o2 now=1750000000
+324 obs o2 first_frame=16896 frames=256 rate=48000 host=1752500000 bcb=1752500000 bfr=1754500000 quality=BackendEstimate unc=none disc=0
+325 step o2 now=1755000000
+326 obs o2 first_frame=17152 frames=256 rate=48000 host=1757833333 bcb=1757833333 bfr=1759833333 quality=BackendEstimate unc=none disc=0
+327 step o2 now=1760000000
+328 obs o2 first_frame=17408 frames=256 rate=48000 host=1763166666 bcb=1763166666 bfr=1765166666 quality=BackendEstimate unc=none disc=0
+329 step o2 now=1765000000
+330 obs o2 first_frame=17664 frames=256 rate=48000 host=1768500000 bcb=1768500000 bfr=1770500000 quality=BackendEstimate unc=none disc=0
+331 step o2 now=1770000000
+332 obs o2 first_frame=17920 frames=256 rate=48000 host=1773833333 bcb=1773833333 bfr=1775833333 quality=BackendEstimate unc=none disc=0
+333 step o2 now=1775000000
+334 obs o2 first_frame=18176 frames=256 rate=48000 host=1779166666 bcb=1779166666 bfr=1781166666 quality=BackendEstimate unc=none disc=0
+335 step o2 now=1780000000
+336 obs o2 first_frame=18432 frames=256 rate=48000 host=1784500000 bcb=1784500000 bfr=1786500000 quality=BackendEstimate unc=none disc=0
+337 step o2 now=1785000000
+338 obs o2 first_frame=18688 frames=256 rate=48000 host=1789833333 bcb=1789833333 bfr=1791833333 quality=BackendEstimate unc=none disc=0
+339 step o2 now=1790000000
+340 step o2 now=1795000000
+341 obs o2 first_frame=18944 frames=256 rate=48000 host=1795166666 bcb=1795166666 bfr=1797166666 quality=BackendEstimate unc=none disc=0
+342 step o2 now=1800000000
+343 read o2 now=1800000000
+344 f2h o2 now=1800000000 frame=19200
+345 f2h o2 now=1800000000 frame=24000
+346 h2f o2 now=1800000000 host=1800000000
+347 f2h o1 now=1800000000 frame=19000
+348 f2h o1 now=1800000000 frame=19000 key=22/22/output
+349 f2h o2 now=1800000000 frame=4000 key=21/21/output
+350 step o2 now=1805000000
+351 step o2 now=1810000000
+352 step o2 now=1815000000
+353 step o2 now=1820000000
+354 step o2 now=1825000000
+355 step o2 now=1830000000
+356 step o2 now=1835000000
+357 step o2 now=1840000000
+358 step o2 now=1845000000
+359 step o2 now=1850000000
+360 step o2 now=1855000000
+361 step o2 now=1860000000
+362 step o2 now=1865000000
+363 step o2 now=1870000000
+364 step o2 now=1875000000
+365 step o2 now=1880000000
+366 step o2 now=1885000000
+367 step o2 now=1890000000
+368 step o2 now=1895000000
+369 step o2 now=1900000000
+end
