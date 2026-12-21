@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use transit_model::Session;
 
 mod fit_cases;
+mod monitor_535;
 mod placement_cases;
 pub(super) mod synth;
 
