@@ -34,6 +34,9 @@ pub(super) enum Mod {
     /// From this callback on, every stamp (host, backend callback, backend frame) is `ns` later: a
     /// stepped clock, nothing declared.
     Step(i64),
+    /// From this callback on, both backend stamps (callback and frame time) are `ns` later while
+    /// host time runs on: a backend clock that jumps.
+    Backend(i64),
     /// This callback's capture/presentation stamp (backend frame time) alone is `ns` off.
     Frame(i64),
     /// This callback's host stamp alone is `ns` late (a late dispatch).
@@ -103,6 +106,9 @@ impl Gen {
         let ns = i128::from(frame) * 1_000_000_000 * (1_000_000 + i128::from(self.ppm)) / (i128::from(self.rate) * 1_000_000);
         self.start + u64::try_from(ns).unwrap()
     }
+    fn backend_stepped(&self, k: u64) -> i64 {
+        self.mods.iter().filter(|(at, _)| *at <= k).map(|(_, m)| if let Mod::Backend(ns) = m { *ns } else { 0 }).sum()
+    }
     fn stepped(&self, k: u64) -> i64 {
         self.mods.iter().filter(|(at, _)| *at <= k).map(|(_, m)| if let Mod::Step(ns) = m { *ns } else { 0 }).sum()
     }
@@ -131,8 +137,8 @@ impl Gen {
             .map_or((self.quality, self.unc), |(_, m)| if let Mod::Quality(q, u) = m { (*q, *u) } else { (self.quality, self.unc) });
         let mut stamp = Stamp {
             host_callback_ns: host,
-            backend_callback_ns: i64::try_from(callback).unwrap(),
-            backend_frame_ns: i64::try_from(frame_time).unwrap(),
+            backend_callback_ns: i64::try_from(callback).unwrap() + self.backend_stepped(k),
+            backend_frame_ns: i64::try_from(frame_time).unwrap() + self.backend_stepped(k),
             quality,
             offset_uncertainty_ns: unc,
             discontinuity: false,

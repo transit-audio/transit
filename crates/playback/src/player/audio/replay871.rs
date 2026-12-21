@@ -56,6 +56,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use transit_model::Session;
 
+mod baseline_cases;
 mod controls;
 mod duplex_cases;
 mod fit_cases;
