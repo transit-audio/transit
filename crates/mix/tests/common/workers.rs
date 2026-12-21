@@ -1,4 +1,4 @@
-//! Shared by `render_workers.rs` and `render_graph.rs` (gates), `sched_equivalence.rs` and
+//! Shared by `render_workers.rs`, `render_graph.rs` and `render_graph_first_block.rs` (gates), `sched_equivalence.rs` and
 //! `render_headroom.rs` (the #124 measurement), as
 //! `common::workers` (the test binaries get `common`'s counting allocator with it): an
 //! instrument that feeds `transit_rt`'s continuity instrument from inside a real strip render,
