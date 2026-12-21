@@ -64,6 +64,7 @@ mod midi_cases;
 mod midi_rig;
 mod monitor_535;
 mod placement_cases;
+mod restart_cases;
 pub(super) mod synth;
 mod tie_cases;
 

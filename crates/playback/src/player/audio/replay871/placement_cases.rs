@@ -50,6 +50,10 @@ pub(super) struct Placement {
     pub read_progress: bool,
     /// The press host time a punch's take is armed with.
     pub press: Option<u64>,
+    /// The input stream stops delivering here (a stream that closes), if before the end.
+    pub input_until: Option<u64>,
+    /// The output stream stops delivering here, if before the end.
+    pub output_until: Option<u64>,
 }
 
 impl Placement {
@@ -73,6 +77,8 @@ impl Placement {
             shared: false,
             read_progress: false,
             press: None,
+            input_until: None,
+            output_until: None,
         }
     }
     /// A case without the default stream notes (the caller writes its own).
@@ -86,8 +92,8 @@ impl Placement {
         let s = &mut self.s;
         s.daw("o", "i", heard, session);
         let count = |g: &Gen, until: u64| (0..).take_while(|&k| g.callback(k).0 <= until).count() as u64;
-        self.o.callbacks = count(&self.o, self.until);
-        self.i.callbacks = count(&self.i, self.until);
+        self.o.callbacks = count(&self.o, self.output_until.unwrap_or(self.until));
+        self.i.callbacks = count(&self.i, self.input_until.unwrap_or(self.until));
         let times = if self.shared {
             // One duplex callback: the capture block is delivered, then the render block asked for.
             let times = s.stream(self.i.clone(), self.i.start);
@@ -108,9 +114,9 @@ impl Placement {
                 s.after(*t, "daw.input-progress ", format!("daw.read-progress frame={}", k as u64 * block));
             }
         }
-        s.worker("o", self.o.start + self.output_tick, self.until, self.output_tick);
+        s.worker("o", self.o.start + self.output_tick, self.output_until.unwrap_or(self.until), self.output_tick);
         if self.input_ticks.is_empty() {
-            self.input_ticks.push((self.i.start + 2 * TICK, self.until));
+            self.input_ticks.push((self.i.start + 2 * TICK, self.input_until.unwrap_or(self.until)));
         }
         for (from, to) in &self.input_ticks {
             s.worker("i", *from, *to, 2 * TICK);
