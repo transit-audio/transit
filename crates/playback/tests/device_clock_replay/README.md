@@ -121,6 +121,7 @@ with the event's `SEQ` (so a library output and the DAW oracle link by case and 
 | `SEQ daw.midi-result R` | After a render, each serviced MIDI packet's result (`MidiBuffered`: mapped; `MidiBufferedApproximate`: no valid map). |
 | `SEQ daw.midi-captured ...` | Each note a recording pass captured: its output `frame`, the message, `approximate`, `unmapped`, `lead`, `press`, the pass's `ticket`. |
 | `SEQ daw.midi-take ...` | At a check, every captured note as it stands. |
+| `SEQ daw.press output_frame=F lead_segments=N overflowed=B` | At a check, for a punch: the output frame that presented the press by the output clock at the latch, with the lead history's size. |
 | `SEQ daw.round-trip frames=N exact=B` | At a check, where the latch carried a strip read frame or a duplex input frame: the latch round trip, the placed input frame less the strip's read frame (`exact=true`), else less the duplex input frame (`exact=false`). |
 
 The DAW lines are transit's oracle. They are compared by transit's tests only; a library compares

@@ -41,6 +41,7 @@ mod midi_rig;
 mod monitor_535;
 mod placement_cases;
 pub(super) mod synth;
+mod tie_cases;
 
 /// The format's version string: the first line of every trace and expected file.
 pub(super) const FORMAT: &str = "transit-device-clock-replay/1";
@@ -557,6 +558,16 @@ impl Replay {
             take.published(),
             take.placed.map_or("none".to_string(), placement_text)
         ));
+        // A punch's press: its output frame by the output clock at the latch (`transport.rs`
+        // around 266-268), carried with the lead history.
+        if let Some(history) = take.reader.press_history() {
+            self.out.push(format!(
+                "{seq} daw.press output_frame={} lead_segments={} overflowed={}",
+                opt(history.press_output),
+                history.segments.len(),
+                history.overflowed
+            ));
+        }
         // The latch round trip as `Recorder::latch_round_trip` computes it (record.rs:756-764):
         // the placed input frame less the strip's read frame, else less the latch's duplex input
         // frame (not exact). Only where the latch published either.
@@ -621,6 +632,32 @@ pub(super) fn first_difference(want: &str, got: &str) -> Option<String> {
     Some(format!("line {}:\n  want: {}\n  got:  {}", at + 1, w.get(at).unwrap_or(&"(end)"), g.get(at).unwrap_or(&"(end)")))
 }
 
+/// How many frozen lines a replay changed, stream lines and `daw.` lines apart: per event sequence,
+/// the frozen lines the replay did not reproduce.
+pub(super) fn changed_lines(want: &str, got: &str) -> (usize, usize) {
+    let group = |text: &str| {
+        let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for line in text.lines() {
+            let (seq, rest) = line.split_once(' ').unwrap_or((line, ""));
+            by.entry(seq.to_string()).or_default().push(rest.to_string());
+        }
+        by
+    };
+    let (want, got) = (group(want), group(got));
+    let (mut stream, mut daw) = (0, 0);
+    for (seq, lines) in &want {
+        let other = got.get(seq).cloned().unwrap_or_default();
+        for line in lines.iter().filter(|l| !other.contains(l)) {
+            if line.starts_with("daw.") {
+                daw += 1;
+            } else {
+                stream += 1;
+            }
+        }
+    }
+    (stream, daw)
+}
+
 /// The witness: the generated trace is the committed one, and replaying the committed trace gives
 /// the committed expectation, line for line.
 fn witness(script: &synth::Script) {
@@ -640,6 +677,7 @@ fn witness(script: &synth::Script) {
     let got = replay(&parse(&committed));
     let want = read_fixture(&format!("{name}.expected"));
     if let Some(d) = first_difference(&want, &got) {
-        panic!("{name}: the replay differs from the frozen expectation, {d}");
+        let (stream, daw) = changed_lines(&want, &got);
+        panic!("{name}: the replay differs from the frozen expectation ({stream} stream lines and {daw} daw lines changed), {d}");
     }
 }

@@ -1604,4 +1604,5 @@ expected-from e55aa592
 882 fit i obs=880 outcome=ok rev=233 map=rev=233
 882 map i key=52/52/input rev=233 quality=BackendEstimate unc=none residual=3fd5f03f2c000000 npf=40d458555552b52b offset=c1654c795fad4ac0 frame_origin=91648 host_origin=2920500000 first_frame=91648 last_frame=129217 observed_at=3592500000 valid_until=3692500000 fs_per_frame=20833333333
 883 daw.take status=(Started host_ns=2218500000 output_frame=58368 sample=48128 fraction=0/1 fallback=(input_frame=none approximate=false) origin=none strip=none) input=frame=58488 press=Clock(57600) heard_delay=0/false/0/false placed=Exact frame=58488
+883 daw.press output_frame=57480 lead_segments=4 overflowed=false
 end
