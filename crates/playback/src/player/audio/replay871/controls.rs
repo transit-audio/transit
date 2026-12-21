@@ -184,7 +184,8 @@ fn replay871_fixtures_are_synthetic_and_self_contained() {
         }
     }
     names.sort();
-    let module = [include_str!("fit_cases.rs"), include_str!("placement_cases.rs"), include_str!("duplex_cases.rs")].concat();
+    let module =
+        [include_str!("fit_cases.rs"), include_str!("placement_cases.rs"), include_str!("duplex_cases.rs"), include_str!("midi_cases.rs")].concat();
     for name in &names {
         assert!(module.contains(&format!("\"{name}\"")), "{name}: a fixture no witness writes");
         assert!(fixtures().join(format!("{name}.expected")).exists(), "{name}: no expectation");

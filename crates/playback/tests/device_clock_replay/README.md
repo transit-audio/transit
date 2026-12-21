@@ -53,7 +53,7 @@ In this order, one line each:
 | `preroll none` | State starts empty: every observation that builds state is in the event list. |
 | `note TEXT` | Zero or more lines saying what the case is. |
 | `stream NAME generation=G domain=D direction=input or output rate=R lane=N` | Each stream (its key, nominal rate and lane depth). A stream exists from its `open` event. |
-| `daw output=NAME input=NAME [heard=1] [session.latent=1]` | Only in DAW cases: the transport's output stream and the input recorded from (see DAW events). |
+| `daw output=NAME input=NAME [heard=1] [session.latent=1] [session.rate=R] [session.instrument=1]` | Only in DAW cases: the transport's output stream and the input recorded from (see DAW events); the session's options: a track with a latent insert, the session and render rate (default 48000), an instrument track that live MIDI plays. |
 | `events` | The event list follows, then `end`. |
 
 ## Trace events
@@ -93,6 +93,7 @@ These drive transit's own transport and recording placement. A library replay tr
 | `daw.play` | `from` | Play is sent. |
 | `daw.input-progress` | `next block` | An eligible duplex input publishes its position (its next frame and its newest block's length). |
 | `daw.read-progress` | `frame` | The monitor reader publishes the input frame it reads next (`none`: not known), the strip's read frame a latch carries. |
+| `daw.midi` | `host key on seq lookahead` | A live note (key `key`, on 1 or off 0, source sequence `seq`, `lookahead` output frames) arriving at host time `host`, sent to the callback's MIDI lane; the next render services it: the arrival mapped to an output frame by the transport's map at that render, else the consumed output frame, marked approximate. |
 | `daw.check` | | Report the take as it stands. |
 
 ## Expected files
@@ -117,6 +118,9 @@ with the event's `SEQ` (so a library output and the DAW oracle link by case and 
 | `SEQ daw.placing t_ns=T ordinal=O deadline=D` | The input worker's first service of the started take: its `T`, the duplex ordinal it carries, its deadline. |
 | `SEQ daw.placed PLACEMENT evidence=(DECISION)` | The committed placement (`Exact`, `Estimated` with its basis, or `Refused(reason)`) and the observed decision it rests on. |
 | `SEQ daw.take ...` | A check: status, the published input frame (or the refusal text), the press, the heard delay, the placement. |
+| `SEQ daw.midi-result R` | After a render, each serviced MIDI packet's result (`MidiBuffered`: mapped; `MidiBufferedApproximate`: no valid map). |
+| `SEQ daw.midi-captured ...` | Each note a recording pass captured: its output `frame`, the message, `approximate`, `unmapped`, `lead`, `press`, the pass's `ticket`. |
+| `SEQ daw.midi-take ...` | At a check, every captured note as it stands. |
 | `SEQ daw.round-trip frames=N exact=B` | At a check, where the latch carried a strip read frame or a duplex input frame: the latch round trip, the placed input frame less the strip's read frame (`exact=true`), else less the duplex input frame (`exact=false`). |
 
 The DAW lines are transit's oracle. They are compared by transit's tests only; a library compares

@@ -23,7 +23,7 @@
 //!   step to name the evidence it chose (checked against what the reader published).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::tests::{fixture_generation, make};
+use super::tests::{fixture_on, make};
 use super::*;
 use crate::device_clock::service::replay871::{Lane, Offered, conversion, key_text, opt, quality};
 use crate::device_clock::{ClockKey, ClockMap, Direction, Quality, Stamp};
@@ -36,6 +36,8 @@ use transit_model::Session;
 mod controls;
 mod duplex_cases;
 mod fit_cases;
+mod midi_cases;
+mod midi_rig;
 mod monitor_535;
 mod placement_cases;
 pub(super) mod synth;
@@ -202,6 +204,8 @@ struct Daw {
     take: Option<Take>,
     status: String,
     heard_delay: bool,
+    /// Live MIDI input into the callback (a session with an instrument track).
+    midi: Option<midi_rig::MidiRig>,
 }
 
 struct Take {
@@ -277,8 +281,17 @@ impl Replay {
             let decl = &decls[output];
             assert_eq!(decl.key.domain, 1, "the DAW transport's output key has domain 1");
             let mut s = Session::default();
+            let mut instrument = false;
             for (k, v) in session {
                 match k.as_str() {
+                    // The session (and render) rate, when not the default 48 kHz.
+                    "rate" => s.sample_rate = transit_time::SampleRate::new(v.parse().unwrap()).unwrap(),
+                    // An instrument track that live MIDI plays and a pass records.
+                    "instrument" if v == "1" => {
+                        let t = s.add_track(transit_model::TrackKind::Instrument, transit_model::ChannelFormat::Stereo, None);
+                        s.track_mut(t).unwrap().instrument = Some(transit_model::Insert::new("macro_oscillator"));
+                        instrument = true;
+                    }
                     // A track holding the fake latent insert: the plan's compensation `A` is its latency.
                     "latent" if v == "1" => {
                         let t = s.add_track(transit_model::TrackKind::Audio, transit_model::ChannelFormat::Stereo, None);
@@ -287,10 +300,12 @@ impl Replay {
                     other => panic!("session option {other}"),
                 }
             }
-            let (control, mut audio, _shared) = fixture_generation(decl.rate, Arc::new(s), decl.key.generation);
+            let render = s.sample_rate.hz();
+            let (mut control, mut audio, _shared) = fixture_on(decl.rate, render, Arc::new(s), decl.key.generation, 0, None);
             let (starts, publisher) = start::pair(transit_mix::EngineEpoch(1));
             audio.transport.record_start = publisher;
-            Daw { control, audio, starts, output: output.clone(), heard: *heard, take: None, status: String::new(), heard_delay: false }
+            let midi = instrument.then(|| midi_rig::MidiRig::new(&mut control, &mut audio));
+            Daw { control, audio, starts, output: output.clone(), heard: *heard, take: None, status: String::new(), heard_delay: false, midi }
         });
         Self { decls, lanes: BTreeMap::new(), snapshots: BTreeMap::new(), stamps: BTreeMap::new(), daw, out: Vec::new() }
     }
@@ -365,6 +380,7 @@ impl Replay {
                 daw.starts.input_progress().publish_read(optional(e.get("frame")));
                 self.out.push(format!("{seq} daw.read-progress published"));
             }
+            "daw.midi" => self.midi(e),
             "daw.check" => self.check(seq),
             other => panic!("seq {seq}: unknown event kind {other}"),
         }
@@ -424,6 +440,7 @@ impl Replay {
             ));
         }
         self.take_lines(seq);
+        self.midi_lines(seq);
     }
 
     /// The take's status, and its heard delay once published, whenever they change.
@@ -547,6 +564,7 @@ impl Replay {
         if let (Ok(Some(placed)), Some((read, exact))) = (take.input.frame(), read) {
             self.out.push(format!("{seq} daw.round-trip frames={} exact={exact}", placed.saturating_sub(read)));
         }
+        self.midi_check(seq);
     }
 
     fn finish(mut self) -> Vec<String> {
