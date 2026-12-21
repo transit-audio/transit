@@ -18,8 +18,9 @@
 //!
 //! One `Integrated<16>` serves every main bus width: the channels past the bus's count carry zero
 //! samples at zero weight, and the library meter stops each frame at the last lane with a nonzero
-//! weight, so a narrow bus does not pay for the unused lanes. Its histogram is held inline (about 29 KB), so the meter is built and
-//! moved off the audio thread; the callback only feeds, resets and reads it in place.
+//! weight, so a narrow bus does not pay for the unused lanes. Its histogram is held inline (about
+//! 29 KB), so the meter is built and moved off the audio thread; the callback only feeds, resets
+//! and reads it in place.
 
 use crate::biquad::Biquad;
 use crate::meter::k_weighting;
@@ -171,7 +172,8 @@ impl LiveLoudness {
         // caller did not hand over is silent, its filters not run, as before the library (#869).
         let mut frame = [0.0f32; CHANNELS];
         for n in 0..frames {
-            // The pre-library meter's indexed loop: measured faster here than the zipped iterator form.
+            // The previous meter's indexed loop shape, kept on purpose; the measurement behind that choice
+            // is in the ignored `loudness_cause_report`, which prints its own host conditions.
             for c in 0..ch {
                 let x = io.get(c).and_then(|b| b.get(n)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
                 if let (Some([f1, f2]), Some(slot)) = (self.filters.get_mut(c), frame.get_mut(c)) {

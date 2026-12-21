@@ -247,9 +247,12 @@ const SR: u32 = 48_000;
 const TOTAL: usize = SR as usize * 4;
 const BLOCK: usize = 512;
 
-/// A local copy of the library meter's gating (the pinned revision's `Integrated<16>` algorithm, same
-/// arithmetic in the same order, with the library's base-10 logarithm), with the lane loop, the finite check
-/// and the step switchable, so each part can be timed and its bit identity checked.
+/// A local copy of the library meter's gating as an earlier library revision (272f8611) wrote it: its
+/// `Integrated<16>` push walks all 16 lanes every frame. The arithmetic and its order are those of the pinned
+/// revision too (which only skips trailing zero-weight lanes, adding nothing to the sums), with the library's
+/// base-10 logarithm, so the bit checks hold against the shipping meter; but the timing of the full-width
+/// variants is that of the full-width loop, not of the pinned library. The lane loop, the finite check and the
+/// step are switchable, so each part can be timed and its bit identity checked.
 struct Gate {
     weights: [f32; 16],
     fps: u32,
@@ -362,11 +365,12 @@ enum Kind {
     KwFrame,
     /// K weighting with the old meter's in-loop f64 square accumulate, no gating. Timing only.
     KwAccumulate,
-    /// The library's lane loop over 16 lanes, without the counter or the step. Timing only.
+    /// The earlier revision's full-width lane loop (16 lanes), without the counter or the step. Timing only.
     Lanes16NoCounter,
-    /// The library's lane loop over 16 lanes and its counter, the step never taken. Timing only.
+    /// The earlier revision's full-width lane loop and its counter, the step never taken. Timing only.
     Lanes16NoStep,
-    /// The local copy of the library meter as it is: 16 lanes, finite check, step, cached read. Claims bits.
+    /// The local copy of the earlier revision's meter: all 16 lanes every frame, finite check, step, cached
+    /// read. Arithmetically equivalent to the pinned library, so it claims bits; timed as the full-width loop.
     Copy16,
     /// As `Copy16`, lane loop over the active lanes only. Claims bits.
     CopyActive,
@@ -378,8 +382,9 @@ enum Kind {
     /// The old meter's filter loop shape exactly (`for c in 0..ch` with checked indexing, square accumulated in
     /// the loop), no gating: calibrates this harness against the pre-#869 meter. Timing only.
     IndexedKwAccumulate,
-    /// The old meter's indexed filter loop writing the 16-lane frame, then the real library `push` (all 16
-    /// lanes): an adapter-only change with the library untouched. Claims bits.
+    /// The old meter's indexed filter loop writing the 16-lane frame, then the real library `push` at the
+    /// pinned revision, which skips trailing zero-weight lanes: the adapter shape the shipping meter has.
+    /// Claims bits.
     IndexedLib16,
     /// The old meter's indexed filter loop accumulating the square into the gate (no frame array, no finite
     /// check), the library's counter, step and histogram. Claims bits.
