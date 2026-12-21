@@ -240,10 +240,7 @@ impl Script {
         let mut items: Vec<(usize, &(u64, u8, String))> = self.items.iter().enumerate().collect();
         items.sort_by_key(|(i, (time, class, _))| (*time, *class, *i));
         let mut out = format!("format {FORMAT}\ncase {}\nsource {SOURCE}\nhost-origin synthetic\n", self.name);
-        out.push_str(&format!(
-            "profile {PROFILE}
-"
-        ));
+        out.push_str(&format!("profile {PROFILE}\n"));
         out.push_str("preroll none\n");
         for note in &self.notes {
             out.push_str(&format!("note {note}\n"));
