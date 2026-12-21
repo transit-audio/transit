@@ -170,9 +170,12 @@ impl LiveLoudness {
         // caller did not hand over is silent, its filters not run, as before the library (#869).
         let mut frame = [0.0f32; CHANNELS];
         for n in 0..frames {
-            for (c, (slot, [f1, f2])) in frame.iter_mut().zip(&mut self.filters).take(ch).enumerate() {
+            // The pre-library meter's indexed loop: measured faster here than the zipped iterator form.
+            for c in 0..ch {
                 let x = io.get(c).and_then(|b| b.get(n)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
-                *slot = f2.process_sample(f1.process_sample(x));
+                if let (Some([f1, f2]), Some(slot)) = (self.filters.get_mut(c), frame.get_mut(c)) {
+                    *slot = f2.process_sample(f1.process_sample(x));
+                }
             }
             meter.push(&frame);
         }
