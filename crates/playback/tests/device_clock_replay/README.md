@@ -23,7 +23,7 @@ and the reason for each.
 
 ## Cases
 
-42 cases, each a `.trace` and an `.expected`:
+54 cases, each a `.trace` and an `.expected`:
 
 - 12 fit cases (streams through the clock worker and the audio reader, no DAW): steady output,
   Measured and Arrival quality, a stepped clock, one late callback, lane overflow, a delayed drain,
@@ -42,6 +42,13 @@ and the reason for each.
   across a refit.
 - 7 tie cases: a latch at half an input frame and 1 ns either side, a punch's press at half an
   output frame and 1 ns either side, and mixed rates (44.1 kHz output, 48 kHz input).
+- 4 loop cases: a punch latched in the output block before a loop wrap, in the block with it, in
+  the block after it, and a press presented at the loop end.
+- 4 restart cases: the input restarting under a new generation between arming and the latch, while
+  the placement is pending and after it committed, and the output restarting across the latch.
+- 4 baseline cases for the declared difference in the legacy section below: an arithmetic failure
+  in the output fit alone, a take committed before it, and Record pressed after it with a
+  separate input and with a duplex interface.
 
 ## What a library replay covers
 
