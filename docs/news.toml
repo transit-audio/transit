@@ -567,6 +567,7 @@ date = 2026-12-17T20:22:33Z
 url = "https://github.com/transit-audio/transit/compare/db7426fa69df82347fc3a0ca2bafec87fce2f448...6c96b80279ce866c612ac7ee314f223dbede9c79"
 bullets = [
   "Automation now writes what you heard (#614). Ride a fader in Write, Touch or Latch and the points land where the sound actually changed, even behind latency-heavy plug-ins.",
+  "Correction, 2026-12-21: this applies to Volume, trim and Mute lanes. Pan, send, plug-in parameter and master fader automation still play at the uncompensated position behind a latent plug-in, and a tempo-synced plug-in after a latent plug-in acts early (#872, #866).",
   "A whole pass is one Undo (#847): press Mute, Solo or Arm, or reset the fader while you write, and one Undo still takes the whole pass back, while a rename or another track's edit stays its own step.",
   "When a plug-in's latency changes mid-pass, Write bridges the few milliseconds it can't be sure of with a straight line between the values you heard on either side.",
 ]
@@ -630,6 +631,7 @@ bullets = [
   "Recordings made against plug-in latency now land where you heard them: with monitoring off, direct monitoring, an acoustic instrument or a hardware return, the take sits where it was heard instead of where transit rendered it.",
   "The metronome and count-in click now go through the same delay as the music, so the click sounds on the beat it counts.",
   "Two documented limits for now: a latency change during a take is not yet announced, and late notes while monitoring are not yet reported.",
+  "Correction, 2026-12-21: the known issues list four limits, not two: also Record pressed right after Play on an as-heard track, and a hardware insert on the master strip whose return is placed late.",
 ]
 
 [[entries]]
@@ -656,6 +658,7 @@ bullets = [
   "Starting in the middle of a song sounds right on hardware. External synths get their controllers, pedals, bank and program before the first note (#791).",
   "Recording tells you what it lost. A notice names the tracks and what was missed (#801).",
   "Automation writes what you heard, even behind latency-heavy plug-ins, and a whole pass is one Undo (#614).",
+  "Correction, 2026-12-21: this applies to Volume, trim and Mute lanes. Pan, send, plug-in parameter and master fader automation still play at the uncompensated position behind a latent plug-in, and a tempo-synced plug-in after a latent plug-in acts early (#872, #866).",
   "Audio editor, first step: double-click an audio clip to see its file on the song's timeline (#515).",
   "Also new: a MIDI Mappings window you can edit in place, extra outputs of VST3 and CLAP instruments as tracks and stems, a pitch bend lane, and locked clips.",
 ]
