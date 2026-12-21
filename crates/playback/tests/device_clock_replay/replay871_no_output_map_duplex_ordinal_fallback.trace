@@ -7,6 +7,7 @@ preroll none
 note every output stamp Invalid; the input publishes its duplex position
 note o: the DAW's output, 48 kHz 1024-frame callbacks, presentation 2 ms after the callback; worker every 20 ms
 note i: the recorded input, 48 kHz 512-frame callbacks, capture of a block's first frame stamped; worker every 10 ms
+note synthetic duplex geometry: separate 1024- and 512-frame cadences, not one shared driver callback
 stream o generation=51 domain=1 direction=output rate=48000 lane=128
 stream i generation=52 domain=52 direction=input rate=48000 lane=128
 daw output=o input=i

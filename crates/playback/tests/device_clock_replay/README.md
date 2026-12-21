@@ -92,6 +92,7 @@ These drive transit's own transport and recording placement. A library replay tr
 | `daw.record` | `from [end] [loop]` | Record is sent: from a session sample, or `from=punch` while playing; `loop=A..B` a cycle range. It applies at the next render. |
 | `daw.play` | `from` | Play is sent. |
 | `daw.input-progress` | `next block` | An eligible duplex input publishes its position (its next frame and its newest block's length). |
+| `daw.read-progress` | `frame` | The monitor reader publishes the input frame it reads next (`none`: not known), the strip's read frame a latch carries. |
 | `daw.check` | | Report the take as it stands. |
 
 ## Expected files
@@ -116,6 +117,7 @@ with the event's `SEQ` (so a library output and the DAW oracle link by case and 
 | `SEQ daw.placing t_ns=T ordinal=O deadline=D` | The input worker's first service of the started take: its `T`, the duplex ordinal it carries, its deadline. |
 | `SEQ daw.placed PLACEMENT evidence=(DECISION)` | The committed placement (`Exact`, `Estimated` with its basis, or `Refused(reason)`) and the observed decision it rests on. |
 | `SEQ daw.take ...` | A check: status, the published input frame (or the refusal text), the press, the heard delay, the placement. |
+| `SEQ daw.round-trip frames=N exact=B` | At a check, where the latch carried a strip read frame or a duplex input frame: the latch round trip, the placed input frame less the strip's read frame (`exact=true`), else less the duplex input frame (`exact=false`). |
 
 The DAW lines are transit's oracle. They are compared by transit's tests only; a library compares
 the stream lines (`open`, `obs`, `lost`, `step`, `fit`, `map`, `read`, `f2h`, `h2f`).

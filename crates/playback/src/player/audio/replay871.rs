@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use transit_model::Session;
 
 mod controls;
+mod duplex_cases;
 mod fit_cases;
 mod monitor_535;
 mod placement_cases;
@@ -359,6 +360,11 @@ impl Replay {
                 daw.starts.input_progress().publish(e.u64("next"), e.u64("block"));
                 self.out.push(format!("{seq} daw.input-progress published"));
             }
+            "daw.read-progress" => {
+                let daw = self.daw.as_mut().expect("a DAW");
+                daw.starts.input_progress().publish_read(optional(e.get("frame")));
+                self.out.push(format!("{seq} daw.read-progress published"));
+            }
             "daw.check" => self.check(seq),
             other => panic!("seq {seq}: unknown event kind {other}"),
         }
@@ -534,6 +540,13 @@ impl Replay {
             take.published(),
             take.placed.map_or("none".to_string(), placement_text)
         ));
+        // The latch round trip as `Recorder::latch_round_trip` computes it (record.rs:756-764):
+        // the placed input frame less the strip's read frame, else less the latch's duplex input
+        // frame (not exact). Only where the latch published either.
+        let read = take.reader.strip_frame().map(|r| (r, true)).or_else(|| take.reader.fallback()?.input_frame.map(|f| (f, false)));
+        if let (Ok(Some(placed)), Some((read, exact))) = (take.input.frame(), read) {
+            self.out.push(format!("{seq} daw.round-trip frames={} exact={exact}", placed.saturating_sub(read)));
+        }
     }
 
     fn finish(mut self) -> Vec<String> {

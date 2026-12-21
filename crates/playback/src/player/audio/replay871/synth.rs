@@ -61,6 +61,9 @@ pub(super) struct Gen {
     pub callbacks: u64,
     pub lane: usize,
     pub mods: Vec<(u64, Mod)>,
+    /// An output callback arrives `wake` after its block's LAST frame's device time instead of its
+    /// first (a duplex driver's one callback: the capture block just ended, the render block next).
+    pub after_block: bool,
 }
 
 impl Gen {
@@ -84,6 +87,7 @@ impl Gen {
             callbacks,
             lane: crate::device_clock::OBSERVATIONS,
             mods: Vec::new(),
+            after_block: false,
         }
     }
     /// Device time of frame `frame`.
@@ -105,7 +109,7 @@ impl Gen {
         let (arrival, frame_time) = match self.direction {
             Direction::Input => (self.device(first + u64::from(self.frames)) + self.wake, at(self.device(first), step)),
             Direction::Output => {
-                let arrival = self.device(first) + self.wake;
+                let arrival = self.device(first + if self.after_block { u64::from(self.frames) } else { 0 }) + self.wake;
                 (arrival, at(arrival, step + self.delay))
             }
         };
@@ -163,6 +167,13 @@ impl Script {
     }
     pub(super) fn at(&mut self, time: u64, class: u8, event: String) {
         self.items.push((time, class, event));
+    }
+    /// Insert `event` right after the last item at `time` whose text starts with `prefix` (its
+    /// class), so it runs before anything later at that time.
+    pub(super) fn after(&mut self, time: u64, prefix: &str, event: String) {
+        let at = self.items.iter().rposition(|(t, _, e)| *t == time && e.starts_with(prefix)).expect("an item to follow");
+        let class = self.items[at].1;
+        self.items.insert(at + 1, (time, class, event));
     }
     /// Declare `g`, open it at `open` and deliver its callbacks (a DAW output stream's each followed
     /// by a render of its frames). Returns the delivery times.

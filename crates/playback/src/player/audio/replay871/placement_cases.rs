@@ -8,56 +8,93 @@
 //!
 //! Each case's workers step on fixed periods (input every 10 ms, output every 20 ms): any step
 //! schedule is one the worker can run; the frozen outputs hold for this one.
-use super::synth::{CALLBACK, DAW, Gen, MS, Mod, OPENED, Script, TICK};
+use super::synth::{DAW, Gen, MS, Mod, OPENED, Script, TICK};
 use super::{first_difference, read_fixture, witness};
 use crate::device_clock::{Direction, Quality};
 
-const OUTPUT: u64 = 51;
-const INPUT: u64 = 52;
+pub(super) const OUTPUT: u64 = 51;
+pub(super) const INPUT: u64 = 52;
 
 /// A case's streams and schedule.
-struct Placement {
-    s: Script,
-    o: Gen,
-    i: Gen,
+pub(super) struct Placement {
+    pub s: Script,
+    pub o: Gen,
+    pub i: Gen,
     /// When Record is sent (applied at the next render), and the session sample it starts from.
-    record: u64,
-    from: &'static str,
+    pub record: u64,
+    pub from: &'static str,
     /// The end of the run.
-    until: u64,
-    input_ticks: Vec<(u64, u64)>,
-    duplex: bool,
+    pub until: u64,
+    pub input_ticks: Vec<(u64, u64)>,
+    /// The output's worker period.
+    pub output_tick: u64,
+    pub duplex: bool,
+    /// The input's callbacks run before the output's at one host time (one duplex callback).
+    pub shared: bool,
+    /// The monitor reader publishes the input frame it reads next at each input callback: the
+    /// first frame of the block just captured (a paired duplex reader keeps no backlog).
+    pub read_progress: bool,
     /// The press host time a punch's take is armed with.
-    press: Option<u64>,
+    pub press: Option<u64>,
 }
 
 impl Placement {
-    fn new(name: &'static str, note: &str) -> Self {
+    pub(super) fn new(name: &'static str, note: &str) -> Self {
         let mut o = Gen::new("o", OUTPUT, Direction::Output, 48_000, 1_024, 0);
         o.domain = 1;
         let i = Gen::new("i", INPUT, Direction::Input, 48_000, 512, 0);
         let mut s = Script::new(name, note);
         s.note("o: the DAW's output, 48 kHz 1024-frame callbacks, presentation 2 ms after the callback; worker every 20 ms");
         s.note("i: the recorded input, 48 kHz 512-frame callbacks, capture of a block's first frame stamped; worker every 10 ms");
-        Self { s, o, i, record: OPENED + 1_100 * MS, from: "48000", until: OPENED + 2_600 * MS, input_ticks: Vec::new(), duplex: false, press: None }
+        Self {
+            s,
+            o,
+            i,
+            record: OPENED + 1_100 * MS,
+            from: "48000",
+            until: OPENED + 2_600 * MS,
+            input_ticks: Vec::new(),
+            output_tick: 4 * TICK,
+            duplex: false,
+            shared: false,
+            read_progress: false,
+            press: None,
+        }
+    }
+    /// A case without the default stream notes (the caller writes its own).
+    pub(super) fn bare(name: &'static str, note: &str) -> Self {
+        let mut p = Self::new(name, note);
+        p.s = Script::new(name, note);
+        p
     }
     /// Build: callbacks to the end, workers, arm, Record, checks.
-    fn build(mut self, heard: bool, session: &str, extra: impl FnOnce(&mut Script)) -> Script {
+    pub(super) fn build(mut self, heard: bool, session: &str, extra: impl FnOnce(&mut Script)) -> Script {
         let s = &mut self.s;
         s.daw("o", "i", heard, session);
         let count = |g: &Gen, until: u64| (0..).take_while(|&k| g.callback(k).0 <= until).count() as u64;
         self.o.callbacks = count(&self.o, self.until);
         self.i.callbacks = count(&self.i, self.until);
-        s.stream(self.o.clone(), self.o.start);
-        let times = s.stream(self.i.clone(), self.i.start);
-        if self.duplex {
-            // An eligible duplex input publishes its position at each callback.
-            for (k, t) in times.iter().enumerate() {
-                let next = (k as u64 + 1) * u64::from(self.i.frames);
-                s.at(*t, CALLBACK, format!("daw.input-progress next={next} block={}", self.i.frames));
+        let times = if self.shared {
+            // One duplex callback: the capture block is delivered, then the render block asked for.
+            let times = s.stream(self.i.clone(), self.i.start);
+            s.stream(self.o.clone(), self.o.start);
+            times
+        } else {
+            s.stream(self.o.clone(), self.o.start);
+            s.stream(self.i.clone(), self.i.start)
+        };
+        // An eligible duplex input publishes its position at each callback, and with a monitor
+        // reader, the frame it reads next. Inserted right after each input callback.
+        let block = u64::from(self.i.frames);
+        for (k, t) in times.iter().enumerate() {
+            if self.duplex {
+                s.after(*t, "obs i ", format!("daw.input-progress next={} block={block}", (k as u64 + 1) * block));
+            }
+            if self.read_progress {
+                s.after(*t, "daw.input-progress ", format!("daw.read-progress frame={}", k as u64 * block));
             }
         }
-        s.worker("o", self.o.start + 4 * TICK, self.until, 4 * TICK);
+        s.worker("o", self.o.start + self.output_tick, self.until, self.output_tick);
         if self.input_ticks.is_empty() {
             self.input_ticks.push((self.i.start + 2 * TICK, self.until));
         }
@@ -124,11 +161,14 @@ fn replay871_record_while_warming_up() {
 }
 
 /// No validated output clock on an eligible duplex device: the latch carries the input ordinal
-/// (host time zero, approximate) and the placement falls back to it after the history check.
+/// (host time zero, approximate) and the placement falls back to it after the history check. Its
+/// geometry is synthetic: the two streams keep separate 1024- and 512-frame cadences, not the one
+/// shared callback of a real duplex driver (the `replay871_duplex_*` cases model that).
 #[test]
 fn replay871_no_output_map_duplex_ordinal_fallback() {
     let mut p =
         Placement::new("replay871_no_output_map_duplex_ordinal_fallback", "every output stamp Invalid; the input publishes its duplex position");
+    p.s.note("synthetic duplex geometry: separate 1024- and 512-frame cadences, not one shared driver callback");
     p.o.quality = Quality::Invalid;
     p.duplex = true;
     witness(&p.build(false, "", |_| {}));
