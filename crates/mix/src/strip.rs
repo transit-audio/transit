@@ -389,7 +389,11 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     // and each key line its read; the strip's sums start again here.
     strip.heard.terms = 0;
     strip.heard.key_lines = 0;
-    let mut latency = head_latency(t, strip, !live.input.is_empty(), live.aligned);
+    let head = head_latency(t, strip, !live.input.is_empty(), live.aligned);
+    let mut latency = head;
+    // The plug-in latency upstream of each insert: what its transport is shifted by (#866). Hardware
+    // round trips and key alignment are not in it; the issue asks for plug-in latency only.
+    let mut plugin_latency = head;
     // Every taken output arrives at the instrument slot's latency (ADR 0068 decision 2.5).
     strip.head = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
     strip.key_in.iter_mut().for_each(|k| k.ran = false);
@@ -439,14 +443,19 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         if let Some(delay) = &mut slot.note_delay {
             notes_lost = notes_lost.saturating_add(delay.deliver(notes, latency, frames, &mut *slot.plugin));
         }
-        let ran = run_insert(slot, &mut strip.buf, key, frames, transport, live.no_suspend);
+        // The audio this insert receives is `plugin_latency` behind the block: its transport is the
+        // one at the position that audio was at (#866), not the block's.
+        let arriving = (plugin_latency > 0).then(|| arriving_transport(block.s, transport, plugin_latency, frames, live));
+        let ran = run_insert(slot, &mut strip.buf, key, frames, arriving.as_ref().unwrap_or(transport), live.no_suspend);
         strip.failures.note_errors(slot, i);
         if ran && contain_failure(slot, &mut strip.buf, frames) {
             strip.failures.record(i);
             slot.counted.see(0, &mut strip.heard);
             continue;
         }
-        latency = latency.saturating_add(slot.counted.see(slot.plugin.latency(), &mut strip.heard));
+        let fig = slot.counted.see(slot.plugin.latency(), &mut strip.heard);
+        latency = latency.saturating_add(fig);
+        plugin_latency = plugin_latency.saturating_add(fig);
         let slot_gr = slot.plugin.gain_reduction_db();
         if gr == 0.0 {
             gr = slot_gr;
@@ -659,6 +668,14 @@ fn hosted_stage_params(
         let span = if fx.bypass { 0.into() } else { timed };
         crate::automation::apply_slot_params(Some(s), slot, &fx.params, t, touch, lane, pos, span);
     }
+}
+
+/// The transport of the audio an insert receives after `latency` samples of latency upstream of it
+/// (#866): the block's transport at the position that audio was at, with tempo and meter taken
+/// there, as [`crate::automation::transport_of`] takes them.
+fn arriving_transport(s: &Session, transport: &Transport, latency: usize, frames: usize, live: &LiveInput<'_>) -> Transport {
+    let back = Samples::try_from(latency).unwrap_or(Samples::MAX);
+    crate::automation::transport_of(s, transport.samples.saturating_sub(back), frames, live)
 }
 
 /// The span whose automation breakpoints `apply_params` sends at their offsets: the block while
