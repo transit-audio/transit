@@ -279,6 +279,8 @@ impl Drop for ClockService {
 }
 
 #[cfg(test)]
+pub(crate) mod replay871;
+#[cfg(test)]
 mod tests;
 
 #[cfg(any(test, feature = "test-hooks"))]
