@@ -1,8 +1,10 @@
 //! The live loudness meter as it stood before it moved onto `transit-audio-loudness` (#869), frozen as a
 //! test oracle: fixed arrays, its own histogram and gate, the integrated figure recomputed at every gated
 //! block. The parity tests require the shipping [`crate::loudness::LiveLoudness`] to read the same bits and
-//! count the same gated blocks as this copy at every block boundary. Do not change it to follow the
-//! shipping meter; it is the "before" the parity is measured against. Test only.
+//! count the same gated blocks as this copy at every block boundary. It keeps the platform's base-10
+//! logarithm (through `crate::meter::lufs`), as the meter did; the shipping meter's comes from the library.
+//! Do not change it to follow the shipping meter; it is the "before" the parity is measured against.
+//! Test only.
 
 use crate::biquad::Biquad;
 use crate::meter::{HIST_BINS, HIST_MIN, HIST_STEP, k_weighting, lufs};

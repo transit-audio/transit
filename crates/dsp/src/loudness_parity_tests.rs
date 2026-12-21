@@ -6,6 +6,13 @@
 //! compared after every `process` call, so a reading that is right only at the end of a program still fails.
 //! The offline meter is compared at the end of each program. Nothing is loosened: one differing bit fails.
 //!
+//! What this verifies and what it cannot: every arithmetic step of the shipping meter is the frozen one's and
+//! the offline one's, in the same order, except the base-10 logarithm in the LUFS conversion, which is the
+//! library's portable one (`libm`) on the live side and the platform's in the frozen and offline meters. The
+//! two logarithms can differ in the last bit of an `f64`; the readings are `f32`, so a difference shows only
+//! where that last bit decides the `f32` rounding. Equal bits are therefore established by these tests on the
+//! platforms CI runs, not guaranteed by construction for every input.
+//!
 //! Summary rows print as `PARITY|...` (run with `--nocapture`). Test only.
 
 use crate::MIN_DB;

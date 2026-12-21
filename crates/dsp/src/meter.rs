@@ -11,7 +11,9 @@ const SUB_BLOCKS: usize = 30; // 3 s of 100 ms sub-blocks
 /// The integrated loudness histogram's grid: the floor (the absolute gate) in LUFS, the bin width in
 /// LU, and the bin count (−70 .. +20 LUFS). The live meter ([`crate::loudness::LiveLoudness`])
 /// gates through the `transit-audio-loudness` library, whose histogram is this same grid, so both
-/// decide the relative gate on the same bin centers (the live meter's parity tests hold them to it).
+/// decide the relative gate on the same bin centers. The library takes its base-10 logarithm from
+/// a portable implementation and this meter from the platform, so the two readings are equal by
+/// test (the live meter's parity tests, on the platforms CI runs), not by construction.
 pub const HIST_MIN: f32 = -70.0;
 pub const HIST_STEP: f32 = 0.05;
 pub const HIST_BINS: usize = 1800;

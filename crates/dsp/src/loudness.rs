@@ -11,7 +11,10 @@
 //! count and summed energy, so the figure itself is not quantized; only the relative gate's
 //! decision is, per bin center. A block louder than +20 LUFS lands in the top bin with its exact
 //! energy. The bounce's offline integrator, [`crate::meter::LoudnessMeter`], stays the independent
-//! reference: the parity tests require the same bits from both.
+//! reference. Every arithmetic step is the same in both, in the same order, except the base-10
+//! logarithm in the LUFS conversion: the library takes its portable one (`libm`), the offline
+//! meter the platform's. So equal bits are not guaranteed by construction; the parity tests verify
+//! them, bit for bit, on the platforms CI runs.
 //!
 //! One `Integrated<16>` serves every main bus width: the channels past the bus's count carry zero
 //! samples at zero weight. Its histogram is held inline (about 29 KB), so the meter is built and

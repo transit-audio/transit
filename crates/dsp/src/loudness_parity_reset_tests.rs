@@ -1,7 +1,9 @@
 //! Reset and layout-change parity (#869): `reset()` and `set_channels` on the shipping [`LiveLoudness`]
 //! against the frozen pre-#869 meter driven by the same calls, compared after every `process` call, and a
 //! reset meter against a fresh one fed the same continuation. Child module of the parity gate; reuses its
-//! signals and helpers. Summary rows print as `RESET|...` and `SETCH|...`. Test only.
+//! signals and helpers. The parent module's note on the base-10 logarithm applies here too: equal bits are
+//! what these tests verify, not what the construction guarantees. Summary rows print as `RESET|...` and
+//! `SETCH|...`. Test only.
 
 use super::*;
 
