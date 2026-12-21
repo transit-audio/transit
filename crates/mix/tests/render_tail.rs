@@ -47,6 +47,35 @@ fn tail_callback_allocates_and_frees_nothing_for_1200_blocks() {
     drop(rig.mix.into_retired());
 }
 
+/// The gate above from the first block (#874): no unmeasured block before the window, so a first use
+/// on the callback (a strip pool cell's first lock, which macOS makes then and the `testing` feature
+/// makes on every platform) cannot hide in one.
+/// timing: far-deadline all outcomes are controlled with zero workers and injected costs.
+#[test]
+fn tail_callback_allocates_and_frees_nothing_from_the_first_block() {
+    let _switch = sched::graph_on();
+    MixEngine::force_tail(true);
+    let top = Topology::new("allocation", returns_and_groups(), vec![]);
+    let mut rig = top.rig();
+    rig.mix.start_render_workers_with(64, 0);
+    rig.mix.set_strip_deadline(Some(Duration::from_secs(60)));
+    rig.mix.seed_strip_costs(Duration::from_nanos(1));
+    common::workers::become_callback();
+    let (_, stats) = transit_rt::testing::measure(|| {
+        for _ in 0..200 {
+            rig.block();
+        }
+    });
+    transit_mix::unmark_audio_thread();
+    let (p1, end) = rig.mix.strip_phases();
+    assert!(end > p1, "the plan has aux tasks");
+    assert!(rig.mix.strip_faults().unwrap().snapshot().blocks > 0, "the pool path ran");
+    assert_eq!(stats.allocs, 0, "{stats:?}");
+    assert_eq!(stats.frees, 0, "{stats:?}");
+    MixEngine::force_tail(false);
+    drop(rig.mix.into_retired());
+}
+
 pub fn returns_and_groups() -> Session {
     let (mut s, _) = common::workers::session(0, 4);
     s.edit.click = false;
