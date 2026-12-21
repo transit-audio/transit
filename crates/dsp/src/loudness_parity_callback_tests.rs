@@ -375,11 +375,20 @@ enum Kind {
     /// The square accumulated in the filter loop over the active lanes (the old meter's shape), no frame
     /// array, no finite check; the library's counter, step and histogram. Claims bits.
     Fused,
+    /// The old meter's filter loop shape exactly (`for c in 0..ch` with checked indexing, square accumulated in
+    /// the loop), no gating: calibrates this harness against the pre-#869 meter. Timing only.
+    IndexedKwAccumulate,
+    /// The old meter's indexed filter loop writing the 16-lane frame, then the real library `push` (all 16
+    /// lanes): an adapter-only change with the library untouched. Claims bits.
+    IndexedLib16,
+    /// The old meter's indexed filter loop accumulating the square into the gate (no frame array, no finite
+    /// check), the library's counter, step and histogram. Claims bits.
+    IndexedFused,
 }
 
 impl Kind {
     fn claims_bits(self) -> bool {
-        matches!(self, Self::Copy16 | Self::CopyActive | Self::CopyActiveUnchecked | Self::Fused)
+        matches!(self, Self::Copy16 | Self::CopyActive | Self::CopyActiveUnchecked | Self::Fused | Self::IndexedLib16 | Self::IndexedFused)
     }
 }
 
@@ -389,6 +398,7 @@ struct Variant {
     filters: [[Biquad; 2]; 16],
     acc: [f64; 16],
     gate: Gate,
+    lib: Box<Integrated<16>>,
     reading: (u64, Option<f32>),
 }
 
@@ -406,7 +416,8 @@ impl Variant {
         let hz = ((sr as f32 * 0.1).round() as u32).max(1) * 10;
         let mut gate = Gate::new(hz, w);
         gate.stepping = !matches!(kind, Kind::Lanes16NoStep);
-        Box::new(Self { kind, ch, filters: [[Biquad::new(c1), Biquad::new(c2)]; 16], acc: [0.0; 16], gate, reading: (0, None) })
+        let lib = Box::new(Integrated::<16>::new(hz, w).expect("valid"));
+        Box::new(Self { kind, ch, filters: [[Biquad::new(c1), Biquad::new(c2)]; 16], acc: [0.0; 16], gate, lib, reading: (0, None) })
     }
 
     #[inline(never)]
@@ -415,6 +426,37 @@ impl Variant {
         let frames = io.iter().take(ch).map(Vec::len).fold(frames, usize::min);
         let mut frame = [0.0f32; 16];
         for n in 0..frames {
+            if matches!(self.kind, Kind::IndexedKwAccumulate | Kind::IndexedLib16 | Kind::IndexedFused) {
+                for c in 0..ch {
+                    let x = io.get(c).and_then(|b| b.get(n)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+                    if let Some([f1, f2]) = self.filters.get_mut(c) {
+                        let y = f2.process_sample(f1.process_sample(x));
+                        match self.kind {
+                            Kind::IndexedKwAccumulate => {
+                                if let Some(acc) = self.acc.get_mut(c) {
+                                    *acc += f64::from(y) * f64::from(y);
+                                }
+                            }
+                            Kind::IndexedFused => {
+                                if let Some(sum) = self.gate.squares.get_mut(c) {
+                                    *sum += f64::from(y) * f64::from(y);
+                                }
+                            }
+                            _ => {
+                                if let Some(slot) = frame.get_mut(c) {
+                                    *slot = y;
+                                }
+                            }
+                        }
+                    }
+                }
+                match self.kind {
+                    Kind::IndexedLib16 => self.lib.push(&frame),
+                    Kind::IndexedFused => self.gate.tick(),
+                    _ => {}
+                }
+                continue;
+            }
             if self.kind == Kind::Fused {
                 for (c, (sum, [f1, f2])) in self.gate.squares.iter_mut().zip(&mut self.filters).take(ch).enumerate() {
                     let x = io.get(c).and_then(|b| b.get(n)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
@@ -453,24 +495,29 @@ impl Variant {
                     self.gate.lanes_active_unchecked(&frame, ch);
                     self.gate.tick();
                 }
-                Kind::KwAccumulate | Kind::Fused => {}
+                Kind::KwAccumulate | Kind::Fused | Kind::IndexedKwAccumulate | Kind::IndexedLib16 | Kind::IndexedFused => {}
             }
         }
-        if self.gate.accepted != self.reading.0 {
+        if self.kind == Kind::IndexedLib16 {
+            if self.lib.gated_blocks() != self.reading.0 {
+                self.reading = (self.lib.gated_blocks(), self.lib.integrated_lufs());
+            }
+        } else if self.gate.accepted != self.reading.0 {
             self.reading = (self.gate.accepted, self.gate.integrated());
         }
-        if matches!(self.kind, Kind::KwAccumulate | Kind::Lanes16NoCounter) {
+        if matches!(self.kind, Kind::KwAccumulate | Kind::Lanes16NoCounter | Kind::IndexedKwAccumulate) {
             black_box(&self.acc);
             black_box(&self.gate.squares);
         }
     }
 
     fn out(&self) -> Out {
-        (self.reading.1.map(f32::to_bits), self.gate.accepted)
+        let count = if self.kind == Kind::IndexedLib16 { self.lib.gated_blocks() } else { self.gate.accepted };
+        (self.reading.1.map(f32::to_bits), count)
     }
 }
 
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 11] = [
     Kind::KwFrame,
     Kind::KwAccumulate,
     Kind::Lanes16NoCounter,
@@ -479,6 +526,9 @@ const KINDS: [Kind; 8] = [
     Kind::CopyActive,
     Kind::CopyActiveUnchecked,
     Kind::Fused,
+    Kind::IndexedKwAccumulate,
+    Kind::IndexedLib16,
+    Kind::IndexedFused,
 ];
 
 /// The bit check: each claiming variant against the shipping meter after every `process` call, over a set of
