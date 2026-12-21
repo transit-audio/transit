@@ -271,4 +271,6 @@ expected-from e55aa592
 167 h2f o key=18/18/output snapshot=18#41 now=1415166666 host=1315166666 -> 15008
 168 f2h o key=18/18/output snapshot=18#41 now=1415166667 frame=15104 -> error=Stale
 169 h2f o key=18/18/output snapshot=18#41 now=1415166667 host=1315166666 -> error=Stale
+170 h2f o key=18/18/output snapshot=18#41 now=1315166666 host=1100512127776 -> error=OutsideWindow
+171 h2f o key=18/18/output snapshot=18#41 now=1315166666 host=1100512127777 -> error=Arithmetic
 end

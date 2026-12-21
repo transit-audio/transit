@@ -141,6 +141,34 @@ fn replay871_horizon_edges() {
         s.at(last + 200 * MS, READ, format!("f2h o now={now} frame={}", next - 256));
         s.at(last + 200 * MS, READ, format!("h2f o now={now} host={last}"));
     }
+    // The arithmetic guard of the inverse conversion, on the same snapshot at observed_at: a host
+    // exactly 2^40 ns past the map's host origin, and 1 ns further.
+    let origin = g.callback(0).0;
+    for host in [origin + (1 << 40), origin + (1 << 40) + 1] {
+        s.at(last + 200 * MS, READ, format!("h2f o now={last} host={host}"));
+    }
+    witness(&s);
+}
+
+/// The fit's arithmetic guard: output stamps whose backend frame time lies 2^40 ns after the
+/// backend callback time (stream `a`: published; its inverse conversion at now then fails its
+/// arithmetic) and 2^40 + 1 ns after it (stream `b`).
+///
+/// DOCUMENTS CURRENT BEHAVIOR, SUSPECTED DEFECT: stream `b`'s fit fails its arithmetic guard
+/// (`device_clock.rs` 493-496), but `observe` treats every error other than WarmingUp as a possible
+/// step (`device_clock.rs` 414-416): the newest four points pass the step check, the window is cut
+/// to them and a discontinuity is counted, and the update reports WarmingUp. The Arithmetic cause
+/// never reaches the outcome or a counter.
+#[test]
+fn replay871_fit_arithmetic_guard() {
+    let mut s = Script::new("replay871_fit_arithmetic_guard", "presentation stamped 2^40 ns (a) and 2^40 + 1 ns (b) after the callback");
+    for (name, generation, delay) in [("a", 19, 1_i64 << 40), ("b", 20, (1_i64 << 40) + 1)] {
+        let mut g = Gen::new(name, generation, Direction::Output, 48_000, 256, 40);
+        g.delay = delay;
+        s.stream(g.clone(), g.start);
+        s.worker(name, OPENED + TICK, OPENED + 250 * MS, TICK);
+        s.read(name, OPENED + 200 * MS, &[19_200], &[OPENED + 200 * MS]);
+    }
     witness(&s);
 }
 

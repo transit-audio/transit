@@ -1,0 +1,293 @@
+format transit-device-clock-replay/1
+case replay871_fit_arithmetic_guard
+expected-from e55aa592
+1 open a key=19/19/output rate=48000 lane=128
+2 open b key=20/20/output rate=48000 lane=128
+3 obs a published
+4 obs b published
+5 step a now=1005000000 drained=1 pin=none
+5 fit a obs=3 outcome=error=WarmingUp map=none
+6 step b now=1005000000 drained=1 pin=none
+6 fit b obs=4 outcome=error=WarmingUp map=none
+7 obs a published
+8 obs b published
+9 step a now=1010000000 drained=1 pin=none
+9 fit a obs=7 outcome=error=WarmingUp map=none
+10 step b now=1010000000 drained=1 pin=none
+10 fit b obs=8 outcome=error=WarmingUp map=none
+11 obs a published
+12 obs b published
+13 step a now=1015000000 drained=1 pin=none
+13 fit a obs=11 outcome=error=WarmingUp map=none
+14 step b now=1015000000 drained=1 pin=none
+14 fit b obs=12 outcome=error=WarmingUp map=none
+15 obs a published
+16 obs b published
+17 step a now=1020000000 drained=1 pin=none
+17 fit a obs=15 outcome=error=WarmingUp map=none
+18 step b now=1020000000 drained=1 pin=none
+18 fit b obs=16 outcome=error=WarmingUp map=none
+19 obs a published
+20 obs b published
+21 step a now=1025000000 drained=1 pin=none
+21 fit a obs=19 outcome=error=WarmingUp map=none
+22 step b now=1025000000 drained=1 pin=none
+22 fit b obs=20 outcome=error=WarmingUp map=none
+23 obs a published
+24 obs b published
+25 step a now=1030000000 drained=1 pin=none
+25 fit a obs=23 outcome=error=WarmingUp map=none
+26 step b now=1030000000 drained=1 pin=none
+26 fit b obs=24 outcome=error=WarmingUp map=none
+27 obs a published
+28 obs b published
+29 step a now=1035000000 drained=1 pin=none
+29 fit a obs=27 outcome=error=WarmingUp map=none
+30 step b now=1035000000 drained=1 pin=none
+30 fit b obs=28 outcome=error=WarmingUp map=none
+31 obs a published
+32 obs b published
+33 step a now=1040000000 drained=1 pin=none
+33 fit a obs=31 outcome=error=WarmingUp map=none
+34 step b now=1040000000 drained=1 pin=none
+34 fit b obs=32 outcome=error=WarmingUp map=none
+35 obs a published
+36 obs b published
+37 step a now=1045000000 drained=1 pin=none
+37 fit a obs=35 outcome=error=WarmingUp map=none
+38 step b now=1045000000 drained=1 pin=none
+38 fit b obs=36 outcome=error=WarmingUp map=none
+39 obs a published
+40 obs b published
+41 step a now=1050000000 drained=1 pin=none
+41 fit a obs=39 outcome=error=WarmingUp map=none
+42 step b now=1050000000 drained=1 pin=none
+42 fit b obs=40 outcome=error=WarmingUp map=none
+43 obs a published
+44 obs b published
+45 step a now=1055000000 drained=1 pin=none
+45 fit a obs=43 outcome=error=WarmingUp map=none
+46 step b now=1055000000 drained=1 pin=none
+46 fit b obs=44 outcome=error=WarmingUp map=none
+47 obs a published
+48 obs b published
+49 step a now=1060000000 drained=1 pin=none
+49 fit a obs=47 outcome=error=WarmingUp map=none
+50 step b now=1060000000 drained=1 pin=none
+50 fit b obs=48 outcome=error=WarmingUp map=none
+51 obs a published
+52 obs b published
+53 step a now=1065000000 drained=1 pin=none
+53 fit a obs=51 outcome=error=WarmingUp map=none
+54 step b now=1065000000 drained=1 pin=none
+54 fit b obs=52 outcome=error=WarmingUp map=none
+55 obs a published
+56 obs b published
+57 step a now=1070000000 drained=1 pin=none
+57 fit a obs=55 outcome=error=WarmingUp map=none
+58 step b now=1070000000 drained=1 pin=none
+58 fit b obs=56 outcome=error=WarmingUp map=none
+59 step a now=1075000000 drained=0 pin=none
+60 step b now=1075000000 drained=0 pin=none
+61 obs a published
+62 obs b published
+63 step a now=1080000000 drained=1 pin=none
+63 fit a obs=61 outcome=error=WarmingUp map=none
+64 step b now=1080000000 drained=1 pin=none
+64 fit b obs=62 outcome=error=WarmingUp map=none
+65 obs a published
+66 obs b published
+67 step a now=1085000000 drained=1 pin=none
+67 fit a obs=65 outcome=error=WarmingUp map=none
+68 step b now=1085000000 drained=1 pin=none
+68 fit b obs=66 outcome=error=WarmingUp map=none
+69 obs a published
+70 obs b published
+71 step a now=1090000000 drained=1 pin=none
+71 fit a obs=69 outcome=error=WarmingUp map=none
+72 step b now=1090000000 drained=1 pin=none
+72 fit b obs=70 outcome=error=WarmingUp map=none
+73 obs a published
+74 obs b published
+75 step a now=1095000000 drained=1 pin=none
+75 fit a obs=73 outcome=error=WarmingUp map=none
+76 step b now=1095000000 drained=1 pin=none
+76 fit b obs=74 outcome=error=WarmingUp map=none
+77 obs a published
+78 obs b published
+79 step a now=1100000000 drained=1 pin=none
+79 fit a obs=77 outcome=error=WarmingUp map=none
+80 step b now=1100000000 drained=1 pin=none
+80 fit b obs=78 outcome=error=WarmingUp map=none
+81 obs a published
+82 obs b published
+83 step a now=1105000000 drained=1 pin=none
+83 fit a obs=81 outcome=ok rev=1 map=rev=1
+83 map a key=19/19/output rev=1 quality=BackendEstimate unc=none residual=3fd73c0000000000 npf=40d45855553896e8 offset=426ffffffffff666 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=9921 observed_at=1101833333 valid_until=1201833333 fs_per_frame=20833333326
+84 step b now=1105000000 drained=1 pin=none
+84 fit b obs=82 outcome=error=WarmingUp map=none
+85 obs a published
+86 obs b published
+87 step a now=1110000000 drained=1 pin=none
+87 fit a obs=85 outcome=ok rev=2 map=rev=2
+87 map a key=19/19/output rev=2 quality=BackendEstimate unc=none residual=3fd8700000000000 npf=40d4585554f2094f offset=426ffffffffff746 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=10177 observed_at=1107166666 valid_until=1207166666 fs_per_frame=20833333310
+88 step b now=1110000000 drained=1 pin=none
+88 fit b obs=86 outcome=error=WarmingUp map=none
+89 obs a published
+90 obs b published
+91 step a now=1115000000 drained=1 pin=none
+91 fit a obs=89 outcome=ok rev=3 map=rev=3
+91 map a key=19/19/output rev=3 quality=BackendEstimate unc=none residual=3fd7040000000000 npf=40d45855553fbf3e offset=426ffffffffff643 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=10433 observed_at=1112500000 valid_until=1212500000 fs_per_frame=20833333328
+92 step b now=1115000000 drained=1 pin=none
+92 fit b obs=90 outcome=error=WarmingUp map=none
+93 obs a published
+94 obs b published
+95 step a now=1120000000 drained=1 pin=none
+95 fit a obs=93 outcome=ok rev=4 map=rev=4
+95 map a key=19/19/output rev=4 quality=BackendEstimate unc=none residual=3fd7040000000000 npf=40d45855553fbf3e offset=426ffffffffff643 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=10689 observed_at=1117833333 valid_until=1217833333 fs_per_frame=20833333328
+96 step b now=1120000000 drained=1 pin=none
+96 fit b obs=94 outcome=error=WarmingUp map=none
+97 obs a published
+98 obs b published
+99 step a now=1125000000 drained=1 pin=none
+99 fit a obs=97 outcome=ok rev=5 map=rev=5
+99 map a key=19/19/output rev=5 quality=BackendEstimate unc=none residual=3fd8280000000000 npf=40d458555509597d offset=426ffffffffff70a frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=10945 observed_at=1123166666 valid_until=1223166666 fs_per_frame=20833333315
+100 step b now=1125000000 drained=1 pin=none
+100 fit b obs=98 outcome=error=WarmingUp map=none
+101 obs a published
+102 obs b published
+103 step a now=1130000000 drained=1 pin=none
+103 fit a obs=101 outcome=ok rev=6 map=rev=6
+103 map a key=19/19/output rev=6 quality=BackendEstimate unc=none residual=3fd6d80000000000 npf=40d458555544877c offset=426ffffffffff627 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=11201 observed_at=1128500000 valid_until=1228500000 fs_per_frame=20833333329
+104 step b now=1130000000 drained=1 pin=none
+104 fit b obs=102 outcome=error=WarmingUp map=none
+105 obs a published
+106 obs b published
+107 step a now=1135000000 drained=1 pin=none
+107 fit a obs=105 outcome=ok rev=7 map=rev=7
+107 map a key=19/19/output rev=7 quality=BackendEstimate unc=none residual=3fd6d80000000000 npf=40d458555544877c offset=426ffffffffff627 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=11457 observed_at=1133833333 valid_until=1233833333 fs_per_frame=20833333329
+108 step b now=1135000000 drained=1 pin=none
+108 fit b obs=106 outcome=error=WarmingUp map=none
+109 obs a published
+110 obs b published
+111 step a now=1140000000 drained=1 pin=none
+111 fit a obs=109 outcome=ok rev=8 map=rev=8
+111 map a key=19/19/output rev=8 quality=BackendEstimate unc=none residual=3fd7ec0000000000 npf=40d4585555195195 offset=426ffffffffff6db frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=11713 observed_at=1139166666 valid_until=1239166666 fs_per_frame=20833333319
+112 step b now=1140000000 drained=1 pin=none
+112 fit b obs=110 outcome=error=WarmingUp map=none
+113 obs a published
+114 obs b published
+115 step a now=1145000000 drained=1 pin=none
+115 fit a obs=113 outcome=ok rev=9 map=rev=9
+115 map a key=19/19/output rev=9 quality=BackendEstimate unc=none residual=3fd6b40000000000 npf=40d458555547e1bc offset=426ffffffffff612 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=11969 observed_at=1144500000 valid_until=1244500000 fs_per_frame=20833333330
+116 step b now=1145000000 drained=1 pin=none
+116 fit b obs=114 outcome=error=WarmingUp map=none
+117 obs a published
+118 obs b published
+119 step a now=1150000000 drained=1 pin=none
+119 fit a obs=117 outcome=ok rev=10 map=rev=10
+119 map a key=19/19/output rev=10 quality=BackendEstimate unc=none residual=3fd6b40000000000 npf=40d458555547e1bc offset=426ffffffffff612 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=12225 observed_at=1149833333 valid_until=1249833333 fs_per_frame=20833333330
+120 step b now=1150000000 drained=1 pin=none
+120 fit b obs=118 outcome=error=WarmingUp map=none
+121 step a now=1155000000 drained=0 pin=none
+122 step b now=1155000000 drained=0 pin=none
+123 obs a published
+124 obs b published
+125 step a now=1160000000 drained=1 pin=none
+125 fit a obs=123 outcome=ok rev=11 map=rev=11
+125 map a key=19/19/output rev=11 quality=BackendEstimate unc=none residual=3fd7b40000000000 npf=40d458555524bbf1 offset=426ffffffffff6b6 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=12481 observed_at=1155166666 valid_until=1255166666 fs_per_frame=20833333322
+126 step b now=1160000000 drained=1 pin=none
+126 fit b obs=124 outcome=error=WarmingUp map=none
+127 obs a published
+128 obs b published
+129 step a now=1165000000 drained=1 pin=none
+129 fit a obs=127 outcome=ok rev=12 map=rev=12
+129 map a key=19/19/output rev=12 quality=BackendEstimate unc=none residual=3fd6940000000000 npf=40d45855554a5295 offset=426ffffffffff600 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=12737 observed_at=1160500000 valid_until=1260500000 fs_per_frame=20833333331
+130 step b now=1165000000 drained=1 pin=none
+130 fit b obs=128 outcome=error=WarmingUp map=none
+131 obs a published
+132 obs b published
+133 step a now=1170000000 drained=1 pin=none
+133 fit a obs=131 outcome=ok rev=13 map=rev=13
+133 map a key=19/19/output rev=13 quality=BackendEstimate unc=none residual=3fd6940000000000 npf=40d45855554a5295 offset=426ffffffffff600 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=12993 observed_at=1165833333 valid_until=1265833333 fs_per_frame=20833333331
+134 step b now=1170000000 drained=1 pin=none
+134 fit b obs=132 outcome=error=WarmingUp map=none
+135 obs a published
+136 obs b published
+137 step a now=1175000000 drained=1 pin=none
+137 fit a obs=135 outcome=ok rev=14 map=rev=14
+137 map a key=19/19/output rev=14 quality=BackendEstimate unc=none residual=3fd7880000000000 npf=40d45855552d2d2d offset=426ffffffffff697 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=13249 observed_at=1171166666 valid_until=1271166666 fs_per_frame=20833333324
+138 step b now=1175000000 drained=1 pin=none
+138 fit b obs=136 outcome=error=WarmingUp map=none
+139 obs a published
+140 obs b published
+141 step a now=1180000000 drained=1 pin=none
+141 fit a obs=139 outcome=ok rev=15 map=rev=15
+141 map a key=19/19/output rev=15 quality=BackendEstimate unc=none residual=3fd67c0000000000 npf=40d45855554c2795 offset=426ffffffffff5f1 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=13505 observed_at=1176500000 valid_until=1276500000 fs_per_frame=20833333331
+142 step b now=1180000000 drained=1 pin=none
+142 fit b obs=140 outcome=error=WarmingUp map=none
+143 obs a published
+144 obs b published
+145 step a now=1185000000 drained=1 pin=none
+145 fit a obs=143 outcome=ok rev=16 map=rev=16
+145 map a key=19/19/output rev=16 quality=BackendEstimate unc=none residual=3fd67c0000000000 npf=40d45855554c2795 offset=426ffffffffff5f1 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=13761 observed_at=1181833333 valid_until=1281833333 fs_per_frame=20833333331
+146 step b now=1185000000 drained=1 pin=none
+146 fit b obs=144 outcome=error=WarmingUp map=none
+147 obs a published
+148 obs b published
+149 step a now=1190000000 drained=1 pin=none
+149 fit a obs=147 outcome=ok rev=17 map=rev=17
+149 map a key=19/19/output rev=17 quality=BackendEstimate unc=none residual=3fd7600000000000 npf=40d458555533986a offset=426ffffffffff67d frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=14017 observed_at=1187166666 valid_until=1287166666 fs_per_frame=20833333325
+150 step b now=1190000000 drained=1 pin=none
+150 fit b obs=148 outcome=error=WarmingUp map=none
+151 obs a published
+152 obs b published
+153 step a now=1195000000 drained=1 pin=none
+153 fit a obs=151 outcome=ok rev=18 map=rev=18
+153 map a key=19/19/output rev=18 quality=BackendEstimate unc=none residual=3fd6640000000000 npf=40d45855554d9092 offset=426ffffffffff5e5 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=14273 observed_at=1192500000 valid_until=1292500000 fs_per_frame=20833333331
+154 step b now=1195000000 drained=1 pin=none
+154 fit b obs=152 outcome=error=WarmingUp map=none
+155 obs a published
+156 obs b published
+157 step a now=1200000000 drained=1 pin=none
+157 fit a obs=155 outcome=ok rev=19 map=rev=19
+157 map a key=19/19/output rev=19 quality=BackendEstimate unc=none residual=3fd6640000000000 npf=40d45855554d9091 offset=426ffffffffff5e5 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=14529 observed_at=1197833333 valid_until=1297833333 fs_per_frame=20833333331
+158 step b now=1200000000 drained=1 pin=none
+158 fit b obs=156 outcome=error=WarmingUp map=none
+159 read a now=1200000000 map=19#19 settled=true invalid=0 stale_generation=0 reordered=0 discontinuities=0 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+160 f2h a key=19/19/output snapshot=19#19 now=1200000000 frame=19200 -> error=OutsideWindow
+161 h2f a key=19/19/output snapshot=19#19 now=1200000000 host=1200000000 -> error=Arithmetic
+162 read b now=1200000000 map=none settled=false invalid=0 stale_generation=0 reordered=0 discontinuities=2 rejected_fits=0 dropped=0 zero_frames=0 exhausted=0
+163 f2h b key=20/20/output snapshot=none now=1200000000 frame=19200 -> nomap
+164 h2f b key=20/20/output snapshot=none now=1200000000 host=1200000000 -> nomap
+165 obs a published
+166 obs b published
+167 step a now=1205000000 drained=1 pin=none
+167 fit a obs=165 outcome=ok rev=20 map=rev=20
+167 map a key=19/19/output rev=20 quality=BackendEstimate unc=none residual=3fd7400000000000 npf=40d45855553896e8 offset=426ffffffffff666 frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=14785 observed_at=1203166666 valid_until=1303166666 fs_per_frame=20833333326
+168 step b now=1205000000 drained=1 pin=none
+168 fit b obs=166 outcome=error=WarmingUp map=none
+169 obs a published
+170 obs b published
+171 step a now=1210000000 drained=1 pin=none
+171 fit a obs=169 outcome=ok rev=21 map=rev=21
+171 map a key=19/19/output rev=21 quality=BackendEstimate unc=none residual=3fd6540000000000 npf=40d45855554eac55 offset=426ffffffffff5db frame_origin=0 host_origin=1000500000 first_frame=0 last_frame=15041 observed_at=1208500000 valid_until=1308500000 fs_per_frame=20833333332
+172 step b now=1210000000 drained=1 pin=none
+172 fit b obs=170 outcome=error=WarmingUp map=none
+173 step a now=1215000000 drained=0 pin=none
+174 step b now=1215000000 drained=0 pin=none
+175 step a now=1220000000 drained=0 pin=none
+176 step b now=1220000000 drained=0 pin=none
+177 step a now=1225000000 drained=0 pin=none
+178 step b now=1225000000 drained=0 pin=none
+179 step a now=1230000000 drained=0 pin=none
+180 step b now=1230000000 drained=0 pin=none
+181 step a now=1235000000 drained=0 pin=none
+182 step b now=1235000000 drained=0 pin=none
+183 step a now=1240000000 drained=0 pin=none
+184 step b now=1240000000 drained=0 pin=none
+185 step a now=1245000000 drained=0 pin=none
+186 step b now=1245000000 drained=0 pin=none
+187 step a now=1250000000 drained=0 pin=none
+188 step b now=1250000000 drained=0 pin=none
+end
