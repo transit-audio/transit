@@ -34,6 +34,10 @@ struct Shared {
     /// (`CLOCK`: placed by the input clock). Stored before the state that publishes them.
     press: AtomicU64,
     press_generation: AtomicU64,
+    /// Test builds: the placing start and the placement of the newest service, for replays that
+    /// print the worker's own state.
+    #[cfg(test)]
+    placing: std::sync::Mutex<(Option<Start>, Option<Placement>)>,
 }
 
 const NO_PRESS: u64 = u64::MAX;
@@ -69,6 +73,8 @@ pub(crate) fn pair(start: Reader, input: ClockKey) -> (Mapping, InputStart) {
         frame: AtomicU64::new(0),
         press: AtomicU64::new(NO_PRESS),
         press_generation: AtomicU64::new(CLOCK),
+        #[cfg(test)]
+        placing: std::sync::Mutex::new((None, None)),
     });
     (Mapping { start, input, shared: Arc::clone(&shared), placing: None }, InputStart { shared, finished: None })
 }
@@ -105,6 +111,10 @@ impl Mapping {
             Start::new(point.host_ns, ordinal, now)
         });
         let placement = placing.step(history, now);
+        #[cfg(test)]
+        {
+            *self.shared.placing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (Some(*placing), Some(placement));
+        }
         // The press of a punch in on the fly (ADR 0073 rule 3.13) on the latch's own line: the same
         // observed level and the same rounding as the latch (one timing source per take). Published
         // before the state that publishes the latch.
@@ -204,6 +214,13 @@ impl InputStart {
     /// Main's view of this start's input frame.
     pub(crate) fn placed(&self) -> Placed {
         Placed { shared: Arc::clone(&self.shared) }
+    }
+
+    /// Test builds: the worker's placing start and its newest placement (None before the first
+    /// service that saw the start Started).
+    #[cfg(test)]
+    pub(crate) fn placing_for_test(&self) -> (Option<Start>, Option<Placement>) {
+        *self.shared.placing.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn with_lifetime(mut self, finished: Arc<AtomicBool>) -> Self {
